@@ -6539,7 +6539,7 @@ export interface components {
              * Operator
              * @enum {string}
              */
-            operator: "eq" | "neq" | "lt" | "lte" | "gt" | "gte" | "in" | "not_in";
+            operator: "eq" | "neq" | "lt" | "lte" | "gt" | "gte" | "in" | "not_in" | "between";
             /** Value */
             value: unknown;
         };
@@ -10766,7 +10766,7 @@ export interface components {
              * Operator
              * @enum {string}
              */
-            operator: "eq" | "neq" | "lt" | "lte" | "gt" | "gte" | "in" | "not_in";
+            operator: "eq" | "neq" | "lt" | "lte" | "gt" | "gte" | "in" | "not_in" | "between";
             /** Value */
             value: unknown;
         };
