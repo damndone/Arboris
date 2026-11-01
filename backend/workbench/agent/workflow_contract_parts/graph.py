@@ -155,10 +155,16 @@ def _spec_columns(operation_id: str, spec: Mapping[str, Any]) -> set[str]:
 
 def _data_output_columns(
     operation_id: str, spec: Mapping[str, Any], visible: set[str]
-) -> set[str]:
-    """Project a data-operation output shape for downstream compile checks."""
+) -> set[str] | None:
+    """Project a data-operation output shape for downstream compile checks.
+
+    None means the columns depend on the data: long-to-wide makes one per value.
+    Execution still checks each reference against the real output.
+    """
 
     operation = operation_id.removeprefix("data.")
+    if operation == "reshape" and spec.get("direction") == "long_to_wide":
+        return None
     from ...data_operation_registry import get_data_operation
 
     declared = get_data_operation(operation)
@@ -334,12 +340,16 @@ def validate_workflow_steps(
         # is branch-local rather than a mutable global set.  Sibling steps that
         # all consume `first` must see the columns published by `first`, not
         # whichever sibling happened to be validated immediately before them.
-        output_columns: dict[str, set[str]] = {}
+        output_columns: dict[str, set[str] | None] = {}
         ancestors = _step_ancestors(ordered)
         for step in ordered:
             source = step["spec"].get("source")
             if isinstance(source, Mapping):
-                input_visible = set(output_columns[source["from_step"]])
+                upstream = output_columns[source["from_step"]]
+                if upstream is None:
+                    output_columns[step["step_id"]] = None
+                    continue
+                input_visible = set(upstream)
             else:
                 input_visible = set(available)
                 # Preserve the established sourceless replay contract for the
@@ -356,13 +366,24 @@ def validate_workflow_steps(
                         "statistical.derive_numeric",
                         "statistical.derive_boolean",
                     }:
-                        input_visible.update(output_columns[ancestor_id])
+                        input_visible.update(output_columns[ancestor_id] or ())
             referenced = _spec_columns(step["operation_id"], step["spec"])
             missing = sorted(referenced - input_visible)
             if missing:
+                derived_elsewhere = sorted(
+                    other["step_id"] for other in ordered
+                    if other["operation_id"] in {"statistical.derive_numeric", "statistical.derive_boolean"}
+                    and {str(recipe["output_name"]) for recipe in other["spec"]["recipes"]} & set(missing)
+                )
+                hint = (f" Add {', '.join(derived_elsewhere)} to this step's depends_on: it creates them."
+                        if derived_elsewhere else "")
                 raise OperationValidationError(
                     f"workflow step {step['step_id']} references missing column(s): "
                     + ", ".join(missing)
+                    + ". Columns it can read: "
+                    + ", ".join(sorted(input_visible)[:60])
+                    + "."
+                    + hint
                 )
             result_visible = set(input_visible)
             if step["operation_id"] == "statistical.derive_boolean":

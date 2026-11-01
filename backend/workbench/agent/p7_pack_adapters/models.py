@@ -251,6 +251,16 @@ def execute_matching(frame: pd.DataFrame | None, request: Request) -> Result:
         ) from exc
 
 
+def _with_identifier(source: pd.DataFrame, bindings: Mapping[str, object]) -> tuple[pd.DataFrame, str]:
+    """Rows without an identifier are named by position, and the result's id_column says so."""
+    if "id" in bindings:
+        return source, _binding(bindings, "id")
+    name = "row_number"
+    while name in source.columns:
+        name = f"_{name}"
+    return source.assign(**{name: range(len(source))}), name
+
+
 def _execute_matching_att(
     source: pd.DataFrame,
     bindings: Mapping[str, object],
@@ -258,11 +268,12 @@ def _execute_matching_att(
 ) -> Result:
     from workbench.engine.packs.matching import estimate_att
 
+    source, id_column = _with_identifier(source, bindings)
     common = {
         "treatment_column": _binding(bindings, "treatment"),
         "outcome_column": _binding(bindings, "outcome"),
         "covariate_columns": list(_binding_columns(bindings, "covariates")),
-        "id_column": _binding(bindings, "id"),
+        "id_column": id_column,
     }
     return estimate_att(source, **common, **_matching_options(options))
 
@@ -277,11 +288,12 @@ def _execute_matching_balance(
     matched_pairs = options.get("matched_pairs")
     if matched_pairs is not None and not isinstance(matched_pairs, Sequence):
         raise P7PackAdapterError("matching matched_pairs must be an array")
+    source, id_column = _with_identifier(source, bindings)
     return assess_balance(
         source,
         treatment_column=_binding(bindings, "treatment"),
         covariate_columns=list(_binding_columns(bindings, "covariates")),
-        id_column=_binding(bindings, "id"),
+        id_column=id_column,
         matched_pairs=cast(Sequence[Mapping[str, object]] | None, matched_pairs),
         balance_threshold=_option(options, "balance_threshold"),
         missing_policy=_option(options, "missing_policy"),

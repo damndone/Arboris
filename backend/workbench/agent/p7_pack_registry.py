@@ -606,7 +606,7 @@ _register_request_schema(
 _register_request_schema(
     ("matching.att",),
     _request_schema(
-        ("treatment", "outcome", "id", "covariates"),
+        ("treatment", "outcome", "covariates"),
         binding_shapes={
             "treatment": "column",
             "outcome": "column",
@@ -644,7 +644,7 @@ _register_request_schema(
 _register_request_schema(
     ("matching.balance",),
     _request_schema(
-        ("treatment", "id", "covariates"),
+        ("treatment", "covariates"),
         binding_shapes={
             "treatment": "column",
             "id": "column",

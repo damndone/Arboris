@@ -25,6 +25,19 @@ from ..predictive_research.feature_recipe import apply_feature_recipe
 from .specs import DataCastTarget, DataColumnCastValidationError, _SCHEMA_SIDECAR_SUFFIX
 
 
+def read_column_names(path: Path) -> list[str] | None:
+    """A tabular artifact's column names without reading its rows; None when the format needs a full read."""
+
+    suffix = path.suffix.lower()
+    if suffix == ".csv":
+        return [str(column) for column in pd.read_csv(path, nrows=0).columns]
+    if suffix in {".parquet", ".pq"}:
+        import pyarrow.parquet as parquet
+
+        return [str(name) for name in parquet.read_schema(path).names]
+    return None
+
+
 def _read_frame(path: Path) -> pd.DataFrame:
     """Read a tabular artifact, restoring exact dtypes from a schema sidecar.
 

@@ -14,6 +14,7 @@ from typing import Any, Protocol
 
 import fcntl
 
+from ..contracts.common.errors import OperationValidationError
 from .operations import OperationRecord, OperationRecordStore, OperationRegistry
 from .risk import RiskAuthorizationRequired, RiskAuthorizationStore
 
@@ -312,9 +313,17 @@ class WorkbenchOperationLifecycle:
         handler = self.handlers[definition.executor_key]
         validate = getattr(handler, "validate", None)
         if validate is not None:
-            validation = validate(record)
-            if inspect.isawaitable(validation):
-                await validation
+            try:
+                validation = validate(record)
+                if inspect.isawaitable(validation):
+                    await validation
+            except OperationValidationError as exc:
+                # The plan cannot run. Say so on the record: left pending, the Agent is told it ran and looks for results.
+                return self.operation_store.append_status(
+                    record.record_id, "failed",
+                    error={"type": type(exc).__name__, "message": str(exc)},
+                    effect_status="failed", projection_status="failed",
+                )
         key = execution_key(
             proposal_id=record.proposal_id,
             revision=record.proposal_revision,

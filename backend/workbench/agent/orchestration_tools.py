@@ -416,6 +416,8 @@ class OrchestrationTools:
                 self._preflight_model_rerun_declarations(
                     arguments, metadata_edit=operation_id == "metadata.edit"
                 )
+            if operation_id == "operation.multi_step":
+                self._preflight_workflow_columns(arguments)
             receipt = self.admit_operation_request(
                 OperationRequest.from_arguments({**arguments, "operation_id": operation_id}),
                 chain_id=operation_chain,
