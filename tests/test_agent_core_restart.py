@@ -1,5 +1,6 @@
 """Restart the actual Core; unknown tool effects must never be resubmitted."""
 import asyncio
+import json
 import multiprocessing
 import os
 from pathlib import Path
@@ -220,6 +221,28 @@ def test_recovery_refuses_changed_runtime_contract_before_a_provider_call(tmp_pa
             await resumed.resume(record.turn_id)
         assert not adapter.requests
     asyncio.run(scenario())
+
+
+def test_checkpoints_hold_a_digest_of_the_runtime_contract(tmp_path):
+    async def scenario():
+        core, _, repository = setup(tmp_path, Adapter("lost"))
+        with pytest.raises(ProcessLost):
+            await core.prompt("Original question.", budget={"max_steps": 4, "timeout_s": 30})
+        states = [e.payload for e in repository.get_branch("session-a") if e.entry_type in {"turn_state", "turn_input"}]
+        assert states and not any('"runtime_contract"' in json.dumps(p) for p in states)
+    asyncio.run(scenario())
+
+
+def test_recovery_accepts_a_checkpoint_written_with_the_full_contract(tmp_path):
+    from workbench.agent.turn_journal import _runtime_contract, _runtime_contract_unchanged
+
+    class Core:
+        model_name, model_config_identity, tools, compaction_policy = "m", {"t": 0}, [{"tool_id": "x"}], None
+
+    written_before = {"runtime_contract": _runtime_contract(Core)}
+    assert _runtime_contract_unchanged(written_before, Core)
+    Core.model_name = "changed"
+    assert not _runtime_contract_unchanged(written_before, Core)
 
 
 def test_downtime_does_not_refund_the_wall_budget(tmp_path, monkeypatch):

@@ -42,6 +42,19 @@ def _runtime_contract(core):
         ensure_ascii=False, allow_nan=False))
 
 
+def _runtime_contract_sha256(core):
+    # A session's tool schemas are about 65 KB and every checkpoint must prove them unchanged. A digest
+    # proves that; repeating the text made it 80% of the session file. Sessions written before this hold the text.
+    return hashlib.sha256(json.dumps(_runtime_contract(core), ensure_ascii=False, allow_nan=False,
+                                     sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _runtime_contract_unchanged(state, core):
+    if "runtime_contract" in state:
+        return state["runtime_contract"] == _runtime_contract(core)
+    return state.get("runtime_contract_sha256") == _runtime_contract_sha256(core)
+
+
 class TurnJournal:
     def __init__(self, store, repository, *, session_id, execution_mode="ask"):
         self.store, self.repository = store, repository
@@ -90,7 +103,7 @@ class TurnJournal:
         payload = {"schema_version": "agent.core_checkpoint.v1", "command_id": command_id,
                    "turn_id": turn_id, "stage": stage, "started_at": self.started_at,
                    "budget": asdict(core._budget), "user_text": getattr(core, "_user_text", None),
-                   "runtime_contract": _runtime_contract(core),
+                   "runtime_contract_sha256": _runtime_contract_sha256(core),
                    "phase_active": core._core_phase is not None,
                    "phase_replay_safe": bool(getattr(core._core_phase, "replay_safe", False)),
                    "phase_checkpoint": core._core_phase.checkpoint() if core._core_phase else None,
@@ -249,7 +262,7 @@ class TurnJournal:
                                       "phase_ready", "phase_received", "phase_consuming", "phase_applied"}
                 or state.get("command_id") != self.record.command_id or state.get("turn_id") != turn_id
                 or set(state.get("state", {})) != set(_STATE_FIELDS)
-                or state["runtime_contract"] != _runtime_contract(core)
+                or not _runtime_contract_unchanged(state, core)
                 or {key: state["budget"][key] for key in ("max_steps", "timeout_s")} != self.record.budget
                 or state["state"]["_steps_used"] < self.record.steps_used):
             raise TurnRecoveryRequired("Core checkpoint runtime contract or cumulative budget changed")
