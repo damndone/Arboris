@@ -1272,6 +1272,10 @@
 /* A stopped turn: a callout in the flow, never drawn over the conversation. */
 .wb-agent-callout { flex: 0 0 auto; margin: 6px 0; padding: 8px 10px; border: 1px solid color-mix(in oklch, var(--status-fails-fg) 30%, transparent); border-radius: 8px; background: color-mix(in oklch, var(--status-fails-fg) 7%, var(--bg-card)); color: var(--status-fails-fg); font-size: 12px; line-height: 1.4; }
 .wb-agent-stop-note { display: block; margin-top: 4px; }
+.agt-op-results { flex: 0 0 auto; display: block; font-size: 12px; max-height: 40%; overflow: auto; }
+.agt-op-results > summary { cursor: pointer; }
+.agt-op-results__list { display: grid; gap: 6px; margin-top: 6px; }
+.agt-op-results__line { font-variant-numeric: tabular-nums; }
 .wb-agent-stop-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 
 /* The full (non-column) panel header: mono, one line. */

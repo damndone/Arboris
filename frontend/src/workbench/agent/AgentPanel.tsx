@@ -660,13 +660,12 @@ export function AgentPanel({
          * result stays in an artifact the user never opens. */
         <details
           data-testid="agent-operation-post-estimation"
-          className="wb-agent-terminal-line"
+          className="wb-agent-terminal-line agt-op-results"
           data-role="tool"
           open={agent.activeOperation.postEstimationResults.length === 1}
-          style={{ flex: "0 0 auto", display: "block", fontSize: 12, maxHeight: "40%", overflow: "auto" }}
         >
-          <summary style={{ cursor: "pointer" }}>Results of {agent.activeOperation.postEstimationResults.length} {agent.activeOperation.postEstimationResults.length === 1 ? "step" : "steps"}</summary>
-          <div style={{ display: "grid", gap: 6, marginTop: 6 }}>
+          <summary>Results of {agent.activeOperation.postEstimationResults.length} {agent.activeOperation.postEstimationResults.length === 1 ? "step" : "steps"}</summary>
+          <div className="agt-op-results__list">
             {agent.activeOperation.postEstimationResults.map((entry) => (
               <div key={entry.artifact_id}>
                 <div style={{ fontWeight: 600 }}>
@@ -676,7 +675,7 @@ export function AgentPanel({
                   </span>
                 </div>
                 {resultLines(entry.result).map((line, index) => (
-                  <div key={index} style={{ fontVariantNumeric: "tabular-nums" }}>{line}</div>
+                  <div key={index} className="agt-op-results__line">{line}</div>
                 ))}
               </div>
             ))}
