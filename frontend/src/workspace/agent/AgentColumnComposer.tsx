@@ -54,12 +54,10 @@ export function AgentColumnComposer() {
     contextUsedTokens,
     contextWindowTokens,
     error,
-    isSubmitting,
     model,
     modelOptions,
     scopeLabel,
     sendPrompt,
-    sessionStatus,
     setModel,
     setPrompt,
   } = agent;
@@ -178,6 +176,11 @@ export function AgentColumnComposer() {
             void attach(files);
           }}
           onKeyDown={(event) => {
+            if (event.key === "Escape" && busy && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              void abortTurn();
+              return;
+            }
             if (event.key === "Tab" && event.shiftKey && !busy) {
               event.preventDefault();
               cycleMode(agent);
@@ -211,11 +214,6 @@ export function AgentColumnComposer() {
           />
           <AgentModeMenu agent={agent} disabled={busy} />
           <span className="ws-composer__spacer" />
-          {busy && (
-            <span className="ws-composer__status" role="status" aria-live="polite">
-              {isSubmitting ? "Working…" : sessionStatus}
-            </span>
-          )}
           <ContextUsageRing
             used={contextUsedTokens}
             remaining={contextWindowTokens === null ? 0 : Math.max(0, contextWindowTokens - contextUsedTokens)}
@@ -243,7 +241,7 @@ export function AgentColumnComposer() {
             </button>
           )}
           {busy ? (
-            <button type="button" className="ws-composer__send ws-composer__send--stop" aria-label="Stop Agent" title="Stop" onClick={() => void abortTurn()}>
+            <button type="button" className="ws-composer__send ws-composer__send--stop" aria-label="Stop Agent" title="Stop (Esc)" onClick={() => void abortTurn()}>
               <StopIcon />
             </button>
           ) : (

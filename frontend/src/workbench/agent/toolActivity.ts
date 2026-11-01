@@ -124,9 +124,11 @@ export function observableActivity(eventType: string | null): string {
   const normalized = eventType.toLowerCase();
   if (normalized === "provider_retry") return "The provider connection dropped; retrying";
   if (normalized === "compaction_start") return "Summarizing the earlier conversation to stay within the model's context";
-  if (normalized.includes("tool")) return "Working";
+  // A running tool names itself; with none running, the model has the turn.
+  if (normalized.includes("tool") || normalized === "turn_start") return "Waiting for the model";
   if (normalized.includes("proposal")) return "Preparing a proposal";
   if (normalized === "message_start") return "Waiting for the model";
+  if (normalized === "message_progress") return "Thinking";
   if (normalized === "message_update") return "Writing";
   return "Working";
 }

@@ -378,7 +378,7 @@ describe("AgentSurfaceProvider", () => {
 
     events = recordedParallelTools;
     await waitFor(() => expect(screen.getByTestId("agent-event-cursor")).toHaveTextContent("events #10"));
-    expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Working");
+    expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Waiting for the model");
     expect(screen.getByTestId("agent-execution-trace")).not.toHaveTextContent("Reading data schema");
     expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
     expect(mocks.resumeAgentTurn).not.toHaveBeenCalled();
@@ -1107,9 +1107,9 @@ describe("AgentSurfaceProvider", () => {
         { ...events[5], event_id: "usage-observation", seq: 8, event_type: "provider_step", payload: {} },
       ];
       await waitFor(() => expect(screen.getByTestId("agent-event-cursor")).toHaveTextContent("events #8"));
-      expect(screen.getByLabelText("Agent execution progress")).toHaveTextContent("Working");
+      expect(screen.getByLabelText("Agent execution progress")).toHaveTextContent("Thinking");
       expect(screen.getByLabelText("Agent execution progress")).toHaveTextContent("42 s");
-      expect(screen.getByRole("button", { name: "View Agent activity" })).toHaveTextContent("42s · Working");
+      expect(screen.getByRole("button", { name: "View Agent activity" })).toHaveTextContent("42s · Thinking");
       expect(screen.queryByText("Waiting for the model")).not.toBeInTheDocument();
       expect(screen.queryByTestId("agent-live-response")).not.toBeInTheDocument();
       expect(screen.queryByTestId("agent-message-assistant")).not.toBeInTheDocument();

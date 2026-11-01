@@ -52,6 +52,46 @@ function formatAgentResultValue(value: unknown): string {
   return String(value);
 }
 
+const INTERNAL_RESULT_FIELD = /(^|_)(id|ref|schema|version|parent)$|^producer$/;
+
+function isScalar(value: unknown): boolean {
+  return value === null || ["string", "number", "boolean"].includes(typeof value);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+/** One readable line for a record's fields; identity and provenance stay in the record. */
+function resultFacts(record: Record<string, unknown>): string {
+  const facts: string[] = [];
+  for (const [key, value] of Object.entries(record)) {
+    const label = key.replace(/_/g, " ");
+    if (INTERNAL_RESULT_FIELD.test(key) || holdsRecords(value)) continue;
+    if (/p_value(_corrected)?$/.test(key) && typeof value === "number") facts.push(`${label}: ${formatPValue(value)}`);
+    else if (isScalar(value)) facts.push(`${label}: ${formatAgentResultValue(value)}`);
+    else if (Array.isArray(value) && value.length && value.every(isScalar)) facts.push(`${label}: ${formatAgentResultValue(value)}`);
+    else if (isRecord(value)) {
+      const inner = Object.values(value).filter(isScalar).map(formatAgentResultValue).join(" ");
+      if (inner) facts.push(`${label}: ${inner}`);
+    }
+  }
+  return facts.join(" · ");
+}
+
+function holdsRecords(value: unknown): boolean {
+  return Array.isArray(value) ? value.some(isRecord) : isRecord(value) && Object.values(value).some(holdsRecords);
+}
+
+/** A result's own fields, then one line per record it holds, never its raw JSON. */
+export function resultLines(result: Record<string, unknown>): string[] {
+  const nested = Object.values(result).flatMap((value): string[] => {
+    if (Array.isArray(value)) return value.filter(isRecord).flatMap(resultLines);
+    return isRecord(value) && holdsRecords(value) ? resultLines(value) : [];
+  });
+  return [resultFacts(result), ...nested].filter(Boolean);
+}
+
 function terminalFailureMessage(
   messages: Array<{ role: string; stop_reason?: string | null; error?: string | null }>,
   transportError: string | null,
@@ -515,7 +555,7 @@ export function AgentPanel({
                 <details ref={latest && inspectCurrentTurn ? stoppedWorkRef : undefined} data-testid={`agent-reasoning-${turn.id}`} className="wb-agent-reasoning" open={turn === lastActivityTurn}>
                   <summary>
                     <span>
-                      {live ? "Working" : lastReply?.stop_reason === "error" ? "Stopped" : "Worked"}
+                      {live ? "Working" : lastReply?.stop_reason === "error" || lastReply?.stop_reason === "aborted" ? "Stopped" : "Worked"}
                       <span className="wb-agent-work-count"> · {workSummary(turn.steps.length, turn.drafts.length)}</span>
                     </span>
                     {turn.seconds !== null && <span>{duration(turn.seconds)}</span>}
@@ -540,6 +580,7 @@ export function AgentPanel({
                   onSelect={(prompt) => { void agent.sendPrompt(prompt); }} />
               ))}
               {turn.responses.map(renderTranscriptMessage)}
+              {!live && lastReply?.stop_reason === "aborted" && <small data-testid="agent-turn-stopped" className="wb-agent-stop-note">Stopped</small>}
               {receipts.get(turn.id)?.map((proposal) => <AgentProposalReceipt key={proposal.proposal_id} proposal={proposal} />)}
             </div>
           );
@@ -617,14 +658,15 @@ export function AgentPanel({
         /* The answer to the question that prompted the workflow. Without it a
          * confirmed operation reports only that it finished, and the computed
          * result stays in an artifact the user never opens. */
-        <div
+        <details
           data-testid="agent-operation-post-estimation"
           className="wb-agent-terminal-line"
           data-role="tool"
-          style={{ flex: "0 0 auto", fontSize: 12, alignItems: "flex-start" }}
+          open={agent.activeOperation.postEstimationResults.length === 1}
+          style={{ flex: "0 0 auto", display: "block", fontSize: 12, maxHeight: "40%", overflow: "auto" }}
         >
-          <span className="wb-agent-terminal-marker" aria-hidden="true">↳</span>
-          <div style={{ display: "grid", gap: 6 }}>
+          <summary style={{ cursor: "pointer" }}>Results of {agent.activeOperation.postEstimationResults.length} {agent.activeOperation.postEstimationResults.length === 1 ? "step" : "steps"}</summary>
+          <div style={{ display: "grid", gap: 6, marginTop: 6 }}>
             {agent.activeOperation.postEstimationResults.map((entry) => (
               <div key={entry.artifact_id}>
                 <div style={{ fontWeight: 600 }}>
@@ -633,16 +675,13 @@ export function AgentPanel({
                     {" "}· step {entry.workflow_step_id}
                   </span>
                 </div>
-                <div style={{ fontVariantNumeric: "tabular-nums" }}>
-                  {Object.entries(entry.result)
-                    .filter(([key]) => key !== "schema_version")
-                    .map(([key, value]) => `${key.replace(/_/g, " ")}: ${/p_value$/.test(key) && typeof value === "number" ? formatPValue(value) : formatAgentResultValue(value)}`)
-                    .join(" · ")}
-                </div>
+                {resultLines(entry.result).map((line, index) => (
+                  <div key={index} style={{ fontVariantNumeric: "tabular-nums" }}>{line}</div>
+                ))}
               </div>
             ))}
           </div>
-        </div>
+        </details>
       )}
       {agent.activeOperation?.stdout && (
         /* What the sandboxed program printed. This is the captured output of a

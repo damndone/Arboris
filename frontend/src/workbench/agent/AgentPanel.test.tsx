@@ -269,6 +269,47 @@ describe("AgentPanel — declared post-estimation results", () => {
     expect(results).not.toHaveTextContent("workbench.model.quadratic");
   });
 
+  it("shows a nested evidence packet as readable lines, never as raw JSON", () => {
+    const evidence = {
+      ...workflowOperation.postEstimationResults[0],
+      artifact_id: "workflow_test_evidence",
+      operation_id: "test.evidence",
+      workflow_step_id: "paired",
+      result: {
+        family: "evidence",
+        result: {
+        payload_schema: "workbench.statistics.evidence-packet",
+        producer: { component: "workbench.statistical_tests" },
+        dataset_ref: { dataset_sha256: null },
+        correction_scope: "advanced_evidence_family",
+        results: [{
+          test_id: "paired_t_test:a:b",
+          test_type: "paired_t_test",
+          nobs: 197,
+          statistic: 2.05588,
+          p_value: 0.04126,
+          p_value_corrected: 0.0825,
+          effect_size: { effect_size_name: "mean_paired_difference", value: 4.0863 },
+          warnings: [],
+          source_id: "statistical_tests.evidence.paired_t_test.a.b",
+        }],
+        },
+      },
+    };
+    render(
+      <AgentSurfaceContext.Provider value={value({ activeOperation: { ...workflowOperation, postEstimationResults: [evidence] } })}>
+        <AgentPanel runId="run-a" projectRoot="/proj" />
+      </AgentSurfaceContext.Provider>,
+    );
+
+    const results = screen.getByTestId("agent-operation-post-estimation");
+    expect(results).toHaveTextContent("test type: paired_t_test · nobs: 197 · statistic: 2.0559 · p value: 0.041");
+    expect(results).toHaveTextContent("effect size: mean_paired_difference 4.0863");
+    expect(results).not.toHaveTextContent("{");
+    expect(results).not.toHaveTextContent("workbench.statistics");
+    expect(results).not.toHaveTextContent("paired_t_test:a:b");
+  });
+
   it("renders no result line when the operation declared none", () => {
     render(
       <AgentSurfaceContext.Provider
@@ -286,8 +327,8 @@ describe("AgentPanel — declared post-estimation results", () => {
 
 describe("AgentPanel", () => {
   it.each([
-    ["tool_execution_start", "Working"],
-    ["tool_execution_end", "Working"],
+    ["tool_execution_start", "Waiting for the model"],
+    ["tool_execution_end", "Waiting for the model"],
     ["message_update", "Writing"],
   ])("distinguishes observable activity for %s", (lastEventType, expected) => {
     render(<AgentSurfaceContext.Provider value={value({ sessionStatus: "running", lastEventType })}>
@@ -340,6 +381,16 @@ describe("AgentPanel", () => {
     expect(screen.getByTestId("agent-reasoning-u1")).not.toHaveTextContent("Worked ·");
   });
 
+  it("says a turn was stopped when the stop left no reply", () => {
+    render(<AgentSurfaceContext.Provider value={value({ messages: [
+      agentMessageFixture({ entry_id: "u1", role: "user", content: "Task" }),
+      agentMessageFixture({ entry_id: "a1", role: "assistant", content: "", stop_reason: "aborted" }),
+    ] })}>
+      <AgentPanel runId="run-a" projectRoot="/proj" />
+    </AgentSurfaceContext.Provider>);
+    expect(screen.getByTestId("agent-turn-stopped")).toHaveTextContent("Stopped");
+  });
+
   it("does not invent zero elapsed time or a final-answer phase for external model requests", () => {
     render(<AgentSurfaceContext.Provider value={value({ sessionStatus: "running", lastEventType: "message_start" })}>
       <AgentPanel runId="run-a" projectRoot="/proj" />
@@ -362,7 +413,7 @@ describe("AgentPanel", () => {
 
     expect(screen.getByTestId("agent-turn-progress")).toHaveTextContent(/Working · 4s/);
     expect(screen.queryByText(/private reasoning is not displayed/i)).not.toBeInTheDocument();
-    expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Working");
+    expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Waiting for the model");
   });
 
   it("shows an actionable provider failure without leaving the turn marked as working", () => {

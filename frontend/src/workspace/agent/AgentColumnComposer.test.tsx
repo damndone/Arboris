@@ -93,8 +93,10 @@ describe("AgentColumnComposer", () => {
     expect(surface.abortTurn).toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "Voice input" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add context" })).not.toBeInTheDocument();
-    expect(screen.getByRole("status")).toHaveTextContent("Working");
-    expect(screen.getByRole("status")).not.toHaveTextContent("Thinking");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    surface.abortTurn.mockClear();
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Ask Agent" }), { key: "Escape" });
+    expect(surface.abortTurn).toHaveBeenCalledTimes(1);
   });
 
   test("a restored running turn blocks Enter and retains Stop", () => {

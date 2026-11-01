@@ -86,11 +86,6 @@
   flex: 1;
 }
 
-.ws-composer__status {
-  font-size: var(--text-small);
-  color: var(--label-secondary);
-}
-
 
 
 .ws-composer__send {
