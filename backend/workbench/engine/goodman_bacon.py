@@ -39,8 +39,8 @@ def goodman_bacon_decompose(frame: pd.DataFrame, *, y: str, entity: str, time: s
     # Goodman-Bacon is defined for balanced panels. Enforce it loudly rather than
     # returning a silently-wrong decomposition on ragged data.
     counts = df.groupby(entity)[time].nunique()
-    period_set_sizes = df.groupby(entity)[time].apply(lambda s: tuple(sorted(s.unique())))
-    if counts.nunique() != 1 or period_set_sizes.nunique() != 1:
+    # Every unit holds all distinct periods exactly when all units hold the same set.
+    if df[time].isna().any() or counts.nunique() != 1 or counts.iloc[0] != df[time].nunique():
         raise ValueError(
             "DID_UNBALANCED_PANEL: Goodman-Bacon decomposition requires a balanced "
             "panel (every unit observed in the same set of periods)."

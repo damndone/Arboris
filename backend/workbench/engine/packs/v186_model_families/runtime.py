@@ -492,8 +492,8 @@ def _survival_curve(
 
 
 def fit_survival(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
-    from statsmodels.duration.hazard_regression import PHReg
     from statsmodels.duration.survfunc import survdiff
+    from ....native_cox import FastPHReg
 
     options = dict(ctx.artifacts.get("_model_options") or {})
     validate_survival_options(options)
@@ -526,7 +526,7 @@ def fit_survival(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
             or (entry >= duration).any()
         ):
             raise ValueError("SURVIVAL_ENTRY_MUST_BE_FINITE_NONNEGATIVE_AND_BEFORE_DURATION")
-    fitted = PHReg(duration, exog, status=status, entry=entry, ties=str(options.get("ties", "breslow"))).fit()
+    fitted = FastPHReg(duration, exog, status=status, entry=entry, ties=str(options.get("ties", "breslow"))).fit()
     names = [str(name) for name in exog.columns]
     coefficient_map = _fit_stats(fitted, names)
     for name, values in coefficient_map.items():
