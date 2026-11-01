@@ -57,7 +57,9 @@ def _canonical_value(value: Any) -> Any:
 ExplorationOperation = Literal[
     "summarize", "summarize_detail", "misstable", "tabulate", "corr", "derive_boolean", "scatter"
 ]
-FilterOperator = Literal["eq", "neq", "lt", "lte", "gt", "gte", "in", "not_in"]
+FilterOperator = Literal["eq", "neq", "lt", "lte", "gt", "gte", "in", "not_in", "between"]
+# Spellings with one meaning; models write them in every round.
+_FILTER_SPELLINGS = {"ne": "neq", "le": "lte", "ge": "gte", "==": "eq", "!=": "neq", "<": "lt", "<=": "lte", ">": "gt", ">=": "gte"}
 
 
 @dataclass(frozen=True)
@@ -71,6 +73,7 @@ class FilterSpec:
     def __post_init__(self) -> None:
         if not isinstance(self.column, str) or not self.column.strip():
             raise StatisticalExplorationValidationError("filter column must be non-empty")
+        object.__setattr__(self, "operator", _FILTER_SPELLINGS.get(self.operator, self.operator))
         if self.operator not in self.OPERATORS:
             raise StatisticalExplorationValidationError(
                 f"filter operator is unsupported: {self.operator}"
@@ -81,6 +84,8 @@ class FilterSpec:
                 raise StatisticalExplorationValidationError(
                     f"filter operator {self.operator} requires a non-empty list value"
                 )
+        if self.operator == "between" and (not isinstance(self.value, (list, tuple)) or len(self.value) != 2):
+            raise StatisticalExplorationValidationError("filter operator between requires [low, high]")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1020,6 +1025,8 @@ def _apply_filters(frame: pd.DataFrame, filters: tuple[FilterSpec, ...]) -> pd.D
                 current = series.gt(item.value)
             elif item.operator == "gte":
                 current = series.ge(item.value)
+            elif item.operator == "between":
+                current = series.ge(item.value[0]) & series.le(item.value[1])
             elif item.operator == "in":
                 current = series.isin(item.value)
             else:
@@ -1035,7 +1042,7 @@ def _apply_filters(frame: pd.DataFrame, filters: tuple[FilterSpec, ...]) -> pd.D
 def _validate_filter_value(series: pd.Series, item: FilterSpec) -> None:
     if not pd.api.types.is_bool_dtype(series):
         return
-    values = item.value if item.operator in {"in", "not_in"} else [item.value]
+    values = item.value if item.operator in {"in", "not_in", "between"} else [item.value]
     if not isinstance(values, (list, tuple)) or any(
         not isinstance(value, bool) and type(value).__name__ != "bool_" for value in values
     ):

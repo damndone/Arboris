@@ -313,15 +313,21 @@ def _kde_values(kde, data: np.ndarray, xs: np.ndarray) -> np.ndarray:
     plot on a 1,000,000-row import. Equal observations contribute equal
     kernels, so summing each distinct value times its count is the same sum
     in another order (measured differences up to about 1e-11 relative on
-    the 1M-row wage file; the plotted curve is the same). Small samples keep scipy's own evaluation.
+    the 1M-row wage file; the plotted curve is the same). Mostly distinct values go into bins a
+    32nd of the bandwidth wide first; the relative error of that is about 1e-4, below a pixel.
+    Small samples keep scipy's own evaluation.
     """
 
     if data.size <= KDE_DIRECT_LIMIT:
         return kde(xs)
+    bandwidth = math.sqrt(float(kde.covariance[0, 0]))
     values, counts = np.unique(data, return_counts=True)
     if values.size > data.size // 4:
-        return kde(xs)  # mostly distinct values: nothing to gain
-    bandwidth = math.sqrt(float(kde.covariance[0, 0]))
+        width = bandwidth / 32
+        low = float(values[0])
+        bins = np.bincount(((data - low) / width).astype(np.int64))
+        occupied = np.flatnonzero(bins)
+        values, counts = low + (occupied + .5) * width, bins[occupied]
     norm = data.size * bandwidth * math.sqrt(2.0 * math.pi)
     out = np.empty(xs.size)
     step = max(1, int(4_000_000 // max(values.size, 1)))
