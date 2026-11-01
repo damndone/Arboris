@@ -1,6 +1,6 @@
 import { AgentUsagePanel } from "./AgentUsagePanel";
 import { AgentPlanPanel } from "./AgentPlanPanel";
-import { Children, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { buildTurns, duration, messageTime } from "./transcript/turns";
 import { MessageActions } from "./transcript/MessageActions";
 import { useAgentSurface } from "./AgentSurfaceContext";
@@ -17,7 +17,8 @@ import "./agent.css";
 import { formatPValue } from "../../format/numbers";
 import { AgentApprovalBar } from "./AgentApprovalBar";
 import { AgentProposalReceipt, receiptsByTurn } from "./AgentProposalReceipt";
-import { activeToolActivityLabel, observableActivity, toolStep, type ToolStep } from "./toolActivity";
+import { activeToolActivityLabel, observableActivity, toolStep } from "./toolActivity";
+import { ActivityLog, ToolStepRow } from "./transcript/ActivityLog";
 
 function roleMarker(role: string): string {
   if (role === "user") return "❯";
@@ -246,22 +247,6 @@ function CompactionMarker({ message }: { message: AgentMessage }) {
   );
 }
 
-/** A step of the work: what it did and how it ended; its sources open from the row. */
-function ToolStepRow({ step, children }: { step: ToolStep; children: ReactNode }) {
-  const row = (
-    <span className={`wb-agent-step wb-agent-step--${step.state}`}>
-      <span className="wb-agent-step__mark" aria-hidden="true">{step.state === "failed" ? "✗" : step.state === "waiting" ? "…" : "✓"}</span>
-      <span>{step.title}{step.detail && <span className="wb-agent-step__detail"> — {step.detail}</span>}</span>
-    </span>
-  );
-  const hasMore = Children.toArray(children).length > 0;
-  return (
-    <div className="wb-agent-terminal-content">
-      {hasMore ? <details className="wb-agent-tool-details"><summary>{row}</summary>{children}</details> : row}
-    </div>
-  );
-}
-
 export function workSummary(steps: number, drafts: number): string {
   const parts = [];
   if (steps > 0) parts.push(`${steps} ${steps === 1 ? "step" : "steps"}`);
@@ -419,7 +404,7 @@ export function AgentPanel({
           {roleMarker(message.role)}
         </span>
         {message.role === "tool" ? (
-          <ToolStepRow step={toolStep(toolStatusLine(message.content, message.name))}>
+          <ToolStepRow step={toolStep(toolStatusLine(message.content, message.name), message.activity)} content={message.content}>
             {messageNavigation}
             {messageActions}
           </ToolStepRow>
@@ -450,7 +435,7 @@ export function AgentPanel({
             {message.content}
           </span>
         )}
-        {message.role !== "tool" && <>{messageNavigation}{messageActions}</>}
+        {message.role !== "tool" && message.stop_reason !== "tool_calls" && <>{messageNavigation}{messageActions}</>}
       </div>
     );
   };
@@ -536,7 +521,7 @@ export function AgentPanel({
                     {turn.seconds !== null && <span>{duration(turn.seconds)}</span>}
                   </summary>
                   <div className="wb-agent-reasoning-content">
-                    {turn.steps.map(renderTranscriptMessage)}
+                    <ActivityLog steps={turn.steps} live={live} render={renderTranscriptMessage} />
                     {turn.drafts.map(renderTranscriptMessage)}
                   </div>
                 </details>

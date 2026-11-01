@@ -74,18 +74,32 @@ export function toolTitle(toolId: string): string {
   return toolId.startsWith("inspect_") ? `Read ${words}` : words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-export type ToolStep = { title: string; state: "done" | "failed" | "waiting"; detail: string };
+export type ToolStep = {
+  title: string;
+  state: "done" | "failed" | "waiting";
+  detail: string;
+  /** What the call was about, from its arguments. */
+  target: string | null;
+  seconds: number | null;
+};
+
+/** With a target the verb is enough: "Ran Frequency table of a, b". */
+function stepTitle(toolId: string, state: ToolStep["state"], target: string | null): string {
+  if (toolId !== "run_operation" || !target) return toolTitle(toolId);
+  return state === "failed" ? "Tried" : state === "waiting" ? "Proposed" : "Ran";
+}
 
 /** One readable step from the receipt's status line; an unparsed line stays visible as the detail. */
-export function toolStep(statusLine: string): ToolStep {
+export function toolStep(statusLine: string, activity?: { target: string | null; seconds: number | null }): ToolStep {
+  const target = activity?.target ?? null;
+  const seconds = activity?.seconds ?? null;
   const match = /^(\S+) (✓|✗) ?([\s\S]*)$/.exec(statusLine);
-  if (!match) return { title: "Step", state: "done", detail: statusLine };
+  if (!match) return { title: "Step", state: "done", detail: statusLine, target, seconds };
   const [, toolId, mark, rest] = match;
-  const title = toolTitle(toolId);
-  if (mark === "✗") return { title, state: "failed", detail: rest.replace(/^(\w*Error|failed) — /, "") };
-  if (rest.startsWith("proposal ready")) return { title, state: "waiting", detail: "Waiting for your confirmation" };
+  if (mark === "✗") return { title: stepTitle(toolId, "failed", target), state: "failed", detail: rest.replace(/^(\w*Error|failed) — /, ""), target, seconds };
+  if (rest.startsWith("proposal ready")) return { title: stepTitle(toolId, "waiting", target), state: "waiting", detail: "Waiting for your confirmation", target, seconds };
   const detail = rest === "ok" ? "" : rest.replace(/^read-only analysis ran without confirmation \(recorded\)( · )?/, "");
-  return { title, state: "done", detail };
+  return { title: stepTitle(toolId, "done", target), state: "done", detail, target, seconds };
 }
 
 export function observableActivity(eventType: string | null): string {

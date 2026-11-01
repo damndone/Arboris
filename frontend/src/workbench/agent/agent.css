@@ -678,6 +678,34 @@
 .wb-agent-step--failed .wb-agent-step__mark { color: var(--status-caution-fg); }
 .wb-agent-step--waiting .wb-agent-step__mark { color: var(--tint); }
 .wb-agent-step__detail { color: var(--label-tertiary); overflow-wrap: anywhere; }
+.wb-agent-step { width: 100%; }
+.wb-agent-step__text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.wb-agent-step__title { color: var(--label); font-weight: 500; }
+.wb-agent-step__target { color: var(--label-secondary); }
+.wb-agent-step__time { flex: 0 0 auto; color: var(--label-tertiary); font-variant-numeric: tabular-nums; }
+.agt-explored > summary { cursor: pointer; list-style: none; }
+.agt-explored > summary::-webkit-details-marker { display: none; }
+.agt-explored > summary:focus-visible { outline: 2px solid var(--tint); border-radius: 3px; }
+.agt-explored[open] > .wb-agent-terminal-line { padding-left: 14px; }
+.agt-result {
+  max-height: 320px;
+  margin: 4px 0 6px 14px;
+  padding: 6px 8px;
+  overflow: auto;
+  border-left: 2px solid var(--separator);
+  color: var(--label-secondary);
+  font: var(--text-caption) / 1.45 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.agt-result__more {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--tint);
+  font: inherit;
+  cursor: pointer;
+}
 .wb-agent-work-count { color: var(--label-tertiary); font-weight: 400; }
 
 .wb-agent-tool-details { min-width: 0; }
@@ -1285,7 +1313,7 @@
 .wb-agent-terminal-line[data-role="assistant"] > .wb-agent-terminal-marker { display: none; }
 .wb-context-ring-left { margin-left: 4px; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--label-secondary); }
 .wb-context-ring[data-level="danger"] .wb-context-ring-left { color: var(--status-caution-fg); }
-.wb-agent-thinking { margin: 0 0 4px; color: var(--label-tertiary); }
+.wb-agent-thinking { margin: 0; color: var(--label-tertiary); }
 .wb-agent-thinking > summary { width: fit-content; cursor: pointer; font-style: italic; list-style: none; }
 .wb-agent-thinking > summary::-webkit-details-marker { display: none; }
 .wb-agent-thinking > summary::after { content: " ›"; font-style: normal; }

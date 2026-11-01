@@ -3319,6 +3319,7 @@ export interface components {
         };
         /** AgentMessage */
         AgentMessage: {
+            activity?: components["schemas"]["AgentToolActivity"];
             /** At */
             at: string;
             /** Attachments */
@@ -3600,6 +3601,16 @@ export interface components {
         AgentSteerRequest: {
             /** Text */
             text: string;
+        };
+        /**
+         * AgentToolActivity
+         * @description What a tool step was about and how long the tool took; absent when unknown.
+         */
+        AgentToolActivity: {
+            /** Seconds */
+            seconds: number | null;
+            /** Target */
+            target: string | null;
         };
         /** AgentTurn */
         AgentTurn: {

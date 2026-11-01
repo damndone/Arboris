@@ -207,6 +207,13 @@ class AgentContextUsage(TypedDict):
     compact_at_tokens: int
 
 
+class AgentToolActivity(TypedDict):
+    """What a tool step was about and how long the tool took; absent when unknown."""
+
+    target: str | None
+    seconds: float | None
+
+
 class AgentMessage(TypedDict):
     entry_id: str
     #: When the entry was written (UTC, ISO 8601).
@@ -221,6 +228,7 @@ class AgentMessage(TypedDict):
     numeric_check: NotRequired[NumericCheckUnverified | NumericCheckFailed]
     navigation: list[NavigationRefView]
     compaction: NotRequired[AgentCompactionView]
+    activity: NotRequired[AgentToolActivity]
 
 
 class AgentSession(TypedDict):

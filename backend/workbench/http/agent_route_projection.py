@@ -1,5 +1,6 @@
 """agent route projection: extracted HTTP responsibility."""
 from __future__ import annotations
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from ..agent.compaction import CompactionPolicy, estimate_messages_tokens, estimate_text_tokens
@@ -8,7 +9,15 @@ from ..agent.navigation import AgentNavigationProjector
 from ..agent.proposals import ProposalStore
 from ..agent.session import JsonlSessionRepository
 from ..agent.proposal_text import proposal_lines
+from ..agent.tool_activity import describe_tool_call
 from ..services.dataset_view import run_labels
+
+def _seconds_between(start: Any, end: str) -> float | None:
+    try:
+        return round((datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds(), 1)
+    except (TypeError, ValueError):
+        return None
+
 
 def _messages(repository: JsonlSessionRepository, session_id: str) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
@@ -19,7 +28,12 @@ def _messages(repository: JsonlSessionRepository, session_id: str) -> list[dict[
         links = projector.entry_links(session_id, [entry for entry in branch if entry.entry_type == "message"])
     except (KeyError, ValueError):
         links = {}
+    calls: dict[str, Any] = {}  # tool_call_id -> the call, for describing its result
+    started: dict[str, Any] = {}  # tool_call_id -> when the tool began
     for entry in branch:
+        if entry.entry_type == "tool_intent" and isinstance(entry.payload.get("tool_call"), dict):
+            started[str(entry.payload["tool_call"].get("tool_call_id"))] = entry.created_at
+            continue
         if entry.entry_type == "compaction" and isinstance(entry.payload.get("summary"), str):
             result.append({
                 "entry_id": entry.entry_id,
@@ -59,6 +73,15 @@ def _messages(repository: JsonlSessionRepository, session_id: str) -> list[dict[
             "stop_reason": entry.payload.get("stop_reason"),
             "error": entry.payload.get("error"),
         }
+        for call in entry.payload.get("tool_calls") or ():
+            if isinstance(call, dict):
+                calls[str(call.get("tool_call_id"))] = call
+        if role == "tool":
+            call_id = str(entry.payload.get("tool_call_id"))
+            message["activity"] = {
+                "target": describe_tool_call(str(entry.payload.get("name")), (calls.get(call_id) or {}).get("arguments")),
+                "seconds": _seconds_between(started.get(call_id), entry.created_at),
+            }
         if role == "user" and attachments:
             message["attachments"] = attachments
             attachments = []
