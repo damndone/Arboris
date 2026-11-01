@@ -72,6 +72,14 @@ def test_values_the_native_path_does_not_take_use_the_reference(q):
     assert np.array_equal(native_studentized_range.tukey_pvalue(3, 50.0, q), expected, equal_nan=True)
 
 
+def test_a_zero_range_is_exactly_scipys_value():
+    _built()
+    q = np.array([0.0, 1.0, 0.0, 2.5])
+    assert native_studentized_range.tukey_pvalue(3, 50.0, q).tobytes() == studentized_range.sf(q, 3, 50.0).tobytes()
+    q = np.zeros(2)
+    assert native_studentized_range.tukey_pvalue(3, 50.0, q).tobytes() == studentized_range.sf(q, 3, 50.0).tobytes()
+
+
 def test_large_df_uses_the_reference_asymptotic_form():
     q = np.array([1.0, 3.0])
     assert native_studentized_range.tukey_pvalue(3, 200000.0, q).tobytes() == studentized_range.sf(q, 3, 200000.0).tobytes()

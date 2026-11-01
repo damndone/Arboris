@@ -52,13 +52,16 @@ def _native():
 
 
 def tukey_pvalue(k, df, q):
-    """statsmodels' get_tukey_pvalue. Anything but positive finite q uses the reference."""
+    """statsmodels' get_tukey_pvalue. q of 0 is the support's edge, where SciPy returns exactly 1."""
     module = _native()
     values = np.asarray(q, dtype=np.float64)
     if (module is None or values.ndim != 1 or not k > 1 or not 0 < df < 100000
-            or not np.all(np.isfinite(values) & (values > 0))):
+            or not np.all(np.isfinite(values) & (values >= 0))):
         return studentized_range.sf(q, k, df)
-    return 1.0 - _cdf(module, np.ascontiguousarray(values), float(k), float(df))
+    inside = values > 0
+    result = np.ones(values.shape)
+    result[inside] = 1.0 - _cdf(module, np.ascontiguousarray(values[inside]), float(k), float(df))
+    return result
 
 
 def accelerate_statsmodels_tukey() -> None:
