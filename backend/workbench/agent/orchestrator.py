@@ -659,7 +659,7 @@ class WorkbenchOrchestrator(OrchestrationWorkflows, OrchestrationProposals, Orch
         agent.research_review_context = lambda candidate: build_context(
             getattr(self.context_provider, "project_root", self.repository.root.parent),
             self._bound_plan(session_id), mode=self.execution_mode, candidate=candidate,
-            config=getattr(agent.adapter, "config", None))
+            config=getattr(agent.adapter, "config", None), session_id=session_id)
         def restore_core_phase(checkpoint):
             if checkpoint.get("kind") == "research_review/v1":
                 from .research_review import restore_phase as restore_review
@@ -672,7 +672,7 @@ class WorkbenchOrchestrator(OrchestrationWorkflows, OrchestrationProposals, Orch
         from .delivery import delivery_check
 
         project_root = getattr(self.context_provider, "project_root", self.repository.root.parent)
-        return delivery_check(project_root, self._bound_plan(session_id), suggest=suggest)
+        return delivery_check(project_root, self._bound_plan(session_id), suggest=suggest, session_id=session_id)
 
     def _bind_task_requirements(self, session_id, plan):
         from .task_requirements import RequirementBinder

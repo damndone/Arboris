@@ -798,7 +798,55 @@ _DIAGNOSTIC_TYPES = frozenset({'model_diagnostic', 'lmm_analysis_evidence', 'ana
 DERIVE_RUN_LIMIT = 12
 
 
-def derive_evidence(project_root, contract, evidence, *, _products=None):
+def _session_result_refs(project_root, session_id):
+    """What this conversation's completed operations produced, newest first; every ref is still verified."""
+    from .operation_records import OperationRecordStore
+    store = OperationRecordStore(Path(project_root) / 'workbench', create=False)
+    rows = []
+    for path in store.records_dir.glob('oprec_*.jsonl'):
+        try:
+            record = store.get(path.stem)
+        except (OSError, ValueError, KeyError, TypeError):  # An unreadable record proves nothing.
+            continue
+        if record.agent_session_id == session_id and record.status == 'completed':
+            rows.append(record)
+    refs = {}
+    for record in sorted(rows, key=lambda item: item.created_at, reverse=True):
+        for item in record.outputs.get('post_estimation_results') or ():
+            if isinstance(item, dict) and item.get('run_id') and item.get('artifact_id'):
+                refs[(item['run_id'], item['artifact_id'])] = None
+        for item in record.outputs.get('artifact_ids') or ():
+            run, _, name = str(item).rpartition(':')
+            run = run or record.target.get('run_id')
+            if run and name:
+                refs[(run, name)] = None
+    return [{'run_id': run, 'artifact_id': name} for run, name in refs]
+
+
+def _bind_question_results(project_root, contract, given, notes, products, session_id):
+    """A focused question names no primary fit, so nothing here is a scientific choice.
+
+    A result the Agent named stays the Agent's and is judged as it stands. With none named, what
+    this conversation computed from this source answers "is this tied to a computed result"; it
+    says nothing about the method or the number, which numeric grounding checks separately.
+    """
+    if not session_id or given.get('results'):
+        return
+    source = products.load(contract['source'])
+    if source is None or source.sha256 != contract['source'].get('sha256'):
+        return
+    bound = []
+    for ref in _session_result_refs(project_root, session_id):
+        artifact = products.load(ref)
+        if (computed_result(products, ref, artifact)
+                and any(item.sha256 == source.sha256 for item in products.ancestors(ref))):
+            bound.append(ref)
+    if bound:
+        given['results'] = bound[:24]
+        notes['bound_by_workbench'].append('results')
+
+
+def derive_evidence(project_root, contract, evidence, *, _products=None, session_id=None):
     """Normalize the Agent's evidence and bind, from this source's own products, what it left out.
 
     In the paid v1.9.1 round (candidate-small-20261021) every Ask task stalled
@@ -821,9 +869,12 @@ def derive_evidence(project_root, contract, evidence, *, _products=None):
     """
     given = dict(evidence or {})
     notes = {'bound_by_workbench': [], 'dropped': [], 'primary_candidates': {}}
-    if not contract or contract.get('scope') == 'question':
+    if not contract:
         return given, notes
     products = _products if _products is not None else _Products(project_root)
+    if contract.get('scope') == 'question':
+        _bind_question_results(project_root, contract, given, notes, products, session_id)
+        return given, notes
     source = products.load(contract['source'])
     if source is None or source.sha256 != contract['source'].get('sha256'):
         return given, notes

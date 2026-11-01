@@ -228,6 +228,99 @@ def test_no_contract_does_not_silently_certify_a_completion_claim(tmp_path):
     assert 'Partially complete' in answer and 'dataset source' in answer
 
 
+def capability_result(project, name='evidence', *, inputs=('data',), error=None, run='q'):
+    payload = {'schema_version': 'workbench.workflow.capability/v1', 'result_sha256': 'x',
+               'result': {'operation_id': 'test.evidence', 'result': {'results': [{'statistic': 2.0}]},
+                          **({'error': error} if error else {})}}
+    return artifact(project, run, name, 'workflow_capability_result', payload, list(inputs))[0]
+
+
+def operation_record(project, session, *, outputs, target=None, status='completed', record='oprec_a'):
+    root = project / 'workbench' / 'operation-records'
+    root.mkdir(parents=True, exist_ok=True)
+    row = {'record_type': 'state', 'record_id': record, 'operation_id': 'operation.multi_step', 'operation_version': 'v1', 'proposal_id': 'p',
+           'proposal_revision': 1, 'proposal_fingerprint': 'f', 'agent_session_id': session, 'chain_id': 'c',
+           'target': target or {}, 'actor_type': 'user', 'status': status, 'outputs': outputs,
+           'created_at': '2026-11-01T00:00:00+00:00', 'updated_at': '2026-11-01T00:00:00+00:00'}
+    (root / f'{record}.jsonl').write_text(json.dumps(row) + '\n', encoding='utf-8')
+
+
+def question_contract(project):
+    source, digest = artifact(project, 'q', 'data', 'processed_data', {'fixture': 'table'})
+    return {'scope': 'question', 'playbooks': [], 'source': {**source, 'sha256': digest}}
+
+
+def checked_question(project, contract, evidence=None, *, session='s1'):
+    derived, notes = api().derive_evidence(project, contract, evidence, session_id=session)
+    return api().evaluate(project, contract, derived), notes
+
+
+def test_a_capability_result_is_a_computed_result_for_a_question(tmp_path):
+    contract = question_contract(tmp_path)
+    result = capability_result(tmp_path)
+    assert api().evaluate(tmp_path, contract, {'results': [result]})['status'] == 'requirements_met'
+
+
+def test_a_failed_capability_result_does_not_answer_a_question(tmp_path):
+    contract = question_contract(tmp_path)
+    result = capability_result(tmp_path, error='singular matrix')
+    assert api().evaluate(tmp_path, contract, {'results': [result]})['missing'] == ['question:computed_source_bound_result']
+
+
+def test_a_question_binds_what_this_conversation_computed_from_its_source(tmp_path):
+    contract = question_contract(tmp_path)
+    result = capability_result(tmp_path)
+    operation_record(tmp_path, 's1', outputs={'post_estimation_results': [{**result, 'artifact_type': 'workflow_capability_result'}]})
+    check, notes = checked_question(tmp_path, contract)
+    assert check['status'] == 'requirements_met' and 'results' in notes['bound_by_workbench']
+
+
+def test_a_question_binds_a_step_result_named_only_by_its_id(tmp_path):
+    contract = question_contract(tmp_path)
+    artifact(tmp_path, 'q', 'summary', 'statistical_exploration', {
+        'schema_version': 'statistical-exploration.v1', 'result': {'rows': [{'count': 7}]}}, ['data'])
+    operation_record(tmp_path, 's1', outputs={'artifact_ids': ['summary']}, target={'run_id': 'q'})
+    assert checked_question(tmp_path, contract)[0]['status'] == 'requirements_met'
+
+
+@pytest.mark.parametrize('session,status', [('another', 'completed'), ('s1', 'failed')])
+def test_a_question_does_not_bind_another_conversation_or_a_failed_operation(tmp_path, session, status):
+    contract = question_contract(tmp_path)
+    result = capability_result(tmp_path)
+    operation_record(tmp_path, session, status=status, outputs={'post_estimation_results': [result]})
+    assert checked_question(tmp_path, contract)[0]['missing'] == ['question:computed_source_bound_result']
+
+
+def test_a_question_does_not_bind_a_result_from_another_dataset(tmp_path):
+    contract = question_contract(tmp_path)
+    artifact(tmp_path, 'q', 'other', 'processed_data', {'fixture': 'different'})
+    result = capability_result(tmp_path, inputs=('other',))
+    operation_record(tmp_path, 's1', outputs={'post_estimation_results': [result]})
+    assert checked_question(tmp_path, contract)[0]['missing'] == ['question:computed_source_bound_result']
+
+
+def test_a_question_keeps_a_named_result_that_fails_rather_than_replacing_it(tmp_path):
+    contract = question_contract(tmp_path)
+    good = capability_result(tmp_path)
+    bad = capability_result(tmp_path, 'failed', error='singular matrix')
+    operation_record(tmp_path, 's1', outputs={'post_estimation_results': [good]})
+    assert checked_question(tmp_path, contract, {'results': [bad]})[0]['missing'] == ['question:computed_source_bound_result']
+
+
+def test_a_bound_result_does_not_stand_in_for_a_causal_target(tmp_path):
+    contract = {**question_contract(tmp_path), 'target': {'estimand': 'ATE', 'outcome': 'y', 'treatment': 't'}}
+    result = capability_result(tmp_path)
+    operation_record(tmp_path, 's1', outputs={'post_estimation_results': [result]})
+    assert 'target:computed_estimand_not_bound' in checked_question(tmp_path, contract)[0]['missing']
+
+
+def test_a_question_without_a_session_binds_nothing(tmp_path):
+    contract = question_contract(tmp_path)
+    result = capability_result(tmp_path)
+    operation_record(tmp_path, 's1', outputs={'post_estimation_results': [result]})
+    assert checked_question(tmp_path, contract, session=None)[0]['missing'] == ['question:computed_source_bound_result']
+
+
 def test_focused_question_verifies_its_result_without_an_unrequested_model(tmp_path):
     source, digest = artifact(tmp_path, 'q', 'data', 'processed_data', {'fixture': 'category table'})
     result, _ = artifact(tmp_path, 'q', 'summary', 'statistical_exploration', {

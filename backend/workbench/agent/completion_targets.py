@@ -28,6 +28,11 @@ def computed_result(products, ref, artifact):
         return (value.get('schema_version') == 'statistical-exploration.v1'
                 and isinstance(result, dict) and bool(result) and not value.get('error')
                 and not result.get('error') and result.get('status') in {None, 'completed'})
+    if artifact.artifact_type == 'workflow_capability_result':
+        result = value.get('result')
+        return (value.get('schema_version') == 'workbench.workflow.capability/v1'
+                and isinstance(result, dict) and bool(result) and not result.get('error')
+                and result.get('status') in {None, 'completed'})
     if artifact.artifact_type == 'p7_analysis':
         result = value.get('result')
         return (value.get('schema_version') == 'workbench.workflow.p7-pack/v1'

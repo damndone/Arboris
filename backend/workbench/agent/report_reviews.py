@@ -37,7 +37,7 @@ def collect_review(root, target, options):
     if inputs and 'task_requirements' in inputs:
         current_plan = PlanStore(repository.root).current(options['session_id'])
         if current_plan is not None:
-            current = delivery_check(root, current_plan)
+            current = delivery_check(root, current_plan, session_id=options['session_id'])
             requirements = RequirementBinder(repository).bind(options['session_id'], current_plan.task_requirements)
             current_basis = review_plan_basis_sha256(question=current_plan.question,
                 criteria=current_plan.criteria, completion=current_plan.completion)

@@ -100,6 +100,9 @@ def _computed_summary(payload):
     """Only explicitly supported aggregate lists may cross the review boundary."""
     summary = _summary(payload)
     result = payload.get('result', {})
+    if payload.get('schema_version') == 'workbench.workflow.capability/v1':
+        # Its tests are a list, omitted by _summary; no list form is supported here yet.
+        return summary, False
     if result.get('operation') == 'corr':
         return _correlation_summary(result, summary)
     if result.get('group_by') is not None:
@@ -136,11 +139,11 @@ def _computed_summary(payload):
     return summary, complete
 
 
-def build_context(root, plan, *, mode, candidate, config):
+def build_context(root, plan, *, mode, candidate, config, session_id=None):
     from .completion_targets import computed_result
     from .delivery import delivery_state
     # The reviewer judges the evidence the completion gate judged.
-    check, evidence = delivery_state(root, plan)
+    check, evidence = delivery_state(root, plan, session_id=session_id)
     policy = load_policy(root)
     permitted = config is not None and 'model_result' in policy.allowed_classes(
         provider_id=config.provider_id, locality=config.data_location)
@@ -159,7 +162,7 @@ def build_context(root, plan, *, mode, candidate, config):
     refs = [(role, ref) for role in ['models', 'sensitivity', 'results'] for ref in (evidence or {}).get(role, [])]
     for role, ref in refs:
         artifact = products.load(ref)
-        if role == 'results' and artifact is not None and artifact.artifact_type in {'statistical_exploration', 'p7_analysis'}:
+        if role == 'results' and artifact is not None and artifact.artifact_type in {'statistical_exploration', 'p7_analysis', 'workflow_capability_result'}:
             if (not computed_result(products, ref, artifact) or packet['source'] is None
                     or not any(a.sha256 == packet['source']['sha256'] for a in products.ancestors(ref))):
                 complete = False

@@ -120,7 +120,7 @@ def outcome_extras(project_root: Path, session_id: str, record: Any) -> dict[str
             changed = [step.step_id for old, step in zip(before.steps, after.steps) if old.status != step.status]
             if changed:
                 extras["plan_steps_marked"] = {"steps": changed, "status": "done" if record.status == "completed" else "failed"}
-        digest = delivery_digest(delivery_check(project_root, store.current(session_id)))
+        digest = delivery_digest(delivery_check(project_root, store.current(session_id), session_id=session_id))
         if digest:
             extras["delivery"] = digest
     except (plan_module.PlanError, OSError, ValueError, KeyError):

@@ -22,11 +22,11 @@ def review_plan_basis_sha256(*, question, criteria, completion):
     return sha256_canonical({'question': question, 'criteria': list(criteria), 'completion': completion})
 
 
-def delivery_check(project_root, plan, *, suggest=False):
-    return delivery_state(project_root, plan, suggest=suggest)[0]
+def delivery_check(project_root, plan, *, suggest=False, session_id=None):
+    return delivery_state(project_root, plan, suggest=suggest, session_id=session_id)[0]
 
 
-def delivery_state(project_root, plan, *, suggest=False):
+def delivery_state(project_root, plan, *, suggest=False, session_id=None):
     """The check and its selected references share one bounded product cache."""
     from .completion import _Products, derive_evidence, evaluate
     from .task_requirements import enforce
@@ -35,7 +35,8 @@ def delivery_state(project_root, plan, *, suggest=False):
 
     products = _Products(project_root)
     evidence, bound = derive_evidence(project_root, plan.completion if plan else None,
-                                      plan.completion_evidence if plan else None, _products=products)
+                                      plan.completion_evidence if plan else None, _products=products,
+                                      session_id=session_id)
     result = evaluate(project_root, plan.completion if plan else None, evidence, suggest=suggest, options=True, _products=products)
     if plan is not None:
         result = enforce(result, plan.task_requirements)
