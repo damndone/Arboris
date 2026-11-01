@@ -149,6 +149,12 @@ def _json_safe(value: Any) -> Any:
     if isinstance(value, np.generic):
         return _json_safe(value.item())
     if isinstance(value, np.ndarray):
+        if value.ndim == 1 and value.dtype.kind in "fiub":
+            # Numeric arrays need no walk per item; a 100,000-row residual column spent 3 s here.
+            items = value.tolist()
+            if value.dtype.kind != "f" or np.isfinite(value).all():
+                return items
+            return [item if np.isfinite(item) else None for item in items]
         return [_json_safe(item) for item in value.tolist()]
     if isinstance(value, pd.Series):
         return [_json_safe(item) for item in value.tolist()]
@@ -449,6 +455,17 @@ def fit_multinomial(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
     return "multinomial_logit_1", primary, None
 
 
+def _at_risk_counts(points: np.ndarray, duration: np.ndarray, entry: np.ndarray | None) -> np.ndarray:
+    """How many rows are at risk at each time, from sorted times rather than a scan of every row per time.
+
+    Entry precedes duration (validated by fit_survival), so whoever ended before a time had entered by it.
+    """
+    ended_before = np.searchsorted(np.sort(duration), points, side="left")
+    if entry is None:
+        return len(duration) - ended_before
+    return np.searchsorted(np.sort(entry), points, side="right") - ended_before
+
+
 def _survival_curve(
     time: np.ndarray,
     status: np.ndarray,
@@ -465,11 +482,12 @@ def _survival_curve(
     for label, mask in groups:
         group_entry = entry[mask] if entry is not None else None
         curve = SurvfuncRight(time[mask], status[mask], entry=group_entry)
-        for index, point in enumerate(np.asarray(curve.surv_times)):
-            at_risk = (time[mask] >= point)
-            if group_entry is not None:
-                at_risk &= group_entry <= point
-            curves.append({"group": label, "time": _json_safe(point), "survival": _json_safe(np.asarray(curve.surv_prob)[index]), "n_at_risk": int(np.sum(at_risk))})
+        points = np.asarray(curve.surv_times)
+        curves.extend(
+            {"group": label, "time": _json_safe(point), "survival": _json_safe(probability), "n_at_risk": at_risk}
+            for point, probability, at_risk in zip(
+                points.tolist(), np.asarray(curve.surv_prob).tolist(), _at_risk_counts(points, time[mask], group_entry).tolist(), strict=True)
+        )
     return curves
 
 
@@ -513,18 +531,17 @@ def fit_survival(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
     coefficient_map = _fit_stats(fitted, names)
     for name, values in coefficient_map.items():
         values["hazard_ratio"] = _json_safe(np.exp(float(values["estimate"]))) if values["estimate"] is not None else None
-    event_times = sorted(set(float(value) for value in duration[status == 1]))
-    risk_set = []
-    for point in event_times:
-        at_risk_mask = duration >= point
-        if entry is not None:
-            at_risk_mask &= entry <= point
-        risk_set.append({
-            "time": _json_safe(point),
-            "at_risk": int(np.sum(at_risk_mask)),
-            "events": int(np.sum((duration == point) & (status == 1))),
-            "censored": int(np.sum((duration == point) & (status == 0))),
-        })
+    event_times = np.unique(duration[status == 1])
+    events_sorted, censored_sorted = np.sort(duration[status == 1]), np.sort(duration[status == 0])
+    risk_set = [
+        {"time": point, "at_risk": at_risk, "events": events, "censored": censored}
+        for point, at_risk, events, censored in zip(
+            event_times.tolist(),
+            _at_risk_counts(event_times, duration, entry).tolist(),
+            (np.searchsorted(events_sorted, event_times, "right") - np.searchsorted(events_sorted, event_times, "left")).tolist(),
+            (np.searchsorted(censored_sorted, event_times, "right") - np.searchsorted(censored_sorted, event_times, "left")).tolist(),
+            strict=True)
+    ]
     log_rank: dict[str, Any] = {"status": "not_requested"}
     if group is not None and len(np.unique(group)) == 2:
         chisq, pvalue = survdiff(duration, status, group, entry=entry)
