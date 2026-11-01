@@ -125,7 +125,10 @@ function CompactAgentComposer({
             placeholder="Ask about the current analysis"
             onChange={(event) => agent.setPrompt(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              if (event.key === "Escape" && agentTurnActive(agent) && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                void agent.abortTurn();
+              } else if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 submitCompactPrompt();
               }
@@ -262,7 +265,10 @@ function AgentComposerContent({
           placeholder="Ask about the current analysis or request a typed change and rerun"
           onChange={(event) => setPrompt(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+            if (event.key === "Escape" && agentTurnActive(agent) && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              void abortTurn();
+            } else if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();
               submit();
             }
@@ -343,7 +349,7 @@ function AgentComposerContent({
             <button
               type="button"
               aria-label="Stop Agent"
-              title="Stop the current Agent request"
+              title="Stop (Esc)"
               className="wb-agent-stop"
               onClick={() => void abortTurn()}
             >

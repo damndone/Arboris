@@ -1364,3 +1364,6 @@ a.wb-agent-attachment-file:hover { color: var(--label); }
 .wb-file-viewer__image { display: flex; flex: 1; align-items: center; justify-content: center; overflow: auto; min-height: 0; padding: var(--space-3); background: var(--bg-canvas); }
 .wb-file-viewer__image img { max-width: 100%; max-height: 100%; }
 .wb-file-viewer__text { flex: 1; overflow: auto; min-height: 0; margin: 0; padding: var(--space-3); background: var(--bg-canvas); color: var(--label); font-family: var(--font-mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.agt-plan { list-style: none; margin: 4px 0 2px; padding: 0 0 0 18px; color: var(--label-secondary); }
+.agt-plan li[data-status="done"] { color: var(--label-tertiary); }

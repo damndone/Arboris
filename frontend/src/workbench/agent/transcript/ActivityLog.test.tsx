@@ -1,8 +1,8 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { AgentMessage } from "../agentTypes";
-import { toolStep } from "../toolActivity";
-import { ActivityLog, ToolStepRow, activityItems, resultLines } from "./ActivityLog";
+import { activeToolActivityLabel, toolStep, updateActiveToolCalls } from "../toolActivity";
+import { ActivityLog, ToolStepRow, activityItems, planSteps, resultLines } from "./ActivityLog";
 
 const tool = (id: string, name: string, content = '{"ok": true, "output": {}}'): AgentMessage => ({
   entry_id: id, at: "2026-11-01T00:00:00Z", role: "tool", content, name, stop_reason: null, error: null, navigation: [],
@@ -60,5 +60,38 @@ describe("results", () => {
   it("says Exploring while the turn runs", () => {
     render(<ActivityLog live steps={[tool("a", "inspect_data_schema"), tool("b", "read_reports")]} render={(m) => <div key={m.entry_id}>{m.entry_id}</div>} />);
     expect(screen.getByTestId("agent-explored")).toHaveTextContent("Exploring");
+  });
+});
+
+describe("the plan a step saved", () => {
+  const saved = JSON.stringify({ ok: true, output: { plan: { steps: [
+    { title: "Summarize AQI", status: "done" }, { title: "Compare groups", status: "pending" },
+  ] } } });
+
+  it("reads the steps of update_plan", () => {
+    expect(planSteps(saved).map(step => step.title)).toEqual(["Summarize AQI", "Compare groups"]);
+    expect(planSteps('{"ok": true, "output": {}}')).toEqual([]);
+    expect(planSteps("not json")).toEqual([]);
+    expect(planSteps(undefined)).toEqual([]);
+  });
+
+  it("shows them as a checklist without opening the row", () => {
+    render(<ToolStepRow step={toolStep("update_plan ✓ ok")} content={saved} />);
+    const list = screen.getByTestId("agent-plan-steps");
+    expect(list).toHaveTextContent("✔ Summarize AQI");
+    expect(list).toHaveTextContent("□ Compare groups");
+  });
+});
+
+describe("the step in progress", () => {
+  const started = (tool_id: string, target?: string) => updateActiveToolCalls([], [{
+    event_type: "tool_execution_start", session_id: "s", command_id: "c",
+    payload: { tool_call_id: "t", tool_id, target },
+  } as never]);
+
+  it("says what it is doing, on what", () => {
+    expect(activeToolActivityLabel(started("run_operation", "Paired t-test of a, b"))).toBe("Running Paired t-test of a, b");
+    expect(activeToolActivityLabel(started("inspect_data_schema"))).toBe("Reading data schema");
+    expect(activeToolActivityLabel(started("calculate", "a / b"))).toBe("Calculating a / b");
   });
 });

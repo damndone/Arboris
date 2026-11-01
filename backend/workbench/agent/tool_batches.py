@@ -7,6 +7,7 @@ import json
 from .recovery import record_failure
 from .tools import ToolRegistry, ToolResult
 from .turn_journal import invocation_id
+from .tool_activity import describe_tool_call
 
 READ_CONCURRENCY = 4
 
@@ -18,6 +19,7 @@ def can_parallelize(core, calls):
 def _start(core, call):
     core.events.emit(core.session_id, 'tool_execution_start', {
         'tool_call_id':str(call.get('tool_call_id','')), 'tool_id':str(call.get('tool_id','')),
+        'target':describe_tool_call(str(call.get('tool_id','')), call.get('arguments')),
     }, command_id=core._active_command_id)
 
 

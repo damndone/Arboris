@@ -74,9 +74,9 @@ describe("AgentComposer", () => {
       <AgentComposer variant="compact" />
     </AgentSurfaceContext.Provider>);
     const activity = screen.getByRole("button", { name: "View Agent activity" });
-    expect(activity).toHaveTextContent("Read data schema");
-    expect(activity).toHaveTextContent("Read data schema");
-    expect(activity).toHaveTextContent("Read the result summary");
+    expect(activity).toHaveTextContent("Reading data schema");
+    expect(activity).toHaveTextContent("Reading data schema");
+    expect(activity).toHaveTextContent("Reading the result summary");
   });
 
   it("keeps the full long tool activity accessible when the compact row is truncated", () => {

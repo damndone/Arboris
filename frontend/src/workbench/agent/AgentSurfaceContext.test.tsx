@@ -367,19 +367,19 @@ describe("AgentSurfaceProvider", () => {
 
     await waitFor(() => expect(screen.getByTestId("agent-event-cursor")).toHaveTextContent("events #8"));
     expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent(" · ");
-    expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Read node context");
-    expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Read data schema");
+    expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Reading node context");
+    expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Reading data schema");
 
     events = recordedParallelTools.slice(0, 3);
     await waitFor(() => expect(screen.getByTestId("agent-event-cursor")).toHaveTextContent("events #9"));
     expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Read");
-    expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Read data schema");
-    expect(screen.getByTestId("agent-execution-trace")).not.toHaveTextContent("Read node context");
+    expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Reading data schema");
+    expect(screen.getByTestId("agent-execution-trace")).not.toHaveTextContent("Reading node context");
 
     events = recordedParallelTools;
     await waitFor(() => expect(screen.getByTestId("agent-event-cursor")).toHaveTextContent("events #10"));
     expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Working");
-    expect(screen.getByTestId("agent-execution-trace")).not.toHaveTextContent("Read data schema");
+    expect(screen.getByTestId("agent-execution-trace")).not.toHaveTextContent("Reading data schema");
     expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
     expect(mocks.resumeAgentTurn).not.toHaveBeenCalled();
     expect(mocks.confirmAgentProposal).not.toHaveBeenCalled();
@@ -397,8 +397,8 @@ describe("AgentSurfaceProvider", () => {
     mount();
     await waitFor(() => expect(screen.getByTestId("agent-event-cursor")).toHaveTextContent("events #10"));
     expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent(" · ");
-    expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Read node context");
-    expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Read data schema");
+    expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Reading node context");
+    expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Reading data schema");
   });
 
   it("keeps old command completions from ending a reused call id in the next command", async () => {
@@ -413,8 +413,8 @@ describe("AgentSurfaceProvider", () => {
     ] });
     mount();
     await waitFor(() => expect(screen.getByTestId("agent-event-cursor")).toHaveTextContent("events #10"));
-    expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Read the result summary");
-    expect(screen.getByTestId("agent-execution-trace")).not.toHaveTextContent("Read node context");
+    expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Reading the result summary");
+    expect(screen.getByTestId("agent-execution-trace")).not.toHaveTextContent("Reading node context");
   });
 
   it.each(["turn_end", "error", "aborted"])("clears the working tool on the matching %s boundary without asserting success", async eventType => {
@@ -424,10 +424,10 @@ describe("AgentSurfaceProvider", () => {
     let events: AgentEvent[] = [start];
     mocks.getAgentEvents.mockImplementation(async () => ({ events }));
     mount();
-    await waitFor(() => expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Read node context"));
+    await waitFor(() => expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Reading node context"));
     events = [start, { ...start, seq: 8, event_type: eventType, payload: {} }];
     await waitFor(() => expect(screen.getByTestId("agent-event-cursor")).toHaveTextContent("events #8"));
-    expect(screen.getByTestId("agent-execution-trace")).not.toHaveTextContent("Read node context");
+    expect(screen.getByTestId("agent-execution-trace")).not.toHaveTextContent("Reading node context");
     expect(screen.getByTestId("agent-execution-trace")).not.toHaveTextContent("completed");
   });
 
@@ -438,10 +438,10 @@ describe("AgentSurfaceProvider", () => {
     mocks.getAgentSession.mockImplementation(async (_root, id) => ({ ...session(id), status: "running" }));
     mocks.getAgentEvents.mockImplementation(async (_root, id) => ({ events: id === start.session_id ? [start] : [] }));
     const view = mount();
-    await waitFor(() => expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Read node context"));
+    await waitFor(() => expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Reading node context"));
     view.rerender(<MemoryRouter><AgentSurfaceProvider projectRoot="/proj" runId="run-b"><AgentPanel projectRoot="/proj" runId="run-b" /></AgentSurfaceProvider></MemoryRouter>);
     await waitFor(() => expect(mocks.getAgentPlan).toHaveBeenCalledWith("/proj", "other"));
-    expect(screen.getByTestId("agent-execution-trace")).not.toHaveTextContent("Read node context");
+    expect(screen.getByTestId("agent-execution-trace")).not.toHaveTextContent("Reading node context");
     expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
   });
 

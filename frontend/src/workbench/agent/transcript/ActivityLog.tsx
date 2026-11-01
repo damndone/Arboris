@@ -75,9 +75,34 @@ function ToolResult({ content }: { content: string }) {
   );
 }
 
+type PlanStep = { title: string; status: string };
+
+/** The plan a step saved, for update_plan; anything else has none. */
+export function planSteps(content: string | undefined): PlanStep[] {
+  try {
+    const steps = (JSON.parse(content ?? "") as { output?: { plan?: { steps?: PlanStep[] } } }).output?.plan?.steps;
+    return Array.isArray(steps) ? steps.filter(step => typeof step?.title === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function PlanChecklist({ steps }: { steps: PlanStep[] }) {
+  return (
+    <ul className="agt-plan" data-testid="agent-plan-steps">
+      {steps.map((step, index) => (
+        <li key={index} data-status={step.status}>
+          <span aria-hidden="true">{step.status === "done" ? "✔" : step.status === "in_progress" ? "▸" : "□"}</span> {step.title}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** A step of the work: what it did, on what, how it ended; opens to its result and sources. */
 export function ToolStepRow({ step, content, children }: { step: ToolStep; content?: string; children?: ReactNode }) {
   const [open, setOpen] = useState(false);
+  const plan = planSteps(content);
   const row = (
     <span className={`wb-agent-step wb-agent-step--${step.state}`}>
       <span className="wb-agent-step__mark" aria-hidden="true">{step.state === "failed" ? "✗" : step.state === "waiting" ? "…" : "✓"}</span>
@@ -97,6 +122,7 @@ export function ToolStepRow({ step, content, children }: { step: ToolStep; conte
         {open && content && <ToolResult content={content} />}
         {children}
       </details>
+      {plan.length > 0 && <PlanChecklist steps={plan} />}
     </div>
   );
 }

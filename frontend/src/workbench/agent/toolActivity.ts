@@ -1,11 +1,12 @@
 import type { AgentEvent } from "./agentTypes";
 
-/** Public invocation identity only; tool arguments and reasoning do not belong here. */
+/** Invocation identity and the one bounded line the step row shows; never raw arguments or reasoning. */
 export type ActiveToolCall = {
   session_id: string;
   command_id: string | null;
   tool_call_id: string;
   tool_id: string;
+  target?: string | null;
 };
 
 /**
@@ -37,14 +38,30 @@ export function updateActiveToolCalls(current: ActiveToolCall[], events: AgentEv
     }
     const toolId = event.payload.tool_id;
     if (typeof toolId !== "string" || !toolId.trim() || calls.some(sameCall)) continue;
-    calls = [...calls, { session_id: event.session_id, command_id: commandId, tool_call_id: callId, tool_id: toolId }];
+    const target = typeof event.payload.target === "string" ? { target: event.payload.target } : {};
+    calls = [...calls, { session_id: event.session_id, command_id: commandId, tool_call_id: callId, tool_id: toolId, ...target }];
   }
   return calls;
 }
 
 export function activeToolActivityLabel(calls: ActiveToolCall[] = []): string | null {
   if (!calls.length) return null;
-  return calls.map(call => toolTitle(call.tool_id)).join(" · ");
+  return calls.map(call => [runningTitle(call.tool_id), call.target].filter(Boolean).join(" ")).join(" · ");
+}
+
+const RUNNING_TITLES: Record<string, string> = {
+  update_plan: "Updating the plan",
+  run_operation: "Running",
+  plan_analysis: "Comparing analysis plans",
+  calculate: "Calculating",
+  show_chart: "Drawing a chart",
+  save_report_version: "Saving a report version",
+  export_analysis_script: "Exporting the analysis script",
+};
+
+function runningTitle(toolId: string): string {
+  if (RUNNING_TITLES[toolId]) return RUNNING_TITLES[toolId];
+  return toolTitle(toolId).replace(/^(Read|Listed|Checked|Showed)\b/, verb => ({ Read: "Reading", Listed: "Listing", Checked: "Checking", Showed: "Showing" })[verb] ?? verb);
 }
 
 /** What a step did, in the reader's words. Unlisted tools read from their id, so a new tool needs no entry here. */

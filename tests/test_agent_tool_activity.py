@@ -40,3 +40,14 @@ def test_tool_messages_carry_target_and_duration(tmp_path):
     tool = [message for message in _messages(repository, "s") if message["role"] == "tool"][0]
     assert tool["activity"]["target"] == "wage"
     assert tool["activity"]["seconds"] >= 0
+
+
+def test_a_starting_step_announces_its_target():
+    from types import SimpleNamespace
+    from workbench.agent.tool_batches import _start
+
+    emitted = []
+    core = SimpleNamespace(session_id="s", _active_command_id="c", events=SimpleNamespace(
+        emit=lambda session, kind, payload, command_id: emitted.append((kind, payload))))
+    _start(core, {"tool_call_id": "t", "tool_id": "run_operation", "arguments": {"expected_effect": "Paired t-test of a, b"}})
+    assert emitted == [("tool_execution_start", {"tool_call_id": "t", "tool_id": "run_operation", "target": "Paired t-test of a, b"})]
