@@ -1,0 +1,152 @@
+//! Dense least squares by Householder QR. No BLAS, so results do not depend on the host's library.
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+
+/// Column-major n x k matrix.
+pub struct Matrix { pub rows: usize, pub cols: usize, pub columns: Vec<Vec<f64>> }
+
+pub fn dot(a: &[f64], b: &[f64]) -> f64 {
+    // Fixed-order compensated sum: the result does not depend on the thread count or the host.
+    let (mut sum, mut carry) = (0.0f64, 0.0f64);
+    for (x, y) in a.iter().zip(b) {
+        let product = x * y;
+        let error = x.mul_add(*y, -product); // exact product error via fused multiply-add
+        let total = sum + product;
+        let z = total - sum;
+        carry += (sum - (total - z)) + (product - z) + error;
+        sum = total;
+    }
+    sum + carry
+}
+
+pub struct Qr { pub vectors: Matrix, pub taus: Vec<f64>, pub r: Vec<Vec<f64>> }
+
+pub fn qr(mut a: Matrix) -> Result<Qr, String> {
+    let (n, k) = (a.rows, a.cols);
+    if n <= k { return Err("fewer usable rows than coefficients".into()); }
+    let mut taus = vec![0.0; k];
+    let mut r = vec![vec![0.0; k]; k];
+    let scale: f64 = a.columns.iter().map(|column| column.iter().fold(0.0f64, |m, v| m.max(v.abs()))).fold(0.0, f64::max);
+    for j in 0..k {
+        let (left, right) = a.columns.split_at_mut(j + 1);
+        let column = &mut left[j];
+        let norm = dot(&column[j..], &column[j..]).sqrt();
+        if norm <= scale * (n as f64) * f64::EPSILON { return Err(format!("the regressors are collinear at column {j}")); }
+        let alpha = if column[j] > 0.0 { -norm } else { norm };
+        let u0 = column[j] - alpha;
+        for value in &mut column[j + 1..] { *value /= u0; }
+        column[j] = 1.0;
+        let tau = -u0 / alpha;
+        taus[j] = tau;
+        r[j][j] = alpha;
+        let v = &column[j..];
+        for (offset, other) in right.iter_mut().enumerate() {
+            let tail = &mut other[j..];
+            let weight = tau * dot(v, tail);
+            for (target, value) in tail.iter_mut().zip(v) { *target -= weight * value; }
+            r[j][j + 1 + offset] = tail[0];
+        }
+    }
+    Ok(Qr { vectors: a, taus, r })
+}
+
+impl Qr {
+    /// Apply Q' to a vector in place.
+    pub fn qt(&self, y: &mut [f64]) {
+        for j in 0..self.vectors.cols {
+            let v = &self.vectors.columns[j][j..];
+            let weight = self.taus[j] * dot(v, &y[j..]);
+            for (target, value) in y[j..].iter_mut().zip(v) { *target -= weight * value; }
+        }
+    }
+
+    /// Apply Q to a vector in place.
+    pub fn q(&self, y: &mut [f64]) {
+        for j in (0..self.vectors.cols).rev() {
+            let v = &self.vectors.columns[j][j..];
+            let weight = self.taus[j] * dot(v, &y[j..]);
+            for (target, value) in y[j..].iter_mut().zip(v) { *target -= weight * value; }
+        }
+    }
+
+    pub fn solve_r(&self, b: &[f64]) -> Vec<f64> {
+        let k = self.vectors.cols;
+        let mut x = b[..k].to_vec();
+        for i in (0..k).rev() {
+            for j in i + 1..k { x[i] -= self.r[i][j] * x[j]; }
+            x[i] /= self.r[i][i];
+        }
+        x
+    }
+
+    /// R^-1, whose product with its transpose is (X'X)^-1.
+    pub fn r_inverse(&self) -> Vec<Vec<f64>> {
+        let k = self.vectors.cols;
+        let mut inv = vec![vec![0.0; k]; k];
+        for j in 0..k {
+            let mut unit = vec![0.0; k];
+            unit[j] = 1.0;
+            let solved = self.solve_r(&unit);
+            for i in 0..k { inv[i][j] = solved[i]; }
+        }
+        inv
+    }
+}
+
+/// (X'X)^-1 from R^-1.
+pub fn bread(inverse: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    let k = inverse.len();
+    let mut out = vec![vec![0.0; k]; k];
+    for i in 0..k { for j in 0..k { out[i][j] = (0..k).map(|l| inverse[i][l] * inverse[j][l]).sum(); } }
+    out
+}
+
+/// Rows per block. Blocks are fixed and added in row order, so the bits do not depend on the thread count.
+const BLOCK: usize = 1 << 16;
+
+/// Sum of weight[i] * x[i] x[i]' over rows.
+pub fn weighted_cross(x: &Matrix, weights: &[f64], threads: usize) -> Vec<Vec<f64>> {
+    let k = x.cols;
+    let blocks = x.rows.div_ceil(BLOCK).max(1);
+    let next = AtomicUsize::new(0);
+    let mut parts: Vec<(usize, Vec<f64>)> = thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads.clamp(1, blocks)).map(|_| {
+            scope.spawn(|| {
+                let mut done = Vec::new();
+                loop {
+                    let block = next.fetch_add(1, Ordering::Relaxed);
+                    if block >= blocks { return done; }
+                    let (start, end) = (block * BLOCK, ((block + 1) * BLOCK).min(x.rows));
+                    let w = &weights[start..end];
+                    let mut out = vec![0.0; k * k];
+                    for a in 0..k {
+                        let left = &x.columns[a][start..end];
+                        for b in a..k {
+                            let right = &x.columns[b][start..end];
+                            let mut sum = 0.0;
+                            for i in 0..left.len() { sum += w[i] * left[i] * right[i]; }
+                            out[a * k + b] = sum;
+                        }
+                    }
+                    done.push((block, out));
+                }
+            })
+        }).collect();
+        handles.into_iter().flat_map(|handle| handle.join().expect("worker")).collect()
+    });
+    parts.sort_by_key(|part| part.0);
+    let mut meat = vec![vec![0.0; k]; k];
+    for (_, part) in parts {
+        for a in 0..k { for b in a..k { meat[a][b] += part[a * k + b]; meat[b][a] = meat[a][b]; } }
+    }
+    meat
+}
+
+pub fn sandwich(bread: &[Vec<f64>], meat: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    let k = bread.len();
+    let mut first = vec![vec![0.0; k]; k];
+    for i in 0..k { for j in 0..k { first[i][j] = (0..k).map(|l| bread[i][l] * meat[l][j]).sum(); } }
+    let mut out = vec![vec![0.0; k]; k];
+    for i in 0..k { for j in 0..k { out[i][j] = (0..k).map(|l| first[i][l] * bread[l][j]).sum(); } }
+    out
+}
