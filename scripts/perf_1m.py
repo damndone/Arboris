@@ -161,7 +161,7 @@ def interactive_main() -> int:
 # End-to-end regression lane, isolated process per version/case/repetition.
 # Run from each repository root; the driver file can belong to the candidate.
 FAMILY_ROWS = {'ols': 1_000_000, 'panel': 1_000_000, 'iv': 1_000_000,
-               'did': 1_000_000, 'cox': 200_000}
+               'did': 1_000_000, 'cox': 200_000, 'wide': 750}
 
 
 def family_kwargs(case):
@@ -172,6 +172,8 @@ def family_kwargs(case):
         if case == 'did':
             kwargs.update(model_type='did', did_mode='cohort', did_cohort_col='first_treat')
         return kwargs
+    if case == 'wide':
+        return dict(model_type='ols', y='y', x=['treatment', *(f'x{i}' for i in range(1, 26))])
     if case == 'iv':
         return dict(model_type='iv_2sls', y='y', x=['w'], iv_endog=['d'], iv_instruments=['z1', 'z2'])
     return dict(model_type='survival_cox', y='duration', x=['x1', 'x2'],
@@ -202,6 +204,15 @@ def prepare_family(case, out, *, rows=None):
                 frame['first_treat'] = np.where(unit % 2 == 0, 2005, 0)
                 frame['y'] += 2*((unit % 2 == 0) & (year >= 2005))
             source = out / f'{case}.csv'
+            frame.to_csv(source, index=False)
+            del frame
+        elif case == 'wide':
+            # A small survey-shaped table: the statistics stage dominates, not the fit.
+            frame = pd.DataFrame({'treatment': rng.integers(0, 2, n)})
+            for i in range(1, 26):
+                frame[f'x{i}'] = rng.normal(size=n) if i <= 6 else rng.integers(0, 2 + i % 6, n)
+            frame['y'] = frame['treatment'] + .2*frame['x1'] + rng.normal(size=n)
+            source = out / 'wide.csv'
             frame.to_csv(source, index=False)
             del frame
         elif case == 'iv':
@@ -339,7 +350,7 @@ def family_run(case, out, *, manifest, trace_memory=False, allow_low_space=False
         traced_peak = tracemalloc.get_traced_memory()[1]
         tracemalloc.stop()
     run = project.root / 'runs' / outcome['run_id']
-    primary_id = {'ols': 'ols_1', 'panel': 'panel_ols_1', 'iv': 'iv_2sls_1', 'did': 'did_1', 'cox': 'survival_cox_1'}[case]
+    primary_id = {'ols': 'ols_1', 'panel': 'panel_ols_1', 'iv': 'iv_2sls_1', 'did': 'did_1', 'wide': 'ols_1', 'cox': 'survival_cox_1'}[case]
     packet_path = run / 'model_results' / f'{primary_id}.json'
     packet = json.loads(packet_path.read_text()) if packet_path.exists() else {}
     def bits(value):
@@ -374,7 +385,7 @@ def product_sources(repo):
     """Freeze untracked native/product code too; a Git patch alone misses it."""
     paths = [path for directory in ('backend', 'native') for path in (repo/directory).rglob('*')
              if path.is_file() and path.suffix in {'.py', '.cpp', '.h', '.hpp'}]
-    paths.extend(path for name in ('native-ar', 'native-kendall', 'native-canonical', 'native-spearman-ranks', 'native-cox-breslow')
+    paths.extend(path for name in ('native-ar', 'native-kendall', 'native-studentized-range', 'native-canonical', 'native-spearman-ranks', 'native-cox-breslow')
                  for path in (repo/'local'/name).glob('*.so') if path.is_file())
     return {str(path.relative_to(repo)): source_digest(path) for path in sorted(paths)}
 
