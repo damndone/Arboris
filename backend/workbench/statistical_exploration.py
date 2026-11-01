@@ -35,7 +35,7 @@ STATA_QUANTILE_METHOD = "stata_summarize_detail_v1"
 # them once per group is well defined. `corr` is excluded on purpose: a grouped
 # correlation is a different result shape, and inventing one silently is how a
 # request for pooled correlations would come back as something else.
-GROUPABLE_OPERATIONS = frozenset({"summarize", "summarize_detail", "misstable"})
+GROUPABLE_OPERATIONS = frozenset({"summarize", "summarize_detail", "misstable", "tabulate"})
 
 
 class StatisticalExplorationValidationError(ValueError):

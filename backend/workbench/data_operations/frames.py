@@ -101,12 +101,15 @@ def _write_frame_artifact(data_path: Path, frame: pd.DataFrame, fmt: str) -> Non
 
     The sidecar is written first so a crash never leaves a data file without
     its schema. The existence guard compares by re-read frame equality (not raw
-    bytes) because xlsx serialization is not byte-deterministic.
+    bytes) because xlsx serialization is not byte-deterministic. A CSV also
+    matches on its text: a reshape's integer column labels come back from a CSV
+    as strings, so the same result would not equal its own file.
     """
 
     write_json(_schema_sidecar_path(data_path), {"dtypes": _frame_dtypes(frame)})
     if data_path.exists():
-        if not _read_frame(data_path).equals(frame):
+        same_text = fmt == "csv" and data_path.read_text(encoding="utf-8") == frame.to_csv(index=False)
+        if not same_text and not _read_frame(data_path).equals(frame):
             raise DataColumnCastValidationError(
                 "deterministic cast artifact path is occupied"
             )

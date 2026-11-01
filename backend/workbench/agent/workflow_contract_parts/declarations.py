@@ -549,6 +549,7 @@ def base_workflow_step_contracts() -> dict[str, StepSpecContract]:
                     "Operation options. Grouping lives HERE as options.group_by "
                     "(a column name), never at the top level. options.group_values "
                     "is optional and defaults to every observed value of that column. "
+                    "tabulate with group_by gives one frequency table per group, which is a cross-tab. "
                     "For tabulate, options.frequency_weight names explicit nonnegative integer counts; "
                     "counts/percentages then refer to represented individuals, not stored rows. Never infer weights from column names."
                 ),

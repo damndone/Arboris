@@ -38,6 +38,16 @@ def computed_result(products, ref, artifact):
         return (value.get('schema_version') == 'workbench.workflow.p7-pack/v1'
                 and isinstance(result, dict) and result.get('status') == 'completed'
                 and bool(result.get('result')) and not result.get('error'))
+    if artifact.artifact_type == 'post_estimation':
+        # A margins or Wald result is a computed answer; IV-AR evidence is a diagnostic with its own role.
+        result = value.get('result')
+        return (value.get('schema_version') == 'workbench.workflow.post-estimation/v1'
+                and isinstance(result, dict) and result.get('schema_version') == 'workbench.postestimation.result/v1'
+                and not result.get('error'))
+    if artifact.artifact_type == 'statistical_test':
+        result = value.get('result')
+        return (value.get('payload_schema') == 'workbench.statistical_tests.named-family'
+                and isinstance(result, dict) and bool(result.get('results')) and not result.get('error'))
     return False
 
 

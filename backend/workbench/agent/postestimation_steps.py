@@ -185,9 +185,15 @@ def _run_root(root: Path, run_id: str) -> Path:
 def _load_kernel(run_root: Path, model_id: str) -> dict[str, Any]:
     path = run_root / kernel_relative_path(model_id)
     if not path.is_file():
+        holders = sorted(item.name for item in run_root.parent.iterdir() if (item / kernel_relative_path(model_id)).is_file())
+        if holders:
+            raise _execution_error(
+                f"run {run_root.name} has no model {model_id}. Runs that fitted one: {', '.join(holders)}. "
+                "Set model_run_id to the run you mean."
+            )
         raise _execution_error(
-            f"model {model_id} in run {run_root.name} has no inference kernel; it was fitted before "
-            "kernels were recorded, so rerun it to use post-estimation"
+            f"no run in this project has an inference kernel for model {model_id}. "
+            "Models fitted before kernels were recorded need a rerun to use post-estimation."
         )
     kernel = read_json(path)
     try:

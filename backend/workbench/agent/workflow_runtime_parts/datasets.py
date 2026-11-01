@@ -59,7 +59,10 @@ def _persist_numeric_derivation(
         "result": {"path": data_rel, "output_columns": summaries},
     }
     if recipe_path.exists():
-        if read_json(recipe_path) != recipe:
+        # A later plan asking for the same derivation of the same data gets the
+        # same result; which plan asked first is not part of its identity.
+        planless = lambda value: {k: v for k, v in value.items() if k not in {"workflow_id", "workflow_step_id"}}
+        if planless(read_json(recipe_path)) != planless(recipe):
             raise WorkflowExecutionError("numeric derivation recipe path is occupied")
     else:
         write_json(recipe_path, recipe)

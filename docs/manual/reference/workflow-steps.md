@@ -939,7 +939,7 @@ One exploration over the source table: summarize / summarize_detail / misstable 
 | `operation` | yes | summarize \| summarize_detail \| misstable \| tabulate \| corr. summarize/summarize_detail cover numeric columns and list the others as non_numeric_columns; tabulate gives frequency tables for any column (use it for categorical variables). |
 | `selected_columns` |  | List of column names to analyse. NOT `columns`. |
 | `filters` |  | List of {column, operator, value}; combined with AND. |
-| `options` |  | Operation options. Grouping lives HERE as options.group_by (a column name), never at the top level. options.group_values is optional and defaults to every observed value of that column. For tabulate, options.frequency_weight names explicit nonnegative integer counts; counts/percentages then refer to represented individuals, not stored rows. Never infer weights from column names. |
+| `options` |  | Operation options. Grouping lives HERE as options.group_by (a column name), never at the top level. options.group_values is optional and defaults to every observed value of that column. tabulate with group_by gives one frequency table per group, which is a cross-tab. For tabulate, options.frequency_weight names explicit nonnegative integer counts; counts/percentages then refer to represented individuals, not stored rows. Never infer weights from column names. |
 | `plots` |  | List of {x_column, y_column}; presence makes this a scatter step. |
 | `missing_policy` |  | listwise \| variablewise. |
 

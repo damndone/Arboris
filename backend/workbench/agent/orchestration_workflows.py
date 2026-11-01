@@ -147,7 +147,7 @@ class OrchestrationWorkflows:
                 },
                 error=(
                     {"type": 'WorkflowStepCancelled' if status == 'cancelled' else 'WorkflowStepFailed',
-                     "message": step_state.error}
+                     "message": step_state.error or 'not run: another step in this workflow failed'}
                     if status != "completed"
                     else None
                 ),

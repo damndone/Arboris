@@ -115,7 +115,9 @@ def validate_synthetic_frame_request(
     if len(periods) != len(source):
         raise P7PackAdapterError(
             "SYNTHETIC_CONTROL_PERIOD_COUNT_MISMATCH: "
-            f"periods has {len(periods)} values but the source has {len(source)} rows"
+            f"periods has {len(periods)} values but the source has {len(source)} rows. "
+            "The source needs one row per period and one column per unit; reshape long data "
+            "with long_to_wide first and use that step as the source."
         )
 
 

@@ -256,6 +256,8 @@ def _require_columns(frame: pd.DataFrame, bindings: Mapping[str, object]) -> Non
     if missing:
         raise P7PackAdapterError(
             "P7 pack source is missing bound column(s): " + ", ".join(missing)
+            + ". Source columns: " + ", ".join(str(column) for column in frame.columns[:40])
+            + (f" and {len(frame.columns) - 40} more" if len(frame.columns) > 40 else "")
         )
 
 

@@ -277,8 +277,15 @@ def _execute_statistical(frame: pd.DataFrame, request: Mapping[str, Any]) -> Wor
             f"{operation_id} did not return its declared result shape"
         )
     if not payload["results"]:
+        elsewhere = sorted(
+            f"test.{name}" for name, other in results.items()
+            if name != family and isinstance(other, Mapping) and other.get("results")
+        )
         raise WorkflowCapabilityAdapterError(
-            f"{operation_id} has no estimable comparison for the declared columns"
+            f"{operation_id} has no estimable comparison for the declared columns ("
+            + ", ".join(f"{column}: {selected_frame[column].dtype}, {selected_frame[column].nunique()} values" for column in columns)
+            + "). "
+            + (f"These columns do give results under: {', '.join(elsewhere)}." if elsewhere else "No test family has a result for them.")
         )
     assumptions = sorted(
         {
