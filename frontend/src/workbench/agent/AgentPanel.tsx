@@ -647,7 +647,7 @@ export function AgentPanel({
         >
           <span className="wb-agent-terminal-marker" aria-hidden="true">⋮</span>
           <span>
-            {agent.activeOperation.operation_id} → {agent.activeOperation.status}
+            {agent.activeOperation.operation_id === "operation.multi_step" ? "Workflow" : agent.activeOperation.operation_id} → {agent.activeOperation.status}
             {agent.activeOperation.target_run_id
               ? ` · child run ${agent.activeOperation.target_run_id}`
               : ""}
