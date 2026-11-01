@@ -36,7 +36,7 @@ def test_filter_spec_accepts_typed_scalar_and_list_values() -> None:
 
 def test_filter_spec_rejects_unknown_operator_and_empty_column() -> None:
     with pytest.raises(StatisticalExplorationValidationError, match="operator"):
-        FilterSpec(column="year", operator="between", value=[1998, 2002])
+        FilterSpec(column="year", operator="approx", value=[1998, 2002])
 
     with pytest.raises(StatisticalExplorationValidationError, match="column"):
         FilterSpec(column="", operator="eq", value=1998)
