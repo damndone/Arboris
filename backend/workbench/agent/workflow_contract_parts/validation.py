@@ -849,31 +849,48 @@ def _schema_value_matches(value: Any, schema: Mapping[str, Any]) -> bool:
     return True
 
 
+_MAX_SCHEMA_PROBLEMS = 8
+
+
 def _schema_mismatch(value: Any, schema: Mapping[str, Any], path: str) -> str:
     """Where a value leaves its closed schema, for the refusal message.
 
-    Only called after ``_schema_value_matches`` has said no; it descends into
-    objects and arrays to the first failing member and names what is allowed.
+    Only called after ``_schema_value_matches`` has said no. Names every failing member,
+    so one retry can fix them all, and what is allowed in each.
     """
 
+    problems = list(dict.fromkeys(_schema_mismatches(value, schema, path)))
+    shown = problems[:_MAX_SCHEMA_PROBLEMS]
+    more = len(problems) - len(shown)
+    return "; ".join(shown) + (f"; and {more} more" if more else "")
+
+
+def _schema_mismatches(value: Any, schema: Mapping[str, Any], path: str) -> list[str]:
     if isinstance(value, Mapping) and isinstance(schema.get("properties"), Mapping):
         properties = schema["properties"]
-        for name in schema.get("required", []):
-            if name not in value:
-                return f"{path}.{name} is required"
+        problems = [f"{path}.{name} is required" for name in schema.get("required", []) if name not in value]
         additional = schema.get("additionalProperties", True)
         for key, item in value.items():
             if key in properties:
                 if not _schema_value_matches(item, properties[key]):
-                    return _schema_mismatch(item, properties[key], f"{path}.{key}")
+                    problems += _schema_mismatches(item, properties[key], f"{path}.{key}")
             elif additional is False:
-                return f"{path}.{key} is not a field here; allowed: {', '.join(sorted(properties))}"
+                problems.append(f"{path}.{key} is not a field here; allowed: {', '.join(sorted(properties))}")
             elif isinstance(additional, Mapping) and not _schema_value_matches(item, additional):
-                return _schema_mismatch(item, additional, f"{path}.{key}")
+                problems += _schema_mismatches(item, additional, f"{path}.{key}")
+        if problems:
+            return problems
     if isinstance(value, list) and isinstance(schema.get("items"), Mapping):
+        problems = []
         for index, item in enumerate(value):
             if not _schema_value_matches(item, schema["items"]):
-                return _schema_mismatch(item, schema["items"], f"{path}[{index}]")
+                problems += _schema_mismatches(item, schema["items"], f"{path}[{index}]")
+        if problems:
+            return problems
+    return [_schema_leaf_mismatch(value, schema, path)]
+
+
+def _schema_leaf_mismatch(value: Any, schema: Mapping[str, Any], path: str) -> str:
     if "enum" in schema:
         return f"{path} must be one of: {', '.join(map(str, schema['enum']))}"
     if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -1004,17 +1021,15 @@ def _validate_declared_field_types(
             raise OperationValidationError(
                 f"{operation_id} field {field_name} must be a {type_name}"
             )
-    for field_name, enum_values in contract.field_enums.items():
-        if field_name in spec and spec[field_name] is not None and spec[field_name] not in enum_values:
-            raise OperationValidationError(
-                f"{operation_id} field {field_name} must be one of: "
-                + ", ".join(enum_values)
-            )
-    for field_name, schema in contract.field_schemas.items():
-        if field_name in spec and spec[field_name] is not None and not _schema_value_matches(
-            spec[field_name], schema
-        ):
-            raise OperationValidationError(
-                f"{operation_id} field "
-                + _schema_mismatch(spec[field_name], schema, field_name)
-            )
+    problems = [
+        f"{field_name} must be one of: " + ", ".join(enum_values)
+        for field_name, enum_values in contract.field_enums.items()
+        if field_name in spec and spec[field_name] is not None and spec[field_name] not in enum_values
+    ] + [
+        _schema_mismatch(spec[field_name], schema, field_name)
+        for field_name, schema in contract.field_schemas.items()
+        if field_name in spec and spec[field_name] is not None
+        and not _schema_value_matches(spec[field_name], schema)
+    ]
+    if problems:
+        raise OperationValidationError(f"{operation_id} field " + "; ".join(problems))
