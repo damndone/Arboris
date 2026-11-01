@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from .native_studentized_range import accelerate_statsmodels_tukey
 from .statistical_test_values import _safe_float
 
 
@@ -256,6 +257,7 @@ def posthoc_anova(groups: Mapping[str, Sequence[float]], *, correction: str) -> 
 def statsmodels_pairwise_tukey(values: Sequence[float], labels: Sequence[str]) -> list[dict[str, Any]]:
     from statsmodels.stats.multicomp import pairwise_tukeyhsd
 
+    accelerate_statsmodels_tukey()
     table = pairwise_tukeyhsd(values, labels).summary().data
     headers = [str(header) for header in table[0]]
     comparisons: list[dict[str, Any]] = []
