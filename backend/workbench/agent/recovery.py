@@ -107,7 +107,10 @@ def record_failure(repository, session_id, command_id, provider_step, call, payl
     failed = (payload.get('ok') is False or operation.get('status') == 'failed'
               or output.get('status') in {'failed', 'needs_target_decision'}
               or output.get('executed') is False and (output.get('error') or output.get('denied')))
-    if not failed or payload.get('error') in {'agent_aborted', 'agent_timeout', 'tool_runtime_error', 'analysis_recovery_limit'}:
+    # Malformed arguments ran nothing: they are answered with the schema error, as in Codex,
+    # and do not spend the step's two analysis attempts (a live turn stopped after one).
+    if not failed or payload.get('error') in {'agent_aborted', 'agent_timeout', 'tool_runtime_error', 'analysis_recovery_limit',
+                                              'invalid_tool_arguments'}:
         return None
     arguments = call.get('arguments')
     if isinstance(arguments, str):

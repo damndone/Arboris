@@ -285,3 +285,12 @@ def test_real_resampling_preserves_positional_target_alignment(method: str) -> N
     np.testing.assert_array_equal(output["y"].to_numpy(), expected_y.to_numpy())
     expected_count = 8 if method == "undersample" else 24
     assert output["y"].value_counts().to_dict() == {0: expected_count, 1: expected_count}
+
+
+def test_group_tests_send_paired_columns_to_the_paired_test() -> None:
+    from workbench.agent.workflow_capability_registry import workflow_capability_registry
+
+    operation = workflow_capability_registry().require("test.t_tests")
+    with pytest.raises(ValueError, match="Use operation_id test.evidence"):
+        operation.validate({"operation_id": operation.operation_id, "input_mode": "frame",
+                            "column_bindings": {"columns": ["x", "y"]}, "options": {"paired_columns": [["x", "y"]]}})

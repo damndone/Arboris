@@ -227,6 +227,11 @@ def _validate_statistical_request(operation_id: str, request: Mapping[str, Any])
         raise WorkflowCapabilityAdapterError(
             f"{operation_id} options contains unsupported field(s): {', '.join(unknown_options)}"
         )
+    if operation_id in {"test.t_tests", "test.nonparametric"} and options.get("paired_columns"):
+        raise WorkflowCapabilityAdapterError(
+            f"{operation_id} compares groups; paired_columns is read by test.evidence, which runs the paired "
+            "t-test and the Wilcoxon signed-rank test. Use operation_id test.evidence with the same spec."
+        )
     pairs = options.get("paired_columns")
     if (isinstance(pairs, (list, tuple)) and len(pairs) == 2
             and all(type(column) is str and column for column in pairs)):

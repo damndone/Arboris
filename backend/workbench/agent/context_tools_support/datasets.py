@@ -34,7 +34,8 @@ class DatasetsMixin:
     ) -> dict[str, Any]:
         """Return real materialized dataset identities from graph and index evidence."""
 
-        detail_keys = {(item["run_id"], item["node_id"]) for item in request.detail_for}
+        detail_keys = {(item["run_id"], self._tool_node_id({"owner_run_id": item["run_id"], "op_node_id": item["node_id"]}))
+                       for item in request.detail_for}
         runs_root = self.project_root / "runs"
         datasets: list[dict[str, Any]] = []
         unavailable: list[dict[str, str]] = []
