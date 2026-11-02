@@ -40,9 +40,9 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `test.correlations` | Pearson correlation for every pair of numeric analysis columns. |
 | `test.evidence` | Advanced evidence packet: effect sizes, ANOVA post-hoc comparisons, variance tests, and paired or one-sample tests for declared targets. |
 | `test.fisher_exact` | Fisher exact test of independence, for tables too sparse for the chi-square approximation. |
-| `test.nonparametric` | Mann-Whitney U and Kruskal-Wallis rank tests, for group differences without a normality assumption. |
+| `test.nonparametric` | Mann-Whitney U and Kruskal-Wallis rank tests, for group differences without a normality assumption. Wilcoxon signed-rank for pairs is test.evidence. |
 | `test.rank_correlations` | Spearman and Kendall rank correlation, for monotonic association that is not linear. |
-| `test.t_tests` | Welch two-sample t-test of a numeric outcome across a binary group. |
+| `test.t_tests` | Welch two-sample t-test of a numeric outcome across a binary group. Two paired measurements are test.evidence with options.paired_columns. |
 
 ## Statistical packs (65)
 

@@ -291,6 +291,8 @@ def _execute_statistical(frame: pd.DataFrame, request: Mapping[str, Any]) -> Wor
             + ", ".join(f"{column}: {selected_frame[column].dtype}, {selected_frame[column].nunique()} values" for column in columns)
             + "). "
             + (f"These columns do give results under: {', '.join(elsewhere)}." if elsewhere else "No test family has a result for them.")
+            + (f" Two paired measurements go to test.evidence with options.paired_columns [[\"{columns[0]}\", \"{columns[1]}\"]]."
+               if family in {"t_tests", "nonparametric"} and len(columns) == 2 else "")
         )
     assumptions = sorted(
         {

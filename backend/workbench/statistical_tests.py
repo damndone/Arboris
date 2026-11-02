@@ -83,7 +83,8 @@ TEST_FAMILIES: dict[str, TestFamilyContract] = {
     ),
     "t_tests": TestFamilyContract(
         "t_tests.json",
-        "Welch two-sample t-test of a numeric outcome across a binary group.",
+        "Welch two-sample t-test of a numeric outcome across a binary group. "
+        "Two paired measurements are test.evidence with options.paired_columns.",
     ),
     "anova": TestFamilyContract(
         "anova.json",
@@ -93,7 +94,7 @@ TEST_FAMILIES: dict[str, TestFamilyContract] = {
     "nonparametric": TestFamilyContract(
         "nonparametric.json",
         "Mann-Whitney U and Kruskal-Wallis rank tests, for group differences "
-        "without a normality assumption.",
+        "without a normality assumption. Wilcoxon signed-rank for pairs is test.evidence.",
     ),
     "chi_square": TestFamilyContract(
         "chi_square.json",

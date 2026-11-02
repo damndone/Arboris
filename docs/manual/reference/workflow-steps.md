@@ -1045,7 +1045,7 @@ Fisher exact test of independence, for tables too sparse for the chi-square appr
 
 ## `test.nonparametric`
 
-Mann-Whitney U and Kruskal-Wallis rank tests, for group differences without a normality assumption.
+Mann-Whitney U and Kruskal-Wallis rank tests, for group differences without a normality assumption. Wilcoxon signed-rank for pairs is test.evidence.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1065,7 +1065,7 @@ Spearman and Kendall rank correlation, for monotonic association that is not lin
 
 ## `test.t_tests`
 
-Welch two-sample t-test of a numeric outcome across a binary group.
+Welch two-sample t-test of a numeric outcome across a binary group. Two paired measurements are test.evidence with options.paired_columns.
 
 | Field | Required | Meaning |
 |---|---|---|
