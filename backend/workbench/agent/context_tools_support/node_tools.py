@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 from pathlib import Path
+from collections.abc import Mapping
 from typing import Any
 from ...artifacts import read_json
 from ...contracts.common.envelope import ContractError
@@ -10,7 +11,7 @@ from ..context_compiler import read_completion_artifact
 from ...diagnostic_preview import build_diagnostic_summary_preview
 from ...diagnostic_preview.artifact_manifest import build_artifact_manifest
 from ...graph_store import GraphStore, graph_to_json
-from ...lineage.node_write_validation import build_rerun_operation_context
+from ...lineage.node_write_validation import _read_indexed_node_hash, build_rerun_operation_context
 from ...lineage.op_contract import resolve_operation_contract
 from ...lineage.run_inputs import read_run_inputs
 from ...services.results_service import read_model_results
@@ -52,6 +53,25 @@ class NodeToolsMixin:
     def __init__(self, project_root: Path | str) -> None:
         self.project_root = Path(project_root).resolve()
 
+    def _tool_node_id(self, arguments: Mapping[str, Any]) -> str:
+        """A run's node id, also when given as the forest key `<node hash>::<node id>`.
+
+        The project context lists nodes by forest key; the tools take the run's node id.
+        A key whose hash is not that node's hash in the owner run is passed on unchanged,
+        so validation still refuses it and lists the run's node ids.
+        """
+        raw = str(arguments["op_node_id"])
+        node_hash, separator, node_id = raw.partition("::")
+        owner = str(arguments.get("owner_run_id") or "")
+        if not separator or not _PROJECT_RUN_ID_RE.fullmatch(owner):
+            return raw
+        try:
+            if _read_indexed_node_hash(self.project_root / "runs" / owner, node_id) == node_hash:
+                return node_id
+        except ValueError:
+            pass
+        return raw
+
     def _tool_active_head(self, chain_id: str, requested: str, owner_run_id: Any = None) -> str:
         """Use the durable head when this tool belongs to a managed Chain.
 
@@ -60,6 +80,9 @@ class NodeToolsMixin:
         confirmation require a managed record before they can proceed.
         """
 
+        if Path(chain_id).name != chain_id:
+            # A project-wide conversation ("project:<root>") has no Chain record to hold a head.
+            return requested
         try:
             return ChainStore(
                 self.project_root / "workbench", create=False

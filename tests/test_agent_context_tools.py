@@ -2935,3 +2935,30 @@ def test_operation_artifact_says_a_report_file_is_not_a_json_result(tmp_path: Pa
 
     assert result.ok is False
     assert "is a .html file" in result.error_details[0]["message"]
+
+
+def test_project_conversations_read_nodes_named_by_forest_key(tmp_path: Path) -> None:
+    """A whole-project conversation has no Chain record, and its context names nodes as
+    `<node hash>::<node id>` (live UI check, 2026-11-02: both reads failed as a bare ValueError)."""
+    project_root = tmp_path / "project"
+    _write_project_run(project_root)
+    chain_id = f"project:{project_root}"
+    repository = JsonlSessionRepository(tmp_path / "workbench")
+    repository.create_session("main-session", chain_id="project", role="main")
+    repository.create_session("project-session", chain_id=chain_id, role="chain")
+    events = AgentEventStream(tmp_path / "workbench")
+    orchestrator = WorkbenchOrchestrator(repository, events, main_session_id="main-session",
+                                         context_provider=_load_provider_type()(project_root))
+    orchestrator.register_chain(chain_id, "project-session",
+                                AgentCore(repository, events, IdleAdapter(), session_id="project-session"))
+    registry = orchestrator.tool_registry(chain_id)
+
+    def read(node_id: str):
+        return asyncio.run(registry.execute(
+            {"tool_call_id": "call", "tool_id": "inspect_node_context",
+             "arguments": {"owner_run_id": "run-a", "op_node_id": node_id, "active_head_run_id": "run-a"}},
+            session_id="project-session"))
+
+    assert read("hash-a::model:ols_1").ok is True
+    stale = read("hash-b::model:ols_1")
+    assert stale.ok is False and "Valid node IDs for run run-a: model:ols_1" in repr(stale)
