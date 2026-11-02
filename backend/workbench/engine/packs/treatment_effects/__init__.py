@@ -67,8 +67,13 @@ def _point(y: np.ndarray, t: np.ndarray, x: np.ndarray, *, estimand: str, method
     w1, w0 = _weights(t, e, estimand)
     if method == "ipw":
         mean1, mean0 = np.sum(w1 * y) / np.sum(w1), np.sum(w0 * y) / np.sum(w0)
-        # Treating the propensity model as known errs on the wide side (Hirano, Imbens and Ridder 2003).
-        return float(mean1 - mean0), e, len(t) * (w1 * (y - mean1) / np.sum(w1) - w0 * (y - mean0) / np.sum(w0))
+        psi = len(t) * (w1 * (y - mean1) / np.sum(w1) - w0 * (y - mean0) / np.sum(w0))
+        # The propensity model is estimated too: stack its score, so the error is not left wide.
+        d1 = -t * (1 - e) / e if estimand != "ATT" else 0.0
+        d0 = (1 - t) * e / (1 - e) if estimand != "ATC" else 0.0
+        slope = x.T @ (d1 * (y - mean1) / np.sum(w1) - d0 * (y - mean0) / np.sum(w0))
+        information = (x * (e * (1 - e))[:, None]).T @ x / len(t)
+        return float(mean1 - mean0), e, psi + (x * (t - e)[:, None]) @ np.linalg.solve(information, slope)
     # Normalized to the target population: the outcome models' contrast there, plus the weighted residuals they leave.
     population = {"ATE": np.ones(len(t)), "ATT": t.astype(float), "ATC": 1.0 - t}[estimand]
     scale = population.sum()
@@ -127,7 +132,7 @@ def estimate_treatment_effect(
     n = len(values)
     if psi is not None:
         std_error = float(np.std(psi, ddof=1) / math.sqrt(n))
-        se_method = "influence_function" if method == "aipw" else "influence_function_propensity_known"
+        se_method = "influence_function" if method == "aipw" else "influence_function_estimated_propensity"
     else:
         rng = np.random.default_rng(seed)
         draws = []

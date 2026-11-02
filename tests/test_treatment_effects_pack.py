@@ -103,3 +103,23 @@ def test_perfect_separation_is_refused() -> None:
     frame = pd.DataFrame({"t": (x > 100).astype(float), "x": x, "y": x})
     with pytest.raises(TreatmentEffectsError, match="TREATMENT_EFFECTS_PROPENSITY"):
         _fit(frame, "ATT")
+
+
+@pytest.mark.parametrize("estimand,group", [("ATE", "all"), ("ATT", 1), ("ATC", 0)])
+def test_ipw_matches_statsmodels_treatment_effect(estimand, group):
+    """statsmodels' TreatmentEffect stacks the propensity model, as Stata's teffects does."""
+    import statsmodels.api as sm
+    from statsmodels.treatment.treatment_effects import TreatmentEffect
+
+    rng = np.random.default_rng(1)
+    n = 2000
+    x = rng.normal(size=(n, 3))
+    t = (rng.random(n) < 1 / (1 + np.exp(-(.5 * x[:, 0] - .4 * x[:, 1])))) * 1
+    y = 1 + t * (1 + .5 * x[:, 0]) + x @ [1, .5, -.3] + rng.normal(size=n)
+    design = sm.add_constant(x)
+    reference = TreatmentEffect(sm.OLS(y, design), t, results_select=sm.Logit(t, design).fit(disp=0)).ipw(effect_group=group).summary_frame()
+    frame = pd.DataFrame(x, columns=list("abc")).assign(t=t, y=y)
+    result = estimate_treatment_effect(frame, outcome_column="y", treatment_column="t", covariate_columns=list("abc"),
+                                       estimand=estimand, method="ipw")["result"]
+    assert result["estimate"] == pytest.approx(float(reference.iloc[0, 0]), abs=1e-6)
+    assert result["std_error"] == pytest.approx(float(reference.iloc[0, 1]), rel=1e-3)
