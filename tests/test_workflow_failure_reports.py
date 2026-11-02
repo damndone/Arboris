@@ -268,3 +268,11 @@ def test_a_final_answer_heading_is_not_an_answer() -> None:
     assert qrdata_correct("6.52", reply, "numerical") is True
     assert qrdata_correct("6.52", "### Final Answer\nThe estimate is 6.52", "numerical") is None
     assert qrdata_correct("B", "**FINAL ANSWER:** B", "multiple_choice") is True
+
+
+def test_ols_refuses_a_predictor_with_thousands_of_levels() -> None:
+    from workbench.econometrics.runner import run_ols
+
+    frame = pd.DataFrame({"y": np.arange(1500.0), "title": [f"t{i}" for i in range(1500)], "x": np.arange(1500.0) % 7})
+    with pytest.raises(ValueError, match=r"OLS_TOO_MANY_CATEGORY_LEVELS.*title \(1500\)"):
+        run_ols(frame, "y", ["title", "x"], robust=False, model_id="ols_1", categorical_x={"title"})

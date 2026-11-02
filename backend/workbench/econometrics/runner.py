@@ -62,6 +62,24 @@ HONEST_SD_SCALE_FLOOR = 1e-8
 HONEST_DID_WORKERS = max(1, min(4, os.cpu_count() or 1))
 
 
+#: One indicator per level, held densely: 4,741 levels on 9,166 rows took 2.2 GB for one fit.
+MAX_OLS_INDICATOR_COLUMNS = 1_000
+
+
+def _refuse_oversized_dummies(frame: pd.DataFrame, x: list[str], categorical: set[str]) -> None:
+    levels = {
+        column: int(frame[column].nunique())
+        for column in x
+        if column in frame.columns and (column in categorical or not pd.api.types.is_numeric_dtype(frame[column]))
+    }
+    if sum(levels.values()) > MAX_OLS_INDICATOR_COLUMNS:
+        named = ", ".join(f"{column} ({count})" for column, count in sorted(levels.items(), key=lambda item: -item[1]))
+        raise ValueError(
+            f"OLS_TOO_MANY_CATEGORY_LEVELS: these predictors would add {sum(levels.values())} indicator columns, above the "
+            f"limit of {MAX_OLS_INDICATOR_COLUMNS}: {named}. Drop the column, group rare levels first, or absorb it as a panel fixed effect."
+        )
+
+
 def run_ols(
     frame: pd.DataFrame, y: str, x: list[str], robust: bool, model_id: str,
     categorical_x: set[str] | None = None,
@@ -85,6 +103,7 @@ def run_ols(
     frame = _ensure_numeric_y(frame, y)
     frame = _ensure_numeric_x(frame, x)
     cat = categorical_x or set()
+    _refuse_oversized_dummies(frame, x, cat)
     weight_kind, weight_column, weight_values = _normalize_ols_weight_spec(frame, weights)
     frequency_counts: Any = None
     if weight_kind == "frequency":
