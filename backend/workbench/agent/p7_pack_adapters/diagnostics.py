@@ -141,6 +141,40 @@ def _validate_diagnostics_reset(request: Request) -> Request:
     return request
 
 
+# Influence reports rows by position and Breusch-Godfrey reads neighbouring rows: dropping a row would change either's meaning.
+_ROW_ORDER_DIAGNOSTICS = frozenset({"diagnostics.influence", "diagnostics.breusch_godfrey"})
+
+
+def _complete_rows(
+    source: pd.DataFrame,
+    operation_id: str,
+    bindings: Mapping[str, object],
+) -> tuple[pd.DataFrame, dict[str, object] | None]:
+    """Keep the rows OLS keeps (complete on the response and design), and report what went."""
+    design_columns = _binding_columns(bindings, "design")
+    columns = [*design_columns]
+    if "response" in bindings and (response := _binding(bindings, "response")) not in columns:
+        columns.append(response)
+    missing = source.loc[:, columns].isna()
+    counts = {column: int(count) for column, count in missing.sum().items() if count}
+    if not counts:
+        return source, None
+    named = ", ".join(f"{column}: {count}" for column, count in counts.items())
+    if operation_id in _ROW_ORDER_DIAGNOSTICS:
+        raise P7PackAdapterError(
+            f"{operation_id} depends on row positions, so missing rows are not dropped here. "
+            f"Missing values: {named}. Remove those rows in a data step first."
+        )
+    complete = ~missing.any(axis=1)
+    rows_used = int(complete.sum())
+    if rows_used <= len(design_columns):
+        raise P7PackAdapterError(
+            f"{operation_id} needs more complete rows than design columns: "
+            f"{rows_used} of {len(source)} rows are complete. Missing values: {named}."
+        )
+    return source.loc[complete], {"rows_total": len(source), "rows_used": rows_used, "missing_by_column": counts}
+
+
 def _diagnostic_design(
     source: pd.DataFrame,
     bindings: Mapping[str, object],
@@ -244,6 +278,7 @@ def execute_diagnostics(frame: pd.DataFrame | None, request: Request) -> Result:
     source = _frame(frame)
     operation_id, bindings, options = _request_parts(request)
     _require_columns(source, bindings)
+    source, missing_rows = _complete_rows(source, operation_id, bindings)
     (
         design,
         design_columns,
@@ -268,13 +303,16 @@ def execute_diagnostics(frame: pd.DataFrame | None, request: Request) -> Result:
         "model_metadata": dict(metadata),
     }
     try:
-        return _DIAGNOSTIC_EXECUTORS[operation_id](
+        result = _DIAGNOSTIC_EXECUTORS[operation_id](
             response, design, residuals, fitted_values, common, options
         )
     except KeyError as exc:
         raise P7PackAdapterError(
             f"diagnostics adapter received unsupported operation: {operation_id}"
         ) from exc
+    if missing_rows is None:
+        return result
+    return {**result, "result": {**cast(Mapping[str, object], result["result"]), "missing_rows": missing_rows}}
 
 
 def _diagnostics_fitted_inputs(

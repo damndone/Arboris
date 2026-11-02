@@ -337,8 +337,12 @@ def _make_validator(
 
 def _row_matrix(frame: pd.DataFrame, columns: Sequence[str]) -> np.ndarray:
     values = frame.loc[:, list(columns)].to_numpy(dtype=float)
-    if not np.isfinite(values).all():
-        raise P7PackAdapterError("P7 pack numeric source contains non-finite values")
+    finite = np.isfinite(values)
+    if not finite.all():
+        named = ", ".join(
+            f"{column} ({count})" for column, count in zip(columns, (~finite).sum(axis=0).tolist()) if count
+        )
+        raise P7PackAdapterError(f"P7 pack numeric source contains non-finite values: {named}")
     return values
 
 

@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -124,3 +125,78 @@ def test_paired_rows_are_under_evidence() -> None:
     frame = pd.DataFrame({"a": [1.0, 2.0, 3.0, 4.0, 5.0], "b": [2.0, 2.5, 3.5, 4.5, 7.0]})
     results = run_statistical_tests(frame, analysis_columns=["a", "b"], paired_columns=[("a", "b")])
     assert not results["t_tests"]["results"] and results["evidence"]["results"]
+
+
+def _diagnostic(operation_id: str, frame: pd.DataFrame, bindings: dict, options: dict | None = None) -> dict:
+    from workbench.agent.p7_pack_registry import p7_pack_registry
+
+    operation = p7_pack_registry.get(operation_id)
+    request = {"operation_id": operation_id, "input_mode": "typed", "column_bindings": bindings, "options": options or {}}
+    operation.validate(request)
+    result = operation.execute(frame, request)
+    operation.validate_result(result)
+    return result
+
+
+def _design_frame() -> pd.DataFrame:
+    rng = np.random.default_rng(20261101)
+    x1, x2 = rng.normal(size=60), rng.normal(size=60)
+    return pd.DataFrame({"x1": x1, "x2": x2, "y": 1.0 + x1 - x2 + rng.normal(size=60)})
+
+
+def _with_gaps(frame: pd.DataFrame) -> pd.DataFrame:
+    return pd.concat([frame, pd.DataFrame({"x1": [np.nan, 0.5], "x2": [0.5, 0.5], "y": [0.5, np.nan]})], ignore_index=True)
+
+
+@pytest.mark.parametrize(
+    "operation_id,bindings",
+    [("diagnostics.vif", {"design": ["x1", "x2"]}),
+     ("diagnostics.breusch_pagan", {"response": "y", "design": ["x1", "x2"]}),
+     ("diagnostics.white", {"response": "y", "design": ["x1", "x2"]})],
+)
+def test_diagnostics_use_the_rows_ols_would_keep_and_say_so(operation_id: str, bindings: dict) -> None:
+    complete = _diagnostic(operation_id, _design_frame(), bindings)
+    gaps = _with_gaps(_design_frame())
+    if "response" not in bindings:  # the gap in y is not in this design, so only the row missing x1 goes
+        gaps = gaps.iloc[:-1]
+    result = _diagnostic(operation_id, gaps, bindings)
+    report = result["result"].pop("missing_rows")
+    assert result == complete
+    assert report["rows_used"] == 60 and report["rows_total"] == len(gaps)
+    assert report["missing_by_column"]["x1"] == 1
+
+
+def test_diagnostics_without_gaps_report_nothing_extra() -> None:
+    assert "missing_rows" not in _diagnostic("diagnostics.vif", _design_frame(), {"design": ["x1", "x2"]})["result"]
+
+
+def test_infinite_values_are_refused_and_named() -> None:
+    frame = _design_frame()
+    frame.loc[3, "x2"] = np.inf
+    with pytest.raises(P7PackAdapterError, match=r"non-finite values: x2 \(1\)"):
+        _diagnostic("diagnostics.vif", frame, {"design": ["x1", "x2"]})
+
+
+@pytest.mark.parametrize(
+    "operation_id,options",
+    [("diagnostics.influence", {}), ("diagnostics.breusch_godfrey", {"lag": 1, "time_order": "declared_order"})],
+)
+def test_row_order_diagnostics_refuse_gaps_and_name_them(operation_id: str, options: dict) -> None:
+    with pytest.raises(P7PackAdapterError, match=rf"{operation_id}.*row.*x1: 1"):
+        _diagnostic(operation_id, _with_gaps(_design_frame()), {"response": "y", "design": ["x1", "x2"]}, options)
+
+
+def test_too_few_complete_rows_gives_the_counts() -> None:
+    frame = _design_frame().head(4)
+    frame.loc[[0, 1, 2], "x1"] = np.nan
+    with pytest.raises(P7PackAdapterError, match=r"1 of 4 rows are complete.*x1: 3"):
+        _diagnostic("diagnostics.vif", frame, {"design": ["x1", "x2"]})
+
+
+def test_the_agent_can_read_which_rows_went() -> None:
+    from workbench.agent.context_tools_support.summaries import _public_operation_artifact_result
+
+    result = _diagnostic("diagnostics.vif", _with_gaps(_design_frame()).iloc[:-1], {"design": ["x1", "x2"]})
+    public, _withheld = _public_operation_artifact_result("p7_analysis", {"result": result})
+    assert public["result"]["missing_rows"] == {"rows_total": 61, "rows_used": 60, "missing_by_column": {"x1": 1}}
+    assert public["n_observations"] == 60
