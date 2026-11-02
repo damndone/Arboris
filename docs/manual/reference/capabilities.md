@@ -31,7 +31,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `model.time_series.arma_garch` | Execute time_series.arma_garch through its registered model pack. |
 | `model.time_series.ets` | Execute time_series.ets through its registered model pack. |
 
-## Statistical tests (8)
+## Statistical tests (9)
 
 | Id | What it does |
 |---|---|
@@ -41,6 +41,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `test.evidence` | Advanced evidence packet: effect sizes, ANOVA post-hoc comparisons, variance tests, and paired or one-sample tests for declared targets. |
 | `test.fisher_exact` | Fisher exact test of independence, for tables too sparse for the chi-square approximation. |
 | `test.nonparametric` | Mann-Whitney U and Kruskal-Wallis rank tests, for group differences without a normality assumption. Wilcoxon signed-rank for pairs is test.evidence. |
+| `test.proportions` | Two independent proportions (Stata prtest, csi): rate difference with its Wald interval and the z test, risk ratio and odds ratio with log-scale intervals. Takes one binary outcome per row, or counted rows (events with trials or non-events). |
 | `test.rank_correlations` | Spearman and Kendall rank correlation, for monotonic association that is not linear. |
 | `test.t_tests` | Welch two-sample t-test of a numeric outcome across a binary group. Two paired measurements are test.evidence with options.paired_columns. |
 

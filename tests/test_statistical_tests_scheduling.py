@@ -58,7 +58,8 @@ def test_default_parallel_complete_payload_bits_order_and_two_bh(monkeypatch, va
     actual = statistics.run_statistical_tests(data, **kwargs)
     assert _bits(actual) == _bits(expected)
     assert json.dumps(actual, allow_nan=False) == json.dumps(expected, allow_nan=False)
-    assert [keys for keys, _ in calls] == [tuple(statistics.TEST_FAMILIES), ("evidence",)]
+    automatic = tuple(name for name, contract in statistics.TEST_FAMILIES.items() if contract.automatic)
+    assert [keys for keys, _ in calls] == [automatic, ("evidence",)]
     assert all(thread is threading.current_thread() for _, thread in calls)
 
 

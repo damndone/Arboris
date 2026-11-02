@@ -273,14 +273,23 @@ def _execute_statistical(frame: pd.DataFrame, request: Mapping[str, Any]) -> Wor
             f"{operation_id} paired_columns requires numeric source column(s): "
             + ", ".join(non_numeric_pairs)
         )
-    from ..statistical_tests import run_statistical_tests
+    from ..statistical_tests import TEST_FAMILIES, run_named_statistical_test, run_statistical_tests
 
-    results = run_statistical_tests(
-        selected_frame,
-        analysis_columns=columns,
-        **_statistical_request(operation_id).kernel_arguments(options, named=False),
-    )
     family = operation_id.removeprefix("test.")
+    if not TEST_FAMILIES[family].automatic:
+        # Declared roles cannot come from the automatic matrix; this family runs only as named.
+        try:
+            results = {family: run_named_statistical_test(
+                selected_frame, family=family, analysis_columns=columns,
+                **_statistical_request(operation_id).kernel_arguments(options, named=True))}
+        except ValueError as exc:
+            raise WorkflowCapabilityAdapterError(f"{operation_id}: {exc}") from exc
+    else:
+        results = run_statistical_tests(
+            selected_frame,
+            analysis_columns=columns,
+            **_statistical_request(operation_id).kernel_arguments(options, named=False),
+        )
     payload = results.get(family)
     if not isinstance(payload, Mapping) or not isinstance(payload.get("results"), list):
         raise WorkflowCapabilityAdapterError(

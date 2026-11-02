@@ -1053,6 +1053,16 @@ Mann-Whitney U and Kruskal-Wallis rank tests, for group differences without a no
 | `column_bindings` | yes | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
+## `test.proportions`
+
+Two independent proportions (Stata prtest, csi): rate difference with its Wald interval and the z test, risk ratio and odds ratio with log-scale intervals. Takes one binary outcome per row, or counted rows (events with trials or non-events).
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
 ## `test.rank_correlations`
 
 Spearman and Kendall rank correlation, for monotonic association that is not linear.

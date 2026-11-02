@@ -104,11 +104,15 @@ def validate_synthetic_frame_request(
     frame: pd.DataFrame | None,
     request: Request,
 ) -> None:
-    """Reject a period vector that cannot index the immutable source rows."""
+    """Reject a period vector that cannot index the source rows, or period lists written as ranges."""
 
     source = _frame(frame)
     _operation_id, _bindings, options = _request_parts(request)
     if options.get("unit_column") is not None:
+        time_column = options.get("time_column")
+        if isinstance(time_column, str) and time_column in source.columns:
+            periods = sorted(value.item() if hasattr(value, "item") else value for value in source[time_column].dropna().unique())
+            _refuse_period_ranges({**options, "periods": periods})
         return
     periods = _option(options, "periods")
     if not isinstance(periods, Sequence) or isinstance(periods, (str, bytes)):
@@ -122,6 +126,7 @@ def validate_synthetic_frame_request(
             "For long data with one row per unit and period, set unit_column and time_column and bind outcomes to "
             "the one outcome column."
         )
+    _refuse_period_ranges(options)
 
 
 def _wide_from_long(

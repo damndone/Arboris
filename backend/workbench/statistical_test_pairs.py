@@ -393,6 +393,8 @@ def _summary_row(row: dict[str, Any]) -> dict[str, Any]:
         label = f"Kruskal-Wallis: {row['outcome']} by {row['group']}"
     elif test_type == "fisher_exact":
         label = f"Fisher exact: {row['variables'][0]} vs {row['variables'][1]}"
+    elif test_type == "two_proportions":
+        label = f"Two proportions: {row['outcome']} by {row['group']}"
     else:
         label = f"Chi-square: {row['variables'][0]} vs {row['variables'][1]}"
     return {

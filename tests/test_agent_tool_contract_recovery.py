@@ -228,12 +228,46 @@ def test_a_plan_that_claims_an_exclusion_no_step_applies_is_refused(tmp_path):
     fit = [{"step_id": "fit", "operation_id": "model.genesis", "spec": {"branches": [{"branch_id": "b", "outcome": "buchanan00", "predictors": ["perot96"]}]}}]
     target = {"run_id": "run", "node_ref": "stage:cleaned"}
     try:
-        with pytest.raises(OperationValidationError, match="excludes 'PalmBeach' \\(column county\\)"):
+        with pytest.raises(OperationValidationError, match="excludes 'PalmBeach' \\(column county\\), but the source still has 1 of 3 rows"):
             proposals._preflight_claimed_exclusions({"changes": {"steps": fit}, "target": target,
                                                      "expected_effect": ["Fit OLS excluding Palm Beach county"]})
         for effect, steps in ((["Fit OLS excluding Palm Beach county"], [{"step_id": "s", "operation_id": "data.subset", "spec": {}}, *fit]),
                               (["Fit OLS without the leverage points"], fit),
                               (["Fit OLS on all counties"], fit)):
             proposals._preflight_claimed_exclusions({"changes": {"steps": steps}, "target": target, "expected_effect": effect})
+    finally:
+        operations.resolve_data_column_cast_context = original
+
+
+def test_pack_step_frame_checks_run_before_the_person_is_asked(tmp_path):
+    """QRData 374 (55ce11c1 round): periods written as ranges became a pending proposal."""
+    import pandas as pd
+    import pytest
+    from workbench.agent.orchestration_proposals import OrchestrationProposals
+    from workbench.contracts.common.errors import OperationValidationError
+
+    panel = pd.DataFrame([{"state": state, "year": year, "sales": float(state * 10 + year - 2000)}
+                          for state in (1, 2, 3, 4) for year in range(2000, 2008)])
+    panel.to_parquet(tmp_path / "panel.parquet")
+    proposals = OrchestrationProposals.__new__(OrchestrationProposals)
+    proposals.context_provider = type("Provider", (), {"project_root": tmp_path})()
+    proposals.repository = type("Repository", (), {"root": tmp_path / "workbench"})()
+    import workbench.data_operations as operations
+    original = operations.resolve_data_column_cast_context
+    operations.resolve_data_column_cast_context = lambda *a, **k: {"source_artifact_path": "../../panel.parquet"}
+    (tmp_path / "runs" / "run").mkdir(parents=True)
+    target = {"run_id": "run", "node_ref": "stage:cleaned"}
+    options = {"unit_column": "state", "time_column": "year", "treated_unit": "1"}
+
+    def plan(pre, post, **spec):
+        return {"target": target, "changes": {"steps": [{"step_id": "fit", "operation_id": "synthetic_control.fit", "spec": {
+            "input_mode": "typed", "column_bindings": {"outcomes": ["sales"]},
+            "options": {**options, "pre_periods": pre, "post_periods": post}, **spec}}]}}
+    try:
+        with pytest.raises(OperationValidationError, match="workflow step fit: SYNTHETIC_CONTROL_PERIOD_GAPS.*2001, 2002, 2003, 2006"):
+            proposals._preflight_pack_steps(plan([2000, 2004], [2005, 2007]))
+        proposals._preflight_pack_steps(plan(list(range(2000, 2005)), [2005, 2006, 2007]))
+        # A step that reads another step's output is checked at execution, where that frame exists.
+        proposals._preflight_pack_steps(plan([2000, 2004], [2005, 2007], source={"from_step": "prep", "output": "produced_dataset"}))
     finally:
         operations.resolve_data_column_cast_context = original

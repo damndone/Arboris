@@ -79,6 +79,52 @@ class OrchestrationProposals:
         if columns is not None:
             validate_workflow_steps(steps, available_columns=columns)
 
+    def _proposal_source_frame(self, target: dict[str, Any]) -> Any:
+        """The frame a proposal's target node holds, or None; confirmation resolves it again and reports failures."""
+
+        from ..data_operations import resolve_data_column_cast_context
+        from ..data_operations.frames import _read_frame
+
+        project_root = Path(getattr(self.context_provider, "project_root", self.repository.root.parent)).expanduser().resolve()
+        try:
+            context = resolve_data_column_cast_context(
+                project_root, source_run_id=str(target["run_id"]), source_node_id=str(target["node_ref"]))
+            return _read_frame(project_root / "runs" / str(target["run_id"]) / context["source_artifact_path"])
+        except (OSError, ValueError, KeyError):
+            return None
+
+    def _preflight_pack_steps(self, arguments: dict[str, Any]) -> None:
+        """Run each pack step's source-frame checks before the person is asked.
+
+        Execution runs the same preflight; QRData 374 (55ce11c1 round) proposed synthetic-control periods
+        written as ranges and the refusal could only come after approval. Steps that read another step's
+        output are checked at execution, where that frame exists.
+        """
+
+        steps = (arguments.get("changes") or {}).get("steps")
+        target = arguments.get("target") or {}
+        if not isinstance(steps, list) or not target.get("run_id") or not target.get("node_ref"):
+            return
+        from ..contracts.common.errors import OperationValidationError
+        from .p7_pack_registry import p7_pack_registry
+
+        pack = set(p7_pack_registry.operation_ids())
+        checked = [step for step in steps if isinstance(step, dict) and step.get("operation_id") in pack
+                   and isinstance(step.get("spec"), dict) and "source" not in step["spec"]]
+        if not checked:
+            return
+        frame = self._proposal_source_frame(target)
+        if frame is None:
+            return
+        for step in checked:
+            spec = step["spec"]
+            request = {"operation_id": step["operation_id"], "input_mode": spec.get("input_mode"),
+                       "column_bindings": spec.get("column_bindings"), "options": spec.get("options")}
+            try:
+                p7_pack_registry.get(step["operation_id"]).preflight(frame, request)
+            except ValueError as exc:
+                raise OperationValidationError(f"workflow step {step.get('step_id')}: {exc}") from exc
+
     def _preflight_claimed_exclusions(self, arguments: dict[str, Any]) -> None:
         """Refuse a plan whose stated effect excludes a data value that no step filters.
 
@@ -99,15 +145,9 @@ class OrchestrationProposals:
                 or any(key in encoded for key in ('"filters"', '"exclude', '"subset')):
             return
         from ..contracts.common.errors import OperationValidationError
-        from ..data_operations import resolve_data_column_cast_context
-        from ..data_operations.frames import _read_frame
 
-        project_root = Path(getattr(self.context_provider, "project_root", self.repository.root.parent)).expanduser().resolve()
-        try:
-            context = resolve_data_column_cast_context(
-                project_root, source_run_id=str(target["run_id"]), source_node_id=str(target["node_ref"]))
-            frame = _read_frame(project_root / "runs" / str(target["run_id"]) / context["source_artifact_path"])
-        except (OSError, ValueError, KeyError):
+        frame = self._proposal_source_frame(target)
+        if frame is None:
             return
         values: dict[str, tuple[str, str]] = {}
         for column in frame.columns:
@@ -128,10 +168,15 @@ class OrchestrationProposals:
                       for stop in range(start + 1, min(start + 5, len(words) + 1))}
             for key, (column, value) in values.items():
                 if key in spoken:
+                    # State what the data holds: in the 55ce11c1 round the model believed the value was
+                    # already gone, dropped the claim from expected_effect, and claimed it again in its answer.
+                    present = int((frame[column].astype(str) == value).sum())
                     raise OperationValidationError(
-                        f"expected_effect says it excludes {value!r} (column {column}), but no step filters "
-                        f"anything. Add a data.subset step with filters [{{\"column\": \"{column}\", \"op\": \"ne\", "
-                        f"\"value\": \"{value}\"}}] and fit on its output, or correct expected_effect."
+                        f"expected_effect says it excludes {value!r} (column {column}), but the source still has "
+                        f"{present} of {len(frame)} rows with {column} = {value!r} and no step filters anything. "
+                        f"Add a data.subset step with filters [{{\"column\": \"{column}\", \"op\": \"ne\", "
+                        f"\"value\": \"{value}\"}}] and fit on its output. If the exclusion is not intended, "
+                        f"remove it from expected_effect and do not report the result as excluding {value!r}."
                     )
 
     def _preflight_model_rerun_declarations(

@@ -12,7 +12,7 @@ from typing import Any
 import pandas as pd
 
 from .artifacts import register_artifact, write_json
-from .statistical_test_requests import DEFAULT_TEST_PARAMETERS, StatisticalTestRequest, TestParameter
+from .statistical_test_requests import DEFAULT_TEST_PARAMETERS, PROPORTION_PARAMETERS, StatisticalTestRequest, TestParameter
 # Kernels, scan tests and evidence builders live in statistical_test_*; the names
 # callers import from this module are re-exported here.
 from .statistical_test_values import CATEGORY_MAX_UNIQUE, StatisticalTestContractError
@@ -44,6 +44,7 @@ from .statistical_test_pairs import (
     _p_value_sort_key,
     _summary_row,
 )
+from .statistical_test_proportions import check_roles, proportion_columns, two_proportions
 from .statistical_test_evidence import (
     _statistics_evidence_payload,
     _build_advanced_evidence_results,
@@ -65,6 +66,9 @@ class TestFamilyContract:
     artifact_filename: str
     summary: str
     parameters: Mapping[str, TestParameter] = field(default_factory=lambda: dict(DEFAULT_TEST_PARAMETERS))
+    # False for a family that needs declared roles (which column is the group, which value an event):
+    # the automatic matrix cannot infer them, so it runs only when named.
+    automatic: bool = True
 
     @property
     def request(self) -> StatisticalTestRequest:
@@ -104,6 +108,14 @@ TEST_FAMILIES: dict[str, TestFamilyContract] = {
         "fisher_exact.json",
         "Fisher exact test of independence, for tables too sparse for the "
         "chi-square approximation.",
+    ),
+    "proportions": TestFamilyContract(
+        "proportions.json",
+        "Two independent proportions (Stata prtest, csi): rate difference with its Wald interval and the z test, "
+        "risk ratio and odds ratio with log-scale intervals. Takes one binary outcome per row, or counted rows "
+        "(events with trials or non-events).",
+        PROPORTION_PARAMETERS,
+        automatic=False,
     ),
     "evidence": TestFamilyContract(
         "evidence.json",
@@ -297,7 +309,7 @@ def _build_core_results(
                 "Benjamini-Hochberg across the automatic eight-family core matrix."
             ),
         }
-        for name in TEST_FAMILIES
+        for name, contract in TEST_FAMILIES.items() if contract.automatic
     }
     for left, right in combinations(numeric, 2):
         if check_cancel is not None:
@@ -387,6 +399,7 @@ def run_named_statistical_test(
     lineage_parent: str | None = None,
     reference_means: Mapping[str, float] | None = None,
     paired_columns: Sequence[tuple[str, str]] | None = None,
+    **family_options: Any,
 ) -> dict[str, Any]:
     """Run exactly one explicitly named statistical family.
 
@@ -478,6 +491,15 @@ def run_named_statistical_test(
             )
             if row is not None:
                 payload["results"].append(row)
+    elif family == "proportions":
+        check_roles(family_options)
+        declared = proportion_columns(family_options)
+        if sorted(declared) != sorted(columns):
+            raise StatisticalTestContractError(
+                "named proportions analysis_columns must be exactly the role columns "
+                f"({', '.join(declared) or 'none declared'}); got {', '.join(columns)}"
+            )
+        payload["results"].append(two_proportions(frame, family_options))
     elif family == "evidence":
         if not numeric and not reference_means and not paired_columns:
             raise StatisticalTestContractError(

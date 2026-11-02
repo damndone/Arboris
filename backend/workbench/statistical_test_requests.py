@@ -32,6 +32,28 @@ DEFAULT_TEST_PARAMETERS = {
 }
 
 
+_COLUMN = {"type": "string", "minLength": 1}
+PROPORTION_PARAMETERS = {
+    "group_column": TestParameter("Column with the two groups compared.", "string", _COLUMN, column_role="column"),
+    "outcome_column": TestParameter(
+        "Binary outcome, one row per observation. Not with events_column.", "string", _COLUMN, column_role="column"),
+    "event_value": TestParameter(
+        "Value of outcome_column that counts as an event; may be omitted when the outcome is 0/1 or boolean.",
+        "scalar", {"type": ["string", "number", "boolean"]}),
+    "events_column": TestParameter(
+        "Event counts for rows already counted; rows are summed within each group.", "string", _COLUMN, column_role="column"),
+    "trials_column": TestParameter(
+        "Trial counts beside events_column. Not with non_events_column.", "string", _COLUMN, column_role="column"),
+    "non_events_column": TestParameter(
+        "Non-event counts beside events_column. Not with trials_column.", "string", _COLUMN, column_role="column"),
+    "group_order": TestParameter(
+        "The two group values in order: estimates are first minus (or over) second. Default: sorted order.",
+        "list", {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": ["string", "number", "boolean"]}}),
+    "confidence_level": TestParameter(
+        "Interval confidence level, default 0.95.", "number", {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1}),
+}
+
+
 @dataclass(frozen=True)
 class StatisticalTestRequest:
     parameters: Mapping[str, TestParameter]

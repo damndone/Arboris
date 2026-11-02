@@ -72,6 +72,7 @@ PRESENTATION: Mapping[str, Presentation] = {
     "test.anova": P("test", "One-way ANOVA", "Compare a numeric outcome across three or more groups."),
     "test.chi_square": P("test", "Chi-square test", "Independence of two categorical variables."),
     "test.fisher_exact": P("test", "Fisher's exact test", "Independence in tables too sparse for chi-square."),
+    "test.proportions": P("test", "Two-proportion comparison", "Rate difference, risk ratio and odds ratio with intervals."),
     "test.correlations": P("test", "Pearson correlations", "Correlation for every pair of numeric columns."),
     "test.rank_correlations": P("test", "Rank correlations", "Spearman and Kendall, for monotonic association."),
     "test.nonparametric": P("test", "Rank tests for groups", "Mann–Whitney U and Kruskal–Wallis, without assuming normality."),

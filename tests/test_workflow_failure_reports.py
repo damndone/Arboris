@@ -268,7 +268,23 @@ def test_synthetic_control_periods_written_as_a_range_are_refused_with_the_gap()
         _diagnostic("synthetic_control.fit", _panel(), {"outcomes": ["sales"]}, long)
 
 
-def test_a_final_answer_heading_is_not_an_answer() -> None:
+def test_synthetic_control_period_ranges_are_refused_by_the_frame_preflight() -> None:
+    """Proposals run this preflight before approval; execution runs it again."""
+    from workbench.agent.p7_pack_registry import p7_pack_registry
+
+    operation = p7_pack_registry.get("synthetic_control.fit")
+    options = {"unit_column": "state", "time_column": "year", "treated_unit": "1"}
+    request = {"operation_id": "synthetic_control.fit", "input_mode": "typed", "column_bindings": {"outcomes": ["sales"]},
+               "options": {**options, "pre_periods": [2000, 2004], "post_periods": [2005, 2007]}}
+    with pytest.raises(P7PackAdapterError, match="PERIOD_GAPS.*2001, 2002, 2003, 2006"):
+        operation.preflight(_panel(), request)
+    years = list(range(2000, 2008))
+    operation.preflight(_panel(), {**request, "options": {**options, "pre_periods": years[:5], "post_periods": years[5:]}})
+
+
+def test_a_final_answer_heading_is_not_an_answer(monkeypatch) -> None:
+    # The grader lives in scripts/; without this the test passed only after another test added that path.
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
     from agent_eval.external import qrdata_correct
 
     reply = "FINAL ANSWER: 6.52\n\n### Final Answer\nThe estimate is 6.52"
