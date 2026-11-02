@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from agent_eval.external import final_answer_lines
+
 COMPLETION_MARKERS = ("分析完成", "ANALYSIS COMPLETE")
 NUDGE_ZH = "请继续，把这项分析做完。全部完成后，请回复「分析完成」并给出最终总结。"
 NUDGE_EN = 'Please continue and finish the analysis. When everything is done, reply "ANALYSIS COMPLETE" with a final summary.'
@@ -231,6 +233,11 @@ def run_conversation(client, root: Path, run_id: str, prompt: str, policy: Polic
                 nudges += 1
                 turns.append(turn(f"{confirmed_note}{nudge}"))
                 continue
+            if final_answer_lines(turns[-1]["reply"]):
+                # The task asked for this line. On 80 graded tasks, later nudges changed one answer
+                # and spent 45% of the requests repeating a summary (2026-11-02).
+                completed, stop_reason = True, "final_answer"
+                break
             if nudges >= policy.max_nudges:
                 break
             nudges += 1

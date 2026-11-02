@@ -227,3 +227,18 @@ def test_inprocess_headless_retains_existing_provider_tape_without_network(tmp_p
     # This pre-existing evaluator tape reports mismatches; it is not the strict
     # product ReplayAdapter and must never be described as one.
     assert tape.mismatches == 1
+
+
+def test_the_requested_final_answer_ends_the_conversation_without_a_nudge(monkeypatch, runner, tmp_path):
+    replies = ['FINAL ANSWER: 3']
+    monkeypatch.setattr(runner, '_turn', lambda *args, **kwargs: {'reply': replies[-1], 'user': args[3] if len(args) > 3 else None})
+    monkeypatch.setattr(runner, '_pending_proposals', lambda *args: [])
+    class Client:
+        def post(self, *args, **kwargs):
+            class Created:
+                status_code = 200
+                raise_for_status = staticmethod(lambda: None)
+                json = staticmethod(lambda: {'session_id': 's', 'session': {'session_id': 's'}})
+            return Created()
+    result = runner.run_conversation(Client(), tmp_path, 'run', 'Q', runner.Policy(mode='ask', language='en', max_nudges=8))
+    assert result['stop_reason'] == 'final_answer' and result['nudges'] == 0 and result['completed_marker'] is True

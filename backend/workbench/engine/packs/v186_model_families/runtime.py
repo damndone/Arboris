@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import math
 from typing import Any
 
 import numpy as np
@@ -146,6 +147,16 @@ def _frame(ctx: Any, y: str, x: list[str], extra: list[str] | None = None) -> tu
 
 
 def _json_safe(value: Any) -> Any:
+    # Exact builtins first: a Cox packet reaches here 1.8 million times, mostly with these.
+    kind = type(value)
+    if kind is float:
+        return value if math.isfinite(value) else None
+    if kind is str or kind is int or kind is bool or value is None:
+        return value
+    if kind is dict:
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if kind is list:
+        return [_json_safe(item) for item in value]
     if isinstance(value, np.generic):
         return _json_safe(value.item())
     if isinstance(value, np.ndarray):
