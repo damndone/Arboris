@@ -375,6 +375,14 @@ def _read_json(path: Path) -> Any:
         return None
 
 
+def registered_artifact_records(run_root: Path) -> list[dict[str, Any]]:
+    """The run's registered artifact records; the compiler owns artifact-index reads."""
+
+    index = _read_json(run_root / "artifacts_index.json")
+    entries = index.get("artifacts") if isinstance(index, dict) else None
+    return [item for item in entries if isinstance(item, dict)] if isinstance(entries, list) else []
+
+
 def registered_artifact_suffix(run_root: Path, artifact_id: str) -> str | None:
     """The file extension of a registered artifact (".json", ".html", ...), read from the index only."""
 

@@ -207,3 +207,33 @@ def test_boolean_changes_schema_keeps_ordinary_required_field_feedback():
     assert not refused.ok and refused.error == "invalid_tool_arguments"
     assert refused.error_details[0]["required_paths"] == ["arguments.question"]
     assert not any("example_arguments_patch" in d for d in refused.error_details)
+
+
+def test_a_plan_that_claims_an_exclusion_no_step_applies_is_refused(tmp_path):
+    """QRData 397: 'excluding Palm Beach county' with no filter fitted all 67 counties."""
+    import pandas as pd
+    import pytest
+    from workbench.agent.orchestration_proposals import OrchestrationProposals
+    from workbench.contracts.common.errors import OperationValidationError
+
+    data = tmp_path / "florida.parquet"
+    pd.DataFrame({"county": ["Alachua", "PalmBeach", "Lee"], "buchanan00": [1, 2, 3], "perot96": [4, 5, 6]}).to_parquet(data)
+    proposals = OrchestrationProposals.__new__(OrchestrationProposals)
+    proposals.context_provider = type("Provider", (), {"project_root": tmp_path})()
+    proposals.repository = type("Repository", (), {"root": tmp_path / "workbench"})()
+    import workbench.data_operations as operations
+    original = operations.resolve_data_column_cast_context
+    operations.resolve_data_column_cast_context = lambda *a, **k: {"source_artifact_path": "../../florida.parquet"}
+    (tmp_path / "runs" / "run").mkdir(parents=True)
+    fit = [{"step_id": "fit", "operation_id": "model.genesis", "spec": {"branches": [{"branch_id": "b", "outcome": "buchanan00", "predictors": ["perot96"]}]}}]
+    target = {"run_id": "run", "node_ref": "stage:cleaned"}
+    try:
+        with pytest.raises(OperationValidationError, match="excludes 'PalmBeach' \\(column county\\)"):
+            proposals._preflight_claimed_exclusions({"changes": {"steps": fit}, "target": target,
+                                                     "expected_effect": ["Fit OLS excluding Palm Beach county"]})
+        for effect, steps in ((["Fit OLS excluding Palm Beach county"], [{"step_id": "s", "operation_id": "data.subset", "spec": {}}, *fit]),
+                              (["Fit OLS without the leverage points"], fit),
+                              (["Fit OLS on all counties"], fit)):
+            proposals._preflight_claimed_exclusions({"changes": {"steps": steps}, "target": target, "expected_effect": effect})
+    finally:
+        operations.resolve_data_column_cast_context = original

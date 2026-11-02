@@ -1,6 +1,7 @@
 """orchestration proposals: methods over the existing shared state."""
 from __future__ import annotations
 import json
+import re
 from pathlib import Path
 from typing import Any, Iterable
 from ..lineage.run_inputs import read_run_inputs
@@ -13,6 +14,13 @@ from .proposals import ProposalDecision, ProposalInvocation, ProposalRevision, P
 from .proposal_text import bounded_audit_content
 from .tools import ToolVisibleError
 from .operation_handlers.proposal_arguments import _overrides_from_proposal_changes, _require_editable_rerun_target
+
+_EXCLUSION = re.compile(r"\b(?:exclud\w*|without|remov\w*|drop(?:s|ped|ping)?|omit\w*|except(?:ing)?)\b(.{1,80})", re.I)
+
+
+def _letters(text: str) -> str:
+    return re.sub(r"[^0-9a-z]+", "", text.lower())
+
 
 class OrchestrationProposals:
     def _operation_chain(self, session_id: str, target: dict[str, Any]) -> str:
@@ -70,6 +78,61 @@ class OrchestrationProposals:
             return  # Confirmation resolves the source for itself and reports any failure there.
         if columns is not None:
             validate_workflow_steps(steps, available_columns=columns)
+
+    def _preflight_claimed_exclusions(self, arguments: dict[str, Any]) -> None:
+        """Refuse a plan whose stated effect excludes a data value that no step filters.
+
+        QRData 397 (2026-11-02): expected_effect said "excluding Palm Beach county", no step
+        filtered anything, and the answer reported a fit on all 67 counties as the fit without it.
+        Only a plan with no filtering step at all is refused, so an exclusion written by row
+        position or by another column still passes.
+        """
+
+        texts = [str(text) for text in arguments.get("expected_effect") or () if isinstance(text, str)]
+        phrases = [match.group(1) for text in texts for match in _EXCLUSION.finditer(text)]
+        steps = (arguments.get("changes") or {}).get("steps")
+        target = arguments.get("target") or {}
+        if not phrases or not isinstance(steps, list) or not target.get("run_id") or not target.get("node_ref"):
+            return
+        encoded = json.dumps(steps, ensure_ascii=False)
+        if any(isinstance(step, dict) and str(step.get("operation_id", "")).startswith("data.") for step in steps) \
+                or any(key in encoded for key in ('"filters"', '"exclude', '"subset')):
+            return
+        from ..contracts.common.errors import OperationValidationError
+        from ..data_operations import resolve_data_column_cast_context
+        from ..data_operations.frames import _read_frame
+
+        project_root = Path(getattr(self.context_provider, "project_root", self.repository.root.parent)).expanduser().resolve()
+        try:
+            context = resolve_data_column_cast_context(
+                project_root, source_run_id=str(target["run_id"]), source_node_id=str(target["node_ref"]))
+            frame = _read_frame(project_root / "runs" / str(target["run_id"]) / context["source_artifact_path"])
+        except (OSError, ValueError, KeyError):
+            return
+        values: dict[str, tuple[str, str]] = {}
+        for column in frame.columns:
+            series = frame[column]
+            if series.dtype.kind in "biufcmM":
+                continue
+            distinct = series.dropna().astype(str).unique()
+            if len(distinct) > 5000:
+                continue
+            for value in distinct:
+                key = _letters(value)
+                if len(key) >= 3:
+                    values.setdefault(key, (str(column), str(value)))
+        for phrase in phrases:
+            # Whole words only, joined as the data may spell them: "Palm Beach" names PalmBeach.
+            words = re.findall(r"[0-9a-z]+", phrase.lower())
+            spoken = {"".join(words[start:stop]) for start in range(len(words))
+                      for stop in range(start + 1, min(start + 5, len(words) + 1))}
+            for key, (column, value) in values.items():
+                if key in spoken:
+                    raise OperationValidationError(
+                        f"expected_effect says it excludes {value!r} (column {column}), but no step filters "
+                        f"anything. Add a data.subset step with filters [{{\"column\": \"{column}\", \"op\": \"ne\", "
+                        f"\"value\": \"{value}\"}}] and fit on its output, or correct expected_effect."
+                    )
 
     def _preflight_model_rerun_declarations(
         self, arguments: dict[str, Any], *, metadata_edit: bool = False

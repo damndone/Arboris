@@ -191,6 +191,9 @@ def test_headless_continue_retains_project_permission_denials(tmp_path, monkeypa
     from tests.test_read_only_analysis import _Fixture, _recode
     from workbench.http import agent_routes
     fixture = _Fixture(tmp_path)
+    # The tool path canonicalizes the target from the run's node index, as every real run has one.
+    (fixture.project_root / 'runs' / fixture.run_id / 'node_index.json').write_text(
+        json.dumps({'stage:source': {'node_hash': 'fixture-source'}}))
     proposal = fixture.propose([_recode()])['proposal']
     ProposingAdapter.proposal_arguments = {
         key: proposal[key] for key in ('operation_id', 'operation_version', 'target', 'preconditions', 'changes',

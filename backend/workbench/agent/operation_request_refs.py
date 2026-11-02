@@ -221,7 +221,9 @@ def _dataset_target(orchestrator, check, *, target=None, source=None):
         raise _fail("recommendation source is outside project runs")
     try:
         graph = GraphStore(Path(root) / "runs").read(run)
-        records = json.loads((run_root / "artifacts_index.json").read_text())["artifacts"]
+        from .context_compiler import registered_artifact_records
+
+        records = registered_artifact_records(run_root)
         if source is not None:
             records = [r for r in records if r.get("artifact_id") == source.get("artifact_id")]
             if len(records) != 1:
