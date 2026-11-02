@@ -11,6 +11,8 @@ from __future__ import annotations
 import numpy as np
 from scipy.stats import chi2
 
+from workbench import native_kernels
+
 
 def ph_score_test(time, event, design, beta, names, *, ties, entry=None):
     if entry is not None:
@@ -28,7 +30,12 @@ def ph_score_test(time, event, design, beta, names, *, ties, entry=None):
     score = np.zeros(p)
     information = np.zeros((2 * p, 2 * p))
     s0, s1, s2 = 0., np.zeros(p), np.zeros((p, p))
-    for start, stop in zip(breaks[:-1], breaks[1:]):
+    swept = None
+    if len(breaks) == len(time) + 1:
+        swept = native_kernels.ph_sweep(x, weights, np.log(time) - center, order.astype(np.int64), event)
+    if swept is not None:
+        score, information = swept
+    for start, stop in zip(breaks[:-1], breaks[1:]) if swept is None else ():
         rows = order[start:stop]
         xr, wr = x[rows], weights[rows]
         s0 += wr.sum()
