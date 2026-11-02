@@ -94,6 +94,7 @@ def main():
     parser.add_argument('--baseline-commit', default='4cd3454b')
     parser.add_argument('--calibrations', type=int, default=5)
     parser.add_argument('--pairs', type=int, default=5)
+    parser.add_argument('--cases', nargs='+', choices=list(CASES), default=list(CASES))
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
     if shutil.disk_usage('.').free < 5_000_000_000:
@@ -107,7 +108,7 @@ def main():
     env = dict(os.environ)
     report = {'inputs': inputs, 'baseline_commit': args.baseline_commit, 'cases': {}}
     log = (args.out/'measurements.jsonl').open('a')
-    for case in CASES:
+    for case in args.cases:
         rows = {'calibration': [], 'baseline': [], 'candidate': []}
         def run(lane, bucket, backend):
             row = {'case': case, 'lane': lane, 'at': time.time(), **measure(case, backend, env)}
