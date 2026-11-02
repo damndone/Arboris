@@ -160,6 +160,28 @@ def _wide_from_long(
     }
 
 
+def _refuse_period_ranges(options: Mapping[str, object]) -> None:
+    """pre_periods and post_periods list periods; [1970, 1987] is two periods, not a range.
+
+    QRData 374 (2026-11-02): read as two periods each, the fit averaged two post years and was wrong.
+    """
+    periods = options.get("periods")
+    declared = [*cast(Sequence[object], options.get("pre_periods") or ()), *cast(Sequence[object], options.get("post_periods") or ())]
+    if not isinstance(periods, Sequence) or not declared:
+        return
+    try:
+        low, high = min(declared), max(declared)  # type: ignore[type-var]
+        skipped = [period for period in periods if low < period < high and period not in declared]  # type: ignore[operator]
+    except TypeError:
+        return
+    if skipped:
+        raise P7PackAdapterError(
+            "SYNTHETIC_CONTROL_PERIOD_GAPS: pre_periods and post_periods list every period, not a range; "
+            f"{len(skipped)} period(s) lie between them in neither list: {', '.join(map(str, skipped[:12]))}"
+            f"{' ...' if len(skipped) > 12 else ''}. List each period, e.g. pre_periods {low} through the last pre period."
+        )
+
+
 def _unit_label(value: object) -> str:
     return str(int(value)) if isinstance(value, float) and value.is_integer() else str(value)
 
@@ -173,6 +195,7 @@ def execute_synthetic(frame: pd.DataFrame | None, request: Request) -> Result:
         source, outcome_columns, options = _wide_from_long(source, outcome_columns, options)
     else:
         _require_columns(source, bindings)
+    _refuse_period_ranges(options)
     outcomes = source.loc[:, list(outcome_columns)].to_numpy(dtype=float).T
     unit_labels = list(outcome_columns)
     predictors = None

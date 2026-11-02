@@ -261,6 +261,13 @@ def test_synthetic_control_long_data_must_be_balanced_and_name_a_real_unit() -> 
         _diagnostic("synthetic_control.fit", panel, {"outcomes": ["sales"]}, {**long, "treated_unit": "9"})
 
 
+def test_synthetic_control_periods_written_as_a_range_are_refused_with_the_gap() -> None:
+    long = {"pre_periods": [2000, 2004], "post_periods": [2005, 2007], "unit_column": "state", "time_column": "year",
+            "treated_unit": "1"}
+    with pytest.raises(P7PackAdapterError, match="PERIOD_GAPS.*2001, 2002, 2003, 2006"):
+        _diagnostic("synthetic_control.fit", _panel(), {"outcomes": ["sales"]}, long)
+
+
 def test_a_final_answer_heading_is_not_an_answer() -> None:
     from agent_eval.external import qrdata_correct
 
