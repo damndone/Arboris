@@ -59,6 +59,7 @@ from ..report_export import ReportExportError, export_report
 from ..report_contract import ReportContractError, validate_report_packet
 from ..report_quality import validate_report_response_quality
 from ..report_view_model import build_regression_table, regression_table_export_rows
+from ..figure_plans import ensure_figures
 from ..report_store import AiReportRecordRequest, list_ai_reports, save_ai_report
 from ..services.lmm_result_adapter import VersionedResultReadError
 from ..services.results_service import _model_results, _normalize_issue_stream, read_model_coefficient_view
@@ -81,6 +82,7 @@ from .responses.runs import (
     AiReportList,
     AiReportSaved,
     ArtifactGroups,
+    FiguresDrawn,
     BatchRunSubmitted,
     DatasetExportPreview,
     DatasetExportResult,
@@ -1054,6 +1056,14 @@ def save_ai_report_endpoint(
 @router.get("/runs/{run_id}/ai-reports")
 def list_ai_reports_endpoint(run_id: str, project_root: str) -> AiReportList:
     return {"reports": list_ai_reports(_resolve_run_root(project_root, run_id))}
+
+
+@router.post("/runs/{run_id}/figures")
+def draw_figures_endpoint(run_id: str, project_root: str) -> FiguresDrawn:
+    """Draw the run's figures if it deferred them; a no-op once drawn. GET routes stay read-only."""
+    run_root = _resolve_run_root(project_root, run_id)
+    ensure_figures(run_root)
+    return {"figures": sum(1 for record in _read_artifact_records(run_root) if record.get("artifact_type") == "figure")}
 
 
 @router.get("/runs/{run_id}/artifacts")

@@ -89,7 +89,8 @@ test("fetchRunDetail returns artifact_counts and errors", async () => {
   expect(detail.errors.issues).toEqual([]);
 });
 
-test("fetchRunArtifacts returns groups array", async () => {
+test("fetchRunArtifacts draws deferred figures first, then returns groups array", async () => {
+  (fetch as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce(jsonResponse({ figures: 0 }));
   (fetch as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
     jsonResponse({
       groups: [
@@ -111,6 +112,7 @@ test("fetchRunArtifacts returns groups array", async () => {
 
   const result = await fetchRunArtifacts("/tmp/demo", "abc");
 
+  expect(fetch).toHaveBeenCalledWith("/api/runs/abc/figures?project_root=%2Ftmp%2Fdemo", { method: "POST" });
   expect(fetch).toHaveBeenCalledWith(
     "/api/runs/abc/artifacts?project_root=%2Ftmp%2Fdemo"
   );

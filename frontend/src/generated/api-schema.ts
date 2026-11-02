@@ -2489,6 +2489,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/runs/{run_id}/figures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Draw Figures Endpoint
+         * @description Draw the run's figures if it deferred them; a no-op once drawn. GET routes stay read-only.
+         */
+        post: operations["draw_figures_endpoint_runs__run_id__figures_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/runs/{run_id}/graph": {
         parameters: {
             query?: never;
@@ -6999,6 +7019,11 @@ export interface components {
             path: string | null;
             /** Sha256 */
             sha256: string | null;
+        };
+        /** FiguresDrawn */
+        FiguresDrawn: {
+            /** Figures */
+            figures: number;
         };
         /**
          * FigureSource
@@ -16100,6 +16125,39 @@ export interface operations {
                 };
                 content: {
                     "text/event-stream": string;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    draw_figures_endpoint_runs__run_id__figures_post: {
+        parameters: {
+            query: {
+                project_root: string;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FiguresDrawn"];
                 };
             };
             /** @description Validation Error */

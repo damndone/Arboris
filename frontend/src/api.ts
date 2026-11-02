@@ -964,10 +964,20 @@ export async function waitForRunTerminal(
   }
 }
 
+/** Runs draw their figures when first read; GET routes stay read-only, so this asks first. */
+export async function drawRunFigures(projectRoot: string, runId: string): Promise<void> {
+  const response = await fetch(
+    apiUrl(`/runs/${encodeURIComponent(runId)}/figures?project_root=${encodeURIComponent(projectRoot)}`),
+    { method: "POST" },
+  );
+  await readResponse(response);
+}
+
 export async function fetchRunArtifacts(
   projectRoot: string,
   runId: string,
 ): Promise<ArtifactsResponse> {
+  await drawRunFigures(projectRoot, runId);
   const url = apiUrl(
     `/runs/${encodeURIComponent(runId)}/artifacts?project_root=${encodeURIComponent(projectRoot)}`,
   );

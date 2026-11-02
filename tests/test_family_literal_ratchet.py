@@ -40,7 +40,7 @@ FAMILY_LITERAL = re.compile(
 
 BASELINE = {
     "agent/context_tools_support/model_tools.py": 2,
-    "agent/context_tools_support/summaries.py": 1,
+    "agent/context_tools_support/summaries_diagnostics.py": 1,
     "agent/notebook/materialization.py": 3,
     "agent/notebook/service_preparation.py": 1,
     "agent/notebook/vocabulary.py": 1,

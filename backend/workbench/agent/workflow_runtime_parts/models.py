@@ -277,6 +277,11 @@ def _execute_model_genesis_branches(
             raise WorkflowExecutionError(
                 f"{model_family} branch {branch_id} did not complete" + _recorded_run_error(run_root)
             )
+        if family_contract.requires_branch_figures:
+            # Its residual and fitted plots are this branch's required evidence: draw them now.
+            from ...figure_plans import ensure_figures
+
+            ensure_figures(run_root)
         run_artifacts = _read_artifacts_index(run_root).get("artifacts", [])
         ids = [str(item["artifact_id"]) for item in run_artifacts if item.get("artifact_id")]
         by_group = branch_spec.get("by_group")

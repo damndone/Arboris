@@ -18,6 +18,7 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("POST", "/agent/sessions"): NO_ANALYSIS,
     ("POST", "/agent/attachments"): NO_ANALYSIS,
     ("POST", "/llm/providers/models/discover"): "lists a provider's models; persists nothing",
+    ("POST", "/runs/{run_id}/figures"): "draws the run's deferred figures from its own recorded inputs; decides nothing",
     ("POST", "/agent/sessions/{session_id}/analysis-loop/context"): NO_ANALYSIS,
     ("POST", "/agent/sessions/{session_id}/analysis-loop/intents"): NO_ANALYSIS,
     ("POST", "/agent/sessions/{session_id}/analysis-loop/proposals"): NO_ANALYSIS,

@@ -33,6 +33,9 @@ class ReportExportError(ValueError):
 
 
 def _figure_assets(run_root: Path, figures: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    from .figure_plans import ensure_figures
+
+    ensure_figures(run_root)
     index = read_json(run_root / "artifacts_index.json")
     records = {
         str(record.get("artifact_id")): record

@@ -6,6 +6,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ...figure_plans import defer_figures
 from ..context import ModelingContext, RunEnv
 from ...domain import GuardrailIssue, Severity
 
@@ -578,17 +579,13 @@ class DiagnosticsStage:
             else:
                 env.step("estimation", "complete", "Model(s) fitted")
 
-        env.step("visualization", "start", "Creating figures...")
         numeric_columns = [
             str(column)
             for column in cleaned.select_dtypes(include="number").columns
         ]
-        create_figures(
-            cleaned,
-            run_root,
+        figure_options = dict(
             numeric_columns=numeric_columns,
             time_column=time_candidates[0] if time_candidates else None,
-            model_results=model_results,
             outcome_column=normalized_y if normalized_y in cleaned.columns else None,
             regressors=normalized_x,
             model_type=model_type,
@@ -598,7 +595,14 @@ class DiagnosticsStage:
             did_event_study=did_event_study,
             exposure_column=exposure_col or None,
         )
-        env.step("visualization", "complete", "Created diagnostic figures")
+        # Figures are drawn when first read, from the files this run has written (figure_plans).
+        env.step("visualization", "start", "Creating figures...")
+        if defer_figures(run_root, model_result_ids=[artifact_id for artifact_id, _ in model_results],
+                         **figure_options):
+            env.step("visualization", "complete", "Figures are drawn when first opened")
+        else:
+            create_figures(cleaned, run_root, model_results=model_results, **figure_options)
+            env.step("visualization", "complete", "Created diagnostic figures")
 
         ctx.artifacts["_diagnostic_artifacts"] = diagnostic_artifacts
         return ctx

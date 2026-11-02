@@ -17,7 +17,7 @@ def _is_numeric(series: pd.Series) -> bool:
 
 
 def _non_null_unique(series: pd.Series) -> int:
-    return int(series.dropna().nunique())
+    return int(series.nunique())  # dropna=True already; no copy of the column
 
 
 def _is_categorical(series: pd.Series) -> bool:

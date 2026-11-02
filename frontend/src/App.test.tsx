@@ -271,6 +271,7 @@ test("run detail shows artifact list with download links", async () => {
       errors: { issues: [] },
     })
   );
+  fetchMock.mockResolvedValueOnce(jsonResponse({ figures: 0 })); // POST /figures draws deferred figures
   fetchMock.mockResolvedValueOnce(
     jsonResponse({
       groups: [
@@ -416,6 +417,7 @@ test("artifact fetch error shows retry button; retry succeeds", async () => {
   const retryButton = screen.getByRole("button", { name: /retry/i });
   expect(retryButton).toBeInTheDocument();
 
+  fetchMock.mockResolvedValueOnce(jsonResponse({ figures: 0 })); // POST /figures draws deferred figures
   fetchMock.mockResolvedValueOnce(
     jsonResponse({
       groups: [

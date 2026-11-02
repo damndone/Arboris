@@ -25,7 +25,10 @@ def _bounded_run_figure_evidence(
     try:
         from ...figure_context import FigureContextError, resolve_figure_ai_context
 
+        from ...figure_plans import ensure_figures
+
         run_root = project_root / "runs" / run_id
+        ensure_figures(run_root)
         try:
             index = read_json(run_root / "artifacts_index.json")
         except (FileNotFoundError, OSError, ValueError):

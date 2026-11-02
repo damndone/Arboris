@@ -27,6 +27,9 @@ def _coef_value(v):
 
 
 def _capture(run_root):
+    from workbench.figure_plans import ensure_figures
+
+    ensure_figures(run_root)  # figures are drawn when first read; the golden covers the drawn set
     manifest = read_json(run_root / "run_manifest.json")
     idx = read_json(run_root / "artifacts_index.json")
     artifacts = {a["artifact_id"]: sorted(a.get("inputs", [])) for a in idx["artifacts"]}

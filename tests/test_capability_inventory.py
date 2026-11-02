@@ -265,7 +265,7 @@ def test_natural_language_reachability_guard_pins_current_truth() -> None:
         len(report.reachable),
         len(report.exempt),
         len(report.gaps),
-    ) == (138, 5, 131, 136, 2, 0)  # v1.9.1: explicit AR joins the shared workflow.
+    ) == (139, 5, 132, 137, 2, 0)  # v1.9.1: explicit AR joins the shared workflow; treatment_effects.estimate.
     [ar] = [item for item in report.composition_reachable if item.capability_id == "iv.ar_confidence"]
     assert ar.composition_reachable_by == ("iv.ar_confidence",)
     assert ar.directly_reachable_by == ()
