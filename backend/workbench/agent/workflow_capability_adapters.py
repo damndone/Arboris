@@ -227,8 +227,13 @@ def _validate_statistical_request(operation_id: str, request: Mapping[str, Any])
         raise WorkflowCapabilityAdapterError(
             f"{operation_id} options contains unsupported field(s): {', '.join(unknown_options)}"
         )
+    pairs = options.get("paired_columns")
+    if (isinstance(pairs, (list, tuple)) and len(pairs) == 2
+            and all(type(column) is str and column for column in pairs)):
+        # One pair written flat, ["a", "b"]: it can only mean [["a", "b"]] (live turn and QRData 104 lost a step to it).
+        options = {**options, "paired_columns": [list(pairs)]}
     _validate_statistical_option_shapes(operation_id, columns, options)
-    return {**normalized, "column_bindings": {"columns": columns}}
+    return {**normalized, "column_bindings": {"columns": columns}, "options": options}
 
 
 def _execute_statistical(frame: pd.DataFrame, request: Mapping[str, Any]) -> WorkflowCapabilityExecution:
