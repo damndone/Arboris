@@ -36,14 +36,14 @@ from workbench.contracts.model.time_series_pack import (
     TimeSeriesResultEnvelope,
 )
 from .base import ColumnExtractor, Executor, FrameRequestValidator, P7PackAdapterError, Request, RequestValidator, Result, ResultValidator, _generic_columns, _no_columns, validate_frame_request_passthrough
-from .models import execute_categorical, execute_glm, execute_iv, execute_matching, execute_meta, validate_categorical_request, validate_glm_request, validate_iv_request, validate_matching_request, validate_meta_request
+from .models import execute_treatment_effects, validate_treatment_effects_request, execute_categorical, execute_glm, execute_iv, execute_matching, execute_meta, validate_categorical_request, validate_glm_request, validate_iv_request, validate_matching_request, validate_meta_request
 from .diagnostics import execute_diagnostics, execute_missing, validate_diagnostics_request, validate_missing_request
 from .comparisons import execute_multiple_comparisons, execute_nonparametric, execute_repeated_measures, execute_resampling, execute_roc, validate_multiple_comparisons_request, validate_nonparametric_request, validate_repeated_measures_request, validate_resampling_request, validate_roc_request
 from .multivariate import execute_multivariate, validate_multivariate_request
 from .spatial_survival import execute_spatial, execute_survival, validate_spatial_request, validate_survival_request
 from .synthetic_power import execute_power, execute_synthetic, validate_power_request, validate_synthetic_frame_request, validate_synthetic_request
 from .time_series import execute_time_series, validate_time_series_request
-from .results import P7OperationHandler, _validate_categorical_result, _validate_diagnostics_result, _validate_glm_result, _validate_iv_result, _validate_matching_result, _validate_meta_result, _validate_missing_result, _validate_multiple_comparisons_result, _validate_multivariate_result, _validate_nonparametric_result, _validate_power_result, _validate_repeated_result, _validate_resampling_result, _validate_roc_result, _validate_spatial_result, _validate_survival_result, _validate_synthetic_result, _validate_time_series_result
+from .results import _validate_treatment_effects_result, P7OperationHandler, _validate_categorical_result, _validate_diagnostics_result, _validate_glm_result, _validate_iv_result, _validate_matching_result, _validate_meta_result, _validate_missing_result, _validate_multiple_comparisons_result, _validate_multivariate_result, _validate_nonparametric_result, _validate_power_result, _validate_repeated_result, _validate_resampling_result, _validate_roc_result, _validate_spatial_result, _validate_survival_result, _validate_synthetic_result, _validate_time_series_result
 
 
 def _bound_handler(
@@ -135,6 +135,7 @@ _FAMILY_HANDLER_SPECS: Mapping[
         validate_frame_request_passthrough,
     ),
     "iv_gmm": (validate_iv_request, execute_iv, _validate_iv_result, validate_frame_request_passthrough),
+    "treatment_effects": (validate_treatment_effects_request, execute_treatment_effects, _validate_treatment_effects_result, validate_frame_request_passthrough),
     "matching": (validate_matching_request, execute_matching, _validate_matching_result, validate_frame_request_passthrough),
     "meta_analysis": (validate_meta_request, execute_meta, _validate_meta_result, validate_frame_request_passthrough),
     "missing_data": (validate_missing_request, execute_missing, _validate_missing_result, validate_frame_request_passthrough),

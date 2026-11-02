@@ -135,6 +135,7 @@ PRESENTATION: Mapping[str, Presentation] = {
     "time_series.granger": P("time_series", "Granger causality", "Whether one series' past helps predict another."),
     "time_series.irf": P("time_series", "Impulse responses", "How a shock to one series moves the others over time."),
     # Causal designs
+    "treatment_effects.estimate": P("causal", "Treatment effect", "ATE, ATT or ATC adjusting for covariates; an OLS coefficient is none of these when effects differ across units."),
     "matching.att": P("causal", "Propensity-score matching", "Average effect on the treated by nearest-neighbour matching."),
     "matching.balance": P("causal", "Covariate balance", "How well treated and control groups match on covariates."),
     "synthetic_control.fit": P("causal", "Synthetic control", "Build a weighted control unit for one treated unit."),

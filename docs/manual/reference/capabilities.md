@@ -44,7 +44,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `test.rank_correlations` | Spearman and Kendall rank correlation, for monotonic association that is not linear. |
 | `test.t_tests` | Welch two-sample t-test of a numeric outcome across a binary group. |
 
-## Statistical packs (64)
+## Statistical packs (65)
 
 | Id | What it does |
 |---|---|
@@ -112,6 +112,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `time_series.pacf` | Run the frozen time_series statistical operation through its typed, bounded adapter. |
 | `time_series.var` | Run the frozen time_series statistical operation through its typed, bounded adapter. |
 | `time_series.vecm` | Run the frozen time_series statistical operation through its typed, bounded adapter. |
+| `treatment_effects.estimate` | Run the frozen treatment_effects statistical operation through its typed, bounded adapter. |
 
 ## Prediction models (3)
 

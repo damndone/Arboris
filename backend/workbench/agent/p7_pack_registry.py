@@ -26,6 +26,7 @@ from workbench.contracts.model.glm_extensions import (
 )
 from workbench.contracts.model.iv_gmm import IV_GMM_CONTRACT, IV_GMM_OPERATION_IDS
 from workbench.contracts.model.matching import MATCHING_CONTRACT, MATCHING_OPERATION_IDS
+from workbench.contracts.treatment_effects import TREATMENT_EFFECTS_CONTRACT, TREATMENT_EFFECTS_OPERATION_IDS
 from workbench.contracts.model.meta_analysis import (
     META_ANALYSIS_CONTRACT,
     META_ANALYSIS_OPERATION_IDS,
@@ -416,6 +417,7 @@ P7_FAMILY_DECLARATIONS: tuple[P7FamilyDeclaration, ...] = (
     ),
     P7FamilyDeclaration("iv_gmm", IV_GMM_OPERATION_IDS, "typed", IV_GMM_CONTRACT),
     P7FamilyDeclaration("matching", MATCHING_OPERATION_IDS, "frame", MATCHING_CONTRACT),
+    P7FamilyDeclaration("treatment_effects", TREATMENT_EFFECTS_OPERATION_IDS, "frame", TREATMENT_EFFECTS_CONTRACT),
     P7FamilyDeclaration(
         "meta_analysis", META_ANALYSIS_OPERATION_IDS, "typed", META_ANALYSIS_CONTRACT
     ),

@@ -73,6 +73,21 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
         ),
     )
     register(
+        ("treatment_effects.estimate",),
+        request_schema(
+            ("treatment", "outcome", "covariates"),
+            binding_shapes={"treatment": "column", "outcome": "column", "covariates": "columns"},
+            required_options=("estimand",),
+            option_shapes={
+                "estimand": "string",
+                "method": "string",
+                "trim": "number",
+                "bootstrap_replications": "integer",
+                "seed": "integer",
+            },
+        ),
+    )
+    register(
         ("matching.att",),
         request_schema(
             ("treatment", "outcome", "covariates"),

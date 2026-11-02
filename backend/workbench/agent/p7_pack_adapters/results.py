@@ -13,6 +13,7 @@ from workbench.contracts.model.glm_extensions import (
     GLMExtensionResultEnvelope,
 )
 from workbench.contracts.model.iv_gmm import validate_iv_gmm_result
+from workbench.contracts.treatment_effects import validate_treatment_effects_result
 from workbench.contracts.model.matching import validate_matching_result
 from workbench.contracts.model.meta_analysis import MetaAnalysisResultEnvelope
 from workbench.contracts.model.power_analysis import POWER_ANALYSIS_SOLVE_TARGETS
@@ -48,6 +49,10 @@ def _validate_glm_result(result: Result) -> None:
 
 def _validate_iv_result(result: Result) -> None:
     _validate_envelope(result, str(result.get("operation_id")), validate_iv_gmm_result)
+
+
+def _validate_treatment_effects_result(result: Result) -> None:
+    _validate_envelope(result, str(result.get("operation_id")), validate_treatment_effects_result)
 
 
 def _validate_matching_result(result: Result) -> None:

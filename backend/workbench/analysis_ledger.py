@@ -66,6 +66,7 @@ _EXACT: Mapping[str, str] = {
     "synthetic_control.fit": "model",
     "iv.gmm": "model",
     "matching.att": "model",
+    "treatment_effects.estimate": "model",
     "missing_data.rubin_pool": "model",
     "model.joint_f_test": "inferential",
     "model.white_test": "inferential",

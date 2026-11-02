@@ -1173,3 +1173,13 @@ Run the frozen time_series statistical operation through its typed, bounded adap
 | `column_bindings` | yes | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method; each is checked against the method's contract. |
 
+## `treatment_effects.estimate`
+
+Run the frozen treatment_effects statistical operation through its typed, bounded adapter.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method; each is checked against the method's contract. |
+

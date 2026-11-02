@@ -40,6 +40,7 @@ Every executed step is recorded in `workbench/analysis_ledger.jsonl` under one c
 | `time_series.pacf` | `descriptive` |
 | `time_series.var` | `model` |
 | `time_series.vecm` | `model` |
+| `treatment_effects.estimate` | `model` |
 
 ## By prefix (first match wins)
 
