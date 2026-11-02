@@ -192,3 +192,13 @@ def test_paired_test_request_fails_closed_when_pair_columns_are_not_declared() -
             analysis_columns=["before", "after"],
             paired_columns=[("before", "missing_id")],
         )
+
+
+def test_paired_differences_are_first_minus_second_as_in_stata_r_and_scipy() -> None:
+    from scipy import stats
+
+    first, second = [5.0, 6.5, 7.0, 9.0, 4.5], [4.0, 6.0, 6.0, 7.5, 4.0]
+    paired = paired_t_test(first, second)
+    assert paired["statistic"] == pytest.approx(stats.ttest_rel(first, second).statistic, abs=1e-12)
+    assert paired["statistic"] > 0 and paired["effect_size"]["value"] == pytest.approx(0.9)
+    assert wilcoxon_signed_rank(first, second)["effect_size"]["value"] == pytest.approx(1.0)

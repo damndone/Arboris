@@ -297,7 +297,8 @@ def paired_t_test(left: Sequence[float], right: Sequence[float]) -> dict[str, An
     right_values = _finite_values(right, label="paired_t_test")
     if len(left_values) != len(right_values):
         raise ValueError("paired_t_test requires equal-length pairs")
-    differences = [right_values[index] - left_values[index] for index in range(len(left_values))]
+    # First minus second, as Stata's `ttest a == b`, R's t.test(a, b, paired=TRUE) and SciPy's ttest_rel.
+    differences = [left_values[index] - right_values[index] for index in range(len(left_values))]
     mean_difference = math.fsum(differences) / len(differences)
     difference_variance = sample_variance(differences)
     if math.isclose(difference_variance, 0.0, abs_tol=1e-24):
@@ -332,7 +333,7 @@ def wilcoxon_signed_rank(left: Sequence[float], right: Sequence[float]) -> dict[
         nobs=len(left_values),
         statistic=statistic,
         p_value=p_value,
-        effect_size={"effect_size_name": "median_paired_difference", "value": float(pd.Series(right_values).subtract(left_values).median())},
+        effect_size={"effect_size_name": "median_paired_difference", "value": float(pd.Series(left_values).subtract(right_values).median())},
         assumptions=["valid one-to-one pairing", "symmetric paired differences for signed-rank interpretation"],
     )
 
