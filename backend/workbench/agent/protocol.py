@@ -94,7 +94,7 @@ def step_vocabulary_lines() -> str:
     # A step whose every required field has a closed shape shows its fields (v1.9.1, refusal audit:
     # 13 of 29 refusals were guessed field names); free-text steps keep "Required:".
     from .context_tools_support.node_tools import _step_vocabulary_view
-    from .workflow_contract_parts.signature import DEFAULT_INPUT_MODE, step_signature
+    from .workflow_contract_parts.signature import step_signature
 
     published = _step_vocabulary_view(vocabulary, list(vocabulary["step_operations"]))["step_operations"]
     for operation_id, entry in vocabulary["step_operations"].items():
@@ -105,9 +105,8 @@ def step_vocabulary_lines() -> str:
         required = ", ".join(entry["required"]) or "none"
         lines.append(f"  - {operation_id} -> {entry['summary']} Required: {required}.")
     lines.append(
-        f"  - In a Fields list, name? is optional, a|b lists the allowed values, [x] is a list and {{...}} an "
-        f"object with exactly those keys. A step with column_bindings and options also takes input_mode "
-        f"\"{DEFAULT_INPUT_MODE}\" unless its Fields name another."
+        "  - In a Fields list, name? is optional, a|b lists the allowed values, [x] is a list and {...} an "
+        "object with exactly those keys; every field without ? is required, input_mode included."
     )
     grid = ", ".join(str(item) for item in vocabulary["reported_percentiles"])
     lines.append(

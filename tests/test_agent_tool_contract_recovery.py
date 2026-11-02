@@ -296,7 +296,7 @@ def test_a_step_field_refusal_carries_the_steps_fields_and_a_semantic_one_does_n
         validate_workflow_steps([{"step_id": "t", "operation_id": "test.chi_square", "spec": {
             "input_mode": "frame", "column_bindings": {"row": "a", "column": "b"}, "options": {}}}])
     assert "column_bindings.row is not a field here" in str(shape.value)
-    assert "Fields of test.chi_square: column_bindings: {columns: [string] (2-n)}" in str(shape.value)
+    assert 'Fields of test.chi_square: input_mode: "frame"; column_bindings: {columns: [string] (2-n)}' in str(shape.value)
     with pytest.raises(OperationValidationError) as semantic:
         validate_workflow_steps([{"step_id": "d", "operation_id": "statistical.derive_numeric", "spec": {
             "recipes": [{"operator": "multiply", "input_columns": ["a"], "output_name": "b"}]}}])
@@ -309,3 +309,24 @@ def test_the_mode_notice_matches_the_review_policy():
     assert "read-only analysis included" in _execution_mode_notice("ask", "proposal_only")
     assert "read-only analysis runs at once" in _execution_mode_notice("ask", "auto_read_only")
     assert "Auto within plan" in _execution_mode_notice("auto", "auto_read_only")
+
+
+def test_a_read_tool_takes_owner_run_id_as_its_missing_run_id_and_says_so():
+    """172d65cd round: 6 show_dataset_rows calls sent owner_run_id (the other read tools' name) and no run_id."""
+    import asyncio
+    from workbench.agent.tools import ToolDefinition, ToolRegistry
+
+    seen = []
+    registry = ToolRegistry()
+    registry.register(ToolDefinition(
+        tool_id="show_rows", version="v1", side_effect="none",
+        input_schema={"type": "object", "required": ["run_id", "node_id"], "additionalProperties": False,
+                      "properties": {"run_id": {"type": "string"}, "node_id": {"type": "string"}}},
+        handler=lambda arguments, context: seen.append(arguments) or {"shown": True}))
+    result = asyncio.run(registry.execute({"tool_call_id": "c1", "tool_id": "show_rows", "arguments": {
+        "owner_run_id": "run_a", "active_head_run_id": "run_b", "node_id": "stage:cleaned"}}, session_id="s"))
+    assert result.ok and seen == [{"run_id": "run_a", "node_id": "stage:cleaned"}]
+    assert any("used owner_run_id run_a" in note for note in result.output["workbench_notes"])
+    only_head = asyncio.run(registry.execute({"tool_call_id": "c2", "tool_id": "show_rows", "arguments": {
+        "active_head_run_id": "run_b", "node_id": "stage:cleaned"}}, session_id="s"))
+    assert not only_head.ok and only_head.error == "invalid_tool_arguments"

@@ -11,8 +11,6 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-#: Every adapter step takes this input_mode unless its signature names another one.
-DEFAULT_INPUT_MODE = "frame"
 _MAX_DEPTH = 3
 
 
@@ -68,18 +66,45 @@ def step_signature(spec: Mapping[str, Any]) -> str | None:
     and the Agent reads its contract on demand.
     """
 
+    # input_mode is shown even when it has one value: leaving it to a general note cost 7 refusals
+    # ("spec is missing required field(s): input_mode") in the 172d65cd round.
     required = set(spec.get("required") or ())
     parts = []
     for name, declared in (spec.get("field_types") or {}).items():
         shape = _field_text(spec, name)
-        if name == "input_mode" and shape == _value(DEFAULT_INPUT_MODE):
-            continue
         if shape is None:
             if name in required:
                 return None
             shape = str(declared)
         parts.append(f"{name}{'' if name in required else '?'}: {shape}")
+    variants = _branch_text(spec.get("spec_branches"))
+    if variants:
+        parts.append(variants)
     return "; ".join(parts) if parts else None
+
+
+def _branch_text(branches: Any) -> str | None:
+    """Root variants keyed by one constant field, e.g. ratio -> parameters {numerator, ...}.
+
+    data.feature_recipe published parameters only as "object", and 6 refusals in the 172d65cd round
+    were guessed parameter names.
+    """
+
+    if not isinstance(branches, (list, tuple)) or not branches:
+        return None
+    rendered, key = [], None
+    for branch in branches:
+        properties = branch.get("properties") if isinstance(branch, Mapping) else None
+        if not isinstance(properties, Mapping):
+            return None
+        constant = next(((name, item["const"]) for name, item in properties.items()
+                         if isinstance(item, Mapping) and "const" in item), None)
+        if constant is None:
+            return None
+        key = constant[0]
+        rest = ", ".join(f"{name}: {schema_text(item)}" for name, item in properties.items() if name != key)
+        rendered.append(f"{_value(constant[1])} -> {rest}")
+    return f"by {key}: " + "; ".join(rendered)
 
 
 def published_step_signature(operation_id: str) -> str | None:

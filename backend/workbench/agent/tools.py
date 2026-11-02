@@ -805,9 +805,17 @@ def _drop_unused_read_identity(definition: "ToolDefinition", arguments: dict[str
     schema = definition.input_schema
     if definition.side_effect != "none" or schema.get("additionalProperties") is not False:
         return arguments
-    unused = sorted(set(arguments) & _READ_IDENTITY_FIELDS - set(schema.get("properties") or {}))
+    properties = set(schema.get("properties") or {})
+    unused = sorted(set(arguments) & _READ_IDENTITY_FIELDS - properties)
     if not unused:
         return arguments
+    owner = arguments.get("owner_run_id")
+    if ("run_id" in (schema.get("required") or ()) and "run_id" not in arguments and "owner_run_id" in unused
+            and isinstance(owner, str) and owner):
+        # The run that owns the node is what run_id names here. In the 172d65cd round 6 calls of
+        # show_dataset_rows sent owner_run_id from the other read tools and were refused for run_id.
+        tool_note(f"{definition.tool_id} reads run_id; used owner_run_id {owner}.")
+        arguments = {**arguments, "run_id": owner}
     tool_note(f"{definition.tool_id} takes no {', '.join(unused)}; ignored.")
     return {key: value for key, value in arguments.items() if key not in unused}
 
