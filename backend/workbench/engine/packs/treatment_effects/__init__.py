@@ -66,7 +66,9 @@ def _point(y: np.ndarray, t: np.ndarray, x: np.ndarray, *, estimand: str, method
         return float(np.mean((m1 - m0)[target])), None, None
     w1, w0 = _weights(t, e, estimand)
     if method == "ipw":
-        return float(np.sum(w1 * y) / np.sum(w1) - np.sum(w0 * y) / np.sum(w0)), e, None
+        mean1, mean0 = np.sum(w1 * y) / np.sum(w1), np.sum(w0 * y) / np.sum(w0)
+        # Treating the propensity model as known errs on the wide side (Hirano, Imbens and Ridder 2003).
+        return float(mean1 - mean0), e, len(t) * (w1 * (y - mean1) / np.sum(w1) - w0 * (y - mean0) / np.sum(w0))
     # Normalized to the target population: the outcome models' contrast there, plus the weighted residuals they leave.
     population = {"ATE": np.ones(len(t)), "ATT": t.astype(float), "ATC": 1.0 - t}[estimand]
     scale = population.sum()
@@ -125,20 +127,14 @@ def estimate_treatment_effect(
     n = len(values)
     if psi is not None:
         std_error = float(np.std(psi, ddof=1) / math.sqrt(n))
-        se_method = "influence_function"
+        se_method = "influence_function" if method == "aipw" else "influence_function_propensity_known"
     else:
         rng = np.random.default_rng(seed)
         draws = []
         for _ in range(bootstrap_replications):
             take = rng.integers(0, n, n)
-            if not 0 < t[take].sum() < n:
-                continue
-            try:
+            if 0 < t[take].sum() < n:
                 draws.append(_point(y[take], t[take], x[take], estimand=estimand, method=method, trim=trim)[0])
-            except (np.linalg.LinAlgError, ValueError):
-                continue
-        if len(draws) < 0.9 * bootstrap_replications:
-            _fail("TREATMENT_EFFECTS_BOOTSTRAP", f"only {len(draws)} of {bootstrap_replications} bootstrap fits succeeded")
         std_error = float(np.std(draws, ddof=1))
         se_method = f"bootstrap_{len(draws)}"
     z = float(stats.norm.ppf(1 - alpha / 2))

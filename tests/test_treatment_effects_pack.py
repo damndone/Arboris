@@ -50,19 +50,21 @@ def test_aipw_survives_one_wrong_model() -> None:
     assert _fit(frame, "ATT", "ra")["result"]["estimate"] != pytest.approx(2.0, abs=0.12)
 
 
-def test_aipw_intervals_cover_at_about_the_stated_rate() -> None:
+@pytest.mark.parametrize("method,upper", [("aipw", 0.985), ("ipw", 1.0)])
+def test_intervals_cover_at_about_the_stated_rate(method: str, upper: float) -> None:
+    # The target is the population ATT: these intervals also carry the sampling of who gets treated.
+    population_att = _frame(4_000_000, 99)[1]["ATT"]
     hits = total = 0
-    for seed in range(200):
-        frame, truth = _frame(800, 100 + seed)
-        result = _fit(frame, "ATT")["result"]
-        hits += result["ci_lower"] <= truth["ATT"] <= result["ci_upper"]
+    for seed in range(300):
+        result = _fit(_frame(800, 100 + seed)[0], "ATT", method)["result"]
+        hits += result["ci_lower"] <= population_att <= result["ci_upper"]
         total += 1
-    assert 0.90 <= hits / total <= 0.99
+    assert 0.91 <= hits / total <= upper
 
 
 def test_bootstrap_is_reproducible() -> None:
     frame, _truth = _frame(500, 4)
-    first, second = (_fit(frame, "ATC", "ipw", bootstrap_replications=50)["result"]["std_error"] for _ in range(2))
+    first, second = (_fit(frame, "ATC", "ra", bootstrap_replications=50)["result"]["std_error"] for _ in range(2))
     assert first == second
 
 
