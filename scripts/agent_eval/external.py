@@ -209,10 +209,17 @@ def replication_tasks() -> list[ExternalTask]:
                          data_path=REPLICATION / item["file"], reference=item) for item in REPLICATIONS]
 
 
+def final_answer_lines(reply: str) -> list[str]:
+    """Lines of the form FINAL ANSWER: x. A "### Final Answer" heading holds no answer."""
+    import re
+
+    return [line for line in reply.splitlines() if re.search(r"final answer\W{0,3}[:：]", line, re.I)]
+
+
 def replication_correct(reference: dict[str, Any], reply: str) -> bool | None:
     import re
 
-    lines = [line for line in reply.splitlines() if "FINAL ANSWER" in line.upper()]
+    lines = final_answer_lines(reply)
     if not lines:
         return None
     match = re.search(r"-?\d+(?:,\d{3})*(?:\.\d+)?", lines[-1].split(":", 1)[-1])
@@ -227,7 +234,7 @@ def qrdata_correct(answer: str, reply: str, question_type: str) -> bool | None:
     """QRData's own scoring rule, applied to the FINAL ANSWER line."""
     import re
 
-    lines = [line for line in reply.splitlines() if "FINAL ANSWER" in line.upper()]
+    lines = final_answer_lines(reply)
     if not lines:
         return None
     pred = lines[-1].split(":", 1)[-1].strip().strip("*` ").lower()

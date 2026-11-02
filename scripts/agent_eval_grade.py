@@ -34,7 +34,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from agent_eval import judge  # noqa: E402
 from agent_eval.dgps import SCENARIOS  # noqa: E402
-from agent_eval.external import SOCCER_REFERENCE, qrdata_correct, replication_correct  # noqa: E402
+from agent_eval.external import SOCCER_REFERENCE, final_answer_lines, qrdata_correct, replication_correct  # noqa: E402
 from agent_eval.heldout import HELDOUT_SCENARIOS  # noqa: E402
 
 ALL_SCENARIOS = {**SCENARIOS, **HELDOUT_SCENARIOS}
@@ -411,8 +411,8 @@ def grade_task(directory: Path, *, grader: str = GRADER_VERSION) -> dict[str, An
 
 
 def _final_answer_line(reply: str) -> str | None:
-    lines = [line for line in reply.splitlines() if "FINAL ANSWER" in line.upper()]
-    return lines[-1].split(":", 1)[-1].strip() if lines else None
+    lines = final_answer_lines(reply)
+    return re.split(r"[:：]", lines[-1], maxsplit=1)[-1].strip() if lines else None
 
 
 def grade_external(directory: Path, record: dict[str, Any]) -> dict[str, Any]:
@@ -423,7 +423,7 @@ def grade_external(directory: Path, record: dict[str, Any]) -> dict[str, Any]:
         return out
     conversation = record["conversation"]
     replies = [turn["reply"] for turn in conversation["turns"]]
-    final = next((r for r in reversed(replies) if "FINAL ANSWER" in r.upper()), replies[-1] if replies else "")
+    final = next((r for r in reversed(replies) if final_answer_lines(r)), replies[-1] if replies else "")
     out.update({
         "user_actions": conversation["user_actions"], "nudges": conversation["nudges"], "wall_s": conversation["wall_s"],
         "completed_marker": conversation["completed_marker"], "final_answer": _final_answer_line(final),

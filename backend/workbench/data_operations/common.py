@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import difflib
+
 import hashlib
 import json
 import math
@@ -168,6 +170,21 @@ def _require_nested_keys(
     return value
 
 
+def _require_present_values(series: pd.Series, values: list[Any], name: str) -> None:
+    """A filter on a value the column does not hold keeps or drops nothing it meant to, without any sign of it."""
+    absent = [value for value in values if not series.eq(value).any()]
+    if not absent:
+        return
+    levels = series.dropna().astype(str).unique().tolist()
+    close = [match for value in absent for match in difflib.get_close_matches(str(value), levels, n=3, cutoff=0.6)]
+    hint = f" Closest values: {', '.join(dict.fromkeys(close))}." if close else (
+        f" Values: {', '.join(levels[:20])}." if len(levels) <= 20 else "")
+    raise DataColumnCastValidationError(
+        f"{name}: column {series.name} has no value {', '.join(map(repr, absent))}, so this filter would select nothing "
+        f"or leave every row in place.{hint}"
+    )
+
+
 def _subset_filter_mask(series: pd.Series, filter_spec: Mapping[str, Any], name: str) -> pd.Series:
     filter_keys = _require_nested_keys(
         filter_spec,
@@ -193,8 +210,10 @@ def _subset_filter_mask(series: pd.Series, filter_spec: Mapping[str, Any], name:
     value = filter_keys.get("value")
     try:
         if operator == "eq":
+            _require_present_values(series, [value], name)
             mask = series.eq(value)
         elif operator == "ne":
+            _require_present_values(series, [value], name)
             mask = series.notna() & series.ne(value)
         elif operator == "gt":
             mask = series.notna() & series.gt(value)
@@ -209,6 +228,7 @@ def _subset_filter_mask(series: pd.Series, filter_spec: Mapping[str, Any], name:
                 raise DataColumnCastValidationError(
                     f"{name}.value must be a non-empty list for {operator}"
                 )
+            _require_present_values(series, value, name)
             mask = series.isin(value)
             if operator == "not_in":
                 mask = series.notna() & ~mask

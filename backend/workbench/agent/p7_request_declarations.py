@@ -605,8 +605,10 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
         request_schema(
             ("outcomes",),
             binding_shapes={"outcomes": "columns"},
-            required_options=("treated_unit", "donor_pool", "periods", "pre_periods", "post_periods"),
+            required_options=("treated_unit", "pre_periods", "post_periods"),
             option_shapes={
+                "unit_column": "string",
+                "time_column": "string",
                 "treated_unit": "string",
                 "donor_pool": "array",
                 "periods": "array",
@@ -624,13 +626,13 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
             binding_shapes={"outcomes": "columns"},
             required_options=(
                 "treated_unit",
-                "donor_pool",
-                "periods",
                 "pre_periods",
                 "post_periods",
                 "placebo_policy",
             ),
             option_shapes={
+                "unit_column": "string",
+                "time_column": "string",
                 "treated_unit": "string",
                 "donor_pool": "array",
                 "periods": "array",

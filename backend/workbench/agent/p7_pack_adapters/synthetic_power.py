@@ -51,7 +51,8 @@ def validate_synthetic_request(request: Request) -> Request:
 def _validate_synthetic_common(request: Request) -> tuple[Mapping[str, object], Request]:
     _operation_id, _bindings, options = _request_parts(request)
     _validate_declared_bindings(request)
-    for name in ("treated_unit", "donor_pool", "periods", "pre_periods", "post_periods"):
+    required = ("treated_unit", "pre_periods", "post_periods")
+    for name in (*required, *(() if options.get("unit_column") is not None else ("donor_pool", "periods"))):
         _option(options, name)
     return options, request
 
@@ -107,6 +108,8 @@ def validate_synthetic_frame_request(
 
     source = _frame(frame)
     _operation_id, _bindings, options = _request_parts(request)
+    if options.get("unit_column") is not None:
+        return
     periods = _option(options, "periods")
     if not isinstance(periods, Sequence) or isinstance(periods, (str, bytes)):
         raise P7PackAdapterError(
@@ -116,16 +119,60 @@ def validate_synthetic_frame_request(
         raise P7PackAdapterError(
             "SYNTHETIC_CONTROL_PERIOD_COUNT_MISMATCH: "
             f"periods has {len(periods)} values but the source has {len(source)} rows. "
-            "The source needs one row per period and one column per unit; reshape long data "
-            "with long_to_wide first and use that step as the source."
+            "For long data with one row per unit and period, set unit_column and time_column and bind outcomes to "
+            "the one outcome column."
         )
+
+
+def _wide_from_long(
+    source: pd.DataFrame, outcome_columns: Sequence[str], options: Mapping[str, object]
+) -> tuple[pd.DataFrame, list[str], dict[str, object]]:
+    """One row per unit and period, as most panels arrive: the engine still sees a balanced unit-by-period matrix."""
+    unit, time = options.get("unit_column"), options.get("time_column")
+    if type(unit) is not str or type(time) is not str or len(outcome_columns) != 1 or "predictors" in options:
+        raise P7PackAdapterError(
+            "SYNTHETIC_CONTROL_LONG_SHAPE: long data needs unit_column, time_column and one outcome column"
+        )
+    missing = [column for column in (unit, time) if column not in source.columns]
+    if missing:
+        raise P7PackAdapterError(f"P7 pack source is missing column(s): {', '.join(missing)}")
+    if source.duplicated([unit, time]).any():
+        raise P7PackAdapterError(f"SYNTHETIC_CONTROL_LONG_SHAPE: {unit} and {time} do not identify one row each")
+    wide = source.pivot(index=time, columns=unit, values=outcome_columns[0]).sort_index()
+    wide.columns = [_unit_label(label) for label in wide.columns]
+    gaps = wide.columns[wide.isna().any()].tolist()
+    if gaps:
+        raise P7PackAdapterError(
+            "SYNTHETIC_CONTROL_LONG_SHAPE: the panel is not balanced; these units miss periods or values: "
+            + ", ".join(gaps[:20])
+        )
+    labels = [str(label) for label in wide.columns]
+    treated = _unit_label(_option(options, "treated_unit"))
+    if treated not in labels:
+        raise P7PackAdapterError(f"SYNTHETIC_CONTROL_LONG_SHAPE: treated_unit {treated} is not a value of {unit}")
+    donors = options.get("donor_pool")
+    return wide, labels, {
+        **options,
+        "treated_unit": treated,
+        "periods": [value.item() if hasattr(value, "item") else value for value in wide.index],
+        "donor_pool": [label for label in labels if label != treated] if donors is None
+                      else [_unit_label(label) for label in cast(Sequence[object], donors)],
+    }
+
+
+def _unit_label(value: object) -> str:
+    return str(int(value)) if isinstance(value, float) and value.is_integer() else str(value)
 
 
 def execute_synthetic(frame: pd.DataFrame | None, request: Request) -> Result:
     source = _frame(frame)
     operation_id, bindings, options = _request_parts(request)
-    _require_columns(source, bindings)
     outcome_columns = _binding_columns(bindings, "outcomes")
+    if options.get("unit_column") is not None:
+        _require_columns(source, {"outcomes": outcome_columns})
+        source, outcome_columns, options = _wide_from_long(source, outcome_columns, options)
+    else:
+        _require_columns(source, bindings)
     outcomes = source.loc[:, list(outcome_columns)].to_numpy(dtype=float).T
     unit_labels = list(outcome_columns)
     predictors = None

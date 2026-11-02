@@ -200,3 +200,71 @@ def test_the_agent_can_read_which_rows_went() -> None:
     public, _withheld = _public_operation_artifact_result("p7_analysis", {"result": result})
     assert public["result"]["missing_rows"] == {"rows_total": 61, "rows_used": 60, "missing_by_column": {"x1": 1}}
     assert public["n_observations"] == 60
+
+
+def _subset_project(tmp_path: Path, frame: pd.DataFrame, filters: list[dict]):
+    project, run_id, artifact_id = _source_project(tmp_path, frame)
+    return project, DataTransformSpecV1(
+        source_run_id=run_id, source_node_id="stage:source", source_artifact_id=artifact_id, operation="subset",
+        parameters={"columns": list(frame.columns), "filters": filters},
+    )
+
+
+@pytest.mark.parametrize("op,value", [("ne", "Palm Beach"), ("eq", "Palm Beach"), ("not_in", ["Dade", "Palm Beach"])])
+def test_a_filter_on_a_value_the_column_lacks_is_refused_with_the_nearest(tmp_path: Path, op: str, value: object) -> None:
+    project, spec = _subset_project(
+        tmp_path, pd.DataFrame({"county": ["PalmBeach", "Dade", "Lee"], "votes": [1, 2, 3]}),
+        [{"column": "county", "op": op, "value": value}])
+    with pytest.raises(Exception, match=r"no value .*Palm Beach.*Closest values: PalmBeach"):
+        preview_data_transform(project, spec)
+
+
+def test_a_filter_on_a_present_value_still_filters(tmp_path: Path) -> None:
+    project, spec = _subset_project(
+        tmp_path, pd.DataFrame({"county": ["PalmBeach", "Dade", "Lee"], "votes": [1, 2, 3]}),
+        [{"column": "county", "op": "ne", "value": "PalmBeach"}])
+    result = apply_data_transform(project, spec, preview_data_transform(project, spec))
+    assert result.child_node_id
+
+
+def _panel() -> pd.DataFrame:
+    rng = np.random.default_rng(1)
+    rows = []
+    for unit in (1, 2, 3, 4):
+        level = rng.normal(size=8).cumsum() + unit
+        rows += [{"state": unit, "year": 2000 + t, "sales": float(level[t])} for t in range(8)]
+    return pd.DataFrame(rows)
+
+
+def _wide(panel: pd.DataFrame) -> pd.DataFrame:
+    wide = panel.pivot(index="year", columns="state", values="sales").reset_index()
+    wide.columns = [str(c) for c in wide.columns]
+    return wide
+
+
+def test_synthetic_control_reads_long_data_and_matches_the_wide_result() -> None:
+    years = list(range(2000, 2008))
+    periods = {"pre_periods": years[:5], "post_periods": years[5:], "treated_unit": "1"}
+    wide = _diagnostic("synthetic_control.fit", _wide(_panel()), {"outcomes": ["1", "2", "3", "4"]},
+                       {**periods, "periods": years, "donor_pool": ["2", "3", "4"]})
+    long = _diagnostic("synthetic_control.fit", _panel(), {"outcomes": ["sales"]},
+                       {**periods, "unit_column": "state", "time_column": "year"})
+    assert long["result"]["post_treatment"] == wide["result"]["post_treatment"]
+
+
+def test_synthetic_control_long_data_must_be_balanced_and_name_a_real_unit() -> None:
+    panel = _panel()
+    long = {"pre_periods": [2000, 2001], "post_periods": [2006], "unit_column": "state", "time_column": "year"}
+    with pytest.raises(P7PackAdapterError, match="not balanced.*: 2"):
+        _diagnostic("synthetic_control.fit", panel.drop(index=9), {"outcomes": ["sales"]}, {**long, "treated_unit": "1"})
+    with pytest.raises(P7PackAdapterError, match="treated_unit 9 is not a value of state"):
+        _diagnostic("synthetic_control.fit", panel, {"outcomes": ["sales"]}, {**long, "treated_unit": "9"})
+
+
+def test_a_final_answer_heading_is_not_an_answer() -> None:
+    from agent_eval.external import qrdata_correct
+
+    reply = "FINAL ANSWER: 6.52\n\n### Final Answer\nThe estimate is 6.52"
+    assert qrdata_correct("6.52", reply, "numerical") is True
+    assert qrdata_correct("6.52", "### Final Answer\nThe estimate is 6.52", "numerical") is None
+    assert qrdata_correct("B", "**FINAL ANSWER:** B", "multiple_choice") is True
