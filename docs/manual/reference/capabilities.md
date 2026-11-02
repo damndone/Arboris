@@ -49,71 +49,71 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 
 | Id | What it does |
 |---|---|
-| `categorical.cramers_v` | Run the frozen categorical statistical operation through its typed, bounded adapter. |
-| `categorical.mcnemar` | Run the frozen categorical statistical operation through its typed, bounded adapter. |
-| `diagnostics.breusch_godfrey` | Run the frozen model_diagnostics statistical operation through its typed, bounded adapter. |
-| `diagnostics.breusch_pagan` | Run the frozen model_diagnostics statistical operation through its typed, bounded adapter. |
-| `diagnostics.influence` | Run the frozen model_diagnostics statistical operation through its typed, bounded adapter. |
-| `diagnostics.reset` | Run the frozen model_diagnostics statistical operation through its typed, bounded adapter. |
-| `diagnostics.vif` | Run the frozen model_diagnostics statistical operation through its typed, bounded adapter. |
-| `diagnostics.white` | Run the frozen model_diagnostics statistical operation through its typed, bounded adapter. |
-| `glm.beta` | Run the frozen glm_extensions statistical operation through its typed, bounded adapter. |
-| `glm.hurdle_negative_binomial` | Run the frozen glm_extensions statistical operation through its typed, bounded adapter. |
-| `glm.hurdle_poisson` | Run the frozen glm_extensions statistical operation through its typed, bounded adapter. |
-| `glm.zero_inflated_negative_binomial` | Run the frozen glm_extensions statistical operation through its typed, bounded adapter. |
-| `glm.zero_inflated_poisson` | Run the frozen glm_extensions statistical operation through its typed, bounded adapter. |
-| `iv.gmm` | Run the frozen iv_gmm statistical operation through its typed, bounded adapter. |
-| `iv.weak_instruments` | Run the frozen iv_gmm statistical operation through its typed, bounded adapter. |
-| `matching.att` | Run the frozen matching statistical operation through its typed, bounded adapter. |
-| `matching.balance` | Run the frozen matching statistical operation through its typed, bounded adapter. |
-| `meta.combine` | Run the frozen meta_analysis statistical operation through its typed, bounded adapter. |
-| `meta.effect_size` | Run the frozen meta_analysis statistical operation through its typed, bounded adapter. |
-| `missing_data.rubin_pool` | Run the frozen missing_data statistical operation through its typed, bounded adapter. |
-| `missingness.profile` | Run the frozen missing_data statistical operation through its typed, bounded adapter. |
-| `multiple_comparisons.games_howell` | Run the frozen multiple_comparisons statistical operation through its typed, bounded adapter. |
-| `multiple_comparisons.scheffe` | Run the frozen multiple_comparisons statistical operation through its typed, bounded adapter. |
-| `multivariate.clustering` | Run the frozen multivariate statistical operation through its typed, bounded adapter. |
-| `multivariate.correspondence` | Run the frozen multivariate statistical operation through its typed, bounded adapter. |
-| `multivariate.cronbach_alpha` | Run the frozen multivariate statistical operation through its typed, bounded adapter. |
-| `multivariate.discriminant` | Run the frozen multivariate statistical operation through its typed, bounded adapter. |
-| `multivariate.efa` | Run the frozen multivariate statistical operation through its typed, bounded adapter. |
-| `multivariate.manova` | Run the frozen multivariate statistical operation through its typed, bounded adapter. |
-| `multivariate.mca` | Run the frozen multivariate statistical operation through its typed, bounded adapter. |
-| `multivariate.pca` | Run the frozen multivariate statistical operation through its typed, bounded adapter. |
-| `nonparametric.friedman` | Run the frozen nonparametric statistical operation through its typed, bounded adapter. |
-| `nonparametric.kendall` | Run the frozen nonparametric statistical operation through its typed, bounded adapter. |
-| `nonparametric.kruskal_wallis` | Run the frozen nonparametric statistical operation through its typed, bounded adapter. |
-| `nonparametric.mann_whitney` | Run the frozen nonparametric statistical operation through its typed, bounded adapter. |
-| `nonparametric.robust_summary` | Run the frozen nonparametric statistical operation through its typed, bounded adapter. |
-| `nonparametric.spearman` | Run the frozen nonparametric statistical operation through its typed, bounded adapter. |
-| `nonparametric.wilcoxon_signed_rank` | Run the frozen nonparametric statistical operation through its typed, bounded adapter. |
-| `power_analysis.sensitivity_grid` | Run the frozen power_analysis statistical operation through its typed, bounded adapter. |
-| `power_analysis.solve` | Run the frozen power_analysis statistical operation through its typed, bounded adapter. |
-| `repeated_measures_anova.mixed_design` | Run the frozen repeated_measures_anova statistical operation through its typed, bounded adapter. |
-| `repeated_measures_anova.repeated_only` | Run the frozen repeated_measures_anova statistical operation through its typed, bounded adapter. |
-| `resampling.bootstrap` | Run the frozen resampling statistical operation through its typed, bounded adapter. |
-| `resampling.permutation` | Run the frozen resampling statistical operation through its typed, bounded adapter. |
-| `roc.calibration` | Run the frozen roc_diagnostics statistical operation through its typed, bounded adapter. |
-| `roc.curve` | Run the frozen roc_diagnostics statistical operation through its typed, bounded adapter. |
-| `spatial.geary_c` | Run the frozen spatial_statistics statistical operation through its typed, bounded adapter. |
-| `spatial.getis_ord_g` | Run the frozen spatial_statistics statistical operation through its typed, bounded adapter. |
-| `spatial.moran_i` | Run the frozen spatial_statistics statistical operation through its typed, bounded adapter. |
-| `survival.kaplan_meier` | Run the frozen survival_analysis statistical operation through its typed, bounded adapter. |
-| `survival.log_rank` | Run the frozen survival_analysis statistical operation through its typed, bounded adapter. |
-| `survival.rmst` | Run the frozen survival_analysis statistical operation through its typed, bounded adapter. |
-| `synthetic_control.fit` | Run the frozen synthetic_control statistical operation through its typed, bounded adapter. |
-| `synthetic_control.placebo` | Run the frozen synthetic_control statistical operation through its typed, bounded adapter. |
-| `time_series.acf` | Run the frozen time_series statistical operation through its typed, bounded adapter. |
-| `time_series.adf` | Run the frozen time_series statistical operation through its typed, bounded adapter. |
-| `time_series.arima` | Run the frozen time_series statistical operation through its typed, bounded adapter. |
-| `time_series.cointegration` | Run the frozen time_series statistical operation through its typed, bounded adapter. |
-| `time_series.granger` | Run the frozen time_series statistical operation through its typed, bounded adapter. |
-| `time_series.irf` | Run the frozen time_series statistical operation through its typed, bounded adapter. |
-| `time_series.kpss` | Run the frozen time_series statistical operation through its typed, bounded adapter. |
-| `time_series.pacf` | Run the frozen time_series statistical operation through its typed, bounded adapter. |
-| `time_series.var` | Run the frozen time_series statistical operation through its typed, bounded adapter. |
-| `time_series.vecm` | Run the frozen time_series statistical operation through its typed, bounded adapter. |
-| `treatment_effects.estimate` | Run the frozen treatment_effects statistical operation through its typed, bounded adapter. |
+| `categorical.cramers_v` | Categorical method (typed adapter). |
+| `categorical.mcnemar` | Categorical method (typed adapter). |
+| `diagnostics.breusch_godfrey` | Model diagnostics method (typed adapter). |
+| `diagnostics.breusch_pagan` | Model diagnostics method (typed adapter). |
+| `diagnostics.influence` | Model diagnostics method (typed adapter). |
+| `diagnostics.reset` | Model diagnostics method (typed adapter). |
+| `diagnostics.vif` | Model diagnostics method (typed adapter). |
+| `diagnostics.white` | Model diagnostics method (typed adapter). |
+| `glm.beta` | Glm extensions method (typed adapter). |
+| `glm.hurdle_negative_binomial` | Glm extensions method (typed adapter). |
+| `glm.hurdle_poisson` | Glm extensions method (typed adapter). |
+| `glm.zero_inflated_negative_binomial` | Glm extensions method (typed adapter). |
+| `glm.zero_inflated_poisson` | Glm extensions method (typed adapter). |
+| `iv.gmm` | Iv gmm method (typed adapter). |
+| `iv.weak_instruments` | Iv gmm method (typed adapter). |
+| `matching.att` | Matching method (typed adapter). |
+| `matching.balance` | Matching method (typed adapter). |
+| `meta.combine` | Meta analysis method (typed adapter). |
+| `meta.effect_size` | Meta analysis method (typed adapter). |
+| `missing_data.rubin_pool` | Missing data method (typed adapter). |
+| `missingness.profile` | Missing data method (typed adapter). |
+| `multiple_comparisons.games_howell` | Multiple comparisons method (typed adapter). |
+| `multiple_comparisons.scheffe` | Multiple comparisons method (typed adapter). |
+| `multivariate.clustering` | Multivariate method (typed adapter). |
+| `multivariate.correspondence` | Multivariate method (typed adapter). |
+| `multivariate.cronbach_alpha` | Multivariate method (typed adapter). |
+| `multivariate.discriminant` | Multivariate method (typed adapter). |
+| `multivariate.efa` | Multivariate method (typed adapter). |
+| `multivariate.manova` | Multivariate method (typed adapter). |
+| `multivariate.mca` | Multivariate method (typed adapter). |
+| `multivariate.pca` | Multivariate method (typed adapter). |
+| `nonparametric.friedman` | Nonparametric method (typed adapter). |
+| `nonparametric.kendall` | Nonparametric method (typed adapter). |
+| `nonparametric.kruskal_wallis` | Nonparametric method (typed adapter). |
+| `nonparametric.mann_whitney` | Nonparametric method (typed adapter). |
+| `nonparametric.robust_summary` | Nonparametric method (typed adapter). |
+| `nonparametric.spearman` | Nonparametric method (typed adapter). |
+| `nonparametric.wilcoxon_signed_rank` | Nonparametric method (typed adapter). |
+| `power_analysis.sensitivity_grid` | Power analysis method (typed adapter). |
+| `power_analysis.solve` | Power analysis method (typed adapter). |
+| `repeated_measures_anova.mixed_design` | Repeated measures anova method (typed adapter). |
+| `repeated_measures_anova.repeated_only` | Repeated measures anova method (typed adapter). |
+| `resampling.bootstrap` | Resampling method (typed adapter). |
+| `resampling.permutation` | Resampling method (typed adapter). |
+| `roc.calibration` | Roc diagnostics method (typed adapter). |
+| `roc.curve` | Roc diagnostics method (typed adapter). |
+| `spatial.geary_c` | Spatial statistics method (typed adapter). |
+| `spatial.getis_ord_g` | Spatial statistics method (typed adapter). |
+| `spatial.moran_i` | Spatial statistics method (typed adapter). |
+| `survival.kaplan_meier` | Survival analysis method (typed adapter). |
+| `survival.log_rank` | Survival analysis method (typed adapter). |
+| `survival.rmst` | Survival analysis method (typed adapter). |
+| `synthetic_control.fit` | Synthetic control method (typed adapter). |
+| `synthetic_control.placebo` | Synthetic control method (typed adapter). |
+| `time_series.acf` | Time series method (typed adapter). |
+| `time_series.adf` | Time series method (typed adapter). |
+| `time_series.arima` | Time series method (typed adapter). |
+| `time_series.cointegration` | Time series method (typed adapter). |
+| `time_series.granger` | Time series method (typed adapter). |
+| `time_series.irf` | Time series method (typed adapter). |
+| `time_series.kpss` | Time series method (typed adapter). |
+| `time_series.pacf` | Time series method (typed adapter). |
+| `time_series.var` | Time series method (typed adapter). |
+| `time_series.vecm` | Time series method (typed adapter). |
+| `treatment_effects.estimate` | Treatment effects method (typed adapter). |
 
 ## Prediction models (3)
 

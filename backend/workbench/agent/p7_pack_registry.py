@@ -648,10 +648,8 @@ def p7_workflow_step_contracts() -> dict[str, object]:
         for operation_id in declaration.operation_ids:
             operation = p7_pack_registry.get(operation_id)
             contracts[operation_id] = pack_step_contract(
-                summary=(
-                    f"Run the frozen {declaration.pack_family} statistical operation "
-                    "through its typed, bounded adapter."
-                ),
+                # The index line carries the fields; this summary only names the family.
+                summary=f"{declaration.pack_family.replace('_', ' ').capitalize()} method (typed adapter).",
                 fields={
                     "input_mode": (
                         "Registry-declared adapter input mode; it is not inferred from the data."

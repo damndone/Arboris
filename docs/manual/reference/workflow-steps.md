@@ -8,7 +8,7 @@ Reported percentiles: 1, 5, 10, 25, 50, 75, 90, 95, 99.
 
 ## `categorical.cramers_v`
 
-Run the frozen categorical statistical operation through its typed, bounded adapter.
+Categorical method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -18,7 +18,7 @@ Run the frozen categorical statistical operation through its typed, bounded adap
 
 ## `categorical.mcnemar`
 
-Run the frozen categorical statistical operation through its typed, bounded adapter.
+Categorical method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -165,7 +165,7 @@ Declare and stably order a time or panel-time index. Example spec: {"frequency":
 
 ## `diagnostics.breusch_godfrey`
 
-Run the frozen model_diagnostics statistical operation through its typed, bounded adapter.
+Model diagnostics method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -175,7 +175,7 @@ Run the frozen model_diagnostics statistical operation through its typed, bounde
 
 ## `diagnostics.breusch_pagan`
 
-Run the frozen model_diagnostics statistical operation through its typed, bounded adapter.
+Model diagnostics method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -185,7 +185,7 @@ Run the frozen model_diagnostics statistical operation through its typed, bounde
 
 ## `diagnostics.influence`
 
-Run the frozen model_diagnostics statistical operation through its typed, bounded adapter.
+Model diagnostics method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -195,7 +195,7 @@ Run the frozen model_diagnostics statistical operation through its typed, bounde
 
 ## `diagnostics.reset`
 
-Run the frozen model_diagnostics statistical operation through its typed, bounded adapter.
+Model diagnostics method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -205,7 +205,7 @@ Run the frozen model_diagnostics statistical operation through its typed, bounde
 
 ## `diagnostics.vif`
 
-Run the frozen model_diagnostics statistical operation through its typed, bounded adapter.
+Model diagnostics method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -215,7 +215,7 @@ Run the frozen model_diagnostics statistical operation through its typed, bounde
 
 ## `diagnostics.white`
 
-Run the frozen model_diagnostics statistical operation through its typed, bounded adapter.
+Model diagnostics method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -235,7 +235,7 @@ Query one human-admitted, version-pinned HTTPS/JSON tool. External output is unt
 
 ## `glm.beta`
 
-Run the frozen glm_extensions statistical operation through its typed, bounded adapter.
+Glm extensions method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -245,7 +245,7 @@ Run the frozen glm_extensions statistical operation through its typed, bounded a
 
 ## `glm.hurdle_negative_binomial`
 
-Run the frozen glm_extensions statistical operation through its typed, bounded adapter.
+Glm extensions method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -255,7 +255,7 @@ Run the frozen glm_extensions statistical operation through its typed, bounded a
 
 ## `glm.hurdle_poisson`
 
-Run the frozen glm_extensions statistical operation through its typed, bounded adapter.
+Glm extensions method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -265,7 +265,7 @@ Run the frozen glm_extensions statistical operation through its typed, bounded a
 
 ## `glm.zero_inflated_negative_binomial`
 
-Run the frozen glm_extensions statistical operation through its typed, bounded adapter.
+Glm extensions method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -275,7 +275,7 @@ Run the frozen glm_extensions statistical operation through its typed, bounded a
 
 ## `glm.zero_inflated_poisson`
 
-Run the frozen glm_extensions statistical operation through its typed, bounded adapter.
+Glm extensions method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -304,7 +304,7 @@ Explicitly compute the globally certified 95% Anderson-Rubin confidence set for 
 
 ## `iv.gmm`
 
-Run the frozen iv_gmm statistical operation through its typed, bounded adapter.
+Iv gmm method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -314,7 +314,7 @@ Run the frozen iv_gmm statistical operation through its typed, bounded adapter.
 
 ## `iv.weak_instruments`
 
-Run the frozen iv_gmm statistical operation through its typed, bounded adapter.
+Iv gmm method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -324,7 +324,7 @@ Run the frozen iv_gmm statistical operation through its typed, bounded adapter.
 
 ## `matching.att`
 
-Run the frozen matching statistical operation through its typed, bounded adapter.
+Matching method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -334,7 +334,7 @@ Run the frozen matching statistical operation through its typed, bounded adapter
 
 ## `matching.balance`
 
-Run the frozen matching statistical operation through its typed, bounded adapter.
+Matching method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -344,7 +344,7 @@ Run the frozen matching statistical operation through its typed, bounded adapter
 
 ## `meta.combine`
 
-Run the frozen meta_analysis statistical operation through its typed, bounded adapter.
+Meta analysis method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -354,7 +354,7 @@ Run the frozen meta_analysis statistical operation through its typed, bounded ad
 
 ## `meta.effect_size`
 
-Run the frozen meta_analysis statistical operation through its typed, bounded adapter.
+Meta analysis method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -364,7 +364,7 @@ Run the frozen meta_analysis statistical operation through its typed, bounded ad
 
 ## `missing_data.rubin_pool`
 
-Run the frozen missing_data statistical operation through its typed, bounded adapter.
+Missing data method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -374,7 +374,7 @@ Run the frozen missing_data statistical operation through its typed, bounded ada
 
 ## `missingness.profile`
 
-Run the frozen missing_data statistical operation through its typed, bounded adapter.
+Missing data method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -492,7 +492,7 @@ Run White's heteroskedasticity test on a completed OLS branch. The auxiliary reg
 
 ## `multiple_comparisons.games_howell`
 
-Run the frozen multiple_comparisons statistical operation through its typed, bounded adapter.
+Multiple comparisons method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -502,7 +502,7 @@ Run the frozen multiple_comparisons statistical operation through its typed, bou
 
 ## `multiple_comparisons.scheffe`
 
-Run the frozen multiple_comparisons statistical operation through its typed, bounded adapter.
+Multiple comparisons method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -512,7 +512,7 @@ Run the frozen multiple_comparisons statistical operation through its typed, bou
 
 ## `multivariate.clustering`
 
-Run the frozen multivariate statistical operation through its typed, bounded adapter.
+Multivariate method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -522,7 +522,7 @@ Run the frozen multivariate statistical operation through its typed, bounded ada
 
 ## `multivariate.correspondence`
 
-Run the frozen multivariate statistical operation through its typed, bounded adapter.
+Multivariate method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -532,7 +532,7 @@ Run the frozen multivariate statistical operation through its typed, bounded ada
 
 ## `multivariate.cronbach_alpha`
 
-Run the frozen multivariate statistical operation through its typed, bounded adapter.
+Multivariate method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -542,7 +542,7 @@ Run the frozen multivariate statistical operation through its typed, bounded ada
 
 ## `multivariate.discriminant`
 
-Run the frozen multivariate statistical operation through its typed, bounded adapter.
+Multivariate method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -552,7 +552,7 @@ Run the frozen multivariate statistical operation through its typed, bounded ada
 
 ## `multivariate.efa`
 
-Run the frozen multivariate statistical operation through its typed, bounded adapter.
+Multivariate method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -562,7 +562,7 @@ Run the frozen multivariate statistical operation through its typed, bounded ada
 
 ## `multivariate.manova`
 
-Run the frozen multivariate statistical operation through its typed, bounded adapter.
+Multivariate method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -572,7 +572,7 @@ Run the frozen multivariate statistical operation through its typed, bounded ada
 
 ## `multivariate.mca`
 
-Run the frozen multivariate statistical operation through its typed, bounded adapter.
+Multivariate method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -582,7 +582,7 @@ Run the frozen multivariate statistical operation through its typed, bounded ada
 
 ## `multivariate.pca`
 
-Run the frozen multivariate statistical operation through its typed, bounded adapter.
+Multivariate method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -592,7 +592,7 @@ Run the frozen multivariate statistical operation through its typed, bounded ada
 
 ## `nonparametric.friedman`
 
-Run the frozen nonparametric statistical operation through its typed, bounded adapter.
+Nonparametric method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -602,7 +602,7 @@ Run the frozen nonparametric statistical operation through its typed, bounded ad
 
 ## `nonparametric.kendall`
 
-Run the frozen nonparametric statistical operation through its typed, bounded adapter.
+Nonparametric method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -612,7 +612,7 @@ Run the frozen nonparametric statistical operation through its typed, bounded ad
 
 ## `nonparametric.kruskal_wallis`
 
-Run the frozen nonparametric statistical operation through its typed, bounded adapter.
+Nonparametric method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -622,7 +622,7 @@ Run the frozen nonparametric statistical operation through its typed, bounded ad
 
 ## `nonparametric.mann_whitney`
 
-Run the frozen nonparametric statistical operation through its typed, bounded adapter.
+Nonparametric method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -632,7 +632,7 @@ Run the frozen nonparametric statistical operation through its typed, bounded ad
 
 ## `nonparametric.robust_summary`
 
-Run the frozen nonparametric statistical operation through its typed, bounded adapter.
+Nonparametric method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -642,7 +642,7 @@ Run the frozen nonparametric statistical operation through its typed, bounded ad
 
 ## `nonparametric.spearman`
 
-Run the frozen nonparametric statistical operation through its typed, bounded adapter.
+Nonparametric method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -652,7 +652,7 @@ Run the frozen nonparametric statistical operation through its typed, bounded ad
 
 ## `nonparametric.wilcoxon_signed_rank`
 
-Run the frozen nonparametric statistical operation through its typed, bounded adapter.
+Nonparametric method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -718,7 +718,7 @@ Jointly test linear restrictions on a completed model's coefficients (Wald). Rea
 
 ## `power_analysis.sensitivity_grid`
 
-Run the frozen power_analysis statistical operation through its typed, bounded adapter.
+Power analysis method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -728,7 +728,7 @@ Run the frozen power_analysis statistical operation through its typed, bounded a
 
 ## `power_analysis.solve`
 
-Run the frozen power_analysis statistical operation through its typed, bounded adapter.
+Power analysis method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -768,7 +768,7 @@ L2-regularized linear prediction. Execute the bounded out-of-sample prediction p
 
 ## `repeated_measures_anova.mixed_design`
 
-Run the frozen repeated_measures_anova statistical operation through its typed, bounded adapter.
+Repeated measures anova method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -778,7 +778,7 @@ Run the frozen repeated_measures_anova statistical operation through its typed, 
 
 ## `repeated_measures_anova.repeated_only`
 
-Run the frozen repeated_measures_anova statistical operation through its typed, bounded adapter.
+Repeated measures anova method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -833,7 +833,7 @@ Resample prediction-training data with Undersample.
 
 ## `resampling.bootstrap`
 
-Run the frozen resampling statistical operation through its typed, bounded adapter.
+Resampling method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -843,7 +843,7 @@ Run the frozen resampling statistical operation through its typed, bounded adapt
 
 ## `resampling.permutation`
 
-Run the frozen resampling statistical operation through its typed, bounded adapter.
+Resampling method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -853,7 +853,7 @@ Run the frozen resampling statistical operation through its typed, bounded adapt
 
 ## `roc.calibration`
 
-Run the frozen roc_diagnostics statistical operation through its typed, bounded adapter.
+Roc diagnostics method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -863,7 +863,7 @@ Run the frozen roc_diagnostics statistical operation through its typed, bounded 
 
 ## `roc.curve`
 
-Run the frozen roc_diagnostics statistical operation through its typed, bounded adapter.
+Roc diagnostics method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -873,7 +873,7 @@ Run the frozen roc_diagnostics statistical operation through its typed, bounded 
 
 ## `spatial.geary_c`
 
-Run the frozen spatial_statistics statistical operation through its typed, bounded adapter.
+Spatial statistics method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -883,7 +883,7 @@ Run the frozen spatial_statistics statistical operation through its typed, bound
 
 ## `spatial.getis_ord_g`
 
-Run the frozen spatial_statistics statistical operation through its typed, bounded adapter.
+Spatial statistics method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -893,7 +893,7 @@ Run the frozen spatial_statistics statistical operation through its typed, bound
 
 ## `spatial.moran_i`
 
-Run the frozen spatial_statistics statistical operation through its typed, bounded adapter.
+Spatial statistics method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -914,7 +914,7 @@ Derive boolean group-membership columns from percentile thresholds.
 
 ## `statistical.derive_numeric`
 
-Create numeric columns with a small server-defined transform vocabulary. Expressions, formulas, code, and overwrite behavior are not accepted.
+Create numeric columns with a small server-defined transform vocabulary. Expressions, formulas, code, and overwrite behavior are not accepted; for a ratio, an interaction or a recode use data.feature_recipe.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -945,7 +945,7 @@ One exploration over the source table: summarize / summarize_detail / misstable 
 
 ## `survival.kaplan_meier`
 
-Run the frozen survival_analysis statistical operation through its typed, bounded adapter.
+Survival analysis method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -955,7 +955,7 @@ Run the frozen survival_analysis statistical operation through its typed, bounde
 
 ## `survival.log_rank`
 
-Run the frozen survival_analysis statistical operation through its typed, bounded adapter.
+Survival analysis method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -965,7 +965,7 @@ Run the frozen survival_analysis statistical operation through its typed, bounde
 
 ## `survival.rmst`
 
-Run the frozen survival_analysis statistical operation through its typed, bounded adapter.
+Survival analysis method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -975,7 +975,7 @@ Run the frozen survival_analysis statistical operation through its typed, bounde
 
 ## `synthetic_control.fit`
 
-Run the frozen synthetic_control statistical operation through its typed, bounded adapter.
+Synthetic control method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -985,7 +985,7 @@ Run the frozen synthetic_control statistical operation through its typed, bounde
 
 ## `synthetic_control.placebo`
 
-Run the frozen synthetic_control statistical operation through its typed, bounded adapter.
+Synthetic control method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1085,7 +1085,7 @@ Welch two-sample t-test of a numeric outcome across a binary group. Two paired m
 
 ## `time_series.acf`
 
-Run the frozen time_series statistical operation through its typed, bounded adapter.
+Time series method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1095,7 +1095,7 @@ Run the frozen time_series statistical operation through its typed, bounded adap
 
 ## `time_series.adf`
 
-Run the frozen time_series statistical operation through its typed, bounded adapter.
+Time series method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1105,7 +1105,7 @@ Run the frozen time_series statistical operation through its typed, bounded adap
 
 ## `time_series.arima`
 
-Run the frozen time_series statistical operation through its typed, bounded adapter.
+Time series method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1115,7 +1115,7 @@ Run the frozen time_series statistical operation through its typed, bounded adap
 
 ## `time_series.cointegration`
 
-Run the frozen time_series statistical operation through its typed, bounded adapter.
+Time series method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1125,7 +1125,7 @@ Run the frozen time_series statistical operation through its typed, bounded adap
 
 ## `time_series.granger`
 
-Run the frozen time_series statistical operation through its typed, bounded adapter.
+Time series method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1135,7 +1135,7 @@ Run the frozen time_series statistical operation through its typed, bounded adap
 
 ## `time_series.irf`
 
-Run the frozen time_series statistical operation through its typed, bounded adapter.
+Time series method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1145,7 +1145,7 @@ Run the frozen time_series statistical operation through its typed, bounded adap
 
 ## `time_series.kpss`
 
-Run the frozen time_series statistical operation through its typed, bounded adapter.
+Time series method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1155,7 +1155,7 @@ Run the frozen time_series statistical operation through its typed, bounded adap
 
 ## `time_series.pacf`
 
-Run the frozen time_series statistical operation through its typed, bounded adapter.
+Time series method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1165,7 +1165,7 @@ Run the frozen time_series statistical operation through its typed, bounded adap
 
 ## `time_series.var`
 
-Run the frozen time_series statistical operation through its typed, bounded adapter.
+Time series method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1175,7 +1175,7 @@ Run the frozen time_series statistical operation through its typed, bounded adap
 
 ## `time_series.vecm`
 
-Run the frozen time_series statistical operation through its typed, bounded adapter.
+Time series method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1185,7 +1185,7 @@ Run the frozen time_series statistical operation through its typed, bounded adap
 
 ## `treatment_effects.estimate`
 
-Run the frozen treatment_effects statistical operation through its typed, bounded adapter.
+Treatment effects method (typed adapter).
 
 | Field | Required | Meaning |
 |---|---|---|

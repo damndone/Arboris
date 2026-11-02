@@ -611,7 +611,8 @@ def base_workflow_step_contracts() -> dict[str, StepSpecContract]:
         "statistical.derive_numeric": StepSpecContract(
             summary=(
                 "Create numeric columns with a small server-defined transform vocabulary. "
-                "Expressions, formulas, code, and overwrite behavior are not accepted."
+                "Expressions, formulas, code, and overwrite behavior are not accepted; for a ratio, "
+                "an interaction or a recode use data.feature_recipe."
             ),
             fields={
                 "recipes": (
@@ -622,6 +623,16 @@ def base_workflow_step_contracts() -> dict[str, StepSpecContract]:
             },
             required=("recipes",),
             field_types={"recipes": "list"},
+            # The recipe shape as a schema, so the index and the refusal show it (the semantic
+            # validator still checks input counts per operator and output names).
+            field_schemas={"recipes": {"type": "array", "minItems": 1, "items": {
+                "type": "object",
+                "properties": {"operator": {"enum": ["natural_log", "multiply"]},
+                               "input_columns": {"type": "array", "minItems": 1, "maxItems": 2,
+                                                 "items": {"type": "string", "minLength": 1}},
+                               "output_name": {"type": "string", "minLength": 1}},
+                "required": ["operator", "input_columns", "output_name"],
+                "additionalProperties": False}}},
             semantic_validator_key="statistical.derive_numeric",
             reference_resolver_key="workflow.source_columns",
             column_extractor_key="statistical.derive_numeric",

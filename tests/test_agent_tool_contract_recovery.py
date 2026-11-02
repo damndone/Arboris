@@ -271,3 +271,41 @@ def test_pack_step_frame_checks_run_before_the_person_is_asked(tmp_path):
         proposals._preflight_pack_steps(plan([2000, 2004], [2005, 2007], source={"from_step": "prep", "output": "produced_dataset"}))
     finally:
         operations.resolve_data_column_cast_context = original
+
+
+def test_the_step_index_shows_closed_fields_from_the_published_contract():
+    """Refusal audit 2026-11-02: 13 of 29 refusals were guessed fields of steps whose line said only Required."""
+    from workbench.agent.protocol import step_vocabulary_lines
+    from workbench.agent.workflow_contract_parts.signature import published_step_signature
+
+    index = step_vocabulary_lines()
+    for operation_id in ("test.t_tests", "treatment_effects.estimate", "statistical.derive_numeric", "time_series.granger"):
+        line = next(item for item in index.splitlines() if item.startswith(f"  - {operation_id} -> "))
+        assert line.endswith(f"Fields: {published_step_signature(operation_id)}."), line
+    assert '"ATE"|"ATT"|"ATC"' in index and 'operator: "natural_log"|"multiply"' in index
+    assert "  - model.genesis -> " in index and "Fields:" not in next(
+        item for item in index.splitlines() if item.startswith("  - model.genesis -> "))
+
+
+def test_a_step_field_refusal_carries_the_steps_fields_and_a_semantic_one_does_not():
+    import pytest
+    from workbench.agent.workflow_contracts import validate_workflow_steps
+    from workbench.contracts.common.errors import OperationValidationError
+
+    with pytest.raises(OperationValidationError) as shape:
+        validate_workflow_steps([{"step_id": "t", "operation_id": "test.chi_square", "spec": {
+            "input_mode": "frame", "column_bindings": {"row": "a", "column": "b"}, "options": {}}}])
+    assert "column_bindings.row is not a field here" in str(shape.value)
+    assert "Fields of test.chi_square: column_bindings: {columns: [string] (2-n)}" in str(shape.value)
+    with pytest.raises(OperationValidationError) as semantic:
+        validate_workflow_steps([{"step_id": "d", "operation_id": "statistical.derive_numeric", "spec": {
+            "recipes": [{"operator": "multiply", "input_columns": ["a"], "output_name": "b"}]}}])
+    assert "requires 2 distinct input column(s)" in str(semantic.value) and "Fields of" not in str(semantic.value)
+
+
+def test_the_mode_notice_matches_the_review_policy():
+    from workbench.http.agent_turn_routes import _execution_mode_notice
+
+    assert "read-only analysis included" in _execution_mode_notice("ask", "proposal_only")
+    assert "read-only analysis runs at once" in _execution_mode_notice("ask", "auto_read_only")
+    assert "Auto within plan" in _execution_mode_notice("auto", "auto_read_only")

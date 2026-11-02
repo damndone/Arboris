@@ -45,7 +45,8 @@ def test_long_string_changes_reports_expected_and_actual_types_before_the_excerp
     detail = next(d for d in refused.error_details if d["path"] == "changes" and d["constraint"] == "type")
     assert detail["expected_type"] == "object"
     assert detail["actual_type"] == "string"
-    assert detail["message"].startswith("changes: expected object, got string")
+    assert detail["message"].startswith("changes: broken JSON at char ")
+    assert detail["text_breaks_at"] is not None
     assert len(detail["message"]) <= MAX_VALIDATION_MESSAGE_CHARS
     assert len(json.dumps(detail)) < 1200
     # Correction keeps the same tool/strict schema.

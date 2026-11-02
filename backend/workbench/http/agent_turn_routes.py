@@ -36,6 +36,17 @@ from .typed_routes import TypedAPIRoute
 router = APIRouter(route_class=TypedAPIRoute)
 
 
+def _execution_mode_notice(mode: str, policy: str) -> str:
+    if mode == "auto":
+        return ("Workbench: execution mode is now Auto within plan. Write the plan with update_plan; once the "
+                "person approves it, planned steps run without a card.")
+    if policy == "proposal_only":
+        return ("Workbench: execution mode is now Review every step. Every step, read-only analysis included, "
+                "is shown to the person as a card and runs after their OK; you are then resumed with its result.")
+    return ("Workbench: execution mode is now Ask every step. Each step that changes something is shown "
+            "to the person as a card; read-only analysis runs at once.")
+
+
 @router.post("/agent/attachments")
 async def upload_agent_attachment(project_root: str = Form(...), file: UploadFile = File(...)) -> AgentAttachment:
     root = Path(project_root).expanduser().resolve()
@@ -233,19 +244,18 @@ async def _run_reserved_agent_turn(
         )
         orchestrator.execution_policy = body.execution_policy
         orchestrator.execution_mode = body.execution_mode
-        if resume_turn_id is None and metadata.get("execution_mode") != body.execution_mode:
-            repository.update_metadata(session_id, execution_mode=body.execution_mode)
+        # The notice states the mode and the review policy together: under "Review every step"
+        # (proposal_only) read-only analysis also waits for a card, and the old Ask notice said it ran
+        # at once (refusal audit 2026-11-02). The permission decision itself is unchanged.
+        if resume_turn_id is None and (metadata.get("execution_mode") != body.execution_mode
+                                       or metadata.get("execution_policy") != body.execution_policy):
+            repository.update_metadata(session_id, execution_mode=body.execution_mode,
+                                       execution_policy=body.execution_policy)
             repository.append(session_id, "custom_message", {
                 "message_type": "agent_execution_mode",
                 "audience": "model",
                 "name": "workbench_mode",
-                "content": (
-                    "Workbench: execution mode is now Auto within plan. Write the plan with update_plan; once the "
-                    "person approves it, planned steps run without a card."
-                    if body.execution_mode == "auto" else
-                    "Workbench: execution mode is now Ask every step. Each step that changes something is shown "
-                    "to the person as a card; read-only analysis runs at once."
-                ),
+                "content": _execution_mode_notice(body.execution_mode, body.execution_policy),
             })
         orchestrator.permission_rules = permission_rules
         orchestrator.session_grants = _session_grants(repository, session_id)

@@ -45,5 +45,5 @@ def test_every_reference_step_is_registered_and_carries_its_fields():
 
 def test_the_protocol_tells_the_agent_not_to_reinspect_reference_steps():
     protocol = chain_agent_protocol(OperationRegistry())
-    assert "write those steps from the reference without inspecting them" in protocol
+    assert "Write those steps from the index or the reference without inspecting them" in protocol
     assert "only for steps the reference does not cover" in protocol

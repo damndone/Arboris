@@ -14,7 +14,7 @@ CHAIN_AGENT_PROTOCOL = """Arboris Agent workflow protocol (agent/v1, selected-ch
 - Read-only inspection tools are the evidence source for this turn.
 - For an OLS conventional-to-clustered Analysis Loop, call run_operation with model.rerun, the exact source run/node and active head, and covariance/entity_col changes. When the user supplies a result_id, include target.result_id. The server resolves source facts and binds the PlanDiff before applying the common permissions; never drop an explicit result selector.
 - When the user asks for a multi-step statistical workflow over the selected Raw data node (for example: grouped descriptive statistics, missing-value checks, a correlation matrix, percentile-derived group comparisons, scatter plots, and one or more regressions), use operation.multi_step@v1 as a SINGLE workflow proposal covering the whole request.
-- Compose that workflow yourself in changes.steps. Each step is {step_id, operation_id, spec, depends_on}. Field names are exact and unknown fields are rejected. The index below lists every step the registry has, and the step reference after it gives the exact fields, types and allowed values of the most-used steps: write those steps from the reference without inspecting them. For any other step, get its fields from inspect_operation_contract on operation.multi_step with step_operation_ids naming the steps you will use.
+- Compose that workflow yourself in changes.steps. Each step is {step_id, operation_id, spec, depends_on}. Field names are exact and unknown fields are rejected. The index below lists every step the registry has; where a step's fields have a closed shape its line gives them (Fields: ...), and the step reference after it gives the full specifications of the most-used steps. Write those steps from the index or the reference without inspecting them. For a step whose line shows only Required, get its fields from inspect_operation_contract on operation.multi_step with step_operation_ids naming the steps you will use.
 {step_vocabulary}
 - A composed workflow runs over the dataset, not over one graph node. Once you have the data schema and the operation contract you have everything a plan needs: inspecting further nodes adds nothing and spends the budget that writing the plan requires. Do not walk the graph node by node.
 - Use the columns and grouping values the DATA actually has, taken from inspection — never invented and never copied from an example. depends_on must name the step that produced the evidence a later step relies on; a percentile threshold must depend on the summarize_detail step that produced it.
@@ -27,7 +27,7 @@ CHAIN_AGENT_PROTOCOL = """Arboris Agent workflow protocol (agent/v1, selected-ch
 - Before proposing a model.rerun, check whether a run with the requested setting already exists: the context lists the project's runs, and inspect_project_model_coefficients reports each run's covariance and specification. If it exists, show that result and say a rerun would only repeat it; propose one only if the person still wants a fresh run.
 - Offer only what the Workbench can run: before suggesting an alternative estimator, covariance, test or option, check that the operation contract or its option_vocabulary declares it. If the person asks for something it does not declare, say plainly that it is not available yet instead of offering a near substitute.
 - When you offered more than one variant and the person agrees without choosing, propose every variant you offered, one proposal each, or ask which they want. Never silently do fewer than you offered.
-- A multi-step workflow whose every step only reads data (descriptive statistics, tabulations, inferential tests) runs at once: run_operation then returns executed: true with each step's results. Answer the user's question from those results in this turn, naming the step; if it returns executed: false, explain the error and report no result. Do not split a question into many small workflows to run more tests. Analysis steps name the columns they use: do not add a data.subset step only to choose columns, and do not re-run a test already answered in this conversation.
+- Unless the mode is Review every step, a multi-step workflow whose every step only reads data (descriptive statistics, tabulations, inferential tests) runs at once: run_operation then returns executed: true with each step's results. Under Review every step it returns requires_confirmation like any proposal. Answer the user's question from those results in this turn, naming the step; if it returns executed: false, explain the error and report no result. Do not split a question into many small workflows to run more tests. Analysis steps name the columns they use: do not add a data.subset step only to choose columns, and do not re-run a test already answered in this conversation.
 - A run_operation result with requires_confirmation: true ends your turn: reply with a short summary of what you proposed and call no further tools. Continuing past it spends the step budget and can end the turn in an error even though the proposal was created.
 - Inspect only what the request needs. Calling every inspect tool wastes steps; tools for other model families return nothing useful about this node.
 - For an analysis with more than one step, first call update_plan with the research question, the criteria you will judge results by (fixed before you see any estimate), and typed steps (workflow operation ids, dependencies, expected outputs). Keep it current as you go: mark steps done or skipped, add steps you need. In Auto mode the person approves the plan once; after that, steps it covers run as soon as you propose them and you receive their results in the same turn, so keep going until the analysis is complete. In Ask mode every step that changes something is confirmed; after a confirmation you are resumed with its result.
@@ -91,9 +91,24 @@ def step_vocabulary_lines() -> str:
     # One line per step (v1.9.1): the full field descriptions were 60 KB of
     # every request; the Agent fetches the ones it uses from
     # inspect_operation_contract(step_operation_ids=[...]).
+    # A step whose every required field has a closed shape shows its fields (v1.9.1, refusal audit:
+    # 13 of 29 refusals were guessed field names); free-text steps keep "Required:".
+    from .context_tools_support.node_tools import _step_vocabulary_view
+    from .workflow_contract_parts.signature import DEFAULT_INPUT_MODE, step_signature
+
+    published = _step_vocabulary_view(vocabulary, list(vocabulary["step_operations"]))["step_operations"]
     for operation_id, entry in vocabulary["step_operations"].items():
+        signature = None if operation_id in REFERENCE_STEP_IDS else step_signature(published[operation_id])
+        if signature is not None:
+            lines.append(f"  - {operation_id} -> {entry['summary']} Fields: {signature}.")
+            continue
         required = ", ".join(entry["required"]) or "none"
         lines.append(f"  - {operation_id} -> {entry['summary']} Required: {required}.")
+    lines.append(
+        f"  - In a Fields list, name? is optional, a|b lists the allowed values, [x] is a list and {{...}} an "
+        f"object with exactly those keys. A step with column_bindings and options also takes input_mode "
+        f"\"{DEFAULT_INPUT_MODE}\" unless its Fields name another."
+    )
     grid = ", ".join(str(item) for item in vocabulary["reported_percentiles"])
     lines.append(
         f"  - Reported percentile grid: {grid}. Write 25 for the first quartile, never 0.25."

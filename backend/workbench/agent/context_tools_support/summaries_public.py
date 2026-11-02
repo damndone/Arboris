@@ -113,7 +113,15 @@ def _public_operation_artifact_result(
         # group's numbers; before, the Agent saw only "[omitted: nesting
         # limit]" and could not answer "mean wage by sex".
         if isinstance(result.get("groups"), list):
-            result = {**result, "groups": [_lift_group_variables(group) for group in result["groups"]]}
+            groups = result["groups"]
+            if result.get("operation") == "tabulate":
+                # Each group's frequency table is the same aggregate as the ungrouped one above; left
+                # under `rows` it was withheld, and QRData 374 saw "state: distinct 1" in the
+                # California group but not which state it was.
+                groups = [{**{key: value for key, value in group.items() if key != "rows"}, "frequencies": group["rows"]}
+                          if isinstance(group, dict) and isinstance(group.get("rows"), list) else group
+                          for group in groups]
+            result = {**result, "groups": [_lift_group_variables(group) for group in groups]}
         return (
             _bounded_public_result_value(result, budget=_PublicResultBudget(remaining_items=320), max_depth=5),
             ["raw_artifact_payloads", "raw_rows"],

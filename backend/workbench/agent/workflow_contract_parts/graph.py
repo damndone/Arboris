@@ -175,6 +175,25 @@ def _data_output_columns(
     return set(visible)
 
 
+_SHAPE_PROBLEMS = (" is not a field here", " is required", " must be one of", "unsupported field", " must be a ")
+
+
+def _with_step_fields(operation_id: str, error: OperationValidationError) -> OperationValidationError:
+    """Append the step's published fields to a refusal about its shape, so one retry can be right.
+
+    In the 55ce11c1 round 21 of 24 field-name refusals came without the Agent having read the contract.
+    Semantic refusals (a degree out of range, a missing column) keep their text unchanged.
+    """
+
+    from .signature import published_step_signature
+
+    text = str(error)
+    if not any(marker in text for marker in _SHAPE_PROBLEMS):
+        return error
+    signature = published_step_signature(operation_id)
+    return OperationValidationError(f"{text}. Fields of {operation_id}: {signature}.") if signature else error
+
+
 def validate_workflow_steps(
     steps: Any,
     *,
@@ -242,7 +261,10 @@ def validate_workflow_steps(
                     "a workflow input frame, so it cannot declare a source. Operations "
                     "that can: " + ", ".join(sorted(registry.STEP_CONSUMES_INPUT_FRAME))
                 )
-        _validate_step_spec(str(operation_id), operation_spec)
+        try:
+            _validate_step_spec(str(operation_id), operation_spec)
+        except OperationValidationError as exc:
+            raise _with_step_fields(str(operation_id), exc) from exc
         normalized_spec = operation_spec
         if declares_source:
             normalized_spec["source"] = {

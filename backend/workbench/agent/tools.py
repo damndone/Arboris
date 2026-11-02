@@ -952,7 +952,17 @@ class ToolRegistry:
                             "inspect_operation_contract lists fields."
                         )
                         if isinstance(arguments.get("changes"), str):
-                            detail.update(_json_text_problem(arguments["changes"]))
+                            problem = _json_text_problem(arguments["changes"])
+                            detail.update(problem)
+                            if problem:
+                                # A string that parses is decoded above, so this one is broken JSON; say where
+                                # first (all 7 such refusals in the 2026-11-02 rounds were broken text).
+                                rest = ("The caller supplied the string; the operation was not executed; the server did "
+                                        "not convert an object to string. Use an object at arguments.changes; see "
+                                        "inspect_operation_contract.")
+                                where = f"changes: broken JSON at char {problem['text_breaks_at']}"
+                                near = f"{where} near {problem['text_before_break'][-12:]!r}. {rest}"
+                                detail["message"] = near if len(near) <= MAX_VALIDATION_MESSAGE_CHARS else f"{where}. {rest}"
             envelope = _operation_envelope_example(definition.input_schema, arguments)
             if envelope is not None:
                 example, patch = envelope

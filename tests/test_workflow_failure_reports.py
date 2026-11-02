@@ -299,3 +299,20 @@ def test_ols_refuses_a_predictor_with_thousands_of_levels() -> None:
     frame = pd.DataFrame({"y": np.arange(1500.0), "title": [f"t{i}" for i in range(1500)], "x": np.arange(1500.0) % 7})
     with pytest.raises(ValueError, match=r"OLS_TOO_MANY_CATEGORY_LEVELS.*title \(1500\)"):
         run_ols(frame, "y", ["title", "x"], robust=False, model_id="ols_1", categorical_x={"title"})
+
+
+def test_a_grouped_frequency_table_shows_each_groups_values() -> None:
+    """QRData 374 (55ce11c1 round): the California group read "state: distinct 1" without the state code,
+    and the model guessed unit 16 instead of 3. Frequencies are aggregates; raw rows stay withheld."""
+    from workbench.agent.context_tools_support.summaries_public import _public_operation_artifact_result
+    from workbench.statistical_exploration import ExplorationSpec, execute_exploration
+
+    frame = pd.DataFrame([{"state": state, "year": year, "california": state == 3, "cigsale": float(state + year)}
+                          for state in range(1, 6) for year in range(1970, 1975)])
+    result = execute_exploration(frame, ExplorationSpec(operation="tabulate", selected_columns=("state",),
+                                                        options={"group_by": "california"}))
+    public, withheld = _public_operation_artifact_result("statistical_exploration", {"result": result})
+    california = next(group for group in public["groups"] if group["value"] is True)
+    assert [row["value"] for row in california["frequencies"]] == [3]
+    assert california["frequencies"][0]["count"] == 5
+    assert "raw_rows" in withheld and "cigsale" not in json.dumps(public)
