@@ -14,7 +14,8 @@ Definitions (shortest paths count ties; a node that cannot be reached is left ou
   ``closeness()``; ``closeness_normalized`` multiplies it by the number of reachable other nodes
   (igraph ``normalized=TRUE``); ``closeness_wasserman_faust`` further scales by the reachable share
   of the network (networkx ``closeness_centrality``, which equals the normalized value when every
-  node is reachable);
+  node is reachable); ``closeness_unreachable_at_n`` counts each unreachable node at distance n, the
+  number of nodes (igraph before 0.10, R igraph before 1.3); all four agree on a connected network;
 - betweenness: Brandes' count of shortest paths through the node, unnormalized (igraph), halved
   for an undirected network; ``betweenness_normalized`` divides by the number of node pairs that
   exclude the node ((n-1)(n-2)/2 undirected, (n-1)(n-2) directed; networkx);
@@ -178,6 +179,8 @@ def network_centrality(frame: pd.DataFrame, options: Mapping[str, Any]) -> dict[
             "closeness": _number(closeness[index]),
             "closeness_normalized": _number(closeness[index] * count[index]),
             "closeness_wasserman_faust": _number(closeness[index] * count[index] ** 2 / (n - 1)),
+            "closeness_unreachable_at_n": _number(1.0 / (farness[index] + n * (n - 1 - count[index])))
+            if farness[index] + n * (n - 1 - count[index]) > 0 else None,
             "betweenness": float(betweenness[index]),
             "betweenness_normalized": float(betweenness[index] / pairs) if pairs else None,
         })
@@ -193,10 +196,14 @@ def network_centrality(frame: pd.DataFrame, options: Mapping[str, Any]) -> dict[
         "directed": directed,
         "connected_components": components,
         "isolated_nodes": isolated,
+        **({"closeness_note": "the network is not connected: closeness conventions differ on unreachable nodes; "
+                              "the closeness fields give each, with its definition"} if components and components > 1 else {}),
         "definitions": {
             "closeness": "1 / sum of shortest-path lengths to the reachable other nodes (igraph closeness)",
             "closeness_normalized": "closeness x number of reachable other nodes (igraph normalized=TRUE)",
             "closeness_wasserman_faust": "normalized closeness x reachable share (networkx closeness_centrality)",
+            "closeness_unreachable_at_n": "1 / sum of distances with each unreachable node at distance n "
+                                          "(igraph before 0.10, R igraph before 1.3)",
             "betweenness": "shortest paths through the node, unnormalized" + (", undirected" if not directed else ""),
             "betweenness_normalized": "betweenness / pairs of other nodes (networkx normalized=True)",
             **({"eigenvector": "leading adjacency eigenvector, largest entry 1 (igraph scale=TRUE)"} if not directed else {}),

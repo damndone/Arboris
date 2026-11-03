@@ -43,6 +43,8 @@ def test_centralities_match_the_published_florentine_values():
     assert (medici["degree"], medici["betweenness"], medici["sum_of_distances"]) == (6, 47.5, 25.0)
     assert guadagni["closeness"] == pytest.approx(1 / 30)
     assert guadagni["closeness_normalized"] == pytest.approx(14 / 30)
+    assert guadagni["closeness_unreachable_at_n"] == pytest.approx(1 / (30 + 16))
+    assert "not connected" in result["closeness_note"]
     assert guadagni["betweenness"] == pytest.approx(23.1666667)
     assert medici["eigenvector"] == 1.0
     assert nodes["PUCCI"]["closeness"] is None and nodes["PUCCI"]["eigenvector"] == 0.0
@@ -57,6 +59,7 @@ def test_an_edge_list_gives_the_same_centralities_as_its_matrix():
         assert row["betweenness"] == pytest.approx(from_matrix[name]["betweenness"])
         assert row["degree"] == from_matrix[name]["degree"]
     assert "PUCCI" not in from_edges
+    assert all(row["closeness_unreachable_at_n"] == row["closeness"] for row in from_edges.values())
 
 
 def test_directed_ties_count_out_paths_and_in_and_out_degree():

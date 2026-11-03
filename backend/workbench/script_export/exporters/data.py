@@ -250,6 +250,16 @@ def lag(step,ctx):
     return lines
 
 
+
+def row_index(step,ctx):
+    p,d,lines=setup(step,ctx);l=ctx.language;start=p.get('start',1)
+    if type(start) is not int:refuse('Invalid row_index start')
+    out=column(d,p['output'],l)
+    if l=='python':lines.append(f'{out} = range({start}, {start} + len({d}))')
+    elif l=='r':lines.append(f'{out} <- seq_len(nrow({d})) + {start - 1}')
+    else:lines.append(f'generate long {out} = _n + {start - 1}')
+    return lines
+
 def tsset(step,ctx):
     p,d,lines=setup(step,ctx);l=ctx.language;t=identifier(p['time_column']);entity=p.get('panel_id_column');columns=([identifier(entity)] if entity else [])
     if l=='python':lines += [f'wb_time = pd.to_datetime({d}[{t!r}], format="mixed", errors="raise")',f'wb_sort_keys = pd.DataFrame({{**{{i:{d}[c] for i,c in enumerate({columns!r})}}, {len(columns)}:wb_time}})',f'wb_order = wb_sort_keys.sort_values({list(range(len(columns)+1))!r}, kind="mergesort").index',f'{d} = {d}.loc[wb_order].reset_index(drop=True)']
