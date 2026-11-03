@@ -126,3 +126,17 @@ def test_role_columns_count_as_declared_columns():
     assert request["column_bindings"]["columns"] == ["mi", "mi_none", "group"]
     frame = pd.DataFrame({"group": ["fish_oil", "placebo"], "mi": [145, 200], "mi_none": [12738, 12788]})
     assert adapter.execute(frame, request).payload["result"]["results"][0]["groups"] == ["fish_oil", "placebo"]
+
+
+def test_two_counted_rows_are_the_groups_and_a_one_valued_group_column_says_so():
+    """QRData 070 (3724e8b2 round): no label column, a hand recode gave both rows 'treatment', and the
+    refusal read "unsupported semantic type"."""
+    counted = pd.DataFrame({"mi": [145, 200], "mi_none": [12738, 12788]})
+    row = _run(counted, ["mi", "mi_none"], events_column="mi", non_events_column="mi_none")
+    assert row["groups"] == ["row 1", "row 2"] and row["group"] == "row order"
+    assert round(row["effect"]["rate_difference"]["ci_upper"] - row["effect"]["rate_difference"]["ci_lower"], 3) == 0.006
+    with pytest.raises(StatisticalTestContractError, match="needs exactly two counted rows"):
+        _run(pd.concat([counted, counted]), ["mi", "mi_none"], events_column="mi", non_events_column="mi_none")
+    with pytest.raises(StatisticalTestContractError, match="exactly two groups; group_column has 1: treatment"):
+        _run(counted.assign(group="treatment"), ["group", "mi", "mi_none"], group_column="group",
+             events_column="mi", non_events_column="mi_none")

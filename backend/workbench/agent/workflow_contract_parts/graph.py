@@ -176,6 +176,21 @@ def _data_output_columns(
     return set(visible)
 
 
+def _with_single_values(operation_id: str, spec: dict[str, Any]) -> dict[str, Any]:
+    """A required field that allows exactly one value carries no choice: an omitted one takes that value.
+
+    input_mode ("frame") was omitted 8 times in the 172d65cd and 3724e8b2 rounds although the index showed it.
+    A supplied value is still checked against the enum, so a wrong one is refused as before.
+    """
+
+    contract = WORKFLOW_STEP_SPEC_CONTRACTS.get(operation_id)
+    if contract is None:
+        return spec
+    filled = {name: values[0] for name in contract.required
+              if name not in spec and len(values := tuple(contract.field_enums.get(name) or ())) == 1}
+    return {**spec, **filled} if filled else spec
+
+
 _SHAPE_PROBLEMS = (" is not a field here", " is required", " must be one of", "unsupported field", " must be a ")
 
 
@@ -277,6 +292,7 @@ def validate_workflow_steps(
                     "a workflow input frame, so it cannot declare a source. Operations "
                     "that can: " + ", ".join(sorted(registry.STEP_CONSUMES_INPUT_FRAME))
                 )
+        operation_spec = _with_single_values(str(operation_id), operation_spec)
         try:
             _validate_step_spec(str(operation_id), operation_spec)
         except OperationValidationError as exc:

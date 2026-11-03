@@ -249,6 +249,12 @@ def _pdf_text(value: object, length: int) -> str:
     return text if len(text) <= length else f"{text[: length - 1]}…"
 
 
+def _number(value: Any) -> str:
+    # A one-row column has no standard deviation; the PDF said so by failing the whole step (QRData 403,
+    # 3724e8b2 round: "unsupported format string passed to NoneType.__format__").
+    return "n/a" if value is None else f"{value:.4f}"
+
+
 def _report_item_text(item: Any) -> str:
     if not isinstance(item, Mapping):
         return str(item)
@@ -267,8 +273,8 @@ def _report_item_text(item: Any) -> str:
         if item.get("mean") is not None:
             return (
                 f"{column_text} ({dtype}): "
-                f"mean={item['mean']:.4f} std={item['std']:.4f} "
-                f"min={item['min']:.4f} max={item['max']:.4f} "
+                f"mean={_number(item['mean'])} std={_number(item.get('std'))} "
+                f"min={_number(item.get('min'))} max={_number(item.get('max'))} "
                 f"missing={missing} unique={unique}{value_labels}"
             )
         return (

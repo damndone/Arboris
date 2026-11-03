@@ -32,9 +32,11 @@ def proportion_columns(options: dict[str, Any]) -> list[str]:
 
 
 def check_roles(options: dict[str, Any]) -> None:
-    if not options.get("group_column"):
-        raise StatisticalTestContractError("proportions requires group_column")
     outcome, events = options.get("outcome_column"), options.get("events_column")
+    if not options.get("group_column") and not events:
+        raise StatisticalTestContractError(
+            "proportions requires group_column, except for counted rows (events_column) where each of exactly "
+            "two rows is one group")
     trials, non_events = options.get("trials_column"), options.get("non_events_column")
     if bool(outcome) == bool(events) or (events and bool(trials) == bool(non_events)) or (outcome and (trials or non_events)):
         raise StatisticalTestContractError(
@@ -45,7 +47,7 @@ def check_roles(options: dict[str, Any]) -> None:
 
 def _counts(frame: pd.DataFrame, options: dict[str, Any]) -> tuple[dict[Any, tuple[float, float]], int]:
     check_roles(options)
-    group = options["group_column"]
+    group = options.get("group_column")
     outcome = options.get("outcome_column")
     events = options.get("events_column")
     totals = options.get("trials_column") or options.get("non_events_column")
@@ -75,6 +77,14 @@ def _counts(frame: pd.DataFrame, options: dict[str, Any]) -> tuple[dict[Any, tup
         column = pd.to_numeric(rows[name], errors="coerce")
         if column.isna().any() or (column < 0).any() or not np.all(np.isclose(column, np.round(column))):
             raise StatisticalTestContractError(f"proportions {name} must hold non-negative whole counts")
+    if not group:
+        # A counted 2x2 table often has one row per arm and no label column (QRData 070); the model
+        # recoded a label column by hand and gave both rows the same one. The rows are the groups here.
+        if len(rows) != 2:
+            raise StatisticalTestContractError(
+                f"proportions without group_column needs exactly two counted rows, one per group; it has {len(rows)}")
+        rows = rows.assign(**{"__row__": [f"row {index + 1}" for index in range(len(rows))]})
+        group = "__row__"
     summed = rows.groupby(group, sort=True)[[events, totals]].sum()
     counts = {}
     for key, row in summed.iterrows():
@@ -129,7 +139,7 @@ def two_proportions(frame: pd.DataFrame, options: dict[str, Any]) -> dict[str, A
     cells = (x1, n1 - x1, x2, n2 - x2)
     odds_ratio = (_log_interval((cells[0] * cells[3]) / (cells[1] * cells[2]), math.sqrt(sum(1 / cell for cell in cells)), z)
                   if min(cells) > 0 else {"estimate": None, "unavailable": unavailable})
-    group = str(options["group_column"])
+    group = str(options.get("group_column") or "row order")
     measured = str(options.get("outcome_column") or options["events_column"])
     labels = [str(first), str(second)]
     return {

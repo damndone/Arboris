@@ -335,3 +335,15 @@ def test_a_paired_result_names_its_direction_and_both_means_for_the_agent() -> N
     assert paired["difference"] == "dx90_1948 minus dx90_2018"
     assert paired["means"] == {"dx90_1948": 3.5, "dx90_2018": 5.166666666666667}
     assert paired["effect_size"]["value"] < 0
+
+
+def test_a_one_row_summary_exports_without_a_standard_deviation(tmp_path) -> None:
+    """QRData 403 (3724e8b2 round): the PDF formatted std=None and failed the whole exploration step."""
+    from workbench import statistical_exploration_persist as persist
+    from workbench.statistical_exploration import ExplorationSpec, execute_exploration
+
+    spec = ExplorationSpec(operation="summarize", selected_columns=("a", "b"))
+    result = execute_exploration(pd.DataFrame({"a": [1], "b": [0]}), spec)
+    (tmp_path / "artifacts_index.json").write_text(json.dumps({"artifacts": []}))
+    exports = persist._persist_exploration_exports(tmp_path, artifact_id="x", fingerprint="f" * 40, spec=spec, result=result)
+    assert [item["format"] for item in exports] == ["html", "pdf", "xlsx"]

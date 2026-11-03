@@ -358,3 +358,16 @@ def test_an_undeclared_source_refusal_names_the_source_to_write_or_how_to_chain(
     assert "are independent: make one of them read the other" in str(two.value)
     fit["spec"]["source"] = {"from_step": "subset_data", "output": "produced_dataset"}
     validate_workflow_steps([subset, fit])
+
+
+def test_a_required_field_with_one_allowed_value_is_filled_when_omitted_and_checked_when_given():
+    """input_mode was omitted 8 times in the 172d65cd and 3724e8b2 rounds; "frame" is its only value."""
+    import pytest
+    from workbench.agent.workflow_contracts import validate_workflow_steps
+    from workbench.contracts.common.errors import OperationValidationError
+
+    spec = {"column_bindings": {"time": "t", "cause": "x", "effect": "y"}, "options": {"time_order": "sort_by_time", "max_lag": 2}}
+    [step] = validate_workflow_steps([{"step_id": "g", "operation_id": "time_series.granger", "spec": spec}])
+    assert step["spec"]["input_mode"] == "frame"
+    with pytest.raises(OperationValidationError, match="input_mode must be one of: frame"):
+        validate_workflow_steps([{"step_id": "g", "operation_id": "time_series.granger", "spec": {**spec, "input_mode": "summary"}}])

@@ -34,7 +34,9 @@ DEFAULT_TEST_PARAMETERS = {
 
 _COLUMN = {"type": "string", "minLength": 1}
 PROPORTION_PARAMETERS = {
-    "group_column": TestParameter("Column with the two groups compared.", "string", _COLUMN, column_role="column"),
+    "group_column": TestParameter(
+        "Column with the two groups compared. With counted rows (events_column) and exactly two rows it may be "
+        "omitted: each row is one group, named row 1 and row 2 in data order.", "string", _COLUMN, column_role="column"),
     "outcome_column": TestParameter(
         "Binary outcome, one row per observation. Not with events_column.", "string", _COLUMN, column_role="column"),
     "event_value": TestParameter(

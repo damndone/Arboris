@@ -418,7 +418,9 @@ def run_named_statistical_test(
     numeric = [column for column in columns if _is_numeric(frame[column])]
     categorical = [column for column in columns if _is_categorical(frame[column])]
     unclassified = [column for column in columns if column not in {*numeric, *categorical}]
-    if unclassified:
+    # A family run by declared roles checks its own columns (a one-valued group column says so there);
+    # the dtype classification would call it an "unsupported semantic type" (QRData 070, 3724e8b2 round).
+    if unclassified and TEST_FAMILIES[family].automatic:
         raise StatisticalTestContractError(
             f"named {family} analysis columns have unsupported semantic type(s): "
             + ", ".join(unclassified)
