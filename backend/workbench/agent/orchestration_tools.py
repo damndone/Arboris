@@ -79,6 +79,15 @@ class OrchestrationTools:
                 import json
 
                 head = self._resolve_chain_head(chain_id, None)
+                if str(target["run_id"]) == head:
+                    # QRData 054 and 283 (3f281a47 round) targeted the head but miscopied it into
+                    # preconditions; the inspect detour cost a call each. Fresh preconditions are
+                    # still checked when it is proposed again.
+                    raise ToolVisibleError(
+                        f"ACTIVE_HEAD_MISMATCH: preconditions.active_head_run_id {active_head} is not the current "
+                        f"head; target.run_id {head} is. The operation was not executed. Copy {head} exactly into "
+                        "preconditions.active_head_run_id and propose again; target is unchanged."
+                    ) from exc
                 read_arguments = {"owner_run_id": str(target["run_id"]),
                     "op_node_id": str(target["node_ref"]), "active_head_run_id": head}
                 raise ToolVisibleError(

@@ -225,6 +225,45 @@ def _source_hint(step_id: str, producers: list[str], ancestors: Mapping[str, set
             f"through its own source, then give {step_id} the source of the last one.")
 
 
+def _with_step_level_source(entry: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Move a `source` written beside `spec` into it, where the composition seam reads it.
+
+    The 3f281a47 round wrote it beside `spec` in QRData 355 and 390. The place is the only thing
+    wrong and there is one reading of it; two different sources, one in each place, are still refused.
+    """
+
+    if "source" not in entry or not isinstance(entry.get("spec"), Mapping):
+        return entry
+    spec = entry["spec"]
+    if "source" in spec and spec["source"] != entry["source"]:
+        raise OperationValidationError(
+            f"workflow step {entry.get('step_id')} has one source beside spec and a different one inside it; "
+            "a step reads one source, inside spec"
+        )
+    moved = {key: value for key, value in entry.items() if key != "source"}
+    moved["spec"] = {**spec, "source": entry["source"]}
+    return moved
+
+
+def _infer_source_from_single_producer(step: dict[str, Any], by_id: Mapping[str, dict[str, Any]]) -> None:
+    """A sourceless step whose depends_on names exactly one dataset producer reads that producer.
+
+    The 3f281a47 round had 8 of 24 refusals of this one shape (QRData 104, 106, 355, 368, 380, 381):
+    the step named its producer in depends_on and left out source. Without a source it would read the
+    original table and drop the producer's dataset, which _reject_unreadable_data_sources refuses with
+    exactly this source as the fix. Only that refused case is filled: a producer the runtime replays
+    keeps the sourceless path, and a step depending on two producers still has to choose.
+    """
+
+    if "source" in step["spec"] or step["operation_id"] not in registry.STEP_CONSUMES_INPUT_FRAME:
+        return
+    producers = [dependency for dependency in step["depends_on"]
+                 if dependency in by_id and by_id[dependency]["operation_id"] in registry.STEP_PRODUCES_DATASET]
+    if len(producers) != 1 or by_id[producers[0]]["operation_id"] in registry.STEP_REPLAYABLE_BY_RECIPE:
+        return
+    step["spec"]["source"] = {"from_step": producers[0], "output": "produced_dataset"}
+
+
 def validate_workflow_steps(
     steps: Any,
     *,
@@ -239,17 +278,11 @@ def validate_workflow_steps(
     for entry in steps:
         if not isinstance(entry, Mapping):
             raise OperationValidationError("each workflow step must be an object")
+        entry = _with_step_level_source(entry)
         unknown = set(entry) - {"step_id", "operation_id", "spec", "depends_on", "expected_artifacts"}
         if unknown:
-            # `source` beside depends_on is the mistake the published vocabulary
-            # invites: both are composition-level, but only one lives at the top.
-            # "unknown field" would read as "this seam does not exist" and send
-            # the author away from a plan that is one move from being correct.
-            misplaced = " Did you mean to put it inside `spec`?" if "source" in unknown else ""
             raise OperationValidationError(
-                "workflow step contains unknown field(s): "
-                + ", ".join(sorted(unknown))
-                + misplaced
+                "workflow step contains unknown field(s): " + ", ".join(sorted(unknown))
             )
         step_id = entry.get("step_id")
         if not isinstance(step_id, str) or _STEP_ID_PATTERN.fullmatch(step_id) is None:
@@ -323,6 +356,8 @@ def validate_workflow_steps(
 
     for step in normalized:
         bind_model_step_dependencies(step, by_id, WORKFLOW_STEP_SPEC_CONTRACTS)
+    for step in normalized:
+        _infer_source_from_single_producer(step, by_id)
     for step in normalized:
         # Keyed on presence for the same reason the spec check above is: an
         # explicit `source: null` was already refused, so a missing key here
@@ -437,6 +472,7 @@ def validate_workflow_steps(
                     + ". Columns it can read: "
                     + ", ".join(sorted(input_visible)[:60])
                     + "."
+                    + _case_hint(missing, input_visible)
                     + hint
                 )
             result_visible = set(input_visible)
@@ -460,6 +496,16 @@ def validate_workflow_steps(
                 )
             output_columns[step["step_id"]] = result_visible
     return ordered
+
+
+def _case_hint(missing: list[str], visible: set[str]) -> str:
+    """Name the column a missing one differs from only by case (QRData 381: fullAfter for fullafter)."""
+
+    by_lower: dict[str, list[str]] = {}
+    for column in visible:
+        by_lower.setdefault(column.lower(), []).append(column)
+    pairs = [f"{name} -> {by_lower[name.lower()][0]}" for name in missing if len(by_lower.get(name.lower(), [])) == 1]
+    return f" Column names are case-sensitive: {', '.join(pairs)}." if pairs else ""
 
 
 def _step_ancestors(steps: list[dict[str, Any]]) -> dict[str, frozenset[str]]:

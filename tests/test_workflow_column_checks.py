@@ -45,9 +45,21 @@ def test_columns_a_long_to_wide_makes_are_left_to_execution():
 
 
 def test_other_steps_are_still_checked_after_a_reshape():
-    fit = model_step('fit', ['nope'], depends_on=['wide'])
-    with pytest.raises(OperationValidationError, match='does not declare a source'):
+    fit = model_step('fit', ['nope'])
+    with pytest.raises(OperationValidationError, match=r'missing column\(s\): nope'):
         validate_workflow_steps([reshape(), fit], available_columns=['year', 'state', 'sales'])
+
+
+def test_a_step_depending_only_on_a_reshape_reads_it():
+    """3f281a47 round: 8 of 24 refusals named the producer in depends_on and left out source."""
+    ordered = validate_workflow_steps([reshape(), model_step('fit', ['5', '7'], depends_on=['wide'])],
+                                      available_columns=['year', 'state', 'sales'])
+    assert ordered[1]['spec']['source'] == {'from_step': 'wide', 'output': 'produced_dataset'}
+
+
+def test_a_column_differing_only_by_case_is_named():
+    with pytest.raises(OperationValidationError, match=r'case-sensitive: fullAfter -> fullafter'):
+        validate_workflow_steps([model_step('fit', ['fullAfter'])], available_columns=['fullafter', 'y'])
 
 
 def matching_request(bindings):

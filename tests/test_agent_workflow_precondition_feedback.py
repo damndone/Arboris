@@ -49,6 +49,22 @@ def execute(host, submitted):
         'arguments':submitted},session_id='conversation'))
 
 
+def test_a_miscopied_head_beside_a_target_on_the_head_says_to_copy_the_target(tmp_path):
+    """QRData 054 and 283 (3f281a47 round) targeted the head and miscopied it into preconditions."""
+    def forbidden(request):
+        raise AssertionError('conflicting head must not reach source inspection')
+    host = binding(tmp_path, forbidden)
+    submitted = arguments(head='seed-run_seed-run')
+    submitted['target']['run_id'] = 'seed-run'
+    saved = copy.deepcopy(submitted)
+    result = execute(host, submitted)
+    assert not result.ok and result.error == 'ToolVisibleError'
+    message = result.error_details[0]['message']
+    assert message.startswith('ACTIVE_HEAD_MISMATCH') and 'not executed' in message
+    assert 'Copy seed-run exactly into preconditions.active_head_run_id' in message
+    assert submitted == saved
+
+
 def test_branch_as_head_refusal_names_durable_head_and_original_source_without_rebinding(tmp_path):
     def forbidden(request):
         raise AssertionError('conflicting head must not reach source inspection')

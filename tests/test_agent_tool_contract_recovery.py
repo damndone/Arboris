@@ -350,8 +350,13 @@ def test_an_undeclared_source_refusal_names_the_source_to_write_or_how_to_chain(
               "spec": {"columns": ["y", "x"], "filters": [{"column": "x", "op": "gt", "value": 0}]}}
     fit = {"step_id": "fit", "operation_id": "model.genesis", "depends_on": ["subset_data"],
            "spec": {"model_family": "ols", "branches": [{"branch_id": "b", "outcome": "y", "predictors": ["x"]}]}}
+    # Named directly in depends_on, the one producer is the source (3f281a47 round, 8 of 24 refusals).
+    assert validate_workflow_steps([subset, fit])[1]["spec"]["source"]["from_step"] == "subset_data"
+    # Reached only through a step that produces no dataset, the producer is not named: the refusal says what to write.
+    look = {"step_id": "look", "operation_id": "statistical.explore", "depends_on": ["subset_data"],
+            "spec": {"operation": "summarize", "selected_columns": ["x"]}}
     with pytest.raises(OperationValidationError) as one:
-        validate_workflow_steps([subset, fit])
+        validate_workflow_steps([subset, look, {**fit, "depends_on": ["look"]}])
     assert 'Add "source": {"from_step": "subset_data", "output": "produced_dataset"} to the spec of fit.' in str(one.value)
     with pytest.raises(OperationValidationError) as two:
         validate_workflow_steps([subset, {**subset, "step_id": "other"}, {**fit, "depends_on": ["subset_data", "other"]}])
@@ -371,3 +376,38 @@ def test_a_required_field_with_one_allowed_value_is_filled_when_omitted_and_chec
     assert step["spec"]["input_mode"] == "frame"
     with pytest.raises(OperationValidationError, match="input_mode must be one of: frame"):
         validate_workflow_steps([{"step_id": "g", "operation_id": "time_series.granger", "spec": {**spec, "input_mode": "summary"}}])
+
+
+def test_a_proposal_nested_in_changes_and_a_source_on_changes_say_where_they_belong():
+    """3f281a47 round: QRData 033 wrote the proposal inside changes; 368 and 381 put source on changes."""
+    registry, _, calls = _registry()
+    nested = {"changes": {key: value for key, value in _request().items() if key != "changes"}}
+    nested["changes"]["steps"] = _request()["changes"]["steps"]
+    refused = _execute(registry, nested)
+    assert not refused.ok and not calls
+    assert any("beside changes" in detail.get("hint", "") for detail in refused.error_details)
+    sourced = _request()
+    sourced["changes"]["source"] = {"from_step": "summary", "output": "produced_dataset"}
+    refused = _execute(registry, sourced)
+    assert not refused.ok and not calls
+    assert any("changes.steps[i].spec.source" in detail.get("hint", "") for detail in refused.error_details)
+
+
+def test_recipe_and_range_refusals_say_what_to_write():
+    """3f281a47 round: QRData 106/380 named derived_variable operands; 380 wrote an expression; 355 an open range."""
+    from workbench.agent.workflow_contracts import validate_workflow_steps
+    from workbench.contracts.common.errors import OperationValidationError
+
+    def recipe(recipe_operation, parameters, inputs=("a", "b")):
+        return [{"step_id": "make", "operation_id": "data.feature_recipe", "spec": {
+            "recipe_id": "r", "recipe_operation_id": recipe_operation, "inputs": list(inputs), "output": "c",
+            "parameters": parameters}}]
+
+    with pytest.raises(OperationValidationError, match=r"inputs\[0\] <operator> inputs\[1\]"):
+        validate_workflow_steps(recipe("derived_variable", {"left": "a", "right": "b"}))
+    with pytest.raises(OperationValidationError, match=r"denominator is 'a \+ b'; it must be one of inputs \['a', 'b'\]"):
+        validate_workflow_steps(recipe("ratio", {"numerator": "a", "denominator": "a + b", "zero_policy": "fail_closed"}))
+    recode = [{"step_id": "code", "operation_id": "data.recode", "spec": {
+        "column": "educ", "output": "hs", "rules": [{"from": {"low": 0, "high": 11}, "to": 0}, {"from": {"low": 12}, "to": 1}]}}]
+    with pytest.raises(OperationValidationError, match=r"rules\[1\]\.from\.high is required"):
+        validate_workflow_steps(recode)

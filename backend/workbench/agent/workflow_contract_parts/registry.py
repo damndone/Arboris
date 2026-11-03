@@ -215,7 +215,10 @@ def workflow_step_vocabulary() -> dict[str, Any]:
                 "the step runs after its producer and is blocked, never run "
                 "against the original table, if that producer fails. A step has "
                 "exactly one data source -- `source` is a single object, never a "
-                "list -- and a step that declares none reads the workflow target. "
+                "list -- and a step that declares none reads the workflow target, "
+                "except that a step whose depends_on names exactly one of these "
+                "producers (one the runtime cannot replay) reads that producer, "
+                "and the proposal shows the filled source. "
                 "To work from two produced datasets, produce the combination in "
                 "one step and read that step."
             ),

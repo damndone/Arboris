@@ -880,6 +880,14 @@ def _schema_mismatches(value: Any, schema: Mapping[str, Any], path: str) -> list
                 problems += _schema_mismatches(item, additional, f"{path}.{key}")
         if problems:
             return problems
+    alternatives = schema.get("anyOf")
+    if isinstance(alternatives, list):
+        # QRData 355 (3f281a47 round): a recode range {"low": 12} read "does not match its closed schema";
+        # the one alternative of the value's own kind says what is missing.
+        same_kind = [branch for branch in alternatives
+                     if isinstance(branch, Mapping) and branch.get("type") == _json_kind(value)]
+        if len(same_kind) == 1:
+            return _schema_mismatches(value, same_kind[0], path)
     if isinstance(value, list) and isinstance(schema.get("items"), Mapping):
         problems = []
         for index, item in enumerate(value):
@@ -888,6 +896,14 @@ def _schema_mismatches(value: Any, schema: Mapping[str, Any], path: str) -> list
         if problems:
             return problems
     return [_schema_leaf_mismatch(value, schema, path)]
+
+
+def _json_kind(value: Any) -> str:
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, (int, float)):
+        return "number"
+    return {str: "string", list: "array", type(None): "null"}.get(type(value), "object" if isinstance(value, Mapping) else "")
 
 
 def _schema_leaf_mismatch(value: Any, schema: Mapping[str, Any], path: str) -> str:
@@ -904,6 +920,9 @@ def _schema_leaf_mismatch(value: Any, schema: Mapping[str, Any], path: str) -> s
         return f"{path} must be {schema['const']!r}"
     if "type" in schema:
         return f"{path} must be {schema['type']}" + (" or null" if schema.get("nullable") else "")
+    kinds = [str(branch["type"]) for branch in schema.get("anyOf", ()) if isinstance(branch, Mapping) and "type" in branch]
+    if kinds:
+        return f"{path} must be " + " or ".join(dict.fromkeys(kinds))
     return f"{path} does not match its closed schema"
 
 
@@ -951,6 +970,9 @@ def _validate_data_management_step(operation_id: str, spec: Mapping[str, Any]) -
         required = set(parameter_schema["required"])
         hint = (f" Allowed parameters: {', '.join(sorted(allowed))}."
                 f" Required parameters: {', '.join(sorted(required))}.")
+        if recipe_operation == "derived_variable":
+            # QRData 106 and 380 (3f281a47 round) named the operands as left/right or numerator/denominator.
+            hint += " derived_variable computes inputs[0] <operator> inputs[1]: the operands are the inputs, in order."
         unknown = set(parameters) - allowed
         missing = required - set(parameters)
         if unknown or missing:
@@ -975,8 +997,11 @@ def _validate_data_management_step(operation_id: str, spec: Mapping[str, Any]) -
             raise OperationValidationError(f"{operation_id} derived_variable requires two inputs")
         for key in ("left", "right", "input", "numerator", "denominator"):
             if key in parameters and parameters[key] not in inputs:
+                # QRData 380 (3f281a47 round) wrote "fullbefore + partbefore" as a denominator.
                 raise OperationValidationError(
-                    f"{operation_id} parameter {key} must reference inputs"
+                    f"{operation_id} parameter {key} is {parameters[key]!r}; it must be one of inputs "
+                    f"{list(inputs)}. Parameters name columns and are not evaluated as expressions: "
+                    "build that column in an earlier step and read it."
                 )
         for policy_name in ("missing_policy", "outlier_policy"):
             if policy_name in spec and spec[policy_name] == "silent":

@@ -287,6 +287,17 @@ def _format_validation_error(error, *, prefix=()) -> dict[str, Any]:
             formatted.update(required_fields=required, missing_fields=missing,
                 required_paths=[".".join(map(str, ("arguments", *prefix, *error.absolute_path, key)))
                                 for key in missing])
+            # QRData 033 (3f281a47 round) wrote the whole proposal inside `changes`.
+            nested = error.instance.get("changes")
+            if isinstance(nested, dict) and missing and all(key in nested for key in missing):
+                formatted["hint"] = (f"{', '.join(missing)} are inside changes; they belong at the top level "
+                                     "of the arguments, beside changes.")
+    if (error.validator == "additionalProperties" and path.split(".")[-1] == "changes"
+            and isinstance(error.instance, dict) and "source" in error.instance):
+        # QRData 368 and 381 (3f281a47 round) put a step's source, or an earlier node, on changes.
+        formatted["hint"] = ("source belongs to one step: changes.steps[i].spec.source = {\"from_step\": ..., "
+                             "\"output\": \"produced_dataset\"}. To read the dataset of an earlier operation's "
+                             "node, set target.node_ref to that node.")
     return formatted
 
 

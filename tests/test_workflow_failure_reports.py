@@ -335,6 +335,9 @@ def test_a_paired_result_names_its_direction_and_both_means_for_the_agent() -> N
     assert paired["difference"] == "dx90_1948 minus dx90_2018"
     assert paired["means"] == {"dx90_1948": 3.5, "dx90_2018": 5.166666666666667}
     assert paired["effect_size"]["value"] < 0
+    # QRData 106 (3f281a47 round): the interval of the difference reaches the Agent too.
+    interval = paired["confidence_interval"]
+    assert interval["level"] == 0.95 and interval["lower"] < interval["estimate"] < interval["upper"]
 
 
 def test_a_one_row_summary_exports_without_a_standard_deviation(tmp_path) -> None:

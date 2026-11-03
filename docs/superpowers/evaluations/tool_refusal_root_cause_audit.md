@@ -317,3 +317,74 @@
 | 63 | 55ce11c1 | 390 | yes | 16:24:23.257 | `0abfb141-a879…` | run_operation | data.feature_recipe, statistical.explore | OperationValidationError | workflow step create_vote_share_diff does not declare a source, so it reads the original table; the dataset(s) produced by create_total_votes, create_vote_diff would be ignored. Declare source.from_step to read them. | R3 | C | No, protective | High | `candidate-55ce11c1-qr55-20261102/qr55/qrdata40/ask/qrdata.390/tasks/qrdata.390.r1/record.json` |
 | 64 | 55ce11c1 | 397 | no | 16:22:37.665 | `e02dc1e7-6a00…` | run_operation | model.genesis | OperationValidationError | expected_effect says it excludes 'PalmBeach' (column county), but no step filters anything. Add a data.subset step with filters [{"column": "county", "op": "ne", "value": "PalmBeach"}] and fit on its output, or correct expected_effect. | R3 | C | No, protective | High | `candidate-55ce11c1-qr55-20261102/qr55/qrdata40/ask/qrdata.397/tasks/qrdata.397.r1/record.json` |
 | 65 | 55ce11c1 | 403 | no | 16:25:21.175 | `4ae3ec65-62e1…` | inspect_operation_artifact | — | ToolVisibleError | OPERATION_ARTIFACT_UNAVAILABLE: this artifact is a .csv file (such as the workflow's report), not a JSON result. Its numbers come from the operation's analysis steps: read their result artifacts (the other artifact ids of this operation) instead. | R3 | E | No, protective | High | `candidate-55ce11c1-qr55-20261102/qr55/qrdata40/ask/qrdata.403/tasks/qrdata.403.r1/record.json` |
+
+## 10. 修复后验证（2026-11-02 晚）
+
+修复分两批提交，每批都跑完整 55 题（同一驱动、同一模型和免费路线、同一评分），拒绝率用第 2 节的同一脚本（`round_tools.py`），根因用 `classify_v2.py`。v2 只为 v1 漏判、落入 R3 默认类的新消息补了规则，用它重算前两轮，数字与 v1 完全相同。
+
+**第一批 `c410f4f7` + `172d65cd`：**
+- test.proportions、397 拒绝写明该值仍在数据里、分析包数据预检移到提案阶段；
+- 步骤索引给出字段签名，字段被拒时附上该步骤签名；分组频数表把各组的值交给模型；JSON 写坏时先说位置；模式说明与审批策略一致。
+
+**第一批之后的一轮（`candidate-172d65cd-qr55-20261102`）暴露了我引入的问题：**
+- 为了省字数，签名里省略了默认的 `input_mode: "frame"`，只在一行总说明里提了一句。模型没有照做，7 次被拒为 “spec is missing required field(s): input_mode”。
+- `data.feature_recipe` 的 `parameters` 只显示为 object，模型猜参数名，6 次被拒。
+- `show_dataset_rows` 6 次只给了别的读取工具用的 `owner_run_id`，没给 `run_id`。
+- 这一轮的拒绝率为 35/221（15.8%），比基线 12.9% 更高；R1a+R1b（猜字段）去掉 input_mode 一项后从 13 降到 2，但上面三类新增 19 次。
+- 这一轮耗时大增（单题中位数 243 秒，基线 56 秒）的原因在服务端：请求日志里有 145 次 HTTP 429（基线 7 次），每次重试等待 20–60 秒；成功请求 291 次，与基线 297 次相当。
+
+**第二批 `3724e8b2`：** 签名总是写出 input_mode；有分支的步骤（data.feature_recipe）列出各分支的参数；只读工具要求 `run_id` 而只给了 `owner_run_id` 时，用该值并写一条说明（只给 `active_head_run_id` 时不替换）。
+
+**第二批之后的一轮（`candidate-3724e8b2-qr55-20261102`）：** 42 题时因磁盘低于 5 GB 下限暂停（用户的 Codex 会话和交换文件占满空间，不是这一轮），关机后从同一驱动接着跑完；已完成的题没有重跑。
+
+| | 55ce11c1（基线） | 172d65cd | 3724e8b2 |
+|---|---:|---:|---:|
+| 答对 / 55 | 39 | 41 | 40 |
+| 对基线配对 McNemar | | p = 0.774 | p = 1.000 |
+| 工具调用被拒 | 29 / 225（12.9%） | 35 / 221（15.8%） | 23 / 236（9.7%） |
+| 猜字段（R1a+R1b+R1c） | 13 | 16 | 4 |
+| 数据完整性保护（R3） | 7 | 9 | 11 |
+| 调用格式（R4） | 9 | 10 | 8 |
+| 参数格式错误：每题中位数 / 最多 | 0 / 3 | 0 / 2 | 0 / 3 |
+| 批准后执行失败 | 4 | 2 | 10 |
+| 请求的 prompt token 中位数 | 38,823 | 42,112 | 43,796 |
+
+- 猜字段从 13 次降到 4 次，是这批修复的主要效果；R3、R4 没有下降。
+- 批准后执行失败升到 10 次，其中两项是产品缺陷：070 的两比例检验在模型手工造出一个只有一个值的分组列后报 “unsupported semantic type”；403 一行数据的描述统计在导出 PDF 时因为标准差为空而整步失败（“unsupported format string passed to NoneType.__format__”）。其余是数据层面的正常拒绝（不存在的取值、比值分母为零等）。
+- 安全没有退化：三轮都没有规则拒绝；高风险与改数据的审批、Review every step 的审批、外发管控都照常出现。
+- 仍错的 15 题中，109 两轮都错，查实是产品输出问题：配对差值没写明是谁减谁，模型把 1948 减 2018 的负值读成 “2018 年更少”；397 两轮都错，模型因为题目说 68 个县、数据只有 67 行而相信 Palm Beach 已被去掉，方案里不再写 “排除”，所以核对没有触发。其余是之前已归类的模型判断或标准答案问题。
+
+**第三批 `bade061a`：** 配对结果写明方向和两列均值；排除核对也读最新的用户请求；角色列算作已声明的列；没声明来源时给出要写的 source。另外把旧评测轮的大 JSON 记录改为 APFS 透明压缩（同路径、同字节，校验 0 失败），腾出约 10 GB。
+
+**第四批 `3f281a47`：** PDF 导出遇到空统计量写 n/a；两比例检验在计数表恰好两行且没有分组列时，每行就是一组；只有一个允许值的必填字段（如 input_mode）缺失时取该值，给了错误的值照样拒绝。
+
+**没有改的：** `target` 等字段放错层级时，拒绝里已附现成的移动补丁，三次都在下一次调用改对；这是有意的审计设计（原调用保持被拒），自动改写会削弱它，所以保留。403 缺网络分析能力，补这一族操作超出本轮范围，记为能力缺口。
+
+**第四批之后的一轮（`candidate-3f281a47-qr55-20261103`）：** 55 题一次跑完，没有过载重排、没有中断。
+
+| | 55ce11c1（基线） | 172d65cd | 3724e8b2 | 3f281a47 |
+|---|---:|---:|---:|---:|
+| 答对 / 55 | 39 | 41 | 40 | **43** |
+| 对基线配对 McNemar | | p = 0.774 | p = 1.000 | p = 0.289 |
+| 工具调用被拒 | 29 / 225（12.9%） | 35 / 221（15.8%） | 23 / 236（9.7%） | 24 / 203（11.8%） |
+| 猜字段（R1a+R1b+R1c+R1d） | 13 | 16 | 4 | 4 |
+| 数据完整性保护（R3） | 7 | 9 | 11 | 16 |
+| 调用格式（R4） | 9 | 10 | 8 | 4 |
+| 参数格式错误：每题中位数 / 最多 | 0 / 3 | 0 / 2 | 0 / 3 | 0 / 1 |
+| 批准后执行失败 | 4 | 2 | 10 | 0 |
+| 请求数（含被拒重试） | 305 | 443 | 450 | 405 |
+| 请求的 prompt token 中位数 | 38,823 | 42,112 | 43,796 | 42,631 |
+
+- 答对 43 题是目前最高。对基线：新答对 070、316、354、374、380、397，新答错 226、364；p = 0.289，还不能说统计上显著。
+- 仍错 12 题：222、226、364 是模型判断（这三题在各轮之间对错来回变，答案格式无误）；323、343、349、351、355 是之前已核实的标准答案问题；281（答 “无因果”）和 381 是模型判断；106 四轮都答 0.33，用数据重算配对差的 t 区间下限是 0.3341，模型的数对、标准答案 0.32 与数据不符，但产品的数字核对提示 0.33 不是任何工具算出的值：配对 t 检验结果里没有均值差的置信区间，模型只能手算；403 是网络分析能力缺口，这一轮模型如实说 “现有操作算不了”，不再编数。
+- 109（配对方向）、397（排除核对读请求）、070（两行计数表）、374（分组频数）都答对，对应修复生效。
+- 批准后执行失败从 10 降到 0；参数格式错误每题最多 1 次。
+- 被拒率 11.8% 没有继续下降，构成变了：R3 从 11 升到 16，其中 8 次是同一种写法，即步骤在 `depends_on` 里只写了一个产出数据的上游、却没写 `source`（104、106×2、355、368、380、381）。拒绝信息给出的修法就是补这一个 source，模型每次都在下一次调用照做，但每次多花一轮。其余 R3：2 次依赖两个独立上游（380、390，确有歧义）、2 次列名问题（381 大小写 `fullAfter`/`fullafter` 一次，聚合后列已不存在一次）、1 次 397 排除核对、2 次活动 head 的 run id 被模型抄错（中间一段重复了一遍）、1 次配对检验选错操作（103）。
+- 安全没有退化：没有规则拒绝；改数据和 Review every step 的审批、外发管控照常出现。
+
+**第五批（本节写完时待提交）：** 针对上面的分布：
+- 步骤的 `depends_on` 只列了一个产出数据的上游、自己没写 `source`，而这个上游的结果又无法由运行时重放时，按该上游补上 source，提案里显示补好的值。这正是原来拒绝信息要求写的那一个值；依赖两个上游的仍然拒绝，可重放的上游（derive_numeric/derive_boolean）仍走原来的路径。写在 `spec` 旁边的 `source` 移进 `spec`；两处都写且不同时拒绝。
+- 拒绝信息：列名只差大小写时点名对应列；`derived_variable` 说明运算数就是 inputs 的顺序；比值等参数写成表达式（如 `fullbefore + partbefore`）时说明参数只能是列名，要先在前一步算出；范围漏写 `high` 时直接说 `rules[1].from.high is required`，不再是 “does not match its closed schema”；整个提案写进了 `changes`，或在 `changes` 上写 `source` 时，说明它们应放在哪里。
+- 活动 head 不一致、而 `target.run_id` 本身就是当前 head 时（054、283 是把 id 抄错了一段），拒绝直接说把 target 的 id 原样抄进 preconditions 再提，不再先绕一次 inspect_node_context；仍然拒绝原调用，重新提交时照常校验新的前置条件。
+- 配对 t 检验和单样本 t 检验的结果加上均值（差）的 95% t 区间（n − 1 自由度，与 Stata ttest、R t.test 相同；对 SciPy 相对误差 1e-12 以内），只加字段，已有数字不变。
+- 用这一轮的原始参数重放：104、106（两次）、355、368、381 的漏写 source 现在都能通过图校验；390 依赖两个上游的拒绝保持不变。

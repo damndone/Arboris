@@ -278,10 +278,30 @@ def statsmodels_pairwise_tukey(values: Sequence[float], labels: Sequence[str]) -
     return comparisons
 
 
+def _mean_interval(values: Sequence[float], level: float = 0.95) -> dict[str, Any] | None:
+    """Student t interval for a mean, n - 1 df, as Stata's ttest and R's t.test print it.
+
+    QRData 106 (3f281a47 round) asked for the interval of a paired difference; the results had none,
+    so the model worked it out by hand and the numeric check could not tie it to a result.
+    """
+
+    n = len(values)
+    if n < 2:
+        return None
+    mean = math.fsum(values) / n
+    standard_error = math.sqrt(sample_variance(values) / n)
+    if standard_error == 0:
+        return None
+    half_width = float(stats.t.ppf(0.5 + level / 2, n - 1)) * standard_error
+    return {"level": level, "estimate": _safe_float(mean), "std_error": _safe_float(standard_error),
+            "lower": _safe_float(mean - half_width), "upper": _safe_float(mean + half_width),
+            "method": "Student t, n - 1 degrees of freedom"}
+
+
 def one_sample_t_test(values: Sequence[float], *, population_mean: float) -> dict[str, Any]:
     observations = _finite_values(values, label="one_sample_t_test")
     statistic, p_value = stats.ttest_1samp(observations, population_mean)
-    return _evidence_result(
+    result = _evidence_result(
         test_id="one_sample_t_test",
         test_type="one_sample_t_test",
         nobs=len(observations),
@@ -290,6 +310,10 @@ def one_sample_t_test(values: Sequence[float], *, population_mean: float) -> dic
         effect_size={"effect_size_name": "mean_difference", "value": sum(observations) / len(observations) - population_mean},
         assumptions=["independent observations", "approximately normal observations"],
     )
+    interval = _mean_interval(observations)
+    if interval is not None:
+        result["confidence_interval"] = {**interval, "of": "mean"}
+    return result
 
 
 def paired_t_test(left: Sequence[float], right: Sequence[float]) -> dict[str, Any]:
@@ -309,7 +333,7 @@ def paired_t_test(left: Sequence[float], right: Sequence[float]) -> dict[str, An
         statistic = mean_difference / math.sqrt(difference_variance / len(differences))
         p_value = 2.0 * float(stats.t.sf(abs(statistic), len(differences) - 1))
         warning_codes = []
-    return _evidence_result(
+    result = _evidence_result(
         test_id="paired_t_test",
         test_type="paired_t_test",
         nobs=len(left_values),
@@ -319,6 +343,10 @@ def paired_t_test(left: Sequence[float], right: Sequence[float]) -> dict[str, An
         assumptions=["valid one-to-one pairing", "approximately normal paired differences"],
         warnings=warning_codes,
     )
+    interval = _mean_interval(differences)
+    if interval is not None:
+        result["confidence_interval"] = {**interval, "of": "mean paired difference (first minus second)"}
+    return result
 
 
 def wilcoxon_signed_rank(left: Sequence[float], right: Sequence[float]) -> dict[str, Any]:
