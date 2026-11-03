@@ -106,10 +106,21 @@ def _ordered(counts: dict[Any, tuple[float, float]], order: Sequence[Any] | None
         return keys
     by_text = {str(key): key for key in keys}
     if len(order) != 2 or {str(value) for value in order} != set(by_text):
+        rows = " (without group_column the groups are the two counted rows, named by position)" \
+            if set(by_text) == {"row 1", "row 2"} else ""
         raise StatisticalTestContractError(
-            f"proportions group_order must list the two groups {sorted(by_text)}; got {list(order)}"
+            f"proportions group_order must list the two groups {sorted(by_text)}{rows}; got {list(order)}"
         )
     return [by_text[str(value)] for value in order]
+
+
+def check_groups(frame: pd.DataFrame, options: dict[str, Any]) -> None:
+    """The engine's own role, count and group checks, without computing the comparison.
+
+    QRData 070 (08cfac50 round) wrote group_order ["1", "2"] for two counted rows, which the engine
+    names "row 1" and "row 2"; the refusal came only after the person had approved the plan.
+    """
+    _ordered(_counts(frame, options)[0], options.get("group_order"))
 
 
 def _log_interval(estimate: float, se: float, z: float) -> dict[str, Any]:

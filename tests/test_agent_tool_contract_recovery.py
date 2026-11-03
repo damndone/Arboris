@@ -282,6 +282,46 @@ def test_pack_step_frame_checks_run_before_the_person_is_asked(tmp_path):
         operations.resolve_data_column_cast_context = original
 
 
+
+def test_a_test_familys_own_data_checks_run_before_the_person_is_asked(tmp_path):
+    """QRData 070 (08cfac50 round): group_order ["1", "2"] for two counted rows was approved, then refused."""
+    import pandas as pd
+    import pytest
+    from workbench.agent.orchestration_proposals import OrchestrationProposals
+    from workbench.contracts.common.errors import OperationValidationError
+
+    pd.DataFrame({"events": [139, 154], "trials": [12933, 12938], "arm": ["fish oil", "placebo"]}).to_parquet(tmp_path / "trial.parquet")
+    proposals = OrchestrationProposals.__new__(OrchestrationProposals)
+    proposals.context_provider = type("Provider", (), {"project_root": tmp_path})()
+    proposals.repository = type("Repository", (), {"root": tmp_path / "workbench"})()
+    import workbench.data_operations as operations
+    original = operations.resolve_data_column_cast_context
+    operations.resolve_data_column_cast_context = lambda *a, **k: {"source_artifact_path": "../../trial.parquet"}
+    (tmp_path / "runs" / "run").mkdir(parents=True)
+    target = {"run_id": "run", "node_ref": "stage:cleaned"}
+
+    def plan(**options):
+        return {"target": target, "changes": {"steps": [{"step_id": "prop_test", "operation_id": "test.proportions", "spec": {
+            "input_mode": "frame", "column_bindings": {"columns": ["events", "trials"]},
+            "options": {"events_column": "events", "trials_column": "trials", **options}}}]}}
+    try:
+        with pytest.raises(OperationValidationError, match=r"workflow step prop_test: test.proportions: proportions group_order "
+                                                           r"must list the two groups \['row 1', 'row 2'\] \(without group_column"):
+            proposals._preflight_pack_steps(plan(group_order=["1", "2"]))
+        with pytest.raises(OperationValidationError, match=r"group_order must list the two groups \['fish oil', 'placebo'\]"):
+            proposals._preflight_pack_steps(plan(group_column="arm", group_order=["fish", "placebo"]))
+        proposals._preflight_pack_steps(plan(group_order=["row 2", "row 1"]))
+        proposals._preflight_pack_steps(plan(group_column="arm", group_order=["placebo", "fish oil"]))
+        proposals._preflight_pack_steps(plan())
+        # A family with no preflight, and a step reading another step's output, are checked when they run.
+        proposals._preflight_pack_steps({"target": target, "changes": {"steps": [{"step_id": "t", "operation_id": "test.chi_square",
+            "spec": {"input_mode": "frame", "column_bindings": {"columns": ["events", "arm"]}, "options": {}}}]}})
+        stepped = plan(group_order=["1", "2"])
+        stepped["changes"]["steps"][0]["spec"]["source"] = {"from_step": "prep", "output": "produced_dataset"}
+        proposals._preflight_pack_steps(stepped)
+    finally:
+        operations.resolve_data_column_cast_context = original
+
 def test_period_lists_the_engine_would_refuse_are_refused_before_approval():
     """QRData 374 (6af0a0da round): range objects and a one-period pre list were approved, then failed in the engine."""
     import pytest

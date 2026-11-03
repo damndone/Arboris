@@ -44,7 +44,7 @@ from .statistical_test_pairs import (
     _p_value_sort_key,
     _summary_row,
 )
-from .statistical_test_proportions import check_roles, proportion_columns, two_proportions
+from .statistical_test_proportions import check_groups, check_roles, proportion_columns, two_proportions
 from .statistical_test_evidence import (
     _statistics_evidence_payload,
     _build_advanced_evidence_results,
@@ -69,6 +69,9 @@ class TestFamilyContract:
     # False for a family that needs declared roles (which column is the group, which value an event):
     # the automatic matrix cannot infer them, so it runs only when named.
     automatic: bool = True
+    # The family's own data checks, run on the source frame before the person approves a plan;
+    # None for a family whose checks only the run itself can make.
+    preflight: Callable[[pd.DataFrame, dict[str, Any]], None] | None = None
 
     @property
     def request(self) -> StatisticalTestRequest:
@@ -116,6 +119,7 @@ TEST_FAMILIES: dict[str, TestFamilyContract] = {
         "(events with trials or non-events).",
         PROPORTION_PARAMETERS,
         automatic=False,
+        preflight=check_groups,
     ),
     "evidence": TestFamilyContract(
         "evidence.json",

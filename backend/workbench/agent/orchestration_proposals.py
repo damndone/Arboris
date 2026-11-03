@@ -97,8 +97,9 @@ class OrchestrationProposals:
         """Run each pack step's source-frame checks before the person is asked.
 
         Execution runs the same preflight; QRData 374 (55ce11c1 round) proposed synthetic-control periods
-        written as ranges and the refusal could only come after approval. Steps that read another step's
-        output are checked at execution, where that frame exists.
+        written as ranges and the refusal could only come after approval, and QRData 070 (08cfac50 round)
+        did the same with a proportions group_order. Steps that read another step's output are checked at
+        execution, where that frame exists.
         """
 
         steps = (arguments.get("changes") or {}).get("steps")
@@ -108,8 +109,11 @@ class OrchestrationProposals:
         from ..contracts.common.errors import OperationValidationError
         from .p7_pack_registry import p7_pack_registry
 
+        from .workflow_capability_adapters import preflight_statistical
+
         pack = set(p7_pack_registry.operation_ids())
-        checked = [step for step in steps if isinstance(step, dict) and step.get("operation_id") in pack
+        checked = [step for step in steps if isinstance(step, dict)
+                   and (step.get("operation_id") in pack or str(step.get("operation_id", "")).startswith("test."))
                    and isinstance(step.get("spec"), dict) and "source" not in step["spec"]]
         if not checked:
             return
@@ -121,7 +125,10 @@ class OrchestrationProposals:
             request = {"operation_id": step["operation_id"], "input_mode": spec.get("input_mode"),
                        "column_bindings": spec.get("column_bindings"), "options": spec.get("options")}
             try:
-                p7_pack_registry.get(step["operation_id"]).preflight(frame, request)
+                if step["operation_id"] in pack:
+                    p7_pack_registry.get(step["operation_id"]).preflight(frame, request)
+                else:
+                    preflight_statistical(frame, request)
             except ValueError as exc:
                 raise OperationValidationError(f"workflow step {step.get('step_id')}: {exc}") from exc
 

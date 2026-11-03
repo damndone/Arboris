@@ -261,6 +261,29 @@ def _validate_statistical_request(operation_id: str, request: Mapping[str, Any])
     return {**normalized, "column_bindings": {"columns": columns}, "options": options}
 
 
+def preflight_statistical(frame: pd.DataFrame, request: Mapping[str, Any]) -> None:
+    """Run a test family's own data checks on the source frame, before the person approves the plan.
+
+    A family without a preflight is checked when it runs; so is a step whose columns the frame lacks,
+    which the column checks report.
+    """
+
+    from ..statistical_tests import TEST_FAMILIES
+
+    operation_id = str(request["operation_id"])
+    family = TEST_FAMILIES.get(operation_id.removeprefix("test."))
+    if family is None or family.preflight is None:
+        return
+    normalized = _validate_statistical_request(operation_id, request)
+    columns = list(normalized["column_bindings"]["columns"])
+    if any(column not in frame.columns for column in columns):
+        return
+    try:
+        family.preflight(frame.loc[:, columns], family.request.kernel_arguments(normalized["options"], named=True))
+    except ValueError as exc:
+        raise WorkflowCapabilityAdapterError(f"{operation_id}: {exc}") from exc
+
+
 def _execute_statistical(frame: pd.DataFrame, request: Mapping[str, Any]) -> WorkflowCapabilityExecution:
     operation_id = str(request["operation_id"])
     columns = list(request["column_bindings"]["columns"])
