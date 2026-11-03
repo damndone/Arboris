@@ -69,7 +69,7 @@ _COUNT_AFTER = re.compile(
     re.IGNORECASE,
 )
 # Letters on either side mean an identifier or a hash ("run-3e45ab"), not a number.
-_EVIDENCE_NUMBER = re.compile(r"(?<![0-9A-Za-z_.])\d+(?:\.\d+)?(?:[eE][-+]?\d+)?(?![A-Za-z_])")
+_EVIDENCE_NUMBER = re.compile(r"(?<![0-9A-Za-z_.])\d+(?:\.\d+)?(?:[eE][-+]?\d+)?(?![0-9A-Za-z_]|\.\d)")
 
 # Significance levels and coverage people state without citing a result;
 # exempt only where the wording shows they are thresholds ("p < 0.05",

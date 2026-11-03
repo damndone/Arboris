@@ -279,3 +279,18 @@ def test_a_number_read_from_an_image_of_this_turn_says_what_to_compare_it_with()
     assert "Compare them with the image" in grounding.unverified_note(findings, "en", image=True)
     assert "closest" not in grounding.unverified_note((grounding.Finding("7316", ("2026",)),), "en", image=True)
     assert "do not rely on them" in grounding.unverified_note(findings, "en")
+
+
+@pytest.mark.parametrize("identifier", ["27600adca2f1", "proposal_27600adca2f1", "27600.5e1x"])
+def test_digits_inside_an_identifier_are_not_evidence_for_a_reply_number(identifier):
+    """Agent pipeline replay of QRData 381: a random proposal fingerprint 27600adca2... was read as 2760."""
+    messages = [{"role": "tool", "content": json.dumps({"proposal_fingerprint": identifier})}]
+    assert not grounding.evidence_from_messages(messages).supports(grounding.Decimal("2760"))
+    assert grounding.check("The total is 2760 dollars.", messages)
+
+
+def test_a_number_beside_punctuation_is_still_evidence():
+    messages = [{"role": "tool", "content": json.dumps({"total": 2760, "share": "0.25", "label": "n=2760;"})}]
+    evidence = grounding.evidence_from_messages(messages)
+    assert evidence.supports(grounding.Decimal("2760")) and evidence.supports(grounding.Decimal("0.25"))
+    assert not grounding.check("The total is 2760 dollars.", messages)
