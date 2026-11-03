@@ -287,6 +287,11 @@ def unpin_agent_chapter(session_id: str, entry_id: str, project_root: str) -> Ag
     return _public_session(repository, session_id, metadata, _agent_llm_config())
 
 
+def require_agent_session(session_id: str, project_root: str) -> None:
+    """The checks and errors of ``get_agent_session`` without projecting the transcript."""
+    _get_session(_project_root(project_root), session_id)
+
+
 @router.get("/agent/sessions/{session_id}")
 def get_agent_session(session_id: str, project_root: str) -> AgentSession:
     root = _project_root(project_root)

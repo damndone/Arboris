@@ -38,7 +38,7 @@ def test_headless_uses_actual_entry_and_preserves_request_policy(tmp_path, monke
 
     calls = []
     seen = []
-    monkeypatch.setattr(routes, 'get_agent_session', lambda *args, **kwargs: {})
+    monkeypatch.setattr(routes, 'require_agent_session', lambda *args, **kwargs: None)
     monkeypatch.setattr(routes, 'get_agent_events', lambda *args, **kwargs: {
         'events': [] if kwargs.get('after_seq') else [{'seq': 1, 'event_type': 'original_event'}],
     })

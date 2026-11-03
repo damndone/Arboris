@@ -7,6 +7,7 @@ forks cheap and preserves a single provenance identity for every message.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -226,8 +227,9 @@ def _index_line(index: _LogIndex, line: str) -> None:
 def _log_index(path: Path) -> _LogIndex:
     """The current log, parsing only what was appended since the last read.
 
-    Every write replaces the file (new inode), so a changed identity is noticed
-    whoever wrote it; an appended log keeps the cached bytes as its prefix.
+    Appends grow the file and other writes replace it (new inode), so a changed
+    identity is noticed whoever wrote it; an appended log keeps the cached bytes
+    as its prefix.
     """
 
     try:
@@ -239,9 +241,12 @@ def _log_index(path: Path) -> _LogIndex:
             if cached is not None and cached.identity == identity:
                 _LOG_INDEXES.move_to_end(key)
                 return cached
-        data = path.read_bytes()
+        data, whole = _complete_part(path.read_bytes())
     except FileNotFoundError as exc:
         raise KeyError(f"unknown session: {path.stem}") from exc
+    if not whole:
+        # Never serve this partial view for the file's current identity.
+        identity = (identity[0], -1, -1)
     if (cached is not None and (not cached.data or cached.data.endswith(b"\n"))
             and data.startswith(cached.data)):
         with _LOG_INDEX_LOCK:
@@ -253,7 +258,10 @@ def _log_index(path: Path) -> _LogIndex:
     else:
         index = _LogIndex(identity, data, [], {}, {}, [], {}, {})
         tail = data
-    for line in tail.decode("utf-8").splitlines():
+    # Split at newlines only: str.splitlines() also splits at U+2028, U+2029 and
+    # U+0085, which JSON leaves unescaped inside strings.
+    for raw in tail.split(b"\n"):
+        line = raw.decode("utf-8").removesuffix("\r")
         if line.strip():
             _index_line(index, line)
     with _LOG_INDEX_LOCK:
@@ -262,6 +270,54 @@ def _log_index(path: Path) -> _LogIndex:
         while len(_LOG_INDEXES) > _LOG_INDEX_LIMIT:
             _LOG_INDEXES.popitem(last=False)
     return index
+
+
+def _complete_part(data: bytes) -> tuple[bytes, bool]:
+    """The log bytes a reader may index, and whether they are the whole file.
+
+    An append in place can be read before its newline lands (or after a crash cut
+    it). A last line without its newline that is not yet a JSON value is left out;
+    one that parses is kept, as before in-place appends.
+    """
+    if not data or data.endswith(b"\n"):
+        return data, True
+    cut = data.rfind(b"\n") + 1
+    try:
+        json.loads(data[cut:])
+    except ValueError:
+        return data[:cut], False
+    return data, True
+
+
+def _end_with_complete_line(descriptor: int) -> None:
+    """Before an append: drop a torn last line, or terminate a complete one."""
+    size = os.fstat(descriptor).st_size
+    if os.pread(descriptor, 1, size - 1) == b"\n":
+        return
+    start = size
+    while start > 0:
+        step = min(65536, start)
+        chunk = os.pread(descriptor, step, start - step)
+        newline = chunk.rfind(b"\n")
+        if newline >= 0:
+            start = start - step + newline + 1
+            break
+        start -= step
+    tail = os.pread(descriptor, size - start, start)
+    try:
+        json.loads(tail)
+    except ValueError:
+        os.ftruncate(descriptor, start)
+    else:
+        _write_all(descriptor, b"\n")
+    os.fsync(descriptor)
+
+
+def _write_all(descriptor: int, data: bytes) -> None:
+    os.lseek(descriptor, 0, os.SEEK_END)
+    view = memoryview(data)
+    while view:
+        view = view[os.write(descriptor, view):]
 
 
 def _entry_at(index: _LogIndex, position: int) -> "SessionTreeEntry":
@@ -717,8 +773,34 @@ class JsonlSessionRepository:
 
     @staticmethod
     def _atomic_append(path: Path, value: dict[str, Any]) -> None:
-        existing = path.read_bytes() if path.exists() else b""
+        """Make one complete line durable at the end of the log; the caller holds the file lock.
+
+        A non-empty log is appended in place (Codex's rollout writer does the same):
+        rewriting the whole file on every entry made each append cost the log's size,
+        which reached 19 MB in real v1.9.1 sessions. An empty or missing log is created
+        by replacement, as before, so it gets the same private file and directory entry.
+        Readers ignore an unfinished last line, and the next append removes a torn one,
+        so committed entries are exactly the complete lines, as with replacement.
+        """
         line = (json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+        try:
+            descriptor = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            descriptor = None
+        except OSError as exc:
+            if exc.errno != errno.ELOOP:
+                raise
+            descriptor = None  # a symlinked log is replaced by a regular file, as before
+        if descriptor is not None:
+            try:
+                if os.fstat(descriptor).st_size:
+                    _end_with_complete_line(descriptor)
+                    _write_all(descriptor, line)
+                    os.fsync(descriptor)
+                    return
+            finally:
+                os.close(descriptor)
+        existing = path.read_bytes() if path.exists() else b""
         temp_path = None
         try:
             with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:

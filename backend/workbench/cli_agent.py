@@ -52,7 +52,7 @@ async def run_headless(
         )
         session_id = str(session['session_id'])
     else:
-        routes.get_agent_session(session_id=session_id, project_root=root)
+        routes.require_agent_session(session_id=session_id, project_root=root)
     return await _stream_headless_turn(
         project_root, session_id, mode=body.execution_mode, on_event=on_event,
         start_turn=lambda: routes.run_agent_turn(session_id, root, body, http_request=_controller_request()),
@@ -71,7 +71,7 @@ async def continue_headless(
     from .http import agent_routes as routes
 
     root = str(project_root)
-    routes.get_agent_session(session_id=session_id, project_root=root)
+    routes.require_agent_session(session_id=session_id, project_root=root)
     body_kwargs: dict[str, Any] = {}
     if mode is not None:
         body_kwargs['execution_mode'] = mode

@@ -19,11 +19,17 @@ def _seconds_between(start: Any, end: str) -> float | None:
         return None
 
 
+#: The only entry types whose payloads the transcript reads; checkpoints and receipts
+#: (most of a long log) are not parsed for it.
+_TRANSCRIPT_PAYLOAD_TYPES = frozenset({"tool_intent", "compaction", "custom_message", "message"})
+_CUSTOM_MESSAGE = frozenset({"custom_message"})
+
+
 def _messages(repository: JsonlSessionRepository, session_id: str) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
     attachments: list[dict[str, Any]] = []  # shown on the message they came with
     projector = AgentNavigationProjector(repository.root.parent)
-    branch = repository.get_branch(session_id)
+    branch = repository.get_branch(session_id, payload_entry_types=_TRANSCRIPT_PAYLOAD_TYPES)
     try:
         links = projector.entry_links(session_id, [entry for entry in branch if entry.entry_type == "message"])
     except (KeyError, ValueError):
@@ -147,7 +153,7 @@ def _context_usage(repository: JsonlSessionRepository, session_id: str, config) 
 
 
 def _context_fingerprint(repository: JsonlSessionRepository, session_id: str) -> str | None:
-    for entry in repository.get_branch(session_id):
+    for entry in repository.get_branch(session_id, payload_entry_types=_CUSTOM_MESSAGE):
         if entry.entry_type != "custom_message":
             continue
         metadata = entry.payload.get("metadata")
@@ -161,7 +167,10 @@ def _public_session(
     session_id: str,
     metadata: dict[str, Any],
     config,
+    *,
+    messages: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    """``messages`` is ``_messages(repository, session_id)`` when the caller has just built it."""
     proposal_store = ProposalStore(repository.root)
     return {
         "session_id": session_id,
@@ -174,7 +183,7 @@ def _public_session(
         "provider_id": config.provider_id or None,
         "context_window_tokens": config.context_window_tokens,
         "context": _context_usage(repository, session_id, config),
-        "messages": _messages(repository, session_id),
+        "messages": _messages(repository, session_id) if messages is None else messages,
         "proposals": _public_proposals(proposal_store, session_id),
         "chapters": [
             {"entry_id": str(chapter["entry_id"]), "title": str(chapter["title"]), "at": str(chapter["at"])}

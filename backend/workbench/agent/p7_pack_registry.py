@@ -645,7 +645,9 @@ def p7_workflow_step_contracts() -> dict[str, object]:
 
     contracts: dict[str, object] = {}
     for declaration in P7_FAMILY_DECLARATIONS:
-        for operation_id in declaration.operation_ids:
+        # operation_ids is a frozenset: its order follows the per-process string
+        # hash, which reordered the Agent's protocol text in every new process.
+        for operation_id in sorted(declaration.operation_ids):
             operation = p7_pack_registry.get(operation_id)
             contracts[operation_id] = pack_step_contract(
                 # The index line carries the fields; this summary only names the family.

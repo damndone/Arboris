@@ -214,6 +214,9 @@ async def _run_reserved_agent_turn(
                                  execution_mode=body.execution_mode or "ask"),
     )
     tool_context: dict[str, Any] | None = None
+    # One registry per turn: the protocol text and the orchestrator read the same
+    # definitions (each construction projects every step contract again).
+    operation_registry = OperationRegistry() if metadata.get("role") in {"chain", "main"} else None
     if resume_turn_id is None:
         from ..agent.identity import identity_text
         from ..agent.protocol import ensure_standing_message, chain_agent_protocol
@@ -221,7 +224,7 @@ async def _run_reserved_agent_turn(
             content=identity_text(metadata["role"], config), message_type="agent_identity")
         if metadata["role"] == "chain":
             ensure_standing_message(repository, session_id, name="workbench_agent_protocol",
-                content=chain_agent_protocol(OperationRegistry()), message_type="agent_protocol",
+                content=chain_agent_protocol(operation_registry), message_type="agent_protocol",
                 metadata={"protocol_version": "agent/v1"})
     if metadata.get("role") == "main" and resume_turn_id is None:
         _ensure_current_global_protocol(repository, session_id)
@@ -233,7 +236,6 @@ async def _run_reserved_agent_turn(
         # discovers Workbench capabilities on its own, and a plain inspection
         # turn performs zero Workbench mutation. Proposals stay allowlisted to
         # registry-enabled operations and remain confirmation-gated audit records.
-        operation_registry = OperationRegistry()
         orchestrator = WorkbenchOrchestrator(
             repository,
             events,
@@ -318,7 +320,7 @@ async def _run_reserved_agent_turn(
             message="Agent completed without producing an assistant message.",
         )
     return {
-        "session": _public_session(repository, session_id, metadata, config),
+        "session": _public_session(repository, session_id, metadata, config, messages=messages),
         "assistant": assistant,
         "status": repository.get_metadata(session_id).get("status"),
     }
