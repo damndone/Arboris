@@ -37,7 +37,7 @@ def main():
                                       if path.suffix in {'.dylib', '.so', '.dll'})
     binary = out/built.name
     shutil.copy2(built, binary)
-    manifest = {'schema_version': 1, 'abi_version': 1, 'binary': str(binary), 'binary_sha256': digest(binary),
+    manifest = {'schema_version': 1, 'abi_version': 2, 'binary': str(binary), 'binary_sha256': digest(binary),
                 'sources': {str(path.relative_to(here)): digest(path) for path in sources}, 'command': command}
     (out/'build-manifest.json').write_text(json.dumps(manifest, sort_keys=True, indent=2)+'\n')
     print(json.dumps({'binary': str(binary), 'bytes': binary.stat().st_size}))

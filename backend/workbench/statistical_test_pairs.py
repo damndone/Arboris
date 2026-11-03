@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+import numpy as np
 import pandas as pd
 from scipy import stats
 from statsmodels.stats.multitest import multipletests
@@ -74,7 +75,13 @@ def _pearson(frame: pd.DataFrame, left: str, right: str) -> dict[str, Any] | Non
     }
 
 
-def _rank_correlations(frame: pd.DataFrame, left: str, right: str, *, check_cancel=None) -> list[dict[str, Any]]:
+def _rank_correlations(frame: pd.DataFrame, left: str, right: str, *, check_cancel=None,
+                       rank_cache: dict | None = None, kendall_pool=None) -> list[Any]:
+    """Spearman and Kendall rows of a pair.
+
+    With kendall_pool (an executor) the Kendall row is a Future of that row: the native count
+    releases the GIL, so it runs while the caller goes on with the next tests.
+    """
     if check_cancel is not None:
         check_cancel()
     pair = _pairwise(frame, [left, right])
@@ -90,9 +97,11 @@ def _rank_correlations(frame: pd.DataFrame, left: str, right: str, *, check_canc
         statistic, p_value = None, None
         spearman_computation = {"engine": "not-computed", "reason": "constant-input"}
     else:
+        whole_columns = len(pair) == len(frame) and frame.columns.is_unique and left != right
         spearman_outcome = native_math.evaluate_spearman(
             pair[left].to_numpy(copy=False), pair[right].to_numpy(copy=False),
             check_cancel=check_cancel,
+            rank_keys=(left, right) if whole_columns else None, rank_cache=rank_cache,
         )
         statistic, p_value = spearman_outcome.statistic, spearman_outcome.pvalue
         spearman_computation = {"engine": spearman_outcome.engine, "reason": spearman_outcome.reason}
@@ -110,31 +119,46 @@ def _rank_correlations(frame: pd.DataFrame, left: str, right: str, *, check_canc
     })
     if check_cancel is not None:
         check_cancel()
-    kendall_warning_codes = list(warning_codes)
     if constant_input:
+        rows.append(_kendall_row(left, right, len(pair), warning_codes, None))
+    elif kendall_pool is None:
+        rows.append(_kendall_row(left, right, len(pair), warning_codes, native_kendall.evaluate(
+            pair[left].to_numpy(copy=False), pair[right].to_numpy(copy=False))))
+    else:
+        rows.append(kendall_pool.submit(_evaluated_kendall_row, left, right, len(pair), warning_codes,
+                                        pair[left].to_numpy(copy=False), pair[right].to_numpy(copy=False)))
+    if check_cancel is not None:
+        check_cancel()
+    return rows
+
+
+def _evaluated_kendall_row(left, right, nobs, warning_codes, x, y) -> dict[str, Any]:
+    return _kendall_row(left, right, nobs, warning_codes, native_kendall.evaluate(x, y))
+
+
+def _kendall_row(left: str, right: str, nobs: int, warning_codes: list[str], outcome) -> dict[str, Any]:
+    """The Kendall row of a pair; outcome None means a constant input, not computed."""
+    kendall_warning_codes = list(warning_codes)
+    if outcome is None:
         statistic, p_value = None, None
         computation = {"engine": "not-computed", "reason": "constant-input"}
     else:
-        outcome = native_kendall.evaluate(pair[left].to_numpy(copy=False), pair[right].to_numpy(copy=False))
         statistic, p_value = outcome.statistic, outcome.pvalue
         computation = {"engine": outcome.engine, "reason": outcome.reason}
         if outcome.reason == "public-integer-promotion":
             kendall_warning_codes.append("KENDALL_PUBLIC_INTEGER_PROMOTION")
-    rows.append({
+    return {
         "test_id": f"kendall_correlation:{left}:{right}",
         "test_type": "kendall_correlation",
         "variables": [left, right],
-        "nobs": int(len(pair)),
+        "nobs": int(nobs),
         "statistic": _safe_float(statistic),
         "p_value": _safe_float(p_value),
         "effect": {"tau": _safe_float(statistic)},
         "warnings": kendall_warning_codes,
         "source_id": f"statistical_tests.rank_correlations.kendall.{left}.{right}",
         "computation": computation,
-    })
-    if check_cancel is not None:
-        check_cancel()
-    return rows
+    }
 
 
 def _welch_t_test(frame: pd.DataFrame, outcome: str, group: str) -> dict[str, Any] | None:
@@ -149,7 +173,7 @@ def _welch_t_test(frame: pd.DataFrame, outcome: str, group: str) -> dict[str, An
     right = pd.to_numeric(pair.loc[group_series == group_values[1], outcome], errors="coerce").dropna()
     if len(left) < 2 or len(right) < 2:
         return None
-    statistic, p_value, warning_codes = _welch_t_statistics(left.tolist(), right.tolist())
+    statistic, p_value, warning_codes = _welch_t_statistics(_welch_input(left), _welch_input(right))
     mean_left = float(left.mean())
     mean_right = float(right.mean())
     return {
@@ -169,6 +193,14 @@ def _welch_t_test(frame: pd.DataFrame, outcome: str, group: str) -> dict[str, An
         "warnings": warning_codes,
         "source_id": f"statistical_tests.t_tests.{outcome}.{group}",
     }
+
+
+def _welch_input(values: pd.Series) -> list[Any] | Any:
+    """A numpy-typed group as a float64 array: the floats float(item) of tolist() would give,
+    without boxing a million of them (int64 converts to the nearest double either way)."""
+    if isinstance(values.dtype, np.dtype) and values.dtype.kind in "iuf" and values.dtype.itemsize == 8:
+        return values.to_numpy(dtype=np.float64)
+    return values.tolist()
 
 
 def _mann_whitney_u(frame: pd.DataFrame, outcome: str, group: str) -> dict[str, Any] | None:

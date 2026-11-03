@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 import contextvars
 from dataclasses import dataclass, field
 from itertools import combinations
@@ -315,14 +316,43 @@ def _build_core_results(
         }
         for name, contract in TEST_FAMILIES.items() if contract.automatic
     }
+    # Kendall's native count releases the GIL: on frames as large as the two-lane threshold one
+    # thread runs the pairs' counts while this one goes on, and the rows are put back in pair
+    # order at the end. On small frames each count is mostly Python, so a thread only adds GIL
+    # handoffs (750-row survey table: 8.18 s -> 8.54 s, 2026-11-03), and they stay inline.
+    if len(frame) < _STATISTICS_PARALLEL_MIN_ROWS:
+        return _build_core_rows(results, frame, numeric, categorical, binary, multi, check_cancel, None)
+    kendall_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="workbench-statistics-kendall")
+    try:
+        _build_core_rows(results, frame, numeric, categorical, binary, multi, check_cancel, kendall_pool)
+        rank_rows = results["rank_correlations"]["results"]
+        rank_rows[:] = [_resolved(row, check_cancel) for row in rank_rows]
+    finally:
+        kendall_pool.shutdown(wait=True, cancel_futures=True)
+    return results
+
+
+def _resolved(row, check_cancel):
+    """A row, waiting for it if it is a Future and checking for cancellation while waiting."""
+    while isinstance(row, Future):
+        try:
+            return row.result(timeout=.05)
+        except FutureTimeoutError:
+            if check_cancel is not None:
+                check_cancel()
+    return row
+
+
+def _build_core_rows(results, frame, numeric, categorical, binary, multi, check_cancel, kendall_pool):
+    rank_cache: dict[str, Any] = {}
     for left, right in combinations(numeric, 2):
         if check_cancel is not None:
             check_cancel()
         row = _pearson(frame, left, right)
         if row is not None:
             results["correlations"]["results"].append(row)
-        rank_rows = (_rank_correlations(frame, left, right, check_cancel=check_cancel)
-                     if check_cancel is not None else _rank_correlations(frame, left, right))
+        rank_rows = _rank_correlations(frame, left, right, check_cancel=check_cancel,
+                                       rank_cache=rank_cache, kendall_pool=kendall_pool)
         for rank_row in rank_rows:
             results["rank_correlations"]["results"].append(rank_row)
 
@@ -367,7 +397,6 @@ def _build_core_results(
         row = _fisher_exact(frame, left, right)
         if row is not None:
             results["fisher_exact"]["results"].append(row)
-
     return results
 
 

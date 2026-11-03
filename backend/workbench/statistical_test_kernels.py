@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from . import native_kernels
 from .native_studentized_range import accelerate_statsmodels_tukey
 from .statistical_test_values import _safe_float
 
@@ -26,8 +27,15 @@ def _welch_t_statistics(
     result contract while preserving the finite Welch calculation when only
     one group is constant.
     """
-    return _welch_from(_GroupSummary([float(value) for value in left]),
-                       _GroupSummary([float(value) for value in right]))
+    return _welch_from(_GroupSummary(_float_values(left)), _GroupSummary(_float_values(right)))
+
+
+def _float_values(values: Sequence[float]) -> list[float] | np.ndarray:
+    """The values as floats. A 1-D float64 array stays one, contiguous: the same values in the
+    same order, so the Python sum and the numpy variance of it are the same bits."""
+    if type(values) is np.ndarray and values.dtype == np.float64 and values.ndim == 1:
+        return np.ascontiguousarray(values)
+    return [float(value) for value in values]
 
 
 def _welch_from(
@@ -146,7 +154,12 @@ class _GroupSummary:
         self.n = len(values)
         # Stream Python floats in the original order, preserving builtin sum's
         # compensated reduction without retaining a boxed observation list.
-        self.total = sum(map(float, values)) if isinstance(values, np.ndarray) else sum(values)
+        # native_kernels.python_sum repeats that reduction for float64 arrays, without the loop.
+        native = native_kernels.python_sum(values) if isinstance(values, np.ndarray) else None
+        if native is not None:
+            self.total = native
+        else:
+            self.total = sum(map(float, values)) if isinstance(values, np.ndarray) else sum(values)
         self._variance: float | None = None
 
     @property

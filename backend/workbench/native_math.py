@@ -105,6 +105,26 @@ def average_ranks(matrix, *, check_cancel=None):
     return np.frombuffer(raw,dtype=np.float64).reshape(matrix.shape,order='F')
 
 
+def _pair_ranks(matrix,keys,cache,check_cancel):
+    """average_ranks(matrix), reusing columns ranked with another partner.
+
+    The kernel ranks each column on its own, and an admitted integer column promotes exactly, so
+    a column's ranks are the same bits whatever it was stacked with. They are reassembled in the
+    Fortran layout average_ranks returns, which np.corrcoef then reduces in the same order.
+    """
+    if keys is None or cache is None:
+        return average_ranks(matrix,check_cancel=check_cancel)
+    missing = [index for index,key in enumerate(keys) if key not in cache]
+    if missing:
+        fresh = average_ranks(matrix[:,missing],check_cancel=check_cancel)
+        for position,index in enumerate(missing):
+            cache[keys[index]] = fresh[:,position]
+    ranks = np.empty(matrix.shape,order='F')
+    for index,key in enumerate(keys):
+        ranks[:,index] = cache[key]
+    return ranks
+
+
 def _integer_promotion_exact(values,promoted):
     if values.dtype.kind not in 'iu' or promoted.kind != 'f':
         return True
@@ -146,8 +166,13 @@ def _record(statistic,pvalue,engine,reason):
                            native_public_promotion_refused=(reason=='public-integer-promotion-unsafe'))
 
 
-def evaluate_spearman(a,b,*,alternative='two-sided',check_cancel=None):
-    """Concrete 1-D pair adapter with explicit public-reference selection."""
+def evaluate_spearman(a,b,*,alternative='two-sided',check_cancel=None,rank_keys=None,rank_cache=None):
+    """Concrete 1-D pair adapter with explicit public-reference selection.
+
+    rank_keys names the two columns in rank_cache, a dict the caller keeps for one frame, so a
+    column paired several times is ranked once. Pass keys only when both arrays are those
+    columns in full, in frame order.
+    """
     if check_cancel is not None:
         check_cancel()
     reason = _admission_reason(a,b)
@@ -168,7 +193,7 @@ def evaluate_spearman(a,b,*,alternative='two-sided',check_cancel=None):
         if check_cancel is not None:
             check_cancel()
         return _record(reference.statistic,reference.pvalue,'scipy-public',reason)
-    ranks = average_ranks(matrix,check_cancel=check_cancel)
+    ranks = _pair_ranks(matrix,rank_keys,rank_cache,check_cancel)
     if check_cancel is not None:
         check_cancel()
     correlation = np.corrcoef(ranks,rowvar=0)
