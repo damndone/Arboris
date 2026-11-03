@@ -1,6 +1,7 @@
 """Validate workflow source bindings, visible columns, and dependency order."""
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from typing import Any
 
@@ -192,6 +193,21 @@ def _with_step_fields(operation_id: str, error: OperationValidationError) -> Ope
         return error
     signature = published_step_signature(operation_id)
     return OperationValidationError(f"{text}. Fields of {operation_id}: {signature}.") if signature else error
+
+
+def _source_hint(step_id: str, producers: list[str], ancestors: Mapping[str, set[str]]) -> str:
+    """The exact source to write, or how to chain producers that a single source cannot all read.
+
+    The 2026-11-02 rounds had 4-9 such refusals each; one (QRData 390) was followed by a second refusal
+    for declaring the last of two independent producers, which discards the other.
+    """
+
+    last = [step for step in producers if not any(step in ancestors[other] for other in producers if other != step)]
+    if len(last) == 1:
+        source = json.dumps({"from_step": last[0], "output": "produced_dataset"})
+        return f' Add "source": {source} to the spec of {step_id}.'
+    return (f" A step reads one source, and {', '.join(last)} are independent: make one of them read the other "
+            f"through its own source, then give {step_id} the source of the last one.")
 
 
 def validate_workflow_steps(
@@ -494,6 +510,7 @@ def _reject_unreadable_data_sources(steps: list[dict[str, Any]]) -> None:
                     "the original table; the dataset(s) produced by "
                     + ", ".join(unreplayable)
                     + " would be ignored. Declare source.from_step to read them."
+                    + _source_hint(step_id, unreplayable, ancestors)
                 )
             continue
         from_step = str(step["spec"]["source"]["from_step"])

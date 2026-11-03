@@ -4,9 +4,11 @@ Usage: compact_rounds.py local/agent-eval [running_round ...]
 
 Tapes: gzip, verify by streaming decompression against the original SHA-256, then replace.
 CSVs: APFS clone over byte-identical duplicates (same path, same content, shared blocks).
+JSON records (2026-11-03): APFS transparent compression (ditto --hfsCompression), same path and bytes, so every
+reader is unchanged; records and progress files were 12 GB of the finished rounds and compress to about 20%.
 Every change is journaled before the original goes away. The running round is never touched.
 """
-import collections, gzip, hashlib, json, os, pathlib, shutil, subprocess, sys, tempfile, time
+import collections, gzip, hashlib, json, os, pathlib, shutil, stat, subprocess, sys, tempfile, time
 
 ROOT = pathlib.Path(sys.argv[1]).resolve()
 SKIP = set(sys.argv[2:])  # rounds still running or still needing plain tapes
@@ -78,4 +80,26 @@ for size, paths in groups.items():
             os.replace(tmp, path)
             note(kind='csv', path=str(path.relative_to(ROOT)), sha256=sha, size=size, clone_of=str(master.relative_to(ROOT)))
             saved_clone += size
-print(json.dumps({'tape_bytes_saved': saved_gz, 'csv_bytes_cloned': saved_clone, 'at': time.time()}))
+saved_json = 0
+for path in sorted([*ROOT.rglob('*.json'), *ROOT.rglob('*.jsonl')]):
+    if active(path) or path.is_symlink() or path == JOURNAL:
+        continue
+    before = path.stat()
+    if before.st_size < 1 << 20 or before.st_flags & stat.UF_COMPRESSED:
+        continue
+    sha = digest(path)
+    tmp = path.with_name(path.name + '.tc.tmp')
+    subprocess.run(['ditto', '--hfsCompression', str(path), str(tmp)], check=True)
+    after = tmp.stat()
+    if digest(tmp) != sha or not after.st_flags & stat.UF_COMPRESSED:
+        tmp.unlink()
+        note(kind='json', path=str(path), status='verify_failed_or_uncompressed_kept')
+        continue
+    os.utime(tmp, ns=(before.st_atime_ns, before.st_mtime_ns))
+    os.chmod(tmp, before.st_mode & 0o777)
+    os.replace(tmp, path)
+    note(kind='json', path=str(path.relative_to(ROOT)), sha256=sha, size=before.st_size,
+         blocks_before=before.st_blocks * 512, blocks_after=after.st_blocks * 512)
+    saved_json += (before.st_blocks - after.st_blocks) * 512
+print(json.dumps({'tape_bytes_saved': saved_gz, 'csv_bytes_cloned': saved_clone, 'json_bytes_saved': saved_json,
+                  'at': time.time()}))

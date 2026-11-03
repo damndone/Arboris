@@ -212,6 +212,25 @@ def _validate_statistical_option_shapes(operation_id, columns, options):
         raise WorkflowCapabilityAdapterError(str(exc)) from exc
 
 
+def _with_role_columns(operation_id: str, columns: list[str], options: Mapping[str, Any]) -> list[str]:
+    """A family run only by declared roles reads exactly the columns its roles name.
+
+    test.proportions asked for each role column twice (option and column_bindings.columns); in the 3724e8b2
+    round two proposals named group_column only as a role and were refused. Columns are still never
+    inferred: these are the columns the caller wrote in its own role options.
+    """
+
+    from ..statistical_tests import TEST_FAMILIES
+
+    family = TEST_FAMILIES[operation_id.removeprefix("test.")]
+    if family.automatic:
+        return columns
+    request = family.request
+    named = [column for name, parameter in request.parameters.items()
+             for column in sorted(request._parameter_columns(parameter, options.get(name)))]
+    return list(dict.fromkeys([*columns, *named]))
+
+
 def _validate_statistical_request(operation_id: str, request: Mapping[str, Any]) -> dict[str, Any]:
     normalized = _validate_common_request(operation_id, request)
     bindings = normalized["column_bindings"]
@@ -237,6 +256,7 @@ def _validate_statistical_request(operation_id: str, request: Mapping[str, Any])
             and all(type(column) is str and column for column in pairs)):
         # One pair written flat, ["a", "b"]: it can only mean [["a", "b"]] (live turn and QRData 104 lost a step to it).
         options = {**options, "paired_columns": [list(pairs)]}
+    columns = _with_role_columns(operation_id, columns, options)
     _validate_statistical_option_shapes(operation_id, columns, options)
     return {**normalized, "column_bindings": {"columns": columns}, "options": options}
 

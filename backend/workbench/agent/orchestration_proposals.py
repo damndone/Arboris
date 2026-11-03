@@ -125,17 +125,35 @@ class OrchestrationProposals:
             except ValueError as exc:
                 raise OperationValidationError(f"workflow step {step.get('step_id')}: {exc}") from exc
 
-    def _preflight_claimed_exclusions(self, arguments: dict[str, Any]) -> None:
-        """Refuse a plan whose stated effect excludes a data value that no step filters.
+    def _latest_user_text(self, session_id: str) -> str:
+        """The person's most recent message; Workbench continuations are not user messages."""
+
+        try:
+            branch = self.repository.get_branch(session_id, payload_entry_types=frozenset({"message"}))
+        except (KeyError, ValueError, OSError):
+            return ""
+        for entry in reversed(branch):
+            if entry.entry_type == "message" and entry.payload.get("role") == "user":
+                content = entry.payload.get("content")
+                return content if isinstance(content, str) else ""
+        return ""
+
+    def _preflight_claimed_exclusions(self, arguments: dict[str, Any], request_text: str = "") -> None:
+        """Refuse a plan whose stated effect, or the request it answers, excludes a data value no step filters.
 
         QRData 397 (2026-11-02): expected_effect said "excluding Palm Beach county", no step
         filtered anything, and the answer reported a fit on all 67 counties as the fit without it.
+        In the 3724e8b2 round the plan no longer said it, but the request did ("we fit the model
+        without Palm Beach county") and the answer again claimed the exclusion: the prompt's 68
+        counties against 67 rows led the model to believe the row was already gone.
         Only a plan with no filtering step at all is refused, so an exclusion written by row
         position or by another column still passes.
         """
 
         texts = [str(text) for text in arguments.get("expected_effect") or () if isinstance(text, str)]
-        phrases = [match.group(1) for text in texts for match in _EXCLUSION.finditer(text)]
+        phrases = [(match.group(1), "expected_effect says it excludes")
+                   for text in texts for match in _EXCLUSION.finditer(text)]
+        phrases += [(match.group(1), "the request asks to exclude") for match in _EXCLUSION.finditer(request_text or "")]
         steps = (arguments.get("changes") or {}).get("steps")
         target = arguments.get("target") or {}
         if not phrases or not isinstance(steps, list) or not target.get("run_id") or not target.get("node_ref"):
@@ -161,7 +179,7 @@ class OrchestrationProposals:
                 key = _letters(value)
                 if len(key) >= 3:
                     values.setdefault(key, (str(column), str(value)))
-        for phrase in phrases:
+        for phrase, said in phrases:
             # Whole words only, joined as the data may spell them: "Palm Beach" names PalmBeach.
             words = re.findall(r"[0-9a-z]+", phrase.lower())
             spoken = {"".join(words[start:stop]) for start in range(len(words))
@@ -172,11 +190,11 @@ class OrchestrationProposals:
                     # already gone, dropped the claim from expected_effect, and claimed it again in its answer.
                     present = int((frame[column].astype(str) == value).sum())
                     raise OperationValidationError(
-                        f"expected_effect says it excludes {value!r} (column {column}), but the source still has "
+                        f"{said} {value!r} (column {column}), but the source still has "
                         f"{present} of {len(frame)} rows with {column} = {value!r} and no step filters anything. "
                         f"Add a data.subset step with filters [{{\"column\": \"{column}\", \"op\": \"ne\", "
                         f"\"value\": \"{value}\"}}] and fit on its output. If the exclusion is not intended, "
-                        f"remove it from expected_effect and do not report the result as excluding {value!r}."
+                        f"say so and do not report the result as excluding {value!r}."
                     )
 
     def _preflight_model_rerun_declarations(

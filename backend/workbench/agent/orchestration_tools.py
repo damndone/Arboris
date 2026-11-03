@@ -419,7 +419,7 @@ class OrchestrationTools:
             if operation_id == "operation.multi_step":
                 self._preflight_workflow_columns(arguments)
                 self._preflight_pack_steps(arguments)
-                self._preflight_claimed_exclusions(arguments)
+                self._preflight_claimed_exclusions(arguments, self._latest_user_text(session_id))
             receipt = self.admit_operation_request(
                 OperationRequest.from_arguments({**arguments, "operation_id": operation_id}),
                 chain_id=operation_chain,

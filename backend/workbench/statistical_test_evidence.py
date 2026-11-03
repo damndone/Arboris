@@ -179,6 +179,11 @@ def _build_advanced_evidence_results(
                 continue
             result["test_id"] = f"{test_name}:{left}:{right}"
             result["source_id"] = f"statistical_tests.evidence.{test_name}.{left}.{right}"
+            # Name the direction and give both means, as Stata's ttest a == b prints them: QRData 109
+            # (3724e8b2 round) read a negative 1948-minus-2018 difference as fewer days in 2018.
+            result["difference"] = f"{left} minus {right}"
+            result["means"] = {left: math.fsum(left_values) / len(left_values),
+                               right: math.fsum(right_values) / len(right_values)}
             evidence.append(result)
     if check_cancel is not None:
         check_cancel()

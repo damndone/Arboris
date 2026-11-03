@@ -107,6 +107,22 @@ def test_the_agent_capability_runs_proportions_through_the_named_path():
     payload = adapter.execute(frame, request).payload
     row = payload["result"]["results"][0]
     assert payload["family"] == "proportions" and row["test_type"] == "two_proportions"
-    with pytest.raises(Exception, match="must reference declared columns"):
-        adapter.validate_request("test.proportions", {**request, "options": {**request["options"], "trials_column": "other"},
-                                                      "column_bindings": {"columns": ["group", "mi", "mi_none"]}})
+    # A role naming a column the data lacks, or two total columns at once, is still refused.
+    conflicting = adapter.validate_request("test.proportions", {**request, "options": {**request["options"], "trials_column": "other"},
+                                                                "column_bindings": {"columns": ["group", "mi", "mi_none"]}})
+    with pytest.raises(Exception, match="other|either outcome_column"):
+        adapter.execute(frame, conflicting)
+
+
+def test_role_columns_count_as_declared_columns():
+    """3724e8b2 round (QRData 070): group_column named only as a role was refused as undeclared."""
+    from workbench.agent.workflow_capability_adapters import get_workflow_capability_adapter
+
+    adapter = get_workflow_capability_adapter("statistical_test")
+    request = adapter.validate_request("test.proportions", {
+        "operation_id": "test.proportions", "input_mode": "frame",
+        "column_bindings": {"columns": ["mi", "mi_none"]},
+        "options": {"group_column": "group", "events_column": "mi", "non_events_column": "mi_none"}})
+    assert request["column_bindings"]["columns"] == ["mi", "mi_none", "group"]
+    frame = pd.DataFrame({"group": ["fish_oil", "placebo"], "mi": [145, 200], "mi_none": [12738, 12788]})
+    assert adapter.execute(frame, request).payload["result"]["results"][0]["groups"] == ["fish_oil", "placebo"]

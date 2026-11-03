@@ -60,7 +60,7 @@ model, containment, browser, performance, or release acceptance evidence.
 # Disk discipline for evaluations and measurements (2026-10-31)
 
 - Before blaming files for lost disk, read `sysctl vm.swapusage` and the APFS VM volume: on 2026-10-25 swap, not evaluation data, took 9 GB. Close heavy applications before long runs.
-- Evaluation rounds keep every record, but not uncompressed: after a round is graded and reviewed, run `scripts/agent_eval/compact_rounds.py local/agent-eval <rounds still running>`. It verifies by SHA-256 and journals before replacing; provider tapes were 4.7 GB of 15 GB and compress to about 10%.
+- Evaluation rounds keep every record, but not uncompressed: after a round is graded and reviewed, run `scripts/agent_eval/compact_rounds.py local/agent-eval <rounds still running>`. It verifies by SHA-256 and journals before replacing; provider tapes were 4.7 GB of 15 GB and compress to about 10%. Since 2026-11-03 it also applies APFS transparent compression to JSON/JSONL records of at least 1 MiB (same path and bytes, readers unchanged); on that date it freed 10.2 GB from 12 GB of finished-round records. Copying such a file without `cp -c` stores it uncompressed again.
 - Do not copy an unchanged input per task. Clone (`cp -c`) or reference one registered file.
 - Start only rounds whose size you have estimated: free space must cover them above the 5 GB floor. A floor is checked per task and pauses or stops; it is never lowered silently.
 - Never delete evidence, data or worktrees to make room, including failed runs. Compress losslessly, archive with checksums, or ask.

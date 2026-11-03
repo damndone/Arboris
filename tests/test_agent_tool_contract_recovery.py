@@ -231,6 +231,15 @@ def test_a_plan_that_claims_an_exclusion_no_step_applies_is_refused(tmp_path):
         with pytest.raises(OperationValidationError, match="excludes 'PalmBeach' \\(column county\\), but the source still has 1 of 3 rows"):
             proposals._preflight_claimed_exclusions({"changes": {"steps": fit}, "target": target,
                                                      "expected_effect": ["Fit OLS excluding Palm Beach county"]})
+        # 3724e8b2 round: the plan no longer said it, but the request did.
+        request = "As the Palm Beach county is an outlier, we fit the model without Palm Beach county."
+        with pytest.raises(OperationValidationError, match="the request asks to exclude 'PalmBeach' \\(column county\\), but the source still has 1 of 3 rows"):
+            proposals._preflight_claimed_exclusions({"changes": {"steps": fit}, "target": target,
+                                                     "expected_effect": ["Fit OLS of Buchanan00 on Perot96"]}, request)
+        proposals._preflight_claimed_exclusions({"changes": {"steps": [{"step_id": "s", "operation_id": "data.subset", "spec": {}}, *fit]},
+                                                 "target": target, "expected_effect": ["Fit OLS"]}, request)
+        proposals._preflight_claimed_exclusions({"changes": {"steps": fit}, "target": target,
+                                                 "expected_effect": ["Fit OLS"]}, "Fit the model on all counties.")
         for effect, steps in ((["Fit OLS excluding Palm Beach county"], [{"step_id": "s", "operation_id": "data.subset", "spec": {}}, *fit]),
                               (["Fit OLS without the leverage points"], fit),
                               (["Fit OLS on all counties"], fit)):
@@ -330,3 +339,22 @@ def test_a_read_tool_takes_owner_run_id_as_its_missing_run_id_and_says_so():
     only_head = asyncio.run(registry.execute({"tool_call_id": "c2", "tool_id": "show_rows", "arguments": {
         "active_head_run_id": "run_b", "node_id": "stage:cleaned"}}, session_id="s"))
     assert not only_head.ok and only_head.error == "invalid_tool_arguments"
+
+
+def test_an_undeclared_source_refusal_names_the_source_to_write_or_how_to_chain():
+    import pytest
+    from workbench.agent.workflow_contracts import validate_workflow_steps
+    from workbench.contracts.common.errors import OperationValidationError
+
+    subset = {"step_id": "subset_data", "operation_id": "data.subset",
+              "spec": {"columns": ["y", "x"], "filters": [{"column": "x", "op": "gt", "value": 0}]}}
+    fit = {"step_id": "fit", "operation_id": "model.genesis", "depends_on": ["subset_data"],
+           "spec": {"model_family": "ols", "branches": [{"branch_id": "b", "outcome": "y", "predictors": ["x"]}]}}
+    with pytest.raises(OperationValidationError) as one:
+        validate_workflow_steps([subset, fit])
+    assert 'Add "source": {"from_step": "subset_data", "output": "produced_dataset"} to the spec of fit.' in str(one.value)
+    with pytest.raises(OperationValidationError) as two:
+        validate_workflow_steps([subset, {**subset, "step_id": "other"}, {**fit, "depends_on": ["subset_data", "other"]}])
+    assert "are independent: make one of them read the other" in str(two.value)
+    fit["spec"]["source"] = {"from_step": "subset_data", "output": "produced_dataset"}
+    validate_workflow_steps([subset, fit])

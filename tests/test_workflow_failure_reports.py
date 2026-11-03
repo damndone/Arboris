@@ -316,3 +316,22 @@ def test_a_grouped_frequency_table_shows_each_groups_values() -> None:
     assert [row["value"] for row in california["frequencies"]] == [3]
     assert california["frequencies"][0]["count"] == 5
     assert "raw_rows" in withheld and "cigsale" not in json.dumps(public)
+
+
+def test_a_paired_result_names_its_direction_and_both_means_for_the_agent() -> None:
+    """QRData 109 (3724e8b2 round): a negative dx90_1948-minus-dx90_2018 difference was read as fewer days in 2018."""
+    from workbench.agent.context_tools_support.summaries_public import _public_operation_artifact_result
+    from workbench.agent.workflow_capability_adapters import get_workflow_capability_adapter
+
+    adapter = get_workflow_capability_adapter("statistical_test")
+    frame = pd.DataFrame({"dx90_1948": [1.0, 2, 3, 4, 5, 6], "dx90_2018": [2.0, 4, 3, 7, 6, 9]})
+    request = adapter.validate_request("test.evidence", {
+        "operation_id": "test.evidence", "input_mode": "frame",
+        "column_bindings": {"columns": ["dx90_1948", "dx90_2018"]},
+        "options": {"paired_columns": [["dx90_1948", "dx90_2018"]]}})
+    payload = adapter.execute(frame, request).payload
+    public, _ = _public_operation_artifact_result("workflow_capability_result", {"result": payload})
+    paired = next(row for row in public["results"] if row["test_type"] == "paired_t_test")
+    assert paired["difference"] == "dx90_1948 minus dx90_2018"
+    assert paired["means"] == {"dx90_1948": 3.5, "dx90_2018": 5.166666666666667}
+    assert paired["effect_size"]["value"] < 0
