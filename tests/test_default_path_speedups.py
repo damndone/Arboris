@@ -240,6 +240,7 @@ def test_each_whole_column_is_ranked_once(monkeypatch):
 
 def test_kendall_runs_off_the_core_thread(monkeypatch):
     """Regression: the GIL-free Kendall counts ran one after another on the core thread."""
+    monkeypatch.setattr(statistical_tests, '_STATISTICS_PARALLEL_MIN_ROWS', 0)
     threads = []
     original = native_kendall.evaluate
     monkeypatch.setattr(native_kendall, 'evaluate',
@@ -250,7 +251,21 @@ def test_kendall_runs_off_the_core_thread(monkeypatch):
     assert all(isinstance(row, dict) for row in results['rank_correlations']['results'])
 
 
-def test_a_kendall_failure_still_reaches_the_caller(monkeypatch):
+def test_small_frames_keep_kendall_inline(monkeypatch):
+    """Regression: on a 750-row table the thread handoffs made the stage 4.5% slower."""
+    threads = []
+    original = native_kendall.evaluate
+    monkeypatch.setattr(native_kendall, 'evaluate',
+                        lambda x, y: threads.append(threading.current_thread()) or original(x, y))
+    frame = _statistics_frame(300, 2)[['wage', 'hours', 'education']]
+    statistical_tests._build_core_results(frame, list(frame.columns), [], [], [])
+    assert threads == [threading.current_thread()] * 3
+
+
+@pytest.mark.parametrize('threshold', [0, 10**9])
+def test_a_kendall_failure_still_reaches_the_caller(threshold, monkeypatch):
+    monkeypatch.setattr(statistical_tests, '_STATISTICS_PARALLEL_MIN_ROWS', threshold)
+
     def broken(x, y):
         raise RuntimeError('native Kendall failed')
     monkeypatch.setattr(native_kendall, 'evaluate', broken)
@@ -260,6 +275,7 @@ def test_a_kendall_failure_still_reaches_the_caller(monkeypatch):
 
 
 def test_cancellation_while_waiting_for_kendall_propagates(monkeypatch):
+    monkeypatch.setattr(statistical_tests, '_STATISTICS_PARALLEL_MIN_ROWS', 0)
     release = threading.Event()
     original = native_kendall.evaluate
 

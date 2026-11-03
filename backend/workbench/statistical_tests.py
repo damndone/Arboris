@@ -316,8 +316,12 @@ def _build_core_results(
         }
         for name, contract in TEST_FAMILIES.items() if contract.automatic
     }
-    # Kendall's native count releases the GIL: one thread runs the pairs' counts while this one
-    # goes on, and the rows are put back in pair order at the end. Columns are ranked once.
+    # Kendall's native count releases the GIL: on frames as large as the two-lane threshold one
+    # thread runs the pairs' counts while this one goes on, and the rows are put back in pair
+    # order at the end. On small frames each count is mostly Python, so a thread only adds GIL
+    # handoffs (750-row survey table: 8.18 s -> 8.54 s, 2026-11-03), and they stay inline.
+    if len(frame) < _STATISTICS_PARALLEL_MIN_ROWS:
+        return _build_core_rows(results, frame, numeric, categorical, binary, multi, check_cancel, None)
     kendall_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="workbench-statistics-kendall")
     try:
         _build_core_rows(results, frame, numeric, categorical, binary, multi, check_cancel, kendall_pool)
@@ -393,6 +397,7 @@ def _build_core_rows(results, frame, numeric, categorical, binary, multi, check_
         row = _fisher_exact(frame, left, right)
         if row is not None:
             results["fisher_exact"]["results"].append(row)
+    return results
 
 
 def _finish_statistical_results(results, advanced, dataset_sha256, lineage_parent, check_cancel):
