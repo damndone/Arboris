@@ -7,8 +7,8 @@
   },
   "versions": {
     "v1.9.0": {
-      "net_growth_bytes": 6291456,
-      "reason": "v1.9.1 (baseline v1.9.0): 5.71 MiB net, of which 5.63 MiB predates 2026-11-02. Largest additions are the devline event stream (formal FMS record, not editable) and the candidate-round and performance evaluation documents. Approved by the user 2026-11-02 for this version only, with a 6 MiB cap; the default 5 MiB applies again from the v1.9.1 baseline."
+      "net_growth_bytes": 7340032,
+      "reason": "v1.9.1 (baseline v1.9.0): 6.04 MiB net on 2026-11-03 after merging the native-math and agent-pipeline speedup branches. Largest additions are the devline event stream (formal FMS record, not editable) and the candidate-round, performance and refusal-audit evaluation documents; compressed in git the whole version's new history is about 11 MiB. Approved by the user 2026-11-02 at 6 MiB and raised by the user 2026-11-03 to 7 MiB, for this version only; the default 5 MiB applies again from the v1.9.1 baseline."
     }
   }
 }
