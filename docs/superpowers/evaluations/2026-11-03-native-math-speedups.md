@@ -121,4 +121,4 @@
 
 ## 7. 完整测试集
 
-提交时完整测试集仍在后台运行（日志 `local/perf-evidence/native-math-20261103/full-suite-7bfdd40b.log`），结果未核对。
+`7bfdd40b` 上 11489 通过、1 失败、73 跳过、1 xfail，用时 14 分 49 秒（日志 `local/perf-evidence/native-math-20261103/full-suite-7bfdd40b.log`）。失败的是 `test_agent_eval_nvidia_guard.py::test_cli_rejects_tasks_outside_authorized_frozen_scope[qrdata40-external-blade_fake]`，在基线 `33f60afb` 上同样失败，与本次改动无关。
