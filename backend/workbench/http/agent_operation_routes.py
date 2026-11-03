@@ -395,7 +395,7 @@ def _tell_agent_finished_outcomes(root: Path, session_id: str) -> None:
 
     try:
         repository, _events, _metadata = _get_session(root, session_id)
-        pending = unfinished_outcomes(repository.get_branch(session_id))
+        pending = unfinished_outcomes(repository.get_branch(session_id, payload_entry_types=frozenset({"custom_message"})))
     except (WorkbenchAPIError, KeyError, OSError, ValueError):
         return
     if not pending:

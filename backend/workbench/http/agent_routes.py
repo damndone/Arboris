@@ -187,6 +187,7 @@ from .agent_session_routes import (
     pin_agent_chapter,
     unpin_agent_chapter,
     get_agent_session,
+    require_agent_session,
     get_agent_audit_export,
     get_agent_proposals,
     get_agent_session_projection,

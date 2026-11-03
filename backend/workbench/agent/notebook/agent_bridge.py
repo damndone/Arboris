@@ -47,7 +47,7 @@ def publish_option(service, orchestrator, *, session_id, notebook_id, revision):
 
 
 def find_binding(repository, proposal):
-    for entry in reversed(repository.get_branch(proposal.session_id)):
+    for entry in reversed(repository.get_branch(proposal.session_id, payload_entry_types=frozenset({"custom_message"}))):
         payload = entry.payload
         if (entry.entry_type == "custom_message" and payload.get("message_type") == "notebook_operation_binding"
                 and payload.get("proposal_id") == proposal.proposal_id):

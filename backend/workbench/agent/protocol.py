@@ -216,7 +216,7 @@ def ensure_standing_message(repository, session_id, *, name, content, message_ty
     """Publish the current identity/protocol without rewriting its audit history."""
     if len(content) > 128_000:
         raise ValueError("Agent standing message exceeds its context budget")
-    for entry in reversed(repository.get_branch(session_id)):
+    for entry in reversed(repository.get_branch(session_id, payload_entry_types=frozenset({"custom_message"}))):
         if entry.entry_type != "custom_message":
             continue
         payload = entry.payload

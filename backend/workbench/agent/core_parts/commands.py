@@ -38,7 +38,7 @@ class CommandMixin:
         return await self._command(None, budget=budget, tool_context=tool_context, continuation=True)
 
     def _last_person_text(self):
-        for entry in reversed(self.repository.get_branch(self.session_id)):
+        for entry in reversed(self.repository.get_branch(self.session_id, payload_entry_types=frozenset({"message"}))):
             if entry.entry_type == "message" and entry.payload.get("role") == "user":
                 return entry.payload.get("content")
         return None
