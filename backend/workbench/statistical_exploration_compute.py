@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 from typing import Any, Mapping
+import numpy as np
 import pandas as pd
 from .statistical_exploration_spec import (
     ExplorationSpec,
@@ -352,19 +353,40 @@ def _quantile_method(options: Mapping[str, Any]) -> str:
     return STATA_QUANTILE_METHOD
 
 
+def _sorted_floats(series: pd.Series) -> np.ndarray | list[float]:
+    """The column's nonmissing values as floats in ``sorted()`` order.
+
+    ``summarize, detail`` sorted the whole column as Python floats once per
+    percentile: 27 sorts of 1,000,000 values, 3 of 3.2 s. A stable NumPy sort
+    uses the same ``<`` and keeps equal values in input order, so the sequence
+    is the same, -0.0 and 0.0 included. Other dtypes and NaN keep the old sort.
+    """
+    complete = series.dropna()
+    if getattr(complete.dtype, "kind", None) not in ("b", "i", "u", "f"):
+        return sorted(float(value) for value in complete.tolist())
+    values = complete.to_numpy(dtype=float)
+    if np.isnan(values).any():
+        return sorted(float(value) for value in complete.tolist())
+    negative_zero = bool(np.any((values == 0.0) & np.signbit(values)))
+    return np.sort(values, kind="stable" if negative_zero else "quicksort")
+
+
 def _stata_percentile(series: pd.Series, percentile: float) -> float | None:
-    values = sorted(float(value) for value in series.dropna().tolist())
-    if not values:
+    return _percentile_of_sorted(_sorted_floats(series), percentile)
+
+
+def _percentile_of_sorted(values: np.ndarray | list[float], percentile: float) -> float | None:
+    if len(values) == 0:
         return None
     if percentile <= 0:
-        return values[0]
+        return float(values[0])
     if percentile >= 100:
-        return values[-1]
+        return float(values[-1])
     position = len(values) * float(percentile) / 100.0
     if math.isclose(position, round(position), rel_tol=0.0, abs_tol=1e-12):
         index = int(round(position))
-        return (values[index - 1] + values[index]) / 2.0
-    return values[math.ceil(position) - 1]
+        return (float(values[index - 1]) + float(values[index])) / 2.0
+    return float(values[math.ceil(position) - 1])
 
 
 def _detail_variables(
@@ -378,6 +400,7 @@ def _detail_variables(
     details: dict[str, dict[str, Any]] = {}
     for column, summary in _summary_variables(frame, tuple(columns)).items():
         series = frame[column].dropna().astype(float)
+        ordered = _sorted_floats(series)
         details[column] = {
             **summary,
             **_stata_moments(series),
@@ -385,7 +408,7 @@ def _detail_variables(
             "largest": [_safe_number(value) for value in series.nlargest(4).sort_values().tolist()],
             "quantile_method": quantile_method,
             "percentiles": {
-                f"p{percentile}": _safe_number(_stata_percentile(series, percentile))
+                f"p{percentile}": _safe_number(_percentile_of_sorted(ordered, percentile))
                 for percentile in percentiles
             },
         }

@@ -3,13 +3,14 @@
 //! Callers validate arguments; a panic becomes a nonzero status, never an unwind into C.
 mod numpy_rng;
 mod numpy_sum;
+mod python_sum;
 
 use numpy_rng::Rng;
 use std::panic::catch_unwind;
 use std::slice;
 use std::thread;
 
-pub const ABI_VERSION: i32 = 1;
+pub const ABI_VERSION: i32 = 2;
 const MAX_THREADS: usize = 8;
 
 #[no_mangle]
@@ -264,5 +265,17 @@ pub unsafe extern "C" fn arboris_ph_sweep(x: *const f64, n: usize, p: usize, wei
                 }
             }
         }
+    }))
+}
+
+/// `sum(map(float, values))` as CPython computes it, into `out`.
+///
+/// # Safety
+/// `values` holds `n` doubles and `out` one; `n` is at least 1.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_python_sum(values: *const f64, n: usize, out: *mut f64) -> i32 {
+    let values = slice::from_raw_parts(values, n);
+    guarded(std::panic::AssertUnwindSafe(|| {
+        *out = python_sum::sum(values);
     }))
 }

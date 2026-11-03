@@ -32,7 +32,7 @@ def _doubles(array):
 def _open(path):
     library = ctypes.CDLL(str(path))
     library.arboris_kernels_abi.restype = ctypes.c_int32
-    if library.arboris_kernels_abi() != 1:
+    if library.arboris_kernels_abi() != 2:
         raise RuntimeError('native kernels ABI mismatch; rebuild with native/kernels/build.py')
     library.arboris_bootstrap.argtypes = [_DOUBLE, _SIZE, _U64, _SIZE, ctypes.c_int32, _DOUBLE]
     library.arboris_permutation.argtypes = [_DOUBLE, _SIZE, _SIZE, _U64, _SIZE, ctypes.c_int32, _DOUBLE]
@@ -40,8 +40,9 @@ def _open(path):
     library.arboris_lloyd_step.argtypes = [_DOUBLE, _SIZE, _SIZE, _DOUBLE, _SIZE, _I64, _DOUBLE]
     library.arboris_ph_sweep.argtypes = [_DOUBLE, _SIZE, _SIZE, _DOUBLE, _DOUBLE, _I64,
                                          ctypes.POINTER(ctypes.c_uint8), _DOUBLE, _DOUBLE]
+    library.arboris_python_sum.argtypes = [_DOUBLE, _SIZE, _DOUBLE]
     for function in (library.arboris_bootstrap, library.arboris_permutation, library.arboris_min_distances,
-                     library.arboris_lloyd_step, library.arboris_ph_sweep):
+                     library.arboris_lloyd_step, library.arboris_ph_sweep, library.arboris_python_sum):
         function.restype = ctypes.c_int32
     return library
 
@@ -92,6 +93,12 @@ def _library_ph_sweep(library, x, weights, g, rows, event):
     return score, information
 
 
+def _library_python_sum(library, values):
+    out = np.empty(1)
+    _checked(library.arboris_python_sum(_doubles(values), len(values), _doubles(out)))
+    return float(out[0])
+
+
 def _same(left, right):
     return np.asarray(left, dtype=float).tobytes() == np.asarray(right, dtype=float).tobytes()
 
@@ -128,6 +135,11 @@ def _agrees_with_reference(library) -> bool:
         score, information = _library_ph_sweep(library, x, weights, g, order, event)
         expected = _reference_ph_sweep(x, weights, g, order, event)
         if not _same(score, expected[0]) or not _same(information, expected[1]):
+            return False
+    cancelling = np.concatenate([rng.normal(size=500) * 1e16, rng.normal(size=500), -rng.normal(size=500) * 1e16])
+    for values in (rng.normal(size=1001), cancelling, np.array([-0.0, -0.0]), np.array([1e308, 1e308, -1.0]),
+                   np.array([np.inf, 1.0, -np.inf]), np.array([2.5])):
+        if not _same(_library_python_sum(library, values), sum(map(float, values))):
             return False
     return True
 
@@ -200,6 +212,15 @@ def ph_sweep(x, weights, g, rows, event):
     if library is None:
         return None
     return _library_ph_sweep(library, np.ascontiguousarray(x, dtype=float), weights, g, rows, event)
+
+
+def python_sum(values):
+    """``sum(map(float, values))`` of a nonempty 1-D float64 array, or None for the Python path."""
+    library = _library()
+    if (library is None or type(values) is not np.ndarray or values.dtype != np.float64
+            or values.ndim != 1 or values.size == 0):
+        return None
+    return _library_python_sum(library, np.ascontiguousarray(values))
 
 
 def min_distances(values, centers):
