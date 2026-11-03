@@ -139,6 +139,15 @@ Reshape the current dataset with an explicitly declared direction. Example spec:
 | `var_name` |  | Output variable-name column for wide_to_long. |
 | `value_name` |  | Output value column for wide_to_long. |
 
+## `data.row_index`
+
+Add a column holding each row's position in the dataset's current order (1, 2, ..., n). When the rows are already in time order and the data has no time column, use it as the time column of a time-series operation, and say in the answer that row order was taken as time. Example spec: {"output": "period"}
+
+| Field | Required | Meaning |
+|---|---|---|
+| `output` | yes | Name of the new position column; must not exist yet. |
+| `start` |  | Optional integer position of the first row (default 1). |
+
 ## `data.subset`
 
 Subset rows and columns with closed comparison operators. Example spec: {"columns": ["id", "age"], "filters": [{"column": "age", "op": "between", "value": [25, 55]}]}
@@ -589,6 +598,16 @@ Multivariate method (typed adapter).
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method; each is checked against the method's contract. |
+
+## `network.centrality`
+
+Node centrality of one unweighted network: degree, closeness (1 / sum of shortest-path lengths, plus normalized forms), betweenness and, undirected, eigenvector. Input is an adjacency matrix (column_bindings.matrix_columns in row order, optional label_column naming each row's node) or an edge list (source_column, target_column); options.input_form says which, options.nodes limits the reported nodes.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `nonparametric.friedman`
 

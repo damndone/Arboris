@@ -580,6 +580,29 @@ def _execute_lag(
     return result
 
 
+
+def _execute_row_index(
+    left: pd.DataFrame,
+    parameters: Mapping[str, Any],
+    right: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    """Each row's position in the dataset's current order, 1..n (or from ``start``).
+
+    QRData 222 and 239 asked for Granger tests on a series with no time column; the
+    rows are in time order, and the time-series operations need that order as a column.
+    """
+    parameters = dict(parameters)
+    _reject_unknown_parameters(parameters, {"output", "start"}, "row_index")
+    output = _require_non_empty_string(parameters.get("output"), "row_index.output")
+    start = parameters.get("start", 1)
+    if type(start) is not int:
+        raise DataColumnCastValidationError("row_index.start must be an integer")
+    if output in left.columns:
+        raise DataColumnCastValidationError(f"row_index.output already exists: {output}")
+    result = left.copy()
+    result[output] = range(start, start + len(result))
+    return result
+
 def _execute_data_transform(
     left: pd.DataFrame,
     spec: DataTransformSpecV1,

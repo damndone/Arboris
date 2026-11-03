@@ -183,6 +183,16 @@ def _live_declarations() -> tuple[dict[str, Any], ...]:
             "dataset_kind": "prepared_data",
             "accepted_dataset_kinds": ("derived_data", "prepared_data"),
         })
+    from .network_capability import SUMMARY as NETWORK_SUMMARY
+
+    declarations.append({
+        "operation_id": "network.centrality",
+        "kind": "network_analysis",
+        "summary": NETWORK_SUMMARY,
+        "adapter_key": "network",
+        "produces_dataset": False,
+        "accepted_dataset_kinds": ("derived_data", "prepared_data"),
+    })
     model_entries = list(manifest["model_types"])
     model_entry_keys = {str(entry.get("key")) for entry in model_entries}
     for pack in BUILTIN_PACK_DECLARATIONS:

@@ -446,7 +446,7 @@ def _close_open_brackets(text: str) -> str | None:
 
 def _json_text_problem(text: str) -> dict[str, Any]:
     """Where JSON text breaks, so a model can correct it instead of resending it blind."""
-    _, mismatch = _bracket_scan(text)
+    open_brackets, mismatch = _bracket_scan(text)
     position = mismatch
     if position is None:
         try:
@@ -454,7 +454,11 @@ def _json_text_problem(text: str) -> dict[str, Any]:
             return {}
         except ValueError as exc:
             position = getattr(exc, "pos", 0)
-    return {"text_breaks_at": position, "text_before_break": text[max(0, position - 40):position + 1]}
+    problem = {"text_breaks_at": position, "text_before_break": text[max(0, position - 40):position + 1]}
+    if mismatch is not None and open_brackets:
+        problem["text_expected_close"] = "}" if open_brackets[-1] == "{" else "]"
+        problem["text_found"] = text[mismatch]
+    return problem
 
 
 def _strict_json(text: str) -> Any:
@@ -1013,8 +1017,15 @@ class ToolRegistry:
                                         "not convert an object to string. Use an object at arguments.changes; see "
                                         "inspect_operation_contract.")
                                 where = f"changes: broken JSON at char {problem['text_breaks_at']}"
-                                near = f"{where} near {problem['text_before_break'][-12:]!r}. {rest}"
-                                detail["message"] = near if len(near) <= MAX_VALIDATION_MESSAGE_CHARS else f"{where}. {rest}"
+                                if "text_expected_close" in problem:
+                                    unclosed = "object" if problem["text_expected_close"] == "}" else "array"
+                                    where += (f": {problem['text_found']!r} comes before the {unclosed} opened last "
+                                              f"is closed; write {problem['text_expected_close']!r} first")
+                                short_rest = "Use an object at arguments.changes; the operation was not executed."
+                                candidates = (f"{where} near {problem['text_before_break'][-12:]!r}. {rest}",
+                                              f"{where}. {rest}", f"{where}. {short_rest}")
+                                detail["message"] = next((text for text in candidates
+                                                          if len(text) <= MAX_VALIDATION_MESSAGE_CHARS), candidates[-1])
             envelope = _operation_envelope_example(definition.input_schema, arguments)
             if envelope is not None:
                 example, patch = envelope

@@ -916,6 +916,18 @@ def _validate_result(operation_id: str, result: Mapping[str, Any]) -> None:
         raise WorkflowCapabilityAdapterError(f"{operation_id} result is not JSON-safe: {exc}") from exc
 
 
+def _validate_network_request(operation_id: str, request: Mapping[str, Any]) -> dict[str, Any]:
+    from .network_capability import validate_network_request
+
+    return validate_network_request(operation_id, request, _validate_common_request, WorkflowCapabilityAdapterError)
+
+
+def _execute_network(frame: pd.DataFrame, request: Mapping[str, Any]) -> WorkflowCapabilityExecution:
+    from .network_capability import execute_network_request
+
+    return WorkflowCapabilityExecution(payload=execute_network_request(frame, request, WorkflowCapabilityAdapterError))
+
+
 _ADAPTERS: dict[str, WorkflowCapabilityAdapter] = {
     "statistical_test": WorkflowCapabilityAdapter(
         "statistical_test", _validate_statistical_request, _execute_statistical, _validate_result
@@ -937,6 +949,9 @@ _ADAPTERS: dict[str, WorkflowCapabilityAdapter] = {
     ),
     "arma_garch": WorkflowCapabilityAdapter(
         "arma_garch", _validate_time_series_request, _execute_arma_garch, _validate_result
+    ),
+    "network": WorkflowCapabilityAdapter(
+        "network", _validate_network_request, _execute_network, _validate_result
     ),
 }
 
@@ -1082,6 +1097,8 @@ def _adapter_key_for_operation(operation_id: str) -> str:
         return "imputation"
     if operation_id == "model.auto":
         return "auto_model"
+    if operation_id.startswith("network."):
+        return "network"
     if operation_id.startswith("model.time_series."):
         return operation_id.removeprefix("model.time_series.")
     raise WorkflowCapabilityAdapterError(
@@ -1114,6 +1131,10 @@ def _declared_request_properties(operation_id: str, field_name: str) -> set[str]
 def workflow_capability_request_schema(adapter_key: str, *, operation_id: str | None = None) -> dict[str, Any]:
     """Return the adapter declaration used by Agent and workflow schemas."""
 
+    if adapter_key == "network":
+        from .network_capability import REQUEST_SCHEMA
+
+        return deepcopy(REQUEST_SCHEMA)
     try:
         schema = deepcopy(_ADAPTER_REQUEST_SCHEMAS[adapter_key])
         if adapter_key == "statistical_test":

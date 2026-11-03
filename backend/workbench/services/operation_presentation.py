@@ -59,6 +59,7 @@ PRESENTATION: Mapping[str, Presentation] = {
     "data.reshape": P("prepare", "Reshape wide or long", "Turn columns into rows or rows into columns."),
     "data.tsset": P("prepare", "Set the time index", "Declare the time or panel-time index and sort by it."),
     "data.lag": P("prepare", "Create lags", "Add lagged copies of columns along the time index."),
+    "data.row_index": P("prepare", "Number the rows", "Add each row's position in the current order, for data already in time order."),
     "data.feature_recipe": P("prepare", "Create a feature", "Derive a new column from a registered recipe."),
     "statistical.derive_numeric": P("prepare", "Derive a numeric column", "Natural log of a column, or the product of two."),
     "statistical.derive_boolean": P("prepare", "Derive group indicators", "Flag rows above or below percentile thresholds."),
@@ -67,6 +68,7 @@ PRESENTATION: Mapping[str, Presentation] = {
     "statistical.derived_group_summarize": P("explore", "Summarize by derived group", "Describe columns within each derived group."),
     "nonparametric.robust_summary": P("explore", "Robust summary", "Median, trimmed and winsorized means for skewed data."),
     "missingness.profile": P("explore", "Missing-data profile", "Where values are missing and how patterns co-occur."),
+    "network.centrality": P("explore", "Network centrality", "Degree, closeness, betweenness and eigenvector centrality of each node."),
     # Compare & test
     "test.t_tests": P("test", "t-test (two groups)", "Welch two-sample t-test of a numeric outcome across two groups."),
     "test.anova": P("test", "One-way ANOVA", "Compare a numeric outcome across three or more groups."),

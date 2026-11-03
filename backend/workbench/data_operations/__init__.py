@@ -93,6 +93,7 @@ from .transforms import (  # noqa: F401
     _execute_fill_missing,
     _execute_tsset,
     _execute_lag,
+    _execute_row_index,
     _execute_data_transform,
     preview_data_transform,
     apply_data_transform,

@@ -51,6 +51,7 @@ _EXACT: Mapping[str, str] = {
     "statistical.derive_numeric": "data_change",
     "nonparametric.robust_summary": "descriptive",
     "missingness.profile": "descriptive",
+    "network.centrality": "descriptive",
     "time_series.acf": "descriptive",
     "time_series.pacf": "descriptive",
     "survival.kaplan_meier": "descriptive",

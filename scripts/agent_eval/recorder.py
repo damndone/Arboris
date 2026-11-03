@@ -20,6 +20,7 @@ import gzip
 import hashlib
 import asyncio
 import json
+import re
 import threading
 import time
 from contextlib import contextmanager
@@ -80,19 +81,63 @@ def _usage_from_json(raw: bytes) -> dict[str, Any] | None:
     return payload.get("usage") if isinstance(payload, dict) else None
 
 
+#: Identifiers a replayed task mints afresh, one pattern per kind: run ids, operation records,
+#: context fingerprints, artifact ids.
+_MINTED_ID_KINDS = (
+    re.compile(r"\d{8}_\d{6}_\d{6}_[0-9a-f]{8}"),
+    re.compile(r"oprec_[0-9a-f]{24}"),
+    re.compile(r"nocv\d:[0-9a-f]{8}"),
+    re.compile(r"\b[a-z][a-z0-9_]*_[0-9a-f]{24}\b"),
+)
+
+
+def _minted_ids(kind: re.Pattern, value: Any) -> list[str]:
+    return list(dict.fromkeys(kind.findall(json.dumps(value, ensure_ascii=False))))
+
+
+class _MintedIdMap:
+    """Old -> new identifiers, learned by lining up the replayed request with the recorded one.
+
+    Message i of both requests is the same message when the run has not diverged; where both name
+    the same number of identifiers of one kind, the k-th old one is the k-th new one.
+    """
+
+    def __init__(self) -> None:
+        self.old_to_new: dict[str, str] = {}
+
+    def learn(self, recorded_request: Any, replayed_request: Any) -> None:
+        recorded = (recorded_request or {}).get("messages") or []
+        replayed = (replayed_request or {}).get("messages") or []
+        for old_message, new_message in zip(recorded, replayed):
+            for kind in _MINTED_ID_KINDS:
+                old_ids, new_ids = _minted_ids(kind, old_message), _minted_ids(kind, new_message)
+                if len(old_ids) == len(new_ids):
+                    for old, new in zip(old_ids, new_ids):
+                        if old != new:
+                            self.old_to_new.setdefault(old, new)
+
+    def rewrite(self, text: str) -> str:
+        for kind in _MINTED_ID_KINDS:
+            text = kind.sub(lambda match: self.old_to_new.get(match.group(0), match.group(0)), text)
+        return text
+
+
 class _Tape:
-    def __init__(self, path: Path, mode: str) -> None:
+    def __init__(self, path: Path, mode: str, *, answered_only: bool = False) -> None:
         self.path = path
         self.mode = mode
         self.lock = threading.Lock()
         self.context: dict[str, Any] = {}
         self.queue: list[dict[str, Any]] = []
         self.mismatches = 0
+        self.minted_ids = _MintedIdMap()
         if mode == "replay":
             compacted = path.with_name(path.name + ".gz")  # scripts/agent_eval/compact_rounds.py
             text = (gzip.decompress(compacted.read_bytes()).decode("utf-8")
                     if not path.exists() and compacted.exists() else path.read_text(encoding="utf-8"))
             self.queue = [json.loads(line) for line in text.splitlines() if line.strip()]
+            if answered_only:
+                self.queue = [record for record in self.queue if record.get("status") == 200]
 
     def write(self, record: dict[str, Any]) -> None:
         with self.lock, self.path.open("a", encoding="utf-8") as handle:
@@ -130,7 +175,11 @@ class _RecordingTransport(httpx.AsyncBaseTransport):
         digest = _body_hash(body)
         if self.tape.mode == "replay":
             record = self.tape.take(digest)
-            raw = record["response_raw"].encode("utf-8")
+            try:
+                self.tape.minted_ids.learn(record.get("request"), json.loads(body))
+            except ValueError:
+                pass
+            raw = self.tape.minted_ids.rewrite(record["response_raw"]).encode("utf-8")
             return httpx.Response(record["status"], headers={"content-type": record["content_type"]}, content=raw)
         if hasattr(self.budget, "wait_for_request_slot"):
             await self.budget.wait_for_request_slot()
@@ -293,15 +342,19 @@ class _TeeStream(httpx.AsyncByteStream):
 
 
 @contextmanager
-def provider_tape(path: Path, *, mode: str = "record", budget=None) -> Iterator[_Tape]:
-    """Install the recording (or replaying) transport for the provider client."""
+def provider_tape(path: Path, *, mode: str = "record", budget=None, answered_only: bool = False) -> Iterator[_Tape]:
+    """Install the recording (or replaying) transport for the provider client.
+
+    ``answered_only`` replays only the exchanges the provider answered (HTTP 200): the
+    product's own retries of 429s and dropped streams are not part of what the model said.
+    """
 
     from workbench.llm import client as llm_client
 
     if mode not in {"record", "replay"}:
         raise ValueError("mode must be record or replay")
     path.parent.mkdir(parents=True, exist_ok=True)
-    tape = _Tape(path, mode)
+    tape = _Tape(path, mode, answered_only=answered_only)
     original = llm_client._async_client_factory
 
     def factory(config):

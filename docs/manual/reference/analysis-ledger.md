@@ -22,6 +22,7 @@ Every executed step is recorded in `workbench/analysis_ledger.jsonl` under one c
 | `model.quadratic_stationary_point` | `inferential` |
 | `model.white_test` | `inferential` |
 | `multivariate.cronbach_alpha` | `descriptive` |
+| `network.centrality` | `descriptive` |
 | `nonparametric.robust_summary` | `descriptive` |
 | `roc.calibration` | `descriptive` |
 | `roc.curve` | `descriptive` |

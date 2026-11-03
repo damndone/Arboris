@@ -38,7 +38,8 @@ def test_a_refusal_reaches_the_model_with_where_the_text_breaks():
 
 def test_a_refusal_says_where_the_text_breaks():
     problem = tools_module._json_text_problem('{"steps": [{"a": 1}}]}')
-    assert problem == {"text_breaks_at": 19, "text_before_break": '{"steps": [{"a": 1}}'}
+    assert problem == {"text_breaks_at": 19, "text_before_break": '{"steps": [{"a": 1}}',
+                       "text_expected_close": "]", "text_found": "}"}
 
 
 @pytest.mark.parametrize("scope,given,expected", [

@@ -79,6 +79,15 @@ def _hold_machine_awake() -> None:
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def _taped_replies(round_folder: Path, task_name: str) -> Path:
+    """The tape of `task_name` in an earlier round, skipping attempts set aside as stopped."""
+    found = sorted(path for path in round_folder.rglob(f"tasks/{task_name}/provider_tape.jsonl*")
+                   if "attempt0" not in str(path))
+    if len(found) != 1:
+        raise RuntimeError(f"replay: expected one tape for {task_name} under {round_folder}, found {len(found)}")
+    return found[0].with_suffix("") if found[0].suffix == ".gz" else found[0]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, required=True)
@@ -121,6 +130,9 @@ def main() -> int:
                         help="explicit task-only failure for partial-output SSE EOF without finish/DONE/usage; never retry")
     parser.add_argument("--allow-low-space-this-round", action="store_true",
                         help="explicit user-authorized storage exception; never releases financial stops")
+    parser.add_argument("--replay-round", type=Path,
+                        help="replay the answered model replies taped in this earlier round folder, task by task: "
+                             "the current code judges the same calls, with no provider request")
     args = parser.parse_args()
     _hold_machine_awake()
     if sum(item is not None for item in (args.round_budget_cny, args.free_route_ledger, args.nvidia_free_ledger)) > 1:
@@ -322,11 +334,22 @@ def main() -> int:
                 record["project_root"] = str(project.root)
                 policy = Policy(max_nudges=args.max_nudges, max_wall_s=args.max_wall_s, language=task.language,
                                 mode=args.mode, transport=args.transport)
-                with provider_tape(directory / "provider_tape.jsonl", budget=budget) as tape:
+                if args.replay_round is not None:
+                    taped = _taped_replies(args.replay_round, name)
+                    record["replay_of"] = str(taped)
+                    tape_scope = provider_tape(taped, mode="replay", answered_only=True)
+                else:
+                    tape_scope = provider_tape(directory / "provider_tape.jsonl", budget=budget)
+                with tape_scope as tape:
                     tape.context = {"task": name}
-                    record["conversation"] = run_conversation(client, project.root, run_id, task.prompt, policy,
-                        focus_node='stage:cleaned' if external else 'model:ols_1',
-                        progress_path=directory / "conversation-progress.json")
+                    try:
+                        record["conversation"] = run_conversation(client, project.root, run_id, task.prompt, policy,
+                            focus_node='stage:cleaned' if external else 'model:ols_1',
+                            progress_path=directory / "conversation-progress.json")
+                    finally:
+                        if args.replay_round is not None:
+                            record["replay"] = {"request_mismatches": tape.mismatches,
+                                                "replies_left_unused": len(tape.queue)}
                 record["status"] = "ran"
             except TaskStop as exc:
                 # An explicitly permitted interruption/incomplete reply ends only this task.
@@ -351,6 +374,11 @@ def main() -> int:
                 if "fixture run" in str(exc) and "ended" in str(exc):
                     record["status"] = "unreachable"
                     record["error"] = f"{type(exc).__name__}: {exc}"
+                elif str(exc).startswith("replay: no recorded response left"):
+                    record["status"] = "replay_exhausted"
+                    progress = directory / "conversation-progress.json"
+                    if progress.exists():
+                        record["conversation"] = json.loads(progress.read_text())
                 else:
                     record["status"] = "harness_error"
                     record["error"] = f"{type(exc).__name__}: {exc}"

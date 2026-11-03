@@ -132,7 +132,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `resample.smote` | Resample prediction-training data with SMOTE. |
 | `resample.undersample` | Resample prediction-training data with Undersample. |
 
-## Operations (36)
+## Operations (37)
 
 | Id | What it does |
 |---|---|
@@ -149,6 +149,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `data.recode` | Recode one variable into a NEW variable by ordered rules (SPSS RECODE INTO): single values, closed numeric ranges {low, high}, "missing", and a final "else". First matching rule wins; to: a code, null (missing) or "copy". Values no rule covers are refused unless an else rule exists. Example spec: {"column": "age", "output": "age_group", "rules": [{"from": {"high": 39, "low": 18}, "to": 1}, {"from": {"high": 120, "low": 40}, "to": 2}, {"from": "missing", "to": 9}]} |
 | `data.rename` | Rename existing columns with collision-checked mapping. Example spec: {"mapping": {"inc": "income"}} |
 | `data.reshape` | Reshape the current dataset with an explicitly declared direction. Example spec: {"direction": "wide_to_long", "id_columns": ["id"], "value_columns": ["y2020", "y2021"], "value_name": "income", "var_name": "year"} |
+| `data.row_index` | Add a column holding each row's position in the dataset's current order (1, 2, ..., n). When the rows are already in time order and the data has no time column, use it as the time column of a time-series operation, and say in the answer that row order was taken as time. Example spec: {"output": "period"} |
 | `data.subset` | Subset rows and columns with closed comparison operators. Example spec: {"columns": ["id", "age"], "filters": [{"column": "age", "op": "between", "value": [25, 55]}]} |
 | `data.tsset` | Declare and stably order a time or panel-time index. Example spec: {"frequency": "Y", "time_column": "year"} |
 | `external.query` | Send reviewed query arguments to an admitted endpoint; never send data automatically. |
@@ -178,4 +179,10 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | Id | What it does |
 |---|---|
 | `model.auto` | Pick the best model automatically based on y type. |
+
+## network_analysis (1)
+
+| Id | What it does |
+|---|---|
+| `network.centrality` | Node centrality of one unweighted network: degree, closeness (1 / sum of shortest-path lengths, plus normalized forms), betweenness and, undirected, eigenvector. Input is an adjacency matrix (column_bindings.matrix_columns in row order, optional label_column naming each row's node) or an edge list (source_column, target_column); options.input_form says which, options.nodes limits the reported nodes. |
 

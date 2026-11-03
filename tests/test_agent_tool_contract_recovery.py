@@ -141,6 +141,21 @@ def test_ambiguous_or_incomplete_requests_never_get_an_envelope_correction(fault
     assert arguments == original
 
 
+
+def test_a_step_closed_with_the_wrong_bracket_is_named_with_the_bracket_to_write():
+    """QRData 352 (08cfac50 round): `"depends_on": ["x"]]}` three times; the step object was never closed."""
+    registry, _, calls = _registry()
+    arguments = _request()
+    arguments["changes"] = '{"steps": [{"step_id": "fit", "operation_id": "model.genesis", "spec": {}, "depends_on": ["prep"]]}}'
+
+    refused = _execute(registry, arguments)
+
+    assert not refused.ok and not calls
+    detail = next(d for d in refused.error_details if d["path"] == "changes")
+    assert "']' comes before the object opened last is closed; write '}' first" in detail["message"]
+    assert len(detail["message"]) <= MAX_VALIDATION_MESSAGE_CHARS
+    assert "operation was not executed" in detail["message"]
+
 def test_run_operation_description_names_the_outer_evidence_position():
     registry = build_chain_tool_registry(context_tools=(),
         proposal_tool_schema=OperationRegistry().proposal_tool_schema,
@@ -150,6 +165,7 @@ def test_run_operation_description_names_the_outer_evidence_position():
     assert all(field in description for field in ("evidence_refs", "expected_effect", "risks", "changes"))
     assert "top-level" in description and "inspected" in description
     assert "changes must be a JSON object" in description
+    assert "expected_artifacts) go on that step in changes.steps, never on changes itself" in description
     assert "never a JSON-encoded string" in description
 
 
@@ -311,6 +327,10 @@ def test_a_test_familys_own_data_checks_run_before_the_person_is_asked(tmp_path)
         with pytest.raises(OperationValidationError, match=r"group_order must list the two groups \['fish oil', 'placebo'\]"):
             proposals._preflight_pack_steps(plan(group_column="arm", group_order=["fish", "placebo"]))
         proposals._preflight_pack_steps(plan(group_order=["row 2", "row 1"]))
+        # QRData 079 (08cfac50 replay): input_mode omitted is filled as compilation fills it, not refused.
+        omitted = plan(group_order=["row 2", "row 1"])
+        del omitted["changes"]["steps"][0]["spec"]["input_mode"]
+        proposals._preflight_pack_steps(omitted)
         proposals._preflight_pack_steps(plan(group_column="arm", group_order=["placebo", "fish oil"]))
         proposals._preflight_pack_steps(plan())
         # A family with no preflight, and a step reading another step's output, are checked when they run.

@@ -120,8 +120,10 @@ class OrchestrationProposals:
         frame = self._proposal_source_frame(target)
         if frame is None:
             return
+        from .workflow_contract_parts.graph import _with_single_values
+
         for step in checked:
-            spec = step["spec"]
+            spec = _with_single_values(step["operation_id"], step["spec"])
             request = {"operation_id": step["operation_id"], "input_mode": spec.get("input_mode"),
                        "column_bindings": spec.get("column_bindings"), "options": spec.get("options")}
             try:
