@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from typing import Any
 from ...artifacts import read_json
 from ..bounds import _bounded_label, _bounded_labels, _public_positive_int, _public_stat_number
+from .identification import _identification_fields, _omitted_terms
 from .summaries_public_values import (
     _MAX_GROUPS_PROJECTED,
 )
@@ -113,6 +114,7 @@ def _bounded_persisted_model_facts(
                     "ci_lower": _public_stat_number(coefficient.get("ci_lower")),
                     "ci_upper": _public_stat_number(coefficient.get("ci_upper")),
                     **_pooled_coefficient_fields(coefficient),
+                    **_identification_fields(result, term, coefficient),
                 }
             )
         projected.append(
@@ -132,6 +134,7 @@ def _bounded_persisted_model_facts(
                 "multiple_imputation": _bounded_multiple_imputation(result),
                 "by_group": _bounded_by_group(result),
                 "coefficients": rows,
+                **({"omitted_terms": _omitted_terms(result)} if _omitted_terms(result) else {}),
             }
         )
     return projected

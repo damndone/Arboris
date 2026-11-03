@@ -9,6 +9,7 @@ from ..context_compiler import model_evidence_ref
 from .requests import (
     _MAX_PUBLIC_MODEL_PREDICTORS,
 )
+from .identification import _identification_fields, _omitted_terms
 from .summaries import (
     _bounded_by_group,
     _bounded_inference,
@@ -18,25 +19,6 @@ from .summaries import (
 )
 
 from ...services.lmm_coefficients import _lmm_published_results, _kernel_fixed_effects
-
-
-def _unidentified_note(coefficient: dict[str, Any]) -> dict[str, Any]:
-    """Flag a coefficient whose standard error is exactly zero.
-
-    The least-squares pseudo-inverse still returns a number for a term that is constant
-    on the analysis rows or an exact combination of the others: QRData 355 (6af0a0da
-    round) read such a term as an effect of 0.00 with standard error 0. The stored
-    result is unchanged; only the Agent's reading of it says what the number is.
-    """
-    std_error = coefficient.get("std_error")
-    if isinstance(std_error, bool) or not isinstance(std_error, (int, float)) or std_error != 0:
-        return {}
-    return {
-        "identified": False,
-        "note": ("standard error is exactly 0: this term is constant on the analysis rows or an exact "
-                 "combination of the other terms, so its estimate is not identified and is not an effect. "
-                 "Check how the column was built."),
-    }
 
 
 def _public_requested_model_coefficients(
@@ -77,7 +59,7 @@ def _public_requested_model_coefficients(
                     else None
                 ),
                 **_pooled_coefficient_fields(coefficient),
-                **_unidentified_note(coefficient),
+                **_identification_fields(result, term, coefficient),
             }
         )
 
@@ -146,6 +128,7 @@ def _public_requested_model_coefficients(
         "by_group": _bounded_by_group(result),
         "coefficients": public_coefficients,
         "missing_terms": missing_terms,
+        **({"omitted_terms": _omitted_terms(result)} if _omitted_terms(result) else {}),
         # When a requested term is absent, name the terms that do exist, so a
         # request for `region` can find C(Q('region'))[T.2] instead of guessing.
         **(

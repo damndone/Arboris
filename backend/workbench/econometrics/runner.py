@@ -19,7 +19,8 @@ import numpy as np
 import pandas as pd
 import statsmodels.formula.api as smf
 
-from .normalize import _json_safe_float, normalize_statsmodels_result
+from .collinearity import dependent_columns, unidentified_columns, whole_terms
+from .normalize import _json_safe_float, _public_term, normalize_statsmodels_result
 from .optional_deps import require_optional_dependency
 from .ols_contract import (
     _linearmodels_term,
@@ -78,6 +79,29 @@ def _refuse_oversized_dummies(frame: pd.DataFrame, x: list[str], categorical: se
             f"OLS_TOO_MANY_CATEGORY_LEVELS: these predictors would add {sum(levels.values())} indicator columns, above the "
             f"limit of {MAX_OLS_INDICATOR_COLUMNS}: {named}. Drop the column, group rare levels first, or absorb it as a panel fixed effect."
         )
+
+
+def _fit_ols_formula(formula: str, data: pd.DataFrame, weight_kind: str | None, weight_column: str | None) -> Any:
+    if weight_kind == "sampling":
+        # A sampling weight means "this row represents w population units", so
+        # the point estimate is weighted least squares -- the same arithmetic an
+        # analysis weight produces.  What differs is the variance (see run_ols).
+        sampling_weights = pd.to_numeric(data[weight_column], errors="coerce")
+        return smf.wls(formula=formula, data=data, weights=sampling_weights).fit()
+    if weight_kind == "analysis":
+        # An analysis weight stays weighted least squares: it rescales each
+        # row's contribution without claiming the row was observed more than
+        # once, so nobs remains the row count.
+        analysis_weights = pd.to_numeric(data[weight_column], errors="coerce")
+        if (analysis_weights == 1).all():
+            # Keep the unweighted numerical path byte-for-byte stable for the
+            # identity case while still exposing that the declared weight was
+            # validated and executed.
+            return smf.ols(formula=formula, data=data).fit()
+        return smf.wls(formula=formula, data=data, weights=analysis_weights).fit()
+    # Unweighted, or a frequency weight already executed by expanding the
+    # analysis rows.
+    return smf.ols(formula=formula, data=data).fit()
 
 
 def run_ols(
@@ -177,36 +201,39 @@ def run_ols(
     if weight_kind is not None:
         normalized_weights = {"kind": weight_kind, "column": weight_column, "executed": True}
     if weight_kind == "sampling":
-        # A sampling weight means "this row represents w population units", so
-        # the point estimate is weighted least squares -- the same arithmetic an
-        # analysis weight produces.  What differs is the variance, and that is
-        # not computed here: the design-variance engine owns it, because getting
-        # it right needs the strata and PSU structure this function never sees.
-        sampling_weights = pd.to_numeric(model_frame[weight_column], errors="coerce")
-        original = smf.wls(
-            formula=formula, data=model_frame, weights=sampling_weights
-        ).fit()
+        # The design-variance engine owns a sampling weight's variance, because
+        # getting it right needs the strata and PSU structure this function never sees.
         normalized_weights["variance_owner"] = "survey_design_engine"
-    elif weight_kind == "analysis":
-        # An analysis weight stays weighted least squares: it rescales each
-        # row's contribution without claiming the row was observed more than
-        # once, so nobs remains the row count.
-        analysis_weights = pd.to_numeric(model_frame[weight_column], errors="coerce")
-        if (analysis_weights == 1).all():
-            # Keep the unweighted numerical path byte-for-byte stable for the
-            # identity case while still exposing that the declared weight was
-            # validated and executed.
-            original = smf.ols(formula=formula, data=model_frame).fit()
-        else:
-            original = smf.wls(
-                formula=formula,
-                data=model_frame,
-                weights=analysis_weights,
-            ).fit()
-    else:
-        # Unweighted, or a frequency weight already executed by expanding the
-        # analysis rows above.
-        original = smf.ols(formula=formula, data=model_frame).fit()
+    original = _fit_ols_formula(formula, model_frame, weight_kind, weight_column)
+    omitted_terms, not_identified_terms = [], []
+    dependent = dependent_columns(original.model)
+    if dependent:
+        # Stata's rule: a term that adds nothing to the terms before it is
+        # omitted and the rest is fitted on the same rows, instead of printing
+        # pseudo-inverse numbers for terms the rows cannot identify.
+        column_by_term = {_formula_term(column, column in cat): column for column in x}
+        slices = original.model.data.design_info.term_name_slices
+        for term in whole_terms(original.model, dependent):
+            if term in column_by_term:
+                constant = np.ptp(original.model.exog[:, slices[term]], axis=0).max() == 0
+                omitted_terms.append({
+                    "variable": column_by_term[term],
+                    "term": _public_term(term),
+                    "reason": "zero_variance" if constant else "perfect_collinearity",
+                })
+        omitted = {entry["variable"] for entry in omitted_terms}
+        if omitted:
+            rows = original.model.data.row_labels
+            formula = _ols_formula(
+                y, [_formula_term(column, column in cat) for column in x if column not in omitted] or ["1"]
+            )
+            original = _fit_ols_formula(formula, model_frame.loc[rows], weight_kind, weight_column)
+    if dependent is None or dependent_columns(original.model):
+        # What is left is a set of category levels that other terms determine;
+        # Stata omits one level, which a formula term cannot, so every
+        # coefficient the rows cannot pin down is named instead.
+        names = list(original.model.exog_names)
+        not_identified_terms = [_public_term(names[index]) for index in unidentified_columns(original.model)]
     hac: dict[str, Any] | None = None
     if covariance == "clustered":
         row_labels = getattr(original.model.data, "row_labels", None)
@@ -241,6 +268,10 @@ def run_ols(
         model_type = "ols"
     result = normalize_statsmodels_result(fitted, model_id)
     result["model_type"] = model_type
+    if omitted_terms:
+        result["omitted_terms"] = omitted_terms
+    if not_identified_terms:
+        result["not_identified_terms"] = not_identified_terms
     result = _attach_ols_result_contract(
         result,
         fitted=fitted,
