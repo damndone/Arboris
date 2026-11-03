@@ -76,10 +76,27 @@ def gitignore_names_node_modules_without_a_trailing_slash(root: Path) -> Iterato
                             "so the symlinked node_modules in worktrees is not ignored")
 
 
+def ols_calls_pass_a_dataset_snapshot(root: Path) -> Iterator[Violation]:
+    for path in sorted((root / "backend").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", None)
+            if name == "run_ols" and not any(keyword.arg == "dataset_snapshot" for keyword in node.keywords):
+                yield Violation("ols-call-dataset-snapshot", _relative(path, root), node.lineno,
+                                "pass dataset_snapshot to run_ols: without it the fit fingerprints every cell of the "
+                                "whole frame, unused columns included")
+
+
 RULES: tuple[Rule, ...] = (
     Rule("ols-fit-through-omission",
          "QRData 355 (6af0a0da round): a constant column was reported as an effect of 0.00 with standard error 0",
          ols_fits_go_through_the_omission_path),
+    Rule("ols-call-dataset-snapshot",
+         "v1.9.1 memory scan: the Agent's post-estimation refit and the auto-to-OLS fallback hashed every cell; "
+         "1M rows with 30 unused columns added 1.6 GB and 31 s",
+         ols_calls_pass_a_dataset_snapshot),
     Rule("gitignore-node-modules-symlink",
          "v1.6.5: node_modules/ in .gitignore missed the worktree symlinks and one merge broke every worktree",
          gitignore_names_node_modules_without_a_trailing_slash),

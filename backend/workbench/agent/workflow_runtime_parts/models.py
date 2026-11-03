@@ -557,6 +557,7 @@ def _refit_completed_ols_branch(
             model_id="ols_1",
             cluster_col=cluster_col,
             covariance=covariance,
+            dataset_snapshot={"postestimation_refit_of_branch": str(branch.get("branch_id"))},
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise WorkflowExecutionError(

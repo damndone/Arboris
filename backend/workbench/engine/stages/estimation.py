@@ -535,6 +535,10 @@ class EstimationStage:
                     model_id="ols_1",
                     categorical_x=ctx.artifacts.get("_categorical_vars"),
                     weights=_ols_weight_spec(ctx),
+                    dataset_snapshot={
+                        "upload_sha256": ctx.artifacts.get("_upload_hash", ""),
+                        "model_input_artifact": ctx.data.artifact_id,
+                    },
                 )
             except ValueError as ols_exc:
                 # OLS fallback itself failed.

@@ -81,6 +81,15 @@ def _refuse_oversized_dummies(frame: pd.DataFrame, x: list[str], categorical: se
         )
 
 
+def _columns_the_fit_reads(frame: pd.DataFrame, y: str, x: list[str], *optional: str | None) -> list[str]:
+    """The formula's columns plus the weight and time-order columns, in frame order.
+
+    A column the frame lacks is left for the formula to report, as before.
+    """
+    wanted = {y, *x, *(column for column in optional if column)}
+    return [column for column in frame.columns if column in wanted]
+
+
 def _fit_ols_formula(formula: str, data: pd.DataFrame, weight_kind: str | None, weight_column: str | None) -> Any:
     if weight_kind == "sampling":
         # A sampling weight means "this row represents w population units", so
@@ -183,7 +192,7 @@ def run_ols(
     formula = _ols_formula(y, [_formula_term(column, column in cat) for column in x])
     if covariance == "clustered":
         _validate_cluster_group_values(frame[cluster_col])
-    model_frame = frame.copy()
+    model_frame = frame.loc[:, _columns_the_fit_reads(frame, y, x, weight_column, hac_time_order)].copy()
     if not frame.index.is_unique:
         # Patsy/statsmodels uses row labels for its model data. A positional
         # index makes duplicate input labels unambiguous without changing any

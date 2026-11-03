@@ -43,3 +43,12 @@ def test_a_trailing_slash_on_node_modules_is_flagged(tmp_path):
     root = _fake_root(tmp_path, "", gitignore="dist\nnode_modules/\n")
     [violation] = lint_rules.gitignore_names_node_modules_without_a_trailing_slash(root)
     assert violation.line == 2
+
+
+def test_an_ols_call_without_a_dataset_snapshot_is_flagged(tmp_path):
+    root = _fake_root(tmp_path, "")
+    caller = root / "backend/workbench/caller.py"
+    caller.write_text("a = run_ols(frame, 'y', ['x'], True, 'm')\n"
+                      "b = _orch().run_ols(frame, y='y', x=['x'], robust=True, model_id='m', dataset_snapshot={})\n")
+    [violation] = lint_rules.ols_calls_pass_a_dataset_snapshot(root)
+    assert (violation.path, violation.line) == ("backend/workbench/caller.py", 1)

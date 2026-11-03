@@ -804,3 +804,16 @@ def test_the_agent_reading_names_an_omitted_term():
         "variable": "constant", "term": "constant",
         "reason": "omitted: constant on the analysis rows; it has no estimate",
     }]
+
+
+def test_columns_the_fit_does_not_read_change_nothing_in_the_estimate():
+    """The fit copies only the columns it reads; an unused column, even one with missing values, is not part of it."""
+    frame = _frame()
+    wide = frame.assign(unused=[1.0, None, 3.0, None, 5.0, 6.0, 7.0, 8.0], label=list("abcdefgh"))
+    snapshot = {"upload_sha256": "fixture", "model_input_artifact": "fixture"}
+    narrow_result, narrow_fit = run_ols(frame, "y", ["x"], True, "m", dataset_snapshot=snapshot)
+    wide_result, wide_fit = run_ols(wide, "y", ["x"], True, "m", dataset_snapshot=snapshot)
+    assert wide_fit.params.tolist() == narrow_fit.params.tolist()
+    assert wide_fit.bse.tolist() == narrow_fit.bse.tolist()
+    assert wide_result["nobs"] == narrow_result["nobs"] == len(frame)
+    assert wide_result["analysis_sample"] == narrow_result["analysis_sample"]
