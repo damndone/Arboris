@@ -54,7 +54,38 @@ def _validate_synthetic_common(request: Request) -> tuple[Mapping[str, object], 
     required = ("treated_unit", "pre_periods", "post_periods")
     for name in (*required, *(() if options.get("unit_column") is not None else ("donor_pool", "periods"))):
         _option(options, name)
+    _refuse_unlisted_periods(options)
     return options, request
+
+
+def _refuse_unlisted_periods(options: Mapping[str, object]) -> None:
+    """Refuse before approval what the engine refuses after it.
+
+    QRData 374 (6af0a0da round): pre_periods [{"low": 1970, "high": 1988}] passed the
+    proposal, was approved, and failed in the engine three times, once as a TypeError.
+    Only the engine's own conditions are checked here: a period is one scalar label,
+    there are at least two pre periods, and pre and post periods do not overlap.
+    """
+    lists: dict[str, list[object]] = {}
+    for name in ("periods", "pre_periods", "post_periods"):
+        value = options.get(name)
+        if value is None:
+            continue
+        if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
+            raise P7PackAdapterError(f"SYNTHETIC_CONTROL_INVALID_PERIODS: {name} must be an array of periods")
+        if any(isinstance(item, Mapping) for item in value):
+            raise P7PackAdapterError(
+                f"SYNTHETIC_CONTROL_INVALID_PERIODS: {name} lists each period, not a range object; "
+                "write every period, e.g. [1970, 1971, ..., 1988]")
+        if any(isinstance(item, (bool, Sequence)) and not isinstance(item, str) for item in value):
+            raise P7PackAdapterError(f"SYNTHETIC_CONTROL_INVALID_PERIODS: each {name} entry is one period label")
+        lists[name] = list(value)
+    pre, post = lists.get("pre_periods", []), lists.get("post_periods", [])
+    if len(pre) < 2:
+        raise P7PackAdapterError(
+            "SYNTHETIC_CONTROL_INSUFFICIENT_PRE_PERIODS: at least two pre-treatment periods are required")
+    if set(pre) & set(post):
+        raise P7PackAdapterError("SYNTHETIC_CONTROL_INVALID_PERIODS: pre_periods and post_periods must be disjoint")
 
 
 def _validate_synthetic_fit_request(request: Request) -> Request:

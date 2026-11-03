@@ -282,6 +282,29 @@ def test_pack_step_frame_checks_run_before_the_person_is_asked(tmp_path):
         operations.resolve_data_column_cast_context = original
 
 
+def test_period_lists_the_engine_would_refuse_are_refused_before_approval():
+    """QRData 374 (6af0a0da round): range objects and a one-period pre list were approved, then failed in the engine."""
+    import pytest
+    from workbench.agent.workflow_contracts import validate_workflow_steps
+    from workbench.contracts.common.errors import OperationValidationError
+
+    def fit(pre, post):
+        return [{"step_id": "fit", "operation_id": "synthetic_control.fit", "spec": {
+            "input_mode": "typed", "column_bindings": {"outcomes": ["sales"]},
+            "options": {"unit_column": "state", "time_column": "year", "treated_unit": "1",
+                        "pre_periods": pre, "post_periods": post}}}]
+
+    with pytest.raises(OperationValidationError, match="pre_periods lists each period, not a range object"):
+        validate_workflow_steps(fit([{"low": 2000, "high": 2004}], [2005, 2006]))
+    with pytest.raises(OperationValidationError, match="SYNTHETIC_CONTROL_INSUFFICIENT_PRE_PERIODS"):
+        validate_workflow_steps(fit([2004], [2005, 2006]))
+    with pytest.raises(OperationValidationError, match="must be disjoint"):
+        validate_workflow_steps(fit([2003, 2004], [2004, 2005]))
+    # What the engine accepts stays accepted: unsorted lists and string labels.
+    validate_workflow_steps(fit([2004, 2003], [2005]))
+    validate_workflow_steps(fit(["2003Q1", "2003Q2"], ["2003Q3"]))
+
+
 def test_the_step_index_shows_closed_fields_from_the_published_contract():
     """Refusal audit 2026-11-02: 13 of 29 refusals were guessed fields of steps whose line said only Required."""
     from workbench.agent.protocol import step_vocabulary_lines
@@ -391,6 +414,24 @@ def test_a_proposal_nested_in_changes_and_a_source_on_changes_say_where_they_bel
     refused = _execute(registry, sourced)
     assert not refused.ok and not calls
     assert any("changes.steps[i].spec.source" in detail.get("hint", "") for detail in refused.error_details)
+
+
+def test_a_step_field_or_an_earlier_proposal_on_changes_says_where_it_belongs():
+    """6af0a0da round: QRData 349/352/397 put expected_artifacts on changes; 381 wrote steps_existing."""
+    registry, _, calls = _registry()
+    request = _request()
+    request["changes"]["expected_artifacts"] = ["model"]
+    refused = _execute(registry, request)
+    assert not refused.ok and not calls
+    [hint] = [detail["hint"] for detail in refused.error_details if detail.get("hint")]
+    assert hint == "expected_artifacts belongs to one step: set changes.steps[i].expected_artifacts on each step that needs it."
+    request = _request()
+    request["changes"]["steps_existing"] = list(request["changes"]["steps"])
+    refused = _execute(registry, request)
+    assert not refused.ok and not calls
+    [hint] = [detail["hint"] for detail in refused.error_details if detail.get("hint")]
+    assert hint.startswith("changes holds only steps; steps of an earlier operation are not listed again.")
+    assert hint.endswith("set target.node_ref to that node.")
 
 
 def test_recipe_and_range_refusals_say_what_to_write():

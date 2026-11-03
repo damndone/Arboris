@@ -20,6 +20,25 @@ from .summaries import (
 from ...services.lmm_coefficients import _lmm_published_results, _kernel_fixed_effects
 
 
+def _unidentified_note(coefficient: dict[str, Any]) -> dict[str, Any]:
+    """Flag a coefficient whose standard error is exactly zero.
+
+    The least-squares pseudo-inverse still returns a number for a term that is constant
+    on the analysis rows or an exact combination of the others: QRData 355 (6af0a0da
+    round) read such a term as an effect of 0.00 with standard error 0. The stored
+    result is unchanged; only the Agent's reading of it says what the number is.
+    """
+    std_error = coefficient.get("std_error")
+    if isinstance(std_error, bool) or not isinstance(std_error, (int, float)) or std_error != 0:
+        return {}
+    return {
+        "identified": False,
+        "note": ("standard error is exactly 0: this term is constant on the analysis rows or an exact "
+                 "combination of the other terms, so its estimate is not identified and is not an effect. "
+                 "Check how the column was built."),
+    }
+
+
 def _public_requested_model_coefficients(
     *,
     run_id: str,
@@ -58,6 +77,7 @@ def _public_requested_model_coefficients(
                     else None
                 ),
                 **_pooled_coefficient_fields(coefficient),
+                **_unidentified_note(coefficient),
             }
         )
 

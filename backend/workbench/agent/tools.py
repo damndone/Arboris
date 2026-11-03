@@ -293,12 +293,45 @@ def _format_validation_error(error, *, prefix=()) -> dict[str, Any]:
                 formatted["hint"] = (f"{', '.join(missing)} are inside changes; they belong at the top level "
                                      "of the arguments, beside changes.")
     if (error.validator == "additionalProperties" and path.split(".")[-1] == "changes"
-            and isinstance(error.instance, dict) and "source" in error.instance):
-        # QRData 368 and 381 (3f281a47 round) put a step's source, or an earlier node, on changes.
-        formatted["hint"] = ("source belongs to one step: changes.steps[i].spec.source = {\"from_step\": ..., "
-                             "\"output\": \"produced_dataset\"}. To read the dataset of an earlier operation's "
-                             "node, set target.node_ref to that node.")
+            and isinstance(error.instance, dict)):
+        hint = _misplaced_changes_field_hint(error)
+        if hint:
+            formatted["hint"] = hint
     return formatted
+
+
+def _misplaced_changes_field_hint(error) -> str | None:
+    """Say where a field written on ``changes`` belongs.
+
+    QRData 368 and 381 (3f281a47 round) put a step's source, or an earlier
+    node, on changes; 349, 352 and 397 (6af0a0da round) put the per-step
+    ``expected_artifacts`` there, and 381 listed an earlier proposal's steps
+    under ``steps_existing``.
+    """
+
+    schema = error.schema if isinstance(error.schema, dict) else {}
+    allowed = schema.get("properties") or {}
+    steps = allowed.get("steps") if isinstance(allowed.get("steps"), dict) else {}
+    items = steps.get("items") if isinstance(steps.get("items"), dict) else {}
+    step_fields = set(items.get("properties") or ())
+    unexpected = [key for key in error.instance if key not in allowed]
+    if not unexpected:
+        return None
+    parts = []
+    if "source" in unexpected:
+        parts.append("source belongs to one step: changes.steps[i].spec.source = {\"from_step\": ..., "
+                     "\"output\": \"produced_dataset\"}.")
+    per_step = [key for key in unexpected if key != "source" and key in step_fields]
+    if per_step:
+        parts.append(f"{', '.join(per_step)} belong{'s' if len(per_step) == 1 else ''} to one step: "
+                     f"set changes.steps[i].{per_step[0]} on each step that needs it.")
+    unknown = any(key != "source" and key not in step_fields for key in unexpected)
+    if unknown:
+        parts.append(f"changes holds only {', '.join(sorted(allowed))}; steps of an earlier operation are "
+                     "not listed again.")
+    if "source" in unexpected or unknown:
+        parts.append("To read the dataset of an earlier operation's node, set target.node_ref to that node.")
+    return " ".join(parts)
 
 
 def _unexpected_field_help(error) -> dict[str, Any]:

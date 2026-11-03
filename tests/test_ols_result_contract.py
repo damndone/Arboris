@@ -714,3 +714,19 @@ def test_direct_workflow_run_inputs_round_trip_preserves_did_cs_honest_wire_fiel
     for field, value in expected.items():
         assert run_inputs["form"][field] == value
         assert run_inputs["executable_payload"]["form"][field] == value
+
+
+
+def test_the_agent_reading_flags_a_coefficient_with_zero_standard_error():
+    """QRData 355 (6af0a0da round): a constant regressor was read as an effect of 0.00 with standard error 0.
+
+    The fit and its stored result are unchanged; the Agent's reading says the estimate is not identified.
+    """
+    from workbench.agent.context_tools import _public_requested_model_coefficients
+
+    result, _ = run_ols(_frame().assign(constant=0.0), "y", ["x", "constant"], True, "m")
+    assert result["coefficients"]["constant"]["std_error"] == 0
+    project = _public_requested_model_coefficients(run_id="r", result=result, requested_terms=("x", "constant"))
+    x, constant = project["coefficients"]
+    assert "identified" not in x
+    assert constant["identified"] is False and "not identified" in constant["note"]
