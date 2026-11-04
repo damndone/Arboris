@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
-import logging
 from typing import Any
 
 import numpy as np
@@ -20,7 +19,6 @@ from . import (
     EngineSelection, native,
 )
 
-_LOG = logging.getLogger(__name__)
 COVERED_COVARIANCES = frozenset(native.COVARIANCE_CODES)
 CONSTANT = "Intercept"
 
@@ -219,19 +217,57 @@ def _fit(data: pd.DataFrame, y: str, exog: list[str], endog: list[str], instrume
 
 
 def comparable_numbers(fitted: Any) -> dict[str, float]:
-    """The numbers both engines report, by name, for the agreement checks."""
+    """Inference agreement, with stable survival tails for the reference statistics.
+
+    linearmodels uses 1-cdf for some probabilities, losing small nonzero tails.
+    Re-evaluate its declared distributions for comparison only; persisted reference
+    results stay unchanged. This is not an independent probability oracle.
+    """
+    reference_result = not isinstance(fitted, FastIVResults)
     numbers = {f"params.{name}": float(value) for name, value in fitted.params.items()}
     numbers |= {f"std_errors.{name}": float(value) for name, value in fitted.std_errors.items()}
+    for attribute in ("tstats", "pvalues"):
+        numbers |= {f"{attribute}.{name}": float(value) for name, value in getattr(fitted, attribute).items()}
+    if reference_result:
+        numbers |= {f"pvalues.{name}": float(2 * stats.norm.sf(abs(value))) for name, value in fitted.tstats.items()}
+    for column, values in fitted.cov.items():
+        numbers |= {f"cov.{row}.{column}": float(value) for row, value in values.items()}
+    for column, values in fitted.conf_int().items():
+        numbers |= {f"conf_int.{row}.{column}": float(value) for row, value in values.items()}
+    numbers |= {name: float(getattr(fitted, name)) for name in ("nobs", "df_model", "df_resid")}
     numbers |= {"rsquared": float(fitted.rsquared), "rsquared_adj": float(fitted.rsquared_adj),
                 "wooldridge_regression": float(fitted.wooldridge_regression.stat)}
     for name, row in fitted.first_stage.diagnostics.iterrows():
         numbers[f"first_stage.{name}"] = float(row["f.stat"])
+        numbers[f"first_stage.{name}.pval"] = float(row["f.pval"])
+        numbers[f"first_stage.{name}.distribution:{row['f.dist']}"] = 1.0
+        if reference_result:
+            distribution, _, parameters = row["f.dist"].partition("(")
+            degrees = [int(value) for value in parameters.rstrip(")").split(",")]
+            numbers[f"first_stage.{name}.pval"] = float(
+                stats.f.sf(row["f.stat"], *degrees) if distribution == "F" else stats.chi2.sf(row["f.stat"], *degrees))
     if np.isfinite(getattr(fitted.wooldridge_overid, "stat", np.nan)):
         numbers["wooldridge_overid"] = float(fitted.wooldridge_overid.stat)
     if fitted.cov_type == "unadjusted":
         numbers["wu_hausman"] = float(fitted.wu_hausman().stat)
         if np.isfinite(getattr(fitted.sargan, "stat", np.nan)):
             numbers["sargan"] = float(fitted.sargan.stat)
+    tests = {"wooldridge_regression": fitted.wooldridge_regression,
+             "wooldridge_overid": fitted.wooldridge_overid}
+    if fitted.cov_type == "unadjusted":
+        tests |= {"sargan": fitted.sargan, "wu_hausman": fitted.wu_hausman()}
+    for name, test in tests.items():
+        valid = np.isfinite(test.stat)
+        numbers[f"{name}.valid"] = float(valid)
+        if valid:
+            probability = float(test.pval)
+            if reference_result:
+                probability = float(stats.chi2.sf(test.stat, test.df) if test.df_denom is None
+                                    else stats.f.sf(test.stat, test.df, test.df_denom))
+            numbers[f"{name}.pval"] = probability
+            numbers[f"{name}.df"] = float(test.df)
+            if test.df_denom is not None:
+                numbers[f"{name}.df_denom"] = float(test.df_denom)
     return numbers
 
 
@@ -239,12 +275,26 @@ N_R_SQUARED_STATISTICS = frozenset({"wooldridge_overid", "sargan"})
 
 
 def disagreements(mine: dict[str, float], reference: dict[str, float], nobs: int) -> list[str]:
-    out = []
+    out = [f"{name}: unexpected fast field" for name in sorted(mine.keys() - reference.keys())]
     for name, value in reference.items():
         other = mine.get(name)
         absolute = max(AGREEMENT_ABSOLUTE, nobs * AGREEMENT_ABSOLUTE_PER_ROW) if name in N_R_SQUARED_STATISTICS \
             else AGREEMENT_ABSOLUTE
-        if other is None or not np.isclose(other, value, rtol=AGREEMENT_RELATIVE, atol=absolute):
+        matches = other is not None and np.isclose(other, value, rtol=AGREEMENT_RELATIVE, atol=absolute)
+        if matches:
+            if name in {"nobs", "df_model", "df_resid"} or name.endswith((".df", ".df_denom", ".valid")):
+                matches = other == value
+            elif name.startswith("std_errors."):
+                matches = np.isclose(other, value, rtol=AGREEMENT_RELATIVE, atol=0)
+            elif name.startswith("pvalues.") or name.endswith(".pval"):
+                matches = (other == value if value == 0 else
+                           0 < other <= 1 and np.isclose(other, value, rtol=AGREEMENT_RELATIVE, atol=0)
+                           and abs(np.log(other) - np.log(value)) <= AGREEMENT_RELATIVE)
+            elif name.startswith("cov."):
+                _, row, column = name.split(".")
+                scale = np.sqrt(reference[f"cov.{row}.{row}"]) * np.sqrt(reference[f"cov.{column}.{column}"])
+                matches = abs(other - value) <= AGREEMENT_RELATIVE * scale
+        if not matches:
             out.append(f"{name}: fast {other!r} vs reference {value!r}")
     return out
 
@@ -270,7 +320,6 @@ def _self_check() -> str | None:
             return f"self-check fit failed for covariance {covariance}"
         problems = disagreements(comparable_numbers(fast), comparable_numbers(reference), fast.nobs)
         if problems:
-            _LOG.warning("native engine disagrees with linearmodels: %s", problems[:3])
             return "the built native engine disagrees with the reference on its self-check fixture"
     return None
 
@@ -278,9 +327,12 @@ def _self_check() -> str | None:
 def fast_iv_2sls(data: pd.DataFrame, *, y: str, exog: list[str], endog: list[str], instruments: list[str],
                  covariance: str) -> tuple[FastIVResults | None, EngineSelection]:
     """The fast fit, or None with the reason the reference must run instead."""
-    gap = _coverage_gap(data, [y, *exog, *endog, *instruments], covariance) or _self_check()
+    gap = _coverage_gap(data, [y, *exog, *endog, *instruments], covariance)
     if gap is not None:
         return None, EngineSelection(FAST, REFERENCE, gap)
+    failure = _self_check()
+    if failure is not None:
+        raise RuntimeError(f"native engine self-check failed: {failure}; rebuild and validate the native engine")
     selection = EngineSelection(FAST, FAST_ENGINE_NAME, build=native.build_record())
     fitted = _fit(data, y, exog, endog, instruments, covariance, selection)
     if fitted is None:

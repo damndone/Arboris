@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Reference against the opt-in fast engine on one registered 1M-row family input.
+"""Reference against opt-in fast IV on a registered shared input, in fresh workers.
 
-Each observation is a fresh perf_1m.py worker on the registered input (digest checked once,
-identity per worker). Five reference calibrations estimate the noise (it must stay below 5%),
-then five alternating pairs (fast first, then reference first, ...). Before each observation the
-host must be free of other test or benchmark runs; the wait is recorded. Every run tree is
-journaled file by file and removed, one active tree at a time. The two engines' estimates must
-agree within the declared tolerance; they are not expected to be bit-identical.
+At least five baseline calibrations and five alternating pairs are mandatory. All
+lanes must have sample SD / median below 5%; fast time, RSS and run bytes may not
+exceed 1.05x reference medians. Each engine must repeat its own bits. Cross-engine
+agreement uses the fixed, fixture/oracle-backed product tolerances, never a CLI
+knob. Reference preservation against v1.9.0 remains a separate bit-identical gate.
+Host process snapshots cover the whole worker lifetime at 0.2s intervals (gaps
+above 1s fail); this is sampled host evidence, not OS process-event tracing.
 
     PYTHONPATH=backend .venv/bin/python scripts/perf_fast_engine.py --out local/perf-evidence/<fresh dir>
 """
@@ -14,70 +15,365 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import statistics
+import shutil
 import subprocess
 import sys
-import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from perf_1m import baseline_noise, validate_family_manifest  # noqa: E402
-from perf_evidence import finalize_active, require_space  # noqa: E402
+from perf_1m import baseline_noise, source_digest, validate_family_manifest  # noqa: E402
+from perf_evidence import MIN_FREE_BYTES, finalize_active, require_space  # noqa: E402
+from perf_host import HOST_MAX_GAP_SECONDS, other_heavy_runs, monitored_worker, wait_until_idle  # noqa: E402
+from workbench.estimation_engine import (  # noqa: E402
+    AGREEMENT_ABSOLUTE, AGREEMENT_ABSOLUTE_PER_ROW, AGREEMENT_RELATIVE, FAST_ENGINE_NAME,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
-BUSY_MARKERS = ("-m pytest", "/pytest ", "scripts/perf_1m.py", "perf_native_math.py", "bench_families.py")
-IDLE_WAIT_LIMIT_SECONDS = 3600
+RESOURCE_METRICS = ("seconds", "rss_bytes", "run_bytes")
+COMPARISON_METRICS = RESOURCE_METRICS + tuple(f"delivery_{m}" for m in RESOURCE_METRICS)
+RESOURCE_RATIO_LIMIT = 1.05
 
 
-def other_heavy_runs() -> list[str]:
-    rows = subprocess.check_output(["ps", "-Ao", "pid=,command="], text=True).splitlines()
-    mine = {os.getpid(), os.getppid()}
-    return [row.strip() for row in rows if int(row.split(None, 1)[0]) not in mine
-            and any(marker in row for marker in BUSY_MARKERS) and "perf_fast_engine.py" not in row]
+def measurement_identity() -> dict:
+    """Hash executable inputs, including untracked Rust and built artifacts."""
+    from workbench.estimation_engine import native
+    build = native.build_record()  # strict native source/binary manifest validation
+    if not build or not build.get("build_identity_sha256"):
+        raise ValueError("complete_native_build_identity_required")
+    suffixes = {".py", ".rs", ".cpp", ".c", ".h", ".hpp", ".toml", ".lock"}
+    paths = [p for directory in ("backend", "native", "scripts") for p in (ROOT / directory).rglob("*")
+             if p.is_file() and p.suffix in suffixes and not {"target", "__pycache__"}.intersection(p.parts)]
+    sources = {str(p.relative_to(ROOT)): source_digest(p) for p in sorted(paths)}
+    output = native.library_directory()
+    artifacts = {str(p.relative_to(ROOT)): source_digest(p) for p in sorted(output.rglob("*")) if p.is_file()}
+    return {"sources": sources, "native_build": build, "artifacts": artifacts}
 
 
-def wait_until_idle() -> float:
-    started = time.monotonic()
-    while other_heavy_runs():
-        if time.monotonic() - started > IDLE_WAIT_LIMIT_SECONDS:
-            raise SystemExit("host stayed busy for an hour: " + "; ".join(other_heavy_runs())[:500])
-        time.sleep(20)
-    return time.monotonic() - started
-
-
-def numbers(signature: dict) -> dict[str, float]:
-    out = {}
-    for term, row in (signature.get("coefficients") or {}).items():
-        for key in ("estimate", "std_error"):
-            value = row.get(key)
-            if isinstance(value, dict) and "binary64" in value:
-                out[f"{term}.{key}"] = float.fromhex(value["binary64"])
-    return out
+def retain_worker_logs(active: Path, destination: Path) -> list[dict]:
+    """Retain readable failure evidence before the journal-authorized tree cleanup."""
+    destination.mkdir(parents=True, exist_ok=False)
+    records = []
+    for source in sorted(active.rglob("*")):
+        if not source.is_file() or not (source.suffix == ".log" or source.name in {"workflow_log.jsonl", "metrics.json"}):
+            continue
+        if source.is_symlink():
+            raise ValueError("symlink_worker_log")
+        relative = source.relative_to(active)
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        before = source_digest(source)
+        with source.open("rb") as original, target.open("xb") as retained:
+            shutil.copyfileobj(original, retained)
+            retained.flush()
+            os.fsync(retained.fileno())
+        if before != source_digest(target) or before != source_digest(source):
+            raise ValueError("worker_log_copy_verification_failed")
+        records.append({"relative_path": str(relative), "path": str(target),
+                        "bytes": target.stat().st_size, "sha256": before})
+    return records
 
 
 def observe(out: Path, manifest: Path, engine: str, label: str, ledger: Path, commit: str) -> dict:
-    require_space(out)
     waited = wait_until_idle()
+    free = require_space(out)  # immediately before each worker, after any host wait
+    identity_before = measurement_identity()
+    payload = json.loads(manifest.read_text())
     active = out / "active"
+    active.mkdir(exist_ok=False)
     command = [sys.executable, "-B", str(ROOT / "scripts/perf_1m.py"), "--case", "iv", "--out", str(active / "worker"),
-               "--manifest", str(manifest), "--estimation-engine", engine]
-    result = subprocess.run(command, cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT / "backend")},
-                            capture_output=True, text=True)
-    metrics_path = active / "worker" / "metrics.json"
-    if not metrics_path.exists():
-        raise SystemExit(f"{label} produced no metrics: {result.stderr[-2000:]}")
-    value = json.loads(metrics_path.read_text())
-    overlap = other_heavy_runs()
-    value.update(label=label, waited_for_idle_seconds=waited, returncode=result.returncode, host_overlap=overlap,
-                 version_commit=commit, input_source=json.loads(manifest.read_text())["source"])
+               "--manifest", str(manifest), "--estimation-engine", engine, "--request-figures"]
+    code, stdout, stderr, monitor = monitored_worker(command, out / "host" / f"{label}.jsonl",
+                                                     cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT / "backend")})
+    (active / "stdout.log").write_text(stdout)
+    (active / "stderr.log").write_text(stderr)
+    metrics = active / "worker" / "metrics.json"
+    try:
+        value = json.loads(metrics.read_text(), parse_constant=lambda value: {"nonfinite": value})
+        if not isinstance(value, dict):
+            raise ValueError("metrics_object_required")
+    except (OSError, ValueError) as exc:
+        value = {"status": "failed", "run_root": str(active / "worker" / "uncompleted"),
+                 "measurement_error": f"{type(exc).__name__}: {exc}", "input_sha256": payload["sha256"]}
+    try:
+        identity_after = measurement_identity()
+    except (OSError, ValueError, RuntimeError) as exc:
+        identity_after = {"error": f"{type(exc).__name__}: {exc}"}
+    value.update(label=label, waited_for_idle_seconds=waited, returncode=code, host_monitor=monitor,
+                 disk_free_bytes_before=free, source_identity_before=identity_before,
+                 source_identity_after=identity_after, version_commit=commit,
+                 input_source=payload["source"])
+    value["retained_logs"] = retain_worker_logs(active, out / "logs" / f"{label}.logs")
     value["retention"] = finalize_active(active, ledger=ledger, record_id=label, metadata=value,
                                          archive_dir=out / "representatives", version=f"v1.9.1-{engine}", case="iv")
-    print(json.dumps({key: value[key] for key in ("label", "status", "seconds", "rss_bytes", "run_bytes",
-                                                   "waited_for_idle_seconds")}), flush=True)
+    print(json.dumps({key: value.get(key) for key in ("label", "status", "seconds", "rss_bytes", "run_bytes",
+                                                       "waited_for_idle_seconds")}), flush=True)
     return value
+
+
+def decoded(value):
+    if isinstance(value, dict):
+        if "binary64" in value:
+            if set(value) != {"binary64"}:
+                raise ValueError("malformed_binary64")
+            number = float.fromhex(value["binary64"])
+            if not math.isfinite(number):
+                raise ValueError("nonfinite_number")
+            return number
+        return {k: decoded(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [decoded(v) for v in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("nonfinite_number")
+    return value
+
+
+def finite(value, *, positive=False):
+    return type(value) in (int, float) and math.isfinite(value) and (not positive or value > 0)
+
+
+def validate_signature(raw):
+    """A shared missing field is an invalid experiment, never agreement."""
+    value = decoded(raw)
+    packet, kernel = value["packet"], value["kernel"]
+    names = kernel["param_names"]
+    if not names or len(set(names)) != len(names) or set(names) != set(packet["coefficients"]):
+        raise ValueError("coefficient_names")
+    for name in names:
+        row = packet["coefficients"][name]
+        for key in ("estimate", "std_error", "p_value", "ci_lower", "ci_upper"):
+            if not finite(row[key]) or (key == "std_error" and row[key] <= 0):
+                raise ValueError(f"invalid_coefficient_{key}")
+        if not 0 <= row["p_value"] <= 1:
+            raise ValueError("invalid_probability")
+        inference = value["coefficient_inference"][name]
+        if not finite(inference["statistic"]) or not finite(inference["p_value"]) or not 0 <= inference["p_value"] <= 1:
+            raise ValueError("invalid_inference")
+    if kernel["vcov_scope"] != "full" or kernel["vcov_param_names"] != names:
+        raise ValueError("full_covariance_required")
+    if len(kernel["params"]) != len(names) or not all(finite(v) for v in kernel["params"]):
+        raise ValueError("invalid_params")
+    covariance = kernel["vcov"]
+    if len(covariance) != len(names) or any(len(row) != len(names) or not all(finite(v) for v in row) for row in covariance):
+        raise ValueError("invalid_covariance")
+    if any(covariance[i][i] <= 0 for i in range(len(names))):
+        raise ValueError("invalid_covariance_diagonal")
+    for key in ("nobs", "df_resid"):
+        if not finite(packet[key], positive=True) or packet[key] != kernel[key]:
+            raise ValueError(f"invalid_{key}")
+    if not all(finite(packet[key]) for key in ("r_squared", "r_squared_adj")):
+        raise ValueError("finite_fit_statistics_required")
+    if not finite(packet["df_model"], positive=True):
+        raise ValueError("invalid_df_model")
+    sample = value["sample"]
+    if sample["retained_count"] != packet["nobs"] or type(sample["missing_count"]) is not int or sample["missing_count"] < 0:
+        raise ValueError("invalid_sample_counts")
+    if len(sample["positions_sha256"]) != 64 or not sample["fingerprint_version"]:
+        raise ValueError("sample_identity_required")
+    if len(value["point_definition"]["actual_design_sha256"]) != 64:
+        raise ValueError("design_identity_required")
+    if kernel["reference_distribution"] not in {"z", "t"} or not kernel["df_method"]:
+        raise ValueError("inference_definition_required")
+    if kernel["loglik"] is None and not kernel["unavailable"].get("loglik"):
+        raise ValueError("NA_definition_required")
+    diagnostics = value["diagnostics"]
+    stages = diagnostics["weak_instruments"]["per_endogenous"]
+    if not stages:
+        raise ValueError("first_stage_required")
+    checks = [(row, "p_value") for row in stages.values()] + [(diagnostics["endogeneity"], "pvalue")]
+    overid = diagnostics["overidentification"]
+    if overid["applicable"]:
+        checks.append((overid, "pvalue"))
+    elif not overid.get("verdict"):
+        raise ValueError("NA_definition_required")
+    for row, pkey in checks:
+        if not finite(row["statistic"]) or not finite(row[pkey]) or not 0 <= row[pkey] <= 1 or not row["reference_distribution"]:
+            raise ValueError("invalid_diagnostic")
+    return value
+
+
+def scientific_differences(reference, fast, path="", *, nobs=0):
+    """Exact structure/NA/counts; symmetric fixed absolute + relative float bound."""
+    if isinstance(reference, dict):
+        if not isinstance(fast, dict) or reference.keys() != fast.keys():
+            return [f"{path}: fields_differ"]
+        return [error for key in reference for error in scientific_differences(
+            reference[key], fast[key], f"{path}.{key}".lstrip("."), nobs=nobs)]
+    if isinstance(reference, list):
+        if not isinstance(fast, list) or len(reference) != len(fast):
+            return [f"{path}: shape_differs"]
+        return [error for i, (a, b) in enumerate(zip(reference, fast)) for error in
+                scientific_differences(a, b, f"{path}[{i}]", nobs=nobs)]
+    if type(reference) is float and type(fast) is float:
+        exact = path.rsplit(".", 1)[-1] in {"nobs", "df_model", "df_resid"}
+        absolute = AGREEMENT_ABSOLUTE
+        if path == "diagnostics.overidentification.statistic":
+            absolute = max(absolute, nobs * AGREEMENT_ABSOLUTE_PER_ROW)
+        if not exact and abs(reference - fast) <= absolute + AGREEMENT_RELATIVE * max(abs(reference), abs(fast)):
+            return []
+    if type(reference) is type(fast) and reference == fast:
+        return []
+    return [f"{path}: fast {fast!r} vs reference {reference!r}"]
+
+
+def inference_numbers(signature, *, stable_reference=False):
+    """Use the product's per-quantity oracle contract, with all covariance diagonals.
+
+    Reported reference p-values remain in the signature. Only comparison tails
+    are recalculated from their recorded statistic and declared distribution.
+    Coefficient tails come from the persisted full precision inference kernel;
+    the public packet's coefficient probabilities were already rounded to 6 dp.
+    """
+    from scipy import stats
+    packet, kernel = signature["packet"], signature["kernel"]
+    out = {key: float(packet[key]) for key in ("nobs", "df_model", "df_resid")}
+    for i, name in enumerate(kernel["param_names"]):
+        # Numeric labels avoid ambiguity for quoted terms containing dots.
+        term = f"p{i}"
+        row = packet["coefficients"][name]
+        out.update({f"params.{term}": row["estimate"], f"std_errors.{term}": row["std_error"],
+                    f"conf_int.{term}.lower": row["ci_lower"], f"conf_int.{term}.upper": row["ci_upper"],
+                    f"tstats.{term}": signature["coefficient_inference"][name]["statistic"],
+                    f"pvalues.{term}": signature["coefficient_inference"][name]["p_value"]})
+        for j, number in enumerate(kernel["vcov"][i]):
+            out[f"cov.{term}.p{j}"] = number
+    def test_values(name, row, pkey):
+        distribution, _, parameters = row["reference_distribution"].partition("(")
+        degrees = [int(value) for value in parameters.rstrip(")").split(",")]
+        if distribution not in {"chi2", "F"} or len(degrees) != (2 if distribution == "F" else 1):
+            raise ValueError("unsupported_diagnostic_distribution")
+        probability = row[pkey]
+        if stable_reference:
+            probability = float(stats.f.sf(row["statistic"], *degrees) if distribution == "F"
+                                else stats.chi2.sf(row["statistic"], *degrees))
+        out.update({name: row["statistic"], f"{name}.pval": probability,
+                    f"{name}.df": float(degrees[0]), f"{name}.valid": 1.})
+        if len(degrees) == 2:
+            out[f"{name}.df_denom"] = float(degrees[1])
+    diagnostics = signature["diagnostics"]
+    for name, row in diagnostics["weak_instruments"]["per_endogenous"].items():
+        test_values(f"first_stage.{name}", row, "p_value")
+    row = diagnostics["endogeneity"]
+    test_values(row.get("test", "endogeneity"), row, "pvalue")
+    row = diagnostics["overidentification"]
+    if row["applicable"]:
+        test_values(row["test"], row, "pvalue")
+    return out
+
+
+def resource_values(run):
+    return {**{m: run.get(m) for m in RESOURCE_METRICS},
+            **{f"delivery_{m}": run.get("requested_delivery", {}).get(m) for m in RESOURCE_METRICS}}
+
+
+def evaluate_report(report):
+    failures, numerical = [], []
+    calibration, pairs = report.get("calibration", []), report.get("pairs", [])
+    if len(calibration) < 5 or len(pairs) < 5:
+        failures.append("at_least_five_calibrations_and_pairs_required")
+    for i, pair in enumerate(pairs):
+        expected = ["fast", "reference"] if i % 2 == 0 else ["reference", "fast"]
+        if list(pair) != expected:
+            failures.append(f"pair-{i}: alternating_order_required")
+    lanes = {"calibration": calibration,
+             **{engine: [p[engine] for p in pairs if engine in p] for engine in ("reference", "fast")}}
+    identity = report.get("source_identity")
+    if not identity or not identity.get("sources") or not identity.get("native_build", {}).get("build_identity_sha256"):
+        failures.append("source_identity_required")
+    valid = {}
+    expected_delivery = None
+    if calibration:
+        first_delivery = calibration[0].get("requested_delivery", {})
+        expected_delivery = (first_delivery.get("requirements"), first_delivery.get("figure_artifact_ids"))
+    for lane, runs in lanes.items():
+        for run in runs:
+            label = run.get("label", "unlabelled")
+            if run.get("status") != "completed" or run.get("returncode") != 0:
+                failures.append(f"{label}: worker_failed")
+            if run.get("engine_used") != (FAST_ENGINE_NAME if lane == "fast" else "linearmodels"):
+                failures.append(f"{label}: requested_engine_did_not_run")
+            observed = resource_values(run)
+            for metric in COMPARISON_METRICS:
+                if not finite(observed[metric], positive=True):
+                    failures.append(f"{label}: invalid_{metric}")
+            delivery = run.get("requested_delivery", {})
+            if (delivery.get("status") != "completed" or not delivery.get("figure_count")
+                    or not delivery.get("figure_artifact_ids")
+                    or (delivery.get("requirements"), delivery.get("figure_artifact_ids")) != expected_delivery):
+                failures.append(f"{label}: requested_delivery_incomplete_or_different")
+            if not finite(run.get("disk_free_bytes_before")) or run["disk_free_bytes_before"] < MIN_FREE_BYTES:
+                failures.append(f"{label}: disk_floor")
+            monitor = run.get("host_monitor", {})
+            if (monitor.get("samples", 0) < 2 or monitor.get("covers_worker") is not True
+                    or not finite(monitor.get("max_gap_seconds")) or monitor["max_gap_seconds"] > HOST_MAX_GAP_SECONDS
+                    or monitor.get("overlap") != [] or monitor.get("errors") != []):
+                failures.append(f"{label}: host_exclusivity_unverified")
+            if run.get("source_identity_before") != identity or run.get("source_identity_after") != identity:
+                failures.append(f"{label}: source_identity_changed")
+            if not report.get("input_sha256") or run.get("input_sha256") != report["input_sha256"]:
+                failures.append(f"{label}: input_identity_changed")
+            try:
+                valid[label] = validate_signature(run["acceptance_signature"])
+            except (KeyError, TypeError, ValueError, OverflowError, AttributeError) as exc:
+                failures.append(f"{label}: invalid_signature: {exc}")
+    repeats = {}
+    for engine, runs in {"reference": calibration + lanes["reference"], "fast": lanes["fast"]}.items():
+        signatures = [r.get("acceptance_signature") for r in runs]
+        repeats[engine] = bool(signatures) and bool(signatures[0]) and all(s == signatures[0] for s in signatures)
+        if not repeats[engine]:
+            failures.append(f"{engine}: repeated_bits_differ")
+    reference = next((valid[r["label"]] for r in calibration if r.get("label") in valid), None)
+    if reference:
+        for run in lanes["fast"]:
+            if run.get("label") in valid:
+                numerical.extend(f'{run["label"]}: {e}' for e in scientific_differences(
+                    reference, valid[run["label"]], nobs=reference["packet"]["nobs"]))
+                from workbench.estimation_engine.iv import disagreements
+                try:
+                    errors = disagreements(inference_numbers(valid[run["label"]]),
+                                           inference_numbers(reference, stable_reference=True),
+                                           reference["packet"]["nobs"])
+                    numerical.extend(f'{run["label"]}: {error}' for error in errors)
+                except (KeyError, ValueError, TypeError) as exc:
+                    numerical.append(f'{run["label"]}: invalid_inference_definition: {exc}')
+    if numerical:
+        failures.append("cross_engine_numerical_disagreement")
+    noise = {}
+    noise_lanes = {"calibration": calibration, "reference_pairs": lanes["reference"],
+                   "all_reference": calibration + lanes["reference"], "fast": lanes["fast"]}
+    for lane, runs in noise_lanes.items():
+        if len(runs) >= 5 and all(finite(resource_values(r)[m], positive=True) for r in runs for m in COMPARISON_METRICS):
+            noise[lane] = baseline_noise([resource_values(r) for r in runs], metrics=COMPARISON_METRICS)
+            if any(not finite(v) or v >= .05 for v in noise[lane].values()):
+                failures.append(f"{lane}: noise_not_below_5_percent")
+        else:
+            noise[lane] = None
+            failures.append(f"{lane}: noise_unavailable")
+    medians, ratios = {}, {}
+    for engine in ("reference", "fast"):
+        runs = lanes[engine]
+        if runs and all(finite(resource_values(r)[m], positive=True) for r in runs for m in COMPARISON_METRICS):
+            medians[engine] = {m: statistics.median(resource_values(r)[m] for r in runs) for m in COMPARISON_METRICS}
+    if len(medians) == 2:
+        ratios = {m: medians["fast"][m] / medians["reference"][m] for m in COMPARISON_METRICS}
+        failures.extend(f"{m}: resource_ratio_above_1.05" for m, v in ratios.items() if v > RESOURCE_RATIO_LIMIT)
+    else:
+        failures.append("resource_medians_unavailable")
+    return {"passed": not failures, "failures": failures, "numerical_disagreements": numerical,
+            "noise": noise, "medians": medians, "fast_over_reference": ratios,
+            "engine_repeats_own_bits": repeats,
+            "tolerance": {"relative": AGREEMENT_RELATIVE, "absolute": AGREEMENT_ABSOLUTE,
+                          "n_r_squared_absolute_per_row": AGREEMENT_ABSOLUTE_PER_ROW,
+                          "basis": "product per-quantity disagreements contract; fixtures, R fixest and 60-digit arithmetic; no CLI override",
+                          "standard_errors": "relative only",
+                          "covariance": "original bound plus difference / sqrt(diag_i * diag_j) <= relative",
+                          "probability": "positive tails relative and log; reference survival tail from declared distribution"},
+            "resource_ratio_limit": RESOURCE_RATIO_LIMIT,
+            "reference_bit_preservation": "separate v1.9.0 comparison required"}
 
 
 def main() -> int:
@@ -87,45 +383,40 @@ def main() -> int:
     parser.add_argument("--calibrations", type=int, default=5)
     parser.add_argument("--pairs", type=int, default=5)
     args = parser.parse_args()
+    if args.calibrations < 5 or args.pairs < 5:
+        parser.error("at least five calibrations and five pairs are required")
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
-    validate_family_manifest(args.manifest)
-    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    dirty = subprocess.check_output(["git", "status", "--porcelain", "--", "backend", "native", "scripts"],
-                                    cwd=ROOT, text=True).strip()
-    ledger = out / "journal.jsonl"
-    report = {"commit": commit, "dirty_product_files": dirty.splitlines(), "manifest": str(args.manifest),
-              "calibration": [], "pairs": []}
-    save = lambda: (out / "report.json").write_text(json.dumps(report, indent=2, default=str))
-    for index in range(args.calibrations):
-        report["calibration"].append(observe(out, args.manifest, "reference", f"calibration-{index}", ledger, commit))
+    report = {"calibration": [], "pairs": []}
+    def save():
+        (out / "report.json").write_text(json.dumps(report, indent=2, default=str, allow_nan=False))
+    try:
+        payload = validate_family_manifest(args.manifest)
+        if payload["case"] != "iv":
+            raise ValueError("iv_manifest_required")
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        dirty = subprocess.check_output(["git", "status", "--porcelain", "--", "backend", "native", "scripts"],
+                                        cwd=ROOT, text=True).strip()
+        report.update(commit=commit, dirty_product_files=dirty.splitlines(), manifest=str(args.manifest),
+                      input_sha256=payload["sha256"], source_identity=measurement_identity())
+        ledger = out / "journal.jsonl"
         save()
-    for index in range(args.pairs):
-        order = ("fast", "reference") if index % 2 == 0 else ("reference", "fast")
-        pair = {engine: observe(out, args.manifest, engine, f"pair-{index}-{engine}", ledger, commit) for engine in order}
-        report["pairs"].append(pair)
-        save()
-    noise = baseline_noise(report["calibration"])
-    medians = {engine: {metric: statistics.median(pair[engine][metric] for pair in report["pairs"])
-                        for metric in ("seconds", "rss_bytes", "run_bytes")} for engine in ("reference", "fast")}
-    reference_numbers = numbers(report["pairs"][0]["reference"]["numeric_signature"])
-    worst = max(abs(numbers(pair["fast"]["numeric_signature"])[name] - value) / abs(value)
-                for pair in report["pairs"] for name, value in reference_numbers.items())
-    same_fast_bits = len({json.dumps(pair["fast"]["numeric_signature"], sort_keys=True) for pair in report["pairs"]}) == 1
-    failed = [run["label"] for run in report["calibration"] + [r for p in report["pairs"] for r in p.values()]
-              if run["status"] != "completed" or run["returncode"] or run["host_overlap"]]
-    report["summary"] = {
-        "reference_noise": noise, "noise_below_5_percent": all(value < 0.05 for value in noise.values()),
-        "medians": medians,
-        "speedup": medians["reference"]["seconds"] / medians["fast"]["seconds"],
-        "peak_rss_ratio": medians["fast"]["rss_bytes"] / medians["reference"]["rss_bytes"],
-        "worst_relative_difference_estimates_and_standard_errors": worst,
-        "fast_engine_repeats_its_own_bits": same_fast_bits,
-        "failed_or_overlapping_runs": failed,
-    }
+        for index in range(args.calibrations):
+            report["calibration"].append(observe(out, args.manifest, "reference", f"calibration-{index}", ledger, commit))
+            save()
+        for index in range(args.pairs):
+            order = ("fast", "reference") if index % 2 == 0 else ("reference", "fast")
+            pair = {}
+            report["pairs"].append(pair)
+            for engine in order:
+                pair[engine] = observe(out, args.manifest, engine, f"pair-{index}-{engine}", ledger, commit)
+                save()
+        report["summary"] = evaluate_report(report)
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError, SystemExit) as exc:
+        report["summary"] = {"passed": False, "failures": [f"measurement_aborted: {type(exc).__name__}: {exc}"]}
     save()
     print(json.dumps(report["summary"], indent=2))
-    return int(bool(failed) or not report["summary"]["noise_below_5_percent"])
+    return int(not report["summary"]["passed"])
 
 
 if __name__ == "__main__":

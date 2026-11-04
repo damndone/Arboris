@@ -12,9 +12,11 @@ use std::slice;
 pub const ABI_VERSION: i32 = 1;
 pub const STATUS_OK: i32 = 0;
 pub const STATUS_PANIC: i32 = 1;
-/// The data do not identify the model (collinear regressors, too few rows): the caller uses the reference.
+/// The requested dimensions are outside the fitted diagnostics' domain.
 pub const STATUS_NOT_IDENTIFIED: i32 = 2;
 pub const STATUS_BAD_ARGUMENTS: i32 = 3;
+/// A computation failed after input admission; never an unsupported-feature fallback.
+pub const STATUS_NUMERICAL_ERROR: i32 = 4;
 
 #[no_mangle]
 pub extern "C" fn arboris_engine_abi() -> i32 { ABI_VERSION }
@@ -46,6 +48,9 @@ pub unsafe extern "C" fn arboris_iv_2sls(
 ) -> i32 {
     if out_len != arboris_iv_2sls_output_len(n_exog, n_endog) || y.is_null() || out.is_null() { return STATUS_BAD_ARGUMENTS; }
     let kind = match covariance { 0 => iv::Covariance::Unadjusted, 1 => iv::Covariance::Robust, _ => return STATUS_BAD_ARGUMENTS };
+    if n_endog == 0 || n_instruments < n_endog || rows <= n_exog + 2 * n_endog {
+        return STATUS_NOT_IDENTIFIED;
+    }
     let input = iv::IvInput {
         y: slice::from_raw_parts(y, rows),
         exog: columns(exog, n_exog, rows),
@@ -57,7 +62,7 @@ pub unsafe extern "C" fn arboris_iv_2sls(
     let out = slice::from_raw_parts_mut(out, out_len);
     match catch_unwind(|| iv::iv_2sls(&input)) {
         Err(_) => STATUS_PANIC,
-        Ok(Err(_)) => STATUS_NOT_IDENTIFIED,
+        Ok(Err(_)) => STATUS_NUMERICAL_ERROR,
         Ok(Ok(fit)) => {
             let mut values = fit.params.clone();
             for row in &fit.cov { values.extend_from_slice(row); }

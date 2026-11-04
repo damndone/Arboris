@@ -27,6 +27,8 @@ import subprocess
 import sys
 import time
 
+from perf_host import monitor_host, require_idle
+
 INPUT = Path('local/perf-inputs/ols/source.json')
 STATISTIC_COLUMNS = ['wage', 'education', 'experience', 'female', 'hours']
 CASES = {
@@ -78,24 +80,92 @@ def tests_running():
     return [row for row in rows if ('-m pytest' in row or 'perf_1m.py' in row) and str(os.getpid()) not in row.split()[:1]]
 
 
-def measure(case, repo, source, *, refuse_concurrent, out, lane, label):
+def measurement_identity(repo):
+    """Actual source and native artifacts in this lane, including uncommitted inputs."""
+    suffixes = {'.py', '.rs', '.cpp', '.c', '.h', '.hpp', '.toml', '.lock'}
+    paths = [p for name in ('backend', 'native') for p in (repo / name).rglob('*')
+             if p.is_file() and p.suffix in suffixes and not {'target', '__pycache__'}.intersection(p.parts)]
+    paths += [p for p in (repo / 'local').glob('native-*/*') if p.is_file()
+              and (p.suffix in {'.so', '.dylib', '.dll'} or p.name.startswith('build-manifest'))]
+    identity = {}
+    for p in sorted(paths):
+        with p.open('rb') as stream:
+            identity[str(p.relative_to(repo))] = hashlib.file_digest(stream, 'sha256').hexdigest()
+    drivers = {str(Path(__file__).resolve()): hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
+    for name in ('perf_1m.py', 'perf_host.py', 'perf_evidence.py'):
+        p = Path(__file__).with_name(name)
+        drivers[str(p.resolve())] = hashlib.sha256(p.read_bytes()).hexdigest()
+    return {'files': identity, 'drivers': drivers}
+
+
+def _measure(case, repo, source, *, out, lane, label, monitor):
     if shutil.disk_usage(repo).free < 5_000_000_000:
         raise SystemExit('less than 5 GB free; not starting a run')
-    concurrent = tests_running()
-    if concurrent and refuse_concurrent:
-        raise SystemExit('tests or benchmarks are running: ' + '; '.join(concurrent))
     if case.startswith('workflow:'):
-        return {**measure_workflow(case.split(':', 1)[1], repo, out, lane, label), 'concurrent_tests': concurrent}
+        return measure_workflow(case.split(':', 1)[1], repo, out, lane, label, monitor=monitor)
     imports, call = CASES[case]
     load = other_load()
     started = time.perf_counter()
-    done = subprocess.run([sys.executable, '-B', '-c', WORKER.format(imports=imports, call=call), str(source)],
-                          cwd=repo, capture_output=True, text=True, env={**os.environ, 'PYTHONPATH': str(repo / 'backend')})
+    done = monitor.popen([sys.executable, '-B', '-c', WORKER.format(imports=imports, call=call), str(source)],
+                         cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         env={**os.environ, 'PYTHONPATH': str(repo / 'backend')})
+    stdout, stderr = done.communicate()
     wall = time.perf_counter() - started
     if done.returncode:
-        raise SystemExit(f'{case} failed in {repo}: {done.stderr[-800:]}')
-    return {**json.loads(done.stdout.splitlines()[-1]), 'worker_seconds': wall, 'other_load': load,
-            'free_bytes': shutil.disk_usage(repo).free, 'concurrent_tests': concurrent}
+        (out / f'{case}-{lane}-{label}-stderr.log').write_text(stderr)
+        raise SystemExit(f'{case} failed in {repo}: {stderr[-800:]}')
+    return {**json.loads(stdout.splitlines()[-1]), 'worker_seconds': wall, 'other_load': load,
+            'free_bytes': shutil.disk_usage(repo).free}
+
+
+def measure(case, repo, source, *, refuse_concurrent, out, lane, label):
+    # The legacy flag remains accepted; host exclusivity is mandatory now.
+    require_idle()
+    before = measurement_identity(repo)
+    identity_fields = ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns')
+    source_stat = tuple(getattr(source.stat(), field) for field in identity_fields)
+    path = out / 'host' / f"{case.replace(':', '-')}-{lane}-{label}.jsonl"
+    with monitor_host(path) as monitor:
+        value = _measure(case, repo, source, out=out, lane=lane, label=label, monitor=monitor)
+    return {**value, 'host_monitor': monitor.summary,
+            'source_identity_before': before, 'source_identity_after': measurement_identity(repo),
+            'input_identity_unchanged': tuple(getattr(source.stat(), field) for field in identity_fields) == source_stat,
+            'concurrent_tests': monitor.summary['overlap']}
+
+
+def acceptance(case, rows, summary):
+    """Fail closed on numeric identity, every occupancy window and resource lane."""
+    failures = []
+    if not summary['identical_result']:
+        failures.append('result_identity')
+    if any(len(rows[lane]) < 5 for lane in ('calibration', 'baseline', 'candidate')):
+        failures.append('five_calibrations_and_pairs_required')
+    for lane, runs in rows.items():
+        for run in runs:
+            if not run.get('host_monitor', {}).get('valid'):
+                failures.append(f'{lane}:host_exclusivity')
+            if (not run.get('source_identity_before')
+                    or run['source_identity_before'] != run.get('source_identity_after')
+                    or run['source_identity_before'] != runs[0].get('source_identity_before')):
+                failures.append('source_identity_changed')
+            if run.get('input_identity_unchanged') is not True:
+                failures.append('input_identity_changed')
+        metrics = ('call_seconds', 'worker_seconds', 'rss_bytes') + (('run_bytes',) if case.startswith('workflow:') else ())
+        for metric in metrics:
+            values = [run[metric] for run in runs]
+            if any(not isinstance(value, (int, float)) or not 0 < value < float('inf') for value in values):
+                failures.append(f'{lane}:invalid_{metric}')
+            elif spread(values)['stdev_over_median'] >= .05:
+                failures.append(f'{lane}:noise_{metric}')
+    for metric in ('call_seconds', 'worker_seconds', 'rss_bytes'):
+        if statistics.median(r[metric] for r in rows['candidate']) > 1.05 * statistics.median(r[metric] for r in rows['baseline']):
+            failures.append(f'regression:{metric}')
+    if case.startswith('workflow:'):
+        if statistics.median(r['run_bytes'] for r in rows['candidate']) > 1.05 * statistics.median(r['run_bytes'] for r in rows['baseline']):
+            failures.append('regression:run_bytes')
+        if case == 'workflow:ols' and statistics.median(r['call_seconds'] for r in rows['candidate']) > 8:
+            failures.append('absolute_ols_seconds')
+    return sorted(set(failures))
 
 
 def workflow_manifest(family, out):
@@ -113,7 +183,7 @@ def workflow_manifest(family, out):
     return manifest, payload
 
 
-def measure_workflow(family, repo, out, lane, label):
+def measure_workflow(family, repo, out, lane, label, *, monitor):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from perf_evidence import finalize_active
     manifest, payload = workflow_manifest(family, out)
@@ -125,7 +195,8 @@ def measure_workflow(family, repo, out, lane, label):
                '--out', str(active), '--manifest', str(manifest)]
     started = time.perf_counter()
     with (out / f'{family}-{label}.log').open('w') as log:
-        done = subprocess.run(command, cwd=repo, stdout=log, stderr=subprocess.STDOUT)
+        done = monitor.popen(command, cwd=repo, stdout=log, stderr=subprocess.STDOUT)
+        done.wait()
     wall = time.perf_counter() - started
     metrics = json.loads((active / 'metrics.json').read_text())
     metrics.update(version_commit=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip(),
@@ -166,8 +237,10 @@ def main():
     parser.add_argument('--pairs', type=int, default=5)
     parser.add_argument('--cases', nargs='+', default=list(CASES),
                         choices=list(CASES) + [f'workflow:{family}' for family in WORKFLOW_FAMILIES])
-    parser.add_argument('--refuse-concurrent', action='store_true', help='stop when tests or benchmarks run')
+    parser.add_argument('--refuse-concurrent', action='store_true', help='compatibility flag; exclusivity is always required')
     args = parser.parse_args()
+    if args.calibrations < 5 or args.pairs < 5:
+        parser.error('at least five calibrations and five pairs are required')
     args.out = args.out.resolve()
     args.out.mkdir(parents=True, exist_ok=False)
     source, sha = registered_input()
@@ -177,6 +250,7 @@ def main():
     dirty = {lane: subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=no'], cwd=repo, text=True)
              for lane, repo in lanes.items()}
     report = {'input': str(source), 'input_sha256': sha, 'revisions': revisions, 'tracked_changes': dirty,
+              'comparison_scope': 'attribution_against_supplied_baseline_not_v190_release_gate',
               'order': 'calibration A x N, then pairs AB, BA, AB, ...', 'cases': {}}
     log = (args.out / 'measurements.jsonl').open('a')
     for case in args.cases:
@@ -212,6 +286,8 @@ def main():
             summary['identical_result'] = summary['identical_result'] and all(
                 all(row['run_files'].get(path) == digest for path, digest in stable.items()) for row in cand)
         summary['speedup'] = summary['call_seconds']['baseline']['median'] / summary['call_seconds']['candidate']['median']
+        summary['failures'] = acceptance(case, rows, summary)
+        summary['accepted'] = not summary['failures']
         report['cases'][case] = summary
         (args.out / 'report.json').write_text(json.dumps(report, indent=1))
         b, c = summary['call_seconds']['baseline'], summary['call_seconds']['candidate']
@@ -220,8 +296,8 @@ def main():
               f"{summary['rss_mib']['candidate']['median']:5.0f} MiB  calibration noise "
               f"{summary['call_seconds']['calibration']['stdev_over_median'] * 100:.1f}%  identical={summary['identical_result']}",
               flush=True)
-    if not all(case['identical_result'] for case in report['cases'].values()):
-        raise SystemExit('a result differed between the lanes')
+    if not all(case['accepted'] for case in report['cases'].values()):
+        raise SystemExit('acceptance failed; see per-case failures in report.json')
 
 
 if __name__ == '__main__':

@@ -325,14 +325,90 @@ def compare_stages(baseline, candidate):
     return differences
 
 
-def family_run(case, out, *, manifest, trace_memory=False, allow_low_space=False, estimation_engine=''):
+def numeric_bits(value):
+    """Small persisted numerical evidence only; never observation arrays."""
+    if isinstance(value, float):
+        return {'binary64': value.hex()}
+    if isinstance(value, dict):
+        return {k: numeric_bits(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [numeric_bits(v) for v in value]
+    return value
+
+
+def iv_acceptance_signature(run, packet):
+    """Read the already persisted fit; no refit, product hook or source reread."""
+    import json
+    from scipy import stats
+    kernel = json.loads((run / 'model_results/inference_kernels/iv_2sls_1.json').read_text())
+    diagnostics = json.loads((run / 'iv_diagnostics.json').read_text())
+    completion = json.loads((run / 'model_results/iv_2sls_1.completion.json').read_text())
+    # Explanatory prose embeds rounded values; retain its statistical facts and definitions.
+    def facts(value):
+        if isinstance(value, dict):
+            return {k: facts(v) for k, v in value.items() if k != 'message'}
+        if isinstance(value, list):
+            return [facts(v) for v in value]
+        return value
+    inference = {}
+    for index, name in enumerate(kernel['param_names']):
+        statistic = kernel['params'][index] / kernel['vcov'][index][index] ** .5
+        distribution = stats.t(kernel['df_resid']) if kernel['reference_distribution'] == 't' else stats.norm
+        inference[name] = {'statistic': statistic, 'p_value': float(2 * distribution.sf(abs(statistic)))}
+    return numeric_bits({
+        'packet': {key: packet[key] for key in ('coefficients', 'nobs', 'df_model', 'df_resid',
+                                               'r_squared', 'r_squared_adj')},
+        'kernel': kernel, 'coefficient_inference': inference, 'diagnostics': facts(diagnostics),
+        'sample': completion['sample'], 'point_definition': completion['point_definition'],
+    })
+
+
+def requested_figure_delivery(run, *, started, requested):
+    """Time the same public materialization service a user's figure request uses."""
+    if not requested:
+        return {'status': 'not_requested', 'requirements': 'analysis only; figures and extra report export not requested'}
+    import json
+    import platform
+    import resource
+    from workbench.figure_plans import ensure_figures, FIGURE_PLAN
+    ensure_figures(run)
+    ready_seconds = time.perf_counter() - started
+    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    rendered = run / 'figures/rendered.json'
+    rendering = json.loads(rendered.read_text()) if rendered.exists() else {}
+    index = json.loads((run / 'artifacts_index.json').read_text())
+    records = [row for row in index['artifacts'] if row.get('artifact_type') == 'figure']
+    figures = sorted(str(row['artifact_id']) for row in records)
+    error = rendering.get('error')
+    if (run / FIGURE_PLAN).exists() and not rendered.exists():
+        error = 'planned_figures_not_materialized'
+    if not figures:
+        error = error or 'no_registered_figures'
+    if rendered.exists() and sorted(rendering.get('figures', [])) != figures:
+        error = error or 'rendered_and_registered_figures_differ'
+    for record in records:
+        path = run / str(record.get('path', ''))
+        if (not path.resolve().is_relative_to(run.resolve()) or path.is_symlink()
+                or not path.is_file() or path.stat().st_size <= 0):
+            error = error or 'figure_file_missing_or_empty'
+        elif not record.get('sha256') or source_digest(path) != record['sha256']:
+            error = error or 'figure_file_digest_mismatch'
+    return {'status': 'failed' if error else 'completed', 'error': error,
+            'requirements': 'standard analysis outputs plus all planned figures; extra report export not requested',
+            'seconds': ready_seconds,
+            'rss_bytes': rss if platform.system() == 'Darwin' else rss * 1024,
+            'run_bytes': sum(p.stat().st_size for p in run.rglob('*') if p.is_file()),
+            'figure_count': len(figures), 'figure_artifact_ids': figures}
+
+
+def family_run(case, out, *, manifest, trace_memory=False, allow_low_space=False, estimation_engine='', request_figures=False):
     import json
     import resource
     import platform
     # Parent validates the file digest once, then checks identity per worker. Do not re-read the
     # source or generate any observations in this measured process.
     payload = json.loads(manifest.read_text())
-    source, kwargs, n = Path(payload['source']), payload['kwargs'], payload['rows']
+    source, kwargs, n = registered_source(payload), payload['kwargs'], payload['rows']
     if case != payload['case']:
         raise ValueError('manifest_case_mismatch')
     require_space(out.parent, allow_low_space=allow_low_space)
@@ -355,6 +431,8 @@ def family_run(case, out, *, manifest, trace_memory=False, allow_low_space=False
     primary_id = {'ols': 'ols_1', 'panel': 'panel_ols_1', 'iv': 'iv_2sls_1', 'did': 'did_1', 'wide': 'ols_1', 'cox': 'survival_cox_1'}[case]
     packet_path = run / 'model_results' / f'{primary_id}.json'
     packet = json.loads(packet_path.read_text()) if packet_path.exists() else {}
+    analysis_bytes = sum(p.stat().st_size for p in run.rglob('*') if p.is_file())
+    delivery = requested_figure_delivery(run, started=started, requested=request_figures)
     def bits(value):
         if isinstance(value, float):
             return {'binary64': value.hex()}
@@ -375,11 +453,20 @@ def family_run(case, out, *, manifest, trace_memory=False, allow_low_space=False
               'time_acceptance_eligible': not trace_memory,
               'tracemalloc_peak_bytes': traced_peak,
               'ru_maxrss': rss, 'rss_bytes': rss if platform.system() == 'Darwin' else rss*1024,
-              'run_bytes': sum(p.stat().st_size for p in run.rglob('*') if p.is_file()),
+              'run_bytes': analysis_bytes,
+              'analysis_ready': {'seconds': elapsed, 'rss_bytes': rss if platform.system() == 'Darwin' else rss*1024,
+                                 'run_bytes': analysis_bytes},
+              'requested_delivery': delivery,
               'numeric_signature': signature, 'run_root': str(run)}
+    if case == 'iv':
+        result['engine_used'] = packet.get('engine')
+        try:
+            result['acceptance_signature'] = iv_acceptance_signature(run, packet)
+        except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError) as exc:
+            result['acceptance_signature_error'] = f'{type(exc).__name__}: {exc}'
     (out / 'metrics.json').write_text(json.dumps(result, indent=2))
-    print(json.dumps({k:v for k,v in result.items() if k != 'numeric_signature'}), flush=True)
-    return 0 if outcome['status'] == 'completed' else 1
+    print(json.dumps({k:v for k,v in result.items() if k not in {'numeric_signature', 'acceptance_signature'}}), flush=True)
+    return 0 if outcome['status'] == 'completed' and delivery['status'] != 'failed' else 1
 
 
 RESOURCE_METRICS = ('seconds', 'rss_bytes', 'run_bytes')
@@ -630,10 +717,12 @@ def main():
         parser.add_argument('--trace-memory', action='store_true')
         parser.add_argument('--allow-low-space-this-run', action='store_true')
         parser.add_argument('--estimation-engine', default='', choices=['', 'reference', 'fast'])
+        parser.add_argument('--request-figures', action='store_true', help='also measure delivery after the public figure request')
         args = parser.parse_args()
         return family_run(args.case, args.out.resolve(), manifest=args.manifest,
                           trace_memory=args.trace_memory, allow_low_space=args.allow_low_space_this_run,
-                          estimation_engine='' if args.estimation_engine == 'reference' else args.estimation_engine)
+                          estimation_engine='' if args.estimation_engine == 'reference' else args.estimation_engine,
+                          request_figures=args.request_figures)
     return interactive_main()
 
 

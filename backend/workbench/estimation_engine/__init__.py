@@ -61,7 +61,13 @@ class EngineSelection:
             record["agreement_with_reference"] = {
                 "relative": AGREEMENT_RELATIVE, "absolute": AGREEMENT_ABSOLUTE,
                 "absolute_per_row_for_n_r_squared_statistics": AGREEMENT_ABSOLUTE_PER_ROW,
-                "basis": "validated fixtures against the reference library, R fixest and 60-digit arithmetic",
+                "basis": "bounded fixtures against the reference library, R and finite high-precision arithmetic; not a universal error bound",
+                "field_rules": {
+                    "counts_degrees_and_applicability": "exact",
+                    "standard_errors": "relative only, no absolute floor",
+                    "covariance": "also bounded relative to sqrt(diagonal products)",
+                    "probabilities": "positive tails require relative and log agreement; reference tails use survival functions",
+                },
             }
             record["bit_identical_to_reference"] = False
         if self.build:

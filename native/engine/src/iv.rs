@@ -32,7 +32,7 @@ pub struct IvFit {
     pub wu_hausman: f64,
 }
 
-struct LeastSquares { beta: Vec<f64>, residuals: Vec<f64>, bread: Vec<Vec<f64>> }
+struct LeastSquares { beta: Vec<f64>, residuals: Vec<f64>, qr: Qr }
 
 fn owned(columns: &[&[f64]]) -> Matrix {
     let rows = columns.first().map_or(0, |column| column.len());
@@ -62,32 +62,56 @@ fn least_squares(columns: &[&[f64]], y: &[f64]) -> Result<LeastSquares, String> 
     for (column, coefficient) in columns.iter().zip(&beta) {
         for (target, value) in residuals.iter_mut().zip(column.iter()) { *target -= coefficient * value; }
     }
-    let bread = linalg::bread(&qr.r_inverse());
-    Ok(LeastSquares { beta, residuals, bread })
+    Ok(LeastSquares { beta, residuals, qr })
 }
 
 fn sum_of_squares(values: &[f64]) -> f64 { linalg::dot(values, values) }
 
-fn covariance(columns: &[&[f64]], bread: &[Vec<f64>], residuals: &[f64], kind: Covariance, threads: usize) -> Vec<Vec<f64>> {
+fn covariance(qr: &Qr, residuals: &[f64], kind: Covariance, threads: usize) -> Vec<Vec<f64>> {
+    let inverse = qr.r_inverse();
     match kind {
         Covariance::Unadjusted => {
             let s2 = sum_of_squares(residuals) / residuals.len() as f64;
-            bread.iter().map(|row| row.iter().map(|value| value * s2).collect()).collect()
+            linalg::bread(&inverse).iter().map(|row| row.iter().map(|value| value * s2).collect()).collect()
         }
         Covariance::Robust => {
+            // HC0 = R^-1 (Q' diag(e^2) Q) R^-T. Forming (X'X)^-1 on both
+            // sides of X' diag(e^2) X squares the conditioning and loses small
+            // covariance entries when regressors are nearly collinear.
+            let basis = orthogonal_tail(qr, qr.vectors.cols);
+            let columns: Vec<&[f64]> = basis.iter().map(Vec::as_slice).collect();
             let squared: Vec<f64> = residuals.iter().map(|value| value * value).collect();
-            linalg::sandwich(bread, &linalg::weighted_cross_slices(columns, &squared, threads))
+            let meat = linalg::weighted_cross_slices(&columns, &squared, threads);
+            let k = inverse.len();
+            let first: Vec<Vec<f64>> = inverse.iter().map(|row| (0..k).map(|j| {
+                let column: Vec<f64> = meat.iter().map(|values| values[j]).collect();
+                linalg::dot(row, &column)
+            }).collect()).collect();
+            first.iter().map(|row| inverse.iter().map(|other| linalg::dot(row, other)).collect()).collect()
         }
     }
 }
 
-/// b' C^-1 b for the trailing `count` coefficients.
-fn wald_tail(beta: &[f64], cov: &[Vec<f64>], count: usize) -> Result<f64, String> {
-    let start = beta.len() - count;
-    let tail: Vec<f64> = beta[start..].to_vec();
-    let block: Vec<Vec<f64>> = cov[start..].iter().map(|row| row[start..].to_vec()).collect();
-    let solved = linalg::solve_dense(block, tail.clone())?;
-    Ok(tail.iter().zip(&solved).map(|(a, b)| a * b).sum())
+/// The tested coefficients can instead be expressed in the trailing orthonormal Q basis.
+/// This avoids cancelling large, nearly equal entries of the original-coordinate covariance.
+fn orthogonal_tail(qr: &Qr, count: usize) -> Vec<Vec<f64>> {
+    (qr.vectors.cols - count..qr.vectors.cols).map(|index| {
+        let mut unit = vec![0.0; qr.vectors.rows];
+        unit[index] = 1.0;
+        qr.q(&mut unit);
+        unit
+    }).collect()
+}
+
+fn orthogonal_wald(coordinates: &[f64], basis: &[Vec<f64>], residuals: &[f64], kind: Covariance, threads: usize) -> Result<f64, String> {
+    if kind == Covariance::Unadjusted {
+        return Ok(sum_of_squares(coordinates) / (sum_of_squares(residuals) / residuals.len() as f64));
+    }
+    let columns: Vec<&[f64]> = basis.iter().map(Vec::as_slice).collect();
+    let squared: Vec<f64> = residuals.iter().map(|value| value * value).collect();
+    let covariance = linalg::weighted_cross_slices(&columns, &squared, threads);
+    let solved = linalg::solve_dense(covariance, coordinates.to_vec())?;
+    Ok(linalg::dot(coordinates, &solved))
 }
 
 pub fn iv_2sls(input: &IvInput) -> Result<IvFit, String> {
@@ -101,37 +125,39 @@ pub fn iv_2sls(input: &IvInput) -> Result<IvFit, String> {
     x_columns.extend(input.endog.iter().copied());
     let x_hat: Vec<Vec<f64>> = x_columns.iter().map(|column| projection(&z, column)).collect();
     let x_hat_columns: Vec<&[f64]> = x_hat.iter().map(Vec::as_slice).collect();
-    let second = least_squares(&x_hat_columns, input.y)?;
-    let params = second.beta.clone();
+    let LeastSquares { beta: params, residuals: _, qr: second_qr } = least_squares(&x_hat_columns, input.y)?;
+    drop(x_hat);
     let mut residuals = input.y.to_vec();
     for (column, coefficient) in x_columns.iter().zip(&params) {
         for (target, value) in residuals.iter_mut().zip(column.iter()) { *target -= coefficient * value; }
     }
-    let cov = covariance(&x_hat_columns, &second.bread, &residuals, input.covariance, input.threads);
-    drop(x_hat);
+    let cov = covariance(&second_qr, &residuals, input.covariance, input.threads);
+    drop(second_qr);
     let ssr = sum_of_squares(&residuals);
     let mean = input.y.iter().sum::<f64>() / n as f64;
     let centered: Vec<f64> = input.y.iter().map(|value| value - mean).collect();
     let centered_tss = sum_of_squares(&centered);
 
-    let z_bread = linalg::bread(&z.r_inverse());
+    let first_basis = if input.covariance == Covariance::Robust { orthogonal_tail(&z, n_instruments) } else { Vec::new() };
     let mut first_stage_wald = Vec::with_capacity(n_endog);
     let mut first_stage_residuals = Vec::with_capacity(n_endog);
     for endogenous in &input.endog {
         let mut work = endogenous.to_vec();
         z.qt(&mut work);
-        let beta = z.solve_r(&work);
         let residual = annihilated(&z, endogenous);
-        let cov = covariance(&z_columns, &z_bread, &residual, input.covariance, input.threads);
-        first_stage_wald.push(wald_tail(&beta, &cov, n_instruments)?);
+        first_stage_wald.push(orthogonal_wald(&work[n_exog..z_columns.len()], &first_basis, &residual, input.covariance, input.threads)?);
         first_stage_residuals.push(residual);
     }
 
     let mut augmented: Vec<&[f64]> = x_columns.clone();
     augmented.extend(first_stage_residuals.iter().map(Vec::as_slice));
-    let control = least_squares(&augmented, input.y)?;
-    let control_cov = covariance(&augmented, &control.bread, &control.residuals, input.covariance, input.threads);
-    let wooldridge_regression = wald_tail(&control.beta, &control_cov, n_endog)?;
+    let control = decompose(&augmented)?;
+    let mut control_coordinates = input.y.to_vec();
+    control.qt(&mut control_coordinates);
+    let control_residuals = annihilated(&control, input.y);
+    let control_basis = if input.covariance == Covariance::Robust { orthogonal_tail(&control, n_endog) } else { Vec::new() };
+    let wooldridge_regression = orthogonal_wald(&control_coordinates[x_columns.len()..augmented.len()],
+        &control_basis, &control_residuals, input.covariance, input.threads)?;
     drop(control);
 
     let wooldridge_overid = if n_instruments > n_endog {

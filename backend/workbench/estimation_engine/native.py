@@ -6,15 +6,16 @@ another ABI is an error: it was built from different sources and must be rebuilt
 from __future__ import annotations
 
 import ctypes
+from copy import deepcopy
 from functools import lru_cache
-import hashlib
-import json
 import os
 from pathlib import Path
 import sys
 from typing import Any
 
 import numpy as np
+
+from workbench.native_build import manifest_path, verify_build
 
 ABI_VERSION = 1
 STATUS_OK = 0
@@ -48,13 +49,22 @@ def _open(path: Path):
 def _loaded() -> tuple[Any, dict[str, Any]] | None:
     path = library_directory() / _NAME
     if not path.is_file():
+        if path.is_symlink() or manifest_path(library_directory()).exists() \
+                or manifest_path(library_directory()).is_symlink() or any(library_directory().glob("*arboris_engine*")):
+            raise RuntimeError("native engine ABI mismatch/broken binary; rebuild with native/engine/build.py")
         return None
+    module = Path(__file__).resolve().parents[3] / "native/engine"
+    def identity():
+        stat = path.stat()
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+    before = identity()
+    manifest = verify_build(module, library_directory())
+    if identity() != before:
+        raise RuntimeError("native engine binary changed during verification; rebuild and restart")
     library = _open(path)
-    manifest_path = library_directory() / "build-manifest.json"
-    manifest = json.loads(manifest_path.read_text()) if manifest_path.is_file() else {}
-    with path.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    return library, {"abi": ABI_VERSION, "binary_sha256": digest, "source_sha256": manifest.get("source_sha256")}
+    if identity() != before:
+        raise RuntimeError("native engine binary changed while loading; rebuild and restart")
+    return library, manifest | {"abi": ABI_VERSION, "manifest": str(manifest_path(library_directory()))}
 
 
 def available() -> bool:
@@ -63,7 +73,7 @@ def available() -> bool:
 
 def build_record() -> dict[str, Any] | None:
     loaded = _loaded()
-    return None if loaded is None else dict(loaded[1])
+    return None if loaded is None else deepcopy(loaded[1])
 
 
 def _column_pointers(columns: list[np.ndarray]):
@@ -87,7 +97,11 @@ def iv_2sls(y: np.ndarray, exog: list[np.ndarray], endog: list[np.ndarray], inst
     contiguous = [np.ascontiguousarray(column, dtype=float) for column in (y, *exog, *endog, *instruments)]
     y, rest = contiguous[0], contiguous[1:]
     exog, endog, instruments = rest[:len(exog)], rest[len(exog):len(exog) + len(endog)], rest[len(exog) + len(endog):]
-    out = np.empty(library.arboris_iv_2sls_output_len(len(exog), len(endog)))
+    k, n_endog = len(exog) + len(endog), len(endog)
+    expected_length = k + k * k + 2 + n_endog + 5
+    if library.arboris_iv_2sls_output_len(len(exog), n_endog) != expected_length:
+        raise RuntimeError("native engine returned an invalid output length; rebuild")
+    out = np.full(expected_length, np.nan)
     status = library.arboris_iv_2sls(
         len(y), y.ctypes.data_as(_DOUBLE), _column_pointers(exog), len(exog), _column_pointers(endog), len(endog),
         _column_pointers(instruments), len(instruments), COVARIANCE_CODES[covariance], _threads(len(y)),
@@ -96,4 +110,17 @@ def iv_2sls(y: np.ndarray, exog: list[np.ndarray], endog: list[np.ndarray], inst
         return None
     if status != STATUS_OK:
         raise RuntimeError(f"native engine failed with status {status}")
+    # Validate once at the foreign-function boundary. Undefined specification statistics retain NaN.
+    cursor = k + k * k
+    covariance_matrix = out[k:cursor].reshape(k, k)
+    required = list(out[:cursor + n_endog + 4])
+    if len(instruments) > n_endog:
+        required.append(out[cursor + n_endog + 4])  # Wooldridge overidentification
+        if covariance == "unadjusted":
+            required.append(out[cursor + n_endog + 5])  # Sargan
+    if covariance == "unadjusted" and len(y) > len(exog) + 2 * n_endog:
+        required.append(out[-1])  # Wu-Hausman, when its denominator degrees of freedom are defined
+    if not np.isfinite(required).all() or np.any(np.diag(covariance_matrix) < 0) \
+            or np.any(out[cursor:cursor + 2] < 0) or out[cursor + n_endog + 2] <= 0:
+        raise RuntimeError("native engine returned invalid/non-finite defined output")
     return out

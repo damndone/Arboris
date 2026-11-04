@@ -1,5 +1,7 @@
 # 默认路径提速：先剖析，再改占时间的地方（2026-11-03）
 
+2026-11-04审查：下列有并发pytest/gate覆盖的测量保留为探索结果，不能认证正式性能/5%资源门；交替顺序不能替代空闲宿主。包括OLS约9.1%的RSS增加在内，归因与噪声未解决前不宣称通过或稳定回退。后续正式测量独占安排，旧观测不删除。
+
 分支 `claude/v191-native-math-798d80`，基线 `33f60afb`，提交 `f1495883`、`7bfdd40b`。未推送、未合并。
 机器：M4 Pro 12 核 24 GB，Python 3.14.6。原始数据在 `local/perf-evidence/native-math-20261103/`（git 忽略）。
 
@@ -33,7 +35,7 @@
 - **summarize detail 3.18 s：** `_stata_percentile` 每算一个分位数，就把整列转成 Python list 重新 `sorted()` 一遍：3 列 × 9 个分位数 = 27 次 100 万元素排序。
 - **其他族：** IV 8.35 s 里 diagnostics 5.5 s（linearmodels `IVData` 用 `list(range(n))` 建 pandas 索引 2.3 s）；
   DID diagnostics 2.4 s、Cox 估计 3.8 s、Panel 估计 1.6 s，都在 linearmodels/statsmodels 内部；
-  wide 的统计阶段 7.1 s 是每次调用的固定开销（Tukey 积分 2.6 s，已是 C++ 多线程）。
+  wide 的统计阶段在该750行输入累计7.1 s（Tukey积分累计2.6 s，已是C++多线程）；必须同时考虑列对数、组数和调用次数，不能称固定启动开销。
 - **perf_1m 的 14 项：** 只有 summarize detail（3.18 s）、export dta（4.01 s，pyreadstat 自己逐行循环）、
   export csv（1.60 s，pandas）超过 1 s，其余都在 0.6 s 以内。
 
@@ -97,7 +99,7 @@
 - **wide 第一版慢了 4.5%（8.175 → 8.542 s，噪声 1.6%）。** 750 行时每次 Kendall 主要是 Python 代码，持有 GIL，
   放到后台线程只增加了线程切换。现在只在 10 万行以上（统计阶段本来就开双线程的门槛）才用后台线程；复跑 7.960 → 7.716 s。
   已加回归测试。
-- **wide 本身没变快。** 统计阶段的 7 s 是每次调用的固定开销：Tukey 二重积分 2.6 s（已是 C++ 多线程；被积函数是 SciPy 编译出来的，
+- **wide 本身没变快。** 该输入统计阶段累计约7 s：Tukey 二重积分 2.6 s（已是 C++ 多线程；被积函数是 SciPy 编译出来的，
   Rust 要逐位复现必须重现 clang 的 FMA 合并，做不到）、Shapiro 0.71 s、Kruskal 1.05 s（一半是 pandas 每次切分）、Fisher 0.51 s。
 - **分位数排序用 Rust。** NumPy 排序本来就是原生代码（100 万个浮点 26 ms），Rust 最多再省几十毫秒，不值得多一个原生依赖。
 - **Kendall 计数用 Rust 重写。** 现有 C++ 已是 O(n log n)，每对约 87 ms；放到后台线程以后它已不在关键路径上，重写省不了墙钟时间。
@@ -108,9 +110,9 @@
 ## 5. 后续（不在这次范围内）
 
 1. **IV 诊断 5.5 s（1M 行）：** linearmodels `first_stage.diagnostics` 每次重建 `IVData`，用 `list(range(n))` 建 pandas 索引，一共 2.3 s。
-   默认路径不能改第三方库；要么上游修，要么按 linearmodels 的运算顺序自己实现第一阶段诊断，并逐位比对。
+   默认路径保持现有数值合同；可选快速IV路径另用独立数值标准与端到端验收，不能把微小差异直接解释为精度更差。
 2. **DID 诊断 2.4 s、Cox 估计 3.8 s（20 万行）、Panel 估计 1.6 s：** 都在 linearmodels/statsmodels 内部，同上。
-3. **export dta 4.0 s / csv 1.6 s：** pyreadstat 逐行迭代、pandas `to_csv`。要快只能自己写写出器，并逐字节比对文件。
+3. **export dta 4.0 s / csv 1.6 s：** 先拆解转换、格式化和写盘。pyreadstat已经封装ReadStat C库（[官方说明](https://github.com/Roche/pyreadstat/blob/master/README.md)），不能从Python接口推导重写必然更快；DTA还需标签/缺失码/日期/字符串的Stata读取语义验证，CSV需浮点往返/缺失/编码，字节比较不单独替代这些条件。
 4. **小表统计阶段（wide 7 s）：** SciPy 每次调用的检查开销加 pandas 逐组切分。可以每个分组变量只切分一次、各检验共用。
 
 ## 6. 测试

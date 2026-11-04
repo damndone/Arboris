@@ -1,5 +1,7 @@
 # 可选快速引擎：第一片 IV 2SLS（2026-11-03）
 
+2026-11-04审查修订：下文保留首片实施和原测量记录。可选IV已有API/CLI接入，OLS/面板仍是有限原型；“完整引擎”不是已验收结论。原性能脚本没有将全部数值和重复性条件纳入退出判定，原RSS噪声也超标，因此整组验收未过。正在补强验收门、源码/构建/二进制身份和独立推断验证，结果在本页末追加，不追认旧失败。
+
 用户 11 月 3 日选了“可选的快速引擎”：默认路径保持逐位一致，用户主动选 `estimation_engine=fast` 时改用原生引擎（`native/engine`，Rust），并且这个引擎事先对参考库和 R 验证过。
 
 提交：`01f0af41`（引擎与验证）、`c34caa49`（提交时校验）、`9d597574`（测量脚本）、`4d7e4ea0`（IV 缺失值修复）、`943857f7`（统一构建）。
@@ -22,7 +24,7 @@
 - `src/iv.rs`：2SLS（稳健 HC0 或同方差，与 linearmodels `debiased=False` 定义相同）、每个内生变量的第一阶段 Wald、Wooldridge 回归检验和过度识别检验、Sargan、Wu-Hausman。
 - `backend/workbench/estimation_engine/`：选择契约（`reference` 默认、`fast` 可选）、加载器（未构建就不可用；ABI 不符报错）、结果适配器。适配器只提供产品实际读取的属性。这份清单是用代理逐个记录一次完整 IV 运行读取的属性得到的，缺了任何一个都会在端到端对比测试里报错，不会悄悄读到猜测的值。
 - 选择沿运行请求传递：API、命令行、重跑、批量运行都走同一个字段。**默认运行的输入文件和结果逐字节不变**：不选或选 `reference` 时什么都不写。
-- 快速引擎不覆盖的情况一律退回参考库，结果里写明原因：其他协方差、非数值列、需要公式转义的列名、秩不足（用与 linearmodels 相同的 `numpy.matrix_rank` 判断）、引擎未构建、进程内自检不通过。
+- 快速引擎不覆盖的情况一律退回参考库，结果里写明原因：其他协方差、非数值列、需要公式转义的列名、秩不足（用与 linearmodels 相同的 `numpy.matrix_rank` 判断）、引擎未构建。已存在的构建损坏、自检不通过或计算错误明确报错，不作为正常不支持的回退。
 - 结果里记录 `engine: arboris-engine` 和 `engine_selection`：请求了什么、实际用了什么、与参考库的一致性标准、构建的哈希；明确写着“不与参考库逐位相同”。
 
 ## 数值验证
@@ -31,12 +33,12 @@
 |---|---|
 | R fixest 0.14.1（`tests/fixtures/fast_engine_iv`，三种设计 × 两种协方差） | 系数、标准误、第一阶段 F、Sargan 相对差 < 1e-10。fixest 的 `iid` 方差除以 n − 1，产品除以 n，fixture 里两者都记录并写明换算 |
 | linearmodels（3 种规模 × 3 种设计 × 2 种协方差 × 3 种数据形态，54 组） | 最大相对差：普通数据 5.8e-13，厚尾 7.3e-12，病态（列放大 1e6）1.4e-10 |
-| 60 位十进制精确计算（`scripts/oracles/iv_high_precision.py`） | **两者不一致的地方，误差在参考库一侧**：病态数据上快速引擎 ≤ 4e-16、linearmodels 达 1.4e-10；过度识别和 Sargan 统计量快速引擎 ≤ 1.2e-13、linearmodels 达 1.8e-6（它用 n − SSR 计算，两个接近 n 的数相减） |
+| 60 位十进制高精度对照（`scripts/oracles/iv_high_precision.py`） | 原脚本在列出的有限输入/字段上观测快速引擎更接近高精度值；这是有限精度对照，不是精确认证，也未独立覆盖所有协方差、标准误和尾部概率。原始差异保留，不能外推到所有输入。 |
 | 一次完整 IV 运行的全部 JSON 产物 | 除引擎记录、时间戳和随数字变化的哈希外完全一致，数值最大相对差 1.8e-13 |
 
 一致性标准：相对 1e-9，接近零时绝对 1e-12；两个 n·R² 型统计量（过度识别、Sargan）另加每行 1e-15 的绝对容差，因为参考库自身的误差随 n 增长。
 
-## 性能（验收测量）
+## 性能（原测量，整组验收未通过）
 
 `scripts/perf_fast_engine.py`，登记的 100 万行 IV 输入（`local/perf-inputs/iv`，SHA-256 校验），每次新进程，5 次参考库校准 + 5 对交替，每次运行逐文件记账后删除。原始记录：`local/perf-evidence/fast-engine-iv-20261103/`。
 
@@ -51,7 +53,7 @@
 ## 顺带发现并修复的问题
 
 1. **IV 遇到缺失值整次失败**（`4d7e4ea0`）：linearmodels 的公式接口遇到结果变量、内生变量或工具变量缺失时直接报错（外生变量缺失却会删行），产品之前没有自己删行，所以任何这类数据上的 IV 都停在估计。现在按 Stata `ivregress` 和 R `ivreg` 的做法逐行删除，并给出警告写明列名和行数；没有这类缺失的运行仍走原公式路径，逐位不变。导出的 Python 脚本也先删行（R 和 Stata 原本就会删）。
-2. **linearmodels 的 Wu-Hausman 定义不标准**：它把 IV 残差只投影到被排除的工具变量上，不包括外生变量和常数；fixest、控制函数 F 检验和 Stata `estat endogenous` 都投影到全部工具变量上。过度识别时两者不同，测试数据上相对差 2e-6，工具变量均值大且与外生变量相关时差 0.5%（107.73 对 107.17）。两个引擎目前都报告 linearmodels 的定义，测试记录了与 fixest 的差距。**改不改需要用户决定**，因为会改变默认路径的数字。
+2. **Wu-Hausman 实现/定义差异待核验**：原对照观测到linearmodels与fixest/控制函数结果不同。必须先对齐样本、常数项、被排除及全部工具、自由度、具体统计量与假设，再判断差异原因；不定性第三方“非标准”。两个引擎当前保持原linearmodels定义，默认数字不改。官方方法入口：[linearmodels](https://bashtage.github.io/linearmodels/iv/iv/linearmodels.iv.results.IVResults.wu_hausman.html)、[Stata](https://www.stata.com/manuals/rivregresspostestimation.pdf)。
 3. **没有统一的原生构建步骤**（`943857f7`）：`scripts/build_native.py` 构建全部原生模块，`--check` 报告缺失或源码已变的构建。
 
 ## 没做 / 待定
@@ -62,4 +64,18 @@
 
 ## devline 事件
 
-STATE_CHANGE（resolved）：可选快速引擎第一片（IV 2SLS 及全部诊断）完成，默认路径逐位不变；整次运行 7.84 → 2.11 秒；与 linearmodels、R fixest、60 位精确计算核对，分歧处误差在参考库。另记两个发现：IV 缺失值整次失败（已修）、linearmodels Wu-Hausman 定义不标准（待用户决定）。
+原STATE_CHANGE措辞曾将高精度写成精确、将Wu-Hausman差异定性为非标准，现由审查更正；原正式事件保留，追加纠正事件而不改历史。第一片实现不等于完整正确性/资源验收完成。
+
+## 2026-11-04 审查修复与独立验证
+
+验收脚本现在对完整协方差/SE/统计量/p/df/NA、两引擎各次重复位模式、时间/RSS/盘及各lane噪声、固定输入/源码/binary身份、全worker宿主占用和所需图表真实交付分别判定，失败均非零。未请求图表的worker明确not_requested；正式fast比较两lane都请求全部计划图表，分别记录analysis_ready与requested_delivery。仅采样可证明的宿主占用窗口，不把它冒充内核进程生命周期审计；读取ps失败亦不视为空闲。异常日志在记账清理运行目录前单独保留。
+
+8个模块采用schema2构建身份：完整源清单、编译命令/配置/编译器、平台ABI及实际产物SHA绑定；旧未知产物不追认。逐8模块及汇总--check全通过，67加两项审查差异共69个构建/FFI检查通过。加载前核身份，坏构建、自检、计算异常及有定义输出中的非有限值显式报错；功能不支持或缺可选库才有具名reference分流。
+
+独立性质测试发现并修复3个真实数值问题：近共线工具基的一阶段Wald、近共线内生变量的联合内生性Wald、HC0主协方差。改在QR正交坐标形成相同统计量与协方差，再变回原坐标，默认reference未改。联合原IV和独立集162passed（6个原缺失值警告）；高精度矩条件按80/110位交叉核稳定，R4.6.0/fixest0.14.1等生成的原始fixture与环境/命令留在tests/fixtures/fast_engine_iv_independent。Stata未执行，仅核官方定义。
+
+比较中SE不加绝对底值，cov额外按对角尺度归一化，正概率尾部同时限制相对/log差，n/df/valid精确；原1e-9/1e-12及NR²每行1e-15规则未扩大。linearmodels部分1-cdf将很小概率消成0，对照只按其已命名统计量用sf重评尾部，不修改其产品输出、不冒充独立oracle；另有R稳定尾部对照。
+
+扩展字段后6组缩放输入共15个参考差异仍保留reference_agreement=false（reference_gaps.json）。逐项独立HP/R中fast最大相对误差约6.03e-14，reference约1.03e-9至5.82e-9；不把参考兼容失败改写为通过，性能门仍拒绝超过其固定门槛的差异。这是有限fixture正确性证据，不是所有输入的误差上界。吴检验同时保存excluded-only参考定义和R控制函数F定义，未改变默认统计量。
+
+本批标准组集中一次2790passed/0failed/3skipped，36warnings，166.45秒，local/native-review-standard-20261104.log。新perf门首组65pass及独立审查后11个受影响节点通过；root默认优化门9pass。完整tests/full gate、实模、浏览器、取消与资源验收未由这些数字替代。下一步在源码冻结后独占A/B，原7.84/2.11和受干扰的5.299秒均不追认完整验收。
