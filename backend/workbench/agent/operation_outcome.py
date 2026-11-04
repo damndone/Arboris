@@ -163,25 +163,69 @@ def outcome_text(facts: Mapping[str, Any]) -> str:
                 "(add the original run to compare), and report them. Do not say you could not execute it: confirming executed it."
             )
     if facts.get("results"):
+        results = [result for result in facts["results"] if isinstance(result, Mapping)]
         model_runs = list(dict.fromkeys(
-            branch["run_id"] for result in facts["results"] if isinstance(result, Mapping)
+            branch["run_id"] for result in results
             for branch in result.get("model_branches", []) if isinstance(branch, Mapping) and branch.get("run_id")
         ))
         if model_runs:
-            lines.append("The workflow produced model branches: read estimates with inspect_project_model_coefficients "
-                         "using run_ids " + json.dumps(model_runs[:16], ensure_ascii=False) + "."
-                         + (f" ({len(model_runs) - 16} further runs omitted; inspect completed operations.)" if len(model_runs) > 16 else ""))
-        lines.append("For inspect_operation_artifact, use the returned read_with scope and exact artifact_id. "
+            lines.append("The workflow produced model branches " + json.dumps(model_runs[:16], ensure_ascii=False)
+                         + (f" ({len(model_runs) - 16} further runs omitted; inspect completed operations)" if len(model_runs) > 16 else "")
+                         + ". Each step's model_estimates are what inspect_project_model_coefficients returns for those runs; "
+                         "call it only for runs_not_shown or terms_not_shown.")
+        lines.append("For inspect_operation_artifact, use the read_with scope and exact artifact_id. "
                      "Do not remove run prefixes or replace the operation's owner_run_id with a model branch run. "
-                     "Entries for unavailable artifacts are not numerical evidence; use their stated reader where supplied.")
-        lines.append("Results (the same public view inspect_operation_artifact serves; answer from these, no need to "
-                     "read them again): " + json.dumps(facts["results"], ensure_ascii=False)[:6000])
+                     "Entries for unavailable artifacts are not numerical evidence, nor are artifacts_without_result_view; "
+                     "use their stated reader where supplied.")
+        lines.append(results_text(results))
     if facts.get("plan_steps_marked"):
         marked = facts["plan_steps_marked"]
         lines.append(f"Plan step(s) {', '.join(marked['steps'])} marked {marked['status']} by the Workbench.")
     from .delivery import delivery_lines
     lines.extend(delivery_lines(facts.get("delivery")))
     return "\n".join(lines)
+
+
+#: Room for an executed workflow's step results in the outcome message. Whole steps are kept;
+#: the steps that do not fit are named with their artifact ids so they stay readable. Cutting
+#: the JSON at 6,000 characters mid-string instead lost a whole step (QRData 033, round 7),
+#: which the Agent then had to read back with a separate call.
+RESULTS_CHARS = 9_000
+
+
+def results_text(results: list[Mapping[str, Any]], *, budget: int = RESULTS_CHARS) -> str:
+    """The executed steps' results for the model: one shared read_with, whole steps within ``budget``."""
+
+    scopes = [result.get("read_with") for result in results]
+    shared = scopes[0] if scopes and all(scope == scopes[0] for scope in scopes) else None
+    steps = [{key: value for key, value in result.items() if key != "read_with"} if shared is not None else dict(result)
+             for result in results]
+    shown: list[dict[str, Any]] = []
+    used = 0
+    for step in steps:
+        size = len(json.dumps(step, ensure_ascii=False))
+        if shown and used + size > budget:
+            break
+        shown.append(step)
+        used += size
+    body = json.dumps(shown, ensure_ascii=False)
+    if len(body) > budget:
+        # One step alone larger than the room: its bounded projection, as other tool results get.
+        from .tools import _project_value
+
+        body = json.dumps(_project_value(shown, budget), ensure_ascii=False)
+    text = ("Results (the same public view inspect_operation_artifact serves; answer from these, no need to "
+            "read them again)" + (f", all read_with {json.dumps(shared, ensure_ascii=False)}" if shared is not None else "")
+            + ": " + body)
+    later = steps[len(shown):]
+    if later:
+        stubs = [{"step_id": step.get("step_id"), "operation_id": step.get("operation_id"), "status": step.get("status"),
+                  "artifact_ids": [item.get("artifact_id") for item in step.get("artifacts") or () if isinstance(item, Mapping)],
+                  **({"model_branches": step["model_branches"]} if step.get("model_branches") else {})}
+                 for step in later]
+        text += ("\nNot shown for room (read each with inspect_operation_artifact, or model branches with "
+                 "inspect_project_model_coefficients): " + json.dumps(stubs, ensure_ascii=False))
+    return text
 
 
 def unfinished_outcomes(branch: Any) -> list[str]:
