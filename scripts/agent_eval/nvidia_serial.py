@@ -22,9 +22,11 @@ class SharedStartPace:
     MIN_INTERVAL_S = 1.6
     AFTER_429_S = 30.0
 
-    def __init__(self, path):
+    def __init__(self, path, min_interval_s=None):
         self.path = Path(path)
         self.lock = FileLock(str(self.path) + '.lock')
+        # A round sharing the account with other sessions may only start less often, never more.
+        self.min_interval_s = max(self.MIN_INTERVAL_S, float(min_interval_s or 0))
 
     def _read(self):
         return float(self.path.read_text()) if self.path.exists() else 0.0
@@ -35,7 +37,7 @@ class SharedStartPace:
                 now = time.time()
                 allowed = self._read()
                 if now >= allowed:
-                    self.path.write_text(str(now + self.MIN_INTERVAL_S))
+                    self.path.write_text(str(now + self.min_interval_s))
                     return
             time.sleep(min(allowed - now, 5.0))
 
@@ -46,7 +48,7 @@ class SharedStartPace:
 
 def shared_pace():
     path = os.environ.get('WORKBENCH_EVAL_SHARED_PACE')
-    return SharedStartPace(path) if path else None
+    return SharedStartPace(path, os.environ.get('WORKBENCH_EVAL_MIN_START_INTERVAL_S')) if path else None
 
 
 class NvidiaSerialCoordinator:

@@ -124,9 +124,10 @@ class _MintedIdMap:
 
 
 class _Tape:
-    def __init__(self, path: Path, mode: str, *, answered_only: bool = False) -> None:
+    def __init__(self, path: Path, mode: str, *, answered_only: bool = False, request_log: Path | None = None) -> None:
         self.path = path
         self.mode = mode
+        self.request_log = request_log
         self.lock = threading.Lock()
         self.context: dict[str, Any] = {}
         self.queue: list[dict[str, Any]] = []
@@ -143,6 +144,25 @@ class _Tape:
     def write(self, record: dict[str, Any]) -> None:
         with self.lock, self.path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    def log_request(self, body: bytes) -> None:
+        """One line per replayed request: the SHA-256 of the tools and of each message, as sent.
+
+        Enough to check that every request extends the previous one byte for byte and which
+        leading messages sessions share (scripts/agent_eval/prefix_stability.py), without
+        keeping another copy of 40k-token request bodies.
+        """
+        try:
+            request = json.loads(body)
+        except ValueError:
+            return
+        canonical = lambda value: json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        messages = request.get("messages") or []
+        line = {"tools_sha256": _body_hash(canonical(request.get("tools")).encode("utf-8")),
+                "messages": [{"role": message.get("role"), "chars": len(canonical(message)),
+                              "sha256": _body_hash(canonical(message).encode("utf-8"))} for message in messages]}
+        with self.lock, self.request_log.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(line) + "\n")
 
     def take(self, digest: str) -> dict[str, Any]:
         with self.lock:
@@ -175,6 +195,8 @@ class _RecordingTransport(httpx.AsyncBaseTransport):
         body = request.content if isinstance(request.content, bytes) else await request.aread()
         digest = _body_hash(body)
         if self.tape.mode == "replay":
+            if self.tape.request_log is not None:
+                self.tape.log_request(body)
             record = self.tape.take(digest)
             try:
                 self.tape.minted_ids.learn(record.get("request"), json.loads(body))
@@ -343,7 +365,8 @@ class _TeeStream(httpx.AsyncByteStream):
 
 
 @contextmanager
-def provider_tape(path: Path, *, mode: str = "record", budget=None, answered_only: bool = False) -> Iterator[_Tape]:
+def provider_tape(path: Path, *, mode: str = "record", budget=None, answered_only: bool = False,
+                  request_log: Path | None = None) -> Iterator[_Tape]:
     """Install the recording (or replaying) transport for the provider client.
 
     ``answered_only`` replays only the exchanges the provider answered (HTTP 200): the
@@ -355,7 +378,7 @@ def provider_tape(path: Path, *, mode: str = "record", budget=None, answered_onl
     if mode not in {"record", "replay"}:
         raise ValueError("mode must be record or replay")
     path.parent.mkdir(parents=True, exist_ok=True)
-    tape = _Tape(path, mode, answered_only=answered_only)
+    tape = _Tape(path, mode, answered_only=answered_only, request_log=request_log)
     original = llm_client._async_client_factory
 
     def factory(config):
