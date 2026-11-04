@@ -232,6 +232,7 @@ def run_workflow(
     survey_weight_frame: str = "",
     survey_subpop: str = "",
     survey_df: str = "",
+    estimation_engine: str = "",
     labels: dict[str, object] | None = None,
     stop_reason: Callable[[], str | None] | None = None,
 ) -> dict[str, str]:
@@ -241,7 +242,10 @@ def run_workflow(
     from ..model_options import ModelOptionsError, bind_new_model_options
     from ..services.run_service import _normalize_labels
 
+    from ..estimation_engine import stored_choice
+
     project_root = Path(project_root)
+    estimation_engine = stored_choice(estimation_engine)
     if model_type == "linear_mixed_effects":
         from ..services.execution_profile import (
             ExecutionProfileError,
@@ -315,6 +319,7 @@ def run_workflow(
         "survey_subpop": survey_subpop,
         # Only when set: an absent key keeps every earlier run's inputs.
         **({"survey_df": survey_df} if survey_df else {}),
+        **({"estimation_engine": estimation_engine} if estimation_engine else {}),
         "did_mode": did_mode,
         "did_cohort_col": did_cohort_col,
         "did_treat_col": did_treat_col,
@@ -441,6 +446,7 @@ def run_workflow(
             survey_weight_frame=survey_weight_frame,
             survey_subpop=survey_subpop,
             survey_df=survey_df,
+            estimation_engine=estimation_engine,
             labels=normalized_labels,
             stop_reason=stop_reason,
         )
@@ -665,6 +671,7 @@ def _run_workflow(
     survey_weight_frame: str = "",
     survey_subpop: str = "",
     survey_df: str = "",
+    estimation_engine: str = "",
     labels: dict[str, object] | None = None,
     lmm_execution_admission: object | None = None,
     stop_reason: Callable[[], str | None] | None = None,
@@ -750,6 +757,7 @@ def _run_workflow(
     ctx.artifacts["_survey_weight_frame"] = survey_weight_frame
     ctx.artifacts["_survey_subpop"] = survey_subpop
     ctx.artifacts["_survey_df"] = survey_df
+    ctx.artifacts["_estimation_engine"] = estimation_engine
     ctx.artifacts["_labels"] = normalized_labels
     ctx.artifacts["_iv_endog"] = [normalize_column_name(c) for c in (iv_endog or [])]
     ctx.artifacts["_iv_instruments"] = [normalize_column_name(c) for c in (iv_instruments or [])]
@@ -808,6 +816,9 @@ def _run_workflow(
         form["labels"] = normalized_labels
     if model_options_binding is not None:
         form["model_options_binding"] = model_options_binding
+    if estimation_engine:
+        # Results from another engine are other bytes, so they get other node identities.
+        form["estimation_engine"] = estimation_engine
     cfg = {
         "random_seed": getattr(config, "random_seed", 20260429),
         "imputation_method": getattr(config, "imputation_method", ""),

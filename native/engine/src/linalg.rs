@@ -106,8 +106,14 @@ const BLOCK: usize = 1 << 16;
 
 /// Sum of weight[i] * x[i] x[i]' over rows.
 pub fn weighted_cross(x: &Matrix, weights: &[f64], threads: usize) -> Vec<Vec<f64>> {
-    let k = x.cols;
-    let blocks = x.rows.div_ceil(BLOCK).max(1);
+    let columns: Vec<&[f64]> = x.columns.iter().map(Vec::as_slice).collect();
+    weighted_cross_slices(&columns, weights, threads)
+}
+
+pub fn weighted_cross_slices(columns: &[&[f64]], weights: &[f64], threads: usize) -> Vec<Vec<f64>> {
+    let k = columns.len();
+    let rows = weights.len();
+    let blocks = rows.div_ceil(BLOCK).max(1);
     let next = AtomicUsize::new(0);
     let mut parts: Vec<(usize, Vec<f64>)> = thread::scope(|scope| {
         let handles: Vec<_> = (0..threads.clamp(1, blocks)).map(|_| {
@@ -116,13 +122,13 @@ pub fn weighted_cross(x: &Matrix, weights: &[f64], threads: usize) -> Vec<Vec<f6
                 loop {
                     let block = next.fetch_add(1, Ordering::Relaxed);
                     if block >= blocks { return done; }
-                    let (start, end) = (block * BLOCK, ((block + 1) * BLOCK).min(x.rows));
+                    let (start, end) = (block * BLOCK, ((block + 1) * BLOCK).min(rows));
                     let w = &weights[start..end];
                     let mut out = vec![0.0; k * k];
                     for a in 0..k {
-                        let left = &x.columns[a][start..end];
+                        let left = &columns[a][start..end];
                         for b in a..k {
-                            let right = &x.columns[b][start..end];
+                            let right = &columns[b][start..end];
                             let mut sum = 0.0;
                             for i in 0..left.len() { sum += w[i] * left[i] * right[i]; }
                             out[a * k + b] = sum;
@@ -140,6 +146,28 @@ pub fn weighted_cross(x: &Matrix, weights: &[f64], threads: usize) -> Vec<Vec<f6
         for a in 0..k { for b in a..k { meat[a][b] += part[a * k + b]; meat[b][a] = meat[a][b]; } }
     }
     meat
+}
+
+/// Solve A x = b for a small dense A by Gaussian elimination with partial pivoting.
+pub fn solve_dense(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Result<Vec<f64>, String> {
+    let k = b.len();
+    for column in 0..k {
+        let pivot = (column..k).max_by(|i, j| a[*i][column].abs().total_cmp(&a[*j][column].abs())).unwrap_or(column);
+        if a[pivot][column] == 0.0 || !a[pivot][column].is_finite() { return Err("singular covariance block".into()); }
+        a.swap(column, pivot);
+        b.swap(column, pivot);
+        for row in column + 1..k {
+            let factor = a[row][column] / a[column][column];
+            for j in column..k { a[row][j] -= factor * a[column][j]; }
+            b[row] -= factor * b[column];
+        }
+    }
+    let mut x = vec![0.0; k];
+    for i in (0..k).rev() {
+        let tail: f64 = (i + 1..k).map(|j| a[i][j] * x[j]).sum();
+        x[i] = (b[i] - tail) / a[i][i];
+    }
+    Ok(x)
 }
 
 pub fn sandwich(bread: &[Vec<f64>], meat: &[Vec<f64>]) -> Vec<Vec<f64>> {

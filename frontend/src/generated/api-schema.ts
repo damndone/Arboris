@@ -4400,6 +4400,12 @@ export interface components {
              * @default
              */
             entity_col?: string;
+            /**
+             * Estimation Engine
+             * @description Estimation engine: reference (default; bit for bit) | fast (opt-in native engine; agrees with the reference within 1e-9 relative, covers IV 2SLS with robust or unadjusted covariance).
+             * @default
+             */
+            estimation_engine?: string;
             /** File */
             file: string;
             /**

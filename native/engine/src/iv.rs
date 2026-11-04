@@ -1,0 +1,177 @@
+//! Two-stage least squares and the diagnostics the product reports, by linearmodels' definitions
+//! with `debiased = false`: large-sample covariance, chi-square or F references as linearmodels names them.
+use crate::linalg::{self, Matrix, Qr};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Covariance { Unadjusted, Robust }
+
+pub struct IvInput<'a> {
+    pub y: &'a [f64],
+    /// Included exogenous regressors, the constant among them.
+    pub exog: Vec<&'a [f64]>,
+    pub endog: Vec<&'a [f64]>,
+    /// Excluded instruments only.
+    pub instruments: Vec<&'a [f64]>,
+    pub covariance: Covariance,
+    pub threads: usize,
+}
+
+pub struct IvFit {
+    pub params: Vec<f64>,
+    pub cov: Vec<Vec<f64>>,
+    pub ssr: f64,
+    pub centered_tss: f64,
+    /// Wald statistic of the excluded instruments in each first-stage regression.
+    pub first_stage_wald: Vec<f64>,
+    pub first_stage_df_resid: f64,
+    pub wooldridge_regression: f64,
+    /// NaN when the model is just identified.
+    pub wooldridge_overid: f64,
+    /// NaN unless the covariance is unadjusted, the only case the product reads them.
+    pub sargan: f64,
+    pub wu_hausman: f64,
+}
+
+struct LeastSquares { beta: Vec<f64>, residuals: Vec<f64>, bread: Vec<Vec<f64>> }
+
+fn owned(columns: &[&[f64]]) -> Matrix {
+    let rows = columns.first().map_or(0, |column| column.len());
+    Matrix { rows, cols: columns.len(), columns: columns.iter().map(|column| column.to_vec()).collect() }
+}
+
+fn decompose(columns: &[&[f64]]) -> Result<Qr, String> { linalg::qr(owned(columns)) }
+
+fn projection(qr: &Qr, values: &[f64]) -> Vec<f64> {
+    let mut work = values.to_vec();
+    qr.qt(&mut work);
+    for value in &mut work[qr.vectors.cols..] { *value = 0.0; }
+    qr.q(&mut work);
+    work
+}
+
+fn annihilated(qr: &Qr, values: &[f64]) -> Vec<f64> {
+    values.iter().zip(projection(qr, values)).map(|(value, fitted)| value - fitted).collect()
+}
+
+fn least_squares(columns: &[&[f64]], y: &[f64]) -> Result<LeastSquares, String> {
+    let qr = decompose(columns)?;
+    let mut work = y.to_vec();
+    qr.qt(&mut work);
+    let beta = qr.solve_r(&work);
+    let mut residuals = y.to_vec();
+    for (column, coefficient) in columns.iter().zip(&beta) {
+        for (target, value) in residuals.iter_mut().zip(column.iter()) { *target -= coefficient * value; }
+    }
+    let bread = linalg::bread(&qr.r_inverse());
+    Ok(LeastSquares { beta, residuals, bread })
+}
+
+fn sum_of_squares(values: &[f64]) -> f64 { linalg::dot(values, values) }
+
+fn covariance(columns: &[&[f64]], bread: &[Vec<f64>], residuals: &[f64], kind: Covariance, threads: usize) -> Vec<Vec<f64>> {
+    match kind {
+        Covariance::Unadjusted => {
+            let s2 = sum_of_squares(residuals) / residuals.len() as f64;
+            bread.iter().map(|row| row.iter().map(|value| value * s2).collect()).collect()
+        }
+        Covariance::Robust => {
+            let squared: Vec<f64> = residuals.iter().map(|value| value * value).collect();
+            linalg::sandwich(bread, &linalg::weighted_cross_slices(columns, &squared, threads))
+        }
+    }
+}
+
+/// b' C^-1 b for the trailing `count` coefficients.
+fn wald_tail(beta: &[f64], cov: &[Vec<f64>], count: usize) -> Result<f64, String> {
+    let start = beta.len() - count;
+    let tail: Vec<f64> = beta[start..].to_vec();
+    let block: Vec<Vec<f64>> = cov[start..].iter().map(|row| row[start..].to_vec()).collect();
+    let solved = linalg::solve_dense(block, tail.clone())?;
+    Ok(tail.iter().zip(&solved).map(|(a, b)| a * b).sum())
+}
+
+pub fn iv_2sls(input: &IvInput) -> Result<IvFit, String> {
+    let n = input.y.len();
+    let (n_exog, n_endog, n_instruments) = (input.exog.len(), input.endog.len(), input.instruments.len());
+    if n_endog == 0 || n_instruments < n_endog { return Err("fewer instruments than endogenous regressors".into()); }
+    let mut z_columns: Vec<&[f64]> = input.exog.clone();
+    z_columns.extend(input.instruments.iter().copied());
+    let z = decompose(&z_columns)?;
+    let mut x_columns: Vec<&[f64]> = input.exog.clone();
+    x_columns.extend(input.endog.iter().copied());
+    let x_hat: Vec<Vec<f64>> = x_columns.iter().map(|column| projection(&z, column)).collect();
+    let x_hat_columns: Vec<&[f64]> = x_hat.iter().map(Vec::as_slice).collect();
+    let second = least_squares(&x_hat_columns, input.y)?;
+    let params = second.beta.clone();
+    let mut residuals = input.y.to_vec();
+    for (column, coefficient) in x_columns.iter().zip(&params) {
+        for (target, value) in residuals.iter_mut().zip(column.iter()) { *target -= coefficient * value; }
+    }
+    let cov = covariance(&x_hat_columns, &second.bread, &residuals, input.covariance, input.threads);
+    drop(x_hat);
+    let ssr = sum_of_squares(&residuals);
+    let mean = input.y.iter().sum::<f64>() / n as f64;
+    let centered: Vec<f64> = input.y.iter().map(|value| value - mean).collect();
+    let centered_tss = sum_of_squares(&centered);
+
+    let z_bread = linalg::bread(&z.r_inverse());
+    let mut first_stage_wald = Vec::with_capacity(n_endog);
+    let mut first_stage_residuals = Vec::with_capacity(n_endog);
+    for endogenous in &input.endog {
+        let mut work = endogenous.to_vec();
+        z.qt(&mut work);
+        let beta = z.solve_r(&work);
+        let residual = annihilated(&z, endogenous);
+        let cov = covariance(&z_columns, &z_bread, &residual, input.covariance, input.threads);
+        first_stage_wald.push(wald_tail(&beta, &cov, n_instruments)?);
+        first_stage_residuals.push(residual);
+    }
+
+    let mut augmented: Vec<&[f64]> = x_columns.clone();
+    augmented.extend(first_stage_residuals.iter().map(Vec::as_slice));
+    let control = least_squares(&augmented, input.y)?;
+    let control_cov = covariance(&augmented, &control.bread, &control.residuals, input.covariance, input.threads);
+    let wooldridge_regression = wald_tail(&control.beta, &control_cov, n_endog)?;
+    drop(control);
+
+    let wooldridge_overid = if n_instruments > n_endog {
+        let fitted_endog: Vec<Vec<f64>> = input.endog.iter().zip(&first_stage_residuals)
+            .map(|(value, residual)| value.iter().zip(residual).map(|(a, b)| a - b).collect()).collect();
+        let mut w_columns: Vec<&[f64]> = input.exog.clone();
+        w_columns.extend(fitted_endog.iter().map(Vec::as_slice));
+        let w = decompose(&w_columns)?;
+        let scores: Vec<Vec<f64>> = input.instruments[..n_instruments - n_endog].iter()
+            .map(|instrument| annihilated(&w, instrument).iter().zip(&residuals).map(|(a, b)| a * b).collect())
+            .collect();
+        let score_columns: Vec<&[f64]> = scores.iter().map(Vec::as_slice).collect();
+        let ones = vec![1.0; n];
+        // n R^2 of ones on the scores is their explained sum of squares; forming it as n - SSR
+        // would cancel two numbers of size n.
+        sum_of_squares(&projection(&decompose(&score_columns)?, &ones))
+    } else {
+        f64::NAN
+    };
+
+    let (mut sargan, mut wu_hausman) = (f64::NAN, f64::NAN);
+    if input.covariance == Covariance::Unadjusted {
+        if n_instruments > n_endog {
+            // n (1 - e'M_Z e / e'e) = n e'P_Z e / e'e, without cancelling e'e against e'M_Z e.
+            sargan = n as f64 * sum_of_squares(&projection(&z, &residuals)) / ssr;
+        }
+        let ordinary = least_squares(&x_columns, input.y)?;
+        let mut z1_columns = z_columns.clone();
+        z1_columns.extend(input.endog.iter().copied());
+        let e1 = projection(&decompose(&z1_columns)?, &ordinary.residuals);
+        let e2 = projection(&decompose(&input.instruments)?, &residuals);
+        let delta = sum_of_squares(&e1) - sum_of_squares(&e2);
+        let tested = n_endog as f64;
+        let df_denom = n as f64 - n_exog as f64 - n_endog as f64 - tested;
+        wu_hausman = (delta / tested) / ((sum_of_squares(&ordinary.residuals) - delta) / df_denom);
+        drop(ordinary);
+    }
+    Ok(IvFit {
+        params, cov, ssr, centered_tss, first_stage_wald,
+        first_stage_df_resid: (n - z_columns.len()) as f64,
+        wooldridge_regression, wooldridge_overid, sargan, wu_hausman,
+    })
+}

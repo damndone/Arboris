@@ -212,7 +212,11 @@ def run_iv_2sls(
     instruments: list[str],
     model_id: str,
     covariance: str = "robust",
+    *,
+    estimation_engine: str = "reference",
 ) -> tuple[dict[str, Any], Any]:
+    from ..estimation_engine import FAST, FAST_ENGINE_NAME, normalize_engine_choice
+
     if not endog or not instruments:
         raise ValueError(
             "IV_SPEC_INCOMPLETE: IV2SLS requires endogenous variables and instruments."
@@ -227,6 +231,17 @@ def run_iv_2sls(
     data = _ensure_numeric_y(frame.copy(), y)
     data = _ensure_numeric_x(data, [*exog, *endog, *instruments])
 
+    selection = None
+    if normalize_engine_choice(estimation_engine) == FAST:
+        from ..estimation_engine.iv import fast_iv_2sls
+
+        fast, selection = fast_iv_2sls(data, y=y, exog=exog, endog=endog, instruments=instruments,
+                                       covariance=covariance)
+        if fast is not None:
+            result = _normalize_linearmodels_result(fast, model_id, "iv_2sls")
+            result["engine"] = FAST_ENGINE_NAME
+            result["engine_selection"] = selection.to_dict()
+            return result, fast
     rhs_terms = ["1", *[_linearmodels_term(column) for column in exog]]
     iv_terms = " + ".join(_linearmodels_term(column) for column in endog)
     instrument_terms = " + ".join(
@@ -239,4 +254,7 @@ def run_iv_2sls(
     fitted = iv_module.IV2SLS.from_formula(formula, data=data).fit(
         cov_type=covariance
     )
-    return _normalize_linearmodels_result(fitted, model_id, "iv_2sls"), fitted
+    result = _normalize_linearmodels_result(fitted, model_id, "iv_2sls")
+    if selection is not None:
+        result["engine_selection"] = selection.to_dict()
+    return result, fitted

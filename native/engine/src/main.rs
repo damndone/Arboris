@@ -6,10 +6,7 @@
 //!
 //! Prints one JSON object. Any row with a missing selected cell is dropped; anything else it
 //! cannot read or identify is an error with exit code 2, never a guessed result.
-mod csv;
-mod dist;
-mod linalg;
-mod models;
+use arboris_engine::{csv, models};
 
 use std::collections::HashMap;
 use std::time::Instant;

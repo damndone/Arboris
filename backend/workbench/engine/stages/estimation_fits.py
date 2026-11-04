@@ -202,6 +202,12 @@ def _fit_panel_ols(ctx, env):
     return "panel_ols_1", primary, None
 
 
+def _engine_request(ctx):
+    """The estimation_engine argument, passed only when a run chose a non-default engine."""
+    engine = ctx.artifacts.get("_estimation_engine")
+    return {"estimation_engine": engine} if engine else {}
+
+
 def _fit_iv_2sls(ctx, env):
     from ..iv_spec import validate_iv_spec
     endog = ctx.artifacts.get("_iv_endog") or []
@@ -217,6 +223,7 @@ def _fit_iv_2sls(ctx, env):
         instruments=instruments,
         model_id="iv_2sls_1",
         covariance=ctx.artifacts.get("_covariance") or "robust",
+        **_engine_request(ctx),
     )
     return "iv_2sls_1", primary, fitted   # MUST return fitted (diagnostics needs it)
 
