@@ -31,6 +31,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 sys.path.insert(0, str(ROOT / "scripts"))
+from workbench.jsonl_store import jsonl_lines
 
 from agent_eval import judge  # noqa: E402
 from agent_eval.dgps import SCENARIOS  # noqa: E402
@@ -108,7 +109,7 @@ def agent_operations(project: Path) -> list[dict[str, Any]]:
     if not path.exists():
         return []
     out = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in jsonl_lines(path.read_text(encoding="utf-8")):
         try:
             entry = json.loads(line)
         except ValueError:
@@ -325,7 +326,7 @@ def usage_from_tape(path: Path) -> dict[str, Any]:
     text = (path.read_text(encoding="utf-8") if path.exists()
             else gzip.decompress(compacted.read_bytes()).decode("utf-8") if compacted.exists() else None)
     if text is not None:
-        for line in text.splitlines():
+        for line in jsonl_lines(text):
             record = json.loads(line)
             calls += 1
             elapsed.append(record.get("elapsed_s") or 0)

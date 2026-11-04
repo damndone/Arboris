@@ -26,6 +26,7 @@ from .events import (
     validate_line_id,
     verify_log,
 )
+from ..jsonl_store import jsonl_lines
 
 
 _FAILURE_TYPES = frozenset({"FAILURE", "ERROR", "GAP"})
@@ -116,7 +117,7 @@ def _parse_verified_snapshot(data: bytes) -> list[dict[str, Any]]:
     previous = ZERO_SHA256
     events: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
-    for line_number, raw_line in enumerate(data.splitlines(), start=1):
+    for line_number, raw_line in enumerate(jsonl_lines(data), start=1):
         try:
             event = json.loads(raw_line.decode("utf-8"), object_pairs_hook=_reject_duplicate_keys)
         except (UnicodeDecodeError, json.JSONDecodeError, EventValidationError) as error:

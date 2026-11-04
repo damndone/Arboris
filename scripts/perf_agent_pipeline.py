@@ -106,8 +106,8 @@ def prepare(args):
     raw = args.tape.read_bytes()
     (args.fixture / "provider_tape.jsonl").write_bytes(raw)
     files.append({"path": "provider_tape.jsonl", "sha256": sha(raw), "bytes": len(raw)})
-    tape = [json.loads(line) for line in raw.splitlines() if line.strip()]
-    entries = [json.loads(line) for line in (sessions / (args.session_id + ".jsonl")).read_bytes().splitlines() if line.strip()]
+    tape = [json.loads(line) for line in raw.split(b"\n") if line.strip()]
+    entries = [json.loads(line) for line in (sessions / (args.session_id + ".jsonl")).read_bytes().split(b"\n") if line.strip()]
     groups, checkpoints = -1, []
     for index, entry in enumerate(entries):
         payload = entry.get("payload") or {}
@@ -180,7 +180,7 @@ def worker(args):
         raise FileExistsError(args.work_dir)
     args.work_dir.mkdir(parents=True)
     shutil.copytree(args.fixture / "sessions", args.work_dir / "agent-sessions")
-    tape = [json.loads(line) for line in (args.fixture / "provider_tape.jsonl").read_bytes().splitlines() if line.strip()]
+    tape = [json.loads(line) for line in (args.fixture / "provider_tape.jsonl").read_bytes().split(b"\n") if line.strip()]
     repository = JsonlSessionRepository(args.work_dir)
     context = ContextBuilder(repository)
     persistence = JsonlSessionRepository(args.work_dir / "persistence")

@@ -20,6 +20,7 @@ import stat
 import tempfile
 from typing import Any
 import uuid
+from ..jsonl_store import jsonl_lines
 
 
 MAX_EVENT_BYTES = 16 * 1024
@@ -402,7 +403,7 @@ def _parse_event_lines(content: bytes) -> list[dict[str, Any]]:
     if not content.endswith(b"\n"):
         raise EventValidationError("events.jsonl is truncated: missing trailing newline")
     rows: list[dict[str, Any]] = []
-    for index, line in enumerate(content.splitlines(), start=1):
+    for index, line in enumerate(jsonl_lines(content), start=1):
         if not line or len(line) > MAX_EVENT_BYTES:
             raise EventValidationError(f"events.jsonl line {index} is invalid or exceeds 16 KiB")
         try:

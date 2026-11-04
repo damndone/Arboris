@@ -12,7 +12,7 @@ from threading import RLock
 from typing import Any, Iterable
 from uuid import uuid4
 
-from ..jsonl_store import _exclusive_jsonl_lock, append_jsonl_atomic, read_jsonl
+from ..jsonl_store import _exclusive_jsonl_lock, append_jsonl_atomic, jsonl_lines, read_jsonl
 from .business_identity import identity_value
 
 
@@ -97,7 +97,7 @@ def _read_complete_records(path: Path) -> list[dict[str, Any]]:
         if not raw or not raw.endswith("\n"):
             raise ProposalAdmissionConflict("incomplete prepared proposal record")
         records = [json.loads(line, object_pairs_hook=_unique_prepared_object)
-                   for line in raw.splitlines()]
+                   for line in jsonl_lines(raw)]
         if any(type(row) is not dict for row in records):
             raise ProposalAdmissionConflict("invalid prepared proposal record")
         return records

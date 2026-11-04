@@ -6,7 +6,7 @@ from pathlib import Path
 
 from . import analysis_ledger
 from .canonical import sha256_canonical
-from .jsonl_store import _exclusive_jsonl_lock
+from .jsonl_store import _exclusive_jsonl_lock, jsonl_lines
 from .services.research_history import result_history
 
 
@@ -34,7 +34,7 @@ def freeze_operation(root, record, plan, *, first_dispatch):
         raw = path.read_text(encoding='utf-8') if path.exists() else ''
         if raw and not raw.endswith('\n'):
             raise ValueError('Incomplete research ledger needs reconciliation before analysis.')
-        entries = [json.loads(line) for line in raw.splitlines() if line.strip()]
+        entries = [json.loads(line) for line in jsonl_lines(raw) if line.strip()]
         prior = next((entry for entry in entries if entry.get('event_id') == key), None)
         if prior is not None:
             if (prior['proposal_fingerprint'] != record.proposal_fingerprint

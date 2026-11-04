@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Callable
 from uuid import uuid4
 
-from ..jsonl_store import _exclusive_jsonl_lock
+from ..jsonl_store import _exclusive_jsonl_lock, jsonl_lines
 from .business_identity import identity_value
 from .permissions import PermissionClass, permission_class, strictest
 
@@ -393,14 +393,14 @@ class PlanStore:
         path = self._path(session_id)
         if not path.is_file():
             return None
-        lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        lines = [line for line in jsonl_lines(path.read_text(encoding="utf-8")) if line.strip()]
         return Plan.from_dict(json.loads(lines[-1])) if lines else None
 
     def history(self, session_id: str) -> list[Plan]:
         path = self._path(session_id)
         if not path.is_file():
             return []
-        return [Plan.from_dict(json.loads(line)) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        return [Plan.from_dict(json.loads(line)) for line in jsonl_lines(path.read_text(encoding="utf-8")) if line.strip()]
 
     def _append(self, session_id: str, plan: Plan) -> None:
         """Caller owns the plan transaction lock; readers see an old or new file."""

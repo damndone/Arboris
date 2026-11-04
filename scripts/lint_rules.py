@@ -89,6 +89,52 @@ def ols_calls_pass_a_dataset_snapshot(root: Path) -> Iterator[Violation]:
                                 "whole frame, unused columns included")
 
 
+def _is_splitlines(node: ast.AST) -> bool:
+    return isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "splitlines"
+
+
+def _splits_lines(node: ast.AST, split_names: set[str]) -> bool:
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "enumerate" and node.args:
+        node = node.args[0]
+    return _is_splitlines(node) or (isinstance(node, ast.Name) and node.id in split_names)
+
+
+def _loads_json(node: ast.AST) -> bool:
+    return any(isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == "loads"
+               and isinstance(call.func.value, ast.Name) and call.func.value.id == "json"
+               for call in ast.walk(node))
+
+
+def splitlines_jsonl_readers(tree: ast.AST) -> Iterator[ast.AST]:
+    """Loops and comprehensions that ``json.loads`` items of a ``.splitlines()`` result."""
+    # ``lines = text.splitlines()`` and a later loop over ``lines`` count too.
+    split_names = {target.id for node in ast.walk(tree) if isinstance(node, ast.Assign) and _is_splitlines(node.value)
+                   for target in node.targets if isinstance(target, ast.Name)}
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.For) and _splits_lines(node.iter, split_names)
+                and any(_loads_json(item) for item in node.body)):
+            yield node
+        elif isinstance(node, (ast.ListComp, ast.GeneratorExp, ast.SetComp, ast.DictComp)):
+            if any(_splits_lines(generator.iter, split_names) for generator in node.generators) and _loads_json(node):
+                yield node
+
+
+#: AGENTS.md: scripts/devline_memory.py is legacy migration evidence, not to be rewritten.
+_JSONL_RULE_EXEMPT = frozenset({"scripts/devline_memory.py"})
+
+
+def jsonl_is_split_at_newlines_only(root: Path) -> Iterator[Violation]:
+    for folder in ("backend", "scripts"):
+        for path in sorted((root / folder).rglob("*.py")):
+            if _relative(path, root) in _JSONL_RULE_EXEMPT:
+                continue
+            for node in splitlines_jsonl_readers(ast.parse(path.read_text(encoding="utf-8"))):
+                yield Violation("jsonl-split-at-newline", _relative(path, root), node.lineno,
+                                "split JSON Lines with workbench.jsonl_store.jsonl_lines, not str.splitlines(): "
+                                "it also splits at U+2028/U+2029/U+0085, which json.dumps(ensure_ascii=False) "
+                                "leaves raw inside strings")
+
+
 RULES: tuple[Rule, ...] = (
     Rule("ols-fit-through-omission",
          "QRData 355 (6af0a0da round): a constant column was reported as an effect of 0.00 with standard error 0",
@@ -100,6 +146,10 @@ RULES: tuple[Rule, ...] = (
     Rule("gitignore-node-modules-symlink",
          "v1.6.5: node_modules/ in .gitignore missed the worktree symlinks and one merge broke every worktree",
          gitignore_names_node_modules_without_a_trailing_slash),
+    Rule("jsonl-split-at-newline",
+         "v1.9.1 agent pipeline (2026-11-03): one U+2028 in a message made a whole session log unreadable; "
+         "21 more readers had the same split",
+         jsonl_is_split_at_newlines_only),
 )
 
 

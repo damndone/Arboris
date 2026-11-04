@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 import httpx
+from workbench.jsonl_store import jsonl_lines
 
 
 _RESPONSE_IDENTIFIER_HEADERS = ("x-request-id", "nvcf-reqid", "traceparent")
@@ -58,7 +59,7 @@ def _body_hash(body: bytes) -> str:
 
 def _usage_from_stream(raw: bytes) -> dict[str, Any] | None:
     usage = None
-    for line in raw.decode("utf-8", "replace").splitlines():
+    for line in jsonl_lines(raw.decode("utf-8", "replace")):
         if not line.startswith("data:"):
             continue
         data = line[5:].strip()
@@ -135,7 +136,7 @@ class _Tape:
             compacted = path.with_name(path.name + ".gz")  # scripts/agent_eval/compact_rounds.py
             text = (gzip.decompress(compacted.read_bytes()).decode("utf-8")
                     if not path.exists() and compacted.exists() else path.read_text(encoding="utf-8"))
-            self.queue = [json.loads(line) for line in text.splitlines() if line.strip()]
+            self.queue = [json.loads(line) for line in jsonl_lines(text) if line.strip()]
             if answered_only:
                 self.queue = [record for record in self.queue if record.get("status") == 200]
 

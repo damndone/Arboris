@@ -14,6 +14,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / "backend")]
+from workbench.jsonl_store import jsonl_lines
 import pytest
 from typer.testing import CliRunner
 from tests.test_agent_product_replay import test_cli_records_and_strictly_replays_actual_analysis_and_reports
@@ -63,7 +64,7 @@ def main():
                 candidates = [p for p in (area / "analysis").rglob("agent-events/chain-session.jsonl")
                               if not any(x in p.parts for x in ("initial-project", "recorded-project"))]
                 [event_file] = candidates
-            events = [json.loads(line) for line in event_file.read_text().splitlines()]
+            events = [json.loads(line) for line in jsonl_lines(event_file.read_text())]
             start = next(e for e in events if e["event_type"] == "turn_start")
             plan = next(e for e in events if e["event_type"] == "tool_execution_end" and e["payload"]["tool_id"] == "update_plan")
             gaps = []
