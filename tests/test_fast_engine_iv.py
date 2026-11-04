@@ -138,8 +138,35 @@ def test_a_missing_exogenous_value_drops_its_row_as_the_reference_does():
     assert disagreements(comparable_numbers(fitted), comparable_numbers(reference), fitted.nobs) == []
 
 
+@pytest.mark.parametrize("column", ["y", "d1", "z2"])
+def test_a_missing_outcome_endogenous_or_instrument_value_drops_its_row_in_both_engines(column):
+    """The formula interface used to refuse these rows, so every IV run with such a gap failed."""
+    data = _design(600, 11)
+    data.loc[[4, 250], column] = np.nan
+    data.loc[9, "w"] = np.nan
+    default, fitted = run_iv_2sls(data, y="y", exog=["w"], endog=["d1"], instruments=["z1", "z2"], model_id="iv_2sls_1")
+    fast, fast_fit = run_iv_2sls(data, y="y", exog=["w"], endog=["d1"], instruments=["z1", "z2"], model_id="iv_2sls_1",
+                                 estimation_engine="fast")
+    assert default["nobs"] == fast["nobs"] == 597
+    assert default["warnings"] == fast["warnings"] and "3 of 600 rows" in default["warnings"][0]
+    assert np.array_equal(np.asarray(fitted.model.notnull), fast_fit.model.notnull)
+    assert np.flatnonzero(~fast_fit.model.notnull).tolist() == [4, 9, 250]
+    complete = _reference(data.dropna(), ["d1"], ["z1", "z2"], "robust")
+    assert fitted.params.to_numpy().tobytes() == complete.params.to_numpy().tobytes()
+    assert disagreements(comparable_numbers(fast_fit), comparable_numbers(fitted), fast_fit.nobs) == []
+
+
+def test_without_such_gaps_the_reference_fit_is_the_formula_fit_bit_for_bit():
+    data = _design(600, 12)
+    data.loc[9, "w"] = np.nan
+    default, fitted = run_iv_2sls(data, y="y", exog=["w"], endog=["d1"], instruments=["z1", "z2"], model_id="iv_2sls_1")
+    formula = _reference(data, ["d1"], ["z1", "z2"], "robust")
+    assert fitted.params.to_numpy().tobytes() == formula.params.to_numpy().tobytes()
+    assert fitted.cov.to_numpy().tobytes() == formula.cov.to_numpy().tobytes()
+    assert default["warnings"] == []
+
+
 @pytest.mark.parametrize("change, reason", [
-    (lambda data: data.assign(z2=data.z2.where(data.index != 4)), "missing values in 'z2'"),
     (lambda data: data.assign(w=data.w.astype(str)), "not an integer or float column"),
     (lambda data: data.rename(columns={"w": "w 1"}), "needs formula quoting"),
 ])
@@ -210,12 +237,13 @@ VOLATILE = ("run_id", "created_at", "started_at", "finished_at", "completed_at",
             "op_spec_hash", "parents[", "duration", "elapsed", "_seconds", "timestamp", "artifact_hash", "fingerprint")
 
 
-def test_a_whole_iv_run_matches_the_reference_run_except_the_engine_record(tmp_path):
+@pytest.mark.parametrize("gap", ["w", "z2"])
+def test_a_whole_iv_run_matches_the_reference_run_except_the_engine_record(tmp_path, gap):
     from workbench.orchestrator import run_workflow
     from workbench.projects import create_project
 
     data = _design(2000, 5)
-    data.loc[7, "w"] = np.nan
+    data.loc[7, gap] = np.nan
     source = tmp_path / "iv.csv"
     data[["y", "w", "d1", "z1", "z2"]].to_csv(source, index=False)
     runs = {}

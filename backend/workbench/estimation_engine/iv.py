@@ -139,7 +139,7 @@ class FastIVResults:
         return self.wu_hausman_test
 
 
-def _coverage_gap(data: pd.DataFrame, columns: list[str], exog_columns: list[str], covariance: str) -> str | None:
+def _coverage_gap(data: pd.DataFrame, columns: list[str], covariance: str) -> str | None:
     if covariance not in COVERED_COVARIANCES:
         return f"covariance {covariance!r} is not covered by the fast engine (covered: {', '.join(sorted(COVERED_COVARIANCES))})"
     if len(set(columns)) != len(columns):
@@ -152,10 +152,6 @@ def _coverage_gap(data: pd.DataFrame, columns: list[str], exog_columns: list[str
         dtype = data[column].dtype
         if not (pd.api.types.is_integer_dtype(dtype) or pd.api.types.is_float_dtype(dtype)) or pd.api.types.is_bool_dtype(dtype):
             return f"column {column!r} is not an integer or float column"
-    refused = [column for column in columns if column not in exog_columns and data[column].isna().any()]
-    if refused:
-        return (f"missing values in {', '.join(map(repr, refused))}: the reference refuses them, "
-                "so the fast engine does not fit around them")
     if not native.available():
         return "the native engine is not built (native/engine/build.py)"
     return None
@@ -282,7 +278,7 @@ def _self_check() -> str | None:
 def fast_iv_2sls(data: pd.DataFrame, *, y: str, exog: list[str], endog: list[str], instruments: list[str],
                  covariance: str) -> tuple[FastIVResults | None, EngineSelection]:
     """The fast fit, or None with the reason the reference must run instead."""
-    gap = _coverage_gap(data, [y, *exog, *endog, *instruments], exog, covariance) or _self_check()
+    gap = _coverage_gap(data, [y, *exog, *endog, *instruments], covariance) or _self_check()
     if gap is not None:
         return None, EngineSelection(FAST, REFERENCE, gap)
     selection = EngineSelection(FAST, FAST_ENGINE_NAME, build=native.build_record())

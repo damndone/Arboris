@@ -204,6 +204,29 @@ def run_panel_ols(
     )
 
 
+def _all_numeric(data: pd.DataFrame, columns: list[str]) -> bool:
+    return all(column in data.columns and pd.api.types.is_numeric_dtype(data[column])
+               and not pd.api.types.is_bool_dtype(data[column]) for column in columns)
+
+
+def _listwise_note(data: pd.DataFrame, columns: list[str]) -> str | None:
+    present = [column for column in columns if column in data.columns]
+    incomplete = int(data[present].isna().any(axis=1).sum())
+    if not incomplete:
+        return None
+    named = ", ".join(column for column in present if data[column].isna().any())
+    return (f"{incomplete} of {len(data)} rows have a missing value in {named} and were left out of the IV fit "
+            "(listwise deletion, as Stata's ivregress and R's ivreg).")
+
+
+def _iv_2sls_without_incomplete_rows(iv_module, data, y, exog, endog, instruments):
+    """The formula interface refuses a missing outcome, endogenous or instrument value while it
+    drops a missing exogenous one; the model built from the same columns drops every incomplete
+    row the same way and keeps the row positions over the whole frame."""
+    exogenous = pd.concat([pd.Series(1.0, index=data.index, name="Intercept"), data[list(exog)]], axis=1)
+    return iv_module.IV2SLS(data[y], exogenous, data[list(endog)], data[list(instruments)])
+
+
 def run_iv_2sls(
     frame: pd.DataFrame,
     y: str,
@@ -231,6 +254,8 @@ def run_iv_2sls(
     data = _ensure_numeric_y(frame.copy(), y)
     data = _ensure_numeric_x(data, [*exog, *endog, *instruments])
 
+    gaps = [column for column in (y, *endog, *instruments) if column in data.columns and data[column].isna().any()]
+    listwise = _listwise_note(data, [y, *exog, *endog, *instruments]) if gaps else None
     selection = None
     if normalize_engine_choice(estimation_engine) == FAST:
         from ..estimation_engine.iv import fast_iv_2sls
@@ -238,7 +263,7 @@ def run_iv_2sls(
         fast, selection = fast_iv_2sls(data, y=y, exog=exog, endog=endog, instruments=instruments,
                                        covariance=covariance)
         if fast is not None:
-            result = _normalize_linearmodels_result(fast, model_id, "iv_2sls")
+            result = _normalize_linearmodels_result(fast, model_id, "iv_2sls", warnings=[listwise] if listwise else None)
             result["engine"] = FAST_ENGINE_NAME
             result["engine_selection"] = selection.to_dict()
             return result, fast
@@ -251,10 +276,13 @@ def run_iv_2sls(
         f"{_linearmodels_term(y)} ~ {' + '.join(rhs_terms)} "
         f"[{iv_terms} ~ {instrument_terms}]"
     )
-    fitted = iv_module.IV2SLS.from_formula(formula, data=data).fit(
-        cov_type=covariance
-    )
-    result = _normalize_linearmodels_result(fitted, model_id, "iv_2sls")
+    if gaps and _all_numeric(data, [y, *exog, *endog, *instruments]):
+        fitted = _iv_2sls_without_incomplete_rows(iv_module, data, y, exog, endog, instruments).fit(cov_type=covariance)
+    else:
+        fitted = iv_module.IV2SLS.from_formula(formula, data=data).fit(
+            cov_type=covariance
+        )
+    result = _normalize_linearmodels_result(fitted, model_id, "iv_2sls", warnings=[listwise] if listwise else None)
     if selection is not None:
         result["engine_selection"] = selection.to_dict()
     return result, fitted
