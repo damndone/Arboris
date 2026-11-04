@@ -215,16 +215,28 @@ def _fit_iv_2sls(ctx, env):
     exog = ctx.artifacts["_normalized_x"]
     y = ctx.artifacts["_normalized_y"]
     validate_iv_spec(y=y, exog=exog, endog=endog, instruments=instruments)
-    primary, fitted = _orch().run_iv_2sls(
-        ctx.data.frame,
-        y=y,
-        exog=exog,
-        endog=endog,
-        instruments=instruments,
-        model_id="iv_2sls_1",
-        covariance=ctx.artifacts.get("_covariance") or "robust",
-        **_engine_request(ctx),
-    )
+    def fit():
+        return _orch().run_iv_2sls(
+            ctx.data.frame,
+            y=y,
+            exog=exog,
+            endog=endog,
+            instruments=instruments,
+            model_id="iv_2sls_1",
+            covariance=ctx.artifacts.get("_covariance") or "robust",
+            **_engine_request(ctx),
+        )
+    if ctx.artifacts.get("_estimation_engine") == "fast" and env.stop_reason is not None:
+        from ...checks.ar_cancellation import cancellation_scope
+        from ..interruptible import run_interruptible
+
+        def owned_fit():
+            env.checkpoint()
+            with cancellation_scope(env.checkpoint):
+                return fit()
+        primary, fitted = run_interruptible(env, owned_fit, drain_on_cancel=True)
+    else:
+        primary, fitted = fit()
     return "iv_2sls_1", primary, fitted   # MUST return fitted (diagnostics needs it)
 
 

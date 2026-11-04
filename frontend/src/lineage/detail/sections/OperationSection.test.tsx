@@ -130,6 +130,53 @@ function renderWithRerun(node: GraphViewNode, submitRerun = vi.fn().mockResolved
 }
 
 describe("OperationSection (editable)", () => {
+  it("wraps long child identifiers and original issues without clipping their text", () => {
+    const runId = "child_" + "r".repeat(500), issue = "WORKFLOW_FAILED: " + "e".repeat(1000);
+    resolvedContextMock.current = {ok: true, context: makeContext()};
+    render(<RerunContext.Provider value={{submitRerun: vi.fn(), activeRunId: "run_a", receipt: {
+      runId, contextFingerprint: "nocv1:test", status: "failed", issue, href: "/runs/child?tab=overview",
+    }}}><OperationSection node={modelNode()}/></RerunContext.Provider>);
+    const receipt = screen.getByTestId("operation-rerun-receipt");
+    expect(receipt).toHaveTextContent(runId);
+    expect(receipt).toHaveTextContent(issue);
+    expect(receipt).toHaveStyle({minWidth: "0", maxWidth: "100%", overflowWrap: "anywhere"});
+  });
+
+  it("wraps an original long POST error without clipping it", async () => {
+    const issue = "POST_FAILED_" + "x".repeat(1000);
+    renderWithRerun(modelNode(), vi.fn().mockRejectedValue(new Error(issue)));
+    fireEvent.change(screen.getByRole("combobox"), {target: {value: "robust"}});
+    fireEvent.click(screen.getByTestId("operation-rerun-submit"));
+    fireEvent.click(screen.getByTestId("operation-rerun-submit"));
+    const error = await screen.findByTestId("operation-rerun-error");
+    expect(error).toHaveTextContent(issue);
+    expect(error).toHaveStyle({minWidth: "0", maxWidth: "100%", overflowWrap: "anywhere"});
+  });
+
+  it("keeps the edited source values and shows the failed child receipt without another POST", async () => {
+    resolvedContextMock.current = {ok: true, context: makeContext()};
+    const submitRerun = vi.fn().mockResolvedValue({run_id: "run_child", focus: null});
+    const value: RerunContextValue = {submitRerun, activeRunId: "run_a"};
+    const node = modelNode();
+    const {rerender} = render(<RerunContext.Provider value={value}><OperationSection node={node}/></RerunContext.Provider>);
+    fireEvent.change(screen.getByRole("combobox"), {target: {value: "robust"}});
+    fireEvent.click(screen.getByTestId("operation-rerun-submit"));
+    fireEvent.click(screen.getByTestId("operation-rerun-submit"));
+    await screen.findByTestId("operation-rerun-submitted");
+    expect(screen.queryByText(/Rerun completed/)).toBeNull();
+    rerender(<RerunContext.Provider value={{...value, receipt: {
+      runId: "run_child", contextFingerprint: "nocv1:test", status: "failed", issue: "WORKFLOW_FAILED: 'hac'",
+      href: "/runs/run_child?project_root=%2Fproj&tab=overview",
+    }}}><OperationSection node={node}/></RerunContext.Provider>);
+    expect(screen.getByRole("combobox")).toHaveValue("robust");
+    expect(screen.getByTestId("operation-rerun-receipt")).toHaveTextContent("run_child");
+    expect(screen.getByRole("alert")).toHaveTextContent("failed");
+    expect(screen.getByRole("alert")).toHaveTextContent("WORKFLOW_FAILED: 'hac'");
+    expect(screen.getByRole("link", {name: "Open child run"})).toHaveAttribute("href", "/runs/run_child?project_root=%2Fproj&tab=overview");
+    expect(submitRerun).toHaveBeenCalledOnce();
+    expect(screen.queryByTestId("operation-rerun-done")).toBeNull();
+  });
+
   it("blocks invalid nested options and confirms only the latest structured edit", async () => {
     const node = modelNode();
     node.editableSchema = [{kind: "json", key: "model_options", label: "Options", required: true,
@@ -205,7 +252,8 @@ describe("OperationSection (editable)", () => {
         ],
       }),
     });
-    await screen.findByTestId("operation-rerun-done");
+    await screen.findByTestId("operation-rerun-submitted");
+    expect(screen.queryByTestId("operation-rerun-done")).toBeNull();
   });
 
   it("resets edited values and submit state when context identity changes", async () => {
@@ -264,7 +312,7 @@ describe("OperationSection (editable)", () => {
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "robust" } });
     fireEvent.click(screen.getByTestId("operation-rerun-submit"));
     fireEvent.click(screen.getByTestId("operation-rerun-submit"));
-    await screen.findByTestId("operation-rerun-done");
+    await screen.findByTestId("operation-rerun-submitted");
 
     resolvedContextMock.current = { ok: true, context: secondContext };
     rerender(

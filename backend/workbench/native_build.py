@@ -55,14 +55,19 @@ def manifest_path(out: Path, variant: str = "row-exact") -> Path:
     return out / ("build-manifest-moments.json" if variant == "moments" else "build-manifest.json")
 
 
+def variants(module: Path) -> tuple[str, ...]:
+    """Every supported production variant; shared by module CLI and aggregate admission."""
+    return ("row-exact", "moments") if module.name == "ar_exact" else ("row-exact",)
+
+
 def _spec(module: Path, variant: str):
     directory, source, name, abi = MODULES[module.name]
-    if variant == "moments":
-        if module.name != "ar_exact":
+    if variant not in variants(module):
+        if variant == "moments":
             raise NativeBuildError("moments variant is only supported by ar_exact")
-        source, name, abi = "ar_moments.cpp", "_ar_moments_exact", 1
-    elif variant != "row-exact":
         raise NativeBuildError("unknown native build variant")
+    if variant == "moments":
+        source, name, abi = "ar_moments.cpp", "_ar_moments_exact", 1
     return directory, source, name, abi
 
 
@@ -234,8 +239,8 @@ def main(module_file: str) -> int:
     parser = argparse.ArgumentParser(description="Build or strictly verify this module's recorded native identity, offline.")
     parser.add_argument("--output-dir", type=Path, default=default_output(module))
     parser.add_argument("--check", action="store_true", help="verify only; never compile or adopt an existing binary")
-    if module.name == "ar_exact":
-        parser.add_argument("--engine", choices=("row-exact", "moments"), default="row-exact")
+    if len(variants(module)) > 1:
+        parser.add_argument("--engine", choices=variants(module), default=variants(module)[0])
     args = parser.parse_args()
     out = args.output_dir.resolve()
     allowed = ((module.parents[1] / "local").resolve(), Path(tempfile.gettempdir()).resolve(), Path("/tmp").resolve())
@@ -247,6 +252,6 @@ def main(module_file: str) -> int:
     except (NativeBuildError, OSError, subprocess.CalledProcessError) as error:
         print(f"{module.name}: FAILED: {error}", file=sys.stderr)
         return 1
-    print(json.dumps({"module": module.name, "status": "current", "binary": record["binary"],
+    print(json.dumps({"module": module.name, "variant": variant, "status": "current", "binary": record["binary"],
                       "build_identity_sha256": record["build_identity_sha256"]}, sort_keys=True))
     return 0

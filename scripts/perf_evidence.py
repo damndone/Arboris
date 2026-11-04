@@ -311,6 +311,30 @@ def require_space(path, *, allow_low_space=False):
     return free
 
 
+def retain_worker_logs(active: Path, destination: Path) -> list[dict]:
+    """Retain readable failure evidence before the journal-authorized tree cleanup."""
+    destination.mkdir(parents=True, exist_ok=False)
+    records = []
+    for source in sorted(active.rglob("*")):
+        if not source.is_file() or not (source.suffix == ".log" or source.name in {"workflow_log.jsonl", "metrics.json"}):
+            continue
+        if source.is_symlink():
+            raise ValueError("symlink_worker_log")
+        relative = source.relative_to(active)
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        before = digest(source)
+        with source.open("rb") as original, target.open("xb") as retained:
+            shutil.copyfileobj(original, retained)
+            retained.flush()
+            os.fsync(retained.fileno())
+        if before != digest(target) or before != digest(source):
+            raise ValueError("worker_log_copy_verification_failed")
+        records.append({"relative_path": str(relative), "path": str(target),
+                        "bytes": target.stat().st_size, "sha256": before})
+    return records
+
+
 def finalize_active(active, *, ledger, record_id, metadata, archive_dir, version, case):
     if active.name != 'active' or active.is_symlink():
         raise ValueError('only the designated active benchmark tree can be removed')

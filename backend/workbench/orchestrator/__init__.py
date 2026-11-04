@@ -234,6 +234,7 @@ def run_workflow(
     survey_df: str = "",
     estimation_engine: str = "",
     labels: dict[str, object] | None = None,
+    on_step: Callable[[str, str, str], None] | None = None,
     stop_reason: Callable[[], str | None] | None = None,
 ) -> dict[str, str]:
     from ..lineage.hashing import dag_hash
@@ -448,6 +449,7 @@ def run_workflow(
             survey_df=survey_df,
             estimation_engine=estimation_engine,
             labels=normalized_labels,
+            on_step=on_step,
             stop_reason=stop_reason,
         )
     except OptionalDependencyNotInstalled as exc:

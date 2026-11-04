@@ -61,7 +61,21 @@ vi.mock("../llm/LlmProviderManager", () => ({
 }));
 
 // Observe the shared refresh context through the migrated Runs table.
-const { railTokenProbe } = vi.hoisted(() => ({ railTokenProbe: { tokens: [] as number[] } }));
+const { railTokenProbe, submissionProbe } = vi.hoisted(() => ({
+  railTokenProbe: { tokens: [] as number[] },
+  submissionProbe: {draft: null as import("../lineage/drafts/DraftActionsContext").DraftActionsValue | null,
+    rerun: null as import("../lineage/detail/RerunContext").RerunContextValue | null},
+}));
+vi.mock("../lineage/drafts/DraftActionsContext", async () => {
+  const actual = await vi.importActual<typeof import("../lineage/drafts/DraftActionsContext")>("../lineage/drafts/DraftActionsContext");
+  const React = await import("react");
+  const {useRerun} = await import("../lineage/detail/RerunContext");
+  return {...actual, DraftActionsProvider: (props: Parameters<typeof actual.DraftActionsProvider>[0]) => {
+    submissionProbe.draft = props.value;
+    submissionProbe.rerun = useRerun();
+    return React.createElement(actual.DraftActionsProvider, props);
+  }};
+});
 vi.mock("../workspace/RunsTable", async () => {
   const actual = await vi.importActual<typeof import("../workspace/RunsTable")>("../workspace/RunsTable");
   const React = await import("react");
@@ -307,6 +321,7 @@ function forkedForestResponseWithProducedOp(): HeadSetResponse {
 }
 
 function mountForestAt(initialPath: string) {
+  vi.spyOn(api, "fetchRunDetail").mockResolvedValue({status: "completed"} as never);
   vi.spyOn(api, "fetchProjectForest")
     .mockResolvedValueOnce(forestResponse("hash_model"))
     .mockResolvedValueOnce(forestResponse("hash_child"));
@@ -699,6 +714,7 @@ describe("WorkbenchRouteContainer", () => {
         "aria-pressed",
         "true",
       ),
+      {timeout: 3000},
     );
     expect(screen.getByTestId("forest-heads")).toHaveClass(
       "wb-run-version-picker",
@@ -714,6 +730,7 @@ describe("WorkbenchRouteContainer", () => {
   });
 
   it("selects the child run node by op node when the response focus key still names the parent", async () => {
+    vi.spyOn(api, "fetchRunDetail").mockResolvedValue({status: "completed"} as never);
     vi.spyOn(api, "fetchProjectForest")
       .mockResolvedValueOnce(forestResponse("hash_model"))
       .mockResolvedValueOnce(forkedForestResponse());
@@ -754,6 +771,7 @@ describe("WorkbenchRouteContainer", () => {
         "aria-pressed",
         "true",
       ),
+      {timeout: 3000},
     );
     await waitFor(() =>
       expect(document.getElementById("detail-drawer-title")?.textContent).toBe(
@@ -763,6 +781,7 @@ describe("WorkbenchRouteContainer", () => {
   });
 
   it("keeps polling and selects the child run node when context rerun returns focus null before the child is indexed", async () => {
+    vi.spyOn(api, "fetchRunDetail").mockResolvedValue({status: "completed"} as never);
     vi.spyOn(api, "fetchProjectForest")
       .mockResolvedValueOnce(forestResponse("hash_model"))
       .mockResolvedValueOnce(forestResponse("hash_model"))
@@ -799,12 +818,13 @@ describe("WorkbenchRouteContainer", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "Covariance" }), { target: { value: "robust" } });
     confirmOperationRerun();
 
-    await waitFor(() => expect(api.fetchProjectForest).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(api.fetchProjectForest).toHaveBeenCalledTimes(3), {timeout: 3000});
     await waitFor(() =>
       expect(screen.getByTestId("forest-head-run_child")).toHaveAttribute(
         "aria-pressed",
         "true",
       ),
+      {timeout: 3000},
     );
     await waitFor(() =>
       expect(document.getElementById("detail-drawer-title")?.textContent).toBe(
@@ -814,6 +834,7 @@ describe("WorkbenchRouteContainer", () => {
   });
 
   it("uses produced lineage pending_index to poll by rerun request id without guessing runs[0]", async () => {
+    vi.spyOn(api, "fetchRunDetail").mockResolvedValue({status: "completed"} as never);
     vi.spyOn(api, "fetchProjectForest")
       .mockResolvedValueOnce(forestResponse("hash_model"))
       .mockResolvedValueOnce(forestResponse("hash_model"))
@@ -863,12 +884,13 @@ describe("WorkbenchRouteContainer", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "Covariance" }), { target: { value: "robust" } });
     confirmOperationRerun();
 
-    await waitFor(() => expect(api.fetchProjectForest).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(api.fetchProjectForest).toHaveBeenCalledTimes(3), {timeout: 3000});
     await waitFor(() =>
       expect(screen.getByTestId("forest-head-run_child")).toHaveAttribute(
         "aria-pressed",
         "true",
       ),
+      {timeout: 3000},
     );
     await waitFor(() =>
       expect(document.getElementById("detail-drawer-title")?.textContent).toBe(
@@ -1302,6 +1324,113 @@ describe("WorkbenchRouteContainer", () => {
 // indexes (then remove + focus + delete) or terminally fails (then mark
 // failed). These tests drive the real drawer → Validate → Execute flow and
 // then poll under fake timers, exactly as a long run behaves.
+describe("manual rerun — terminal observation", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  async function flush(ms = 0) {
+    await act(async () => {await vi.advanceTimersByTimeAsync(ms);});
+  }
+
+  async function submitManualChild(status: () => string, projectHome = false, deferredPost?: Promise<api.RerunResponseV1>) {
+    let submitted = false;
+    const source = forestResponse("hash_model");
+    source.heads = source.heads.filter(head => head.run_id === "run_a");
+    vi.spyOn(api, "fetchProjectForest").mockImplementation(async () => submitted ? forkedForestResponse() : source);
+    vi.spyOn(api, "fetchRunDetail").mockImplementation(async (_root, runId) => ({
+      status: runId === "run_child" ? status() : "completed",
+      errors: {issues: runId === "run_child" && status() === "failed"
+        ? [{severity: "BLOCKER", code: "WORKFLOW_FAILED", message: "'hac'"}] : []},
+    }) as never);
+    const submit = vi.spyOn(api, "rerunFromNode").mockImplementation(async () => {
+      submitted = true;
+      if (deferredPost) return deferredPost;
+      return {run_id: "run_child", new_run_id: "run_child", new_active_head_id: "run_child", focus: null,
+        rerun_from: {owner_run_id: "run_a", op_node_id: "model:ols_1", node_hash: "hash_model", forest_node_key: "hash_model"},
+        produced_lineage: null, accepted_context: null} as api.RerunResponseV1;
+    });
+    const mounted = render(<MemoryRouter initialEntries={["/?tab=lineage&tabs=hash_model&active=hash_model"]} future={routerFuture}>
+      <Routes><Route path="*" element={projectHome ? <WorkbenchHome projectRoot="/proj"/> : <WorkbenchRouteContainer projectRoot="/proj" runId="run_a"/>}/></Routes>
+    </MemoryRouter>);
+    await flush();
+    fireEvent.change(screen.getByRole("combobox", {name: "Covariance"}), {target: {value: "robust"}});
+    confirmOperationRerun();
+    await flush();
+    return {submit, ...mounted};
+  }
+
+  it.each([false, true])("does not let a draft POST replace the manual run owner (POST pending %s)", async deferred => {
+    vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([draftSummaryFixture({draft_id: "d1", source_node_hash: "hash_model", source_op_node_id: "model:ols_1"})]);
+    const execute = vi.spyOn(api, "executePipelineDraft").mockResolvedValue({
+      run_id: "draft_child", focus: {run_id: "draft_child", poll: {rerun_from_op_node_id: "model:ols_1"}}, produced_lineage: {},
+    } as never);
+    let finish!: (response: api.RerunResponseV1) => void;
+    const waiting = deferred ? new Promise<api.RerunResponseV1>(resolve => {finish = resolve;}) : undefined;
+    const {submit} = await submitManualChild(() => "running", false, waiting);
+    await act(async () => {submissionProbe.draft!.onExecute("d1");});
+    await flush();
+    expect(execute).not.toHaveBeenCalled();
+    expect(submissionProbe.draft!.busy).toBe(true);
+    if (deferred) await act(async () => {finish({run_id: "run_child", rerun_from: {op_node_id: "model:ols_1"}} as api.RerunResponseV1);});
+    await flush(1000);
+    expect(screen.getByTestId("operation-rerun-receipt")).toHaveTextContent("running");
+    expect(submit).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])("retains the source tab/edit and reports the actual failed child instead of completion (project home %s)", async projectHome => {
+    const {submit} = await submitManualChild(() => "failed", projectHome);
+    expect(document.getElementById("detail-drawer-title")).toHaveTextContent("Original OLS");
+    expect(screen.queryByText(/Rerun completed/)).toBeNull();
+    await flush(1000);
+    expect(document.getElementById("detail-drawer-title")).toHaveTextContent("Original OLS");
+    expect(screen.getByRole("combobox", {name: "Covariance"})).toHaveValue("robust");
+    const receipt = screen.getByTestId("operation-rerun-receipt");
+    expect(receipt).toHaveAttribute("role", "alert");
+    expect(receipt).toHaveTextContent("run_child");
+    expect(receipt).toHaveTextContent("failed");
+    expect(receipt).toHaveTextContent("WORKFLOW_FAILED: 'hac'");
+    expect(within(receipt).getByRole("link", {name: "Open child run"})).toHaveAttribute("href", "/runs/run_child?project_root=%2Fproj&tab=overview");
+    await flush(5000);
+    expect(submit).toHaveBeenCalledOnce();
+    expect(screen.queryByTestId("operation-rerun-done")).toBeNull();
+  });
+
+  it("keeps a child with unconfirmed status visible and openable after the shared retry budget", async () => {
+    const {submit} = await submitManualChild(() => "running");
+    vi.mocked(api.fetchRunDetail).mockRejectedValue(new Error("Status unavailable"));
+    for (let index = 0; index < 30; index++) await flush(1000);
+    const receipt = screen.getByTestId("operation-rerun-receipt");
+    expect(receipt).toHaveAttribute("role", "alert");
+    expect(receipt).toHaveTextContent("unconfirmed");
+    expect(receipt).toHaveTextContent("Status unavailable");
+    expect(within(receipt).getByRole("link", {name: "Open child run"})).toBeInTheDocument();
+    expect(screen.getByRole("combobox", {name: "Covariance"})).toHaveValue("robust");
+    const polls = vi.mocked(api.fetchRunDetail).mock.calls.length;
+    await flush(5000);
+    expect(api.fetchRunDetail).toHaveBeenCalledTimes(polls);
+    expect(submit).toHaveBeenCalledOnce();
+    expect(screen.queryByTestId("operation-rerun-done")).toBeNull();
+  });
+
+  it("focuses the child only after its successful terminal status is confirmed", async () => {
+    let status = "running";
+    const {submit} = await submitManualChild(() => status);
+    expect(document.getElementById("detail-drawer-title")).toHaveTextContent("Original OLS");
+    await flush(1000);
+    expect(document.getElementById("detail-drawer-title")).toHaveTextContent("Original OLS");
+    expect(screen.getByTestId("operation-rerun-receipt")).toHaveTextContent("running");
+    expect(screen.getByTestId("operation-rerun-submit")).toBeDisabled();
+    status = "completed";
+    await flush(1000);
+    expect(document.getElementById("detail-drawer-title")).toHaveTextContent("Child OLS");
+    expect(screen.getByTestId("forest-head-run_child")).toHaveAttribute("aria-pressed", "true");
+    expect(submit).toHaveBeenCalledOnce();
+  });
+});
+
 describe("draft execute — index-wait (v1.6.9 B1)", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => {
@@ -1510,6 +1639,21 @@ describe("draft execute — index-wait (v1.6.9 B1)", () => {
 
     return { forestSpy, executeSpy, deleteSpy };
   }
+
+  it("does not let a manual POST replace a pending draft owner", async () => {
+    const {executeSpy} = await mountAndExecute({forestBody: soloForest, runDetail: () => ({status: "running"})});
+    const manual = vi.spyOn(api, "rerunFromNode").mockResolvedValue({run_id: "manual_child", rerun_from: {op_node_id: "model:ols_1"}} as api.RerunResponseV1);
+    await act(async () => {
+      await expect(submissionProbe.rerun!.submitRerun({context: {
+        operation_target: {owner_run_id: "run_a", op_node_id: "model:ols_1", node_hash: "hash_model"},
+        selection: {}, ownership: {},
+      } as never, opOverrides: {covariance: "robust"}})).rejects.toThrow(/another run/i);
+    });
+    expect(manual).not.toHaveBeenCalled();
+    expect(executeSpy).toHaveBeenCalledOnce();
+    await flush(1000);
+    expect(screen.getByTestId("graph-node-lifecycle")).toHaveAttribute("data-lifecycle", "pending");
+  });
 
   it("keeps the draft node visible while the executed run is still running", async () => {
     const { deleteSpy } = await mountAndExecute({

@@ -13,7 +13,7 @@ WORKFLOW_TEMPLATE = "agent-composed-v1"
 _REPORTED_PERCENTILES = (1, 5, 10, 25, 50, 75, 90, 95, 99)
 _STEP_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 SUPPORTED_STEP_OUTPUTS = frozenset({"produced_dataset"})
-GENESIS_RUN_LEVEL_FIELDS = ("multiple_imputations", "by_group")
+GENESIS_RUN_LEVEL_FIELDS = ("multiple_imputations", "by_group", "estimation_engine")
 NOTEBOOK_GENESIS_MODEL_PARAMS = frozenset({
     "model_type", "y", "x", "focal_x", "covariance", "model_options",
     "entity_col", "time_col", "cohort_col", "treatment_path_col", *GENESIS_RUN_LEVEL_FIELDS,

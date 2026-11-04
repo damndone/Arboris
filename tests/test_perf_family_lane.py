@@ -97,7 +97,7 @@ def test_source_inventory_captures_untracked_product_and_native_binaries(lane, t
     assert lane.product_sources(tmp_path)['backend/workbench/new_untracked.py'] != original
 
 
-@pytest.mark.parametrize('changed_name', ['perf_1m.py', 'perf_evidence.py'])
+@pytest.mark.parametrize('changed_name', ['perf_1m.py', 'perf_evidence.py', 'perf_host.py'])
 def test_shared_driver_and_retention_helper_are_frozen_across_both_lanes(lane, tmp_path, monkeypatch, changed_name):
     import subprocess
     baseline = tmp_path/'baseline'
@@ -106,6 +106,8 @@ def test_shared_driver_and_retention_helper_are_frozen_across_both_lanes(lane, t
     monkeypatch.setattr(lane, 'prepare_family', lambda case, out: prepare(case, out, rows=40))
     monkeypatch.setattr(lane, 'idle_processes', lambda _: None)
     monkeypatch.setattr(lane, 'product_sources', lambda _: {})
+    monkeypatch.setattr(lane, 'build_identity', lambda _: {})
+    monkeypatch.setattr(lane, 'baseline_source_state', lambda _: {'git_status':''})
     monkeypatch.setattr(subprocess, 'check_output', lambda cmd, cwd=None, text=False:
                         b'' if cmd[1] == 'diff' else
                         'baseline' if cwd == baseline or cmd[-1] == 'v1.9.0^{commit}' else 'candidate')
@@ -125,8 +127,8 @@ def test_shared_driver_and_retention_helper_are_frozen_across_both_lanes(lane, t
             'run_bytes': 1, 'ru_maxrss': 1000, 'run_root': str(run), 'tracemalloc_peak_bytes': None,
             'input_sha256': 'a'*64, 'numeric_signature': {'coefficient': '0x1p0'}}))
         changed = True
-        return SimpleNamespace(returncode=0)
-    monkeypatch.setattr(subprocess, 'run', worker)
+        return 0, 'worker stdout', '', {'valid': True}
+    monkeypatch.setattr(lane, 'monitored_worker', worker)
     with pytest.raises(SystemExit, match='Shared measurement source changed'):
         lane.ab_main(['--ab', '--baseline-repo', str(baseline), '--out', str(out),
                       '--inputs', str(tmp_path/'inputs'), '--cases', 'panel'])
@@ -238,6 +240,8 @@ def _exercise_trace_lane(lane, tmp_path, monkeypatch, candidate_seconds, expecte
             return {'local/native-spearman-ranks/_spearman_rank.test.so': '0'*64}
         return {}
     monkeypatch.setattr(lane, 'product_sources', sources)
+    monkeypatch.setattr(lane, 'build_identity', lambda _: {})
+    monkeypatch.setattr(lane, 'baseline_source_state', lambda _: {'git_status':''})
     def git(command, cwd=None, text=False):
         if command[1] == 'diff':
             return b''
@@ -248,9 +252,10 @@ def _exercise_trace_lane(lane, tmp_path, monkeypatch, candidate_seconds, expecte
         return 'baseline' if cwd == baseline else 'candidate'
     monkeypatch.setattr(subprocess, 'check_output', git)
     calls = []
-    def worker(command, **kwargs):
+    def worker(command, evidence, **kwargs):
         assert 'env' not in kwargs, 'benchmark must inherit the environment unchanged'
         assert '--profile-stages' not in command
+        assert '--request-figures' in command and kwargs['timeout'] == 120
         assert ('--trace-memory' in command) is traced
         destination = Path(command[command.index('--out')+1])
         destination.mkdir(parents=True)
@@ -266,12 +271,19 @@ def _exercise_trace_lane(lane, tmp_path, monkeypatch, candidate_seconds, expecte
         (run/'model_results').mkdir(parents=True)
         (run/'model_results/panel_ols_1.json').write_text('{"coefficients":{"x":{"estimate":1.0,"std_error":0.5}}}')
         rss = 1000 if rss_jump and len(calls) == 6 else 100
-        metrics = dict(seconds=candidate_seconds if candidate else baseline_seconds, rss_bytes=rss, ru_maxrss=rss,
+        metrics = dict(status='completed', seconds=candidate_seconds if candidate else baseline_seconds, rss_bytes=rss, ru_maxrss=rss,
                        run_bytes=1, tracemalloc_peak_bytes=10, input_sha256=manifest['sha256'],
-                       run_root=str(run), numeric_signature={'coefficient': '0x1p0'})
+                       run_root=str(run), numeric_signature={'nobs':40, 'coefficients':{'x':{'estimate':{'binary64':'0x1p0'}, 'std_error':{'binary64':'0x1p-1'}, 'p_value':.05, 'ci_lower':.1, 'ci_upper':1.9}},
+                           'inference_kernel':{'param_names':['x'], 'params':[1.], 'vcov':[[.25]], 'vcov_param_names':['x'],
+                           'vcov_scope':'full', 'reference_distribution':'t', 'df_resid':39, 'df_method':'residual',
+                           'nobs':40, 'n_clusters':None, 'loglik':None, 'covariance_estimator':None,
+                           'estimation_sample_fingerprint':None, 'weights':'none', 'interfaces':['coef_vcov'], 'unavailable':{}},
+                           'statistical_tests':{name:{'results':[{'statistic':1., 'p_value':.1}]} for name in lane.STATISTICAL_FILES}},
+                       requested_delivery={'status':'completed', 'seconds':candidate_seconds if candidate else baseline_seconds,
+                                           'rss_bytes':rss, 'run_bytes':1, 'figure_count':1, 'figure_artifact_ids':['figure']})
         (destination / 'metrics.json').write_text(json.dumps(metrics))
-        return SimpleNamespace(returncode=0)
-    monkeypatch.setattr(subprocess, 'run', worker)
+        return 0, 'worker stdout', '', {'valid': True}
+    monkeypatch.setattr(lane, 'monitored_worker', worker)
     out = tmp_path / 'measured'
     command = ['--ab', '--baseline-repo', str(baseline), '--out', str(out),
                '--inputs', str(tmp_path/'inputs'), '--cases', case]
@@ -281,9 +293,9 @@ def _exercise_trace_lane(lane, tmp_path, monkeypatch, candidate_seconds, expecte
         command.extend(['--attribution-baseline-sha', 'baseline'])
     # Traced time is diagnostic; only the uninstrumented lane certifies time.
     unaccounted = bool(native_lane and traced and rss_jump)
-    expected = int(unaccounted) if traced else (1 if rss_jump or case == 'ols' else expected_exit)
+    expected = int(rss_jump) if traced else (1 if rss_jump or case == 'ols' else expected_exit)
     assert lane.ab_main(command) == expected
-    assert calls == ['A']*5+list('AB'*5)
+    assert calls == ['A']*5+list('ABBAABBAAB')
     assert not (out/'active').exists()
     assert all(path.read_bytes() == raw for path, raw in canonical_inputs.items())
     report = json.loads((out/'ab-results.json').read_text())
@@ -294,9 +306,8 @@ def _exercise_trace_lane(lane, tmp_path, monkeypatch, candidate_seconds, expecte
         assert 'native_workspace_unaccounted' in report['cases'][case]['failed']
         assert report['cases'][case]['memory_metric'] == 'unaccepted_native_workspace'
         assert report['cases'][case]['medians']['B']['tracemalloc_peak_bytes'] == 10
-    keys = {'tracemalloc_peak_bytes', 'run_bytes'} if traced else {'seconds', 'run_bytes'}
-    if not rss_jump:
-        keys.add('rss_bytes')
+    keys = {'rss_bytes', 'run_bytes', 'delivery_rss_bytes', 'delivery_run_bytes'}
+    keys.update({'tracemalloc_peak_bytes'} if traced else {'seconds', 'delivery_seconds'})
     assert set(report['cases'][case]['budgets']) == keys
     if case == 'ols' and not traced:
         assert report['cases'][case]['absolute_seconds_cap'] == 8.0
@@ -334,6 +345,8 @@ def test_non_v190_baseline_cannot_pass_without_its_exact_attribution_pin(lane, t
     baseline.mkdir()
     monkeypatch.setattr(lane, 'idle_processes', lambda _: None)
     monkeypatch.setattr(lane, 'product_sources', lambda _: {})
+    monkeypatch.setattr(lane, 'build_identity', lambda _: {})
+    monkeypatch.setattr(lane, 'baseline_source_state', lambda _: {'git_status':''})
     def git(command, cwd=None, text=False):
         if command[1] == 'diff':
             return b''

@@ -374,10 +374,14 @@ class EstimationStage:
                 model_input_ids = list(primary_inputs)
                 ctx.artifacts["_model_input_ids"] = list(model_input_ids)
             for model_id, primary, fitted in fits:
+                if ctx.artifacts.get("_estimation_engine") == "fast":
+                    env.checkpoint()
                 # LMM's registered PacketEnvelope is its sole model-result source;
                 # never create a competing legacy ``model_results/*.json`` copy.
                 if handler.model_type != "linear_mixed_effects":
                     _write_model_result(run_root, model_id, primary, inputs=model_input_ids)
+                if ctx.artifacts.get("_estimation_engine") == "fast":
+                    env.checkpoint()
                 _write_inference_kernel(
                     run_root,
                     resolve_inference_kernel(
@@ -396,6 +400,8 @@ class EstimationStage:
                     inputs=[model_id] if handler.model_type != "linear_mixed_effects" else list(model_input_ids),
                 )
                 if handler.model_type != "linear_mixed_effects":
+                    if ctx.artifacts.get("_estimation_engine") == "fast":
+                        env.checkpoint()
                     _persist_model_options_execution_binding(
                         run_root,
                         model_type=handler.model_type,

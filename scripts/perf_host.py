@@ -118,13 +118,24 @@ class monitor_host:
                                  and self.summary['max_gap_seconds'] <= HOST_MAX_GAP_SECONDS)
 
 
-def monitored_worker(command, evidence: Path, *, cwd=None, env=None):
+def terminate_bounded(process):
+    process.terminate()
+    try:
+        return process.communicate(timeout=2)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        return process.communicate(timeout=2)  # failure propagates; never an unbounded wait
+
+
+def monitored_worker(command, evidence: Path, *, cwd=None, env=None, timeout=None):
     with monitor_host(evidence) as monitor:
         process = monitor.popen(command, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
-            stdout, stderr = process.communicate()
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            stdout, stderr = terminate_bounded(process)
+            monitor.errors.append(f'worker_timeout: {timeout}s')
         finally:
             if process.poll() is None:
-                process.terminate()
-                process.communicate()
+                terminate_bounded(process)
     return process.returncode, stdout, stderr, monitor.summary

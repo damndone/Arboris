@@ -30,6 +30,7 @@ import { DatasetExportPanel } from "./DatasetExportPanel";
 import { StatisticalExplorationTable } from "./StatisticalExplorationTable";
 import { resolveTableRunScope } from "./tableRunScope";
 import { PredictionResearchEvidenceCard } from "../../runResult/PredictionResearchEvidenceCard";
+import { EngineProvenanceNotice } from "../../runResult/EngineProvenanceNotice";
 import { shortRunId, type StatisticalEvidencePacket, normalizeSignificanceLevels, normalizeTableOne, normalizeStatisticalEvidence, tableViewExtensions, variableLabelsForTable } from "./tableViewData";
 import { TableViewEvidenceStatus, SignificanceControls, TableOnePreview, StatisticalEvidenceTable, PostEstimationResultTable, CoefficientTable, RegressionTablePreview } from "./TableViewTables";
 import { FigureCard } from "./TableViewFigures";
@@ -300,6 +301,8 @@ function RunResultsPanel({
           />
         </section>
       )}
+
+      {!loading && !error && models.map(model => <EngineProvenanceNotice key={`engine:${model.model_id}`} modelId={model.model_id} value={model.engine_provenance}/>)}
 
       {!loading && !error && models.length === 1 && (
         <section data-testid="table-view-coefficients">

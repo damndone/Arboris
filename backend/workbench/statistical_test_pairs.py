@@ -45,6 +45,38 @@ def _as_series(df: pd.DataFrame, column: str) -> pd.Series | None:
     return None
 
 
+class _PreparedGroups:
+    """Preparation for one outcome/group pair; no statistical result is cached.
+
+    Keep the pre-dropna conversion separately: ANOVA/Kruskal effect summaries
+    originally used pandas skipna on that Series, not a repacked sample.
+    The owning loop releases this object before advancing to its next pair.
+    """
+
+    def __init__(self, frame: pd.DataFrame, outcome: str, group: str) -> None:
+        self.pair = _pairwise(frame, [outcome, group])
+        self.group_series = _as_series(self.pair, group)
+        self.labels = ([] if self.group_series is None else
+                       sorted(self.group_series.dropna().unique().tolist(), key=str))
+        self.outcome = outcome
+        # Index by label position; raw labels with equal str() forms stay distinct.
+        self._numeric: dict[int, pd.Series] = {}
+        self._samples: dict[int, pd.Series] = {}
+
+    def numeric(self, index: int) -> pd.Series:
+        if index not in self._numeric:
+            self._numeric[index] = pd.to_numeric(
+                self.pair.loc[self.group_series == self.labels[index], self.outcome],
+                errors="coerce",
+            )
+        return self._numeric[index]
+
+    def sample(self, index: int) -> pd.Series:
+        if index not in self._samples:
+            self._samples[index] = self.numeric(index).dropna()
+        return self._samples[index]
+
+
 def _pearson(frame: pd.DataFrame, left: str, right: str) -> dict[str, Any] | None:
     pair = _pairwise(frame, [left, right])
     if len(pair) < 3:
@@ -161,16 +193,17 @@ def _kendall_row(left: str, right: str, nobs: int, warning_codes: list[str], out
     }
 
 
-def _welch_t_test(frame: pd.DataFrame, outcome: str, group: str) -> dict[str, Any] | None:
-    pair = _pairwise(frame, [outcome, group])
-    group_series = _as_series(pair, group)
-    if group_series is None:
+def _welch_t_test(
+    frame: pd.DataFrame, outcome: str, group: str, *, prepared: _PreparedGroups | None = None,
+) -> dict[str, Any] | None:
+    if prepared is None:
+        prepared = _PreparedGroups(frame, outcome, group)
+    if prepared.group_series is None:
         return None
-    group_values = sorted(group_series.dropna().unique().tolist(), key=str)
+    group_values = prepared.labels
     if len(group_values) != 2:
         return None
-    left = pd.to_numeric(pair.loc[group_series == group_values[0], outcome], errors="coerce").dropna()
-    right = pd.to_numeric(pair.loc[group_series == group_values[1], outcome], errors="coerce").dropna()
+    left, right = prepared.sample(0), prepared.sample(1)
     if len(left) < 2 or len(right) < 2:
         return None
     statistic, p_value, warning_codes = _welch_t_statistics(_welch_input(left), _welch_input(right))
@@ -203,16 +236,17 @@ def _welch_input(values: pd.Series) -> list[Any] | Any:
     return values.tolist()
 
 
-def _mann_whitney_u(frame: pd.DataFrame, outcome: str, group: str) -> dict[str, Any] | None:
-    pair = _pairwise(frame, [outcome, group])
-    group_series = _as_series(pair, group)
-    if group_series is None:
+def _mann_whitney_u(
+    frame: pd.DataFrame, outcome: str, group: str, *, prepared: _PreparedGroups | None = None,
+) -> dict[str, Any] | None:
+    if prepared is None:
+        prepared = _PreparedGroups(frame, outcome, group)
+    if prepared.group_series is None:
         return None
-    group_values = sorted(group_series.dropna().unique().tolist(), key=str)
+    group_values = prepared.labels
     if len(group_values) != 2:
         return None
-    left = pd.to_numeric(pair.loc[group_series == group_values[0], outcome], errors="coerce").dropna()
-    right = pd.to_numeric(pair.loc[group_series == group_values[1], outcome], errors="coerce").dropna()
+    left, right = prepared.sample(0), prepared.sample(1)
     if len(left) < 2 or len(right) < 2:
         return None
     statistic, p_value = stats.mannwhitneyu(left, right, alternative="two-sided")
@@ -236,25 +270,22 @@ def _mann_whitney_u(frame: pd.DataFrame, outcome: str, group: str) -> dict[str, 
     }
 
 
-def _anova(frame: pd.DataFrame, outcome: str, group: str) -> dict[str, Any] | None:
-    pair = _pairwise(frame, [outcome, group])
-    group_series = _as_series(pair, group)
-    if group_series is None:
+def _anova(
+    frame: pd.DataFrame, outcome: str, group: str, *, prepared: _PreparedGroups | None = None,
+) -> dict[str, Any] | None:
+    if prepared is None:
+        prepared = _PreparedGroups(frame, outcome, group)
+    if prepared.group_series is None:
         return None
-    group_values = sorted(group_series.dropna().unique().tolist(), key=str)
-    samples = [
-        pd.to_numeric(pair.loc[group_series == value, outcome], errors="coerce").dropna()
-        for value in group_values
-    ]
+    group_values = prepared.labels
+    samples = [prepared.sample(index) for index in range(len(group_values))]
     samples = [sample for sample in samples if len(sample) >= 2]
     if len(samples) < 2:
         return None
     statistic, p_value = stats.f_oneway(*samples)
     group_means = {
-        str(value): float(pd.to_numeric(
-            pair.loc[group_series == value, outcome], errors="coerce"
-        ).mean())
-        for value in group_values
+        str(value): float(prepared.numeric(index).mean())
+        for index, value in enumerate(group_values)
     }
     return {
         "test_id": f"anova:{outcome}:{group}",
@@ -270,24 +301,21 @@ def _anova(frame: pd.DataFrame, outcome: str, group: str) -> dict[str, Any] | No
     }
 
 
-def _kruskal_wallis(frame: pd.DataFrame, outcome: str, group: str) -> dict[str, Any] | None:
-    pair = _pairwise(frame, [outcome, group])
-    group_series = _as_series(pair, group)
-    if group_series is None:
+def _kruskal_wallis(
+    frame: pd.DataFrame, outcome: str, group: str, *, prepared: _PreparedGroups | None = None,
+) -> dict[str, Any] | None:
+    if prepared is None:
+        prepared = _PreparedGroups(frame, outcome, group)
+    if prepared.group_series is None:
         return None
-    group_values = sorted(group_series.dropna().unique().tolist(), key=str)
-    samples = [
-        pd.to_numeric(pair.loc[group_series == value, outcome], errors="coerce").dropna()
-        for value in group_values
-    ]
+    group_values = prepared.labels
+    samples = [prepared.sample(index) for index in range(len(group_values))]
     if len(samples) < 2 or any(len(sample) < 2 for sample in samples):
         return None
     statistic, p_value = stats.kruskal(*samples)
     group_medians = {
-        str(value): float(pd.to_numeric(
-            pair.loc[group_series == value, outcome], errors="coerce"
-        ).median())
-        for value in group_values
+        str(value): float(prepared.numeric(index).median())
+        for index, value in enumerate(group_values)
     }
     return {
         "test_id": f"kruskal_wallis:{outcome}:{group}",

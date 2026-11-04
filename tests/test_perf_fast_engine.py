@@ -268,6 +268,8 @@ def test_figure_materialization_is_explicit_and_service_errors_are_retained(perf
     assert perf_1m.requested_figure_delivery(tmp_path, started=0., requested=False)['status'] == 'not_requested'
     assert calls == []
     (tmp_path / 'artifacts_index.json').write_text(json.dumps({'artifacts': []}))
+    (tmp_path / 'figures').mkdir()
+    (tmp_path / 'figures/plan.json').write_text('{}')
     result = perf_1m.requested_figure_delivery(tmp_path, started=0., requested=True)
     assert calls == [tmp_path]
     assert result['status'] == 'failed' and result['error'] == 'ValueError'

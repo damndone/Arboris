@@ -11,7 +11,7 @@ import pandas as pd
 
 from .statistical_test_values import StatisticalTestContractError
 from .statistical_test_kernels import _GroupSummary, _cohens_d_from, _evidence_result, _welch_from, _welch_t_statistics, cohens_d, eta_squared, omega_squared, one_sample_t_test, paired_t_test, posthoc_anova, variance_and_normality_tests, wilcoxon_signed_rank
-from .statistical_test_pairs import _anova, _as_series, _pairwise
+from .statistical_test_pairs import _PreparedGroups, _anova, _pairwise
 
 
 def _statistics_evidence_payload(
@@ -81,8 +81,10 @@ def _build_advanced_evidence_results(
                 continue
             if check_cancel is not None:
                 check_cancel()
-            grouped = _finite_groups(frame, outcome, group, check_cancel=check_cancel)
+            prepared = _PreparedGroups(frame, outcome, group)
+            grouped = _finite_groups(frame, outcome, group, check_cancel=check_cancel, prepared=prepared)
             if grouped is None:
+                del prepared
                 continue
             labels, arrays = grouped
             group_map = dict(zip(labels, arrays, strict=True))
@@ -112,7 +114,7 @@ def _build_advanced_evidence_results(
                     posthoc["test_id"] = f"anova_posthoc:{outcome}:{group}"
                     posthoc["source_id"] = f"statistical_tests.evidence.anova_posthoc.{outcome}.{group}"
                     evidence.append(posthoc)
-                    anova = _anova(frame, outcome, group)
+                    anova = _anova(frame, outcome, group, prepared=prepared)
                     evidence.append(
                         _effect_evidence(
                             eta_squared(group_map),
@@ -137,6 +139,7 @@ def _build_advanced_evidence_results(
             if check_cancel is not None:
                 check_cancel()
             evidence.extend(_safe_variance_evidence(grouped, outcome, group))
+            del prepared
 
     for column, population_mean in (reference_means or {}).items():
         if check_cancel is not None:
@@ -196,20 +199,19 @@ def _finite_groups(
     group: str,
     *,
     check_cancel: Callable[[], None] | None = None,
+    prepared: _PreparedGroups | None = None,
 ) -> tuple[list[str], list[np.ndarray]] | None:
-    pair = _pairwise(frame, [outcome, group])
-    group_series = _as_series(pair, group)
-    if group_series is None:
+    if prepared is None:
+        prepared = _PreparedGroups(frame, outcome, group)
+    if prepared.group_series is None:
         return None
-    labels = sorted(group_series.dropna().unique().tolist(), key=str)
+    labels = prepared.labels
     valid_labels: list[str] = []
     arrays: list[np.ndarray] = []
-    for label in labels:
+    for index, label in enumerate(labels):
         if check_cancel is not None:
             check_cancel()
-        values = pd.to_numeric(
-            pair.loc[group_series == label, outcome], errors="coerce"
-        ).dropna().to_numpy(dtype=float)
+        values = prepared.sample(index).to_numpy(dtype=float)
         if len(values) >= 2 and bool(np.isfinite(values).all()):
             valid_labels.append(str(label))
             arrays.append(values)

@@ -58,3 +58,19 @@ def test_source_or_library_changes_during_a_worker_invalidate_measurement():
             row['source_identity_before'] = row['source_identity_after'] = {'sources': {'x.py':'a'}, 'native': {'x.so':'a'}}
     rows['candidate'][0]['source_identity_after'] = {'sources': {'x.py':'b'}, 'native': {'x.so':'a'}}
     assert 'source_identity_changed' in driver.acceptance('workflow:ols', rows, {'identical_result': True})
+
+
+def test_workflow_report_uses_its_own_registered_input(monkeypatch, tmp_path):
+    monkeypatch.setattr(driver, 'workflow_manifest', lambda family, out: (
+        out / f'{family}.json', {'source': '/fixed/wide.csv', 'sha256': 'wide-sha'}))
+    monkeypatch.setattr(driver, 'registered_input', lambda: pytest.fail('OLS input is unrelated'))
+    assert driver.case_input('workflow:wide', tmp_path) == {
+        'source': '/fixed/wide.csv', 'sha256': 'wide-sha', 'manifest': str(tmp_path / 'wide.json')}
+
+
+def test_source_snapshot_does_not_inherit_parent_checkout_revision(monkeypatch, tmp_path):
+    from subprocess import CompletedProcess
+    monkeypatch.setattr(driver.subprocess, 'run', lambda *a, **kw: CompletedProcess(
+        a[0], 0, str(tmp_path.parent) + '\n', ''))
+    assert driver.checkout_metadata(tmp_path) == {
+        'kind': 'source_snapshot', 'revision': None, 'tracked_changes': None}

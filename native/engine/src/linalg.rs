@@ -1,6 +1,7 @@
 //! Dense least squares by Householder QR. No BLAS, so results do not depend on the host's library.
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
+use crate::cancel;
 
 /// Column-major n x k matrix.
 pub struct Matrix { pub rows: usize, pub cols: usize, pub columns: Vec<Vec<f64>> }
@@ -8,13 +9,16 @@ pub struct Matrix { pub rows: usize, pub cols: usize, pub columns: Vec<Vec<f64>>
 pub fn dot(a: &[f64], b: &[f64]) -> f64 {
     // Fixed-order compensated sum: the result does not depend on the thread count or the host.
     let (mut sum, mut carry) = (0.0f64, 0.0f64);
-    for (x, y) in a.iter().zip(b) {
-        let product = x * y;
-        let error = x.mul_add(*y, -product); // exact product error via fused multiply-add
-        let total = sum + product;
-        let z = total - sum;
-        carry += (sum - (total - z)) + (product - z) + error;
-        sum = total;
+    for (left, right) in a.chunks(4096).zip(b.chunks(4096)) {
+        cancel::checkpoint();
+        for (x, y) in left.iter().zip(right) {
+            let product = x * y;
+            let error = x.mul_add(*y, -product); // exact product error via fused multiply-add
+            let total = sum + product;
+            let z = total - sum;
+            carry += (sum - (total - z)) + (product - z) + error;
+            sum = total;
+        }
     }
     sum + carry
 }
@@ -26,15 +30,16 @@ pub fn qr(mut a: Matrix) -> Result<Qr, String> {
     if n <= k { return Err("fewer usable rows than coefficients".into()); }
     let mut taus = vec![0.0; k];
     let mut r = vec![vec![0.0; k]; k];
-    let scale: f64 = a.columns.iter().map(|column| column.iter().fold(0.0f64, |m, v| m.max(v.abs()))).fold(0.0, f64::max);
+    let scale: f64 = a.columns.iter().map(|column| column.chunks(4096).fold(0.0f64, |m, block| { cancel::checkpoint(); block.iter().fold(m, |m, v| m.max(v.abs())) })).fold(0.0, f64::max);
     for j in 0..k {
+        cancel::checkpoint();
         let (left, right) = a.columns.split_at_mut(j + 1);
         let column = &mut left[j];
         let norm = dot(&column[j..], &column[j..]).sqrt();
         if norm <= scale * (n as f64) * f64::EPSILON { return Err(format!("the regressors are collinear at column {j}")); }
         let alpha = if column[j] > 0.0 { -norm } else { norm };
         let u0 = column[j] - alpha;
-        for value in &mut column[j + 1..] { *value /= u0; }
+        for block in column[j + 1..].chunks_mut(4096) { cancel::checkpoint(); for value in block { *value /= u0; } }
         column[j] = 1.0;
         let tau = -u0 / alpha;
         taus[j] = tau;
@@ -43,7 +48,10 @@ pub fn qr(mut a: Matrix) -> Result<Qr, String> {
         for (offset, other) in right.iter_mut().enumerate() {
             let tail = &mut other[j..];
             let weight = tau * dot(v, tail);
-            for (target, value) in tail.iter_mut().zip(v) { *target -= weight * value; }
+            for (targets, values) in tail.chunks_mut(4096).zip(v.chunks(4096)) {
+                cancel::checkpoint();
+                for (target, value) in targets.iter_mut().zip(values) { *target -= weight * value; }
+            }
             r[j][j + 1 + offset] = tail[0];
         }
     }
@@ -56,7 +64,10 @@ impl Qr {
         for j in 0..self.vectors.cols {
             let v = &self.vectors.columns[j][j..];
             let weight = self.taus[j] * dot(v, &y[j..]);
-            for (target, value) in y[j..].iter_mut().zip(v) { *target -= weight * value; }
+            for (targets, values) in y[j..].chunks_mut(4096).zip(v.chunks(4096)) {
+                cancel::checkpoint();
+                for (target, value) in targets.iter_mut().zip(values) { *target -= weight * value; }
+            }
         }
     }
 
@@ -65,7 +76,10 @@ impl Qr {
         for j in (0..self.vectors.cols).rev() {
             let v = &self.vectors.columns[j][j..];
             let weight = self.taus[j] * dot(v, &y[j..]);
-            for (target, value) in y[j..].iter_mut().zip(v) { *target -= weight * value; }
+            for (targets, values) in y[j..].chunks_mut(4096).zip(v.chunks(4096)) {
+                cancel::checkpoint();
+                for (target, value) in targets.iter_mut().zip(values) { *target -= weight * value; }
+            }
         }
     }
 
@@ -73,6 +87,7 @@ impl Qr {
         let k = self.vectors.cols;
         let mut x = b[..k].to_vec();
         for i in (0..k).rev() {
+            cancel::checkpoint();
             for j in i + 1..k { x[i] -= self.r[i][j] * x[j]; }
             x[i] /= self.r[i][i];
         }
@@ -115,11 +130,15 @@ pub fn weighted_cross_slices(columns: &[&[f64]], weights: &[f64], threads: usize
     let rows = weights.len();
     let blocks = rows.div_ceil(BLOCK).max(1);
     let next = AtomicUsize::new(0);
+    let stopped = cancel::flag();
     let mut parts: Vec<(usize, Vec<f64>)> = thread::scope(|scope| {
         let handles: Vec<_> = (0..threads.clamp(1, blocks)).map(|_| {
-            scope.spawn(|| {
+            let next = &next;
+            let stopped = stopped.clone();
+            scope.spawn(move || {
                 let mut done = Vec::new();
                 loop {
+                    if stopped.as_ref().is_some_and(|flag| flag.load(Ordering::Relaxed)) { return done; }
                     let block = next.fetch_add(1, Ordering::Relaxed);
                     if block >= blocks { return done; }
                     let (start, end) = (block * BLOCK, ((block + 1) * BLOCK).min(rows));
@@ -130,7 +149,10 @@ pub fn weighted_cross_slices(columns: &[&[f64]], weights: &[f64], threads: usize
                         for b in a..k {
                             let right = &columns[b][start..end];
                             let mut sum = 0.0;
-                            for i in 0..left.len() { sum += w[i] * left[i] * right[i]; }
+                            for ((w, left), right) in w.chunks(4096).zip(left.chunks(4096)).zip(right.chunks(4096)) {
+                                if stopped.as_ref().is_some_and(|flag| flag.load(Ordering::Relaxed)) { return done; }
+                                for i in 0..left.len() { sum += w[i] * left[i] * right[i]; }
+                            }
                             out[a * k + b] = sum;
                         }
                     }
@@ -138,6 +160,15 @@ pub fn weighted_cross_slices(columns: &[&[f64]], weights: &[f64], threads: usize
                 }
             })
         }).collect();
+        // Only this owner thread may call Python. Scoped helpers only read its stop flag;
+        // scope drains all of them even when the owner's checkpoint unwinds to the C boundary.
+        if stopped.is_some() {
+            while handles.iter().any(|handle| !handle.is_finished()) {
+                cancel::checkpoint();
+                thread::sleep(std::time::Duration::from_millis(1));
+            }
+            cancel::checkpoint();
+        }
         handles.into_iter().flat_map(|handle| handle.join().expect("worker")).collect()
     });
     parts.sort_by_key(|part| part.0);
@@ -152,6 +183,7 @@ pub fn weighted_cross_slices(columns: &[&[f64]], weights: &[f64], threads: usize
 pub fn solve_dense(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Result<Vec<f64>, String> {
     let k = b.len();
     for column in 0..k {
+        cancel::checkpoint();
         let pivot = (column..k).max_by(|i, j| a[*i][column].abs().total_cmp(&a[*j][column].abs())).unwrap_or(column);
         if a[pivot][column] == 0.0 || !a[pivot][column].is_finite() { return Err("singular covariance block".into()); }
         a.swap(column, pivot);

@@ -64,6 +64,26 @@ def registered_input():
     return source, payload['sha256']
 
 
+def checkout_metadata(repo):
+    """A source export must not inherit the enclosing worktree's Git claims."""
+    top = subprocess.run(['git', 'rev-parse', '--show-toplevel'], cwd=repo,
+                         text=True, capture_output=True)
+    if top.returncode or Path(top.stdout.strip()).resolve() != repo.resolve():
+        return {'kind': 'source_snapshot', 'revision': None, 'tracked_changes': None}
+    return {'kind': 'git_checkout',
+            'revision': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip(),
+            'tracked_changes': subprocess.check_output(
+                ['git', 'status', '--porcelain', '--untracked-files=no'], cwd=repo, text=True)}
+
+
+def case_input(case, out):
+    if case.startswith('workflow:'):
+        manifest, payload = workflow_manifest(case.split(':', 1)[1], out)
+        return {'source': payload['source'], 'sha256': payload['sha256'], 'manifest': str(manifest)}
+    source, digest = registered_input()
+    return {'source': str(source), 'sha256': digest, 'manifest': str(INPUT.resolve())}
+
+
 def other_load():
     """Other processes above 20% CPU right now (command shortened), for the record."""
     rows = subprocess.check_output(['ps', '-Ao', 'pid=,pcpu=,rss=,comm='], text=True).splitlines()
@@ -199,7 +219,7 @@ def measure_workflow(family, repo, out, lane, label, *, monitor):
         done.wait()
     wall = time.perf_counter() - started
     metrics = json.loads((active / 'metrics.json').read_text())
-    metrics.update(version_commit=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip(),
+    metrics.update(version_commit=checkout_metadata(repo)['revision'],
                    input_source=payload['source'], returncode=done.returncode, label=label)
     retention = finalize_active(active, ledger=out / 'runs.jsonl', record_id=f'{family}-{label}', metadata=metrics,
                                 archive_dir=out / 'representatives', version=lane, case=family)
@@ -210,6 +230,7 @@ def measure_workflow(family, repo, out, lane, label, *, monitor):
     files = {str(Path(f['path']).relative_to(run_prefix)): f['sha256'] for f in record['files']
              if Path(f['path']).is_relative_to(run_prefix)}
     return {'call_seconds': metrics['seconds'], 'rss_bytes': metrics['rss_bytes'], 'run_bytes': metrics['run_bytes'],
+            'input_source': payload['source'], 'input_sha256': payload['sha256'],
             'result_sha256': hashlib.sha256(json.dumps(metrics['numeric_signature'], sort_keys=True).encode()).hexdigest(),
             'run_files': files, 'worker_seconds': wall, 'other_load': load, 'retention': retention,
             'free_bytes': shutil.disk_usage(repo).free}
@@ -243,17 +264,17 @@ def main():
         parser.error('at least five calibrations and five pairs are required')
     args.out = args.out.resolve()
     args.out.mkdir(parents=True, exist_ok=False)
-    source, sha = registered_input()
     lanes = {'baseline': args.baseline_repo.resolve(), 'candidate': Path.cwd().resolve()}
-    revisions = {lane: subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip()
-                 for lane, repo in lanes.items()}
-    dirty = {lane: subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=no'], cwd=repo, text=True)
-             for lane, repo in lanes.items()}
-    report = {'input': str(source), 'input_sha256': sha, 'revisions': revisions, 'tracked_changes': dirty,
+    checkouts = {lane: checkout_metadata(repo) for lane, repo in lanes.items()}
+    revisions = {lane: info['revision'] for lane, info in checkouts.items()}
+    dirty = {lane: info['tracked_changes'] for lane, info in checkouts.items()}
+    report = {'inputs_by_case': {}, 'checkouts': checkouts, 'revisions': revisions, 'tracked_changes': dirty,
               'comparison_scope': 'attribution_against_supplied_baseline_not_v190_release_gate',
               'order': 'calibration A x N, then pairs AB, BA, AB, ...', 'cases': {}}
     log = (args.out / 'measurements.jsonl').open('a')
     for case in args.cases:
+        report['inputs_by_case'][case] = case_input(case, args.out)
+        source = Path(report['inputs_by_case'][case]['source'])
         rows = {'calibration': [], 'baseline': [], 'candidate': []}
 
         def run(lane, bucket):

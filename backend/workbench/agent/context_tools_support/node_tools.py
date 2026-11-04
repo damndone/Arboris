@@ -15,6 +15,7 @@ from ...lineage.node_write_validation import _read_indexed_node_hash, build_reru
 from ...lineage.op_contract import resolve_operation_contract
 from ...lineage.run_inputs import read_run_inputs
 from ...services.results_service import read_model_results
+from ...estimation_engine import engine_provenance
 from ...analysis_loop.time_series_compare import read_time_series_artifacts as _read_time_series_artifacts
 from ..operations import OperationRegistry
 from ..recipes.registry import build_option_vocabulary, validate_model_options_patch
@@ -507,6 +508,17 @@ class NodeToolsMixin:
             model_results=[*model_results, *_lmm_published_results(run_root)],
             run_root=run_root,
         )
+        # A run may contain more than the bounded two-model preview. Resolve
+        # the exact selected model in this owner run, never a sibling's receipt.
+        node_id = node.get("id", "")
+        if node_id.startswith("model:"):
+            model_id = node_id.removeprefix("model:")
+            selected = next((result for result in model_results if result.get("model_id") == model_id), None)
+            provenance = engine_provenance(selected) if selected is not None else None
+            if provenance is not None:
+                # Small actual-execution facts precede tables under the
+                # existing tool budget; generic truncation remains explicit.
+                result_summary = {"engine_provenance": {"model_id": model_id, **provenance}, **result_summary}
         omitted_sections = ["raw_model_results"]
         if result_summary["coefficient_rows_omitted"]:
             omitted_sections.append("coefficient_rows")

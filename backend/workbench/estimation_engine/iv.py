@@ -14,6 +14,8 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from ..checks.ar_cancellation import check_cancellation
+
 from . import (
     AGREEMENT_ABSOLUTE, AGREEMENT_ABSOLUTE_PER_ROW, AGREEMENT_RELATIVE, FAST, FAST_ENGINE_NAME, REFERENCE,
     EngineSelection, native,
@@ -174,9 +176,12 @@ def _full_rank_as_the_reference_requires(exog: np.ndarray, endog: np.ndarray, in
 
 def _fit(data: pd.DataFrame, y: str, exog: list[str], endog: list[str], instruments: list[str],
          covariance: str, selection: EngineSelection) -> FastIVResults | None:
+    check_cancellation()
     values = data[[y, *exog, *endog, *instruments]].to_numpy(dtype=float)
+    check_cancellation()
     notnull = ~np.isnan(values).any(axis=1)
     complete = values[notnull]
+    check_cancellation()
     if not np.isfinite(complete).all():
         return None
     rows = len(complete)
@@ -184,7 +189,10 @@ def _fit(data: pd.DataFrame, y: str, exog: list[str], endog: list[str], instrume
     endogenous = complete[:, 1 + len(exog):1 + len(exog) + len(endog)]
     excluded = complete[:, 1 + len(exog) + len(endog):]
     exog_matrix = np.column_stack([np.ones(rows), exogenous])
-    if not _full_rank_as_the_reference_requires(exog_matrix, endogenous, excluded):
+    check_cancellation()
+    full_rank = _full_rank_as_the_reference_requires(exog_matrix, endogenous, excluded)
+    check_cancellation()
+    if not full_rank:
         return None
     out = native.iv_2sls(dependent, list(exog_matrix.T), list(endogenous.T), list(excluded.T), covariance)
     if out is None:
@@ -315,7 +323,9 @@ def _self_check() -> str | None:
     data = _self_check_fixture()
     for covariance in sorted(COVERED_COVARIANCES):
         fast = _fit(data, "y", ["w"], ["d"], ["z1", "z2"], covariance, EngineSelection(FAST, FAST_ENGINE_NAME))
+        check_cancellation()
         reference = IV2SLS.from_formula("y ~ 1 + w + [d ~ z1 + z2]", data=data).fit(cov_type=covariance)
+        check_cancellation()
         if fast is None:
             return f"self-check fit failed for covariance {covariance}"
         problems = disagreements(comparable_numbers(fast), comparable_numbers(reference), fast.nobs)
@@ -327,14 +337,18 @@ def _self_check() -> str | None:
 def fast_iv_2sls(data: pd.DataFrame, *, y: str, exog: list[str], endog: list[str], instruments: list[str],
                  covariance: str) -> tuple[FastIVResults | None, EngineSelection]:
     """The fast fit, or None with the reason the reference must run instead."""
+    check_cancellation()
     gap = _coverage_gap(data, [y, *exog, *endog, *instruments], covariance)
+    check_cancellation()
     if gap is not None:
         return None, EngineSelection(FAST, REFERENCE, gap)
     failure = _self_check()
+    check_cancellation()
     if failure is not None:
         raise RuntimeError(f"native engine self-check failed: {failure}; rebuild and validate the native engine")
     selection = EngineSelection(FAST, FAST_ENGINE_NAME, build=native.build_record())
     fitted = _fit(data, y, exog, endog, instruments, covariance, selection)
+    check_cancellation()
     if fitted is None:
         return None, EngineSelection(FAST, REFERENCE, "the native engine could not identify the model "
                                      "(collinear regressors, too few complete rows or non-finite values)")

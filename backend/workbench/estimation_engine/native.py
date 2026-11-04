@@ -11,7 +11,7 @@ from functools import lru_cache
 import os
 from pathlib import Path
 import sys
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 
@@ -20,12 +20,14 @@ from workbench.native_build import manifest_path, verify_build
 ABI_VERSION = 1
 STATUS_OK = 0
 STATUS_NOT_IDENTIFIED = 2
+STATUS_CANCELLED = 5
 COVARIANCE_CODES = {"unadjusted": 0, "robust": 1}
 MAX_THREADS = 8
 _NAME = "libarboris_engine." + {"darwin": "dylib", "win32": "dll"}.get(sys.platform, "so")
 _DOUBLE = ctypes.POINTER(ctypes.c_double)
 _COLUMNS = ctypes.POINTER(_DOUBLE)
 _SIZE = ctypes.c_size_t
+_CANCEL = ctypes.CFUNCTYPE(ctypes.c_int32, ctypes.c_void_p)
 
 
 def library_directory() -> Path:
@@ -42,6 +44,8 @@ def _open(path: Path):
     library.arboris_iv_2sls.argtypes = [_SIZE, _DOUBLE, _COLUMNS, _SIZE, _COLUMNS, _SIZE, _COLUMNS, _SIZE,
                                         ctypes.c_int32, _SIZE, _DOUBLE, _SIZE]
     library.arboris_iv_2sls.restype = ctypes.c_int32
+    library.arboris_iv_2sls_cancellable.argtypes = [*library.arboris_iv_2sls.argtypes, _CANCEL, ctypes.c_void_p]
+    library.arboris_iv_2sls_cancellable.restype = ctypes.c_int32
     return library
 
 
@@ -88,8 +92,13 @@ def _threads(rows: int) -> int:
 
 
 def iv_2sls(y: np.ndarray, exog: list[np.ndarray], endog: list[np.ndarray], instruments: list[np.ndarray],
-            covariance: str) -> np.ndarray | None:
+            covariance: str, *, check_cancel: Callable[[], None] | None = None) -> np.ndarray | None:
     """The engine's output vector (layout in native/engine/src/lib.rs), or None when the data do not identify the model."""
+    from workbench.checks.ar_cancellation import current_check
+    if check_cancel is None:
+        check_cancel = current_check()
+    if check_cancel is not None:
+        check_cancel()  # preprocessing is not interruptible inside individual NumPy calls
     loaded = _loaded()
     if loaded is None:
         raise RuntimeError("native engine is not built")
@@ -102,14 +111,36 @@ def iv_2sls(y: np.ndarray, exog: list[np.ndarray], endog: list[np.ndarray], inst
     if library.arboris_iv_2sls_output_len(len(exog), n_endog) != expected_length:
         raise RuntimeError("native engine returned an invalid output length; rebuild")
     out = np.full(expected_length, np.nan)
-    status = library.arboris_iv_2sls(
+    arguments = (
         len(y), y.ctypes.data_as(_DOUBLE), _column_pointers(exog), len(exog), _column_pointers(endog), len(endog),
         _column_pointers(instruments), len(instruments), COVARIANCE_CODES[covariance], _threads(len(y)),
         out.ctypes.data_as(_DOUBLE), len(out))
+    if check_cancel is None:
+        status = library.arboris_iv_2sls(*arguments)
+    else:
+        failure = []
+        @_CANCEL
+        def checkpoint(_context):
+            try:
+                check_cancel()
+            except BaseException as error:
+                if not failure:
+                    failure.append(error)  # preserve the exact execution-owner exception
+                return 1
+            return 0
+        status = library.arboris_iv_2sls_cancellable(*arguments, checkpoint, None)
+        if failure:
+            raise failure[0]  # C has returned only after all scoped native helpers joined
+        if status == STATUS_CANCELLED:
+            raise RuntimeError("native engine cancelled without an owner interruption")
     if status == STATUS_NOT_IDENTIFIED:
+        if check_cancel is not None:
+            check_cancel()
         return None
     if status != STATUS_OK:
         raise RuntimeError(f"native engine failed with status {status}")
+    if check_cancel is not None:
+        check_cancel()  # only a valid completion proceeds to result validation/publication
     # Validate once at the foreign-function boundary. Undefined specification statistics retain NaN.
     cursor = k + k * k
     covariance_matrix = out[k:cursor].reshape(k, k)

@@ -26,7 +26,7 @@ POLL_S = 0.1
 
 
 def run_interruptible(env: Any, call: Callable[[], T], *, drain_on_cancel: bool = False) -> T:
-    """Run pure work; statistics explicitly owns/drains its cooperative worker.
+    """Run pure work; opt-in IV and statistics own/drain their cooperative workers.
 
     The default remains discard-on-cancel for existing callers. An owned caller
     must pass this same env.checkpoint into its computation; no second stop
@@ -61,7 +61,7 @@ def run_interruptible(env: Any, call: Callable[[], T], *, drain_on_cancel: bool 
                                and owner_error.reason == error.reason)
             if error is not None and not expected_cancel:
                 logging.getLogger(__name__).error(
-                    "Owned statistics worker failed while draining an owner interruption",
+                    "Owned computation worker failed while draining an owner interruption",
                     exc_info=(type(error), error, error.__traceback__),
                 )
         raise

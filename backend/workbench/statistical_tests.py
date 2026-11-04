@@ -29,6 +29,7 @@ from .statistical_test_kernels import (
     variance_and_normality_tests,
 )
 from .statistical_test_pairs import (
+    _PreparedGroups,
     _is_numeric,
     _non_null_unique,
     _is_categorical,
@@ -362,14 +363,16 @@ def _build_core_rows(results, frame, numeric, categorical, binary, multi, check_
                 continue
             if check_cancel is not None:
                 check_cancel()
-            row = _welch_t_test(frame, outcome, group)
+            prepared = _PreparedGroups(frame, outcome, group)
+            row = _welch_t_test(frame, outcome, group, prepared=prepared)
             if row is not None:
                 results["t_tests"]["results"].append(row)
             if check_cancel is not None:
                 check_cancel()
-            row = _mann_whitney_u(frame, outcome, group)
+            row = _mann_whitney_u(frame, outcome, group, prepared=prepared)
             if row is not None:
                 results["nonparametric"]["results"].append(row)
+            del prepared
 
     for outcome in numeric:
         for group in multi:
@@ -377,14 +380,16 @@ def _build_core_rows(results, frame, numeric, categorical, binary, multi, check_
                 continue
             if check_cancel is not None:
                 check_cancel()
-            row = _anova(frame, outcome, group)
+            prepared = _PreparedGroups(frame, outcome, group)
+            row = _anova(frame, outcome, group, prepared=prepared)
             if row is not None:
                 results["anova"]["results"].append(row)
             if check_cancel is not None:
                 check_cancel()
-            row = _kruskal_wallis(frame, outcome, group)
+            row = _kruskal_wallis(frame, outcome, group, prepared=prepared)
             if row is not None:
                 results["nonparametric"]["results"].append(row)
+            del prepared
 
     for left, right in combinations(categorical, 2):
         if check_cancel is not None:

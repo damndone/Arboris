@@ -70,7 +70,7 @@ def primary_specification(project_root: Path | str, run_id: str) -> tuple[dict[s
     contract = MODEL_FAMILY_CONTRACTS.get(form.get('model_type')) if isinstance(form, dict) else None
     if contract is None:
         return None
-    fields = set(contract.context_spec_fields)
+    fields = set(contract.context_spec_fields) | {"estimation_engine"}
     if any(not _unset(value) for key, value in form.items() if key not in _PASSIVE_FORM_FIELDS | fields):
         return None
     predictors = _names(form.get('x'))

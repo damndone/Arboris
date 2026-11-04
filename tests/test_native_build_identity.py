@@ -287,3 +287,74 @@ def test_undefined_iv_statistics_keep_their_nan_values(monkeypatch, covariance, 
 def test_native_numerical_error_status_is_not_a_reference_fallback(monkeypatch):
     with pytest.raises(RuntimeError, match="status 4"):
         call_fake_engine(monkeypatch, status=4)
+
+
+@pytest.fixture
+def recorded_ar_variants(synthetic_tree, monkeypatch):
+    module = synthetic_tree / 'native/ar_exact'
+    module.mkdir(parents=True)
+    (module / 'build.py').write_text((ROOT / 'native/ar_exact/build.py').read_text())
+    (module / 'ar_exact.cpp').write_text('// exact source\n')
+    (module / 'ar_moments.cpp').write_text('// moments source\n')
+    helper = synthetic_tree / 'backend/workbench/native_build.py'
+    helper.parent.mkdir(parents=True)
+    helper.write_bytes(Path(native_build.__file__).read_bytes())
+    out = native_build.default_output(module)
+    out.mkdir(parents=True)
+    compiler = {'cxx': {'executable': '/offline/c++', 'binary_sha256': 'a' * 64, 'version': 'offline c++'}}
+    monkeypatch.setattr(native_build, '_compiler', lambda *args: compiler)
+    for variant in ('row-exact', 'moments'):
+        names = native_build.artifact_names(module, variant)
+        for name in names:
+            (out / name).write_bytes(('fresh ' + variant).encode())
+        record = native_build._inputs(module, out, variant) | {'compiler': compiler,
+            'artifacts': {name: native_build.digest(out / name) for name in names},
+            'binary': str(out / names[0]), 'binary_sha256': native_build.digest(out / names[0])}
+        record['build_identity_sha256'] = native_build._json_digest(record)
+        native_build.manifest_path(out, variant).write_text(json.dumps(record))
+    return module, out
+
+
+@pytest.mark.parametrize('damage', ['missing_manifest', 'missing_binary', 'stale_manifest', 'damaged_binary', 'none'])
+def test_aggregate_check_accounts_for_both_ar_production_variants(recorded_ar_variants, monkeypatch, capsys, damage):
+    module, out = recorded_ar_variants
+    manifest = native_build.manifest_path(out, 'moments')
+    binary = out / native_build.artifact_names(module, 'moments')[0]
+    if damage == 'missing_manifest':
+        manifest.unlink()
+    elif damage == 'missing_binary':
+        binary.unlink()
+    elif damage == 'stale_manifest':
+        record = json.loads(manifest.read_text())
+        record['configuration']['environment'] = {'STALE_TOOLCHAIN_INPUT': 'yes'}
+        manifest.write_text(json.dumps(record))
+    elif damage == 'damaged_binary':
+        binary.write_bytes(b'replaced moments output')
+    assert aggregate.status(module) == 'current'  # the row-exact variant alone cannot certify this component
+    monkeypatch.setattr(sys, 'argv', ['build_native.py', '--check'])
+    assert aggregate.main() == (0 if damage == 'none' else 1)
+    output = capsys.readouterr().out
+    assert 'ar_exact:row-exact' in output and 'ar_exact:moments' in output
+
+
+def test_aggregate_build_dispatches_each_declared_ar_variant(recorded_ar_variants, monkeypatch):
+    commands = []
+    monkeypatch.setattr(aggregate, 'status', lambda *args, **kwargs: 'current')
+    class Result:
+        returncode, stderr = 0, ''
+    def build(command, **kwargs):
+        commands.append(command)
+        return Result()
+    monkeypatch.setattr(aggregate.subprocess, 'run', build)
+    monkeypatch.setattr(sys, 'argv', ['build_native.py'])
+    assert aggregate.main() == 0
+    assert len(commands) == 2
+    assert commands[0][-2:] == ['--engine', 'row-exact']
+    assert commands[1][-2:] == ['--engine', 'moments']
+
+
+def test_shared_variant_declaration_rejects_unsupported_single_module_variant(tmp_path):
+    assert native_build.variants(tmp_path / 'native/ar_exact') == ('row-exact', 'moments')
+    assert native_build.variants(tmp_path / 'native/canonical_numbers') == ('row-exact',)
+    with pytest.raises(native_build.NativeBuildError, match='moments variant is only supported'):
+        native_build.artifact_names(tmp_path / 'native/canonical_numbers', 'moments')

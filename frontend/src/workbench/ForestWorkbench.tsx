@@ -15,7 +15,7 @@ import { RailRefreshContext } from "./RailRefreshContext";
 import { useForestData } from "../lineage/hooks/useForestData";
 import { forestToGraphViewModel } from "./forestModel";
 import { ForestContext } from "./ForestContext";
-import { RerunProvider } from "../lineage/detail/RerunContext";
+import { RerunProvider, type RerunArgs, type RerunReceipt } from "../lineage/detail/RerunContext";
 import { LlmProviderManager } from "../llm/LlmProviderManager";
 import { draftReducer, emptyRegistry } from "../lineage/drafts/draftRegistry";
 import { mergeDraftsIntoModel } from "../lineage/drafts/mergeDraftsIntoModel";
@@ -63,13 +63,29 @@ export function ForestWorkbench({
     null,
   );
   const pendingRerunFocus = useRef<PendingFocusTarget["focus"] | null>(null);
+  const [rerunReceipt, setRerunReceipt] = useState<RerunReceipt | null>(null);
   const initializedPendingQueryKey = useRef<string | null>(null);
   const [registry, dispatchDraft] = useReducer(draftReducer, undefined, emptyRegistry);
   const [draftBusy, setDraftBusy] = useState(false);
+  const runBusy = draftBusy || pendingGenesisRun !== null || pendingRerunRun !== null;
+  const runBusyRef = useRef(runBusy);
+  runBusyRef.current = runBusy;
+  const handleRunSubmitting = (submitting: boolean) => {
+    if (submitting) {
+      if (runBusyRef.current) throw new Error("Another run is being submitted or observed. Open that run before submitting another.");
+      runBusyRef.current = true;
+    }
+    setDraftBusy(submitting);
+  };
   // v1.6.9 B1-4 — monotonic token handed to the RUNS rail via RailRefreshContext.
   // Bumped in the pending-run onIndexed callbacks so the rail re-fetches /runs the
   // instant a genesis / draft-execute run indexes, rather than lagging its 30s poll.
   const [railRefreshToken, setRailRefreshToken] = useState(0);
+  useEffect(() => {
+    // Leaving this run/project stops observation only; the submitted run remains owned by the backend.
+    setPendingRerunRun(current => current?.confirmTerminal ? null : current);
+    setRerunReceipt(null);
+  }, [projectRoot, focusRunId]);
   const focusRunIsKnownHead = useMemo(
     () => Boolean(focusRunId && forest?.heads.some((h) => h.runId === focusRunId)),
     [forest, focusRunId],
@@ -308,7 +324,7 @@ export function ForestWorkbench({
     refetch: () => void refetch(),
     onIndexed: (runId) => {
       setActiveRunId(runId);
-      if (pendingGenesisRun) {
+      if (pendingGenesisRun?.draftId) {
         dispatchDraft({ type: "remove", draftId: pendingGenesisRun.draftId });
       }
       setPendingGenesisRun(null);
@@ -331,13 +347,16 @@ export function ForestWorkbench({
     forest,
     refetch: () => void refetch(),
     onIndexed: (runId) => {
+      if (pendingRerunRun?.confirmTerminal) {
+        setRerunReceipt(current => current?.runId === runId ? {...current, status: "completed"} : current);
+      }
       setActiveRunId(runId);
       setPendingFocusTarget({
         runId,
         focus: pendingRerunFocus.current ?? EMPTY_FOCUS,
         attempts: 0,
       });
-      if (pendingRerunRun) {
+      if (pendingRerunRun?.draftId) {
         const draftId = pendingRerunRun.draftId;
         dispatchDraft({ type: "remove", draftId });
         void deletePipelineDraft(projectRoot, draftId).catch((e) =>
@@ -349,6 +368,24 @@ export function ForestWorkbench({
     },
     onFailed: (draftId) => {
       dispatchDraft({ type: "failed", draftId });
+    },
+    onStatus: detail => {
+      if (!pendingRerunRun?.confirmTerminal) return;
+      const issue = detail.errors?.issues?.find(item => item.severity === "BLOCKER")
+        ?? detail.errors?.issues?.[0];
+      setRerunReceipt(current => current?.runId === pendingRerunRun.runId ? {
+        ...current, status: detail.status === "completed" ? "indexing" : detail.status!,
+        issue: issue ? `${issue.code}: ${issue.message}` : undefined,
+      } : current);
+      if (!["running", "queued", "cancelling", "completed"].includes(detail.status ?? "")) {
+        setRailRefreshToken(token => token + 1);
+      }
+    },
+    onUnconfirmed: message => {
+      if (!pendingRerunRun?.confirmTerminal) return;
+      setRerunReceipt(current => current?.runId === pendingRerunRun.runId
+        ? {...current, status: "unconfirmed", issue: message} : current);
+      setRailRefreshToken(token => token + 1);
     },
     setPending: setPendingRerunRun,
   });
@@ -415,9 +452,10 @@ export function ForestWorkbench({
     shellRunId ??
     "";
 
-  const handleRerun = (response: RerunResponseV1) => {
-    const nextActiveRunId = response.new_active_head_id ?? response.run_id;
-    setActiveRunId(nextActiveRunId);
+  const handleRerun = (response: RerunResponseV1, context: RerunArgs["context"]) => {
+    const runId = response.run_id;
+    // The project home otherwise follows the newest head before the child has finished.
+    setActiveRunId(effectiveActiveRunId);
     const lineage = response.produced_lineage;
     // The server sets no focus target on a rerun (RerunSubmitted.focus is
     // always null); the produced lineage or the rerun source is the focus.
@@ -426,11 +464,13 @@ export function ForestWorkbench({
       op_node_id: lineage?.produced_op_node_id ?? response.rerun_from.op_node_id,
       node_hash: lineage?.produced_node_hash ?? null,
     };
-    setPendingFocusTarget({
-      runId: nextActiveRunId,
-      focus,
-      attempts: 0,
+    pendingRerunFocus.current = focus;
+    setRerunReceipt({
+      runId, contextFingerprint: context.context_fingerprint, status: "submitted",
+      href: `/runs/${encodeURIComponent(runId)}?project_root=${encodeURIComponent(projectRoot)}&tab=overview`,
     });
+    setPendingRerunRun({runId, attempts: 0, confirmTerminal: true});
+    setRailRefreshToken(token => token + 1);
     void refetch();
   };
 
@@ -446,8 +486,10 @@ export function ForestWorkbench({
   };
 
   const handleExecuteDraft = async (draftId: string) => {
+    if (runBusyRef.current) return;
     const entry = registry.get(draftId);
     if (!entry) return;
+    runBusyRef.current = true;
     setDraftBusy(true);
     dispatchDraft({ type: "executing", draftId });
     try {
@@ -583,7 +625,7 @@ export function ForestWorkbench({
       }}
     />
   ) : (
-    <RerunProvider projectRoot={projectRoot} runId={effectiveActiveRunId} onRerun={handleRerun}>
+    <RerunProvider projectRoot={projectRoot} runId={effectiveActiveRunId} onRerun={handleRerun} receipt={rerunReceipt} busy={runBusy} onSubmitting={handleRunSubmitting}>
       <ForestContext.Provider
         value={{
           forest,
@@ -597,7 +639,7 @@ export function ForestWorkbench({
           <DraftActionsProvider
             value={{
               registry,
-              busy: draftBusy,
+              busy: runBusy,
               errors: draftHandlers.errors,
               onForkDraft: draftHandlers.onForkDraft,
               onPatch: draftHandlers.onPatch,

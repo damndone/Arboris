@@ -25,6 +25,7 @@ import {ResultSelection} from "./ResultSelection";
 import {ResultActions} from "./ResultActions";
 import {modelTests} from "./PostEstimationResults";
 import {useCompletedOperation} from "../../workbench/agent/useCompletedOperation";
+import {EngineProvenanceNotice} from "../../runResult/EngineProvenanceNotice";
 
 type Load = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; detail: RunDetail };
 
@@ -87,6 +88,8 @@ export function ModelResultView({ projectRoot, runId, node, onRefresh }: { proje
           </button>
         )}
       </div>
+
+      <EngineProvenanceNotice modelId={result.model_id} value={result.engine_provenance}/>
 
       {key && (
         <div className="ws-result__lead">

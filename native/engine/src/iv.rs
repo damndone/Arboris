@@ -36,36 +36,54 @@ struct LeastSquares { beta: Vec<f64>, residuals: Vec<f64>, qr: Qr }
 
 fn owned(columns: &[&[f64]]) -> Matrix {
     let rows = columns.first().map_or(0, |column| column.len());
-    Matrix { rows, cols: columns.len(), columns: columns.iter().map(|column| column.to_vec()).collect() }
+    Matrix { rows, cols: columns.len(), columns: columns.iter().map(|column| crate::cancel::copy(column)).collect() }
 }
 
 fn decompose(columns: &[&[f64]]) -> Result<Qr, String> { linalg::qr(owned(columns)) }
 
 fn projection(qr: &Qr, values: &[f64]) -> Vec<f64> {
-    let mut work = values.to_vec();
+    let mut work = crate::cancel::copy(values);
     qr.qt(&mut work);
-    for value in &mut work[qr.vectors.cols..] { *value = 0.0; }
+    for block in work[qr.vectors.cols..].chunks_mut(4096) { crate::cancel::checkpoint(); block.fill(0.0); }
     qr.q(&mut work);
     work
 }
 
 fn annihilated(qr: &Qr, values: &[f64]) -> Vec<f64> {
-    values.iter().zip(projection(qr, values)).map(|(value, fitted)| value - fitted).collect()
+    let fitted = projection(qr, values);
+    let mut result = Vec::with_capacity(values.len());
+    for (values, fitted) in values.chunks(4096).zip(fitted.chunks(4096)) {
+        crate::cancel::checkpoint();
+        result.extend(values.iter().zip(fitted).map(|(value, fitted)| value - fitted));
+    }
+    result
 }
 
 fn least_squares(columns: &[&[f64]], y: &[f64]) -> Result<LeastSquares, String> {
     let qr = decompose(columns)?;
-    let mut work = y.to_vec();
+    let mut work = crate::cancel::copy(y);
     qr.qt(&mut work);
     let beta = qr.solve_r(&work);
-    let mut residuals = y.to_vec();
+    let mut residuals = crate::cancel::copy(y);
     for (column, coefficient) in columns.iter().zip(&beta) {
-        for (target, value) in residuals.iter_mut().zip(column.iter()) { *target -= coefficient * value; }
+        for (targets, values) in residuals.chunks_mut(4096).zip(column.chunks(4096)) {
+            crate::cancel::checkpoint();
+            for (target, value) in targets.iter_mut().zip(values) { *target -= coefficient * value; }
+        }
     }
     Ok(LeastSquares { beta, residuals, qr })
 }
 
 fn sum_of_squares(values: &[f64]) -> f64 { linalg::dot(values, values) }
+
+fn squared(values: &[f64]) -> Vec<f64> {
+    let mut result = Vec::with_capacity(values.len());
+    for block in values.chunks(4096) {
+        crate::cancel::checkpoint();
+        result.extend(block.iter().map(|value| value * value));
+    }
+    result
+}
 
 fn covariance(qr: &Qr, residuals: &[f64], kind: Covariance, threads: usize) -> Vec<Vec<f64>> {
     let inverse = qr.r_inverse();
@@ -80,7 +98,7 @@ fn covariance(qr: &Qr, residuals: &[f64], kind: Covariance, threads: usize) -> V
             // covariance entries when regressors are nearly collinear.
             let basis = orthogonal_tail(qr, qr.vectors.cols);
             let columns: Vec<&[f64]> = basis.iter().map(Vec::as_slice).collect();
-            let squared: Vec<f64> = residuals.iter().map(|value| value * value).collect();
+            let squared: Vec<f64> = squared(residuals);
             let meat = linalg::weighted_cross_slices(&columns, &squared, threads);
             let k = inverse.len();
             let first: Vec<Vec<f64>> = inverse.iter().map(|row| (0..k).map(|j| {
@@ -108,7 +126,7 @@ fn orthogonal_wald(coordinates: &[f64], basis: &[Vec<f64>], residuals: &[f64], k
         return Ok(sum_of_squares(coordinates) / (sum_of_squares(residuals) / residuals.len() as f64));
     }
     let columns: Vec<&[f64]> = basis.iter().map(Vec::as_slice).collect();
-    let squared: Vec<f64> = residuals.iter().map(|value| value * value).collect();
+    let squared: Vec<f64> = squared(residuals);
     let covariance = linalg::weighted_cross_slices(&columns, &squared, threads);
     let solved = linalg::solve_dense(covariance, coordinates.to_vec())?;
     Ok(linalg::dot(coordinates, &solved))
@@ -127,22 +145,29 @@ pub fn iv_2sls(input: &IvInput) -> Result<IvFit, String> {
     let x_hat_columns: Vec<&[f64]> = x_hat.iter().map(Vec::as_slice).collect();
     let LeastSquares { beta: params, residuals: _, qr: second_qr } = least_squares(&x_hat_columns, input.y)?;
     drop(x_hat);
-    let mut residuals = input.y.to_vec();
+    let mut residuals = crate::cancel::copy(input.y);
     for (column, coefficient) in x_columns.iter().zip(&params) {
-        for (target, value) in residuals.iter_mut().zip(column.iter()) { *target -= coefficient * value; }
+        for (targets, values) in residuals.chunks_mut(4096).zip(column.chunks(4096)) {
+            crate::cancel::checkpoint();
+            for (target, value) in targets.iter_mut().zip(values) { *target -= coefficient * value; }
+        }
     }
     let cov = covariance(&second_qr, &residuals, input.covariance, input.threads);
     drop(second_qr);
     let ssr = sum_of_squares(&residuals);
-    let mean = input.y.iter().sum::<f64>() / n as f64;
-    let centered: Vec<f64> = input.y.iter().map(|value| value - mean).collect();
+    let mean = input.y.chunks(4096).fold(-0.0, |sum, block| { crate::cancel::checkpoint(); block.iter().fold(sum, |sum, value| sum + value) }) / n as f64;
+    let mut centered = Vec::with_capacity(n);
+    for block in input.y.chunks(4096) {
+        crate::cancel::checkpoint();
+        centered.extend(block.iter().map(|value| value - mean));
+    }
     let centered_tss = sum_of_squares(&centered);
 
     let first_basis = if input.covariance == Covariance::Robust { orthogonal_tail(&z, n_instruments) } else { Vec::new() };
     let mut first_stage_wald = Vec::with_capacity(n_endog);
     let mut first_stage_residuals = Vec::with_capacity(n_endog);
     for endogenous in &input.endog {
-        let mut work = endogenous.to_vec();
+        let mut work = crate::cancel::copy(endogenous);
         z.qt(&mut work);
         let residual = annihilated(&z, endogenous);
         first_stage_wald.push(orthogonal_wald(&work[n_exog..z_columns.len()], &first_basis, &residual, input.covariance, input.threads)?);
@@ -152,7 +177,7 @@ pub fn iv_2sls(input: &IvInput) -> Result<IvFit, String> {
     let mut augmented: Vec<&[f64]> = x_columns.clone();
     augmented.extend(first_stage_residuals.iter().map(Vec::as_slice));
     let control = decompose(&augmented)?;
-    let mut control_coordinates = input.y.to_vec();
+    let mut control_coordinates = crate::cancel::copy(input.y);
     control.qt(&mut control_coordinates);
     let control_residuals = annihilated(&control, input.y);
     let control_basis = if input.covariance == Covariance::Robust { orthogonal_tail(&control, n_endog) } else { Vec::new() };
@@ -162,12 +187,27 @@ pub fn iv_2sls(input: &IvInput) -> Result<IvFit, String> {
 
     let wooldridge_overid = if n_instruments > n_endog {
         let fitted_endog: Vec<Vec<f64>> = input.endog.iter().zip(&first_stage_residuals)
-            .map(|(value, residual)| value.iter().zip(residual).map(|(a, b)| a - b).collect()).collect();
+            .map(|(value, residual)| {
+                let mut result = Vec::with_capacity(n);
+                for (value, residual) in value.chunks(4096).zip(residual.chunks(4096)) {
+                    crate::cancel::checkpoint();
+                    result.extend(value.iter().zip(residual).map(|(a, b)| a - b));
+                }
+                result
+            }).collect();
         let mut w_columns: Vec<&[f64]> = input.exog.clone();
         w_columns.extend(fitted_endog.iter().map(Vec::as_slice));
         let w = decompose(&w_columns)?;
         let scores: Vec<Vec<f64>> = input.instruments[..n_instruments - n_endog].iter()
-            .map(|instrument| annihilated(&w, instrument).iter().zip(&residuals).map(|(a, b)| a * b).collect())
+            .map(|instrument| {
+                let annihilated = annihilated(&w, instrument);
+                let mut result = Vec::with_capacity(n);
+                for (values, residuals) in annihilated.chunks(4096).zip(residuals.chunks(4096)) {
+                    crate::cancel::checkpoint();
+                    result.extend(values.iter().zip(residuals).map(|(a, b)| a * b));
+                }
+                result
+            })
             .collect();
         let score_columns: Vec<&[f64]> = scores.iter().map(Vec::as_slice).collect();
         let ones = vec![1.0; n];

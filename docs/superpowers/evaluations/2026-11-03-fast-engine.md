@@ -1,6 +1,6 @@
 # 可选快速引擎：第一片 IV 2SLS（2026-11-03）
 
-2026-11-04审查修订：下文保留首片实施和原测量记录。可选IV已有API/CLI接入，OLS/面板仍是有限原型；“完整引擎”不是已验收结论。原性能脚本没有将全部数值和重复性条件纳入退出判定，原RSS噪声也超标，因此整组验收未过。正在补强验收门、源码/构建/二进制身份和独立推断验证，结果在本页末追加，不追认旧失败。
+2026-11-04审查修订：下文保留首片实施和原测量记录。可选IV已有API/CLI及手动界面/Agent共同合同入口，仍标实验、资源验收待完成；OLS/面板仍是有限原型，“完整引擎”不是已验收结论。原性能脚本的数值/重复性漏判和构建身份检查已修复；RSS噪声仍超标，整组验收未过。当前证据在本页末追加，不追认旧失败。
 
 用户 11 月 3 日选了“可选的快速引擎”：默认路径保持逐位一致，用户主动选 `estimation_engine=fast` 时改用原生引擎（`native/engine`，Rust），并且这个引擎事先对参考库和 R 验证过。
 
@@ -58,7 +58,7 @@
 
 ## 没做 / 待定
 
-- **界面和 Agent 还不能选快速引擎**：两者都经过 Genesis 草稿，模型参数由受保护的 `contracts/model/genesis_schema.py` 声明，需要用户同意后才能加字段。目前能用的入口是 API 和命令行（`--estimation-engine fast`）。
+- 原界面/Agent入口缺项已在11月4日获批单文件例外后实现，具体离线/浏览器证据见末节；未做真实Agent调用，不能由手动通过推导真实Agent会正确选择。
 - 面板固定效应、OLS 的快速路径还没做（见上面的收益估计）。
 - 内存结论还没通过噪声规则，要在机器更空闲时重测。
 
@@ -70,7 +70,7 @@
 
 验收脚本现在对完整协方差/SE/统计量/p/df/NA、两引擎各次重复位模式、时间/RSS/盘及各lane噪声、固定输入/源码/binary身份、全worker宿主占用和所需图表真实交付分别判定，失败均非零。未请求图表的worker明确not_requested；正式fast比较两lane都请求全部计划图表，分别记录analysis_ready与requested_delivery。仅采样可证明的宿主占用窗口，不把它冒充内核进程生命周期审计；读取ps失败亦不视为空闲。异常日志在记账清理运行目录前单独保留。
 
-8个模块采用schema2构建身份：完整源清单、编译命令/配置/编译器、平台ABI及实际产物SHA绑定；旧未知产物不追认。逐8模块及汇总--check全通过，67加两项审查差异共69个构建/FFI检查通过。加载前核身份，坏构建、自检、计算异常及有定义输出中的非有限值显式报错；功能不支持或缺可选库才有具名reference分流。
+8个模块采用schema2构建身份：完整源清单、编译命令/配置/编译器、平台ABI及实际产物SHA绑定；旧未知产物不追认。原逐8模块及汇总--check命令成功，但随后发现汇总遗漏AR moments变体，因此那次命令不能证明全部生产变体验证。末节记录修复后的9变体检查。加载前核身份，坏构建、自检、计算异常及有定义输出中的非有限值显式报错；功能不支持或缺可选库才有具名reference分流。
 
 独立性质测试发现并修复3个真实数值问题：近共线工具基的一阶段Wald、近共线内生变量的联合内生性Wald、HC0主协方差。改在QR正交坐标形成相同统计量与协方差，再变回原坐标，默认reference未改。联合原IV和独立集162passed（6个原缺失值警告）；高精度矩条件按80/110位交叉核稳定，R4.6.0/fixest0.14.1等生成的原始fixture与环境/命令留在tests/fixtures/fast_engine_iv_independent。Stata未执行，仅核官方定义。
 
@@ -79,3 +79,41 @@
 扩展字段后6组缩放输入共15个参考差异仍保留reference_agreement=false（reference_gaps.json）。逐项独立HP/R中fast最大相对误差约6.03e-14，reference约1.03e-9至5.82e-9；不把参考兼容失败改写为通过，性能门仍拒绝超过其固定门槛的差异。这是有限fixture正确性证据，不是所有输入的误差上界。吴检验同时保存excluded-only参考定义和R控制函数F定义，未改变默认统计量。
 
 本批标准组集中一次2790passed/0failed/3skipped，36warnings，166.45秒，local/native-review-standard-20261104.log。新perf门首组65pass及独立审查后11个受影响节点通过；root默认优化门9pass。完整tests/full gate、实模、浏览器、取消与资源验收未由这些数字替代。下一步在源码冻结后独占A/B，原7.84/2.11和受干扰的5.299秒均不追认完整验收。
+
+
+## a133fbdf：修复后独占A/B，数值/时间通过，RSS噪声仍FAIL
+
+同一登记百万行IV输入（SHA4f18e7f8...），原CSV不复制；源manifest旧device与当前挂载不同，先核内容SHA，保留canonical原件，仅本批派生记录当前file identity。5参考校准+5交替对，所有source/build pins与全窗口host检查通过，两引擎各自重复位模式一致，数值分项差异为空。两个lane均实际完成相同7张计划图表，图表文件/注册SHA核齐；额外报告导出未请求。
+
+|对|参考分析s|快速分析s|参考完整图表s|快速完整图表s|参考RSS bytes|快速RSS bytes|
+|---:|---:|---:|---:|---:|---:|---:|
+|1|7.999259875|2.122330250|9.168502125|3.264583625|2979823616|1258799104|
+|2|7.951794834|2.236751250|9.120859625|3.390401958|3459088384|1240449024|
+|3|7.951929250|2.141262291|9.135007750|3.310326791|3184476160|1294090240|
+|4|7.911017583|2.143846125|9.088950583|3.288077792|3750215680|1239957504|
+|5|7.950198334|2.305840375|9.128309917|3.473693250|3362439168|1293320192|
+
+中位数：分析7.951795→2.143846s（3.709×）；所需图表全就绪9.128310→3.310327s（2.758×）。分析RSS观测3362439168→1258799104B，完整交付RSS3362439168→1309032448B；分析盘139168551→139173670B，完整交付盘139284287→139289406B。
+参考配对RSS噪声8.627%、全部参考6.533%超5%；校准3.152%、快速2.145%，时间噪声各lane均低于5%。故CLI exit1、passed=false，失败明确保留reference_pairs/all_reference memory noise。时间收益成立于本次输入/交付范围，整组资源认证未通过，不把大幅内存下降观测当已认证，也不自动第三轮全A/B。原始report/journal/host samples、每文件SHA与代表归档均在local/perf-evidence/fast-engine-iv-review-20261104/。
+
+随后仅一次默认reference阶段/GC/tracemalloc诊断：分析35.857s为instrumented时间，不作性能结果；traced peak2,827,334,893B、RSS4,397,039,616B。峰值位于diagnostics：tracked live约750.5MiB→peak2696.4MiB→返回758.4MiB，说明有大临时分配；不能据一次trace确认跨进程RSS波动由GC还是OS驻留引起。未强制GC、改allocator或worker环境来制造门通过；trace不覆盖全部native heaps，不能替代RSS。53文件/237,021,346B已SHA记账、校验归档后仅移除本次active，记录local/iv-rss-attribution-20261104/。
+
+## 同批后续：生产变体、取消、共同入口和实际回执
+
+**构建覆盖修正。** root发现`ar_exact`汇总只核row-exact、漏了生产`moments`变体；旧8行成功记录不追认。`native_build.variants`现在由构建和检查共同读取，汇总8组件/9变体，缺任一manifest或身份不符即失败。7个缺口红测转绿、相关76pass；重新构建后9项检查全过，10个二进制（含engine CLI）重建前后SHA完全相同。源码/清单记录见`local/native-variant-audit-20261104T190705838275Z/`。构建身份随builder源码变化，旧结果中的旧身份是当时的事实，不改旧回执。
+
+**真实拥有者取消。** fast IV进入原`run_interruptible`路径，Rust仅协调线程访问Python检查点、并行线程读取消旗标，作用域线程join后再返回原异常；无拥有者的直接调用保持原路径。ABI1原入口保留，新增取消入口/独立状态5，不把取消当数值失败或reference分流。4096块检查点不改变块内累加顺序；旧a133二进制对8193/65537行、两协方差、两线程的4组输出逐位相同。相关161pass及Rust join测试1pass；独立数学受影响集82pass。NumPy单次调用、冷加载/自检和已开始的同步持久化不承诺可随时抢占。
+
+百万行公开工作流取消5个独立worker，估计阶段开始后50ms发起停止，实际返回延迟为`0.088983125, 0.002740541, 0.002201458, 0.002472750, 0.002090375`秒，5/5通过2秒门；无残留拥有者线程、无模型/核产物发布或返回后文件变化。计时从公开阶段hook开始，不能证明每次已在Rust内层循环；小型真实FFI测试另证其取消。记录`local/perf-evidence/fast-iv-cancel-20261104/report.json`，驱动6项检查通过；不外推所有输入/阶段的取消门。
+
+**共同手动/Agent入口。** 获批的Genesis单文件例外只新增`estimation_engine`描述、string和reference/fast枚举；共享核心校验用于草稿、谱系、Agent工作流和手动表单，保存/恢复/显式切回reference一致。分支不能偷偷覆盖引擎，fast非IV及不支持的Genesis设定在提交前明确拒绝并给修正建议；正常reference字段省略，默认合同不变。Agent提案明确实验状态和资源门开放；未经真实Agent评测不声称自主选择正确。准入/提案相关55pass、后续边界/错误呈现delta通过；Genesis/IV表单29pass。
+
+**实际引擎来源。** 模型、表格和旧结果页共用紧凑notice；公共结果与Agent只投影该模型持久化的requested/used/reason/bit标准/build identity，不根据当前库或另一个模型猜测。旧无记录结果不补造。后端20pass、前端相关44pass及notice最终4pass；实际notice高37.109px、宽615/scroll615，无横向溢出。这里SHA是build identity，不错误称为单个binary SHA。
+
+**真实浏览器重跑。** 96行、双内生/三工具原始fixture通过手动fast创建、保存重开、切回reference和不支持设定拒绝；`20261104_185225_834148_bbbd02c9`实际用了Rust。浏览器另发现IV旧JSON列角色未回填，已合并HTTP到原服务helper，37红绿角色案例及相关94pass；d1/d2和z1/z2/z3实际勾选恢复。手动异步提交不再写completed，沿原单一pending watcher，仅completed且已索引才聚焦；失败/未知回执留原编辑区和child链接，91项前端测试通过；独立审查再修迟到POST和manual/draft观察所有权覆盖，新增8红转绿、受影响21pass（58未选），最终tsc exit0。两个原错误容器保留长原文并允许换行，独立差异复查无具体阻断。真实`hac`重跑暴露旧库别名错误，失败`20261104_192302_461014_4c1592ab`原样保留并在界面显示`WORKFLOW_FAILED: 'hac'`；涉及受保护核心的一行修复仍待精确许可。另一次unadjusted重跑`20261104_194644_943079_9320aadf`成功后才聚焦，实际引擎为arboris-engine。截图及受控产物在`local/fast-engine-ui-admission-review-20261104/`，未调用LLM。
+
+**新增独立Stata历史实值对照。** 用原650行CSV与原Stata18 do/log/TSV，核SHA、样本/常数/工具/HC0及非small定义后，当前fast系数、完整4×4协方差、SE/z/p/联合Wald按既定规则4项通过。不是本机新执行Stata，也不扩展为HAC等验证。原JSON sidecar SHA与历史manifest不符，原归档也不符，原因未知；该sidecar标`integrity_failed_unused`，未修清单/旧证据。详见`local/fast-engine-stata-archive-review-20261104/review.json`及正式GAP。
+
+**RSS诊断仍不等于验收。** 一次正常reference运行仅新增外部/线程20ms OS记账采样，不改allocator/GC/产品。RSS 3,338,600,448B、physical footprint生命周期峰3,348,204,904B；worker压缩峰391,528,448B。parent371/worker199样本，无API错误；不同指标并非可相加关系，压缩存在也不足以解释跨运行RSS噪声。保留原5% RSS FAIL，不换指标放行。57文件记账归档，仅清本次active；记录`local/reference-memory-diagnostic-20261104/observed/`，标not_acceptance。
+
+本批标准组第二次集中检查为2790pass/0fail/3skip、36warnings、159.99秒（`local/native-entry-standard-20261104.log`），其后只跑上述变更的针对性delta；不能将其改写成“最新整版full tests全绿”。最终前端tsc exit0，记录`local/native-manual-owner-tsc-20261104.log`。无实模/留出集/M5/full gate/发版。

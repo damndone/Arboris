@@ -48,6 +48,12 @@ def genesis_run_params(spec: Mapping[str, Any]) -> dict[str, Any]:
     by_group = spec.get("by_group")
     if isinstance(by_group, str) and by_group.strip():
         params["by_group"] = json.dumps({"column": by_group.strip()})
+    if "estimation_engine" in spec:
+        from ...estimation_engine import stored_choice
+
+        engine = stored_choice(spec["estimation_engine"])
+        if engine:
+            params["estimation_engine"] = engine
     return params
 
 
@@ -125,6 +131,12 @@ def validate_model_genesis_spec(spec: Mapping[str, Any]) -> ModelFamilyContract:
     branches = spec.get("branches")
     if not isinstance(branches, list) or not branches:
         raise OperationValidationError("model.genesis step requires a non-empty branches list")
+    from ...estimation_engine import EstimationEngineError, validate_genesis_estimation_engine
+
+    try:
+        validate_genesis_estimation_engine(spec)
+    except EstimationEngineError as exc:
+        raise OperationValidationError(str(exc)) from exc
     for branch in branches:
         if not isinstance(branch, Mapping):
             raise OperationValidationError("each model branch must be an object")
@@ -736,6 +748,12 @@ def _validate_auto_workflow_spec(operation_id: str, spec: Mapping[str, Any]) -> 
     branches = spec.get("branches")
     if not isinstance(branches, list) or not branches:
         raise OperationValidationError(f"{operation_id} requires a non-empty branches list")
+    from ...estimation_engine import EstimationEngineError, validate_genesis_estimation_engine
+
+    try:
+        validate_genesis_estimation_engine({**spec, "model_family": "auto"})
+    except EstimationEngineError as exc:
+        raise OperationValidationError(str(exc)) from exc
     seen_branch_ids: set[str] = set()
     for branch in branches:
         if not isinstance(branch, Mapping):

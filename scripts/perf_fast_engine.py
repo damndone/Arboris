@@ -19,7 +19,6 @@ import math
 import os
 from pathlib import Path
 import statistics
-import shutil
 import subprocess
 import sys
 
@@ -27,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from perf_1m import baseline_noise, source_digest, validate_family_manifest  # noqa: E402
-from perf_evidence import MIN_FREE_BYTES, finalize_active, require_space  # noqa: E402
+from perf_evidence import MIN_FREE_BYTES, finalize_active, require_space, retain_worker_logs  # noqa: E402
 from perf_host import HOST_MAX_GAP_SECONDS, other_heavy_runs, monitored_worker, wait_until_idle  # noqa: E402
 from workbench.estimation_engine import (  # noqa: E402
     AGREEMENT_ABSOLUTE, AGREEMENT_ABSOLUTE_PER_ROW, AGREEMENT_RELATIVE, FAST_ENGINE_NAME,
@@ -53,29 +52,6 @@ def measurement_identity() -> dict:
     artifacts = {str(p.relative_to(ROOT)): source_digest(p) for p in sorted(output.rglob("*")) if p.is_file()}
     return {"sources": sources, "native_build": build, "artifacts": artifacts}
 
-
-def retain_worker_logs(active: Path, destination: Path) -> list[dict]:
-    """Retain readable failure evidence before the journal-authorized tree cleanup."""
-    destination.mkdir(parents=True, exist_ok=False)
-    records = []
-    for source in sorted(active.rglob("*")):
-        if not source.is_file() or not (source.suffix == ".log" or source.name in {"workflow_log.jsonl", "metrics.json"}):
-            continue
-        if source.is_symlink():
-            raise ValueError("symlink_worker_log")
-        relative = source.relative_to(active)
-        target = destination / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        before = source_digest(source)
-        with source.open("rb") as original, target.open("xb") as retained:
-            shutil.copyfileobj(original, retained)
-            retained.flush()
-            os.fsync(retained.fileno())
-        if before != source_digest(target) or before != source_digest(source):
-            raise ValueError("worker_log_copy_verification_failed")
-        records.append({"relative_path": str(relative), "path": str(target),
-                        "bytes": target.stat().st_size, "sha256": before})
-    return records
 
 
 def observe(out: Path, manifest: Path, engine: str, label: str, ledger: Path, commit: str) -> dict:

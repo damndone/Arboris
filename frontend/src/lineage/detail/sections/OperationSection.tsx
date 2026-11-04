@@ -73,11 +73,14 @@ function EditableOperation({
   }, [schema]);
 
   const [values, setValues] = useState<Record<string, unknown>>(initial);
-  const [status, setStatus] = useState<"idle" | "submitting" | "done" | "error">(
+  const [status, setStatus] = useState<"idle" | "submitting" | "submitted" | "error">(
     "idle",
   );
   const [error, setError] = useState<string | null>(null);
   const [previewPatch, setPreviewPatch] = useState<ManualRerunPatch | null>(null);
+  const receipt = rerun.receipt?.contextFingerprint === context.context_fingerprint ? rerun.receipt : null;
+  const observing = Boolean(rerun.receipt && ["submitted", "running", "queued", "cancelling", "indexing"].includes(rerun.receipt.status));
+  const unsuccessful = receipt && ["failed", "blocked", "cancelled", "interrupted", "partial", "unconfirmed"].includes(receipt.status);
 
   const overrides = useMemo(() => {
     const diff: Record<string, unknown> = {};
@@ -120,16 +123,13 @@ function EditableOperation({
     setStatus("submitting");
     setError(null);
     try {
-      const response = await rerun.submitRerun({
+      await rerun.submitRerun({
         context,
         opOverrides: {},
         manualPatch: previewPatch,
       });
-      setStatus("done");
+      setStatus("submitted");
       setPreviewPatch(null);
-      if (response?.focus === null) {
-        setError("Rerun completed, but focus target could not be resolved automatically.");
-      }
     } catch (e) {
       setStatus("error");
       setError(e instanceof Error ? e.message : String(e));
@@ -174,7 +174,7 @@ function EditableOperation({
           className="op-primary"
           data-testid="operation-rerun-submit"
           title="The current run stays as it is; this creates a new run beside it."
-          disabled={!dirty || validationErrors.length > 0 || status === "submitting"}
+          disabled={!dirty || validationErrors.length > 0 || status === "submitting" || observing || rerun.busy}
           onClick={onSubmit}
         >
           {status === "submitting"
@@ -183,13 +183,18 @@ function EditableOperation({
               ? "Run with these changes"
               : "Preview changes"}
         </button>
-        {status === "done" && (
-          <span data-testid="operation-rerun-done" className="op-success">{error ?? "Branch created"}</span>
+        {status === "submitted" && !receipt && (
+          <span data-testid="operation-rerun-submitted" role="status">Rerun submitted. Completion is not confirmed.</span>
         )}
         {status === "error" && (
-          <span data-testid="operation-rerun-error" className="op-error">{error}</span>
+          <span data-testid="operation-rerun-error" className="op-error" style={{minWidth: 0, maxWidth: "100%", overflowWrap: "anywhere"}}>{error}</span>
         )}
       </div>
+      {receipt && <div data-testid="operation-rerun-receipt" role={unsuccessful ? "alert" : "status"} className={unsuccessful ? "op-error" : undefined} style={{minWidth: 0, maxWidth: "100%", overflowWrap: "anywhere"}}>
+        <p data-testid={receipt.status === "completed" ? "operation-rerun-done" : undefined}>Rerun {receipt.status}: {receipt.runId}</p>
+        {receipt.issue && <p>{receipt.issue}</p>}
+        <a href={receipt.href} target="_blank" rel="noreferrer">Open child run</a>
+      </div>}
     </section>
   );
 }

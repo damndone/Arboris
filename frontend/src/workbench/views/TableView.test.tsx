@@ -94,6 +94,14 @@ describe("TableView", () => {
     llmConfigMock.mockResolvedValue({ configured: true, supports_vision: false });
   });
 
+  it("shows each model's actual engine with its bounded receipt", async () => {
+    mockDetail.current = {model_results: [{model_id: "iv_1", model_type: "iv_2sls", coefficients: {},
+      engine_provenance: {requested: "fast", used: "reference", reason: "native engine is not built"}}], artifact_counts: {}};
+    renderTable();
+    expect(await screen.findByText("Actual engine: reference")).toBeTruthy();
+    expect(screen.getByText("native engine is not built")).toBeTruthy();
+  });
+
   it("calls fetchRunDetail + fetchRunArtifacts with (projectRoot, runId) in that order", async () => {
     renderTable(model("run-1"));
     await waitFor(() => expect(detailCalls.current.length).toBeGreaterThan(0));

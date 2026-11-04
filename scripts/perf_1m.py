@@ -25,7 +25,8 @@ import pandas as pd
 sys.path.insert(0, str(Path.cwd() / "backend"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from perf_evidence import MIN_FREE_BYTES, finalize_active, require_space  # noqa: E402
+from perf_evidence import MIN_FREE_BYTES, finalize_active, require_space, retain_worker_logs  # noqa: E402
+from perf_host import monitored_worker, require_idle  # noqa: E402
 
 from workbench.orchestrator import run_workflow  # noqa: E402
 from workbench.projects import create_project  # noqa: E402
@@ -336,6 +337,49 @@ def numeric_bits(value):
     return value
 
 
+INFERENCE_FIELDS = ('param_names', 'params', 'vcov', 'vcov_param_names', 'vcov_scope',
+                    'reference_distribution', 'df_resid', 'df_method', 'n_clusters', 'loglik',
+                    'nobs', 'covariance_estimator', 'estimation_sample_fingerprint', 'weights',
+                    'interfaces', 'unavailable')
+
+
+def primary_inference_signature(run, model_id):
+    """Exact persisted small kernel, including definitions; never observation arrays/refits."""
+    import json
+    kernel = json.loads((run/'model_results/inference_kernels'/f'{model_id}.json').read_text())
+    return {key: kernel[key] for key in INFERENCE_FIELDS}
+
+
+STATISTICAL_FILES = frozenset(('anova.json', 'chi_square.json', 'correlations.json', 'evidence.json',
+                               'fisher_exact.json', 'nonparametric.json', 'rank_correlations.json', 't_tests.json'))
+
+
+def statistical_signature_payloads(payloads):
+    """Keep every field; only reviewed rank provenance text is not a statistical difference."""
+    import copy
+    if (not isinstance(payloads, dict) or not STATISTICAL_FILES <= payloads.keys()
+            or any(not isinstance(v, dict) or not isinstance(v.get('results'), list) for v in payloads.values())
+            or any(not isinstance(row, dict) or not {'statistic', 'p_value'} <= row.keys()
+                   for payload in payloads.values() for row in payload['results'])
+            or not any(v['results'] for v in payloads.values())):
+        raise ValueError('complete_nonempty_statistical_payloads_required')
+    value = copy.deepcopy(payloads)
+    for row in value['rank_correlations.json']['results']:
+        metadata = row.get('computation')
+        if (isinstance(metadata, dict) and metadata.keys() == {'engine', 'reason'}
+                and metadata['engine'] in ('native-average-rank', 'native-counts')
+                and (metadata['reason'] is None or isinstance(metadata['reason'], str))):
+            del row['computation']
+    return value
+
+
+def statistical_tests_signature(run):
+    """Read already persisted small test payloads, without fitting or observation arrays."""
+    import json
+    return statistical_signature_payloads({path.name: json.loads(path.read_text())
+                                          for path in sorted((run/'statistical_tests').glob('*.json'))})
+
+
 def iv_acceptance_signature(run, packet):
     """Read the already persisted fit; no refit, product hook or source reread."""
     import json
@@ -363,24 +407,33 @@ def iv_acceptance_signature(run, packet):
     })
 
 
-def requested_figure_delivery(run, *, started, requested):
+def requested_figure_delivery(run, *, started, requested, analysis_ready=None):
     """Time the same public materialization service a user's figure request uses."""
     if not requested:
         return {'status': 'not_requested', 'requirements': 'analysis only; figures and extra report export not requested'}
     import json
     import platform
     import resource
-    from workbench.figure_plans import ensure_figures, FIGURE_PLAN
-    ensure_figures(run)
-    ready_seconds = time.perf_counter() - started
-    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    planned = (run / 'figures/plan.json').exists()
+    if planned:
+        # v1.9.0 generated figures eagerly and has no figure_plans module.
+        # A declared plan, however, must use the real public service or fail.
+        from workbench.figure_plans import ensure_figures
+        ensure_figures(run)
+    if not planned and analysis_ready is not None:
+        ready = dict(analysis_ready)
+    else:
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        ready = {'seconds': time.perf_counter() - started,
+                 'rss_bytes': rss if platform.system() == 'Darwin' else rss * 1024,
+                 'run_bytes': sum(p.stat().st_size for p in run.rglob('*') if p.is_file())}
     rendered = run / 'figures/rendered.json'
     rendering = json.loads(rendered.read_text()) if rendered.exists() else {}
     index = json.loads((run / 'artifacts_index.json').read_text())
     records = [row for row in index['artifacts'] if row.get('artifact_type') == 'figure']
     figures = sorted(str(row['artifact_id']) for row in records)
     error = rendering.get('error')
-    if (run / FIGURE_PLAN).exists() and not rendered.exists():
+    if planned and not rendered.exists():
         error = 'planned_figures_not_materialized'
     if not figures:
         error = error or 'no_registered_figures'
@@ -394,10 +447,9 @@ def requested_figure_delivery(run, *, started, requested):
         elif not record.get('sha256') or source_digest(path) != record['sha256']:
             error = error or 'figure_file_digest_mismatch'
     return {'status': 'failed' if error else 'completed', 'error': error,
+            'mode': 'deferred_materialized' if planned else 'eager_registered',
             'requirements': 'standard analysis outputs plus all planned figures; extra report export not requested',
-            'seconds': ready_seconds,
-            'rss_bytes': rss if platform.system() == 'Darwin' else rss * 1024,
-            'run_bytes': sum(p.stat().st_size for p in run.rglob('*') if p.is_file()),
+            **ready,
             'figure_count': len(figures), 'figure_artifact_ids': figures}
 
 
@@ -432,7 +484,10 @@ def family_run(case, out, *, manifest, trace_memory=False, allow_low_space=False
     packet_path = run / 'model_results' / f'{primary_id}.json'
     packet = json.loads(packet_path.read_text()) if packet_path.exists() else {}
     analysis_bytes = sum(p.stat().st_size for p in run.rglob('*') if p.is_file())
-    delivery = requested_figure_delivery(run, started=started, requested=request_figures)
+    analysis_ready = {'seconds': elapsed, 'rss_bytes': rss if platform.system() == 'Darwin' else rss*1024,
+                      'run_bytes': analysis_bytes}
+    delivery = requested_figure_delivery(run, started=started, requested=request_figures,
+                                        analysis_ready=analysis_ready)
     def bits(value):
         if isinstance(value, float):
             return {'binary64': value.hex()}
@@ -444,6 +499,13 @@ def family_run(case, out, *, manifest, trace_memory=False, allow_low_space=False
     signature = bits({k: packet[k] for k in ('coefficients', 'fit_statistics', 'nobs',
                                            'r_squared', 'r_squared_adj', 'df_model',
                                            'df_resid', 'covariance') if k in packet})
+    signature_error = None
+    try:
+        signature['inference_kernel'] = bits(primary_inference_signature(run, primary_id))
+        signature['statistical_tests'] = bits(statistical_tests_signature(run))
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        # A legacy missing kernel is not comparable; keep measured evidence and fail.
+        signature_error = f'not_comparable: {type(error).__name__}: {error}'
     result = {'case': case, 'rows': n, 'status': outcome['status'], 'seconds': elapsed,
               'allow_low_space_this_run': allow_low_space,
               'input_sha256': payload['sha256'],
@@ -454,10 +516,9 @@ def family_run(case, out, *, manifest, trace_memory=False, allow_low_space=False
               'tracemalloc_peak_bytes': traced_peak,
               'ru_maxrss': rss, 'rss_bytes': rss if platform.system() == 'Darwin' else rss*1024,
               'run_bytes': analysis_bytes,
-              'analysis_ready': {'seconds': elapsed, 'rss_bytes': rss if platform.system() == 'Darwin' else rss*1024,
-                                 'run_bytes': analysis_bytes},
+              'analysis_ready': analysis_ready,
               'requested_delivery': delivery,
-              'numeric_signature': signature, 'run_root': str(run)}
+              'numeric_signature': signature, 'numeric_signature_error': signature_error, 'run_root': str(run)}
     if case == 'iv':
         result['engine_used'] = packet.get('engine')
         try:
@@ -470,15 +531,49 @@ def family_run(case, out, *, manifest, trace_memory=False, allow_low_space=False
 
 
 RESOURCE_METRICS = ('seconds', 'rss_bytes', 'run_bytes')
+COMPARISON_METRICS = RESOURCE_METRICS + tuple('delivery_'+key for key in RESOURCE_METRICS)
+AB_ORDER = ['A1', 'B1', 'B2', 'A2', 'A3', 'B3', 'B4', 'A4', 'A5', 'B5']
 
 
 def product_sources(repo):
     """Freeze untracked native/product code too; a Git patch alone misses it."""
-    paths = [path for directory in ('backend', 'native') for path in (repo/directory).rglob('*')
-             if path.is_file() and path.suffix in {'.py', '.cpp', '.h', '.hpp'}]
-    paths.extend(path for name in ('native-ar', 'native-kendall', 'native-studentized-range', 'native-canonical', 'native-spearman-ranks', 'native-cox-breslow')
-                 for path in (repo/'local'/name).glob('*.so') if path.is_file())
+    import json
+    suffixes = {'.py', '.rs', '.cpp', '.cc', '.c', '.h', '.hpp', '.toml', '.lock',
+                '.j2', '.jinja2', '.html', '.css', '.json'}
+    paths = {path for directory in ('backend', 'native') for path in (repo/directory).rglob('*')
+             if path.is_file() and path.suffix in suffixes
+             and not {'target', '__pycache__'}.intersection(path.relative_to(repo).parts)}
+    for output in (repo/'local').glob('native-*'):
+        paths.update(path for path in output.glob('*') if path.is_file()
+                     and (path.suffix in {'.so', '.dylib', '.dll'} or path.match('build-manifest*.json')))
+        paths.update(path for path in (output/'target/release').glob('arboris-engine*') if path.is_file())
+        for manifest in output.glob('build-manifest*.json'):
+            for name in json.loads(manifest.read_text()).get('artifacts', {}):
+                path = output/name
+                if not path.resolve().is_relative_to(output.resolve()) or not path.is_file():
+                    raise ValueError('native_manifest_artifact_missing_or_outside_output')
+                paths.add(path)
     return {str(path.relative_to(repo)): source_digest(path) for path in sorted(paths)}
+
+
+def build_identity(repo):
+    """Current builds must verify all variants; legacy is only hash evidence."""
+    if not (repo/'backend/workbench/native_build.py').exists():
+        return {'kind': 'legacy_source_and_artifact_hash_only'}
+    from workbench.native_build import MODULES, variants, verify_build
+    records = {f'{name}:{variant}': verify_build(repo/'native'/name, repo/'local'/output, variant=variant)
+               for name, (output, *_) in MODULES.items() for variant in variants(repo/'native'/name)}
+    return {'kind': 'verified_native_manifests', 'variants': records}
+
+
+def baseline_source_state(repo):
+    """HEAD identifies v1.9.0 only when its actual product/native tree is clean."""
+    import subprocess
+    state = subprocess.check_output(['git', 'status', '--porcelain=v1', '--untracked-files=all',
+                                     '--', 'backend', 'native'], cwd=repo, text=True)
+    if state.strip():
+        raise SystemExit('Baseline backend/native must be clean at the pinned revision: '+state)
+    return {'git_status': state}
 
 
 def baseline_noise(runs, *, metrics=RESOURCE_METRICS):
@@ -495,20 +590,124 @@ def baseline_noise(runs, *, metrics=RESOURCE_METRICS):
 
 
 def noise_accepted(noise):
-    return all(v < .05 for v in noise.values())
+    import math
+    return bool(noise) and all(math.isfinite(v) and 0 <= v < .05 for v in noise.values())
+
+
+def evaluate_ab_case(case, calibration, records, *, trace_memory=False):
+    """Fixed acceptance rules; invalid/missing observations cannot enter a median."""
+    import math
+    import statistics
+    misses, medians, budgets, noise = [], {}, {}, {}
+    groups = {'calibration': calibration, 'baseline_pairs': records['A'],
+              'all_baseline': calibration+records['A'], 'candidate': records['B']}
+    rows = calibration+records['A']+records['B']
+    keys = COMPARISON_METRICS+(('tracemalloc_peak_bytes',) if trace_memory else ())
+    def positive(value):
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0
+    def finite(value):
+        if isinstance(value, dict):
+            if 'nonfinite' in value:
+                return False
+            if 'binary64' in value:
+                try:
+                    return len(value) == 1 and math.isfinite(float.fromhex(value['binary64']))
+                except (ValueError, TypeError):
+                    return False
+            return all(finite(v) for v in value.values())
+        if isinstance(value, list):
+            return all(finite(v) for v in value)
+        return not isinstance(value, float) or math.isfinite(value)
+    def number(value):
+        try:
+            return float.fromhex(value['binary64']) if isinstance(value, dict) else float(value)
+        except (KeyError, TypeError, ValueError):
+            return math.nan
+    signatures, figure_sets = [], []
+    for row in rows:
+        delivery = row.get('requested_delivery')
+        delivery = delivery if isinstance(delivery, dict) else {}
+        row_metrics = {**{k: row.get(k) for k in RESOURCE_METRICS},
+                       **{'delivery_'+k: delivery.get(k) for k in RESOURCE_METRICS},
+                       'tracemalloc_peak_bytes': row.get('tracemalloc_peak_bytes')}
+        row['_comparison_metrics'] = row_metrics
+        if any(not positive(row_metrics[k]) for k in keys):
+            misses.append('invalid_resource_metrics')
+        if row.get('status') != 'completed' or row.get('returncode') != 0:
+            misses.append('worker_failed')
+        if not isinstance(row.get('host_monitor'), dict) or row['host_monitor'].get('valid') is not True:
+            misses.append('host_monitor')
+        figures = delivery.get('figure_artifact_ids')
+        if (delivery.get('status') != 'completed' or not isinstance(figures, list) or not figures
+                or not all(isinstance(v, str) and v for v in figures)
+                or len(set(figures)) != len(figures) or delivery.get('figure_count') != len(figures)):
+            misses.append('requested_delivery')
+        else:
+            figure_sets.append(sorted(figures))
+        sig = row.get('numeric_signature', {})
+        try:
+            statistical_signature_payloads(sig.get('statistical_tests'))
+        except (AttributeError, ValueError, TypeError):
+            misses.append('invalid_statistical_tests_signature')
+        coeff = sig.get('coefficients') if isinstance(sig, dict) else None
+        if (not isinstance(coeff, dict) or not coeff or not finite(sig)
+                or not positive(number(sig.get('nobs')))
+                or any(not isinstance(v, dict) or not math.isfinite(number(v.get('estimate')))
+                       or not positive(number(v.get('std_error')))
+                       or any(k not in v or not math.isfinite(number(v[k])) for k in ('p_value', 'ci_lower', 'ci_upper'))
+                       or not 0 <= number(v['p_value']) <= 1 for v in coeff.values())):
+            misses.append('invalid_numeric_signature')
+        kernel = sig.get('inference_kernel', {}) if isinstance(sig, dict) else {}
+        try:
+            names, params, cov = kernel['param_names'], kernel['params'], kernel['vcov']
+            if (not set(INFERENCE_FIELDS) <= kernel.keys() or kernel['vcov_scope'] != 'full'
+                    or not names or len(set(names)) != len(names) or set(names) != set(coeff)
+                    or kernel['vcov_param_names'] != names or len(params) != len(names)
+                    or not all(math.isfinite(number(v)) for v in params)
+                    or len(cov) != len(names) or any(len(r) != len(names) for r in cov)
+                    or not all(math.isfinite(number(v)) for r in cov for v in r)
+                    or any(not positive(number(cov[i][i])) for i in range(len(names)))
+                    or number(kernel['nobs']) != number(sig['nobs'])
+                    or kernel['reference_distribution'] not in {'t', 'z'}
+                    or kernel['df_method'] not in {'residual', 'clusters_minus_one', 'design', 'design_minus_p', 'asymptotic'}
+                    or kernel['weights'] not in {'none', 'frequency', 'analysis', 'sampling'}
+                    or (kernel['reference_distribution'] == 't' and not positive(number(kernel['df_resid'])))
+                    or not isinstance(kernel['unavailable'], dict) or row.get('numeric_signature_error')):
+                misses.append('invalid_inference_kernel')
+        except (KeyError, TypeError, ValueError):
+            misses.append('invalid_inference_kernel')
+        signatures.append(sig)
+    if len(calibration) != 5 or any(len(records[k]) != 5 for k in 'AB'):
+        misses.append('fixed_five_calibration_and_pairs_required')
+    if not signatures or not signatures[0] or any(sig != signatures[0] for sig in signatures):
+        misses.append('numeric_bits')
+    if len(figure_sets) != len(rows) or any(figures != figure_sets[0] for figures in figure_sets):
+        misses.append('figure_requirements_differ')
+    if 'invalid_resource_metrics' not in misses and all(len(runs) >= 5 for runs in groups.values()):
+        for name, runs in groups.items():
+            noise[name] = baseline_noise([r['_comparison_metrics'] for r in runs], metrics=keys)
+            # Traced seconds remain diagnostic; RSS is mandatory in both modes.
+            accepted = {k: v for k, v in noise[name].items() if not (trace_memory and k.endswith('seconds'))}
+            if not noise_accepted(accepted):
+                misses.append('measurement_noise:'+name)
+        medians = {lane: {key: statistics.median(r['_comparison_metrics'][key] for r in runs) for key in keys}
+                   for lane, runs in records.items()}
+        budgets = {key: medians['A'][key]*1.05 for key in keys if not (trace_memory and key.endswith('seconds'))}
+        cap = None if trace_memory else {'ols': OLS_SECONDS_CAP, 'panel': 12.2, 'iv': 15.1}.get(case)
+        if cap is not None:
+            budgets['seconds'] = min(budgets['seconds'], cap)
+            budgets['delivery_seconds'] = min(budgets['delivery_seconds'], cap)
+        misses.extend(key for key, limit in budgets.items() if medians['B'][key] > limit)
+    for row in rows:
+        row.pop('_comparison_metrics', None)
+    return {'failed': sorted(set(misses)), 'noise': noise, 'medians': medians, 'budgets': budgets,
+            'ratios': {key: medians['B'][key]/medians['A'][key] for key in keys} if medians else {},
+            'absolute_seconds_cap': None if trace_memory else {'ols': OLS_SECONDS_CAP, 'panel': 12.2, 'iv': 15.1}.get(case),
+            'memory_metric': 'rss_and_tracemalloc' if trace_memory else 'rss'}
 
 
 def idle_processes(out):
-    import os
-    import subprocess
-    processes = subprocess.check_output(['ps', '-Ao', 'pid=,ppid=,command='], text=True)
-    (out / 'processes-before.txt').write_text(processes)
-    others = [line for line in processes.splitlines()
-              if int(line.split()[0]) not in {os.getpid(), os.getppid()}
-              and any(s in line for s in ('-m pytest', '/pytest ', 'bench_families.py', 'scripts/perf_1m.py'))
-              and 'ps -Ao' not in line]
-    if others:
-        raise SystemExit('Other tests/benchmarks active; refusing A/B: '+str(others))
+    require_idle()
 
 
 def median_stages(runs):
@@ -526,7 +725,6 @@ def ab_main(argv):
     import hashlib
     import json
     import os
-    import statistics
     import subprocess
     parser = argparse.ArgumentParser(description='One active tree; journal then remove; fixed inputs and five alternating pairs.')
     parser.add_argument('--ab', action='store_true')
@@ -549,31 +747,38 @@ def ab_main(argv):
     idle_processes(out)
     revisions = {name: subprocess.check_output(['git','rev-parse','HEAD'], cwd=repo, text=True).strip()
                  for name,repo in [('baseline',baseline),('candidate',candidate)]}
-    sources = {name: product_sources(repo) for name, repo in [('baseline', baseline), ('candidate', candidate)]}
     v190_sha = subprocess.check_output(['git','rev-parse','v1.9.0^{commit}'], cwd=candidate,text=True).strip()
     expected_baseline = args.attribution_baseline_sha or v190_sha
     if revisions['baseline'] != expected_baseline:
         raise SystemExit('Baseline must match the exact attribution SHA' if args.attribution_baseline_sha else 'Baseline must be exact v1.9.0')
     comparison_kind = 'pre_native_attribution' if args.attribution_baseline_sha else 'v1.9.0_regression'
+    baseline_state = baseline_source_state(baseline)
+    repos = {'baseline': baseline, 'candidate': candidate}
+    sources = {name: product_sources(repo) for name, repo in repos.items()}
+    builds = {name: build_identity(repo) for name, repo in repos.items()}
     difference = subprocess.check_output(['git','diff','--binary','HEAD'], cwd=candidate)
     (out/'candidate.patch').write_bytes(difference)
     shared_sources = {str(path): source_digest(path) for path in
-                      (Path(__file__).resolve(), Path(__file__).with_name('perf_evidence.py').resolve())}
-    report = {'measurement_version': 4, 'comparison_kind':comparison_kind,
+                      (Path(__file__).resolve(), Path(__file__).with_name('perf_evidence.py').resolve(),
+                       Path(__file__).with_name('perf_host.py').resolve())}
+    report = {'measurement_version': 6, 'comparison_kind':comparison_kind,
               'v1.9.0_regression_gate':not bool(args.attribution_baseline_sha),
               'expected_baseline_sha':expected_baseline, 'v1.9.0_sha':v190_sha,
+              'baseline_product_git_state':baseline_state,
               'candidate_diff_sha256': hashlib.sha256(difference).hexdigest(),
               'driver_sha256': source_digest(Path(__file__)),
               'thread_environment': {key: os.environ.get(key) for key in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','VECLIB_MAXIMUM_THREADS','MKL_NUM_THREADS','PYTHONHASHSEED')},
-              'revisions': revisions, 'order': [f'{lane}{i}' for i in range(1,6) for lane in 'AB'],
-              'noise_definition': 'sample_standard_deviation/median; all observations', 'multiplier':1.05,
+              'revisions': revisions, 'order': AB_ORDER, 'calibration_count': 5, 'pair_count': 5,
+              'noise_definition': 'sample_standard_deviation/median < 0.05 for every lane/metric; all observations',
+              'multiplier':1.05, 'worker_timeout_seconds':120,
+              'delivery_scope':'same registered figures verified by IDs, nonempty files and SHA256; public materialization when planned',
               'trace_memory':args.trace_memory, 'time_acceptance_eligible':not args.trace_memory,
               'default_product_path':True, 'worker_environment':'inherited unchanged',
               'inputs_policy':'one_fixed_CSV_per_case; product snapshots/uploads written normally',
-              'numeric_comparison_scope':'primary model coefficient/SE/test/fit fields; changed kernels require their separate producer differentials',
+              'numeric_comparison_scope':'exact primary coefficient/SE/p/CI/fit, complete small persisted kernel and all statistical_tests JSON fields; only reviewed rank computation engine/reason text omitted; all 15 workers',
               'retention':'one_active_tree; durable_verified_JSONL_then_removal; one_archive_per_case_release',
               'minimum_free_bytes':MIN_FREE_BYTES, 'allow_low_space_this_run':args.allow_low_space_this_run,
-              'source_sha256':sources, 'shared_source_sha256':shared_sources, 'cases':{}}
+              'source_sha256':sources, 'native_build':builds, 'shared_source_sha256':shared_sources, 'cases':{}}
     failed = []
     driver = Path(__file__).resolve()
     ledger = out/'measurements.jsonl'
@@ -594,114 +799,84 @@ def ab_main(argv):
         manifest = out/'inputs'/f'{case}.json'
         with manifest.open('x') as stream:
             json.dump(payload, stream, indent=2)
+        input_guard = dict(source_identity(Path(payload['source'])), ctime_ns=Path(payload['source']).stat().st_ctime_ns)
+        manifest_sha = source_digest(manifest)
         records, calibration = {'A':[], 'B':[]}, []
-        case_report = {'calibration':calibration, 'raw':records, 'input':payload}
+        case_report = {'calibration':calibration, 'raw':records, 'input':payload,
+                       'input_guard':input_guard, 'measurement_manifest_sha256':manifest_sha}
         report['cases'][case] = case_report
         save()
+        def frozen():
+            if baseline_source_state(baseline) != baseline_state:
+                raise SystemExit('Baseline product Git state changed; retain active evidence')
+            if any(source_digest(Path(path)) != digest for path, digest in shared_sources.items()):
+                raise SystemExit('Shared measurement source changed; retain active evidence')
+            for name, repo in repos.items():
+                if subprocess.check_output(['git','rev-parse','HEAD'], cwd=repo, text=True).strip() != revisions[name]:
+                    raise SystemExit('Repository changed; retain active evidence')
+                if product_sources(repo) != sources[name] or build_identity(repo) != builds[name]:
+                    raise SystemExit('Product/native source, manifest or binary changed; retain active evidence')
+            source = registered_source(payload)
+            current = dict(source_identity(source), ctime_ns=source.stat().st_ctime_ns)
+            if (current != input_guard or source_digest(manifest) != manifest_sha
+                    or source_digest(canonical_manifest) != payload['canonical_manifest_sha256']):
+                raise SystemExit('Registered input/manifest changed; retain active evidence')
         def run(label):
             free = require_space(out, allow_low_space=args.allow_low_space_this_run)
             idle_processes(out)
-            if any(source_digest(Path(path)) != digest for path, digest in shared_sources.items()):
-                raise SystemExit('Shared measurement source changed before worker')
+            frozen()
             if active.exists():
                 raise SystemExit('Unrecorded active tree exists; refusing a second run')
             lane = 'baseline' if label.startswith('A') else 'candidate'
-            repo = baseline if lane == 'baseline' else candidate
-            commit = subprocess.check_output(['git','rev-parse','HEAD'],cwd=repo,text=True).strip()
-            if commit != revisions[lane]:
-                raise SystemExit('Repository changed during measurement')
-            if product_sources(repo) != sources[lane]:
-                raise SystemExit('Product/native source or binary changed during measurement')
-            registered_source(payload)
             command = [str(candidate/'.venv/bin/python'), str(driver), '--case',case,
-                       '--out',str(active),'--manifest',str(manifest)]
+                       '--out',str(active),'--manifest',str(manifest), '--request-figures']
             if args.trace_memory:
                 command.append('--trace-memory')
             if args.allow_low_space_this_run:
                 command.append('--allow-low-space-this-run')
-            with (out/f'{case}-{label}.log').open('w') as log:
-                result = subprocess.run(command,cwd=repo,stdout=log,stderr=subprocess.STDOUT)
-            overlap = None
+            code, stdout, stderr, host = monitored_worker(command, out/'host'/f'{case}-{label}.jsonl',
+                                                          cwd=repos[lane], timeout=120)
+            active.mkdir(parents=True, exist_ok=True)
+            (active/'stdout.log').write_text(stdout)
+            (active/'stderr.log').write_text(stderr)
+            frozen()
             try:
-                idle_processes(out)
-            except SystemExit as error:
-                overlap = str(error)
-            registered_source(payload)
-            if any(source_digest(Path(path)) != digest for path, digest in shared_sources.items()):
-                raise SystemExit('Shared measurement source changed during worker; retain active evidence')
-            if product_sources(repo) != sources[lane]:
-                raise SystemExit('Product/native source or binary changed during worker; retain active evidence')
-            metrics = active/'metrics.json'
-            if metrics.exists():
-                value = json.loads(metrics.read_text())
-            else:
-                active.mkdir(parents=True,exist_ok=True)
-                value = dict(case=case,status='failed',seconds=None,ru_maxrss=None,tracemalloc_peak_bytes=None,
-                             run_root=str(active/'uncompleted'),numeric_signature={},input_sha256=payload['sha256'])
-            value.update(version_commit=commit, driver_sha256=report['driver_sha256'],
-                         measurement_version=4,input_source=payload['source'],free_before_bytes=free,
-                         returncode=result.returncode,label=label,host_overlap=overlap)
-            retention = finalize_active(active,ledger=ledger,record_id=f'{case}-{label}',metadata=value,
-                                        archive_dir=out.parent/'representatives',
+                value = json.loads((active/'metrics.json').read_text(), parse_constant=lambda v: {'nonfinite':v})
+                if not isinstance(value, dict):
+                    raise ValueError('metrics_object_required')
+            except (OSError, ValueError) as error:
+                value = dict(case=case, status='failed', run_root=str(active/'uncompleted'),
+                             measurement_error=f'{type(error).__name__}: {error}')
+            if value.get('status') == 'completed' and value.get('input_sha256') != payload['sha256']:
+                value.update(status='failed', worker_input_sha256=value.get('input_sha256'),
+                             measurement_error='worker_input_digest_mismatch')
+            value.update(version_commit=revisions[lane], driver_sha256=report['driver_sha256'],
+                         measurement_version=6, input_source=payload['source'], input_sha256=payload['sha256'],
+                         free_before_bytes=free, returncode=code, label=label, host_monitor=host)
+            value['retained_logs'] = retain_worker_logs(active, out/'logs'/f'{case}-{label}.logs')
+            value['retention'] = finalize_active(active,ledger=ledger,record_id=f'{case}-{label}',metadata=value,
+                                        archive_dir=out/'representatives',
                                         version=(('pre-native-'+expected_baseline[:12] if args.attribution_baseline_sha else 'v1.9.0')
                                                  if lane=='baseline' else 'v1.9.1'),case=case)
-            value['retention'] = retention
-            if result.returncode or overlap:
+            if code or value.get('status') != 'completed' or not host.get('valid'):
                 case_report.setdefault('failed_runs',[]).append(value)
                 save()
                 raise SystemExit(f'{case} {label} failed; evidence retained and active tree removed')
-            print(f"{case} {label}: {value['seconds']:.6f}s, trace={args.trace_memory}, RSS {value['rss_bytes']/2**20:.3f} MiB, traced peak {value['tracemalloc_peak_bytes']}, disk {value['run_bytes']}; recorded then removed",flush=True)
+            print(f"{case} {label}: analysis={value.get('seconds')}s, delivery={value.get('requested_delivery', {}).get('seconds')}s; recorded then removed",flush=True)
             return value
-        noise_keys = ('tracemalloc_peak_bytes','run_bytes') if args.trace_memory else ('seconds','run_bytes')
-        while True:
-            calibration.append(run(f'A0_{len(calibration)+1:02}'))
+        for index in range(1, 6):
+            calibration.append(run(f'A0_{index:02}'))
             save()
-            if len(calibration) >= 5:
-                case_report['noise'] = baseline_noise(calibration,metrics=noise_keys)
-                case_report['native_rss_noise'] = baseline_noise(calibration,metrics=('rss_bytes',))['rss_bytes']
-                if noise_accepted(case_report['noise']):
-                    break
-                if len(calibration) >= 30:
-                    case_report['failed'] = ['measurement_noise']
-                    save()
-                    return 2
-        for label in report['order']:
+        for label in AB_ORDER:
             records[label[0]].append(run(label))
             save()
-        case_report['all_baseline_noise'] = baseline_noise(calibration+records['A'],metrics=noise_keys)
-        case_report['calibration_native_rss_noise'] = case_report['native_rss_noise']
-        case_report['all_baseline_native_rss_noise'] = baseline_noise(calibration+records['A'],metrics=('rss_bytes',))['rss_bytes']
-        case_report['native_rss_noise'] = max(case_report['calibration_native_rss_noise'],case_report['all_baseline_native_rss_noise'])
-        keys = RESOURCE_METRICS+(('tracemalloc_peak_bytes',) if args.trace_memory else ())
-        medians = {lane:{key:statistics.median(r[key] for r in runs) for key in keys} for lane,runs in records.items()}
-        accepted = noise_keys+(('rss_bytes',) if case_report['native_rss_noise'] < .05 else ())
-        budgets = {key:medians['A'][key]*1.05 for key in accepted}
-        absolute_cap = None if args.trace_memory else {'ols':OLS_SECONDS_CAP,'panel':12.2,'iv':15.1}.get(case)
-        if absolute_cap is not None:
-            budgets['seconds'] = min(budgets['seconds'],absolute_cap)
-        misses = [key for key,limit in budgets.items() if medians['B'][key]>limit]
-        if not noise_accepted(case_report['all_baseline_noise']):
-            misses.append('measurement_noise')
-        if not args.trace_memory and case_report['native_rss_noise'] >= .05:
-            misses.append('native_rss_noise_requires_tracemalloc')
-        native_workspace_unaccounted = (
-            args.trace_memory and 'rss_bytes' not in accepted
-            and any(Path(path).suffix == '.so' for inventory in sources.values() for path in inventory)
-        )
-        if native_workspace_unaccounted:
-            # Python tracing omits the native heaps. Keep its diagnostics, but
-            # do not substitute them for an unaccepted process RSS measurement.
-            misses.append('native_workspace_unaccounted')
-        signatures = [r['numeric_signature'] for runs in records.values() for r in runs]
-        if not signatures[0] or not all(value==signatures[0] for value in signatures):
-            misses.append('numeric_bits')
-        case_report.update(medians=medians,budgets=budgets,failed=misses,
-                           absolute_seconds_cap=absolute_cap,
-                           memory_metric=('rss_and_tracemalloc' if args.trace_memory else 'rss') if 'rss_bytes' in accepted else ('tracemalloc_due_to_native_rss_noise' if args.trace_memory else 'unaccepted_rss_noise'))
-        if native_workspace_unaccounted:
-            case_report['memory_metric'] = 'unaccepted_native_workspace'
+        case_report.update(evaluate_ab_case(case, calibration, records, trace_memory=args.trace_memory))
+        if args.trace_memory and any(values.get('rss_bytes', 0) >= .05 for values in case_report['noise'].values()):
+            if any(Path(path).suffix in {'.so', '.dylib', '.dll'} for inventory in sources.values() for path in inventory):
+                case_report['failed'].append('native_workspace_unaccounted')
+                case_report['memory_metric'] = 'unaccepted_native_workspace'
         save()
-        failed.extend(f'{case}:{key}' for key in misses)
+        failed.extend(f'{case}:{key}' for key in case_report['failed'])
     print(comparison_kind+': '+(('DEFAULT PATH MEMORY CHECKS PASS; traced time is diagnostic' if args.trace_memory else 'DEFAULT PATH CHECKS PASS') if not failed else 'FAIL '+', '.join(failed)),flush=True)
     return int(bool(failed))
 
