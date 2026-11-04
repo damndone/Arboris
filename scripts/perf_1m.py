@@ -325,7 +325,7 @@ def compare_stages(baseline, candidate):
     return differences
 
 
-def family_run(case, out, *, manifest, trace_memory=False, allow_low_space=False):
+def family_run(case, out, *, manifest, trace_memory=False, allow_low_space=False, estimation_engine=''):
     import json
     import resource
     import platform
@@ -341,6 +341,8 @@ def family_run(case, out, *, manifest, trace_memory=False, allow_low_space=False
         import tracemalloc
         tracemalloc.start()
     project = create_project(out, 'benchmark')
+    if estimation_engine:
+        kwargs = {**kwargs, 'estimation_engine': estimation_engine}
     started = time.perf_counter()
     outcome = run_workflow(project.root, [source], mode='auto', **kwargs)
     elapsed = time.perf_counter()-started
@@ -366,7 +368,9 @@ def family_run(case, out, *, manifest, trace_memory=False, allow_low_space=False
                                            'df_resid', 'covariance') if k in packet})
     result = {'case': case, 'rows': n, 'status': outcome['status'], 'seconds': elapsed,
               'allow_low_space_this_run': allow_low_space,
-              'input_sha256': payload['sha256'], 'measurement_scope': 'fresh_worker_default_product_path', 'default_product_path': True,
+              'input_sha256': payload['sha256'],
+              'measurement_scope': 'fresh_worker_opt_in_fast_engine' if estimation_engine else 'fresh_worker_default_product_path',
+              'default_product_path': not estimation_engine, 'estimation_engine': estimation_engine or 'reference',
               'input_io': 'unmodified_product_writes', 'timing_instrumentation': 'tracemalloc' if trace_memory else 'none',
               'time_acceptance_eligible': not trace_memory,
               'tracemalloc_peak_bytes': traced_peak,
@@ -625,9 +629,11 @@ def main():
         parser.add_argument('--manifest', type=Path, required=True)
         parser.add_argument('--trace-memory', action='store_true')
         parser.add_argument('--allow-low-space-this-run', action='store_true')
+        parser.add_argument('--estimation-engine', default='', choices=['', 'reference', 'fast'])
         args = parser.parse_args()
         return family_run(args.case, args.out.resolve(), manifest=args.manifest,
-                          trace_memory=args.trace_memory, allow_low_space=args.allow_low_space_this_run)
+                          trace_memory=args.trace_memory, allow_low_space=args.allow_low_space_this_run,
+                          estimation_engine='' if args.estimation_engine == 'reference' else args.estimation_engine)
     return interactive_main()
 
 
