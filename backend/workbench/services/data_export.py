@@ -25,7 +25,7 @@ import pandas as pd
 
 from ..artifacts import read_json, register_artifact, write_json
 from ..egress import export_boundary
-from ..data_operations import DataColumnCastValidationError, _execute_subset, _read_frame, resolve_data_column_cast_context
+from ..data_operations import DataColumnCastValidationError, _execute_subset, resolve_data_column_cast_source
 from ..lineage.run_inputs import read_run_inputs
 from ..repository.run_repository import _resolve_run_root
 from ..tabular_io import (
@@ -130,8 +130,7 @@ def _labels_for(labels: Mapping[str, Any], columns: Sequence[str]) -> dict[str, 
 def _prepare(project_root: Path | str, run_id: str, node_id: str, options: ExportOptions):
     options.validate()
     run_root = _resolve_run_root(str(project_root), run_id)
-    context = resolve_data_column_cast_context(project_root, source_run_id=run_id, source_node_id=node_id)
-    frame = _read_frame(run_root / context["source_artifact_path"])
+    context, frame = resolve_data_column_cast_source(project_root, source_run_id=run_id, source_node_id=node_id)
     labels = (read_run_inputs(run_root).get("form") or {}).get("labels") or {}
     selected = _selected(frame, options)
     prepared = prepare_export(

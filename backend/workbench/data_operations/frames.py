@@ -167,4 +167,5 @@ __all__ = [
     "preview_data_column_cast",
     "preview_data_columns_cast",
     "resolve_data_column_cast_context",
+    "resolve_data_column_cast_source",
 ]

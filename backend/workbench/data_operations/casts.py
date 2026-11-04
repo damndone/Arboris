@@ -97,6 +97,20 @@ def resolve_data_column_cast_context(
     from guessing an artifact id from display text or from an Agent message.
     """
 
+    context, _frame = resolve_data_column_cast_source(
+        project_root, source_run_id=source_run_id, source_node_id=source_node_id
+    )
+    return context
+
+
+def resolve_data_column_cast_source(
+    project_root: Path | str,
+    *,
+    source_run_id: str,
+    source_node_id: str,
+) -> tuple[dict[str, Any], pd.DataFrame]:
+    """The cast context and the frame it was read from, so a caller need not read it again."""
+
     root = Path(project_root).expanduser().resolve()
     runs_root = root / "runs"
     run_root = (runs_root / source_run_id).resolve()
@@ -156,7 +170,7 @@ def resolve_data_column_cast_context(
         raise DataColumnCastValidationError("source artifact fingerprint changed")
 
     frame = _read_frame(source_path)
-    return {
+    context = {
         "operation_id": "data.column.cast",
         "operation_version": "v1",
         "source_run_id": source_run_id,
@@ -175,6 +189,7 @@ def resolve_data_column_cast_context(
             if candidate.kind == NodeKind.MODEL
         ],
     }
+    return context, frame
 
 
 def data_column_cast_execution_key(

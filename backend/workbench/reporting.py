@@ -5,6 +5,7 @@ from typing import Any
 
 from jinja2 import Environment, FileSystemLoader
 
+from . import native_io
 from .artifacts import register_artifact, write_text_durable
 
 
@@ -66,6 +67,8 @@ def render_html_report(
         loader=FileSystemLoader(Path(__file__).parent / "templates"),
         autoescape=True,
     )
+    # tojson embeds the whole model-family evidence: 40 MB for a 200,000-row Cox model.
+    environment.policies["json.dumps_function"] = native_io.dumps
     if view_model.get("report_kind") == "arma_garch":
         template = environment.get_template("arma_garch_report.html.j2")
         rendered_view_model = view_model

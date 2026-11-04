@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping, Sequence
 from typing import Any
 import numpy as np
 import pandas as pd
@@ -233,7 +234,7 @@ def _row_id_values(
             if isinstance(index.dtype, np.dtype) and index.dtype.kind in "iu":
                 # Distinct integers render to distinct decimal strings, so the
                 # collision check always takes the plain branch.
-                return [str(value) for value in index.tolist()]
+                return list(map(str, index.tolist()))
             return collision_safe(list(frame.index))
         return [f"position:{position}" for position in range(len(frame))]
     if len(row_ids) != len(frame):
@@ -343,6 +344,20 @@ def _aligned_positions(reference_index: list[Any], labels: list[Any]) -> list[in
     return selected_positions
 
 
+def _same_integer_labels(row_labels: Any, reference: Any) -> bool:
+    """``list(row_labels) == list(reference)`` for integer indexes, which hold no NaN."""
+    if row_labels is None:
+        return True
+    return (
+        isinstance(row_labels, pd.Index)
+        and isinstance(reference, pd.Index)
+        and isinstance(row_labels.dtype, np.dtype) and row_labels.dtype.kind in "iu"
+        and isinstance(reference.dtype, np.dtype) and reference.dtype.kind in "iu"
+        and len(row_labels) == len(reference)
+        and bool(row_labels.equals(reference))
+    )
+
+
 def _analysis_row_context(
     frame: pd.DataFrame,
     row_labels: Any,
@@ -350,12 +365,19 @@ def _analysis_row_context(
     model_index: Any = None,
     row_ids: list[str] | tuple[str, ...] | None,
     cluster_row_ids: list[str] | tuple[str, ...] | None,
-) -> tuple[list[int], list[str]]:
-    reference_index = list(model_index if model_index is not None else frame.index)
-    labels = list(row_labels) if row_labels is not None else reference_index
+) -> tuple[Sequence[int], list[str]]:
+    reference = model_index if model_index is not None else frame.index
     source_ids = _row_id_values(frame, row_ids)
-    selected_positions = _aligned_positions(reference_index, labels)
-    analysis_ids = [source_ids[position] for position in selected_positions]
+    if (isinstance(reference, pd.Index) and len(reference) == len(source_ids)
+            and _same_integer_labels(row_labels, reference)):
+        # What _aligned_positions returns for equal label sequences, without listing them.
+        selected_positions: Sequence[int] = range(len(source_ids))
+        analysis_ids = source_ids
+    else:
+        reference_index = list(reference)
+        labels = list(row_labels) if row_labels is not None else reference_index
+        selected_positions = _aligned_positions(reference_index, labels)
+        analysis_ids = [source_ids[position] for position in selected_positions]
     if cluster_row_ids is not None:
         observed_cluster_ids = [str(value) for value in cluster_row_ids]
         if observed_cluster_ids != analysis_ids:
@@ -382,6 +404,17 @@ def _frame_snapshot(frame: pd.DataFrame) -> dict[str, Any]:
         "dtypes": {str(column): str(frame[column].dtype) for column in frame.columns},
         "values": values,
     }
+
+
+def analysis_sample_row_set(sample: Mapping[str, Any]) -> list[str]:
+    """The sorted analysis rows of a stored OLS ``analysis_sample``.
+
+    Results written before v1.9.1 stored this list beside ``row_order``
+    (about 19 MB of JSON per 1,000,000-row model); later results store only
+    ``row_order``, and the set is ``sorted(row_order)`` either way.
+    """
+    stored = sample.get("row_set")
+    return list(stored) if stored is not None else sorted(sample["row_order"])
 
 
 def _primary_estimand(
@@ -614,8 +647,8 @@ def _attach_ols_result_contract(
             "intercept": intercept,
             "weights": weights,
             "missing_policy": missing_policy,
+            # One list: the row set is sorted(row_order); analysis_sample_row_set derives it.
             "analysis_sample": {
-                "row_set": sorted(analysis_ids),
                 "row_order": analysis_ids,
                 "fingerprint": sample_fp,
             },

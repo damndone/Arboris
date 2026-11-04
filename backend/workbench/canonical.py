@@ -12,6 +12,8 @@ from typing import Any
 
 from .native_canonical import encode_numbers as _native_encode_numbers
 from .native_canonical import MEASURED_MIN_ITEMS, small_sequence_reference
+from .native_io import canonical_list as _native_canonical_list
+from .native_io import canonical_list_kind as _native_list_kind
 
 
 class CanonicalJSONError(ValueError):
@@ -41,6 +43,8 @@ def _normalize(value: Any) -> Any:
             normalized[normalized_key] = _normalize(item)
         return normalized
     if isinstance(value, (list, tuple)):
+        if len(value) >= MEASURED_MIN_ITEMS and _native_list_kind(value):
+            return list(value)  # plain strings, or exact ints and floats that are all finite
         if _plain_string_list(value):
             return list(value)  # ASCII text is already NFC and has no surrogates
         if _numeric_list(value):
@@ -77,6 +81,10 @@ def _encode_json(value: Any) -> str:
     if isinstance(value, str):
         return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
     if isinstance(value, list):
+        if len(value) >= MEASURED_MIN_ITEMS:
+            text = _native_canonical_list(value)
+            if text is not None:
+                return text
         if value and _plain_string_list(value):
             return '["' + '","'.join(value) + '"]'
         if _numeric_list(value):
