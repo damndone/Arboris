@@ -240,3 +240,15 @@ def test_a_whole_iv_run_matches_the_reference_run_except_the_engine_record(tmp_p
             elif a != b and not (key.endswith(".engine") and {a, b} == {"linearmodels", FAST_ENGINE_NAME}):
                 different.append(f"{relative}{key}: {a!r} vs {b!r}")
     assert different == []
+
+
+def test_a_rerun_or_override_with_an_unknown_engine_is_refused_before_a_run_exists(tmp_path):
+    from workbench.projects import create_project
+    from workbench.services.run_service import _submit_run
+
+    project = create_project(tmp_path, "engine")
+    before = sorted((project.root / "runs").glob("*"))
+    with pytest.raises(EstimationEngineError, match="ESTIMATION_ENGINE_UNKNOWN"):
+        _submit_run(project.root, form={"model_type": "iv_2sls", "y": "y", "x": "w", "estimation_engine": "turbo"},
+                    upload_bytes=b"y,w\n1,2\n", upload_filename="d.csv", started_at="2026-11-03T00:00:00Z")
+    assert sorted((project.root / "runs").glob("*")) == before

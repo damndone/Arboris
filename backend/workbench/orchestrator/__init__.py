@@ -757,7 +757,9 @@ def _run_workflow(
     ctx.artifacts["_survey_weight_frame"] = survey_weight_frame
     ctx.artifacts["_survey_subpop"] = survey_subpop
     ctx.artifacts["_survey_df"] = survey_df
-    ctx.artifacts["_estimation_engine"] = estimation_engine
+    from ..estimation_engine import stored_choice as _stored_engine_choice
+
+    ctx.artifacts["_estimation_engine"] = _stored_engine_choice(estimation_engine)
     ctx.artifacts["_labels"] = normalized_labels
     ctx.artifacts["_iv_endog"] = [normalize_column_name(c) for c in (iv_endog or [])]
     ctx.artifacts["_iv_instruments"] = [normalize_column_name(c) for c in (iv_instruments or [])]

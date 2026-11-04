@@ -667,6 +667,12 @@ def _submit_run(
     form = {
         key: value for key, value in form.items() if key != "model_options_binding"
     }
+    if "estimation_engine" in form:
+        from ..estimation_engine import stored_choice
+
+        engine = stored_choice(form.pop("estimation_engine"))
+        if engine:
+            form["estimation_engine"] = engine
     raw_model_options = form.get("model_options", {})
     model_options = (
         parse_model_options(raw_model_options)
