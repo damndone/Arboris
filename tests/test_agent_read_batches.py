@@ -1,4 +1,4 @@
-"""Only distinct registered read-only tools overlap; receipts stay durable."""
+"""Consecutive registered read-only calls overlap; anything else is a barrier; receipts stay durable."""
 import asyncio
 import json
 import threading
@@ -9,14 +9,15 @@ from workbench.agent.tools import ToolDefinition, ToolRegistry
 
 
 class Adapter:
-    def __init__(self, names=('read_a', 'read_b'), *, answer_only=False):
+    def __init__(self, names=('read_a', 'read_b'), *, answer_only=False, arguments=None):
         self.requests, self.names, self.answer_only = [], names, answer_only
+        self.arguments = arguments or [{} for _ in names]
     async def stream(self, request):
         self.requests.append(request)
         if len(self.requests) == 1 and not self.answer_only:
             for i,name in enumerate(self.names):
                 yield ModelStreamEvent.tool_call_delta(request.request_id, {
-                    'tool_call_id':f'call-{i}', 'tool_id':name, 'arguments':{}})
+                    'tool_call_id':f'call-{i}', 'tool_id':name, 'arguments':self.arguments[i]})
             yield ModelStreamEvent.done(request.request_id, 'tool_calls')
         else:
             yield ModelStreamEvent.text_delta(request.request_id, 'Evidence read.')
@@ -137,3 +138,60 @@ def test_restart_repairs_all_parallel_read_receipts_without_rereading(tmp_path, 
         messages = [e.payload for e in repository.get_branch('session-a') if e.payload.get('role') == 'tool']
         assert len(messages) == 2 and all(json.loads(m['content'])['output']['original_count'] == 1 for m in messages)
     asyncio.run(scenario())
+
+
+def _overlapping_read(started, expected):
+    """A read that finishes only once ``expected`` reads are in flight together."""
+    ready = asyncio.Event()
+    async def read(args, context):
+        started.append(args.get('which'))
+        if len(started) >= expected:
+            ready.set()
+        await asyncio.wait_for(ready.wait(), .3)
+        return {'read':args.get('which')}
+    return read
+
+
+def test_the_same_read_tool_twice_overlaps_and_keeps_request_order(tmp_path):
+    async def scenario():
+        started = []
+        runtime = registry([('inspect', _overlapping_read(started, 2), 'none')])
+        adapter = Adapter(('inspect','inspect'), arguments=[{'which':'first'},{'which':'second'}])
+        core, store, repo = setup(tmp_path, adapter, runtime=runtime)
+        assert await core.prompt('Read both.', budget={'max_steps':3,'timeout_s':5}) == 'Evidence read.'
+        messages = [e.payload for e in repo.get_branch('session-a') if e.payload.get('role') == 'tool']
+        assert [json.loads(m['content'])['output']['read'] for m in messages] == ['first','second']
+        assert len(adapter.requests) == 2 and not store.list_active()
+    asyncio.run(scenario())
+
+
+def test_reads_before_an_effect_overlap_and_the_effect_stays_a_barrier(tmp_path):
+    state, after = {'value':0}, []
+    def change(args, context):
+        state['value'] += 1
+        return {'changed':True}
+    def read_after(args, context):
+        after.append(state['value'])
+        return {'value':state['value']}
+    async def scenario():
+        overlapping = _overlapping_read([], 2)
+        runtime = registry([('read_a',overlapping,'none'),('read_b',overlapping,'none'),
+                            ('change',change,'proposal'),('read_c',read_after,'none')])
+        adapter = Adapter(('read_a','read_b','change','read_c'))
+        core, _, repo = setup(tmp_path, adapter, runtime=runtime)
+        await core.prompt('Run the requested sequence.', budget={'max_steps':3,'timeout_s':5})
+        messages = [e.payload for e in repo.get_branch('session-a') if e.payload.get('role') == 'tool']
+        assert [m['name'] for m in messages] == ['read_a','read_b','change','read_c']
+        assert all(json.loads(m['content'])['ok'] for m in messages)
+        assert after == [1]
+    asyncio.run(scenario())
+
+
+def test_partition_groups_only_consecutive_reads():
+    from types import SimpleNamespace
+    from workbench.agent.tool_batches import partition
+    runtime = registry([('r',lambda a,c:{},'none'),('w',lambda a,c:{},'proposal')])
+    core = SimpleNamespace(tool_runtime=runtime)
+    calls = [{'tool_call_id':str(i),'tool_id':name} for i,name in enumerate(['r','r','w','r','w','w','r','r','r'])]
+    assert [[c['tool_id'] for c in group] for group in partition(core, calls)] == [
+        ['r','r'],['w'],['r'],['w'],['w'],['r','r','r']]

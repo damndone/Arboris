@@ -16,6 +16,22 @@ def can_parallelize(core, calls):
     return isinstance(core.tool_runtime, ToolRegistry) and core.tool_runtime.parallel_read_batch(calls)
 
 
+def partition(core, calls):
+    """Consecutive read-only calls form one overlapping batch; every other call runs alone, in order.
+
+    Claude Code's partitioning: a write or proposal is a barrier, so a read after it still sees
+    its effect, and results keep the order the model asked for.
+    """
+
+    groups = []
+    for call in calls:
+        if groups and can_parallelize(core, [*groups[-1], call]):
+            groups[-1].append(call)
+        else:
+            groups.append([call])
+    return groups
+
+
 def _start(core, call):
     core.events.emit(core.session_id, 'tool_execution_start', {
         'tool_call_id':str(call.get('tool_call_id','')), 'tool_id':str(call.get('tool_id','')),
