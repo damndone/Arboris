@@ -114,7 +114,18 @@ def _computed_summary(payload):
                 else {'metrics', 'native_build', 'split', 'mean_baseline'} if operation_id.startswith('prediction.')
                 else {'metrics', 'engine', 'policy'}
             )
-            complete = (required <= public.keys() and type(public['n_rows']) is int and public['n_rows'] > 0
+            valid_coefficients = True
+            if NATIVE_RESEARCH_OPERATIONS[operation_id].kind == 'prediction_model':
+                required |= {'coefficients', 'coefficient_count'}
+                coefficients = result.get('coefficients')
+                valid_coefficients = isinstance(coefficients, dict) and 0 < len(coefficients) <= 64 and all(
+                    type(term) is str and 0 < len(term) <= 300
+                    and type(value) in (int, float) and -math.inf < value < math.inf
+                    for term, value in coefficients.items()
+                )
+                if valid_coefficients:
+                    public['coefficients'] = coefficients
+            complete = (valid_coefficients and required <= public.keys() and type(public['n_rows']) is int and public['n_rows'] > 0
                         and public.get('coefficient_count', 0) == len(public.get('coefficients', {})))
             return {'source': _summary(payload.get('source')), 'result': public}, complete
         # Its tests are a list, omitted by _summary; no list form is supported here yet.

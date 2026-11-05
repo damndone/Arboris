@@ -4,6 +4,9 @@ use std::{ptr, slice};
 #[path = "arima/optimizer.rs"]
 mod optimizer;
 
+#[path = "arima/seasonal.rs"]
+mod seasonal;
+
 #[cfg(test)]
 #[path = "arima/tests.rs"]
 mod tests;
@@ -19,8 +22,8 @@ const RESIDUAL_LAGS: usize = 12;
 const RESIDUAL_LENGTH: usize = 2 + 2 * RESIDUAL_LAGS;
 const CHECK_EVERY: usize = 512;
 
-type StateVector = [f64; MAX_STATE];
-type Matrix = [StateVector; MAX_STATE];
+type StateVector<const N: usize> = [f64; N];
+type Matrix<const N: usize> = [StateVector<N>; N];
 type Coefficients = [f64; MAX_ORDER];
 type CancellationCheck = Option<extern "C" fn() -> i32>;
 
@@ -32,6 +35,15 @@ enum Trend {
 }
 
 impl Trend {
+    fn from_code(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::None),
+            1 => Some(Self::Mean),
+            2 => Some(Self::Drift),
+            _ => None,
+        }
+    }
+
     fn at(self, time: usize) -> f64 {
         match self {
             Self::None => 0.0,
@@ -50,6 +62,7 @@ enum Failure {
     Convergence,
     Unsupported,
     Cancelled,
+    MissingAnchor(usize),
 }
 
 fn checkpoint(check: CancellationCheck) -> Result<(), Failure> {
@@ -61,7 +74,7 @@ fn checkpoint(check: CancellationCheck) -> Result<(), Failure> {
 
 #[derive(Clone, Copy, Default)]
 struct Row {
-    terms: [(usize, f64); 4],
+    terms: [(usize, f64); 7],
     len: usize,
 }
 
@@ -73,7 +86,7 @@ impl Row {
         }
     }
 
-    fn apply(self, vector: &StateVector) -> f64 {
+    fn apply(&self, vector: &[f64]) -> f64 {
         self.terms[..self.len]
             .iter()
             .map(|&(column, weight)| weight * vector[column])
@@ -81,15 +94,15 @@ impl Row {
     }
 }
 
-struct State {
-    level: StateVector,
-    design: StateVector,
-    covariance: Matrix,
+struct State<const N: usize> {
+    level: StateVector<N>,
+    design: StateVector<N>,
+    covariance: Matrix<N>,
 }
 
-impl State {
+impl<const N: usize> State<N> {
     fn zero_level_variance(&mut self, width: usize) {
-        self.covariance[0] = [0.0; MAX_STATE];
+        self.covariance[0] = [0.0; N];
         for row in &mut self.covariance[1..width] {
             row[0] = 0.0;
         }
@@ -143,17 +156,18 @@ impl State {
     }
 }
 
-struct StateSpace {
-    rows: [Row; MAX_STATE],
-    loading: StateVector,
+struct StateSpace<const N: usize> {
+    rows: [Row; N],
+    loading: StateVector<N>,
     width: usize,
+    known_anchors: bool,
 }
 
-impl StateSpace {
-    fn new(ar: &[f64], ma: &[f64], difference: usize) -> Self {
+impl<const N: usize> StateSpace<N> {
+    fn stationary_block(ar: &[f64], ma: &[f64], difference: usize) -> Self {
         let stationary_width = ar.len().max(ma.len() + 1);
         let width = difference + stationary_width;
-        let mut rows = [Row::default(); MAX_STATE];
+        let mut rows = [Row::default(); N];
         for index in 0..stationary_width {
             let row = &mut rows[difference + index];
             row.add(difference, ar.get(index).copied().unwrap_or(0.0));
@@ -161,26 +175,48 @@ impl StateSpace {
                 row.add(difference + index + 1, 1.0);
             }
         }
-        for index in 0..difference {
-            rows[index] = rows[difference];
-            for column in index..difference {
-                rows[index].add(column, 1.0);
-            }
-        }
-        let mut loading = [0.0; MAX_STATE];
-        loading[..=difference].fill(1.0);
+        let mut loading = [0.0; N];
+        loading[difference] = 1.0;
         loading[difference + 1..difference + 1 + ma.len()].copy_from_slice(ma);
         Self {
             rows,
             loading,
             width,
+            known_anchors: false,
         }
     }
 
-    fn predict(&self, state: &mut State) {
+    fn new(ar: &[f64], ma: &[f64], difference: usize) -> Self {
+        let mut system = Self::stationary_block(ar, ma, difference);
+        for index in 0..difference {
+            system.rows[index] = system.rows[difference];
+            for column in index..difference {
+                system.rows[index].add(column, 1.0);
+            }
+            system.loading[index] = 1.0;
+        }
+        system
+    }
+
+    fn with_known_anchors(ar: &[f64], ma: &[f64], difference_tail: &[f64]) -> Self {
+        let difference = difference_tail.len();
+        let mut system = Self::stationary_block(ar, ma, difference);
+        system.rows[0] = system.rows[difference];
+        for (lag, &coefficient) in difference_tail.iter().enumerate() {
+            system.rows[0].add(lag, -coefficient);
+        }
+        for index in 1..difference {
+            system.rows[index].add(index - 1, 1.0);
+        }
+        system.loading[0] = 1.0;
+        system.known_anchors = true;
+        system
+    }
+
+    fn predict(&self, state: &mut State<N>) {
         let level = state.level;
         let design = state.design;
-        let mut left = [[0.0; MAX_STATE]; MAX_STATE];
+        let mut left = [[0.0; N]; N];
         for (index, row) in self.rows[..self.width].iter().enumerate() {
             state.level[index] = row.apply(&level);
             state.design[index] = row.apply(&design);
@@ -200,8 +236,8 @@ impl StateSpace {
     }
 }
 
-fn product(left: &Matrix, right: &Matrix, width: usize) -> Matrix {
-    let mut result = [[0.0; MAX_STATE]; MAX_STATE];
+fn product<const N: usize>(left: &Matrix<N>, right: &Matrix<N>, width: usize) -> Matrix<N> {
+    let mut result = [[0.0; N]; N];
     for i in 0..width {
         for (k, row) in right[..width].iter().enumerate() {
             for j in 0..width {
@@ -212,10 +248,13 @@ fn product(left: &Matrix, right: &Matrix, width: usize) -> Matrix {
     result
 }
 
-fn stationary_covariance(system: &StateSpace, difference: usize) -> Result<Matrix, Failure> {
+fn stationary_covariance<const N: usize>(
+    system: &StateSpace<N>,
+    difference: usize,
+) -> Result<Matrix<N>, Failure> {
     let width = system.width - difference;
-    let mut transition = [[0.0; MAX_STATE]; MAX_STATE];
-    let mut covariance = [[0.0; MAX_STATE]; MAX_STATE];
+    let mut transition = [[0.0; N]; N];
+    let mut covariance = [[0.0; N]; N];
     for i in 0..width {
         let row = &system.rows[difference + i];
         for &(column, weight) in &row.terms[..row.len] {
@@ -297,8 +336,8 @@ impl Innovations {
     }
 }
 
-struct Likelihood {
-    state: State,
+struct Likelihood<const N: usize> {
+    state: State<N>,
     variance: f64,
     deterministic: f64,
     log_determinant: f64,
@@ -394,25 +433,35 @@ impl Sample {
         self.observed - self.difference
     }
 
-    fn filter(
+    fn filter<const N: usize>(
         &self,
-        system: &StateSpace,
+        system: &StateSpace<N>,
         mut visit: impl FnMut(usize, f64, f64, f64),
-    ) -> Result<State, Failure> {
+    ) -> Result<State<N>, Failure> {
         let stationary = stationary_covariance(system, self.difference)?;
         let mut state = State {
-            level: [0.0; MAX_STATE],
-            design: [0.0; MAX_STATE],
-            covariance: [[0.0; MAX_STATE]; MAX_STATE],
+            level: [0.0; N],
+            design: [0.0; N],
+            covariance: [[0.0; N]; N],
         };
         let d = self.difference;
         let stationary_width = system.width - d;
         for (i, row) in stationary[..stationary_width].iter().enumerate() {
             state.covariance[d + i][d..system.width].copy_from_slice(&row[..stationary_width]);
         }
-        let mut anchors = 0;
-        for (time, &value) in self.values[self.origin..].iter().enumerate() {
-            if time % CHECK_EVERY == 0 {
+        let (start, mut anchors) = if system.known_anchors {
+            for index in 0..d {
+                let time = d - 1 - index;
+                state.level[index] = self.values[time];
+                state.design[index] = self.trend.at(time);
+            }
+            (d, d)
+        } else {
+            (self.origin, 0)
+        };
+        for (position, &value) in self.values[start..].iter().enumerate() {
+            let time = start - self.origin + position;
+            if position % CHECK_EVERY == 0 {
                 checkpoint(self.check)?;
             }
             if time > 0 {
@@ -437,7 +486,7 @@ impl Sample {
         Ok(state)
     }
 
-    fn likelihood(&self, system: &StateSpace) -> Result<Likelihood, Failure> {
+    fn likelihood<const N: usize>(&self, system: &StateSpace<N>) -> Result<Likelihood<N>, Failure> {
         let mut innovations = Innovations::default();
         let state = self.filter(system, |_, level, design, log_variance| {
             innovations.add(level, design, log_variance);
@@ -449,6 +498,11 @@ impl Sample {
             deterministic,
             log_determinant: innovations.log_determinant,
         })
+    }
+
+    fn objective<const N: usize>(&self, system: &StateSpace<N>) -> Result<f64, Failure> {
+        let fit = self.likelihood(system)?;
+        Ok(0.5 * (fit.variance.ln() + fit.log_determinant / self.effective() as f64))
     }
 }
 
@@ -482,9 +536,9 @@ impl LagCorrelation {
     }
 }
 
-fn residual_summary(
+fn residual_summary<const N: usize>(
     sample: &Sample,
-    system: &StateSpace,
+    system: &StateSpace<N>,
     deterministic: f64,
     deviation: f64,
 ) -> Result<[f64; RESIDUAL_LENGTH], Failure> {
@@ -559,14 +613,25 @@ fn fit_arima(
     }
     let sample = Sample::new(values, p + q, d, trend, check)?;
     let (ar, ma, iterations) = optimizer::fit(&sample, p, q)?;
-    let system = StateSpace::new(&ar[..p], &ma[..q], d);
+    let system = StateSpace::<MAX_STATE>::new(&ar[..p], &ma[..q], d);
+    finish_fit(&sample, &system, ar, ma, iterations, horizon)
+}
+
+fn finish_fit<const N: usize>(
+    sample: &Sample,
+    system: &StateSpace<N>,
+    ar: Coefficients,
+    ma: Coefficients,
+    iterations: usize,
+    horizon: usize,
+) -> Result<Fit, Failure> {
     let Likelihood {
         mut state,
         variance,
         deterministic,
         log_determinant,
-    } = sample.likelihood(&system)?;
-    let residuals = residual_summary(&sample, &system, deterministic, variance.sqrt())?;
+    } = sample.likelihood(system)?;
+    let residuals = residual_summary(sample, system, deterministic, variance.sqrt())?;
     let deviation = sample.scale * variance.sqrt();
     let variance = deviation * deviation;
     if !variance.is_normal() {
@@ -578,8 +643,9 @@ fn fit_arima(
     let mut forecast = Vec::with_capacity(horizon);
     for step in 0..horizon {
         system.predict(&mut state);
-        let time = values.len() - sample.origin + step;
-        let location = deterministic.mul_add(trend.at(time) - state.design[0], state.level[0]);
+        let time = sample.values.len() - sample.origin + step;
+        let location =
+            deterministic.mul_add(sample.trend.at(time) - state.design[0], state.level[0]);
         let mean = sample.scale.mul_add(location, sample.offset);
         let forecast_deviation = deviation * state.covariance[0][0].sqrt();
         let forecast_variance = forecast_deviation * forecast_deviation;
@@ -588,7 +654,7 @@ fn fit_arima(
         }
         forecast.push([mean, forecast_variance]);
     }
-    let deterministic = match trend {
+    let deterministic = match sample.trend {
         Trend::None => 0.0,
         Trend::Mean => sample.scale.mul_add(deterministic, sample.offset),
         Trend::Drift => sample.scale * deterministic,
@@ -596,7 +662,7 @@ fn fit_arima(
     if !deterministic.is_finite() || !log_likelihood.is_finite() {
         return Err(Failure::Numeric);
     }
-    checkpoint(check)?;
+    checkpoint(sample.check)?;
     Ok(Fit {
         ar,
         ma,
@@ -618,6 +684,96 @@ fn region<T>(pointer: *const T, len: usize) -> Option<(usize, usize)> {
         return None;
     }
     Some((start, start.checked_add(bytes)?))
+}
+
+struct FitBuffers {
+    fit: (*mut f64, usize),
+    forecast: (*mut f64, usize),
+    residuals: (*mut f64, usize),
+    error_index: *mut usize,
+}
+
+impl FitBuffers {
+    fn valid(
+        &self,
+        values: *const f64,
+        count: usize,
+        coefficient_count: usize,
+        horizon: usize,
+    ) -> bool {
+        if count == 0
+            || !(1..=MAX_HORIZON).contains(&horizon)
+            || self.fit.1 != FIT_HEADER + coefficient_count
+            || self.forecast.1 != 2 * horizon
+            || self.residuals.1 != RESIDUAL_LENGTH
+        {
+            return false;
+        }
+        let [Some(input), Some(fit), Some(forecast), Some(residuals), Some(error)] = [
+            region(values, count),
+            region(self.fit.0, self.fit.1),
+            region(self.forecast.0, self.forecast.1),
+            region(self.residuals.0, self.residuals.1),
+            region(self.error_index, 1),
+        ] else {
+            return false;
+        };
+        let mut regions = [input, fit, forecast, residuals, error];
+        regions.sort_unstable();
+        regions.windows(2).all(|pair| pair[0].1 <= pair[1].0)
+    }
+
+    unsafe fn write(&self, estimate: &Fit, p: usize, q: usize, seasonal: &[f64]) -> i32 {
+        let header = [
+            estimate.variance,
+            estimate.log_likelihood,
+            estimate.deterministic,
+            estimate.observed as f64,
+            estimate.effective as f64,
+            estimate.iterations as f64,
+        ];
+        let fit = self.fit.0;
+        unsafe {
+            ptr::copy_nonoverlapping(header.as_ptr(), fit, FIT_HEADER);
+            ptr::copy_nonoverlapping(estimate.ar.as_ptr(), fit.add(FIT_HEADER), p);
+            ptr::copy_nonoverlapping(estimate.ma.as_ptr(), fit.add(FIT_HEADER + p), q);
+            ptr::copy_nonoverlapping(
+                seasonal.as_ptr(),
+                fit.add(FIT_HEADER + p + q),
+                seasonal.len(),
+            );
+            ptr::copy_nonoverlapping(
+                estimate.forecast.as_ptr().cast(),
+                self.forecast.0,
+                self.forecast.1,
+            );
+            ptr::copy_nonoverlapping(
+                estimate.residuals.as_ptr(),
+                self.residuals.0,
+                self.residuals.1,
+            );
+        }
+        0
+    }
+
+    unsafe fn failure(&self, failure: Failure) -> i32 {
+        match failure {
+            Failure::Input(index) => {
+                unsafe { self.error_index.write(index) };
+                1
+            }
+            Failure::Numeric => 2,
+            Failure::Insufficient => 3,
+            Failure::Degenerate => 4,
+            Failure::Convergence => 5,
+            Failure::Unsupported => 6,
+            Failure::Cancelled => 7,
+            Failure::MissingAnchor(index) => {
+                unsafe { self.error_index.write(index) };
+                8
+            }
+        }
+    }
 }
 
 /// Fit header: innovation variance, log likelihood, mean or drift, observed count,
@@ -648,78 +804,25 @@ pub unsafe extern "C" fn arboris_arima_fit(
     error_index: *mut usize,
     check: CancellationCheck,
 ) -> i32 {
-    let trend = match trend {
-        0 => Trend::None,
-        1 => Trend::Mean,
-        2 => Trend::Drift,
-        _ => return 6,
+    let Some(trend) = Trend::from_code(trend) else {
+        return 6;
     };
     if !supported(p, d, q, trend) || count > MAX_OBSERVATIONS {
         return 6;
     }
-    if count == 0
-        || horizon == 0
-        || horizon > MAX_HORIZON
-        || fit_len != FIT_HEADER + p + q
-        || forecasts_len != 2 * horizon
-        || residuals_len != RESIDUAL_LENGTH
-    {
-        return 1;
-    }
-    let [Some(input), Some(fit_region), Some(forecast_region), Some(residual_region), Some(error_region)] = [
-        region(values, count),
-        region(fit, fit_len),
-        region(forecasts, forecasts_len),
-        region(residuals, residuals_len),
-        region(error_index, 1),
-    ] else {
-        return 1;
+    let outputs = FitBuffers {
+        fit: (fit, fit_len),
+        forecast: (forecasts, forecasts_len),
+        residuals: (residuals, residuals_len),
+        error_index,
     };
-    let mut regions = [
-        input,
-        fit_region,
-        forecast_region,
-        residual_region,
-        error_region,
-    ];
-    regions.sort_unstable();
-    if regions.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+    if !outputs.valid(values, count, p + q, horizon) {
         return 1;
     }
     unsafe { error_index.write(usize::MAX) };
     let values = unsafe { slice::from_raw_parts(values, count) };
     match fit_arima(values, p, d, q, trend, horizon, check) {
-        Ok(estimate) => {
-            let header = [
-                estimate.variance,
-                estimate.log_likelihood,
-                estimate.deterministic,
-                estimate.observed as f64,
-                estimate.effective as f64,
-                estimate.iterations as f64,
-            ];
-            unsafe {
-                ptr::copy_nonoverlapping(header.as_ptr(), fit, FIT_HEADER);
-                ptr::copy_nonoverlapping(estimate.ar.as_ptr(), fit.add(FIT_HEADER), p);
-                ptr::copy_nonoverlapping(estimate.ma.as_ptr(), fit.add(FIT_HEADER + p), q);
-                ptr::copy_nonoverlapping(
-                    estimate.forecast.as_ptr().cast(),
-                    forecasts,
-                    forecasts_len,
-                );
-                ptr::copy_nonoverlapping(estimate.residuals.as_ptr(), residuals, residuals_len);
-            }
-            0
-        }
-        Err(Failure::Input(index)) => {
-            unsafe { error_index.write(index) };
-            1
-        }
-        Err(Failure::Numeric) => 2,
-        Err(Failure::Insufficient) => 3,
-        Err(Failure::Degenerate) => 4,
-        Err(Failure::Convergence) => 5,
-        Err(Failure::Unsupported) => 6,
-        Err(Failure::Cancelled) => 7,
+        Ok(estimate) => unsafe { outputs.write(&estimate, p, q, &[]) },
+        Err(failure) => unsafe { outputs.failure(failure) },
     }
 }

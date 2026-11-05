@@ -474,6 +474,19 @@ def test_host_gate_detects_another_driver_and_does_not_exclude_siblings(perf, mo
         perf_host.require_idle()
 
 
+def test_host_does_not_count_scratch_heredoc_text_as_a_running_test(perf, monkeypatch):
+    import os
+    import perf_host
+
+    own, parent = os.getpid(), os.getppid()
+    rows = (f'{own} {parent} python scripts/perf_1m.py\n'
+            f'{parent} 1 shell\n'
+            "900001 1 /bin/zsh -lc cat > local/test-draft.md <<'EOF'\\012import pytest\\012EOF\n"
+            "900002 900001 python -m pytest -q tests/model.py\n")
+    monkeypatch.setattr(perf_host.subprocess, 'check_output', lambda *args, **kwargs: rows)
+    assert perf_host.other_heavy_runs() == ['900002 python -m pytest -q tests/model.py']
+
+
 def test_worker_checks_registered_input_identity_before_starting(perf, tmp_path):
     import perf_1m
     source = tmp_path / 'iv.csv'

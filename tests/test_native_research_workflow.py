@@ -26,6 +26,22 @@ CASES = {
         {"time_col": "t", "outcome": "y"},
         {"ar_order": 0, "differences": 1, "forecast_periods": 4, "holdout_periods": 3},
     ),
+    "time_series.native_sarima": (
+        {"time_col": "t", "outcome": "y"},
+        {"ar_order": 0, "seasonal_differences": 1, "seasonal_period": 4, "forecast_periods": 5, "holdout_periods": 3},
+    ),
+    "time_series.holt_winters_additive": (
+        {"time_col": "t", "outcome": "y"},
+        {"season_period": 3, "alpha": 0.4, "beta": 0.2, "gamma": 0.15, "forecast_periods": 4},
+    ),
+    "time_series.holt_winters_fit_alpha": (
+        {"time_col": "t", "outcome": "y"},
+        {"season_period": 3, "beta": 0.2, "gamma": 0.15, "forecast_periods": 4, "holdout_periods": 3},
+    ),
+    "time_series.native_volatility": (
+        {"time_col": "t", "outcome": "y"},
+        {"family": "gjr_garch_1_1_1", "forecast_periods": 4, "holdout_periods": 20},
+    ),
     "time_series.local_level": (
         {"time_col": "t", "outcome": "y"},
         {"process_variance": 0.1, "observation_variance": 0.5,
@@ -69,6 +85,10 @@ CASES = {
 @pytest.fixture(params=[
     ("time_series.correlogram", "time_series"),
     ("time_series.native_arima", "time_series"),
+    ("time_series.native_sarima", "time_series"),
+    ("time_series.holt_winters_additive", "time_series"),
+    ("time_series.holt_winters_fit_alpha", "time_series"),
+    ("time_series.native_volatility", "time_series"),
     ("time_series.local_level", "time_series"),
     ("time_series.local_level_fit", "time_series"),
     ("prediction.native_ridge", "ridge"),
@@ -77,7 +97,8 @@ CASES = {
     ("quant.replay", "quant_replay"),
     ("quant.replay_tail_risk", "quant_replay"),
     ("quant.rolling_risk", "quant_replay"),
-], ids=["correlogram", "arima", "local_level", "local_level_fit", "ridge", "elastic_net", "logistic",
+], ids=["correlogram", "arima", "sarima", "holt_winters", "holt_winters_fit", "volatility",
+        "local_level", "local_level_fit", "ridge", "elastic_net", "logistic",
         "quant_replay", "tail_risk", "rolling_risk"])
 def native_case(request):
     operation_id, module = request.param
@@ -91,6 +112,21 @@ def native_case(request):
         "start": list(range(12)), "end": list(range(1, 13)),
         "ret": [0.01, -0.005] * 6, "weight": [0.4, 0.5] * 6,
     })
+    if operation_id == "time_series.native_sarima":
+        values = [10., 20., 30., 40., 12., 17., 31., 38., 13., 20., 32., 39., 14.]
+        frame = pd.DataFrame({"t": range(len(values)), "y": values})
+    elif operation_id.startswith("time_series.holt_winters_"):
+        frame["y"] += 0.15 * np.sin(0.7 * frame["t"])
+    elif operation_id == "time_series.native_volatility":
+        rng = np.random.default_rng(401)
+        innovations = rng.standard_normal(800)
+        variance = 1.0
+        observed = np.empty_like(innovations)
+        for index, innovation in enumerate(innovations):
+            shock = innovation * np.sqrt(variance)
+            observed[index] = shock
+            variance = 0.05 + (0.07 + 0.14 * (shock < 0)) * shock**2 + 0.78 * variance
+        frame = pd.DataFrame({"t": range(len(observed)), "y": observed})
     return operation_id, frame, {"input_mode": "frame", "column_bindings": bindings, "options": options}
 
 
@@ -138,6 +174,10 @@ def test_invalid_native_options_fail_before_execution(operation_id, field, value
     ("time_series.native_arima", 4, {"holdout_periods": 0, "differences": 0, "deterministic": "drift"}, "drift"),
     ("time_series.native_arima", 4, {"holdout_periods": 3}, "training"),
     ("time_series.native_arima", 4, {"ar_order": 5, "ma_order": 2}, "combined"),
+    ("time_series.native_sarima", 4, {"holdout_periods": 0}, "training"),
+    ("time_series.holt_winters_additive", 4, {}, "season"),
+    ("time_series.holt_winters_fit_alpha", 4, {}, "training"),
+    ("time_series.native_volatility", 4, {"holdout_periods": 0}, "training"),
     ("prediction.native_ridge", 4, {"holdout_fraction": 0.75}, "two training rows"),
     ("prediction.native_elastic_net", 4, {"holdout_fraction": 0.75}, "two training rows"),
     ("quant.replay", 0, {}, "Replay requires a table with 1 to"),
@@ -292,6 +332,23 @@ def test_manual_confirmation_publishes_an_exact_download_and_agent_readable_line
         assert saved["local_detail"]["forecast"]["mean"] == [7.5] * 4
         assert saved["local_detail"]["holdout_forecast"]["mean"] == [6.0] * 3
         assert saved["local_detail"]["forecast"]["upper"][-1] > saved["local_detail"]["forecast"]["upper"][0]
+    if operation_id == "time_series.native_sarima":
+        assert saved["result"]["policy"]["seasonal_order"] == [0, 1, 0, 4]
+        assert saved["local_detail"]["forecast"]["mean"][:4] == pytest.approx([20, 32, 39, 14])
+        holdout = saved["result"]["holdout"]
+        assert holdout["training_steps"] == 10
+        assert holdout["metrics"]["naive_mae"] == 1
+        assert holdout["metrics"]["mae"] == pytest.approx(1)
+    if operation_id == "time_series.holt_winters_fit_alpha":
+        assert saved["result"]["estimation"]["training_steps"] == 9
+        assert saved["local_detail"]["holdout_forecast"]["time"] == [9, 10, 11]
+        assert len(saved["local_detail"]["alpha_grid_sse"]) == 20
+        assert saved["result"]["parameters"]["alpha"] == (np.argmin(saved["local_detail"]["alpha_grid_sse"]) + 1) / 20
+    if operation_id == "time_series.native_volatility":
+        assert saved["result"]["policy"]["family"] == "gjr_garch_1_1_1"
+        assert saved["result"]["fit"]["n_observed"] == 780
+        assert all(variance > 0 for variance in saved["local_detail"]["variance_forecast"]["variance"])
+        assert "mean" not in saved["result"]["forecast"]["first"]
     if operation_id == "prediction.native_logistic":
         assert saved["result"]["split"]["test_rows"] == 3
         assert 0 < saved["result"]["prevalence_baseline"]["probability"] < 1

@@ -86,6 +86,31 @@ def test_frequency_review_rejects_observation_rows_and_oversize_packets():
     assert 'individual record' not in json.dumps(summary)
 
 
+@pytest.mark.parametrize('columns,invalid,complete', [(30, False, True), (64, False, True), (65, False, False), (3, True, False)])
+def test_native_prediction_review_keeps_full_bounded_scalar_coefficients(columns, invalid, complete):
+    from workbench.agent.context_tools_support.summaries_public import _public_operation_artifact_result
+    from workbench.agent.research_review import _computed_summary
+
+    coefficients = {f'x{i}': i / 64 for i in range(columns)}
+    if invalid:
+        coefficients['x0'] = True
+    result = {
+        'operation_id': 'prediction.native_logistic', 'coefficients': coefficients,
+        'n_rows': 200, 'assumptions': ['held-out scores'],
+        'metrics': {'log_loss': 0.45, 'roc_auc': 0.7},
+        'split': {'train_rows': 150, 'test_rows': 50},
+        'native_build': {'build_identity_sha256': 'a' * 64}, 'prevalence_baseline': {'log_loss': 0.66},
+    }
+    payload = {'schema_version': 'workbench.workflow.capability/v1', 'result': result,
+               'local_detail': {'private_fixture': ['private value']}}
+    ordinary, _ = _public_operation_artifact_result('workflow_capability_result', payload)
+    summary, valid = _computed_summary(payload)
+    assert len(ordinary['coefficients']) <= 12
+    assert valid is complete and 'private value' not in json.dumps(summary)
+    if complete:
+        assert summary['result']['coefficients'] == coefficients
+
+
 def test_oversize_review_context_is_marked_incomplete(tmp_path, monkeypatch):
     from tests.test_agent_completion import artifact
     from workbench.agent.plans import Plan

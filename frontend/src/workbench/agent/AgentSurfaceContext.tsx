@@ -5,7 +5,7 @@ import { useLineage } from "../../lineage/LineageContext";
 import { buildAskAIContextPacket } from "../../lineage/detail/sections/askAiContextPacket";
 import { resolveNodeOperationContext } from "../../lineage/api/nodeOperationContext";
 import { focusFromWorkbench, resolveFocus } from "./focus";
-import { detectLlmProviderModels, fetchLlmConfig, fetchLlmProviders, updateLlmProvider } from "../../llm/llmApi";
+import { fetchLlmConfig, fetchLlmProviders, updateLlmProvider } from "../../llm/llmApi";
 import type { LlmConfigInfo, LlmProvider } from "../../llm/llmTypes";
 import { useForest } from "../ForestContext";
 import { useWorkbench } from "../WorkbenchStateProvider";
@@ -515,27 +515,6 @@ export function AgentSurfaceProvider({
       });
     return () => { cancelled = true; };
   }, [projectRoot]);
-
-  // v1.9.1: what the active provider's model list reports (window, thinking efforts,
-  // image input) updates its configured models, once per provider per page; a
-  // provider that reports nothing, or a failure, leaves them as they are.
-  const detectedProviders = useRef(new Set<string>());
-  useEffect(() => {
-    const providerId = llmConfig?.provider_id;
-    if (!providerId || detectedProviders.current.has(providerId)) return;
-    detectedProviders.current.add(providerId);
-    let cancelled = false;
-    Promise.resolve()
-      .then(() => detectLlmProviderModels(providerId))
-      .then(async (updated) => {
-        const refreshed = await fetchLlmConfig();
-        if (cancelled || !updated?.id) return;
-        setProviders((current) => current.map((provider) => provider.id === updated.id ? updated : provider));
-        if (refreshed && typeof refreshed === "object") setLlmConfig(refreshed);
-      })
-      .catch(() => undefined);
-    return () => { cancelled = true; };
-  }, [llmConfig?.provider_id]);
 
   const activeProvider = providers.find((provider) => provider.id === llmConfig?.provider_id);
   const modelOptions = useMemo(() => {

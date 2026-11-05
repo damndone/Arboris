@@ -226,6 +226,12 @@ function mount() {
 }
 
 describe("AgentSurfaceProvider", () => {
+  it("opens a project using saved model metadata without querying the provider's catalog", async () => {
+    await act(async () => { mount(); });
+    expect(mocks.fetchLlmConfig).toHaveBeenCalled();
+    expect(mocks.detectLlmProviderModels).not.toHaveBeenCalled();
+  });
+
   afterEach(() => vi.mocked(window.confirm).mockRestore());
   beforeEach(() => {
     vi.spyOn(window, "confirm").mockReturnValue(true);

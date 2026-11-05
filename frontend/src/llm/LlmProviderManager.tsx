@@ -7,6 +7,7 @@ import { AgentInstructionsPanel } from "../workbench/AgentInstructionsPanel";
 import {
   activateLlmProvider,
   deleteLlmProvider,
+  detectLlmProviderModels,
   fetchLlmProviders,
   probeLlmProvider,
   refreshLlmProviderModels,
@@ -132,16 +133,16 @@ export function LlmProviderManager({ onBack, projectRoot }: LlmProviderManagerPr
     }
   }
 
-  async function refreshModels(providerId: string) {
+  async function refreshModels(providerId: string, capabilitiesOnly = false) {
     setBusyId(providerId);
     setError(null);
     setStatus(null);
     try {
-      const updated = await refreshLlmProviderModels(providerId);
+      const updated = await (capabilitiesOnly ? detectLlmProviderModels : refreshLlmProviderModels)(providerId);
       setProviders((current) => current.map((provider) => (
         provider.id === updated.id ? updated : provider
       )));
-      setStatus(`${updated.name} models refreshed`);
+      setStatus(capabilitiesOnly ? `${updated.name} model capabilities checked` : `${updated.name} models refreshed`);
     } catch (requestError) {
       setError(errorMessage(requestError));
     } finally {
@@ -314,6 +315,10 @@ export function LlmProviderManager({ onBack, projectRoot }: LlmProviderManagerPr
                 {isActive && <button type="button" data-testid={`llm-provider-activate-${provider.id}`} disabled style={buttonStyle}>Active</button>}
                 <button type="button" onClick={() => void probe(provider.id)} disabled={probeState === "loading"} style={buttonStyle}>Test connection</button>
                 <button type="button" data-testid={`llm-provider-refresh-models-${provider.id}`} onClick={() => void refreshModels(provider.id)} disabled={busyId === provider.id} style={buttonStyle}>Refresh models</button>
+                <button type="button" data-testid={`llm-provider-detect-models-${provider.id}`}
+                  title="Check provider-reported context limits, reasoning options, and vision for the mapped models"
+                  onClick={() => void refreshModels(provider.id, true)} disabled={busyId === provider.id}
+                  style={buttonStyle}>Detect capabilities</button>
                 <button type="button" data-testid={`llm-provider-edit-${provider.id}`} onClick={() => setEditingProvider(provider)} style={buttonStyle}>Edit</button>
                 <button type="button" data-testid={`llm-provider-configure-${provider.id}`} onClick={() => setEditingProvider(provider)} style={buttonStyle}>Configure</button>
                 <button type="button" data-testid={`llm-provider-copy-${provider.id}`} onClick={() => copy(provider)} style={buttonStyle}>Copy</button>

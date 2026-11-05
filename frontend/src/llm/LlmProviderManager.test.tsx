@@ -5,6 +5,7 @@ import {
   activateLlmProvider,
   createLlmProvider,
   deleteLlmProvider,
+  detectLlmProviderModels,
   fetchLlmProviders,
   probeLlmProvider,
   refreshLlmProviderModels,
@@ -21,6 +22,7 @@ vi.mock("./llmApi", () => ({
   activateLlmProvider: vi.fn(),
   createLlmProvider: vi.fn(),
   deleteLlmProvider: vi.fn(),
+  detectLlmProviderModels: vi.fn(),
   fetchLlmProviders: vi.fn(),
   probeLlmProvider: vi.fn(),
   refreshLlmProviderModels: vi.fn(),
@@ -89,6 +91,24 @@ const response = (active_provider_id: string | null = "deepseek"): LlmProvidersR
 });
 
 describe("LlmProviderManager", () => {
+  it("detects capabilities on demand and leaves the mapped model list intact", async () => {
+    vi.mocked(detectLlmProviderModels).mockResolvedValue({
+      ...providers[0],
+      models: providers[0].models.map((model, index) => index === 0
+        ? { ...model, context_window_tokens: 256000 } : model),
+    });
+    render(<LlmProviderManager onBack={vi.fn()} />);
+    const card = await screen.findByRole("group", { name: "Mapped models for DeepSeek" });
+    expect(detectLlmProviderModels).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("llm-provider-detect-models-deepseek"));
+    expect(await screen.findByText("DeepSeek model capabilities checked")).toBeVisible();
+    expect(detectLlmProviderModels).toHaveBeenCalledWith("deepseek");
+    expect(within(card).getByRole("button", { name: "Use model DeepSeek Chat" }))
+      .toHaveAttribute("title", expect.stringContaining("256,000 tokens"));
+    expect(within(card).getAllByRole("button")).toHaveLength(3);
+    expect(refreshLlmProviderModels).not.toHaveBeenCalled();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(fetchLlmProviders).mockResolvedValue(response());

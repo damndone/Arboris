@@ -45,7 +45,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `test.rank_correlations` | Spearman and Kendall rank correlation, for monotonic association that is not linear. |
 | `test.t_tests` | Welch two-sample t-test of a numeric outcome across a binary group. Two paired measurements are test.evidence with options.paired_columns. |
 
-## Statistical packs (72)
+## Statistical packs (76)
 
 | Id | What it does |
 |---|---|
@@ -112,11 +112,15 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `time_series.cointegration` | Time series method (typed adapter). |
 | `time_series.correlogram` | Inspect native sample autocorrelation and partial autocorrelation before choosing lag orders. |
 | `time_series.granger` | Time series method (typed adapter). |
+| `time_series.holt_winters_additive` | Forecast a regular seasonal series with additive Holt-Winters at supplied smoothing parameters. |
+| `time_series.holt_winters_fit_alpha` | Select additive Holt-Winters level smoothing on the training prefix, then score the untouched holdout. |
 | `time_series.irf` | Time series method (typed adapter). |
 | `time_series.kpss` | Time series method (typed adapter). |
 | `time_series.local_level` | Filter a regular series and forecast with a Rust local-level Gaussian model. |
 | `time_series.local_level_fit` | Estimate the common noise scale of a local-level Gaussian model in Rust at a declared Q/R ratio. |
 | `time_series.native_arima` | Fit a nonseasonal Gaussian AR, MA, ARMA or ARIMA and check forecasts against an optional held-out suffix. |
+| `time_series.native_sarima` | Fit a Gaussian multiplicative seasonal ARIMA with residual checks and an optional fixed-origin holdout. |
+| `time_series.native_volatility` | Fit ARCH(1), GARCH(1,1), or GJR-GARCH(1,1,1) and forecast conditional innovation variance. |
 | `time_series.pacf` | Time series method (typed adapter). |
 | `time_series.var` | Time series method (typed adapter). |
 | `time_series.vecm` | Time series method (typed adapter). |

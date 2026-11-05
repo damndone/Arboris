@@ -6,7 +6,9 @@ use std::slice;
 
 mod arima;
 mod correlogram;
+mod ets;
 mod scale_fit;
+mod volatility;
 
 const ROW_WIDTH: usize = 7;
 const MAX_OBSERVATIONS: usize = 100_000;

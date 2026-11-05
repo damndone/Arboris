@@ -145,6 +145,20 @@ function Correlogram({ value }: { value: { [key: string]: Json } }) {
   </section>;
 }
 
+function VarianceForecast({ value, title }: { value: Json; title: string }) {
+  if (!isRecord(value)) return null;
+  const { time, variance } = value;
+  if (!numberArray(variance) || !Array.isArray(time) || time.length !== variance.length) return null;
+  const rows = variance.map((estimate, index) => ({ time: time[index], variance: estimate }));
+  return <section>
+    <h4>{title}</h4>
+    <ResearchCurve title={title} xLabel="Forecast period" yLabel="Variance (squared input units)"
+      points={rows.map((row, index) => ({ position: index + 1, time: chartTime(row.time), value: row.variance }))}
+      formatValue={chartNumber} />
+    <Table rows={rows} />
+  </section>;
+}
+
 function DeferredDetails({ title, children }: { title: string; children: () => ReactNode }) {
   const [open, setOpen] = useState(false);
   return <details className="op-result__raw" onToggle={event => setOpen(event.currentTarget.open)}>
@@ -155,6 +169,7 @@ function DeferredDetails({ title, children }: { title: string; children: () => R
 
 function LocalDetail({ value, result }: { value: { [key: string]: Json }; result: Json }) {
   const { forecast, holdout_forecast, holdout_origin_time, series, trace, latest_covariance, split_times, prediction_basis } = value;
+  const alphaGrid = value.alpha_grid_sse;
   const rows = series && isRecord(series) && Array.isArray(series.rows) ? series.rows.filter(isRecord) : [];
   const equity = rows.map(row => row.ending_equity);
   const risk = rows.map(row => numberArray(row.volatility) ? Math.max(...row.volatility) : null);
@@ -189,6 +204,13 @@ function LocalDetail({ value, result }: { value: { [key: string]: Json }; result
   return <div className="op-result__details">
     {isRecord(value.correlogram) && <Correlogram value={value.correlogram} />}
     {forecast && <Forecast value={forecast} title="Future forecast" bandLabel={bandLabel} />}
+    {value.variance_forecast && <VarianceForecast value={value.variance_forecast} title="Conditional variance forecast" />}
+    {value.holdout_variance && <DeferredDetails title="Holdout variance">
+      {() => <>
+        {holdout_origin_time != null && <p>Training cutoff {formatScalar(holdout_origin_time)}</p>}
+        <VarianceForecast value={value.holdout_variance} title="One-step holdout variance" />
+      </>}
+    </DeferredDetails>}
     {holdout_forecast && <DeferredDetails title="Holdout forecast">
       {() => <>
         {holdout_origin_time != null && <p>Training cutoff {formatScalar(holdout_origin_time)}</p>}
@@ -197,6 +219,9 @@ function LocalDetail({ value, result }: { value: { [key: string]: Json }; result
     </DeferredDetails>}
     {trace && isRecord(trace) && <DeferredDetails title="Filter diagnostics">
       {() => <Value value={trace} depth={0} />}
+    </DeferredDetails>}
+    {numberArray(alphaGrid) && <DeferredDetails title="Training alpha search">
+      {() => <Table rows={alphaGrid.map((sse, index) => ({ alpha: (index + 1) / 20, "Training SSE": sse }))} />}
     </DeferredDetails>}
     {Array.isArray(value.innovation_lag_correlations) && <DeferredDetails title="Innovation diagnostics">
       {() => <>
@@ -259,15 +284,41 @@ function researchSummary(result: { [key: string]: Json }): Json | null {
   if (operation_id === "time_series.correlogram" && isRecord(metrics)) {
     return { observations: result.n_observations, ...metrics };
   }
-  if (operation_id === "time_series.native_arima" && isRecord(fit) && isRecord(forecast) && isRecord(policy)) {
+  if ((operation_id === "time_series.native_arima" || operation_id === "time_series.native_sarima")
+      && isRecord(fit) && isRecord(forecast) && isRecord(policy)) {
     return {
       order: policy.order,
+      ...(policy.seasonal_order ? { seasonal_order: policy.seasonal_order } : {}),
       observed_periods: fit.n_observed,
       effective_observations: fit.n_effective,
       forecast_periods: forecast.steps,
       AIC: fit.aic,
       BIC: fit.bic,
       interval_basis: "Gaussian prediction intervals condition on the fit and exclude parameter uncertainty.",
+      holdout_errors: isRecord(holdout) ? holdout.metrics : null,
+    };
+  }
+  if (operation_id.startsWith("time_series.holt_winters_") && isRecord(fit) && isRecord(forecast) && isRecord(policy)
+      && isRecord(result.estimation) && isRecord(result.parameters)) {
+    const { alpha, beta, gamma } = result.parameters;
+    const estimated = result.estimation.method === "training_prefix_alpha_grid";
+    return {
+      season_period: policy.season_period,
+      ...(estimated ? { selected_alpha: alpha, training_periods: result.estimation.training_steps,
+        training_SSE: result.estimation.training_sse } : { alpha }),
+      beta, gamma,
+      observed_periods: fit.n_observed,
+      forecast_periods: forecast.steps,
+      holdout_errors: isRecord(holdout) ? holdout.metrics : null,
+    };
+  }
+  if (operation_id === "time_series.native_volatility" && isRecord(fit) && isRecord(forecast) && isRecord(policy)) {
+    return {
+      model: policy.family,
+      training_periods: fit.n_observed,
+      forecast_periods: forecast.steps,
+      persistence: fit.persistence,
+      active_bounds: fit.active_bounds,
       holdout_errors: isRecord(holdout) ? holdout.metrics : null,
     };
   }
@@ -340,10 +391,7 @@ export function ResultValue({ value }: { value: unknown }) {
           <Value value={provenance} depth={1} />
         </details>
       )}
-      <details className="op-result__raw">
-        <summary>Exact JSON</summary>
-        <pre>{JSON.stringify(value, null, 2)}</pre>
-      </details>
+      <DeferredDetails title="Exact JSON">{() => <pre>{JSON.stringify(value, null, 2)}</pre>}</DeferredDetails>
     </div>
   );
 }

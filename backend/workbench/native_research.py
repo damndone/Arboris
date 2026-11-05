@@ -23,6 +23,7 @@ class NativeResearchOperation:
     options: dict[str, dict[str, Any]]
     assumptions: tuple[str, ...]
     optional_bindings: tuple[str, ...] = ()
+    adapter: str | None = None
 
     def schema(self) -> dict[str, Any]:
         return deepcopy({
@@ -60,6 +61,18 @@ _FORECAST_OPTIONS = {
     "confidence_level": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, "default": 0.95,
                          "title": "Predictive interval level"},
 }
+_HOLT_WINTERS_OPTIONS = {
+    "season_period": {"type": "integer", "minimum": 2, "maximum": 366, "title": "Season length (periods)"},
+    "beta": {"type": "number", "minimum": 0, "maximum": 1, "title": "Trend smoothing (beta)"},
+    "gamma": {"type": "number", "minimum": 0, "maximum": 1, "title": "Seasonal smoothing (gamma)"},
+    "forecast_periods": _FORECAST_OPTIONS["forecast_periods"],
+    "confidence_level": _FORECAST_OPTIONS["confidence_level"],
+}
+_HOLT_WINTERS_ASSUMPTIONS = (
+    "Complete regular time grid with at least three full seasonal cycles.",
+    "Additive trend and seasonality, with two warmup seasons and no damping.",
+    "Normal prediction intervals use centered one-step innovation variance and condition on fitted states and smoothing.",
+)
 _PREDICTOR_BINDINGS = {
     "outcome": _column("Outcome"), "predictors": _columns("Predictors", 512),
     "time_col": _column("Time (optional)"),
@@ -119,6 +132,66 @@ NATIVE_RESEARCH_OPERATIONS = {
             "Prediction intervals condition on fitted parameters.",
             "The holdout uses a fit to the training prefix; future forecasts use the full series.",
             "Paired correlations of standardized innovations are descriptive residual checks.",
+        ),
+    ),
+    "time_series.native_sarima": NativeResearchOperation(
+        kind="pack", label="Seasonal ARIMA forecast (Rust)", module="time_series", runner="run_sarima",
+        summary="Fit a Gaussian multiplicative seasonal ARIMA with residual checks and an optional fixed-origin holdout.",
+        bindings=_TIME_BINDINGS,
+        options={
+            "ar_order": {"type": "integer", "minimum": 0, "maximum": 3, "default": 1, "title": "AR order (p)"},
+            "differences": {"type": "integer", "minimum": 0, "maximum": 2, "default": 0, "title": "Differences (d)"},
+            "ma_order": {"type": "integer", "minimum": 0, "maximum": 3, "default": 0, "title": "MA order (q)"},
+            "seasonal_ar_order": {"type": "integer", "minimum": 0, "maximum": 1, "default": 0, "title": "Seasonal AR order (P)"},
+            "seasonal_differences": {"type": "integer", "minimum": 0, "maximum": 1, "default": 1, "title": "Seasonal differences (D)"},
+            "seasonal_ma_order": {"type": "integer", "minimum": 0, "maximum": 1, "default": 0, "title": "Seasonal MA order (Q)"},
+            "seasonal_period": {"type": "integer", "minimum": 2, "maximum": 12, "title": "Season length (periods)"},
+            "deterministic": {"type": "string", "enum": ["none", "mean", "drift"], "default": "none",
+                              "title": "Deterministic term (mean for d+D=0, drift for d+D=1)"},
+            **_FORECAST_OPTIONS,
+        },
+        assumptions=(
+            "Regular ordered time. Seasonal differencing requires a complete initial block of d + D × season length rows.",
+            "The Gaussian likelihood uses stationary AR and invertible MA factors. Combined dynamic order is at most four.",
+            "Prediction intervals condition on fitted parameters.",
+            "The holdout uses training data only and compares against the last observed training value for each seasonal phase.",
+            "Paired correlations of standardized innovations are descriptive residual checks.",
+        ),
+    ),
+    "time_series.holt_winters_additive": NativeResearchOperation(
+        kind="pack", label="Additive Holt-Winters (Rust)", module="time_series", adapter="time_series_ets",
+        runner="run_holt_winters", bindings=_TIME_BINDINGS,
+        summary="Forecast a regular seasonal series with additive Holt-Winters at supplied smoothing parameters.",
+        options={**_HOLT_WINTERS_OPTIONS,
+                 "alpha": {"type": "number", "exclusiveMinimum": 0, "maximum": 1, "title": "Level smoothing (alpha)"}},
+        assumptions=_HOLT_WINTERS_ASSUMPTIONS,
+    ),
+    "time_series.holt_winters_fit_alpha": NativeResearchOperation(
+        kind="pack", label="Holt-Winters with holdout (Rust)", module="time_series", adapter="time_series_ets",
+        runner="run_holt_winters_fit_alpha", bindings=_TIME_BINDINGS,
+        summary="Select additive Holt-Winters level smoothing on the training prefix, then score the untouched holdout.",
+        options={**_HOLT_WINTERS_OPTIONS, "holdout_periods": {
+            "type": "integer", "minimum": 1, "maximum": 200, "title": "Holdout periods",
+        }},
+        assumptions=(*_HOLT_WINTERS_ASSUMPTIONS,
+                     "Alpha minimizes training SSE over 0.05 through 1.00 in increments of 0.05; beta and gamma are fixed.",
+                     "Future forecasts update states with the observed suffix at the selected alpha, without retuning it."),
+    ),
+    "time_series.native_volatility": NativeResearchOperation(
+        kind="pack", label="ARCH and GARCH volatility (Rust)", module="time_series", adapter="volatility",
+        runner="run_volatility", bindings={"time_col": _column("Time"), "outcome": _column("Zero-mean returns or residuals")},
+        summary="Fit ARCH(1), GARCH(1,1), or GJR-GARCH(1,1,1) and forecast conditional innovation variance.",
+        options={
+            "family": {"type": "string", "enum": ["arch_1", "garch_1_1", "gjr_garch_1_1_1"],
+                       "default": "garch_1_1", "title": "Volatility model"},
+            "forecast_periods": _FORECAST_OPTIONS["forecast_periods"],
+            "holdout_periods": _FORECAST_OPTIONS["holdout_periods"],
+        },
+        assumptions=(
+            "Complete regular return or residual series with mean fixed at zero.",
+            "Conditional Gaussian maximum likelihood with constrained persistence. Active boundaries are reported.",
+            "Holdout forecasts are one-step ahead and update with the previous observed shock using training-only parameters.",
+            "Future values are conditional variances in squared input units.",
         ),
     ),
     "time_series.local_level": NativeResearchOperation(
@@ -272,6 +345,20 @@ def validate_native_research_size(operation_id: str, spec: Mapping[str, Any], ro
 
         names = ("ar_order", "differences", "ma_order", "deterministic", "holdout_periods")
         validate_arima_size(rows, *(options.get(name, declaration.options[name]["default"]) for name in names))
+    elif operation_id == "time_series.native_sarima":
+        from .native_time_series import validate_sarima_size
+
+        names = ("ar_order", "differences", "ma_order", "seasonal_ar_order", "seasonal_differences",
+                 "seasonal_ma_order", "seasonal_period", "deterministic", "holdout_periods")
+        validate_sarima_size(rows, *(options.get(name, declaration.options[name].get("default")) for name in names))
+    elif operation_id in {"time_series.holt_winters_additive", "time_series.holt_winters_fit_alpha"}:
+        from .native_time_series_ets import validate_holt_winters_size
+
+        validate_holt_winters_size(rows, options["season_period"], options.get("holdout_periods", 0))
+    elif operation_id == "time_series.native_volatility":
+        from .native_volatility import validate_volatility_size
+
+        validate_volatility_size(rows, options.get("holdout_periods", declaration.options["holdout_periods"]["default"]))
     elif declaration.module == "time_series":
         from .native_time_series import validate_local_level_holdout, validate_local_level_rows
 
@@ -310,7 +397,7 @@ def compute_native_research(frame, request):
     operation_id = request["operation_id"]
     declaration = NATIVE_RESEARCH_OPERATIONS[operation_id]
     bindings = request["column_bindings"]
-    run = getattr(import_module(f".native_{declaration.module}", __package__), declaration.runner)
+    run = getattr(import_module(f".native_{declaration.adapter or declaration.module}", __package__), declaration.runner)
     check_cancellation()
     result = run(frame, **bindings, **request["options"])
     check_cancellation()
@@ -322,8 +409,10 @@ def compute_native_research(frame, request):
     elif declaration.module == "time_series":
         fit = dict(result["fit"])
         forecast = result["forecast"]
-        local = {"forecast": forecast}
-        if operation_id == "time_series.native_arima":
+        variance_only = operation_id == "time_series.native_volatility"
+        forecast_key = "variance_forecast" if variance_only else "forecast"
+        local = {forecast_key: forecast}
+        if operation_id in {"time_series.native_arima", "time_series.native_sarima"}:
             diagnostics = fit["diagnostics"]
             local["innovation_lag_correlations"] = diagnostics["paired_lag_correlations"]
             fit["diagnostics"] = {
@@ -331,19 +420,22 @@ def compute_native_research(frame, request):
                 "standardized_innovation_rms": diagnostics["standardized_innovation_rms"],
                 "lag_one": local["innovation_lag_correlations"][0],
             }
-        else:
+        elif not variance_only:
             local["trace"] = fit.pop("trace")
+        if operation_id == "time_series.holt_winters_fit_alpha":
+            local["alpha_grid_sse"] = result["estimation"].pop("alpha_grid_sse")
         holdout = result["holdout"]
         if holdout is not None:
-            local["holdout_forecast"] = holdout["forecast"]
+            local["holdout_variance" if variance_only else "holdout_forecast"] = holdout["forecast"]
             local["holdout_origin_time"] = holdout["origin_time"]
             holdout = {key: value for key, value in holdout.items() if key not in {"forecast", "origin_time"}}
+        fields = ("variance",) if variance_only else ("mean", "lower", "upper")
         result = {
             **result, "fit": fit, "holdout": holdout,
             "forecast": {
                 "steps": request["options"]["forecast_periods"],
-                "first": {key: forecast[key][0] for key in ("mean", "lower", "upper")},
-                "last": {key: forecast[key][-1] for key in ("mean", "lower", "upper")},
+                "first": {key: forecast[key][0] for key in fields},
+                "last": {key: forecast[key][-1] for key in fields},
             },
         }
     elif declaration.module == "ridge":

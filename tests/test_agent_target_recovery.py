@@ -253,6 +253,36 @@ def test_target_decision_is_required_after_restart_even_when_the_model_drops_the
     assert len(restarted.proposal_store.latest_revisions_for_session(core.session_id)) == 1
 
 
+def test_target_correction_leaves_unrelated_checkpoints_unparsed(tmp_path, monkeypatch):
+    from workbench.agent import session
+    from workbench.analysis_loop.lifecycle import latest_target_correction
+
+    repository = JsonlSessionRepository(tmp_path / "workbench")
+    repository.create_session("main", chain_id="project", role="main")
+    conflict = repository.append("main", "custom_message", {
+        "message_type": "analysis_target_conflict",
+        "target_conflict": {"source_run_id": "source", "source_node_ref": "model:ols_1",
+                            "requested_result_id": "requested", "primary_result_id": "primary"},
+    })
+    repository.append("main", "turn_state", {"record": "x" * 50_000})
+    repository.append("main", "custom_message", {
+        "message_type": "operation_confirmation",
+        "confirmation": {"actor_type": "user", "target": {"run_id": "source", "node_ref": "model:ols_1"},
+                         "preconditions": {"target_correction": {"entry_ref": f"main:{conflict.entry_id}"}}},
+    })
+    assert latest_target_correction(repository, "main", "source", "model:ols_1")["confirmed"] is True
+    read_payload = session._entry_at
+    seen = []
+
+    def watch_payload(index, position):
+        seen.append(index.meta[position][0])
+        return read_payload(index, position)
+
+    monkeypatch.setattr(session, "_entry_at", watch_payload)
+    assert latest_target_correction(repository, "main", "source", "model:ols_1")["confirmed"] is True
+    assert seen == ["custom_message", "custom_message"]
+
+
 @pytest.mark.parametrize("authority", ["project_rule", "session_grant", "approved_plan"])
 def test_target_decision_uses_the_common_permission_floor(authority):
     from workbench.agent import permissions

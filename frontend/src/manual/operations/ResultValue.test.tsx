@@ -9,7 +9,11 @@ it("reads a saved result as fields and tables, with the exact JSON one click awa
   expect(screen.getByText("12.3457")).toBeInTheDocument();
   expect(screen.getByRole("columnheader", { name: "Level" })).toBeInTheDocument();
   expect(screen.getAllByRole("row")).toHaveLength(3);
-  expect(screen.getByText(/"p_value": 0.000123456/)).not.toBeVisible();
+  expect(screen.queryByText(/"p_value": 0.000123456/)).toBeNull();
+  const exact = screen.getByText("Exact JSON").parentElement as HTMLDetailsElement;
+  exact.open = true;
+  fireEvent(exact, new Event("toggle"));
+  expect(screen.getByText(/"p_value": 0.000123456/)).toBeVisible();
 });
 
 it("formats scalars for reading", () => {
@@ -107,6 +111,39 @@ it("shows the requested prediction level without rounding it to 100%", () => {
     local_detail: { forecast: { time: [1], mean: [2], lower: [0], upper: [4] } },
   }} />);
   expect(screen.getByText("99.99999% prediction interval")).toBeVisible();
+});
+
+it("shows conditional variance in squared input units with the exact date and no mean interval", () => {
+  render(<ResultValue value={{
+    result: {
+      operation_id: "time_series.native_volatility", fit: { n_observed: 300, persistence: 0.83 },
+      forecast: { steps: 2, last: { variance: 0.004 } }, policy: { family: "garch_1_1" },
+      holdout: { metrics: { mean_gaussian_loss: -1.2, variance_mae: 0.003 } },
+    },
+    local_detail: { variance_forecast: { time: ["2027-01-02", "2027-01-03"], variance: [0.003, 0.004] } },
+  }} />);
+  const chart = screen.getByRole("img", { name: "Conditional variance forecast" });
+  expect(within(chart).getByText("Variance (squared input units)")).toBeVisible();
+  fireEvent.keyDown(chart, { key: "End" });
+  expect(screen.getByRole("tooltip")).toHaveTextContent("2027-01-03");
+  expect(screen.getByRole("tooltip")).toHaveTextContent("0.004");
+  expect(screen.getByRole("columnheader", { name: "Variance" })).toBeVisible();
+  expect(screen.queryByText(/prediction interval/i)).toBeNull();
+});
+
+it("presents the selected training alpha and lets the reader inspect each training candidate", () => {
+  render(<ResultValue value={{
+    result: { operation_id: "time_series.holt_winters_fit_alpha", fit: { n_observed: 20 },
+      forecast: { steps: 1 }, policy: { season_period: 4 }, parameters: { alpha: 0.05, beta: 0.2, gamma: 0.1 },
+      estimation: { method: "training_prefix_alpha_grid", training_steps: 16, training_sse: 2.5 } },
+    local_detail: { alpha_grid_sse: [2.5, 3] },
+  }} />);
+  expect(screen.getByText("Selected alpha")).toBeVisible();
+  expect(screen.getByText("Training periods")).toBeVisible();
+  const details = screen.getByText("Training alpha search").parentElement as HTMLDetailsElement;
+  details.open = true;
+  fireEvent(details, new Event("toggle"));
+  expect(screen.getByRole("columnheader", { name: "Training SSE" })).toBeVisible();
 });
 
 it("shows the ACF and PACF by lag with their exact values and no invented significance bands", () => {

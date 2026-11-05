@@ -32,7 +32,7 @@ def other_heavy_runs(ignore_pids=()) -> list[str]:
         descendants.update(children)
     ignored = descendants | {os.getpid(), os.getppid()}
     return [f'{pid} {command}' for pid, _, command in processes
-            if pid not in ignored and any(marker in command for marker in BUSY_MARKERS)]
+            if pid not in ignored and any(marker in command.partition(r'\012')[0] for marker in BUSY_MARKERS)]
 
 
 def require_idle() -> float:

@@ -86,7 +86,7 @@ def _selection_error(source, requested, *, source_identity, active_head):
 def latest_target_correction(repository, session_id: str, run_id: str, node_ref: str):
     """Project the existing session audit and common human confirmations."""
     current = None
-    for entry in repository.get_branch(session_id):
+    for entry in repository.get_branch(session_id, payload_entry_types=frozenset({"custom_message"})):
         payload = entry.payload
         if payload.get("message_type") == "analysis_target_conflict":
             conflict = payload["target_conflict"]
@@ -105,7 +105,7 @@ def latest_target_correction(repository, session_id: str, run_id: str, node_ref:
 
 def _record_target_conflict(repository, session_id, command_id, failure, *, node_ref):
     recovery = failure.details["recovery"]
-    branch = repository.get_branch(session_id)
+    branch = repository.get_branch(session_id, payload_entry_types=frozenset({"message", "custom_message"}))
     anchor = next((f"{entry.session_id}:{entry.entry_id}" for entry in reversed(branch)
                    if entry.payload.get("role") == "user" or entry.payload.get("message_type") == "operation_confirmation"), None)
     conflict = {key: recovery[key] for key in ("source_run_id", "requested_result_id", "primary_result_id")}

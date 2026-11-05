@@ -32,6 +32,18 @@ def correlogram(values, max_lag=1, time=None):
     return native_time_series.run_correlogram(frame, time_col='t', outcome='y', max_lag=max_lag)
 
 
+@pytest.mark.parametrize('dtype,first', [('int64', 2**53), ('uint64', 2**63), ('Int64', -(2**53 + 7))])
+def test_native_time_series_rejects_lossy_integer_observations_before_fitting(native_manifest, dtype, first):
+    values = pd.Series([first + i for i in range(8)], dtype=dtype)
+    frame = pd.DataFrame({'t': range(len(values)), 'y': values})
+    for operation, options in (
+        (native_time_series.run_correlogram, {'max_lag': 2}),
+        (native_time_series.run_arima, {'ar_order': 0, 'differences': 1, 'deterministic': 'drift'}),
+    ):
+        with pytest.raises(TimeSeriesPackError, match='binary64'):
+            operation(frame, time_col='t', outcome='y', **options)
+
+
 def test_correlogram_matches_exact_manual_fixture(native_manifest):
     result = correlogram([1, 2, 4, 5], max_lag=3)
 

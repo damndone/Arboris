@@ -206,6 +206,28 @@ const NATIVE_REPORT_FIELDS = new Map<string, {
   ["time_series.native_arima", {
     label: "ARIMA forecast", fields: LOCAL_LEVEL_REPORT_FIELDS, qualifiers: { interval: "conditional_prediction" },
   }],
+  ["time_series.native_sarima", {
+    label: "Seasonal ARIMA forecast", fields: LOCAL_LEVEL_REPORT_FIELDS, qualifiers: { interval: "conditional_prediction" },
+  }],
+  ["time_series.holt_winters_additive", {
+    label: "Additive Holt-Winters forecast", qualifiers: { interval: "conditional_prediction" },
+    fields: [...LOCAL_LEVEL_REPORT_FIELDS, ["parameters:alpha", "Level smoothing (alpha)"], ["policy:season_period", "Season length"]],
+  }],
+  ["time_series.holt_winters_fit_alpha", {
+    label: "Holt-Winters with holdout", qualifiers: { interval: "conditional_prediction" },
+    fields: [...LOCAL_LEVEL_REPORT_FIELDS, ["parameters:alpha", "Training-selected alpha"], ["estimation:training_steps", "Training periods"]],
+  }],
+  ["time_series.native_volatility", {
+    label: "Conditional variance forecast", qualifiers: { quantity: "conditional_variance", units: "squared_input" },
+    fields: [
+      ["policy:family", "Volatility model"],
+      ["forecast:last:variance", "Conditional variance at horizon"],
+      ["forecast:steps", "Forecast horizon (periods)"],
+      ["fit:persistence", "Estimated variance persistence"],
+      ["holdout:metrics:mean_gaussian_loss", "Holdout mean Gaussian loss"],
+      ["holdout:metrics:variance_mae", "Holdout variance MAE versus squared innovations"],
+    ],
+  }],
   ["time_series.local_level", { label: "Local-level forecast", fields: LOCAL_LEVEL_REPORT_FIELDS }],
   ["time_series.local_level_fit", { label: "Fitted local-level forecast", fields: LOCAL_LEVEL_REPORT_FIELDS }],
   ["quant.replay", {

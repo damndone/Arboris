@@ -1,4 +1,4 @@
-use super::{Coefficients, Failure, Sample, StateSpace, MAX_DYNAMICS, MAX_ORDER};
+use super::{Coefficients, Failure, Sample, StateSpace, MAX_DYNAMICS, MAX_ORDER, MAX_STATE};
 
 const MAX_ITERATIONS: usize = 80;
 const MAX_EVALUATIONS_PER_START: usize = 512;
@@ -7,7 +7,7 @@ const MAX_TRANSFORM: f64 = 3.5;
 const GRADIENT_TOLERANCE: f64 = 1e-7;
 const OBJECTIVE_TIE: f64 = 1e-8;
 
-type Coordinates = [f64; MAX_DYNAMICS];
+pub(super) type Coordinates = [f64; MAX_DYNAMICS];
 
 fn autoregression(coordinates: &[f64]) -> Coefficients {
     let mut coefficients = [0.0; MAX_ORDER];
@@ -22,39 +22,31 @@ fn autoregression(coordinates: &[f64]) -> Coefficients {
     coefficients
 }
 
-fn dynamics(point: &Coordinates, p: usize, q: usize) -> (Coefficients, Coefficients) {
+pub(super) fn dynamics(point: &Coordinates, p: usize, q: usize) -> (Coefficients, Coefficients) {
     (
         autoregression(&point[..p]),
         autoregression(&point[p..p + q]).map(|coefficient| -coefficient),
     )
 }
 
-struct Objective<'a> {
-    sample: &'a Sample,
-    p: usize,
-    q: usize,
+struct Objective<'a, Evaluate> {
+    evaluate: &'a Evaluate,
+    dimension: usize,
     budget: usize,
 }
 
-impl Objective<'_> {
-    fn dimension(&self) -> usize {
-        self.p + self.q
-    }
-
+impl<Evaluate: Fn(&Coordinates) -> Result<f64, Failure>> Objective<'_, Evaluate> {
     fn at(&mut self, point: &Coordinates) -> Result<f64, Failure> {
         if self.budget == 0 {
             return Err(Failure::Convergence);
         }
         self.budget -= 1;
-        let (ar, ma) = dynamics(point, self.p, self.q);
-        let system = StateSpace::new(&ar[..self.p], &ma[..self.q], self.sample.difference);
-        let fit = self.sample.likelihood(&system)?;
-        Ok(0.5 * (fit.variance.ln() + fit.log_determinant / self.sample.effective() as f64))
+        (self.evaluate)(point)
     }
 
     fn gradient(&mut self, point: &Coordinates) -> Result<Coordinates, Failure> {
         let mut result = [0.0; MAX_DYNAMICS];
-        for i in 0..self.dimension() {
+        for i in 0..self.dimension {
             let step = 6e-6 * (1.0 + point[i].abs());
             let mut probe = *point;
             probe[i] += step;
@@ -68,7 +60,7 @@ impl Objective<'_> {
     fn check_curvature(&mut self, point: &Coordinates, value: f64) -> Result<(), Failure> {
         let mut factor = [[0.0; MAX_DYNAMICS]; MAX_DYNAMICS];
         let h = 1e-3;
-        for i in 0..self.dimension() {
+        for i in 0..self.dimension {
             for j in 0..=i {
                 let mut probe = *point;
                 probe[i] += h;
@@ -126,8 +118,11 @@ struct Candidate {
     converged: bool,
 }
 
-fn search(objective: &mut Objective<'_>, start: Coordinates) -> Result<Candidate, Failure> {
-    let order = objective.dimension();
+fn search<Evaluate: Fn(&Coordinates) -> Result<f64, Failure>>(
+    objective: &mut Objective<'_, Evaluate>,
+    start: Coordinates,
+) -> Result<Candidate, Failure> {
+    let order = objective.dimension;
     let mut candidate = Candidate {
         point: start,
         value: objective.at(&start)?,
@@ -240,6 +235,28 @@ pub(super) fn fit(
     let starts = &starts[..if q == 0 { 1 } else { 3 }];
     let width = p.max(q + 1) + sample.difference;
     let work = sample.values.len() * width * width;
+    let (point, iterations) = minimize(starts, dimension, work, |point| {
+        let (ar, ma) = dynamics(point, p, q);
+        sample.objective(&StateSpace::<MAX_STATE>::new(
+            &ar[..p],
+            &ma[..q],
+            sample.difference,
+        ))
+    })?;
+    let (ar, ma) = dynamics(&point, p, q);
+    Ok((ar, ma, iterations))
+}
+
+pub(super) fn enough_budget(work: usize, dimension: usize) -> bool {
+    MAX_LIKELIHOOD_WORK / work >= (2 * dimension + 1) * 18 + 2 * dimension * dimension
+}
+
+pub(super) fn minimize(
+    starts: &[Coordinates],
+    dimension: usize,
+    work: usize,
+    evaluate: impl Fn(&Coordinates) -> Result<f64, Failure>,
+) -> Result<(Coordinates, usize), Failure> {
     let curvature_cost = 2 * dimension * dimension;
     let mut remaining = (MAX_LIKELIHOOD_WORK / work).saturating_sub(curvature_cost);
     let mut candidates = [None; 3];
@@ -255,9 +272,8 @@ pub(super) fn fit(
             break;
         }
         let mut objective = Objective {
-            sample,
-            p,
-            q,
+            evaluate: &evaluate,
+            dimension,
             budget,
         };
         match search(&mut objective, point) {
@@ -293,12 +309,10 @@ pub(super) fn fit(
         }
     }
     let mut objective = Objective {
-        sample,
-        p,
-        q,
+        evaluate: &evaluate,
+        dimension,
         budget: curvature_cost,
     };
     objective.check_curvature(&best.point, best.value)?;
-    let (ar, ma) = dynamics(&best.point, p, q);
-    Ok((ar, ma, best.iterations))
+    Ok((best.point, best.iterations))
 }

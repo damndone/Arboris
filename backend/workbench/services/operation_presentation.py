@@ -142,6 +142,10 @@ PRESENTATION: Mapping[str, Presentation] = {
     "time_series.local_level_fit": P("time_series", "Local-level fit · Rust", "Fit the noise scale from training data with a declared variance ratio."),
     "time_series.correlogram": P("time_series", "ACF and PACF · Rust", "Inspect lag correlations together on an ordered regular series."),
     "time_series.native_arima": P("time_series", "ARIMA forecast · Rust", "Fit AR, MA, ARMA or ARIMA with residual diagnostics and an optional holdout."),
+    "time_series.native_sarima": P("time_series", "Seasonal ARIMA forecast · Rust", "Model regular seasonal dynamics and compare held-out forecasts with a seasonal baseline."),
+    "time_series.holt_winters_additive": P("time_series", "Additive Holt-Winters · Rust", "Forecast level, trend, and additive seasonality with supplied smoothing."),
+    "time_series.holt_winters_fit_alpha": P("time_series", "Holt-Winters with holdout · Rust", "Select level smoothing using training errors and evaluate on a reserved suffix."),
+    "time_series.native_volatility": P("time_series", "ARCH and GARCH volatility · Rust", "Fit conditional variance, with asymmetric GJR-GARCH available."),
     # Causal designs
     "treatment_effects.estimate": P("causal", "Treatment effect", "ATE, ATT or ATC adjusted for covariates; not an OLS coefficient when effects vary."),
     "matching.att": P("causal", "Propensity-score matching", "Average effect on the treated by nearest-neighbour matching."),
