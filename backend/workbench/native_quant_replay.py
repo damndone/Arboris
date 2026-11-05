@@ -1,4 +1,4 @@
-"""Verified native portfolio replay and rolling risk for offline research."""
+"""Verified native portfolio replay, rolling risk, and historical tail risk."""
 from __future__ import annotations
 
 import ctypes
@@ -24,6 +24,7 @@ MAX_PERIODS = 10_000
 MAX_ASSETS = 32
 MAX_SERIES_POINTS = 256
 MAX_RISK_WINDOW = 2048
+_BASIS_POINTS = 10_000
 _MAX_NAME_BYTES = 256
 _ISO_TIMESTAMP_LENGTH = 64
 _SUBNANOSECOND = re.compile(r"[.,][0-9]{10}")
@@ -78,6 +79,10 @@ def _open(path: Path):
         _SIZE, _SIZE, _SIZE, _I64, _SIZE, _DOUBLE, _SIZE, _DOUBLE, _SIZE, ctypes.POINTER(_SIZE),
     ]
     library.arboris_quant_risk.restype = ctypes.c_int32
+    library.arboris_quant_tail_risk.argtypes = [
+        _SIZE, _SIZE, _SIZE, _DOUBLE, _SIZE, _DOUBLE, _SIZE, ctypes.POINTER(_SIZE),
+    ]
+    library.arboris_quant_tail_risk.restype = ctypes.c_int32
     return library
 
 
@@ -326,12 +331,21 @@ def validate_replay_rows(rows: int) -> None:
         raise _invalid(f"Replay requires a table with 1 to {MAX_PERIODS} periods.")
 
 
-def run_replay(
+_REPLAY_ASSUMPTIONS = {
+    "scope": "offline_simulation", "interval_policy": "contiguous",
+    "timestamp_evidence": "supplied_values_order_only", "source_vintage_verified": False,
+    "naive_datetime_timezone": "UTC", "fill_model": "full_simulated_fill_at_execution",
+    "initial_positions": "all_cash", "cash_return": 0.0, "return_type": "simple_total_return",
+    "fee_model": "one_way_bps_on_absolute_traded_notional",
+    "exposure_basis": "post_fee_risky_value_fraction", "drawdown_basis": "initial_and_period_end_equity",
+}
+
+
+def _verified_replay(
     frame: pd.DataFrame, *, signal_time_col: str, execution_time_col: str, end_time_col: str,
     return_columns: list[str] | tuple[str, ...], weight_columns: list[str] | tuple[str, ...],
     transaction_cost_bps: float, initial_equity: float,
-) -> dict[str, Any]:
-    """Replay supplied holdings targets with explicit fees and timing, offline."""
+):
     validate_replay_rows(len(frame) if isinstance(frame, pd.DataFrame) else 0)
     if (not isinstance(return_columns, (list, tuple)) or not isinstance(weight_columns, (list, tuple))
             or len(return_columns) != len(weight_columns) or not 1 <= len(return_columns) <= MAX_ASSETS):
@@ -352,24 +366,148 @@ def run_replay(
     library, receipt = _loaded()
     output = _native_call(library, times, returns, weights, fee_rate, equity)
     _verify_accounting(output, returns, weights, fee_rate, equity)
-    metrics, series = _summarize(output, times, clock)
+    inputs = {
+        "signal_time_col": signal_time_col, "execution_time_col": execution_time_col, "end_time_col": end_time_col,
+        "return_columns": list(returns_names), "weight_columns": list(weight_names),
+        "transaction_cost_bps": bps, "initial_equity": equity,
+        "period_count": len(frame), "asset_count": len(returns_names), "time_format": clock,
+    }
+    return library, receipt, output, times, inputs
+
+
+def run_replay(
+    frame: pd.DataFrame, *, signal_time_col: str, execution_time_col: str, end_time_col: str,
+    return_columns: list[str] | tuple[str, ...], weight_columns: list[str] | tuple[str, ...],
+    transaction_cost_bps: float, initial_equity: float,
+) -> dict[str, Any]:
+    """Replay supplied holdings targets with explicit fees and timing, offline."""
+    _, receipt, output, times, inputs = _verified_replay(
+        frame, signal_time_col=signal_time_col, execution_time_col=execution_time_col, end_time_col=end_time_col,
+        return_columns=return_columns, weight_columns=weight_columns, transaction_cost_bps=transaction_cost_bps,
+        initial_equity=initial_equity,
+    )
+    metrics, series = _summarize(output, times, inputs["time_format"])
     return {
         "contract_version": "quant_replay_v1", "engine": dict(receipt),
-        "inputs": {
-            "signal_time_col": signal_time_col, "execution_time_col": execution_time_col, "end_time_col": end_time_col,
-            "return_columns": list(returns_names), "weight_columns": list(weight_names),
-            "transaction_cost_bps": bps, "initial_equity": equity,
-            "period_count": len(frame), "asset_count": len(returns_names), "time_format": clock,
-        },
+        "inputs": inputs, "assumptions": dict(_REPLAY_ASSUMPTIONS), "metrics": metrics, "series": series,
+    }
+
+
+def _tail_invalid(message: str) -> QuantReplayError:
+    return QuantReplayError("QUANT_REPLAY_TAIL_RISK_INVALID_INPUT", message)
+
+
+def _tail_native_invalid(message: str, row: int | None = None) -> QuantReplayError:
+    return QuantReplayError("QUANT_REPLAY_TAIL_RISK_NATIVE_INVALID", message, row=row)
+
+
+def validate_tail_risk_window(rows: int, window: int, end_period: int = 0) -> int:
+    if (isinstance(end_period, (bool, np.bool_)) or not isinstance(end_period, Integral)
+            or not 0 <= end_period <= min(rows, MAX_PERIODS)):
+        raise _tail_invalid(f"end_period must be zero for the last row or a period from 1 to {min(rows, MAX_PERIODS)}.")
+    periods = int(end_period) or rows
+    if not 2 <= periods <= MAX_PERIODS:
+        raise _tail_invalid(f"Historical tail risk requires a replay prefix of 2 to {MAX_PERIODS} completed periods.")
+    maximum_window = min(periods, MAX_RISK_WINDOW)
+    if isinstance(window, (bool, np.bool_)) or not isinstance(window, Integral) or not 2 <= window <= maximum_window:
+        raise _tail_invalid(f"The tail window must be an integer from 2 to {maximum_window} observations.")
+    return periods
+
+
+def _tail_native_call(library, ledger: np.ndarray, window: int, confidence_bps: int) -> tuple[float, float]:
+    if ledger.ndim != 2 or ledger.shape[1] != _OUTPUT_COLUMNS or ledger.dtype != np.float64 or not ledger.flags.c_contiguous:
+        raise _tail_native_invalid("Historical tail risk requires a contiguous verified replay ledger.")
+    output = np.full(2, np.nan)
+    error_row = _SIZE(_NO_ROW)
+    status = library.arboris_quant_tail_risk(
+        len(ledger), window, confidence_bps, ledger.ctypes.data_as(_DOUBLE), ledger.size,
+        output.ctypes.data_as(_DOUBLE), output.size, ctypes.byref(error_row),
+    )
+    if status in (4, 7) and 0 <= error_row.value < len(ledger):
+        raise _tail_native_invalid("Historical tail risk rejected a verified ledger value.", error_row.value)
+    if status != 0 or error_row.value != _NO_ROW:
+        raise _tail_native_invalid("The verified historical tail risk library returned an invalid status.")
+    return float(output[0]), float(output[1])
+
+
+def _verify_tail_risk(net_returns, confidence_bps: int, value_at_risk: float, expected_shortfall: float) -> None:
+    error = "Historical tail risk failed independent empirical rank or weighted tail checks."
+    if not math.isfinite(value_at_risk) or not value_at_risk <= expected_shortfall <= 1.0:
+        raise _tail_native_invalid(error)
+    units = len(net_returns) * (_BASIS_POINTS - confidence_bps)
+    more = tied = 0
+    highest = value_at_risk
+    smallest_above = math.inf
+    for value in net_returns:
+        loss = -float(value)
+        if loss > value_at_risk:
+            more += 1
+            highest = max(highest, loss)
+            smallest_above = min(smallest_above, loss)
+        elif loss == value_at_risk:
+            tied += 1
+    if not more <= units // _BASIS_POINTS < more + tied or expected_shortfall > highest:
+        raise _tail_native_invalid(error)
+    remaining_units = units - more * _BASIS_POINTS
+    smallest_included = value_at_risk if remaining_units else smallest_above
+    if expected_shortfall < smallest_included:
+        raise _tail_native_invalid(error)
+    scale = max(abs(highest), abs(smallest_included))
+    if scale == 0:
+        if expected_shortfall != 0:
+            raise _tail_native_invalid(error)
+        return
+    weight = _BASIS_POINTS / units
+    losses = (-float(value) for value in net_returns)
+    boundary = ((value_at_risk / scale) * (remaining_units / units),) if remaining_units else ()
+    mean = math.fsum(chain(((loss / scale) * weight for loss in losses if loss > value_at_risk), boundary))
+    # Compare after both estimates have rounded to the output loss units.
+    rounded_mean = min(highest, max(smallest_included, mean * scale))
+    if abs(expected_shortfall - rounded_mean) / scale > _ACCOUNTING_RTOL:
+        raise _tail_native_invalid(error)
+
+
+def run_replay_tail_risk(
+    frame: pd.DataFrame, *, signal_time_col: str, execution_time_col: str, end_time_col: str,
+    return_columns: list[str] | tuple[str, ...], weight_columns: list[str] | tuple[str, ...],
+    transaction_cost_bps: float, initial_equity: float, window: int, confidence_bps: int = 9500, end_period: int = 0,
+) -> dict[str, Any]:
+    """Measure trailing historical VaR and ES on simulated, fee-inclusive returns."""
+    if not isinstance(frame, pd.DataFrame) or isinstance(frame.columns, pd.MultiIndex):
+        raise _tail_invalid("Historical tail risk requires a table with flat columns.")
+    periods = validate_tail_risk_window(len(frame), window, end_period)
+    if (isinstance(confidence_bps, (bool, np.bool_)) or not isinstance(confidence_bps, Integral)
+            or not 1 <= confidence_bps < _BASIS_POINTS):
+        raise _tail_invalid("confidence_bps must be an integer from 1 to 9999.")
+    window, confidence_bps = int(window), int(confidence_bps)
+    prefix = frame if periods == len(frame) else frame.iloc[:periods]
+    library, receipt, ledger, times, inputs = _verified_replay(
+        prefix, signal_time_col=signal_time_col, execution_time_col=execution_time_col, end_time_col=end_time_col,
+        return_columns=return_columns, weight_columns=weight_columns, transaction_cost_bps=transaction_cost_bps,
+        initial_equity=initial_equity,
+    )
+    var, es = _tail_native_call(library, ledger, window, confidence_bps)
+    first = periods - window
+    _verify_tail_risk(ledger[first:, _RETURN], confidence_bps, var, es)
+    clock = inputs["time_format"]
+    return {
+        "contract_version": "quant_replay_tail_risk_v1", "engine": dict(receipt),
+        "inputs": {**inputs, "end_period": periods, "window": window, "confidence_bps": confidence_bps},
         "assumptions": {
-            "scope": "offline_simulation", "interval_policy": "contiguous",
-            "timestamp_evidence": "supplied_values_order_only", "source_vintage_verified": False,
-            "naive_datetime_timezone": "UTC", "fill_model": "full_simulated_fill_at_execution",
-            "initial_positions": "all_cash", "cash_return": 0.0, "return_type": "simple_total_return",
-            "fee_model": "one_way_bps_on_absolute_traded_notional",
-            "exposure_basis": "post_fee_risky_value_fraction", "drawdown_basis": "initial_and_period_end_equity",
+            **_REPLAY_ASSUMPTIONS, "scope": "offline_simulation_descriptive_tail_risk",
+            "as_of_basis": "completed_period_end_inclusive", "window_basis": "trailing_periods_through_end_period",
+            "loss_basis": "negative_simulated_net_simple_return", "units": "fraction_of_starting_period_equity",
+            "value_at_risk_method": "inverse_empirical_loss_cdf",
+            "expected_shortfall_method": "mean_worst_empirical_loss_with_fractional_boundary", "annualized": False,
         },
-        "metrics": metrics, "series": series,
+        "metrics": {
+            "value_at_risk": var, "expected_shortfall": es, "window": window, "confidence_bps": confidence_bps,
+            "tail_observation_equivalent": window * (_BASIS_POINTS - confidence_bps) / _BASIS_POINTS,
+        },
+        "tail_window": {
+            "privacy": "local_only", "first_period": first + 1, "as_of_period": periods,
+            "first_end_time": _time_label(int(times[first, 2]), clock), "as_of_end_time": _time_label(int(times[-1, 2]), clock),
+        },
     }
 
 

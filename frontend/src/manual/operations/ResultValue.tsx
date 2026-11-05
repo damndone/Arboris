@@ -126,6 +126,25 @@ function Forecast({ value, title, bandLabel }: { value: Json; title: string; ban
   </section>;
 }
 
+function Correlogram({ value }: { value: { [key: string]: Json } }) {
+  const { lags, acf, pacf } = value;
+  if (!numberArray(lags) || !numberArray(acf) || !Array.isArray(pacf)
+      || acf.length !== lags.length || pacf.length !== lags.length) return null;
+  const rows = lags.map((lag, index) => ({ lag, acf: acf[index], pacf: pacf[index] }));
+  const acfPoints = rows.map(({ lag, acf }) => ({ position: lag, time: `Lag ${lag}`, value: acf }));
+  const pacfPoints = rows.flatMap(({ lag, pacf }) => typeof pacf === "number"
+    ? [{ position: lag, time: `Lag ${lag}`, value: pacf }] : []);
+  return <section>
+    <h4>Lag correlations</h4>
+    <ResearchCurve title="Autocorrelation (ACF)" xLabel="Lag (periods)" yLabel="ACF"
+      points={acfPoints} formatValue={chartNumber} stem />
+    <ResearchCurve title="Partial autocorrelation (PACF)" xLabel="Lag (periods)" yLabel="PACF"
+      points={pacfPoints} formatValue={chartNumber} stem />
+    <p>Lag 0 ACF is 1 by definition. PACF starts at lag 1.</p>
+    <Table rows={rows.slice(1).map(row => ({ lag: row.lag, ACF: row.acf, PACF: row.pacf }))} />
+  </section>;
+}
+
 function DeferredDetails({ title, children }: { title: string; children: () => ReactNode }) {
   const [open, setOpen] = useState(false);
   return <details className="op-result__raw" onToggle={event => setOpen(event.currentTarget.open)}>
@@ -168,6 +187,7 @@ function LocalDetail({ value, result }: { value: { [key: string]: Json }; result
     return { position: positions[index], time: chartTime(row.time), value: risk[index], details };
   }) : [];
   return <div className="op-result__details">
+    {isRecord(value.correlogram) && <Correlogram value={value.correlogram} />}
     {forecast && <Forecast value={forecast} title="Future forecast" bandLabel={bandLabel} />}
     {holdout_forecast && <DeferredDetails title="Holdout forecast">
       {() => <>
@@ -177,6 +197,12 @@ function LocalDetail({ value, result }: { value: { [key: string]: Json }; result
     </DeferredDetails>}
     {trace && isRecord(trace) && <DeferredDetails title="Filter diagnostics">
       {() => <Value value={trace} depth={0} />}
+    </DeferredDetails>}
+    {Array.isArray(value.innovation_lag_correlations) && <DeferredDetails title="Innovation diagnostics">
+      {() => <>
+        <p>Pairwise lag correlations of standardized one-step forecast errors on the original time grid.</p>
+        <Value value={value.innovation_lag_correlations} depth={0} />
+      </>}
     </DeferredDetails>}
     {series && isRecord(series) && numberArray(equity) && <section>
       <h4>Simulated portfolio</h4>
@@ -202,6 +228,11 @@ function LocalDetail({ value, result }: { value: { [key: string]: Json }; result
     {latest_covariance && isRecord(latest_covariance) && <DeferredDetails title="Latest covariance matrix">
       {() => <CovarianceTable value={latest_covariance} />}
     </DeferredDetails>}
+    {isRecord(value.tail_window) && <section>
+      <h4>Completed replay window</h4>
+      <Value value={{ first_period: value.tail_window.first_period, as_of_period: value.tail_window.as_of_period,
+        first_end_time: value.tail_window.first_end_time, as_of_end_time: value.tail_window.as_of_end_time }} depth={0} />
+    </section>}
     {prediction_basis && <DeferredDetails title="Reproduce predictions">
       {() => <Value value={{ split_times: split_times ?? null, prediction_basis }} depth={0} />}
     </DeferredDetails>}
@@ -225,6 +256,21 @@ function CovarianceTable({ value }: { value: { [key: string]: Json } }) {
 function researchSummary(result: { [key: string]: Json }): Json | null {
   const { operation_id, metrics, mean_baseline, fit, forecast, holdout, split, policy } = result;
   if (typeof operation_id !== "string") return null;
+  if (operation_id === "time_series.correlogram" && isRecord(metrics)) {
+    return { observations: result.n_observations, ...metrics };
+  }
+  if (operation_id === "time_series.native_arima" && isRecord(fit) && isRecord(forecast) && isRecord(policy)) {
+    return {
+      order: policy.order,
+      observed_periods: fit.n_observed,
+      effective_observations: fit.n_effective,
+      forecast_periods: forecast.steps,
+      AIC: fit.aic,
+      BIC: fit.bic,
+      interval_basis: "Gaussian prediction intervals condition on the fit and exclude parameter uncertainty.",
+      holdout_errors: isRecord(holdout) ? holdout.metrics : null,
+    };
+  }
   if (operation_id.startsWith("time_series.local_level") && isRecord(fit) && isRecord(forecast)) {
     return {
       observed_periods: fit.n_observed,
@@ -245,6 +291,29 @@ function researchSummary(result: { [key: string]: Json }): Json | null {
         { prediction: "Fitted model", ...metrics },
         { prediction: "Training-mean baseline", rmse: mean_baseline.rmse, mae: mean_baseline.mae, r2: mean_baseline.r2 },
       ],
+    };
+  }
+  if (operation_id === "prediction.native_logistic" && isRecord(metrics) && isRecord(result.prevalence_baseline) && isRecord(split)) {
+    const { probability, ...baseline } = result.prevalence_baseline;
+    return {
+      training_rows: split.train_rows,
+      test_rows: split.test_rows,
+      baseline_positive_probability: probability,
+      holdout_scores: [
+        { prediction: "Fitted model", ...metrics },
+        { prediction: "Training-prevalence baseline", ...baseline },
+      ],
+      auc_note: result.roc_auc_reason === "single_class_test_outcome" ? "ROC AUC needs both classes in the holdout." : null,
+    };
+  }
+  if (operation_id === "quant.replay_tail_risk" && isRecord(metrics)) {
+    return {
+      historical_value_at_risk: typeof metrics.value_at_risk === "number" ? percent.format(metrics.value_at_risk) : null,
+      historical_expected_shortfall: typeof metrics.expected_shortfall === "number" ? percent.format(metrics.expected_shortfall) : null,
+      confidence_level: typeof metrics.confidence_bps === "number" ? percent.format(metrics.confidence_bps / 10_000) : null,
+      window_periods: metrics.window,
+      tail_observation_equivalent: metrics.tail_observation_equivalent,
+      interpretation: "Positive values denote losses per period in the simulated history.",
     };
   }
   if ((operation_id === "quant.replay" || operation_id === "quant.rolling_risk") && isRecord(metrics)) return metrics;

@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import socket
 
+import numpy as np
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
@@ -18,6 +19,13 @@ from workbench.services.operation_catalog import operation_catalog
 
 
 CASES = {
+    "time_series.correlogram": (
+        {"time_col": "t", "outcome": "y"}, {"max_lag": 4},
+    ),
+    "time_series.native_arima": (
+        {"time_col": "t", "outcome": "y"},
+        {"ar_order": 0, "differences": 1, "forecast_periods": 4, "holdout_periods": 3},
+    ),
     "time_series.local_level": (
         {"time_col": "t", "outcome": "y"},
         {"process_variance": 0.1, "observation_variance": 0.5,
@@ -36,10 +44,20 @@ CASES = {
         {"outcome": "y", "predictors": ["x"], "time_col": "t"},
         {"alpha": 0.2, "l1_ratio": 0.5, "holdout_fraction": 0.25},
     ),
+    "prediction.native_logistic": (
+        {"outcome": "binary", "predictors": ["x"], "time_col": "t"},
+        {"alpha": 0.2, "holdout_fraction": 0.25},
+    ),
     "quant.replay": (
         {"signal_time_col": "signal", "execution_time_col": "start", "end_time_col": "end",
          "return_columns": ["ret"], "weight_columns": ["weight"]},
         {"transaction_cost_bps": 5.0, "initial_equity": 1_000.0},
+    ),
+    "quant.replay_tail_risk": (
+        {"signal_time_col": "signal", "execution_time_col": "start", "end_time_col": "end",
+         "return_columns": ["ret"], "weight_columns": ["weight"]},
+        {"transaction_cost_bps": 5.0, "initial_equity": 1_000.0,
+         "window": 4, "confidence_bps": 9500, "end_period": 9},
     ),
     "quant.rolling_risk": (
         {"time_col": "t", "return_columns": ["ret"]},
@@ -49,13 +67,18 @@ CASES = {
 
 
 @pytest.fixture(params=[
+    ("time_series.correlogram", "time_series"),
+    ("time_series.native_arima", "time_series"),
     ("time_series.local_level", "time_series"),
     ("time_series.local_level_fit", "time_series"),
     ("prediction.native_ridge", "ridge"),
     ("prediction.native_elastic_net", "ridge"),
+    ("prediction.native_logistic", "ridge"),
     ("quant.replay", "quant_replay"),
+    ("quant.replay_tail_risk", "quant_replay"),
     ("quant.rolling_risk", "quant_replay"),
-], ids=["local_level", "local_level_fit", "ridge", "elastic_net", "quant_replay", "rolling_risk"])
+], ids=["correlogram", "arima", "local_level", "local_level_fit", "ridge", "elastic_net", "logistic",
+        "quant_replay", "tail_risk", "rolling_risk"])
 def native_case(request):
     operation_id, module = request.param
     native = Path(__file__).resolve().parents[1] / "native" / module
@@ -64,7 +87,7 @@ def native_case(request):
     bindings, options = CASES[operation_id]
     frame = pd.DataFrame({
         "t": list(range(12)), "y": [i / 2 + i % 3 for i in range(12)],
-        "x": [i + i % 2 for i in range(12)], "signal": list(range(-1, 11)),
+        "x": [i + i % 2 for i in range(12)], "binary": [0, 1] * 6, "signal": list(range(-1, 11)),
         "start": list(range(12)), "end": list(range(1, 13)),
         "ret": [0.01, -0.005] * 6, "weight": [0.4, 0.5] * 6,
     })
@@ -94,7 +117,10 @@ def test_native_contract_is_discoverable_and_closed(operation_id):
     "operation_id, field, value",
     [("time_series.local_level", "forecast_periods", 201),
      ("time_series.local_level", "forecast_periods", 4.0),
+     ("time_series.correlogram", "max_lag", 0),
+     ("time_series.correlogram", "max_lag", 4.0),
      ("prediction.native_ridge", "holdout_fraction", 1.0),
+     ("prediction.native_logistic", "alpha", 1e-7),
      ("quant.replay", "transaction_cost_bps", 10_000)],
 )
 def test_invalid_native_options_fail_before_execution(operation_id, field, value):
@@ -108,9 +134,14 @@ def test_invalid_native_options_fail_before_execution(operation_id, field, value
 @pytest.mark.parametrize("operation_id, rows, override, message", [
     ("time_series.local_level", 4, {"holdout_periods": 4}, "holdout_periods"),
     ("time_series.local_level_fit", 4, {"holdout_periods": 3}, "at least two training"),
+    ("time_series.correlogram", 3, {}, "max_lag"),
+    ("time_series.native_arima", 4, {"holdout_periods": 0, "differences": 0, "deterministic": "drift"}, "drift"),
+    ("time_series.native_arima", 4, {"holdout_periods": 3}, "training"),
+    ("time_series.native_arima", 4, {"ar_order": 5, "ma_order": 2}, "combined"),
     ("prediction.native_ridge", 4, {"holdout_fraction": 0.75}, "two training rows"),
     ("prediction.native_elastic_net", 4, {"holdout_fraction": 0.75}, "two training rows"),
     ("quant.replay", 0, {}, "Replay requires a table with 1 to"),
+    ("quant.replay_tail_risk", 4, {"end_period": 3}, "window"),
     ("quant.rolling_risk", 4, {"window": 5}, "window must be an integer from 2 to 4"),
 ])
 def test_manual_preview_checks_rows_on_the_selected_frame(tmp_path, operation_id, rows, override, message):
@@ -164,6 +195,25 @@ def test_manual_preview_defers_row_bounds_for_an_unmaterialized_dataset(tmp_path
     assert preview["status"] == "awaiting_confirmation"
     assert any("after it is produced" in note for note in preview["risks"])
     assert not (root / "workbench" / "workflows").exists()
+
+
+def test_native_moving_average_order_reaches_the_same_runtime():
+    module = Path(__file__).resolve().parents[1] / "native" / "time_series"
+    if not manifest_path(default_output(module)).is_file():
+        pytest.skip("Explicit time-series build required")
+    rng = np.random.default_rng(20261105)
+    noise = rng.normal(size=321)
+    frame = pd.DataFrame({"t": range(320), "y": noise[1:] + 0.65 * noise[:-1]})
+    operation_id = "time_series.native_arima"
+    _, execution = workflow_capability_registry().require(operation_id).execute_with_context(frame, {
+        "operation_id": operation_id, "input_mode": "frame", "column_bindings": {"time_col": "t", "outcome": "y"},
+        "options": {"ar_order": 0, "ma_order": 1, "forecast_periods": 3},
+    })
+    assert execution.payload["policy"]["order"] == [0, 0, 1]
+    assert execution.payload["parameters"]["ma1"] == pytest.approx(0.65, abs=0.12)
+    forecast = execution.local_detail["forecast"]
+    assert forecast["mean"][1:] == [0, 0]
+    assert forecast["observation_variance"][1] > forecast["observation_variance"][0]
 
 
 def test_native_agent_result_prioritizes_holdout_and_build_over_wide_coefficients():
@@ -231,6 +281,27 @@ def test_manual_confirmation_publishes_an_exact_download_and_agent_readable_line
     assert saved["request"]["column_bindings"] == spec["column_bindings"]
     assert sha256_file(run / "data.csv") == source_sha
     assert saved["local_detail"]
+    if operation_id == "time_series.correlogram":
+        correlogram = saved["local_detail"]["correlogram"]
+        assert correlogram["lags"] == [0, 1, 2, 3, 4]
+        assert correlogram["acf"][0] == 1 and correlogram["pacf"][0] is None
+        assert saved["result"]["metrics"]["lag_one_acf"] == correlogram["acf"][1]
+    if operation_id == "time_series.native_arima":
+        assert saved["result"]["policy"]["order"] == [0, 1, 0]
+        assert saved["result"]["fit"]["n_effective"] == 11
+        assert saved["local_detail"]["forecast"]["mean"] == [7.5] * 4
+        assert saved["local_detail"]["holdout_forecast"]["mean"] == [6.0] * 3
+        assert saved["local_detail"]["forecast"]["upper"][-1] > saved["local_detail"]["forecast"]["upper"][0]
+    if operation_id == "prediction.native_logistic":
+        assert saved["result"]["split"]["test_rows"] == 3
+        assert 0 < saved["result"]["prevalence_baseline"]["probability"] < 1
+        assert 0 <= saved["result"]["metrics"]["roc_auc"] <= 1
+        assert "rmse" not in saved["result"]["metrics"]
+    if operation_id == "quant.replay_tail_risk":
+        assert saved["local_detail"]["tail_window"]["as_of_end_time"] == "9"
+        assert saved["result"]["inputs"]["end_period"] == 9
+        assert saved["result"]["metrics"]["expected_shortfall"] >= saved["result"]["metrics"]["value_at_risk"]
+        assert saved["result"]["policy"]["annualized"] is False
     assert "rows" not in json.dumps(saved["result"].get("series", {}))
     assert "train_last_time" not in saved["result"].get("split", {})
     assert "origin_time" not in (saved["result"].get("holdout") or {})

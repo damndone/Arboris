@@ -1,7 +1,8 @@
-"""Verified Rust local-level filtering, fixed-origin diagnostics and forecasts."""
+"""Verified Rust time-series diagnostics, local-level filtering and forecasts."""
 from __future__ import annotations
 
 import ctypes
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
 import math
@@ -14,7 +15,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from .checks.ar_cancellation import check_cancellation
+from .checks.ar_cancellation import check_cancellation, current_check
 from .engine.packs.time_series.errors import TimeSeriesPackError
 from .native_build import NativeBuildError, artifact_names, default_output, manifest_path, verify_build
 
@@ -24,12 +25,16 @@ MAX_OBSERVATIONS = 100_000
 MAX_FORECAST_PERIODS = 200
 MAX_HOLDOUT_PERIODS = 200
 MAX_TRACE_ROWS = 512
+MAX_CORRELOGRAM_LAG = 200
+MAX_ARIMA_ROWS = 20_000
 _MAX_SAFE_INTEGER = 2**53 - 1
 _MODULE = Path(__file__).resolve().parents[2] / 'native/time_series'
 _BUILD_COMMAND = 'native/time_series/build.py'
 _LOAD_LOCK = Lock()
 _DOUBLE = ctypes.POINTER(ctypes.c_double)
 _SIZE = ctypes.c_size_t
+_CHECKPOINT = ctypes.CFUNCTYPE(ctypes.c_int32)
+_ARIMA_TRENDS = {'none': 0, 'mean': 1, 'drift': 2}
 _TRACE_COLUMNS = (
     'predicted_mean', 'predicted_variance', 'filtered_mean', 'filtered_variance',
     'innovation', 'innovation_variance', 'log_likelihood',
@@ -78,6 +83,15 @@ def _load_once():
             _DOUBLE, _SIZE, *([ctypes.c_double] * 3), _DOUBLE, _SIZE, ctypes.POINTER(_SIZE),
         ]
         library.arboris_local_level_fit_scale.restype = ctypes.c_int32
+        library.arboris_correlogram.argtypes = [
+            _DOUBLE, _SIZE, _SIZE, _DOUBLE, _SIZE, ctypes.POINTER(_SIZE), _CHECKPOINT,
+        ]
+        library.arboris_correlogram.restype = ctypes.c_int32
+        library.arboris_arima_fit.argtypes = [
+            _DOUBLE, _SIZE, _SIZE, _SIZE, _SIZE, ctypes.c_int32, _SIZE,
+            _DOUBLE, _SIZE, _DOUBLE, _SIZE, _DOUBLE, _SIZE, ctypes.POINTER(_SIZE), _CHECKPOINT,
+        ]
+        library.arboris_arima_fit.restype = ctypes.c_int32
         if _file_identity(path) != identity:
             raise NativeBuildError('the binary changed while loading')
     except (OSError, AttributeError, NativeBuildError) as error:
@@ -144,7 +158,7 @@ def _numeric_time_grid(time: pd.Series, horizon: int):
         if not np.all(differences == step):
             raise TimeSeriesPackError('TIME_SERIES_IRREGULAR_TIME', 'integer time steps must be equal')
         future = [int(values[-1]) + step * index for index in range(1, horizon + 1)]
-        if future[-1] > _MAX_SAFE_INTEGER:
+        if future and future[-1] > _MAX_SAFE_INTEGER:
             raise TimeSeriesPackError('TIME_SERIES_INVALID_TIME', 'future time is outside the exact JSON integer range')
         return values, future, {'kind': 'numeric', 'step': step}
 
@@ -163,9 +177,9 @@ def _numeric_time_grid(time: pd.Series, horizon: int):
     if not np.all(np.abs(values - expected) <= tolerance):
         raise TimeSeriesPackError('TIME_SERIES_IRREGULAR_TIME', 'numeric time steps must be equal within roundoff')
     future = [float(values[-1]) + step * index for index in range(1, horizon + 1)]
-    if not all(map(math.isfinite, future)) or any(
+    if future and (not all(map(math.isfinite, future)) or any(
         right <= left for left, right in zip([float(values[-1]), *future[:-1]], future, strict=True)
-    ):
+    )):
         raise TimeSeriesPackError('TIME_SERIES_INVALID_TIME', 'future time cannot be represented as increasing float64 values')
     return values, future, {'kind': 'numeric', 'step': step}
 
@@ -297,10 +311,9 @@ def _error_scores(actual: np.ndarray, prediction) -> tuple[float, float]:
     return float(scaled.mean()) * scale, math.sqrt(float(np.square(scaled).mean())) * scale
 
 
-def _holdout(values, observed, rows, time, train_size: int, q: float, r: float, critical: float):
+def _holdout_metrics(values, observed, train_size: int, forecast):
     retained = observed[train_size:]
     count = int(np.count_nonzero(retained))
-    forecast = _forecast(rows[train_size - 1], [_time_label(value) for value in time[train_size:]], q, r, critical)
     metrics = None
     if count:
         actual = values[train_size:][retained]
@@ -310,9 +323,15 @@ def _holdout(values, observed, rows, time, train_size: int, q: float, r: float, 
         naive_mae, naive_rmse = _error_scores(actual, naive_mean)
         metrics = {'mae': mae, 'rmse': rmse, 'interval_coverage': float(np.mean((lower <= actual) & (actual <= upper))),
                    'naive_mae': naive_mae, 'naive_rmse': naive_rmse}
+    return count, metrics
+
+
+def _holdout(values, observed, rows, time, train_size: int, q: float, r: float, critical: float):
+    forecast = _forecast(rows[train_size - 1], [_time_label(value) for value in time[train_size:]], q, r, critical)
+    count, metrics = _holdout_metrics(values, observed, train_size, forecast)
     return {
         'status': 'completed' if count else 'no_observed_holdout', 'training_steps': train_size,
-        'origin_time': _time_label(time[train_size - 1]), 'n_observed': count, 'n_missing': len(retained) - count,
+        'origin_time': _time_label(time[train_size - 1]), 'n_observed': count, 'n_missing': len(values) - train_size - count,
         'forecast': forecast, 'metrics': metrics,
     }
 
@@ -333,7 +352,7 @@ def validate_local_level_holdout(rows: int, holdout_periods: int, *, fit_scale: 
         )
 
 
-def _validate_frame(frame: pd.DataFrame, time_col: str, outcome: str, forecast_periods: int, holdout_periods: int):
+def _series_columns(frame: pd.DataFrame, time_col: str, outcome: str, validate_rows):
     check_cancellation()
     if not isinstance(frame, pd.DataFrame) or any(type(name) is not str or not name for name in (time_col, outcome)):
         raise TimeSeriesPackError('TIME_SERIES_BAD_INPUT', 'provide a DataFrame and distinct time/outcome column names')
@@ -341,15 +360,90 @@ def _validate_frame(frame: pd.DataFrame, time_col: str, outcome: str, forecast_p
         raise TimeSeriesPackError('TIME_SERIES_BAD_INPUT', 'time and outcome columns must be distinct')
     if time_col not in frame.columns or outcome not in frame.columns:
         raise TimeSeriesPackError('TIME_SERIES_MISSING_COLUMN', 'time or outcome column is missing')
-    validate_local_level_rows(len(frame))
+    validate_rows(len(frame))
     time_series, outcome_series = frame[time_col], frame[outcome]
     if not isinstance(time_series, pd.Series) or not isinstance(outcome_series, pd.Series):
         raise TimeSeriesPackError('TIME_SERIES_BAD_INPUT', 'time and outcome names must select unique columns')
     if not _real_numeric(outcome_series.dtype):
         raise TimeSeriesPackError('TIME_SERIES_NON_NUMERIC_VALUE', 'outcome must be real numeric')
+    return time_series, outcome_series
+
+
+def _validate_frame(frame: pd.DataFrame, time_col: str, outcome: str, forecast_periods: int, holdout_periods: int):
+    time_series, outcome_series = _series_columns(frame, time_col, outcome, validate_local_level_rows)
     _option_periods(forecast_periods, 'forecast_periods', 1, MAX_FORECAST_PERIODS)
     validate_local_level_holdout(len(frame), holdout_periods)
     return time_series, outcome_series
+
+
+def validate_correlogram_size(rows: int, max_lag: int) -> None:
+    if rows < 2:
+        raise TimeSeriesPackError('TIME_SERIES_TOO_FEW_OBSERVATIONS', 'at least two time rows are required')
+    if rows > MAX_OBSERVATIONS:
+        raise TimeSeriesPackError('TIME_SERIES_SIZE_LIMIT', f'correlograms support at most {MAX_OBSERVATIONS} time rows')
+    _option_periods(max_lag, 'max_lag', 1, min(MAX_CORRELOGRAM_LAG, rows - 1))
+
+
+@contextmanager
+def _native_checkpoint():
+    check_cancellation()
+    cancellation = None
+    check = current_check()
+    poll = _CHECKPOINT()
+    if check is not None:
+        @_CHECKPOINT
+        def poll():
+            nonlocal cancellation
+            try:
+                check()
+            except BaseException as error:
+                cancellation = error
+                return 1
+            return 0
+    yield poll
+    if cancellation is not None:
+        raise cancellation
+    check_cancellation()
+
+
+def _numeric_buffer(observations: pd.Series) -> np.ndarray:
+    with np.errstate(over='ignore', invalid='ignore'):
+        return np.require(observations.to_numpy(dtype=np.float64, na_value=np.nan), requirements=['C', 'A'])
+
+
+def run_correlogram(
+    frame: pd.DataFrame, *, time_col: str, outcome: str, max_lag: int = 1,
+) -> dict[str, Any]:
+    time, observations = _series_columns(frame, time_col, outcome, lambda rows: validate_correlogram_size(rows, max_lag))
+    _, _, cadence = _time_grid(time, 0)
+    values = _numeric_buffer(observations)
+    library, engine = _loaded()
+    output = np.empty(2 * max_lag + 1, dtype=np.float64)
+    error_index = _SIZE()
+    with _native_checkpoint() as poll:
+        status = library.arboris_correlogram(
+            values.ctypes.data_as(_DOUBLE), len(values), max_lag,
+            output.ctypes.data_as(_DOUBLE), output.size, ctypes.byref(error_index), poll,
+        )
+    if status == 2:
+        message = (f'Yule-Walker system is numerically singular at lag {error_index.value}'
+                   if error_index.value else 'ACF normalization failed')
+        raise TimeSeriesPackError('TIME_SERIES_NUMERIC_FAILURE', message)
+    if status == 3:
+        raise TimeSeriesPackError('TIME_SERIES_NON_FINITE_VALUE', f'outcome is missing or non-finite at row {error_index.value}')
+    if status == 4:
+        raise TimeSeriesPackError('TIME_SERIES_CONSTANT_SERIES', 'correlograms require a nonconstant outcome')
+    if status:
+        raise TimeSeriesPackError('TIME_SERIES_NATIVE_EXECUTION_ERROR', 'native correlogram rejected its inputs')
+
+    return {
+        'schema_version': 1, 'model': 'correlogram', 'engine': engine,
+        'policy': {'time_col': time_col, 'outcome': outcome, 'cadence': cadence, 'max_lag': max_lag,
+                   'acf_method': 'demeaned_common_n', 'pacf_method': 'yule_walker_durbin_levinson',
+                   'missing': 'reject', 'assumption': 'weak_stationarity'},
+        'n_observations': len(values), 'lags': list(range(max_lag + 1)),
+        'acf': output[:max_lag + 1].tolist(), 'pacf': [None, *output[max_lag + 1:].tolist()],
+    }
 
 
 @dataclass(frozen=True)
@@ -365,8 +459,7 @@ class _PreparedSeries:
 
 def _prepare_series(time_series: pd.Series, outcome_series: pd.Series, forecast_periods: int, holdout_periods: int):
     time, future, cadence = _time_grid(time_series, forecast_periods)
-    with np.errstate(over='ignore', invalid='ignore'):
-        values = outcome_series.to_numpy(dtype=np.float64, copy=True, na_value=np.nan)
+    values = _numeric_buffer(outcome_series)
     if np.isinf(values).any():
         raise TimeSeriesPackError('TIME_SERIES_NON_FINITE_VALUE', 'outcome contains infinity')
     observed = ~np.isnan(values)
@@ -377,6 +470,104 @@ def _prepare_series(time_series: pd.Series, outcome_series: pd.Series, forecast_
     if not observed[:train_size].any():
         raise TimeSeriesPackError('TIME_SERIES_NO_TRAINING_OBSERVATIONS', 'holdout requires an observed outcome in training')
     return _PreparedSeries(time, future, cadence, values, observed, count, train_size)
+
+
+def validate_arima_size(rows: int, ar_order: int, differences: int, ma_order: int, deterministic: str,
+                        holdout_periods: int) -> None:
+    _option_periods(ar_order, 'ar_order', 0, 5)
+    _option_periods(differences, 'differences', 0, 2)
+    _option_periods(ma_order, 'ma_order', 0, 5)
+    if ar_order + ma_order > 6:
+        raise TimeSeriesPackError('TIME_SERIES_INVALID_OPTION', 'the combined AR and MA order cannot exceed six')
+    if deterministic not in ('none', ('mean', 'drift', 'none')[differences]):
+        raise TimeSeriesPackError('TIME_SERIES_INVALID_OPTION', f'{deterministic} is unsupported with d={differences}')
+    _option_periods(holdout_periods, 'holdout_periods', 0, MAX_HOLDOUT_PERIODS)
+    if rows > MAX_ARIMA_ROWS:
+        raise TimeSeriesPackError('TIME_SERIES_SIZE_LIMIT', f'ARIMA supports at most {MAX_ARIMA_ROWS} time rows')
+    minimum = differences + 2 * (ar_order + ma_order) + int(deterministic != 'none') + 2
+    if rows - holdout_periods < minimum:
+        raise TimeSeriesPackError('TIME_SERIES_TOO_FEW_OBSERVATIONS', f'ARIMA requires at least {minimum} observed training rows')
+
+
+def _arima_fit(library, values, order, trend, future, critical):
+    p, d, q = order
+    fit = np.empty(6 + p + q, dtype=np.float64)
+    forecasts = np.empty((len(future), 2), dtype=np.float64)
+    residuals = np.empty(26, dtype=np.float64)
+    error_index = _SIZE()
+    with _native_checkpoint() as poll:
+        status = library.arboris_arima_fit(
+            values.ctypes.data_as(_DOUBLE), values.size, p, d, q, _ARIMA_TRENDS[trend], len(future),
+            fit.ctypes.data_as(_DOUBLE), fit.size, forecasts.ctypes.data_as(_DOUBLE), forecasts.size,
+            residuals.ctypes.data_as(_DOUBLE), residuals.size, ctypes.byref(error_index), poll,
+        )
+    if status:
+        code, message = {
+            1: ('TIME_SERIES_BAD_INPUT', f'ARIMA rejected the inputs at position {error_index.value}'),
+            2: ('TIME_SERIES_NUMERIC_FAILURE', 'ARIMA exceeded its numerical range'),
+            3: ('TIME_SERIES_TOO_FEW_OBSERVATIONS', 'ARIMA has too few observed outcomes for this specification'),
+            4: ('TIME_SERIES_ARIMA_UNIDENTIFIED', 'ARIMA likelihood is degenerate or locally singular'),
+            5: ('TIME_SERIES_ARIMA_NONCONVERGENCE', 'ARIMA did not converge to an interior likelihood optimum'),
+            6: ('TIME_SERIES_SIZE_LIMIT', 'ARIMA specification exceeds the native work limit'),
+        }.get(status, ('TIME_SERIES_NATIVE_EXECUTION_ERROR', 'native ARIMA did not produce a verified result'))
+        raise TimeSeriesPackError(code, message)
+    variance, likelihood, deterministic, observed, effective, iterations = map(float, fit[:6])
+    parameters = {f'ar{lag}': float(value) for lag, value in enumerate(fit[6:6 + p], 1)}
+    parameters.update({f'ma{lag}': float(value) for lag, value in enumerate(fit[6 + p:], 1)})
+    if trend != 'none':
+        parameters[trend] = deterministic
+    k = 1 + len(parameters)
+    with np.errstate(over='ignore', invalid='ignore'):
+        means, variances = forecasts.T
+        margin = critical * np.sqrt(variances)
+        lower, upper = means - margin, means + margin
+    if not np.isfinite(lower).all() or not np.isfinite(upper).all():
+        raise TimeSeriesPackError('TIME_SERIES_NUMERIC_FAILURE', 'ARIMA prediction intervals exceeded their numerical range')
+    diagnostics = {
+        'standardized_innovation_mean': float(residuals[0]), 'standardized_innovation_rms': float(residuals[1]),
+        'paired_lag_correlations': [{'lag': lag, 'pairs': int(pairs),
+                                     'correlation': float(correlation) if np.isfinite(correlation) else None}
+                                    for lag, (correlation, pairs) in enumerate(residuals[2:].reshape(-1, 2), 1)],
+    }
+    return parameters, {
+        'n_observed': int(observed), 'n_effective': int(effective), 'n_missing': values.size - int(observed),
+        'optimizer_iterations': int(iterations), 'innovation_variance': variance, 'log_likelihood': likelihood,
+        'aic': 2 * (k - likelihood), 'bic': k * math.log(effective) - 2 * likelihood, 'diagnostics': diagnostics,
+    }, {'steps': list(range(1, len(future) + 1)), 'time': future, 'mean': means.tolist(),
+        'observation_variance': variances.tolist(), 'lower': lower.tolist(), 'upper': upper.tolist()}
+
+
+def run_arima(frame: pd.DataFrame, *, time_col: str, outcome: str, ar_order: int = 1, differences: int = 0, ma_order: int = 0,
+              deterministic: str = 'none', forecast_periods: int = 1, holdout_periods: int = 0,
+              confidence_level: float = 0.95) -> dict[str, Any]:
+    time, observations = _series_columns(frame, time_col, outcome, lambda rows: validate_arima_size(
+        rows, ar_order, differences, ma_order, deterministic, holdout_periods))
+    _option_periods(forecast_periods, 'forecast_periods', 1, MAX_FORECAST_PERIODS)
+    level = _option_number(confidence_level, 'confidence_level')
+    if not 0 < level < 1:
+        raise TimeSeriesPackError('TIME_SERIES_INVALID_OPTION', 'require 0 < confidence_level < 1')
+    data = _prepare_series(time, observations, forecast_periods, holdout_periods)
+    library, engine = _loaded()
+    critical = -NormalDist().inv_cdf((1.0 - level) / 2.0)
+    order = (ar_order, differences, ma_order)
+    holdout = None
+    if holdout_periods:
+        start = data.train_size
+        _, training_fit, predicted = _arima_fit(library, data.values[:start], order, deterministic,
+                                               [_time_label(t) for t in data.time[start:]], critical)
+        count, metrics = _holdout_metrics(data.values, data.observed, start, predicted)
+        holdout = {'status': 'completed' if count else 'no_observed_holdout', 'training_steps': start,
+                   'training_observed': training_fit['n_observed'], 'origin_time': _time_label(data.time[start - 1]),
+                   'n_observed': count, 'n_missing': holdout_periods - count, 'forecast': predicted, 'metrics': metrics}
+    parameters, fit, forecast = _arima_fit(library, data.values, order, deterministic, data.future, critical)
+    return {
+        'schema_version': 1, 'model': 'arima', 'engine': engine, 'parameters': parameters, 'fit': fit,
+        'policy': {'time_col': time_col, 'outcome': outcome, 'cadence': data.cadence, 'order': list(order),
+                   'deterministic': deterministic, 'confidence_level': level, 'estimation': 'gaussian_innovations_ml',
+                   'missing': 'skip_measurement_keep_time', 'forecast_interval': 'gaussian_plugin',
+                   'holdout_method': 'training_prefix_fit_fixed_origin'},
+        'forecast': forecast, 'holdout': holdout,
+    }
 
 
 def _result(data: _PreparedSeries, *, time_col: str, outcome: str, parameters, confidence_level: float):

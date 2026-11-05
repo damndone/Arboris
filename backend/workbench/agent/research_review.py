@@ -108,7 +108,9 @@ def _computed_summary(payload):
 
             public, _ = _public_operation_artifact_result('workflow_capability_result', payload)
             required = {'operation_id', 'n_rows', 'assumptions'} | (
-                {'fit', 'forecast', 'engine'} if operation_id.startswith('time_series.')
+                {'metrics', 'n_observations', 'engine', 'policy'} if operation_id == 'time_series.correlogram'
+                else {'metrics', 'native_build', 'split', 'prevalence_baseline'} if operation_id == 'prediction.native_logistic'
+                else {'fit', 'forecast', 'engine'} if operation_id.startswith('time_series.')
                 else {'metrics', 'native_build', 'split', 'mean_baseline'} if operation_id.startswith('prediction.')
                 else {'metrics', 'engine', 'policy'}
             )

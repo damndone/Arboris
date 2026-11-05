@@ -1,9 +1,10 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::slice;
 
-use super::{sum, INVALID_ARGUMENT, MAX_ASSETS, MAX_PERIODS, NUMERICAL, PANIC, RETURN, TIME_ORDER};
-
-const MAX_WINDOW: usize = 2048;
+use super::{
+    sum, INVALID_ARGUMENT, MAX_ASSETS, MAX_PERIODS, MAX_RISK_WINDOW, NUMERICAL, PANIC, RETURN,
+    TIME_ORDER,
+};
 
 #[derive(Clone, Copy, Default)]
 struct Moment {
@@ -166,7 +167,7 @@ pub extern "C" fn arboris_quant_risk_output_len(
 ) -> usize {
     if (2..=MAX_PERIODS).contains(&periods)
         && (1..=MAX_ASSETS).contains(&width)
-        && (2..=periods.min(MAX_WINDOW)).contains(&window)
+        && (2..=periods.min(MAX_RISK_WINDOW)).contains(&window)
     {
         (periods - window + 1) * width + width * width
     } else {

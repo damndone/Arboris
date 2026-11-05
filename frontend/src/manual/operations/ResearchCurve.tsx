@@ -17,6 +17,7 @@ type ResearchCurveProps = {
   points: readonly ResearchPoint[];
   formatValue: (value: number) => string;
   bandLabel?: string;
+  stem?: boolean;
 };
 
 const HEIGHT = 190;
@@ -86,7 +87,7 @@ function xTicks(rows: readonly { time: string; x: number }[], plotWidth: number)
   return ticks;
 }
 
-export function ResearchCurve({ title, xLabel, yLabel, points, formatValue, bandLabel }: ResearchCurveProps) {
+export function ResearchCurve({ title, xLabel, yLabel, points, formatValue, bandLabel, stem = false }: ResearchCurveProps) {
   const plot = useRef<HTMLDivElement>(null);
   const hintId = useId();
   const tooltipId = useId();
@@ -110,8 +111,8 @@ export function ResearchCurve({ title, xLabel, yLabel, points, formatValue, band
 
   if (!hasData) return null;
   const intervals = data.map(boundedInterval);
-  let min = Infinity;
-  let max = -Infinity;
+  let min = stem ? 0 : Infinity;
+  let max = stem ? 0 : -Infinity;
   data.forEach((point, index) => {
     min = Math.min(min, point.value, intervals[index]?.[0] ?? point.value);
     max = Math.max(max, point.value, intervals[index]?.[1] ?? point.value);
@@ -206,7 +207,11 @@ export function ResearchCurve({ title, xLabel, yLabel, points, formatValue, band
                 ...group.map((row) => `${row.x},${y(row.interval[1])}`),
                 ...group.slice().reverse().map((row) => `${row.x},${y(row.interval[0])}`),
               ].join(" ")} />)}
-          {rows.length === 1
+          {stem ? <>
+            <line className="research-curve__axes" x1={left} x2={right} y1={y(0)} y2={y(0)} />
+            {rows.map((row) => <line className="research-curve__line research-curve__stem" key={row.position}
+              x1={row.x} x2={row.x} y1={y(0)} y2={row.y} />)}
+          </> : rows.length === 1
             ? <circle className="research-curve__point" cx={rows[0].x} cy={rows[0].y} r={3.5} />
             : <polyline className="research-curve__line" points={rows.map((row) => `${row.x},${row.y}`).join(" ")} />}
           {active && <g className="research-curve__cursor" aria-hidden="true">

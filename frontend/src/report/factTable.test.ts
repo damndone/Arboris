@@ -389,7 +389,35 @@ describe("buildPostEstimationFacts", () => {
     expect(fact?.artifact_ids).toEqual(["workflow_capability_test_correlations_abc"]);
   });
 
-  it("makes key findings from all six native methods citable on the same run", () => {
+  it("binds distinct native findings to their original results and interpretation limits", () => {
+    const acf = nativeResult("time_series.correlogram", "acf", {
+      metrics: { lag_one_acf: 0.31, lag_one_pacf: 0.31 },
+      policy: { max_lag: 8 },
+      n_observations: 100,
+    });
+    const arima = nativeResult("time_series.native_arima", "arima", {
+      fit: { aic: 47.1 },
+      forecast: { steps: 5, last: { mean: 1.2, lower: -3, upper: 5.4 } },
+      policy: { confidence_level: 0.95 },
+    });
+    const logistic = nativeResult("prediction.native_logistic", "binary", {
+      metrics: { log_loss: 0.36, brier_score: 0.12, roc_auc: 0.71 },
+      prevalence_baseline: { log_loss: 0.68 },
+      split: { test_rows: 25 },
+    });
+    const facts = buildPostEstimationFacts([acf, arima, logistic]);
+    expect(facts.find((fact) => fact.field.endsWith("metrics:lag_one_acf"))).toMatchObject({
+      value: 0.31, artifact_ids: [acf.artifact_id], qualifiers: { scope: "descriptive" },
+    });
+    expect(facts.find((fact) => fact.field.endsWith("forecast:last:lower"))).toMatchObject({
+      value: -3, artifact_ids: [arima.artifact_id], qualifiers: { interval: "conditional_prediction" },
+    });
+    expect(facts.find((fact) => fact.field.endsWith("metrics:roc_auc"))).toMatchObject({
+      value: 0.71, artifact_ids: [logistic.artifact_id], qualifiers: { evaluation: "held_out" },
+    });
+  });
+
+  it("makes key findings from the first six native methods citable on the same run", () => {
     const elasticNet = nativeResult("prediction.native_elastic_net", "elastic", {
       metrics: { rmse: 0.19904001118420492, mae: 0.1754549801378836, r2: 0.9702210580180151 },
       mean_baseline: { rmse: 9.709164342005081 },

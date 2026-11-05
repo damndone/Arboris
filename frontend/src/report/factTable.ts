@@ -183,6 +183,29 @@ const NATIVE_REPORT_FIELDS = new Map<string, {
   ["prediction.native_ridge", {
     label: "Ridge prediction", fields: PREDICTION_REPORT_FIELDS, qualifiers: HELD_OUT_QUALIFIERS,
   }],
+  ["prediction.native_logistic", {
+    label: "Logistic classification", qualifiers: HELD_OUT_QUALIFIERS,
+    fields: [
+      ["metrics:log_loss", "Holdout log loss"],
+      ["metrics:brier_score", "Holdout Brier score"],
+      ["metrics:roc_auc", "Holdout ROC AUC"],
+      ["metrics:accuracy", "Holdout accuracy at 0.5"],
+      ["prevalence_baseline:log_loss", "Training-prevalence baseline log loss"],
+      ["split:test_rows", "Holdout rows"],
+    ],
+  }],
+  ["time_series.correlogram", {
+    label: "Correlogram", qualifiers: { scope: "descriptive" },
+    fields: [
+      ["metrics:lag_one_acf", "Lag-1 autocorrelation"],
+      ["metrics:lag_one_pacf", "Lag-1 partial autocorrelation"],
+      ["policy:max_lag", "Maximum lag"],
+      ["n_observations", "Observed periods"],
+    ],
+  }],
+  ["time_series.native_arima", {
+    label: "ARIMA forecast", fields: LOCAL_LEVEL_REPORT_FIELDS, qualifiers: { interval: "conditional_prediction" },
+  }],
   ["time_series.local_level", { label: "Local-level forecast", fields: LOCAL_LEVEL_REPORT_FIELDS }],
   ["time_series.local_level_fit", { label: "Fitted local-level forecast", fields: LOCAL_LEVEL_REPORT_FIELDS }],
   ["quant.replay", {
@@ -194,6 +217,17 @@ const NATIVE_REPORT_FIELDS = new Map<string, {
       ["metrics:final_equity", "Simulated final equity"],
       ["metrics:max_drawdown", "Maximum drawdown"],
       ["inputs:transaction_cost_bps", "Transaction cost (bps)"],
+    ],
+  }],
+  ["quant.replay_tail_risk", {
+    label: "Historical portfolio tail risk",
+    qualifiers: { scope: "offline_simulation", frequency: "per_observation", annualized: false, loss_sign: "positive_is_loss" },
+    fields: [
+      ["metrics:value_at_risk", "Historical value at risk"],
+      ["metrics:expected_shortfall", "Historical expected shortfall"],
+      ["metrics:confidence_bps", "Confidence level (basis points)"],
+      ["metrics:window", "Trailing window (periods)"],
+      ["inputs:end_period", "Last completed period"],
     ],
   }],
   ["quant.rolling_risk", {

@@ -108,3 +108,45 @@ it("shows the requested prediction level without rounding it to 100%", () => {
   }} />);
   expect(screen.getByText("99.99999% prediction interval")).toBeVisible();
 });
+
+it("shows the ACF and PACF by lag with their exact values and no invented significance bands", () => {
+  render(<ResultValue value={{
+    result: { operation_id: "time_series.correlogram", n_observations: 24, metrics: { lag_one_acf: -0.25 } },
+    local_detail: { correlogram: { lags: [0, 1, 2], acf: [1, -0.25, 0.1], pacf: [null, -0.25, 0.04] } },
+  }} />);
+  const acf = screen.getByRole("img", { name: "Autocorrelation (ACF)" });
+  const pacf = screen.getByRole("img", { name: "Partial autocorrelation (PACF)" });
+  expect(within(acf).getByText("Lag (periods)")).toBeVisible();
+  expect(pacf.querySelectorAll(".research-curve__stem")).toHaveLength(2);
+  fireEvent.keyDown(pacf, { key: "Home" });
+  const detail = screen.getByRole("tooltip", { name: "Partial autocorrelation (PACF) details" });
+  expect(detail).toHaveTextContent("Lag 1");
+  expect(detail).toHaveTextContent("-0.25");
+  expect(screen.getByRole("columnheader", { name: "PACF" })).toBeVisible();
+  expect(screen.queryByText(/prediction interval/i)).toBeNull();
+});
+
+it("compares held-out logistic metrics against training prevalence and explains missing AUC", () => {
+  render(<ResultValue value={{ result: {
+    operation_id: "prediction.native_logistic", split: { train_rows: 15, test_rows: 5 },
+    metrics: { log_loss: 0.42, brier_score: 0.12, accuracy: 0.8, roc_auc: null },
+    prevalence_baseline: { probability: 0.5, log_loss: 0.693, brier_score: 0.25, accuracy: 0, roc_auc: null },
+    roc_auc_reason: "single_class_test_outcome",
+  } }} />);
+  expect(screen.getByText("Training-prevalence baseline")).toBeVisible();
+  expect(screen.getByRole("columnheader", { name: "Log loss" })).toBeVisible();
+  expect(screen.getByText("ROC AUC needs both classes in the holdout.")).toBeVisible();
+  expect(screen.queryByText("RMSE")).toBeNull();
+});
+
+it("shows signed historical loss and the exact portfolio window", () => {
+  render(<ResultValue value={{
+    result: { operation_id: "quant.replay_tail_risk",
+      metrics: { value_at_risk: -0.004, expected_shortfall: 0.006, confidence_bps: 9500, window: 20 } },
+    local_detail: { tail_window: { first_period: 2, as_of_period: 21, as_of_end_time: "2025-01-10" } },
+  }} />);
+  expect(screen.getByText("-0.4%")).toBeVisible();
+  expect(screen.getByText("0.6%")).toBeVisible();
+  expect(screen.getByText("95%")).toBeVisible();
+  expect(screen.getByText("2025-01-10")).toBeVisible();
+});

@@ -4,6 +4,8 @@
 use std::mem::MaybeUninit;
 use std::slice;
 
+mod arima;
+mod correlogram;
 mod scale_fit;
 
 const ROW_WIDTH: usize = 7;

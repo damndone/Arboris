@@ -4,9 +4,11 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::slice;
 
 mod risk;
+mod tail;
 
 const MAX_PERIODS: usize = 10_000;
 const MAX_ASSETS: usize = 32;
+const MAX_RISK_WINDOW: usize = 2048;
 const TIME_COLUMNS: usize = 3;
 const OUTPUT_COLUMNS: usize = 9;
 

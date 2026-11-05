@@ -4,10 +4,12 @@ from __future__ import annotations
 from fractions import Fraction
 from itertools import product
 import json
+import math
 from pathlib import Path
 import random
 import shutil
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -146,6 +148,131 @@ def test_verified_native_matches_seeded_fraction_oracle(verified_native):
         assert actual["metrics"]["max_drawdown"] == pytest.approx(float(max(drawdowns)), abs=2e-13)
         assert actual["metrics"]["total_fees"] == pytest.approx(float(sum(x["fees"] for x in exact)), rel=2e-13)
         json.dumps(actual, allow_nan=False)
+
+
+def _tail(frame, **changes):
+    return replay.run_replay_tail_risk(frame, **(OPTIONS | {"window": 4} | changes))
+
+
+def _exact_tail(frame, rate, window, confidence_bps):
+    losses = sorted(-row["net_return"] for row in _exact_replay(frame, rate)[-window:])
+    confidence = Fraction(confidence_bps, 10_000)
+    var = losses[math.ceil(window * confidence) - 1]
+    weighted = sum(
+        loss * max(Fraction(), Fraction(i + 1, window) - max(Fraction(i, window), confidence))
+        for i, loss in enumerate(losses)
+    )
+    return float(var), float(weighted / (1 - confidence))
+
+
+def test_tail_uses_a_single_verified_net_replay_with_prior_holdings(verified_native, monkeypatch):
+    frame = _frame(6).assign(
+        weight_a=[1, 1, 1, 1, 0, 0], weight_b=[0, 0, 0, 0, 1, 1],
+        return_a=[.125, 0, -.5, -.25, 0, 0], return_b=[0, 0, 0, 0, -.25, .125],
+    )
+    original = replay._native_call
+    native_calls = []
+
+    def count_call(*args):
+        native_calls.append(args[2].shape)
+        return original(*args)
+
+    monkeypatch.setattr(replay, "_native_call", count_call)
+    result = _tail(frame, confidence_bps=7000)
+    expected = _exact_tail(frame, Fraction(1, 64), 4, 7000)
+    assert native_calls == [(6, 2)]
+    assert result["contract_version"] == "quant_replay_tail_risk_v1"
+    assert result["engine"]["build_identity_sha256"] == verified_native["build_identity_sha256"]
+    assert result["metrics"] == pytest.approx({
+        "value_at_risk": expected[0], "expected_shortfall": expected[1],
+        "tail_observation_equivalent": 1.2, "window": 4, "confidence_bps": 7000,
+    }, abs=2e-14)
+    assert result["inputs"]["end_period"] == 6
+    assert result["tail_window"] == {"privacy": "local_only", "first_period": 3, "as_of_period": 6,
+                                     "first_end_time": "4", "as_of_end_time": "7"}
+    assert result["assumptions"]["source_vintage_verified"] is False
+    assert result["assumptions"]["annualized"] is False
+    assert "series" not in result
+    assert result == json.loads(json.dumps(result, allow_nan=False))
+    isolated_window = _exact_tail(frame.iloc[2:], Fraction(1, 64), 4, 7000)
+    gross = _exact_tail(frame, Fraction(), 4, 7000)
+    assert result["metrics"]["expected_shortfall"] != pytest.approx(isolated_window[1])
+    assert result["metrics"]["expected_shortfall"] != pytest.approx(gross[1])
+
+
+@pytest.mark.parametrize("returns,bps,expected", [
+    ([-.5, -.25, -.25, .125], 5000, (.25, .375)),
+    ([-.5, -.25, -.25, .125], 6250, (.25, 5 / 12)),
+    ([-.5, -.25, -.25, .125], 9999, (.5, .5)),
+    ([.125, .25, .5, .75], 7500, (-.25, -.125)),
+    ([.125, .25, .5, .75], 1, (-.75, -1.6247 / 3.9996)),
+])
+def test_tail_exact_knots_ties_all_gains_and_edge_confidence(verified_native, returns, bps, expected):
+    frame = _frame().assign(weight_a=1, weight_b=0, return_a=returns)
+    result = _tail(frame, transaction_cost_bps=0, confidence_bps=bps)
+    observed = result["metrics"]["value_at_risk"], result["metrics"]["expected_shortfall"]
+    assert observed == pytest.approx(expected, abs=2e-14)
+    assert observed == pytest.approx(_exact_tail(frame, Fraction(), 4, bps), abs=2e-14)
+
+
+def test_tail_at_explicit_period_ignores_later_data(verified_native):
+    baseline = _tail(_frame(6), end_period=6)
+    full = _frame(8)
+    full.loc[6:, ["signal", "end", "return_a", "weight_b"]] = [300, 500, float("nan"), -1]
+    assert _tail(full, end_period=6) == baseline
+    with pytest.raises(replay.QuantReplayError) as caught:
+        _tail(full)
+    assert (caught.value.code, caught.value.row) == ("QUANT_REPLAY_LOOKAHEAD", 6)
+
+
+@pytest.mark.parametrize("changes", [
+    {"window": 1}, {"window": 5}, {"window": True}, {"confidence_bps": 0}, {"confidence_bps": 10_000},
+    {"confidence_bps": 9500.0}, {"end_period": 5}, {"end_period": None}, {"end_period": True}, {"end_period": 3},
+])
+def test_invalid_tail_options_fail_before_loading(monkeypatch, changes):
+    monkeypatch.setattr(replay, "_loaded", lambda: pytest.fail("invalid risk request reached native loader"))
+    with pytest.raises(replay.QuantReplayError) as caught:
+        _tail(_frame(), **changes)
+    assert caught.value.code == "QUANT_REPLAY_TAIL_RISK_INVALID_INPUT"
+
+
+def test_tail_uses_full_window_instead_of_replay_preview(verified_native):
+    frame = _frame(2050).assign(weight_a=1, weight_b=0, return_a=.0)
+    frame.loc[1031, "return_a"] = -.875
+    result = _tail(frame, transaction_cost_bps=0, window=2048, confidence_bps=9999)
+    assert result["metrics"]["value_at_risk"] == .875
+    assert result["metrics"]["expected_shortfall"] == .875
+    assert result["tail_window"]["first_period"] == 3
+
+
+@pytest.mark.parametrize("corrupt", [(0.2, 0.4), (0.25, 0.4)])
+def test_plausible_but_wrong_tail_native_result_is_rejected(verified_native, monkeypatch, corrupt):
+    frame = _frame().assign(weight_a=1, weight_b=0, return_a=[-.5, -.25, -.25, .125])
+    monkeypatch.setattr(replay, "_tail_native_call", lambda *args: corrupt)
+    with pytest.raises(replay.QuantReplayError) as caught:
+        _tail(frame, transaction_cost_bps=0, confidence_bps=6250)
+    assert caught.value.code == "QUANT_REPLAY_TAIL_RISK_NATIVE_INVALID"
+
+
+def test_tail_native_rejects_invalid_shape_and_keeps_small_loss_at_exact_knot(verified_native):
+    library, _ = replay._loaded()
+    ledger = np.zeros((4, replay._OUTPUT_COLUMNS))
+    ledger[:, replay._RETURN] = [8e307, 6e307, 4e307, -1e-300]
+    with pytest.raises(replay.QuantReplayError) as caught:
+        replay._tail_native_call(library, ledger, 5, 7500)
+    assert caught.value.code == "QUANT_REPLAY_TAIL_RISK_NATIVE_INVALID"
+    var, es = replay._tail_native_call(library, ledger, 4, 7500)
+    assert (var, es) == (-4e307, 1e-300)
+    replay._verify_tail_risk(ledger[:, replay._RETURN], 7500, var, es)
+
+
+@pytest.mark.parametrize("quanta,rounded", [(1, 0), (3, 2)])
+def test_tail_preserves_binary64_rounding_for_subnormal_mean(verified_native, quanta, rounded):
+    quantum = math.ulp(0.0)
+    frame = _frame().assign(weight_a=1, weight_b=0, return_a=[-quanta * quantum, 0, 0, 0])
+    result = _tail(frame, transaction_cost_bps=0, initial_equity=1.0, confidence_bps=5000)
+    assert result["metrics"]["value_at_risk"] == 0.0
+    assert result["metrics"]["expected_shortfall"] == rounded * quantum
 
 
 @pytest.mark.parametrize("column,value,code", [

@@ -70,9 +70,57 @@ _PREDICTION_ASSUMPTIONS = (
     "Specify time to evaluate a chronological split. An omitted time column uses the persisted row order.",
     "Predictive coefficients do not supply causal effects or inferential p-values.",
 )
+_REPLAY_BINDINGS = {
+    "signal_time_col": _column("Signal time"), "execution_time_col": _column("Execution time"),
+    "end_time_col": _column("Holding-period end time"),
+    "return_columns": _columns("Asset return columns, in order", 32),
+    "weight_columns": _columns("Target weight columns, in the same asset order", 32),
+}
+_REPLAY_OPTIONS = {
+    "transaction_cost_bps": {"type": "number", "minimum": 0, "exclusiveMaximum": 10_000,
+                             "title": "Linear trading cost (basis points)"},
+    "initial_equity": {"type": "number", "exclusiveMinimum": 0, "title": "Initial portfolio equity"},
+}
+_REPLAY_ASSUMPTIONS = (
+    "Replay assumes full simulated fills, long-only risky assets, and cash with zero return.",
+    "Return columns are simple holding-period returns. Weights are fractions paired by column order.",
+    "Contiguous intervals and signal times are checked. Input timestamps alone do not establish data vintage or trading feasibility.",
+)
 
 
 NATIVE_RESEARCH_OPERATIONS = {
+    "time_series.correlogram": NativeResearchOperation(
+        kind="pack", label="ACF and PACF", module="time_series", runner="run_correlogram",
+        summary="Inspect native sample autocorrelation and partial autocorrelation before choosing lag orders.",
+        bindings=_TIME_BINDINGS,
+        options={"max_lag": {"type": "integer", "minimum": 1, "maximum": 200, "default": 1,
+                             "title": "Maximum lag (periods)"}},
+        assumptions=(
+            "Use a complete, regular time series. Treat lag patterns as descriptive under weak stationarity.",
+            "ACF uses common-n autocovariances around the sample mean; PACF uses Yule–Walker recursion.",
+            "No significance bands or stationarity test are computed by this operation.",
+        ),
+    ),
+    "time_series.native_arima": NativeResearchOperation(
+        kind="pack", label="ARIMA forecast (Rust)", module="time_series", runner="run_arima",
+        summary="Fit a nonseasonal Gaussian AR, MA, ARMA or ARIMA and check forecasts against an optional held-out suffix.",
+        bindings=_TIME_BINDINGS,
+        options={
+            "ar_order": {"type": "integer", "minimum": 0, "maximum": 5, "default": 1, "title": "AR order (p)"},
+            "differences": {"type": "integer", "minimum": 0, "maximum": 2, "default": 0, "title": "Differences (d)"},
+            "ma_order": {"type": "integer", "minimum": 0, "maximum": 5, "default": 0, "title": "MA order (q)"},
+            "deterministic": {"type": "string", "enum": ["none", "mean", "drift"], "default": "none",
+                              "title": "Deterministic term (mean for d=0, drift for d=1)"},
+            **_FORECAST_OPTIONS,
+        },
+        assumptions=(
+            "Regular ordered time. Missing outcomes keep their time positions. Differencing uses diffuse level anchors.",
+            "Gaussian innovations likelihood with stationary AR and invertible MA dynamics. The combined order p+q is at most six.",
+            "Prediction intervals condition on fitted parameters.",
+            "The holdout uses a fit to the training prefix; future forecasts use the full series.",
+            "Paired correlations of standardized innovations are descriptive residual checks.",
+        ),
+    ),
     "time_series.local_level": NativeResearchOperation(
         kind="pack", label="Local-level forecast", module="time_series", runner="run_local_level",
         summary="Filter a regular series and forecast with a Rust local-level Gaussian model.",
@@ -130,6 +178,21 @@ NATIVE_RESEARCH_OPERATIONS = {
         },
         assumptions=(*_PREDICTION_ASSUMPTIONS, "The penalty combines L1 and L2 with both components strictly positive."),
     ),
+    "prediction.native_logistic": NativeResearchOperation(
+        kind="prediction_model", label="Logistic classification with holdout", module="ridge", runner="run_logistic",
+        summary="Fit native L2-penalized binary probabilities and evaluate them against the training prevalence.",
+        bindings={**_PREDICTOR_BINDINGS, "outcome": _column("Binary outcome (0 or 1)"),
+                  "predictors": _columns("Predictors", 64)},
+        optional_bindings=("time_col",),
+        options={
+            "alpha": {"type": "number", "minimum": 1e-6, "maximum": 1e6, "default": 1.0,
+                      "title": "L2 penalty scale (mean log loss)"},
+            "holdout_fraction": _HOLDOUT_FRACTION,
+        },
+        assumptions=(*_PREDICTION_ASSUMPTIONS,
+                     "Numeric labels are 0 or 1. The training set must contain both classes.",
+                     "Accuracy uses a 0.5 probability threshold. ROC AUC requires both holdout classes."),
+    ),
     "quant.rolling_risk": NativeResearchOperation(
         kind="pack", label="Rolling asset risk", module="quant_replay", runner="run_rolling_risk",
         summary="Calculate native rolling volatility and latest-window covariance from aligned dated returns.",
@@ -144,22 +207,26 @@ NATIVE_RESEARCH_OPERATIONS = {
     "quant.replay": NativeResearchOperation(
         kind="pack", label="Portfolio replay", module="quant_replay", runner="run_replay",
         summary="Replay a simulated long-only allocation in Rust with explicit signal timing and trading costs.",
-        bindings={
-            "signal_time_col": _column("Signal time"), "execution_time_col": _column("Execution time"),
-            "end_time_col": _column("Holding-period end time"),
-            "return_columns": _columns("Asset return columns, in order", 32),
-            "weight_columns": _columns("Target weight columns, in the same asset order", 32),
-        },
+        bindings=_REPLAY_BINDINGS,
+        options=_REPLAY_OPTIONS,
+        assumptions=_REPLAY_ASSUMPTIONS,
+    ),
+    "quant.replay_tail_risk": NativeResearchOperation(
+        kind="pack", label="Historical portfolio tail risk", module="quant_replay", runner="run_replay_tail_risk",
+        summary="Measure realized historical VaR and expected shortfall from fee-inclusive simulated returns.",
+        bindings=_REPLAY_BINDINGS,
         options={
-            "transaction_cost_bps": {"type": "number", "minimum": 0, "exclusiveMaximum": 10_000,
-                                     "title": "Linear trading cost (basis points)"},
-            "initial_equity": {"type": "number", "exclusiveMinimum": 0, "title": "Initial portfolio equity"},
+            **_REPLAY_OPTIONS,
+            "window": {"type": "integer", "minimum": 2, "maximum": 2048, "title": "Trailing window (periods)"},
+            "confidence_bps": {"type": "integer", "minimum": 1, "maximum": 9999, "default": 9500,
+                               "title": "Confidence level (basis points)"},
+            "end_period": {"type": "integer", "minimum": 0, "maximum": 10_000, "default": 0,
+                           "title": "Last completed period (0 uses the final row)"},
         },
-        assumptions=(
-            "Replay assumes full simulated fills, long-only risky assets, and cash with zero return.",
-            "Return columns are simple holding-period returns. Weights are fractions paired by column order.",
-            "Contiguous intervals and signal times are checked. Input timestamps alone do not establish data vintage or trading feasibility.",
-        ),
+        assumptions=(*_REPLAY_ASSUMPTIONS,
+                     "The window ends at the selected completed period. Positive values denote losses.",
+                     "VaR is the inverse empirical loss CDF. Expected shortfall averages the worst tail with fractional boundary weighting.",
+                     "This is a descriptive, per-period estimate from the simulated history."),
     ),
 }
 
@@ -196,7 +263,16 @@ def validate_native_research_size(operation_id: str, spec: Mapping[str, Any], ro
     """Check row bounds on a validated step before touching data values or the engine."""
     declaration = NATIVE_RESEARCH_OPERATIONS[operation_id]
     options = spec["options"]
-    if declaration.module == "time_series":
+    if operation_id == "time_series.correlogram":
+        from .native_time_series import validate_correlogram_size
+
+        validate_correlogram_size(rows, options.get("max_lag", declaration.options["max_lag"]["default"]))
+    elif operation_id == "time_series.native_arima":
+        from .native_time_series import validate_arima_size
+
+        names = ("ar_order", "differences", "ma_order", "deterministic", "holdout_periods")
+        validate_arima_size(rows, *(options.get(name, declaration.options[name]["default"]) for name in names))
+    elif declaration.module == "time_series":
         from .native_time_series import validate_local_level_holdout, validate_local_level_rows
 
         holdout = options.get("holdout_periods", declaration.options["holdout_periods"]["default"])
@@ -207,7 +283,12 @@ def validate_native_research_size(operation_id: str, spec: Mapping[str, Any], ro
 
         columns = len(spec["column_bindings"]["predictors"])
         holdout = options.get("holdout_fraction", declaration.options["holdout_fraction"]["default"])
-        validate_prediction_size(rows, columns, elastic_net=operation_id == "prediction.native_elastic_net")
+        if operation_id == "prediction.native_logistic":
+            from .native_ridge import validate_logistic_size
+
+            validate_logistic_size(rows, columns)
+        else:
+            validate_prediction_size(rows, columns, elastic_net=operation_id == "prediction.native_elastic_net")
         nominal_training_rows(rows, holdout)
     elif operation_id == "quant.replay":
         from .native_quant_replay import validate_replay_rows
@@ -218,6 +299,10 @@ def validate_native_research_size(operation_id: str, spec: Mapping[str, Any], ro
 
         validate_risk_rows(rows)
         validate_risk_window(rows, options["window"])
+    elif operation_id == "quant.replay_tail_risk":
+        from .native_quant_replay import validate_tail_risk_window
+
+        validate_tail_risk_window(rows, options["window"], options.get("end_period", 0))
 
 
 def compute_native_research(frame, request):
@@ -230,10 +315,24 @@ def compute_native_research(frame, request):
     result = run(frame, **bindings, **request["options"])
     check_cancellation()
     local = None
-    if declaration.module == "time_series":
+    if operation_id == "time_series.correlogram":
+        correlogram = {key: result.pop(key) for key in ("lags", "acf", "pacf")}
+        local = {"correlogram": correlogram}
+        result["metrics"] = {"lag_one_acf": correlogram["acf"][1], "lag_one_pacf": correlogram["pacf"][1]}
+    elif declaration.module == "time_series":
         fit = dict(result["fit"])
         forecast = result["forecast"]
-        local = {"trace": fit.pop("trace"), "forecast": forecast}
+        local = {"forecast": forecast}
+        if operation_id == "time_series.native_arima":
+            diagnostics = fit["diagnostics"]
+            local["innovation_lag_correlations"] = diagnostics["paired_lag_correlations"]
+            fit["diagnostics"] = {
+                "standardized_innovation_mean": diagnostics["standardized_innovation_mean"],
+                "standardized_innovation_rms": diagnostics["standardized_innovation_rms"],
+                "lag_one": local["innovation_lag_correlations"][0],
+            }
+        else:
+            local["trace"] = fit.pop("trace")
         holdout = result["holdout"]
         if holdout is not None:
             local["holdout_forecast"] = holdout["forecast"]
@@ -255,7 +354,11 @@ def compute_native_research(frame, request):
         }
         result["split"] = split
     elif declaration.module == "quant_replay":
-        local_fields = ("series", "latest_covariance") if operation_id == "quant.rolling_risk" else ("series",)
+        local_fields = {
+            "quant.rolling_risk": ("series", "latest_covariance"),
+            "quant.replay": ("series",),
+            "quant.replay_tail_risk": ("tail_window",),
+        }[operation_id]
         local = {key: result[key] for key in local_fields}
         result = {**{key: value for key, value in result.items() if key not in (*local_fields, "assumptions")},
                   "policy": result["assumptions"]}
@@ -265,10 +368,16 @@ def compute_native_research(frame, request):
 
 def native_result_caption(result: dict[str, Any]) -> str:
     operation_id = result["operation_id"]
+    if operation_id == "time_series.correlogram":
+        return f"{result['policy']['outcome']} · {result['n_observations']:,} observed · {result['policy']['max_lag']} lags"
     if operation_id.startswith("time_series."):
         return f"{result['policy']['outcome']} · {result['fit']['n_observed']:,} observed · {result['forecast']['steps']} forecast periods"
+    if operation_id == "prediction.native_logistic":
+        return f"{result['outcome']} · {result['split']['test_rows']:,} test rows · log loss {result['metrics']['log_loss']:.4g}"
     if operation_id.startswith("prediction."):
         return f"{result['outcome']} · {result['split']['test_rows']:,} test rows · RMSE {result['metrics']['rmse']:.4g}"
     if operation_id == "quant.replay":
         return f"{result['inputs']['asset_count']} assets · {result['n_rows']:,} periods · {result['metrics']['cumulative_net_return']:+.2%} net"
+    if operation_id == "quant.replay_tail_risk":
+        return f"{result['metrics']['window']:,} periods · VaR {result['metrics']['value_at_risk']:.2%} · ES {result['metrics']['expected_shortfall']:.2%}"
     return f"{result['inputs']['asset_count']} assets · {result['metrics']['complete_windows']:,} complete risk windows"

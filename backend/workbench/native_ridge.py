@@ -28,6 +28,10 @@ _ELASTIC_MAX_ROWS, _ELASTIC_MAX_FEATURES, _ELASTIC_MAX_VALUES = 100_000, 128, 1_
 _ELASTIC_MAX_WORK = 50_000_000
 _ELASTIC_MAX_ITERATIONS = 12_000
 _ELASTIC_TOLERANCE = 1e-11
+_LOGISTIC_MAX_ROWS, _LOGISTIC_MAX_FEATURES, _LOGISTIC_MAX_VALUES = 100_000, 64, 1_000_000
+_LOGISTIC_MAX_WORK = 100_000_000
+_LOGISTIC_MAX_ITERATIONS = 128
+_LOGISTIC_GRADIENT_TOLERANCE = 1e-10
 
 
 def library_directory() -> Path:
@@ -261,20 +265,22 @@ def _metrics(actual: np.ndarray, prediction: np.ndarray | float, r2_scale: float
 
 
 @contextmanager
-def _binary64_arithmetic():
+def _binary64_arithmetic(*, prefix: str = "RIDGE"):
     try:
         with np.errstate(over="raise", divide="raise", invalid="raise"):
             yield
     except FloatingPointError as error:
-        raise ValueError("RIDGE_NUMERICAL_RANGE: preprocessing, coefficients, or metrics exceeded binary64 range") from error
+        raise ValueError(
+            f"{prefix}_NUMERICAL_RANGE: preprocessing, coefficients, or metrics exceeded binary64 range"
+        ) from error
 
 
-def _native_vector(packed, size) -> np.ndarray:
+def _native_vector(packed, size, *, prefix: str = "RIDGE") -> np.ndarray:
     if type(packed) is not bytes or len(packed) != 8 * size:
-        raise RuntimeError("RIDGE_BUILD_INVALID: native fit returned an invalid result shape")
+        raise RuntimeError(f"{prefix}_BUILD_INVALID: native fit returned an invalid result shape")
     result = np.frombuffer(packed, dtype=np.float64)
     if not np.isfinite(result).all():
-        raise RuntimeError("RIDGE_BUILD_INVALID: native fit returned nonfinite coefficients")
+        raise RuntimeError(f"{prefix}_BUILD_INVALID: native fit returned nonfinite coefficients")
     return result
 
 
@@ -319,6 +325,11 @@ def validate_prediction_size(rows: int, columns: int, *, elastic_net: bool) -> N
             raise ValueError("ELASTIC_NET_WORK_LIMIT: input exceeds 100,000 rows, 128 predictors, or 1,000,000 values")
     elif rows > _MAX_ROWS or rows * (columns + 1) > _MAX_VALUES:
         raise ValueError("RIDGE_WORK_LIMIT: input exceeds the native Ridge size limit")
+
+
+def validate_logistic_size(rows: int, columns: int) -> None:
+    if rows > _LOGISTIC_MAX_ROWS or columns > _LOGISTIC_MAX_FEATURES or rows * (columns + 1) > _LOGISTIC_MAX_VALUES:
+        raise ValueError("LOGISTIC_WORK_LIMIT: input exceeds 100,000 rows, 64 predictors, or 1,000,000 values")
 
 
 def run_ridge(frame: pd.DataFrame, *, outcome: str, predictors: list[str], alpha: float,
@@ -439,5 +450,105 @@ def run_elastic_net(frame: pd.DataFrame, *, outcome: str, predictors: list[str],
             "status": "converged", "method": "cyclic_coordinate_descent", "iterations": int(iterations),
             "max_iterations": sweeps, "kkt_tolerance": _ELASTIC_TOLERANCE, "kkt_violation": violation,
             "scaled_coefficient_error_bound": coefficient_bound,
+        },
+    }
+
+
+def _classification_metrics(actual: np.ndarray, score: np.ndarray | float, positives: int) -> dict:
+    positive = actual == 1.0
+    losses = np.logaddexp(0, np.where(positive, -score, score))
+    incorrect_probability = -np.expm1(-losses)
+    negatives = actual.size - positives
+    auc = None
+    if positives and negatives:
+        auc = 0.5
+        if isinstance(score, np.ndarray):
+            ranks = pd.Series(score).rank(method="average").to_numpy()
+            auc = float((ranks[positive].sum() - positives * (positives + 1) / 2) / (positives * negatives))
+    return {
+        "log_loss": float((losses / actual.size).sum()),
+        "brier_score": float(np.mean(incorrect_probability**2)),
+        "accuracy": float(np.mean(positive == (score >= 0.0))), "roc_auc": auc,
+    }
+
+
+def run_logistic(frame: pd.DataFrame, *, outcome: str, predictors: list[str], alpha: float,
+                 holdout_fraction: float, time_col: str | None = None) -> dict:
+    """Fit L2 binary Logistic on a training prefix and score the reserved suffix.
+
+    Alpha multiplies half the squared standardized slopes in the mean Bernoulli
+    log-loss objective. The intercept is unpenalized and reports are predictive.
+    Scores at or above zero map to class 1. ROC AUC ranks the decision scores.
+    """
+    checkpoint = current_check()
+    if checkpoint is not None:
+        checkpoint()
+    names = _columns(frame, outcome, predictors, time_col)
+    alpha_error = "LOGISTIC_INVALID_ALPHA: alpha must be between 1e-6 and 1e6 inclusive"
+    penalty = _number(alpha, error=alpha_error)
+    if not 1e-6 <= penalty <= 1e6:
+        raise ValueError(alpha_error)
+    fraction = _holdout(holdout_fraction)
+
+    rows, columns = len(frame), len(names)
+    validate_logistic_size(rows, columns)
+    positions, split = _split(frame, time_col, fraction)
+    train_rows = split["train_rows"]
+    dimension = columns + 1
+    if train_rows * dimension * (2 * dimension + 1) > _LOGISTIC_MAX_WORK:
+        raise ValueError("LOGISTIC_WORK_LIMIT: training shape exceeds the Newton work budget")
+    labels = frame[outcome]
+    if (not pandas_types.is_numeric_dtype(labels.dtype) or pandas_types.is_bool_dtype(labels.dtype)
+            or pandas_types.is_complex_dtype(labels.dtype) or not (labels.eq(0) | labels.eq(1)).fillna(False).all()):
+        raise ValueError("LOGISTIC_INVALID_LABELS: outcome must contain only numeric 0 and 1")
+    values = _sample_values(frame, names, outcome, positions, checkpoint)
+    train_y, actual = values[:train_rows, -1], values[train_rows:, -1]
+    train_positives, test_positives = int(np.count_nonzero(train_y)), int(np.count_nonzero(actual))
+    if not 0 < train_positives < train_rows:
+        raise ValueError("LOGISTIC_TRAIN_SINGLE_CLASS: training must contain both 0 and 1")
+
+    native, receipt = _loaded()
+    fit = getattr(native, "fit_logistic", None)
+    if not callable(fit):
+        raise RuntimeError("LOGISTIC_BUILD_INVALID: rebuild with native/ridge/build.py and restart Workbench")
+    with _binary64_arithmetic(prefix="LOGISTIC"):
+        scaled = _scale(values[:train_rows, :-1], values[train_rows:, :-1], include_varying=True)
+    packed = fit(scaled[0].tobytes(), train_y.tobytes(), train_rows, columns, penalty,
+                 _LOGISTIC_MAX_ITERATIONS, checkpoint)
+    result = _native_vector(packed, columns + 4, prefix="LOGISTIC")
+    parameters = result[:dimension]
+    gradient, objective, iterations = map(float, result[dimension:])
+    if not (0 <= gradient <= _LOGISTIC_GRADIENT_TOLERANCE and objective >= 0
+            and iterations.is_integer() and 0 <= iterations <= _LOGISTIC_MAX_ITERATIONS):
+        raise RuntimeError("LOGISTIC_BUILD_INVALID: native fit returned invalid convergence evidence")
+
+    _, test, center, spread, magnitude, _ = scaled
+    beta, offset = parameters[:-1], parameters[-1]
+    baseline_score = math.log(train_positives) - math.log(train_rows - train_positives)
+    with _binary64_arithmetic(prefix="LOGISTIC"), np.errstate(under="ignore"):
+        unstandardized = beta / spread
+        coefficients = unstandardized / magnitude
+        intercept = float(offset - center @ unstandardized)
+        metrics = _classification_metrics(actual, test @ beta + offset, test_positives)
+        baseline = _classification_metrics(actual, baseline_score, test_positives)
+    basis = _prediction_basis(names, parameters, scaled, 1.0)
+    if checkpoint is not None:
+        checkpoint()
+    return {
+        "schema_version": 1, "model_type": "native_logistic", "engine": "cpp17_logistic",
+        "outcome": outcome, "predictors": names, "alpha": penalty, "nobs": rows,
+        "intercept": intercept, "coefficients": dict(zip(names, map(float, coefficients), strict=True)),
+        "link": "logit", "classification_threshold": 0.5, "split": split, "metrics": metrics,
+        "prevalence_baseline": {"probability": train_positives / train_rows, **baseline},
+        "roc_auc_reason": "single_class_test_outcome" if metrics["roc_auc"] is None else None,
+        "class_counts": {
+            "train": {"0": train_rows - train_positives, "1": train_positives},
+            "test": {"0": actual.size - test_positives, "1": test_positives},
+        },
+        "native_build": dict(receipt), "prediction_basis": {**basis, "link": "logit"},
+        "convergence": {
+            "status": "converged", "method": "damped_newton", "iterations": int(iterations),
+            "max_iterations": _LOGISTIC_MAX_ITERATIONS, "gradient_tolerance": _LOGISTIC_GRADIENT_TOLERANCE,
+            "gradient_infinity_norm": gradient, "objective": objective,
         },
     }

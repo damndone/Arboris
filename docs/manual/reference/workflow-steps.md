@@ -766,6 +766,16 @@ Fit C++ Elastic Net with a certified first-order convergence check and a reserve
 | `column_bindings` | yes | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
+## `prediction.native_logistic`
+
+Fit native L2-penalized binary probabilities and evaluate them against the training prevalence.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
 ## `prediction.native_ridge`
 
 Fit C++ Ridge with an unpenalized intercept and evaluate a reserved suffix against a mean baseline.
@@ -809,6 +819,16 @@ L2-regularized linear prediction. Execute the bounded out-of-sample prediction p
 ## `quant.replay`
 
 Replay a simulated long-only allocation in Rust with explicit signal timing and trading costs.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
+## `quant.replay_tail_risk`
+
+Measure realized historical VaR and expected shortfall from fee-inclusive simulated returns.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1183,6 +1203,16 @@ Time series method (typed adapter).
 | `column_bindings` | yes | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method; each is checked against the method's contract. |
 
+## `time_series.correlogram`
+
+Inspect native sample autocorrelation and partial autocorrelation before choosing lag orders.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
 ## `time_series.granger`
 
 Time series method (typed adapter).
@@ -1226,6 +1256,16 @@ Filter a regular series and forecast with a Rust local-level Gaussian model.
 ## `time_series.local_level_fit`
 
 Estimate the common noise scale of a local-level Gaussian model in Rust at a declared Q/R ratio.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
+## `time_series.native_arima`
+
+Fit a nonseasonal Gaussian AR, MA, ARMA or ARIMA and check forecasts against an optional held-out suffix.
 
 | Field | Required | Meaning |
 |---|---|---|

@@ -950,8 +950,8 @@ def _validate_native_research(operation_id: str, request: Mapping[str, Any]) -> 
         columns = [column for value in bindings.values() for column in ([value] if isinstance(value, str) else value)]
         if len(set(columns)) != len(columns):
             raise WorkflowCapabilityAdapterError(f"{operation_id} column roles must be distinct")
-    if operation_id == "quant.replay" and len(bindings["return_columns"]) != len(bindings["weight_columns"]):
-        raise WorkflowCapabilityAdapterError("quant.replay requires one return and one target weight per asset")
+    if operation_id in ("quant.replay", "quant.replay_tail_risk") and len(bindings["return_columns"]) != len(bindings["weight_columns"]):
+        raise WorkflowCapabilityAdapterError(f"{operation_id} requires one return and one target weight per asset")
     normalized["options"] = {
         **{name: field["default"] for name, field in declaration.options.items() if "default" in field},
         **normalized["options"],
