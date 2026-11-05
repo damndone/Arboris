@@ -51,20 +51,25 @@ def signature():
 
 
 def report():
-    identity = {'sources': {'backend/a.py': 'a' * 64}, 'native_build': {'build_identity_sha256': 'b' * 64}}
+    build = {'build_identity_sha256': 'b' * 64, 'binary_sha256': 'e' * 64,
+             'binary': '/build/libarboris_engine.dylib'}
+    identity = {'sources': {'backend/a.py': 'a' * 64}, 'native_build': build}
     def run(label, engine):
         return {'label': label, 'estimation_engine': engine, 'status': 'completed', 'returncode': 0,
                 'seconds': 10. if engine == 'reference' else 5., 'rss_bytes': 100., 'run_bytes': 100.,
                 'acceptance_signature': signature(), 'disk_free_bytes_before': 6_000_000_000,
                 'host_monitor': {'samples': 3, 'overlap': [], 'errors': [], 'max_gap_seconds': .1,
-                                 'covers_worker': True}, 'source_identity_before': identity,
+                                 'covers_worker': True, 'raw_evidence_verified': True}, 'source_identity_before': identity,
                 'source_identity_after': identity, 'input_sha256': 'c' * 64,
+                'input_manifest_sha256_before': 'd' * 64, 'input_manifest_sha256_after': 'd' * 64,
                 'engine_used': 'linearmodels' if engine == 'reference' else 'arboris-engine',
+                'runtime_engine_selection': {'requested': 'fast', 'used': 'arboris-engine',
+                                             'build': dict(build)} if engine == 'fast' else None,
                 'requested_delivery': {'status': 'completed', 'seconds': 12. if engine == 'reference' else 7.,
                                        'rss_bytes': 120., 'run_bytes': 150., 'figure_count': 1,
                                        'figure_artifact_ids': ['figure_residual'],
                                        'requirements': 'same requested figures'}}
-    return {'source_identity': identity, 'input_sha256': 'c' * 64,
+    return {'source_identity': identity, 'input_sha256': 'c' * 64, 'input_manifest_sha256': 'd' * 64,
             'calibration': [run(f'calibration-{i}', 'reference') for i in range(5)],
             'pairs': [{engine: run(f'pair-{i}-{engine}', engine) for engine in
                        (('fast', 'reference') if i % 2 == 0 else ('reference', 'fast'))} for i in range(5)]}
@@ -143,7 +148,7 @@ def test_resource_regression_fails_and_each_lane_noise_is_gated(perf, metric):
     assert not evaluate(perf, evidence)['passed']
 
 
-@pytest.mark.parametrize('kind', ['overlap', 'ps_error', 'gap', 'no_coverage', 'source', 'input', 'space', 'fallback'])
+@pytest.mark.parametrize('kind', ['overlap', 'ps_error', 'gap', 'no_coverage', 'source', 'input', 'manifest', 'space', 'fallback'])
 def test_observation_integrity_is_required(perf, kind):
     evidence = report()
     run = evidence['pairs'][1]['fast']
@@ -159,6 +164,8 @@ def test_observation_integrity_is_required(perf, kind):
         run['source_identity_after'] = {'changed': True}
     elif kind == 'input':
         run['input_sha256'] = 'd' * 64
+    elif kind == 'manifest':
+        run['input_manifest_sha256_after'] = 'f' * 64
     elif kind == 'space':
         run['disk_free_bytes_before'] = 4_999_999_999
     else:
@@ -178,18 +185,87 @@ def test_minimum_repeats_and_alternation_are_required(perf):
     assert not evaluate(perf, evidence)['passed']
 
 
-def test_main_exit_uses_scientific_and_resource_failures(perf, monkeypatch, tmp_path):
+@pytest.mark.parametrize('kind', ['resource', 'scientific', 'determinism', 'receipt', 'host'])
+def test_main_exit_uses_scientific_and_resource_failures(perf, monkeypatch, tmp_path, kind):
     evidence = report()
-    evidence['pairs'][0]['fast']['seconds'] = 100.
+    if kind == 'resource':
+        evidence['pairs'][0]['fast']['seconds'] = 100.
+    elif kind == 'scientific':
+        for pair in evidence['pairs']:
+            pair['fast']['acceptance_signature']['packet']['coefficients']['x']['estimate'] = bits(.5)
+    elif kind == 'determinism':
+        evidence['calibration'][1]['acceptance_signature']['packet']['coefficients']['x']['estimate'] = bits(1e-15)
+    elif kind == 'receipt':
+        evidence['pairs'][0]['fast']['runtime_engine_selection']['build']['binary_sha256'] = 'f' * 64
+    else:
+        evidence['pairs'][0]['fast']['host_monitor'].pop('raw_evidence_verified')
+    manifest = tmp_path / 'source.json'
+    manifest.write_text(json.dumps({'sha256': 'c' * 64, 'case': 'iv'}))
+    digest = perf.source_digest(manifest)
+    for run in evidence['calibration'] + [r for pair in evidence['pairs'] for r in pair.values()]:
+        run['input_manifest_sha256_before'] = run['input_manifest_sha256_after'] = digest
     runs = iter(evidence['calibration'] + [r for p in evidence['pairs'] for r in p.values()])
     monkeypatch.setattr(perf, 'observe', lambda *a, **k: next(runs))
     monkeypatch.setattr(perf, 'validate_family_manifest', lambda *a: {'sha256': 'c' * 64, 'case': 'iv'})
     monkeypatch.setattr(perf, 'measurement_identity', lambda: evidence['source_identity'], raising=False)
     monkeypatch.setattr(perf.subprocess, 'check_output', lambda *a, **k: 'abc\n')
-    monkeypatch.setattr(sys, 'argv', ['perf_fast_engine.py', '--out', str(tmp_path / 'report')])
+    monkeypatch.setattr(sys, 'argv', ['perf_fast_engine.py', '--out', str(tmp_path / 'report'),
+                                     '--manifest', str(manifest)])
     assert perf.main() == 1
     saved = json.loads((tmp_path / 'report/report.json').read_text())
     assert saved['summary']['passed'] is False
+
+
+def test_duplicate_labels_cannot_replace_reference_signature(perf):
+    evidence = report()
+    for i, pair in enumerate(evidence['pairs']):
+        pair['fast']['label'] = evidence['calibration'][i]['label']
+        pair['fast']['acceptance_signature']['packet']['coefficients']['x']['estimate'] = bits(.5)
+    assert not evaluate(perf, evidence)['passed']
+
+
+@pytest.mark.parametrize('kind', ['missing', 'wrong_binary', 'fallback'])
+def test_runtime_receipt_must_match_immutable_build_pin(perf, kind):
+    evidence = report()
+    run = evidence['pairs'][0]['fast']
+    if kind == 'missing':
+        run.pop('runtime_engine_selection')
+    elif kind == 'wrong_binary':
+        run['runtime_engine_selection']['build']['binary_sha256'] = 'f' * 64
+    else:
+        run['runtime_engine_selection']['used'] = 'reference'
+    assert 'pair-0-fast: runtime_build_identity_mismatch' in evaluate(perf, evidence)['failures']
+
+
+def test_observe_retains_actual_runtime_receipt_and_verifies_raw_host_trace(perf, tmp_path, monkeypatch):
+    out = tmp_path / 'out'
+    out.mkdir()
+    manifest = tmp_path / 'source.json'
+    manifest.write_text(json.dumps({'source': 'input.csv', 'sha256': 'c' * 64}))
+    expected = report()['pairs'][0]['fast']['runtime_engine_selection']
+    monkeypatch.setattr(perf, 'wait_until_idle', lambda: 0.)
+    monkeypatch.setattr(perf, 'require_space', lambda *a: 6_000_000_000)
+    monkeypatch.setattr(perf, 'measurement_identity', lambda: report()['source_identity'])
+    monkeypatch.setattr(perf, 'finalize_active', lambda *a, **k: {})
+    def worker(command, evidence_path, **kwargs):
+        worker_root = out / 'active/worker'
+        run_root = worker_root / 'benchmark/runs/r1'
+        model = run_root / 'model_results/iv_2sls_1.json'
+        model.parent.mkdir(parents=True)
+        model.write_text(json.dumps({'model_id': 'iv_2sls_1', 'model_type': 'iv_2sls',
+                                     'engine': 'arboris-engine', 'engine_selection': expected}))
+        (worker_root / 'metrics.json').write_text(json.dumps({'status': 'completed', 'run_root': str(run_root),
+                                                            'input_sha256': 'c' * 64}))
+        evidence_path.parent.mkdir()
+        samples = [{'monotonic_seconds': time, 'other_heavy_runs': []} for time in (1., 1.25, 1.5)]
+        evidence_path.write_text(''.join(json.dumps(sample) + '\n' for sample in samples))
+        return 0, '', '', {'evidence': str(evidence_path), 'sha256': perf.source_digest(evidence_path),
+                           'samples': 3, 'overlap': [], 'errors': [], 'max_gap_seconds': .25,
+                           'worker_started_monotonic': 1.1, 'worker_ended_monotonic': 1.4, 'covers_worker': True}
+    monkeypatch.setattr(perf, 'monitored_worker', worker)
+    actual = perf.observe(out, manifest, 'fast', 'pair-0-fast', out / 'journal.jsonl', 'abc')
+    assert actual['runtime_engine_selection'] == expected
+    assert actual['host_monitor']['raw_evidence_verified'] is True
 
 
 def test_ps_failure_is_not_an_idle_host(perf, monkeypatch):

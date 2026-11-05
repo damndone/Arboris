@@ -197,7 +197,7 @@ def test_an_uncovered_covariance_and_a_collinear_design_run_on_the_reference():
     assert "not covered" in clustered.reason
     collinear = data.assign(w2=2 * data.w)
     fitted, selection = fast_iv_2sls(collinear, y="y", exog=["w", "w2"], endog=["d1"], instruments=["z1"], covariance="robust")
-    assert fitted is None and "could not identify" in selection.reason
+    assert fitted is None and selection.used == "reference" and "collinear regressors" in selection.reason
 
 
 def test_the_default_path_is_the_reference_with_no_new_fields():

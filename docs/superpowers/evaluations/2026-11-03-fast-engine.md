@@ -141,3 +141,11 @@
 真实现代Graph页原来没有结构化IV卡，现读取所选run/model的已注册`${modelId}.completion`，核v2合同/模型身份，缺失、错绑、坏内容和HTTP失败均明确显示；不把run级诊断盲绑兄弟模型。64行正常流程`20261105_041340_302634_2218c9bf`实际Rust、Wu F=30已显示；不足增广df的`20261105_041554_083025_6f0700dc`整条workflow完成，明确reference来源、保留系数、显示Wu不可用且无假p值。默认AR未请求现明确提示Not requested及下一步，不再暗示曾尝试全局反演。截图`wu-modern-defined.png`和`wu-modern-unavailable.png`。另一完美结构拟合`20261105_041340_835506_916ccd7b`在旧point producer联合统计量已报Singular matrix，原失败保留，未冒认为Wu不可用的成功流程。
 
 没有真实Provider、评委、留出/M5、全量tests或full gate；参考RSS/噪声及新分支资源门仍开放。后续先剖析新unadjusted重复QR，若成本确实显著再做有版本的Rust诊断状态/计算复用，不先承诺提速。
+
+## 2026-11-05 逐进程验收证据
+
+验收现在将实际 iv_2sls_1.json 的 engine_selection.build 和独立验证的当前磁盘身份比对。补充拒绝重复观测标签、输入配置变动和原始宿主记录与摘要不一致。原生加载串行，加载后的完整性失败在重启前拒绝重试。
+
+新定向 IV、验收、血缘与 API 测试 264 通过。9 个生产变体均 current。历史 15 份宿主原始记录复核有效，采样覆盖已知重任务进程。旧参考 RSS 噪声 8.627% 与 6.533% 仍 FAIL。新一轮空间预检 2.313 GB，小于 5 GB，启动 0 个 worker。输入、原日志与旧失败保留。
+
+下一次独占窗口使用登记的 IV 输入和新输出目录，五次参考校准和五组交替对照。预检与定向结果见 local/native-followup-20261105/。

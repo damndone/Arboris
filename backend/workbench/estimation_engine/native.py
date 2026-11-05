@@ -11,6 +11,7 @@ from functools import lru_cache
 import os
 from pathlib import Path
 import sys
+from threading import Lock
 from typing import Any, Callable
 
 import numpy as np
@@ -28,6 +29,7 @@ _DOUBLE = ctypes.POINTER(ctypes.c_double)
 _COLUMNS = ctypes.POINTER(_DOUBLE)
 _SIZE = ctypes.c_size_t
 _CANCEL = ctypes.CFUNCTYPE(ctypes.c_int32, ctypes.c_void_p)
+_LOAD_LOCK = Lock()
 
 
 def library_directory() -> Path:
@@ -50,7 +52,7 @@ def _open(path: Path):
 
 
 @lru_cache(maxsize=1)
-def _loaded() -> tuple[Any, dict[str, Any]] | None:
+def _load_once() -> tuple[Any, dict[str, Any]] | Exception | None:
     path = library_directory() / _NAME
     if not path.is_file():
         if path.is_symlink() or manifest_path(library_directory()).exists() \
@@ -65,10 +67,24 @@ def _loaded() -> tuple[Any, dict[str, Any]] | None:
     manifest = verify_build(module, library_directory())
     if identity() != before:
         raise RuntimeError("native engine binary changed during verification; rebuild and restart")
-    library = _open(path)
-    if identity() != before:
-        raise RuntimeError("native engine binary changed while loading; rebuild and restart")
+    try:
+        library = _open(path)
+        if identity() != before:
+            raise RuntimeError("native engine binary changed while loading; rebuild and restart")
+    except (OSError, RuntimeError, AttributeError) as error:
+        # A failed validation after dlopen may leave an image mapped. A retry
+        # could receive that handle while verifying a replacement on disk.
+        return error
     return library, manifest | {"abi": ABI_VERSION, "manifest": str(manifest_path(library_directory()))}
+
+
+def _loaded() -> tuple[Any, dict[str, Any]] | None:
+    # lru_cache alone permits concurrent calls on a cold miss.
+    with _LOAD_LOCK:
+        loaded = _load_once()
+    if isinstance(loaded, Exception):
+        raise RuntimeError(f"{loaded}; restart before loading the native engine") from loaded
+    return loaded
 
 
 def available() -> bool:

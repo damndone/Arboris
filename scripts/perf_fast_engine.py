@@ -14,6 +14,7 @@ above 1s fail); this is sampled host evidence, not OS process-event tracing.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -25,7 +26,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from perf_1m import baseline_noise, source_digest, validate_family_manifest  # noqa: E402
+from perf_1m import baseline_noise, product_sources, source_digest, validate_family_manifest  # noqa: E402
 from perf_evidence import MIN_FREE_BYTES, finalize_active, require_space, retain_worker_logs  # noqa: E402
 from perf_host import HOST_MAX_GAP_SECONDS, other_heavy_runs, monitored_worker, wait_until_idle  # noqa: E402
 from workbench.estimation_engine import (  # noqa: E402
@@ -39,18 +40,64 @@ RESOURCE_RATIO_LIMIT = 1.05
 
 
 def measurement_identity() -> dict:
-    """Hash executable inputs, including untracked Rust and built artifacts."""
+    """Pin current disk identity independently of any mapped native image."""
     from workbench.estimation_engine import native
-    build = native.build_record()  # strict native source/binary manifest validation
+    output = native.library_directory()
+    build = native.verify_build(ROOT / "native/engine", output)
     if not build or not build.get("build_identity_sha256"):
         raise ValueError("complete_native_build_identity_required")
-    suffixes = {".py", ".rs", ".cpp", ".c", ".h", ".hpp", ".toml", ".lock"}
-    paths = [p for directory in ("backend", "native", "scripts") for p in (ROOT / directory).rglob("*")
-             if p.is_file() and p.suffix in suffixes and not {"target", "__pycache__"}.intersection(p.parts)]
-    sources = {str(p.relative_to(ROOT)): source_digest(p) for p in sorted(paths)}
-    output = native.library_directory()
-    artifacts = {str(p.relative_to(ROOT)): source_digest(p) for p in sorted(output.rglob("*")) if p.is_file()}
-    return {"sources": sources, "native_build": build, "artifacts": artifacts}
+    sources = product_sources(ROOT)
+    sources.update({str(path.relative_to(ROOT)): source_digest(path)
+                    for path in sorted((ROOT / "scripts").rglob("*.py")) if path.is_file()})
+    return {"sources": sources, "native_build": build |
+            {"abi": native.ABI_VERSION, "manifest": str(native.manifest_path(output))}}
+
+
+def verify_host_trace(monitor: dict, evidence: Path) -> None:
+    raw = evidence.read_bytes()
+    if Path(monitor["evidence"]).resolve() != evidence or hashlib.sha256(raw).hexdigest() != monitor["sha256"]:
+        raise ValueError("host_trace_identity_mismatch")
+    samples = [json.loads(line) for line in raw.splitlines()]
+    stamps = [sample["monotonic_seconds"] for sample in samples]
+    if len(stamps) < 2 or len(stamps) != monitor["samples"] or not all(finite(stamp) for stamp in stamps):
+        raise ValueError("host_trace_sample_mismatch")
+    overlap, errors = set(), []
+    for sample in samples:
+        if "error" in sample:
+            errors.append(sample["error"])
+        else:
+            busy = sample["other_heavy_runs"]
+            if not isinstance(busy, list) or not all(isinstance(command, str) for command in busy):
+                raise ValueError("invalid_host_process_sample")
+            overlap.update(busy)
+    start, end = monitor["worker_started_monotonic"], monitor["worker_ended_monotonic"]
+    gaps = [b - a for a, b in zip(stamps, stamps[1:])]
+    covered = finite(start) and finite(end) and stamps[0] <= start <= end <= stamps[-1]
+    if (min(gaps) < 0 or max(gaps) != monitor["max_gap_seconds"]
+            or covered != monitor["covers_worker"] or sorted(overlap) != monitor["overlap"]
+            or errors != monitor["errors"]):
+        raise ValueError("host_trace_summary_mismatch")
+
+
+def runtime_engine_selection(active: Path, run_root: str) -> dict:
+    root = Path(run_root).resolve()
+    if root.parent != active.resolve() / "worker/benchmark/runs":
+        raise ValueError("worker_run_root_outside_active")
+    path = root / "model_results/iv_2sls_1.json"
+    limit = 2 * 1024 * 1024
+    if path.resolve(strict=True) != path or not path.is_file() or path.stat().st_size > limit:
+        raise ValueError("worker_model_packet_unavailable_or_oversized")
+    with path.open("rb") as handle:
+        raw = handle.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("worker_model_packet_oversized")
+    packet = json.loads(raw, parse_constant=lambda value: {"nonfinite": value})
+    if packet.get("model_id") != "iv_2sls_1" or packet.get("model_type") != "iv_2sls":
+        raise ValueError("worker_model_packet_identity_mismatch")
+    selection = packet["engine_selection"]
+    if not isinstance(selection, dict) or packet.get("engine") != selection.get("used"):
+        raise ValueError("worker_engine_selection_mismatch")
+    return selection
 
 
 
@@ -58,12 +105,15 @@ def observe(out: Path, manifest: Path, engine: str, label: str, ledger: Path, co
     waited = wait_until_idle()
     free = require_space(out)  # immediately before each worker, after any host wait
     identity_before = measurement_identity()
-    payload = json.loads(manifest.read_text())
+    manifest_bytes = manifest.read_bytes()
+    manifest_before = hashlib.sha256(manifest_bytes).hexdigest()
+    payload = json.loads(manifest_bytes)
     active = out / "active"
     active.mkdir(exist_ok=False)
     command = [sys.executable, "-B", str(ROOT / "scripts/perf_1m.py"), "--case", "iv", "--out", str(active / "worker"),
                "--manifest", str(manifest), "--estimation-engine", engine, "--request-figures"]
-    code, stdout, stderr, monitor = monitored_worker(command, out / "host" / f"{label}.jsonl",
+    host_trace = (out / "host" / f"{label}.jsonl").resolve()
+    code, stdout, stderr, monitor = monitored_worker(command, host_trace,
                                                      cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT / "backend")})
     (active / "stdout.log").write_text(stdout)
     (active / "stderr.log").write_text(stderr)
@@ -76,13 +126,29 @@ def observe(out: Path, manifest: Path, engine: str, label: str, ledger: Path, co
         value = {"status": "failed", "run_root": str(active / "worker" / "uncompleted"),
                  "measurement_error": f"{type(exc).__name__}: {exc}", "input_sha256": payload["sha256"]}
     try:
+        verify_host_trace(monitor, host_trace)
+        monitor["raw_evidence_verified"] = True
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        monitor["raw_evidence_verified"] = False
+        monitor["raw_evidence_error"] = f"{type(exc).__name__}: {exc}"
+    if engine == "fast" and value.get("status") == "completed":
+        try:
+            value["runtime_engine_selection"] = runtime_engine_selection(active, value["run_root"])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            value["runtime_engine_selection_error"] = f"{type(exc).__name__}: {exc}"
+    try:
         identity_after = measurement_identity()
     except (OSError, ValueError, RuntimeError) as exc:
         identity_after = {"error": f"{type(exc).__name__}: {exc}"}
+    try:
+        manifest_after = source_digest(manifest)
+    except OSError as exc:
+        manifest_after = {"error": f"{type(exc).__name__}: {exc}"}
     value.update(label=label, waited_for_idle_seconds=waited, returncode=code, host_monitor=monitor,
                  disk_free_bytes_before=free, source_identity_before=identity_before,
                  source_identity_after=identity_after, version_commit=commit,
-                 input_source=payload["source"])
+                 input_source=payload["source"], input_manifest_sha256_before=manifest_before,
+                 input_manifest_sha256_after=manifest_after)
     value["retained_logs"] = retain_worker_logs(active, out / "logs" / f"{label}.logs")
     value["retention"] = finalize_active(active, ledger=ledger, record_id=label, metadata=value,
                                          archive_dir=out / "representatives", version=f"v1.9.1-{engine}", case="iv")
@@ -261,6 +327,7 @@ def evaluate_report(report):
     if not identity or not identity.get("sources") or not identity.get("native_build", {}).get("build_identity_sha256"):
         failures.append("source_identity_required")
     valid = {}
+    seen_labels = set()
     expected_delivery = None
     if calibration:
         first_delivery = calibration[0].get("requested_delivery", {})
@@ -268,10 +335,19 @@ def evaluate_report(report):
     for lane, runs in lanes.items():
         for run in runs:
             label = run.get("label", "unlabelled")
+            if label in seen_labels or label == "unlabelled":
+                failures.append(f"{label}: unique_measurement_label_required")
+            seen_labels.add(label)
             if run.get("status") != "completed" or run.get("returncode") != 0:
                 failures.append(f"{label}: worker_failed")
             if run.get("engine_used") != (FAST_ENGINE_NAME if lane == "fast" else "linearmodels"):
                 failures.append(f"{label}: requested_engine_did_not_run")
+            if lane == "fast":
+                selection = run.get("runtime_engine_selection")
+                if (not isinstance(selection, dict) or selection.get("requested") != "fast"
+                        or selection.get("used") != FAST_ENGINE_NAME
+                        or selection.get("build") != (identity or {}).get("native_build")):
+                    failures.append(f"{label}: runtime_build_identity_mismatch")
             observed = resource_values(run)
             for metric in COMPARISON_METRICS:
                 if not finite(observed[metric], positive=True):
@@ -284,7 +360,8 @@ def evaluate_report(report):
             if not finite(run.get("disk_free_bytes_before")) or run["disk_free_bytes_before"] < MIN_FREE_BYTES:
                 failures.append(f"{label}: disk_floor")
             monitor = run.get("host_monitor", {})
-            if (monitor.get("samples", 0) < 2 or monitor.get("covers_worker") is not True
+            if (monitor.get("raw_evidence_verified") is not True
+                    or monitor.get("samples", 0) < 2 or monitor.get("covers_worker") is not True
                     or not finite(monitor.get("max_gap_seconds")) or monitor["max_gap_seconds"] > HOST_MAX_GAP_SECONDS
                     or monitor.get("overlap") != [] or monitor.get("errors") != []):
                 failures.append(f"{label}: host_exclusivity_unverified")
@@ -292,8 +369,12 @@ def evaluate_report(report):
                 failures.append(f"{label}: source_identity_changed")
             if not report.get("input_sha256") or run.get("input_sha256") != report["input_sha256"]:
                 failures.append(f"{label}: input_identity_changed")
+            manifest_sha = report.get("input_manifest_sha256")
+            if (not manifest_sha or run.get("input_manifest_sha256_before") != manifest_sha
+                    or run.get("input_manifest_sha256_after") != manifest_sha):
+                failures.append(f"{label}: input_manifest_identity_changed")
             try:
-                valid[label] = validate_signature(run["acceptance_signature"])
+                valid[id(run)] = validate_signature(run["acceptance_signature"])
             except (KeyError, TypeError, ValueError, OverflowError, AttributeError) as exc:
                 failures.append(f"{label}: invalid_signature: {exc}")
     repeats = {}
@@ -302,15 +383,15 @@ def evaluate_report(report):
         repeats[engine] = bool(signatures) and bool(signatures[0]) and all(s == signatures[0] for s in signatures)
         if not repeats[engine]:
             failures.append(f"{engine}: repeated_bits_differ")
-    reference = next((valid[r["label"]] for r in calibration if r.get("label") in valid), None)
+    reference = next((valid[id(r)] for r in calibration if id(r) in valid), None)
     if reference:
         for run in lanes["fast"]:
-            if run.get("label") in valid:
+            if id(run) in valid:
                 numerical.extend(f'{run["label"]}: {e}' for e in scientific_differences(
-                    reference, valid[run["label"]], nobs=reference["packet"]["nobs"]))
+                    reference, valid[id(run)], nobs=reference["packet"]["nobs"]))
                 from workbench.estimation_engine.iv import disagreements
                 try:
-                    errors = disagreements(inference_numbers(valid[run["label"]]),
+                    errors = disagreements(inference_numbers(valid[id(run)]),
                                            inference_numbers(reference, stable_reference=True),
                                            reference["packet"]["nobs"])
                     numerical.extend(f'{run["label"]}: {error}' for error in errors)
@@ -367,25 +448,32 @@ def main() -> int:
     def save():
         (out / "report.json").write_text(json.dumps(report, indent=2, default=str, allow_nan=False))
     try:
+        manifest_bytes = args.manifest.read_bytes()
+        manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
         payload = validate_family_manifest(args.manifest)
+        if payload != json.loads(manifest_bytes) or source_digest(args.manifest) != manifest_sha:
+            raise ValueError("input_manifest_changed_during_validation")
         if payload["case"] != "iv":
             raise ValueError("iv_manifest_required")
+        pinned_manifest = out / "input-manifest.json"
+        pinned_manifest.write_bytes(manifest_bytes)
         commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         dirty = subprocess.check_output(["git", "status", "--porcelain", "--", "backend", "native", "scripts"],
                                         cwd=ROOT, text=True).strip()
         report.update(commit=commit, dirty_product_files=dirty.splitlines(), manifest=str(args.manifest),
+                      pinned_manifest=str(pinned_manifest), input_manifest_sha256=manifest_sha,
                       input_sha256=payload["sha256"], source_identity=measurement_identity())
         ledger = out / "journal.jsonl"
         save()
         for index in range(args.calibrations):
-            report["calibration"].append(observe(out, args.manifest, "reference", f"calibration-{index}", ledger, commit))
+            report["calibration"].append(observe(out, pinned_manifest, "reference", f"calibration-{index}", ledger, commit))
             save()
         for index in range(args.pairs):
             order = ("fast", "reference") if index % 2 == 0 else ("reference", "fast")
             pair = {}
             report["pairs"].append(pair)
             for engine in order:
-                pair[engine] = observe(out, args.manifest, engine, f"pair-{index}-{engine}", ledger, commit)
+                pair[engine] = observe(out, pinned_manifest, engine, f"pair-{index}-{engine}", ledger, commit)
                 save()
         report["summary"] = evaluate_report(report)
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError, SystemExit) as exc:

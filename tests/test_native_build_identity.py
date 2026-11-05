@@ -69,12 +69,12 @@ def test_aggregate_check_returns_nonzero_for_missing_manifests(synthetic_tree, m
 
 @pytest.fixture
 def isolated_loader(tmp_path, monkeypatch):
-    native._loaded.cache_clear()
+    native._load_once.cache_clear()
     monkeypatch.setattr(native, "library_directory", lambda: tmp_path)
     opened = []
     monkeypatch.setattr(native, "_open", lambda path: opened.append(path) or object())
     yield tmp_path, opened
-    native._loaded.cache_clear()
+    native._load_once.cache_clear()
 
 
 @pytest.mark.parametrize("body", [None, "{}", "{broken json"])
@@ -146,6 +146,80 @@ def test_binary_replaced_at_end_of_verification_is_rejected_before_loading(isola
     with pytest.raises(RuntimeError, match="binary changed"):
         native.available()
     assert opened == []
+
+
+def test_concurrent_first_load_cannot_reattribute_a_sticky_image(isolated_loader, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    directory, _ = isolated_loader
+    binary = directory / native._NAME
+    binary.write_bytes(b"A")
+    replacement = directory / "replacement"
+    replacement.write_bytes(b"B")
+    first_opened, finish_first = threading.Event(), threading.Event()
+    second_started, finish_second = threading.Event(), threading.Event()
+    opened = []
+
+    def library_directory():
+        if threading.current_thread().name.startswith("second-loader"):
+            assert finish_second.wait(5)
+        return directory
+
+    def open_sticky(path):
+        opened.append(path.read_bytes())
+        if len(opened) == 1:
+            first_opened.set()
+            assert finish_first.wait(5)
+        return b"A"  # the already-mapped image on a repeated path load
+
+    def second_call():
+        second_started.set()
+        return native.build_record()
+
+    monkeypatch.setattr(native, "library_directory", library_directory)
+    monkeypatch.setattr(native, "verify_build", lambda *args: {"binary_sha256": binary.read_text()})
+    monkeypatch.setattr(native, "_open", open_sticky)
+    with ThreadPoolExecutor(1, thread_name_prefix="first-loader") as first_pool, \
+         ThreadPoolExecutor(1, thread_name_prefix="second-loader") as second_pool:
+        first = first_pool.submit(native.build_record)
+        assert first_opened.wait(5)
+        second = second_pool.submit(second_call)
+        assert second_started.wait(5)
+        # Old lru_cache allows this second call into its uncached body.
+        # Give that caller time to reach the library_directory barrier.
+        threading.Event().wait(.05)
+        finish_first.set()
+        try:
+            assert first.result(timeout=5)["binary_sha256"] == "A"
+            replacement.replace(binary)
+        finally:
+            finish_second.set()
+        assert second.result(timeout=5)["binary_sha256"] == "A"
+    assert opened == [b"A"]
+
+
+def test_binary_changed_after_open_requires_restart_before_retry(isolated_loader, monkeypatch):
+    directory, _ = isolated_loader
+    binary = directory / native._NAME
+    binary.write_bytes(b"A")
+    opened = []
+
+    def open_sticky(path):
+        opened.append(path.read_bytes())
+        if len(opened) == 1:
+            replacement = directory / "replacement"
+            replacement.write_bytes(b"B")
+            replacement.replace(binary)
+        return b"A"
+
+    monkeypatch.setattr(native, "verify_build", lambda *args: {"binary_sha256": binary.read_text()})
+    monkeypatch.setattr(native, "_open", open_sticky)
+    with pytest.raises(RuntimeError, match="binary changed"):
+        native.build_record()
+    with pytest.raises(RuntimeError, match="restart"):
+        native.build_record()
+    assert opened == [b"A"]
 
 
 @pytest.fixture
