@@ -524,6 +524,7 @@
 
 /* A saved result, read as a document. */
 .op-result {
+  container: operation-result / inline-size;
   margin-top: var(--space-2);
   padding: var(--space-3);
   border-radius: var(--radius-md);
@@ -570,6 +571,16 @@
 .op-result__fields > div[data-block] > dd {
   padding-left: var(--space-3);
   border-left: 2px solid var(--separator-faint);
+}
+
+@container operation-result (max-width: 260px) {
+  .op-result__fields {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
+  .op-result__fields dt { overflow-wrap: anywhere; }
+  .op-result__fields dd { margin-bottom: var(--space-2); }
 }
 
 .op-result [data-numeric] {
@@ -629,30 +640,9 @@
 .op-result__details {
   min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
 }
-
-.op-result__curve {
-  margin: 8px 0;
-  color: var(--accent, #2672c8);
-}
-
-.op-result__curve svg {
-  display: block;
-  width: 100%;
-  max-height: 210px;
-  border: 1px solid var(--separator, #ddd);
-  border-radius: 8px;
-}
-
-.op-result__curve figcaption {
-  margin-top: 4px;
-  color: var(--label-secondary);
-}
-
-.op-result__line { fill: none; stroke: currentColor; stroke-width: 2.5; }
-.op-result__band { fill: currentColor; opacity: 0.16; }
-.op-result__dot { fill: currentColor; }
 
 .op-result__raw pre {
   max-height: 260px;

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { readFileSync } from "node:fs";
 import { OperationSection } from "./OperationSection";
 import { RerunContext } from "../RerunContext";
 import type { RerunContextValue } from "../RerunContext";
@@ -129,6 +130,17 @@ function renderWithRerun(node: GraphViewNode, submitRerun = vi.fn().mockResolved
   return { submitRerun };
 }
 
+function expectWrappedFeedback(element: HTMLElement) {
+  const style = document.createElement("style");
+  style.textContent = readFileSync("src/lineage/detail/sections/operationForms.css", "utf8");
+  document.head.append(style);
+  try {
+    expect(element).toHaveStyle({minWidth: "0", maxWidth: "100%", overflowWrap: "anywhere"});
+  } finally {
+    style.remove();
+  }
+}
+
 describe("OperationSection (editable)", () => {
   it("disables preview when a role selection is restored to the same ordered values", () => {
     const { submitRerun } = renderWithRerun({ ...modelNode(), editableSchema: [{
@@ -152,7 +164,7 @@ describe("OperationSection (editable)", () => {
     const receipt = screen.getByTestId("operation-rerun-receipt");
     expect(receipt).toHaveTextContent(runId);
     expect(receipt).toHaveTextContent(issue);
-    expect(receipt).toHaveStyle({minWidth: "0", maxWidth: "100%", overflowWrap: "anywhere"});
+    expectWrappedFeedback(receipt);
   });
 
   it("wraps an original long POST error without clipping it", async () => {
@@ -163,7 +175,7 @@ describe("OperationSection (editable)", () => {
     fireEvent.click(screen.getByTestId("operation-rerun-submit"));
     const error = await screen.findByTestId("operation-rerun-error");
     expect(error).toHaveTextContent(issue);
-    expect(error).toHaveStyle({minWidth: "0", maxWidth: "100%", overflowWrap: "anywhere"});
+    expectWrappedFeedback(error);
   });
 
   it("keeps the edited source values and shows the failed child receipt without another POST", async () => {

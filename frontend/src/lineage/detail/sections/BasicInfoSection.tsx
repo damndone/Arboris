@@ -7,6 +7,7 @@
 import type { GraphViewNode } from "../../api/graphViewTypes";
 import { useReportPreviewSelection } from "../../api/reportPreviewSelection";
 import { ReportPreviewControls } from "./ReportPreviewControls";
+import "../../tokens/lineage.css";
 
 const STAGE_LABELS: Record<string, string> = {
   source: "Source",
@@ -119,7 +120,7 @@ function KV({
       </dt>
       <dd
         data-testid={`basic-info-${testid}`}
-        style={{ margin: 0, color: "var(--label)", overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}
+        className="ln-basic-info-value"
       >
         {value}
       </dd>

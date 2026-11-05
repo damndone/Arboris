@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { expect, it } from "vitest";
 import { formatScalar, ResultValue } from "./ResultValue";
 
@@ -40,11 +40,21 @@ it("shows a local portfolio curve and keeps its rows out of provenance", () => {
   render(<ResultValue value={{
     result: { operation_id: "quant.replay", metrics: { final_equity: 110 } },
     local_detail: { series: { total_rows: 3, truncated: true, rows: [
-      { row: 0, end_time: "1", ending_equity: 100 },
-      { row: 2, end_time: "3", ending_equity: 110 },
+      { row: 0, end_time: "2027-01-31T16:00:00Z", ending_equity: 100 },
+      { row: 2, execution_time: "2027-03-01T09:30:00Z", end_time: "2027-03-31T16:00:00Z",
+        ending_equity: 110, fees: 0.75, net_return: 0.0525, drawdown: 0.0125 },
     ] } },
   }} />);
-  expect(screen.getByRole("img", { name: "Portfolio equity" })).toBeVisible();
+  const chart = screen.getByRole("img", { name: "Portfolio equity" });
+  expect(within(chart).getByText("Holding period order")).toBeVisible();
+  expect(within(chart).getByText("Equity (input units)")).toBeVisible();
+  fireEvent.keyDown(chart, { key: "End" });
+  const detail = screen.getByRole("tooltip", { name: "Portfolio equity details" });
+  expect(detail).toHaveTextContent("2027-03-31T16:00:00Z");
+  expect(detail).toHaveTextContent("2027-03-01T09:30:00Z");
+  expect(detail).toHaveTextContent("0.75");
+  expect(detail).toHaveTextContent("5.25%");
+  expect(detail).toHaveTextContent("1.25%");
   expect(screen.getByText("2 of 3 periods displayed. Metrics use all periods.")).toBeVisible();
   expect(screen.getByRole("columnheader", { name: "Ending equity" })).toBeVisible();
   expect(screen.queryByText("Local detail")).toBeNull();
@@ -52,10 +62,49 @@ it("shows a local portfolio curve and keeps its rows out of provenance", () => {
 
 it("renders forecast periods as rows with predictive interval bounds", () => {
   render(<ResultValue value={{
-    result: { operation_id: "time_series.local_level", forecast: { steps: 2 } },
-    local_detail: { forecast: { steps: 2, time: ["2027-01-01", "2027-02-01"], mean: [2, 3], lower: [0, 1], upper: [4, 5] } },
+    result: { operation_id: "time_series.local_level", forecast: { steps: 2 }, policy: { confidence_level: 0.95 } },
+    local_detail: { forecast: { steps: 2, time: ["2027-01-01", "2027-02-01T00:00:00Z"], mean: [2, 3], lower: [0, 1], upper: [4, 5] } },
   }} />);
-  expect(screen.getByRole("img", { name: "Forecast with prediction intervals" })).toBeVisible();
+  const chart = screen.getByRole("img", { name: "Forecast with prediction intervals" });
+  expect(within(chart).getByText("Forecast period")).toBeVisible();
+  expect(within(chart).getByText("Predicted value")).toBeVisible();
+  fireEvent.keyDown(chart, { key: "End" });
+  const detail = screen.getByRole("tooltip", { name: "Forecast with prediction intervals details" });
+  expect(detail).toHaveTextContent("2027-02-01T00:00:00Z");
+  expect(detail).toHaveTextContent("95% prediction interval");
+  expect(detail).toHaveTextContent("3");
   expect(screen.getByRole("columnheader", { name: "Lower" })).toBeVisible();
-  expect(screen.getByText("2027-02-01")).toBeVisible();
+  expect(screen.getByRole("cell", { name: "2027-02-01T00:00:00Z" })).toBeVisible();
+});
+
+it("reads the rolling window's maximum and actual asset values in input units", () => {
+  render(<ResultValue value={{
+    result: { operation_id: "quant.rolling_risk", metrics: { window: 12 }, inputs: { window: 12 } },
+    local_detail: {
+      series: { total_rows: 2, rows: [
+        { row: 11, time: "2027-01-01T08:00:00Z", volatility: [0.012, 0.016] },
+        { row: 12, time: "2027-01-02T08:00:00Z", volatility: [0.028, 0.009] },
+      ] },
+      latest_covariance: { columns: ["asset_a", "asset_b"], matrix: [[0.0001, 0], [0, 0.0002]] },
+    },
+  }} />);
+  const chart = screen.getByRole("img", { name: "Highest asset volatility in each displayed window" });
+  expect(within(chart).getByText("Observation order")).toBeVisible();
+  expect(within(chart).getByText("Volatility (input return units)")).toBeVisible();
+  fireEvent.keyDown(chart, { key: "End" });
+  const detail = screen.getByRole("tooltip", { name: "Highest asset volatility in each displayed window details" });
+  expect(detail).toHaveTextContent("2027-01-02T08:00:00Z");
+  expect(detail).toHaveTextContent("asset_a");
+  expect(detail).toHaveTextContent("0.028");
+  expect(detail).toHaveTextContent("asset_b");
+  expect(detail).toHaveTextContent("0.009");
+  expect(detail).toHaveTextContent("12 observations");
+});
+
+it("shows the requested prediction level without rounding it to 100%", () => {
+  render(<ResultValue value={{
+    result: { operation_id: "time_series.local_level", policy: { confidence_level: 0.9999999 } },
+    local_detail: { forecast: { time: [1], mean: [2], lower: [0], upper: [4] } },
+  }} />);
+  expect(screen.getByText("99.99999% prediction interval")).toBeVisible();
 });

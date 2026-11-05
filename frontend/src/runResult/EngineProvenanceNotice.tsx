@@ -26,16 +26,16 @@ export function EngineProvenanceNotice({modelId, value}: {modelId: string; value
   const provenance = parseEngineProvenance(value);
   if (!provenance) return null;
   return <aside aria-label={`Estimation engine for ${modelId}`} style={{display: "flex", flexDirection: "column", gap: 4, minWidth: 0, fontSize: 12, color: "var(--label-secondary)", overflowWrap: "anywhere"}}>
-    <div style={{display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: "2px 12px", minWidth: 0}}>
+    <div className="engine-provenance-notice__row">
       <strong>Model: {modelId}</strong>
-      <p style={{margin: 0}}>Requested engine: {provenance.requested}</p>
-      <p style={{margin: 0}}>Actual engine: {provenance.used}</p>
+      <p>Requested engine: {provenance.requested}</p>
+      <p>Actual engine: {provenance.used}</p>
     </div>
-    <div style={{display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: "2px 12px", minWidth: 0}}>
-      {provenance.reason && <p style={{margin: 0}}>{provenance.reason}</p>}
-      {provenance.bit_identical_to_reference !== undefined && <p style={{margin: 0}}>Bit-identical to reference: {provenance.bit_identical_to_reference ? "yes" : "no"}</p>}
-      {provenance.build_identity_sha256 && <details style={{minWidth: 0, maxWidth: "100%"}}><summary>Build identity SHA256</summary><code>{provenance.build_identity_sha256}</code></details>}
-      {provenance.requested === "fast" && <p style={{margin: 0}}>Experimental fast IV; resource acceptance pending.</p>}
+    <div className="engine-provenance-notice__row">
+      {provenance.reason && <p>{provenance.reason}</p>}
+      {provenance.bit_identical_to_reference !== undefined && <p>Bit-identical to reference: {provenance.bit_identical_to_reference ? "yes" : "no"}</p>}
+      {provenance.build_identity_sha256 && <details><summary>Build identity SHA256</summary><code>{provenance.build_identity_sha256}</code></details>}
+      {provenance.requested === "fast" && <p>Experimental fast IV; resource acceptance pending.</p>}
     </div>
   </aside>;
 }

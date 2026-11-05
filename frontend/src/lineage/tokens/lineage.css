@@ -67,6 +67,24 @@
   font-weight: 600;
 }
 
+.ln-control-option-label { min-width: 0; overflow-wrap: anywhere; }
+
+.ln-basic-info-value {
+  margin: 0;
+  color: var(--label);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.ln-report-preview-controls {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+  margin-bottom: 12px;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
 /* ─── Node card (T8.3) ──────────────────────────────────────────────
  * Editorial card: 8px left colour bar (per stage) + body container with
  * row1 (kind label uppercase mono + optional trust badge) → title

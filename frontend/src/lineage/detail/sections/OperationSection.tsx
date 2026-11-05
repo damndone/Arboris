@@ -181,10 +181,10 @@ function EditableOperation({
           <span data-testid="operation-rerun-submitted" role="status">Rerun submitted. Completion is not confirmed.</span>
         )}
         {status === "error" && (
-          <span data-testid="operation-rerun-error" className="op-error" style={{minWidth: 0, maxWidth: "100%", overflowWrap: "anywhere"}}>{error}</span>
+          <span data-testid="operation-rerun-error" className="op-error op-rerun-feedback">{error}</span>
         )}
       </div>
-      {receipt && <div data-testid="operation-rerun-receipt" role={unsuccessful ? "alert" : "status"} className={unsuccessful ? "op-error" : undefined} style={{minWidth: 0, maxWidth: "100%", overflowWrap: "anywhere"}}>
+      {receipt && <div data-testid="operation-rerun-receipt" role={unsuccessful ? "alert" : "status"} className={unsuccessful ? "op-rerun-feedback op-error" : "op-rerun-feedback"}>
         <p data-testid={receipt.status === "completed" ? "operation-rerun-done" : undefined}>Rerun {receipt.status}: {receipt.runId}</p>
         {receipt.issue && <p>{receipt.issue}</p>}
         <a href={receipt.href} target="_blank" rel="noreferrer">Open child run</a>

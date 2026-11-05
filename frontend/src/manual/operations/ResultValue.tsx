@@ -3,6 +3,7 @@
 // exact JSON stays one click away for anyone who needs it verbatim.
 
 import { useState, type ReactNode } from "react";
+import { ResearchCurve, type ResearchPoint } from "./ResearchCurve";
 import "./operations.css";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -101,42 +102,26 @@ function Value({ value, depth }: { value: Json; depth: number }): ReactNode {
   );
 }
 
-function ResearchCurve({ title, values, lower, upper }: {
-  title: string; values: number[]; lower?: number[]; upper?: number[];
-}) {
-  const all = [...values, ...(lower ?? []), ...(upper ?? [])];
-  const scale = Math.max(...all.map(Math.abs)) || 1;
-  const min = Math.min(...all) / scale;
-  const max = Math.max(...all) / scale;
-  const x = (i: number) => 16 + 488 * i / Math.max(1, values.length - 1);
-  const y = (v: number) => max === min ? 70 : 125 - 110 * (v / scale - min) / (max - min);
-  const points = (series: number[]) => series.map((v, i) => [x(i), y(v)]);
-  return (
-    <figure className="op-result__curve">
-      <svg viewBox="0 0 520 140" role="img" aria-label={title}>
-        {lower && upper && <polygon className="op-result__band" points={[...points(upper), ...points(lower).reverse()].join(" ")} />}
-        {values.length === 1 && lower && upper && <line className="op-result__line" x1={x(0)} x2={x(0)} y1={y(lower[0])} y2={y(upper[0])} />}
-        {values.length === 1
-          ? <circle className="op-result__dot" cx={x(0)} cy={y(values[0])} r={4} />
-          : <polyline className="op-result__line" points={points(values).join(" ")} />}
-      </svg>
-      <figcaption>{title} · range {formatScalar(Math.min(...all))} to {formatScalar(Math.max(...all))}</figcaption>
-    </figure>
-  );
-}
-
 const numberArray = (value: Json | undefined): value is number[] =>
   Array.isArray(value) && value.length > 0 && value.every(item => typeof item === "number" && Number.isFinite(item));
 
-function Forecast({ value, title }: { value: Json; title: string }) {
+const percent = new Intl.NumberFormat("en", { style: "percent", maximumSignificantDigits: 17 });
+const chartNumber = (value: number) => Math.abs(value) >= 1e7 ? smallFormat.format(value) : formatScalar(value);
+const chartTime = (time: Json | undefined) => typeof time === "number" || typeof time === "string" ? String(time) : "—";
+
+function Forecast({ value, title, bandLabel }: { value: Json; title: string; bandLabel: string }) {
   if (!isRecord(value)) return null;
   const { time, mean, lower, upper } = value;
   if (!numberArray(mean) || !numberArray(lower) || !numberArray(upper) || !Array.isArray(time)
       || [lower.length, upper.length, time.length].some(length => length !== mean.length)) return null;
   const rows = mean.map((prediction, i) => ({ time: time[i], prediction, lower: lower[i], upper: upper[i] }));
+  const points = rows.map((row, i) => ({
+    position: i + 1, time: chartTime(row.time), value: row.prediction, lower: row.lower, upper: row.upper,
+  }));
   return <section>
     <h4>{title}</h4>
-    <ResearchCurve title="Forecast with prediction intervals" values={mean} lower={lower} upper={upper} />
+    <ResearchCurve title="Forecast with prediction intervals" xLabel="Forecast period" yLabel="Predicted value"
+      points={points} formatValue={chartNumber} bandLabel={bandLabel} />
     <Table rows={rows} />
   </section>;
 }
@@ -149,17 +134,45 @@ function DeferredDetails({ title, children }: { title: string; children: () => R
   </details>;
 }
 
-function LocalDetail({ value }: { value: { [key: string]: Json } }) {
+function LocalDetail({ value, result }: { value: { [key: string]: Json }; result: Json }) {
   const { forecast, holdout_forecast, holdout_origin_time, series, trace, latest_covariance, split_times, prediction_basis } = value;
   const rows = series && isRecord(series) && Array.isArray(series.rows) ? series.rows.filter(isRecord) : [];
   const equity = rows.map(row => row.ending_equity);
   const risk = rows.map(row => numberArray(row.volatility) ? Math.max(...row.volatility) : null);
+  const positions = rows.map(row => typeof row.row === "number" ? row.row + 1 : null);
+  const policy = isRecord(result) && isRecord(result.policy) ? result.policy : null;
+  const level = policy?.confidence_level;
+  const bandLabel = typeof level === "number" ? `${percent.format(level)} prediction interval` : "Prediction interval";
+  const inputs = isRecord(result) && isRecord(result.inputs) ? result.inputs : null;
+  const assets = latest_covariance && isRecord(latest_covariance) && Array.isArray(latest_covariance.columns)
+    ? latest_covariance.columns : [];
+  const portfolioPoints: ResearchPoint[] = numberArray(positions) && numberArray(equity) ? rows.map((row, index) => {
+    const details: [string, string][] = [["Holding period", String(positions[index])]];
+    if (row.execution_time != null) details.push(["Execution time", chartTime(row.execution_time)]);
+    if (typeof row.fees === "number") details.push(["Fees (input units)", String(row.fees)]);
+    if (typeof row.net_return === "number") details.push(["Net return", percent.format(row.net_return)]);
+    if (typeof row.drawdown === "number") details.push(["Drawdown", percent.format(row.drawdown)]);
+    return { position: positions[index], time: chartTime(row.end_time), value: equity[index], details };
+  }) : [];
+  const riskPoints: ResearchPoint[] = numberArray(positions) && numberArray(risk) ? rows.map((row, index) => {
+    const details: [string, string][] = [["Observation", String(positions[index])]];
+    if (typeof inputs?.window === "number") details.push(["Window", `${inputs.window} observations`]);
+    if (numberArray(row.volatility)) {
+      const byAsset = row.volatility.map((value, index) => ({
+        label: typeof assets[index] === "string" ? assets[index] : `Asset ${index + 1}`,
+        value,
+      })).sort((left, right) => right.value - left.value);
+      for (const asset of byAsset.slice(0, 4)) details.push([asset.label, String(asset.value)]);
+      if (byAsset.length > 4) details.push(["Other assets", `${byAsset.length - 4} more in the saved series`]);
+    }
+    return { position: positions[index], time: chartTime(row.time), value: risk[index], details };
+  }) : [];
   return <div className="op-result__details">
-    {forecast && <Forecast value={forecast} title="Future forecast" />}
+    {forecast && <Forecast value={forecast} title="Future forecast" bandLabel={bandLabel} />}
     {holdout_forecast && <DeferredDetails title="Holdout forecast">
       {() => <>
         {holdout_origin_time != null && <p>Training cutoff {formatScalar(holdout_origin_time)}</p>}
-        <Forecast value={holdout_forecast} title="Fixed-origin holdout" />
+        <Forecast value={holdout_forecast} title="Fixed-origin holdout" bandLabel={bandLabel} />
       </>}
     </DeferredDetails>}
     {trace && isRecord(trace) && <DeferredDetails title="Filter diagnostics">
@@ -167,7 +180,8 @@ function LocalDetail({ value }: { value: { [key: string]: Json } }) {
     </DeferredDetails>}
     {series && isRecord(series) && numberArray(equity) && <section>
       <h4>Simulated portfolio</h4>
-      <ResearchCurve title="Portfolio equity" values={equity} />
+      {portfolioPoints.length > 0 && <ResearchCurve title="Portfolio equity" xLabel="Holding period order"
+        yLabel="Equity (input units)" points={portfolioPoints} formatValue={chartNumber} />}
       {series.truncated && <p className="op-result__more">
         {rows.length} of {formatScalar(series.total_rows)} periods displayed. Metrics use all periods.
       </p>}
@@ -178,7 +192,8 @@ function LocalDetail({ value }: { value: { [key: string]: Json } }) {
     </section>}
     {numberArray(risk) && <section>
       <h4>Rolling volatility</h4>
-      <ResearchCurve title="Highest asset volatility in each displayed window" values={risk} />
+      {riskPoints.length > 0 && <ResearchCurve title="Highest asset volatility in each displayed window" xLabel="Observation order"
+        yLabel="Volatility (input return units)" points={riskPoints} formatValue={chartNumber} />}
       {series && isRecord(series) && series.truncated && <p className="op-result__more">
         {rows.length} of {formatScalar(series.total_rows)} windows displayed. Metrics use all complete windows.
       </p>}
@@ -248,7 +263,7 @@ export function ResultValue({ value }: { value: unknown }) {
   return (
     <div className="op-result" aria-label="Analysis result">
       <Value value={headline ?? result} depth={0} />
-      {local && isRecord(local) && <LocalDetail value={local} />}
+      {local && isRecord(local) && <LocalDetail value={local} result={result} />}
       {headline && <DeferredDetails title="Method and full results">{() => <Value value={result} depth={0} />}</DeferredDetails>}
       {provenance && Object.keys(provenance).length > 0 && (
         <details className="op-result__raw">

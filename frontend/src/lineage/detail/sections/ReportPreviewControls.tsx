@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Schema } from "../../../apiTypes";
 import type { ReportPreviewSelection } from "../../api/reportPreviewSelection";
+import "../../tokens/lineage.css";
 
 export type { ReportPreviewSelection } from "../../api/reportPreviewSelection";
 
@@ -40,7 +41,7 @@ export function ReportPreviewControls({ report, selection, onSelectionChange }: 
   const selectStyle = { maxWidth: "100%", width: "100%", minWidth: 0 };
 
   return (
-    <section aria-label="Report coefficient" style={{ display: "grid", gap: 6, marginTop: 12, marginBottom: 12, fontSize: 12.5, overflowWrap: "anywhere" }}>
+    <section aria-label="Report coefficient" className="ln-report-preview-controls">
       <label>
         Coefficient
         <select

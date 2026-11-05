@@ -14,6 +14,7 @@ import type { ReactElement } from "react";
 import type { EditableControl } from "../api/graphViewTypes";
 import { SchemaField } from "../../manual/SchemaFields";
 import { validateValue, type JsonSchema } from "../../manual/schemaModel";
+import "../tokens/lineage.css";
 
 export type ControlChange = (key: string, value: unknown) => void;
 
@@ -166,7 +167,7 @@ function CheckboxListControl(
               width: 14,
             }}
           />
-          <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{o.label}</span>
+          <span className="ln-control-option-label">{o.label}</span>
         </label>
       ))}
     </fieldset>

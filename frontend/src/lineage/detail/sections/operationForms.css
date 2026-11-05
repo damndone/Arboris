@@ -18,6 +18,7 @@
 .op-pre { white-space: pre-wrap; font-family: var(--font-mono); font-size: 11px; }
 .op-success { color: var(--status-holds-fg); }
 .op-error { margin: 0; color: var(--status-fails-fg); }
+.op-rerun-feedback { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 
 .op-panel select,
 .op-panel input:not([type="checkbox"]):not([type="radio"]) {

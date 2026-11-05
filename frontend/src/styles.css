@@ -1169,6 +1169,17 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   border-radius: 10px; padding: 8px 10px; margin-top: 8px;
 }
 
+.engine-provenance-notice__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  min-width: 0;
+}
+
+.engine-provenance-notice__row > p { margin: 0; }
+.engine-provenance-notice__row > details { min-width: 0; max-width: 100%; }
+
 .run-result-tabs {
   display: flex;
   gap: 6px;
