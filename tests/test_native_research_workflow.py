@@ -105,6 +105,67 @@ def test_invalid_native_options_fail_before_execution(operation_id, field, value
                             "column_bindings": bindings, "options": {**options, field: value}})
 
 
+@pytest.mark.parametrize("operation_id, rows, override, message", [
+    ("time_series.local_level", 4, {"holdout_periods": 4}, "holdout_periods"),
+    ("time_series.local_level_fit", 4, {"holdout_periods": 3}, "at least two training"),
+    ("prediction.native_ridge", 4, {"holdout_fraction": 0.75}, "two training rows"),
+    ("prediction.native_elastic_net", 4, {"holdout_fraction": 0.75}, "two training rows"),
+    ("quant.replay", 0, {}, "Replay requires a table with 1 to"),
+    ("quant.rolling_risk", 4, {"window": 5}, "window must be an integer from 2 to 4"),
+])
+def test_manual_preview_checks_rows_on_the_selected_frame(tmp_path, operation_id, rows, override, message):
+    from workbench.app import app
+
+    frame = pd.DataFrame({"t": range(4), "y": [2., 3., 4., 5.], "x": [1., 4., 2., 5.],
+                          "signal": range(-1, 3), "start": range(4), "end": range(1, 5),
+                          "ret": [.01] * 4, "weight": [.5] * 4}).iloc[:rows]
+    root, run_id, source_id = _source_project(tmp_path, frame)
+    bindings, options = CASES[operation_id]
+    response = TestClient(app).post("/operations/run", params={"project_root": str(root)}, json={
+        "mode": "preview", "request_id": "native-size-check",
+        "target": {"kind": "dataset_node", "run_id": run_id, "node_id": "stage:source", "artifact_id": source_id},
+        "steps": [{"step_id": "native", "operation_id": operation_id, "spec": {
+            "input_mode": "frame", "column_bindings": bindings, "options": {**options, **override},
+        }}],
+    })
+    assert response.status_code == 422, response.text
+    error = response.json()["error"]
+    assert error["code"] == "OPERATION_INVALID"
+    assert operation_id in error["message"] and message in error["message"]
+    assert not (root / "workbench" / "proposals").exists()
+
+
+def test_manual_preview_defers_row_bounds_for_an_unmaterialized_dataset(tmp_path, monkeypatch):
+    from workbench.app import app
+
+    def no_compute(*args, **kwargs):
+        pytest.fail("Preview must not compute a native result")
+
+    monkeypatch.setattr("workbench.agent.workflow_capability_adapters.compute_native_research", no_compute)
+    root, run_id, source_id = _source_project(tmp_path, pd.DataFrame({"t": [1, 2], "a": [.01, .02], "b": [.03, .04]}))
+    steps = [
+        {"step_id": "reshape", "operation_id": "data.reshape", "spec": {
+            "direction": "wide_to_long", "id_columns": ["t"], "value_columns": ["a", "b"],
+            "var_name": "asset", "value_name": "ret",
+        }},
+        {"step_id": "index", "operation_id": "data.row_index", "depends_on": ["reshape"], "spec": {"output": "period"}},
+        {"step_id": "risk", "operation_id": "quant.rolling_risk", "depends_on": ["index"], "spec": {
+            "input_mode": "frame", "column_bindings": {"time_col": "period", "return_columns": ["ret"]},
+            "options": {"window": 3},
+        }},
+    ]
+    response = TestClient(app).post("/operations/run", params={"project_root": str(root)}, json={
+        "mode": "preview", "request_id": "native-produced-size",
+        "target": {"kind": "dataset_node", "run_id": run_id, "node_id": "stage:source", "artifact_id": source_id},
+        "steps": steps,
+    })
+    assert response.status_code == 200, response.text
+    preview = response.json()
+    assert preview["status"] == "awaiting_confirmation"
+    assert any("after it is produced" in note for note in preview["risks"])
+    assert not (root / "workbench" / "workflows").exists()
+
+
 def test_native_agent_result_prioritizes_holdout_and_build_over_wide_coefficients():
     from workbench.agent.context_tools_support.summaries_public import _public_operation_artifact_result
 

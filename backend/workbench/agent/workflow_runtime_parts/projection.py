@@ -1,12 +1,14 @@
 """Projection service for workflow execution."""
 
 from __future__ import annotations
+from collections import Counter
 import hashlib
 import json
 from pathlib import Path
 from typing import Any, Mapping
 from ...api_errors import WorkbenchAPIError
 from ...artifacts import read_json, sha256_file
+from ...native_research import NATIVE_RESEARCH_OPERATIONS, native_result_operation, read_native_result_bytes
 from ...repository.run_repository import _read_artifacts_index
 from ..workflow import WorkflowExecutionError, WorkflowStepResult
 from .constants import MAX_PROJECTED_POST_ESTIMATION_RESULTS, POST_ESTIMATION_ARTIFACT_TYPES
@@ -106,22 +108,28 @@ def collect_post_estimation_results(
     for run_dir in sorted(runs_root.iterdir()):
         if not run_dir.is_dir():
             continue
-        for record in _read_post_estimation_artifact_records(run_dir):
+        records = _read_post_estimation_artifact_records(run_dir)
+        artifact_ids = Counter(record.get("artifact_id") for record in records
+                               if isinstance(record, Mapping) and isinstance(record.get("artifact_id"), str))
+        for record in records:
             if not isinstance(record, Mapping):
                 raise WorkflowExecutionError(
                     "registered post-estimation artifact record must be an object"
                 )
-            artifact_type = record.get("artifact_type")
-            if artifact_type not in POST_ESTIMATION_ARTIFACT_TYPES:
-                continue
-            # The ordinary statistical-tests stage uses the historical
-            # artifact type but has no workflow source/result envelope. It is
-            # consumed by the run's statistical-evidence projection, not by
-            # this post-estimation result list. Model post-estimation tests
-            # use the same type with their operation step and remain included.
-            if artifact_type == "statistical_test" and record.get("step") == "statistical_tests":
-                continue
-            entry = _read_post_estimation_entry(run_dir, record)
+            artifact_id = record.get("artifact_id")
+            native_operation = native_result_operation(artifact_id) if isinstance(artifact_id, str) else None
+            if native_operation is not None:
+                if artifact_ids[artifact_id] != 1:
+                    raise WorkflowExecutionError("registered native result identity is ambiguous")
+            else:
+                artifact_type = record.get("artifact_type")
+                if artifact_type not in POST_ESTIMATION_ARTIFACT_TYPES:
+                    continue
+                # The ordinary statistical-tests stage has no workflow envelope.
+                # It is consumed by the run's statistical-evidence projection.
+                if artifact_type == "statistical_test" and record.get("step") == "statistical_tests":
+                    continue
+            entry = _read_post_estimation_entry(run_dir, record, native_operation=native_operation)
             if entry["run_id"] != run_id and entry["model_run_id"] != run_id:
                 continue
             if workflow_id is not None and entry.get("workflow_id") != workflow_id:
@@ -142,7 +150,7 @@ def collect_post_estimation_results(
 
 
 def _read_post_estimation_entry(
-    run_dir: Path, record: Mapping[str, Any]
+    run_dir: Path, record: Mapping[str, Any], *, native_operation: str | None,
 ) -> dict[str, Any]:
     """Read one registered post-estimation artifact and fail closed on damage.
 
@@ -169,18 +177,25 @@ def _read_post_estimation_entry(
         raise WorkflowExecutionError(
             "registered post-estimation artifact has no file fingerprint"
         )
+    raw = None
+    if native_operation is not None:
+        if not Path(relative).is_absolute():
+            raw = read_native_result_bytes(run_dir, dict(record), path, native_operation)
+        if raw is None:
+            raise WorkflowExecutionError("registered native result identity does not match its bytes or node")
+    else:
+        try:
+            actual_sha256 = sha256_file(path)
+        except OSError as exc:
+            raise WorkflowExecutionError(
+                "registered post-estimation artifact fingerprint cannot be read"
+            ) from exc
+        if actual_sha256 != expected_sha256:
+            raise WorkflowExecutionError(
+                "registered post-estimation artifact fingerprint changed"
+            )
     try:
-        actual_sha256 = sha256_file(path)
-    except OSError as exc:
-        raise WorkflowExecutionError(
-            "registered post-estimation artifact fingerprint cannot be read"
-        ) from exc
-    if actual_sha256 != expected_sha256:
-        raise WorkflowExecutionError(
-            "registered post-estimation artifact fingerprint changed"
-        )
-    try:
-        payload = read_json(path)
+        payload = json.loads(raw) if raw is not None else read_json(path)
     except (OSError, ValueError) as exc:
         raise WorkflowExecutionError(
             "registered post-estimation artifact cannot be read"
@@ -195,6 +210,13 @@ def _read_post_estimation_entry(
         raise WorkflowExecutionError(
             "registered post-estimation artifact must contain source and result objects"
         )
+    declared_operations = (record.get("step"), source.get("operation_id"), result.get("operation_id"))
+    if native_operation is None:
+        if any(isinstance(op, str) and op in NATIVE_RESEARCH_OPERATIONS for op in declared_operations):
+            raise WorkflowExecutionError("registered native result identity requires a native result artifact ID")
+    elif (declared_operations != (native_operation,) * 3 or source.get("run_id") != run_dir.name
+          or record.get("inputs") != [source.get("artifact_id")]):
+        raise WorkflowExecutionError("registered native result identity differs from the workflow source")
     artifact_type = str(record.get("artifact_type", ""))
     if artifact_type == "p7_analysis":
         required_source = {
@@ -240,6 +262,14 @@ def _read_post_estimation_entry(
         ).hexdigest()
         if payload.get("result_sha256") != expected_result_digest:
             raise WorkflowExecutionError("registered workflow capability artifact result digest is inconsistent")
+    public_result = dict(result)
+    if native_operation is not None:
+        # Older envelopes put exact observation labels in the aggregate.
+        # Verify the original result digest before removing those local fields.
+        for field, private in (("split", {"train_last_time", "test_first_time"}), ("holdout", {"origin_time"})):
+            section = public_result.get(field)
+            if isinstance(section, Mapping):
+                public_result[field] = {key: value for key, value in section.items() if key not in private}
     return {
         "artifact_id": str(record.get("artifact_id", "")),
         "artifact_type": artifact_type,
@@ -262,7 +292,7 @@ def _read_post_estimation_entry(
                 else {}
             )
         ),
-        "result": dict(result),
+        "result": public_result,
     }
 
 

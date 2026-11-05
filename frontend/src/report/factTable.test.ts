@@ -248,6 +248,21 @@ describe("buildPostEstimationFacts", () => {
     },
   };
 
+  function nativeResult(operationId: string, stepId: string, payload: Record<string, unknown>) {
+    return {
+      ...result,
+      artifact_id: `workflow_capability_${operationId.replace(/\./g, "_")}_${stepId}`,
+      artifact_type: "workflow_capability_result",
+      operation_id: operationId,
+      model_run_id: "",
+      workflow_id: "native-demo",
+      workflow_step_id: stepId,
+      source_sha256: "demo-source-sha256",
+      result_sha256: `demo-result-${stepId}`,
+      result: { operation_id: operationId, ...payload },
+    };
+  }
+
   it("makes a declared post-estimation result citable", () => {
     const facts = buildPostEstimationFacts([result]);
 
@@ -372,6 +387,119 @@ describe("buildPostEstimationFacts", () => {
     const fact = facts.find((item) => item.field.endsWith("p_value"));
     expect(fact?.provider_id).toBe("evidence.workflow.capability.v1");
     expect(fact?.artifact_ids).toEqual(["workflow_capability_test_correlations_abc"]);
+  });
+
+  it("makes key findings from all six native methods citable on the same run", () => {
+    const elasticNet = nativeResult("prediction.native_elastic_net", "elastic", {
+      metrics: { rmse: 0.19904001118420492, mae: 0.1754549801378836, r2: 0.9702210580180151 },
+      mean_baseline: { rmse: 9.709164342005081 },
+      coefficients: { x: 1.45 },
+    });
+    const ridge = nativeResult("prediction.native_ridge", "ridge", {
+      metrics: { rmse: 0.35440315112819853, mae: 0.3221103161449772 },
+      split: { test_rows: 10, train_last_time: "2020-01-01" },
+      native_build: { binary_sha256: "ridge-binary" },
+    });
+    const replay = nativeResult("quant.replay", "replay", {
+      metrics: {
+        cumulative_net_return: 0.48911330204225933, final_equity: 14891.133020422594,
+        total_fees: 147.49548373253788, max_drawdown: 0.025130751259443137,
+      },
+      engine: { binary_sha256: "replay-binary" },
+      series: { rows: [{ time: "2020-01-02", equity: 10100 }] },
+    });
+    const riskA = nativeResult("quant.rolling_risk", "risk8", {
+      metrics: { window: 8, latest_max_volatility: 0.01933013520137597, maximum_volatility: 0.020092551645141073 },
+      policy: { annualized: false, units: { volatility: "input_return_units" } },
+    });
+    const riskB = nativeResult("quant.rolling_risk", "risk12", {
+      metrics: { window: 12, latest_max_volatility: 0.017994013974982934, maximum_volatility: 0.018118562544935518 },
+      policy: { annualized: false },
+      latest_covariance: { matrix: [[0.01]] },
+    });
+    const fixed = nativeResult("time_series.local_level", "fixed", {
+      forecast: { steps: 6, last: { mean: 19.794874104542757, lower: 17.517079492793183, upper: 22.07266871629233 } },
+      holdout: { metrics: { rmse: 1.857760432510804 }, origin_time: "2020-02-01" },
+      policy: { confidence_level: 0.95 },
+    });
+    const fitted = nativeResult("time_series.local_level_fit", "fitted", {
+      forecast: { steps: 6, last: { mean: 19.76499813648659, lower: 17.830211410434114, upper: 21.699784862539065 } },
+      holdout: null,
+      policy: { confidence_level: 0.95 },
+    });
+    const entries = [elasticNet, ridge, replay, riskA, riskB, fixed, fitted];
+    const facts = buildPostEstimationFacts(entries);
+    const checks = [
+      [elasticNet, "metrics:rmse", 0.19904001118420492],
+      [elasticNet, "mean_baseline:rmse", 9.709164342005081],
+      [ridge, "metrics:rmse", 0.35440315112819853],
+      [replay, "metrics:cumulative_net_return", 0.48911330204225933],
+      [replay, "metrics:final_equity", 14891.133020422594],
+      [replay, "metrics:total_fees", 147.49548373253788],
+      [riskA, "metrics:latest_max_volatility", 0.01933013520137597],
+      [riskA, "policy:annualized", false],
+      [riskB, "metrics:latest_max_volatility", 0.017994013974982934],
+      [riskB, "metrics:window", 12],
+      [fixed, "forecast:last:mean", 19.794874104542757],
+      [fitted, "forecast:last:lower", 17.830211410434114],
+      [fitted, "forecast:last:upper", 21.699784862539065],
+    ] as const;
+    for (const [entry, field, value] of checks) {
+      expect(facts).toContainEqual(expect.objectContaining({
+        field: `post_estimation:${entry.workflow_step_id}:${field}`,
+        value,
+        artifact_ids: [entry.artifact_id],
+        provider_id: "evidence.workflow.capability.v1",
+        qualifiers: expect.objectContaining({
+          operation_id: entry.operation_id,
+          source_sha256: entry.source_sha256,
+          result_sha256: entry.result_sha256,
+        }),
+      }));
+    }
+    for (const entry of entries) {
+      expect(facts.filter((fact) => fact.artifact_ids?.includes(entry.artifact_id)).length).toBeLessThanOrEqual(6);
+    }
+    expect(facts.find((fact) => fact.field.endsWith("metrics:cumulative_net_return"))?.qualifiers)
+      .toMatchObject({ scope: "offline_simulation" });
+    expect(facts.find((fact) => fact.field.endsWith("metrics:latest_max_volatility"))?.qualifiers)
+      .toMatchObject({ frequency: "per_observation", annualized: false });
+    for (const entry of [elasticNet, ridge]) {
+      expect(facts.find((fact) => fact.artifact_ids?.[0] === entry.artifact_id)?.qualifiers)
+        .toMatchObject({ evaluation: "held_out" });
+    }
+    expect(facts.some((fact) => /sha256|coefficients|series|covariance|last_time|origin_time/.test(fact.field))).toBe(false);
+  });
+
+  it("shares the 80 positions with legacy evidence and gives every native result its first finding", () => {
+    const replayResults = Array.from({ length: 19 }, (_, i) => nativeResult("quant.replay", `replay${i}`, {
+      metrics: { cumulative_net_return: i / 100, total_fees: i, final_equity: 1000 + i, max_drawdown: 0.1 },
+    }));
+    const legacy = {
+      ...result,
+      result: Object.fromEntries(Array.from({ length: 81 }, (_, i) => [`metric_${i}`, i])),
+    };
+    const facts = buildPostEstimationFacts([...replayResults, legacy], 3);
+
+    expect(facts.map((fact) => fact.id)).toEqual(Array.from({ length: 80 }, (_, i) => `c${i + 4}`));
+    expect(facts.slice(0, 39).map((fact) => fact.artifact_ids?.[0])).toEqual(Array(39).fill(legacy.artifact_id));
+    expect(facts.slice(0, 39).map((fact) => fact.value)).toEqual(Array.from({ length: 39 }, (_, i) => i));
+    expect(facts.filter((fact) => fact.field.endsWith(":facts_truncated") && fact.value === true)).toHaveLength(2);
+    expect(facts.slice(40, 59).map((fact) => [fact.artifact_ids?.[0], fact.field, fact.value])).toEqual(
+      replayResults.map((entry, i) => [entry.artifact_id, `post_estimation:${entry.workflow_step_id}:metrics:cumulative_net_return`, i / 100]),
+    );
+  });
+
+  it("allows a native-only run to use the full 80 positions", () => {
+    const results = Array.from({ length: 20 }, (_, i) => nativeResult("time_series.local_level", `local${i}`, {
+      forecast: { steps: 6, last: { mean: i, lower: i - 1, upper: i + 1 } },
+      policy: { confidence_level: 0.95 },
+    }));
+    const facts = buildPostEstimationFacts(results);
+
+    expect(facts).toHaveLength(80);
+    expect(facts.slice(0, 20).map((fact) => fact.value)).toEqual(Array.from({ length: 20 }, (_, i) => i));
+    expect(facts[79]).toMatchObject({ field: expect.stringMatching(/:facts_truncated$/), value: true });
   });
 
   it("publishes an explicit truncation fact for oversized workflow results", () => {

@@ -321,14 +321,18 @@ def _summarize(output, times, clock) -> tuple[dict, dict]:
     return metrics, series
 
 
+def validate_replay_rows(rows: int) -> None:
+    if not 1 <= rows <= MAX_PERIODS:
+        raise _invalid(f"Replay requires a table with 1 to {MAX_PERIODS} periods.")
+
+
 def run_replay(
     frame: pd.DataFrame, *, signal_time_col: str, execution_time_col: str, end_time_col: str,
     return_columns: list[str] | tuple[str, ...], weight_columns: list[str] | tuple[str, ...],
     transaction_cost_bps: float, initial_equity: float,
 ) -> dict[str, Any]:
     """Replay supplied holdings targets with explicit fees and timing, offline."""
-    if not isinstance(frame, pd.DataFrame) or not 1 <= len(frame) <= MAX_PERIODS:
-        raise _invalid(f"Replay requires a table with 1 to {MAX_PERIODS} periods.")
+    validate_replay_rows(len(frame) if isinstance(frame, pd.DataFrame) else 0)
     if (not isinstance(return_columns, (list, tuple)) or not isinstance(weight_columns, (list, tuple))
             or len(return_columns) != len(weight_columns) or not 1 <= len(return_columns) <= MAX_ASSETS):
         raise _invalid(f"Select 1 to {MAX_ASSETS} ordered pairs of return and weight columns.")
@@ -436,12 +440,22 @@ def _verify_risk(volatility, covariance, returns, window) -> None:
                     raise _risk_native_invalid("Latest covariance failed an independent trailing-window check.", row)
 
 
+def validate_risk_rows(rows: int) -> None:
+    if not 2 <= rows <= MAX_PERIODS:
+        raise _risk_invalid(f"Rolling risk requires a table with 2 to {MAX_PERIODS} observations.")
+
+
+def validate_risk_window(rows: int, window: int) -> None:
+    maximum_window = min(rows, MAX_RISK_WINDOW)
+    if isinstance(window, (bool, np.bool_)) or not isinstance(window, Integral) or not 2 <= window <= maximum_window:
+        raise _risk_invalid(f"The rolling window must be an integer from 2 to {maximum_window} observations.")
+
+
 def run_rolling_risk(
     frame: pd.DataFrame, *, time_col: str, return_columns: list[str] | tuple[str, ...], window: int,
 ) -> dict[str, Any]:
     """Return trailing sample volatility and the latest complete covariance."""
-    if not isinstance(frame, pd.DataFrame) or not 2 <= len(frame) <= MAX_PERIODS:
-        raise _risk_invalid(f"Rolling risk requires a table with 2 to {MAX_PERIODS} observations.")
+    validate_risk_rows(len(frame) if isinstance(frame, pd.DataFrame) else 0)
     if not isinstance(return_columns, (list, tuple)) or not 1 <= len(return_columns) <= MAX_ASSETS:
         raise _risk_invalid(f"Select 1 to {MAX_ASSETS} ordered return columns.")
     columns = tuple(return_columns)
@@ -449,9 +463,7 @@ def run_rolling_risk(
     if (not all(_valid_name(name) for name in names) or len(set(names)) != len(names)
             or not frame.columns.is_unique or not all(name in frame.columns for name in names)):
         raise _risk_invalid("Each rolling risk column must have a distinct, nonempty name present in the table.")
-    maximum_window = min(len(frame), MAX_RISK_WINDOW)
-    if isinstance(window, (bool, np.bool_)) or not isinstance(window, Integral) or not 2 <= window <= maximum_window:
-        raise _risk_invalid(f"The rolling window must be an integer from 2 to {maximum_window} observations.")
+    validate_risk_window(len(frame), window)
     window = int(window)
     times, clock = _time_matrix(frame, (time_col,), invalid=_risk_invalid)
     returns = _numeric_matrix(frame, columns, invalid=_risk_invalid)

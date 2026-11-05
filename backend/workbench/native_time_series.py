@@ -317,6 +317,22 @@ def _holdout(values, observed, rows, time, train_size: int, q: float, r: float, 
     }
 
 
+def validate_local_level_rows(rows: int) -> None:
+    if rows < 2:
+        raise TimeSeriesPackError('TIME_SERIES_TOO_FEW_OBSERVATIONS', 'at least two time rows are required')
+    if rows > MAX_OBSERVATIONS:
+        raise TimeSeriesPackError('TIME_SERIES_SIZE_LIMIT', f'local-level filtering supports at most {MAX_OBSERVATIONS} time rows')
+
+
+def validate_local_level_holdout(rows: int, holdout_periods: int, *, fit_scale: bool = False) -> None:
+    _option_periods(holdout_periods, 'holdout_periods', 0, min(MAX_HOLDOUT_PERIODS, rows - 1))
+    if fit_scale and rows - holdout_periods < 2:
+        raise TimeSeriesPackError(
+            'TIME_SERIES_INSUFFICIENT_TRAINING_OBSERVATIONS',
+            'holdout_periods must leave at least two training rows to fit the common scale',
+        )
+
+
 def _validate_frame(frame: pd.DataFrame, time_col: str, outcome: str, forecast_periods: int, holdout_periods: int):
     check_cancellation()
     if not isinstance(frame, pd.DataFrame) or any(type(name) is not str or not name for name in (time_col, outcome)):
@@ -325,17 +341,14 @@ def _validate_frame(frame: pd.DataFrame, time_col: str, outcome: str, forecast_p
         raise TimeSeriesPackError('TIME_SERIES_BAD_INPUT', 'time and outcome columns must be distinct')
     if time_col not in frame.columns or outcome not in frame.columns:
         raise TimeSeriesPackError('TIME_SERIES_MISSING_COLUMN', 'time or outcome column is missing')
-    if len(frame) < 2:
-        raise TimeSeriesPackError('TIME_SERIES_TOO_FEW_OBSERVATIONS', 'at least two time rows are required')
-    if len(frame) > MAX_OBSERVATIONS:
-        raise TimeSeriesPackError('TIME_SERIES_SIZE_LIMIT', f'local-level filtering supports at most {MAX_OBSERVATIONS} time rows')
+    validate_local_level_rows(len(frame))
     time_series, outcome_series = frame[time_col], frame[outcome]
     if not isinstance(time_series, pd.Series) or not isinstance(outcome_series, pd.Series):
         raise TimeSeriesPackError('TIME_SERIES_BAD_INPUT', 'time and outcome names must select unique columns')
     if not _real_numeric(outcome_series.dtype):
         raise TimeSeriesPackError('TIME_SERIES_NON_NUMERIC_VALUE', 'outcome must be real numeric')
     _option_periods(forecast_periods, 'forecast_periods', 1, MAX_FORECAST_PERIODS)
-    _option_periods(holdout_periods, 'holdout_periods', 0, min(MAX_HOLDOUT_PERIODS, len(frame) - 1))
+    validate_local_level_holdout(len(frame), holdout_periods)
     return time_series, outcome_series
 
 

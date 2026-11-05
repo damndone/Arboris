@@ -150,6 +150,71 @@ const POST_ESTIMATION_FACT_LABELS: Record<string, string> = {
   "model.white_test": "White test",
 };
 
+type NativeReportFields = readonly (readonly [path: string, label: string])[];
+type NativeReportQualifiers = Readonly<Record<string, string | boolean>>;
+
+const PREDICTION_REPORT_FIELDS: NativeReportFields = [
+  ["metrics:rmse", "Holdout RMSE"],
+  ["mean_baseline:rmse", "Training-mean baseline RMSE"],
+  ["metrics:mae", "Holdout MAE"],
+  ["split:test_rows", "Holdout observations"],
+  ["metrics:r2", "Holdout R²"],
+];
+
+const LOCAL_LEVEL_REPORT_FIELDS: NativeReportFields = [
+  ["forecast:last:mean", "Forecast mean at horizon"],
+  ["forecast:last:lower", "Forecast interval lower bound at horizon"],
+  ["forecast:last:upper", "Forecast interval upper bound at horizon"],
+  ["forecast:steps", "Forecast horizon (periods)"],
+  ["policy:confidence_level", "Forecast interval confidence level"],
+  ["holdout:metrics:rmse", "Holdout RMSE"],
+];
+
+const HELD_OUT_QUALIFIERS = { evaluation: "held_out" };
+
+const NATIVE_REPORT_FIELDS = new Map<string, {
+  label: string;
+  fields: NativeReportFields;
+  qualifiers?: NativeReportQualifiers;
+}>([
+  ["prediction.native_elastic_net", {
+    label: "Elastic net prediction", fields: PREDICTION_REPORT_FIELDS, qualifiers: HELD_OUT_QUALIFIERS,
+  }],
+  ["prediction.native_ridge", {
+    label: "Ridge prediction", fields: PREDICTION_REPORT_FIELDS, qualifiers: HELD_OUT_QUALIFIERS,
+  }],
+  ["time_series.local_level", { label: "Local-level forecast", fields: LOCAL_LEVEL_REPORT_FIELDS }],
+  ["time_series.local_level_fit", { label: "Fitted local-level forecast", fields: LOCAL_LEVEL_REPORT_FIELDS }],
+  ["quant.replay", {
+    label: "Portfolio replay",
+    qualifiers: { scope: "offline_simulation" },
+    fields: [
+      ["metrics:cumulative_net_return", "Simulated cumulative net return"],
+      ["metrics:total_fees", "Simulated total fees"],
+      ["metrics:final_equity", "Simulated final equity"],
+      ["metrics:max_drawdown", "Maximum drawdown"],
+      ["inputs:transaction_cost_bps", "Transaction cost (bps)"],
+    ],
+  }],
+  ["quant.rolling_risk", {
+    label: "Rolling asset risk",
+    qualifiers: { frequency: "per_observation", annualized: false },
+    fields: [
+      ["metrics:latest_max_volatility", "Latest maximum volatility (per observation)"],
+      ["metrics:maximum_volatility", "Maximum rolling volatility (per observation)"],
+      ["metrics:window", "Window (observations)"],
+      ["policy:annualized", "Annualized"],
+      ["policy:units:volatility", "Volatility units"],
+    ],
+  }],
+]);
+
+function nativeReportDefinition(entry: PostEstimationResult) {
+  return entry.artifact_type === "workflow_capability_result"
+    ? NATIVE_REPORT_FIELDS.get(entry.operation_id)
+    : undefined;
+}
+
 function workflowProviderId(entry: PostEstimationResult): string | undefined {
   if (entry.artifact_type === "p7_analysis") return "evidence.workflow.p7.v1";
   if (entry.artifact_type === "workflow_capability_result") {
@@ -216,58 +281,80 @@ function collectPostEstimationAtomicValues(
 /** Make declared post-estimation results citable in a generated report.
  *
  * These are server-computed scalars with artifact provenance, so they belong
- * in the deterministic fact table rather than in prose. Every atomic field of
- * the result is emitted, including qualifiers such as
- * `stationary_point_within_observed_range`: citing a turning point without the
- * flag saying it sits outside the observed data is how an extrapolation gets
- * reported as a finding. Schema tags are dropped -- they identify the payload
- * format, not the result. */
+ * in the deterministic fact table. Legacy operations keep their atomic
+ * fields and qualifiers. Native research contributes selected aggregate
+ * findings, with one finding from each result before secondary findings. */
 export function buildPostEstimationFacts(
   results: PostEstimationResult[],
   startAt = 0,
 ): CitableFact[] {
+  const legacy = results.filter((entry) => !nativeReportDefinition(entry));
+  const native = results.flatMap((entry) => {
+    const definition = nativeReportDefinition(entry);
+    if (!definition) return [];
+    const findings = definition.fields.flatMap(([path, label]) => {
+      const value = valueAt(entry.result, path.split(":"));
+      return isAtomicFact(value) ? [{ entry, definition, path, label, value }] : [];
+    });
+    return [findings];
+  });
+  const rounds = Math.max(0, ...native.map((findings) => findings.length));
+  const nativeFindings = Array.from({ length: rounds }, (_, round) =>
+    native.flatMap((findings) => findings.slice(round, round + 1)),
+  ).flat();
+  const nativeLimit = legacy.length > 0 ? MAX_POST_ESTIMATION_FACTS / 2 : MAX_POST_ESTIMATION_FACTS;
+  const nativeTruncated = nativeFindings.length > nativeLimit;
+  const selectedNative = nativeFindings.slice(0, nativeLimit - Number(nativeTruncated));
+  const legacyLimit = MAX_POST_ESTIMATION_FACTS - selectedNative.length - Number(nativeTruncated);
   const facts: CitableFact[] = [];
   let counter = startAt;
-  for (const entry of results) {
-    const label =
-      POST_ESTIMATION_FACT_LABELS[entry.operation_id] ?? entry.operation_id;
+
+  function appendFact(
+    entry: PostEstimationResult,
+    nodeLabel: string,
+    path: string,
+    label: string,
+    value: string | number | boolean,
+    extraQualifiers?: NativeReportQualifiers,
+  ) {
     const providerId = workflowProviderId(entry);
+    facts.push({
+      id: `c${++counter}`,
+      node_key: `post_estimation:${entry.workflow_step_id}`,
+      node_label: nodeLabel,
+      field: `post_estimation:${entry.workflow_step_id}:${path}`,
+      label,
+      value,
+      ...(providerId ? { provider_id: providerId } : {}),
+      artifact_ids: [entry.artifact_id],
+      qualifiers: { ...workflowProvenance(entry), ...extraQualifiers },
+    });
+  }
+
+  for (const entry of legacy) {
+    const label = POST_ESTIMATION_FACT_LABELS[entry.operation_id] ?? entry.operation_id;
     let truncated = false;
     collectPostEstimationAtomicValues(entry.result, [], (path, value) => {
-      // Reserve one slot for a visible truncation marker. Without it, a large
-      // result could look complete while later atomic evidence was discarded.
-      if (facts.length >= MAX_POST_ESTIMATION_FACTS - 1) {
+      // Reserve one slot for a visible truncation marker.
+      if (facts.length >= legacyLimit - 1) {
         truncated = true;
         return false;
       }
       const key = path.join(":");
-      facts.push({
-        id: `c${++counter}`,
-        node_key: `post_estimation:${entry.workflow_step_id}`,
-        node_label: label,
-        field: `post_estimation:${entry.workflow_step_id}:${key}`,
-        label: `${label} — ${key.replace(/_/g, " ")}`,
-        value,
-        ...(providerId ? { provider_id: providerId } : {}),
-        artifact_ids: [entry.artifact_id],
-        qualifiers: workflowProvenance(entry),
-      });
+      appendFact(entry, label, key, `${label} — ${key.replace(/_/g, " ")}`, value);
       return true;
     });
     if (truncated) {
-      facts.push({
-        id: `c${++counter}`,
-        node_key: `post_estimation:${entry.workflow_step_id}`,
-        node_label: label,
-        field: `post_estimation:${entry.workflow_step_id}:facts_truncated`,
-        label: `${label} — evidence truncated at ${MAX_POST_ESTIMATION_FACTS - 1} facts`,
-        value: true,
-        ...(providerId ? { provider_id: providerId } : {}),
-        artifact_ids: [entry.artifact_id],
-        qualifiers: workflowProvenance(entry),
-      });
-      return facts;
+      appendFact(entry, label, "facts_truncated", `${label} — evidence truncated at ${legacyLimit - 1} facts`, true);
+      break;
     }
+  }
+  for (const { entry, definition, path, label, value } of selectedNative) {
+    appendFact(entry, definition.label, path, `${definition.label} — ${label}`, value, definition.qualifiers);
+  }
+  if (nativeTruncated) {
+    const { entry, definition } = nativeFindings[selectedNative.length];
+    appendFact(entry, definition.label, "facts_truncated", `Native research evidence truncated at ${selectedNative.length} facts`, true);
   }
   return facts;
 }

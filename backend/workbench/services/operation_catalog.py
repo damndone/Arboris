@@ -74,7 +74,7 @@ def _selected_target(project_root: str | None, target: Mapping[str, Any]):
     except (OSError, ValueError, KeyError, CommandError, RuntimeError) as exc:
         return {"status": "unavailable", "reason_code": "TARGET_INVALID", "message": str(exc)}, None
     return {"status": "needs_parameters", "reason_code": "SPEC_VALIDATION_REQUIRED",
-            "message": "Target ownership is verified; preview validates parameters and execution conditions."}, kernel
+            "message": "Target ownership is verified. Preview validates the request. Some data and engine checks occur during execution."}, kernel
 
 
 def _model_availability(operation_id: str, contract: Any, state: dict, kernel: Any) -> dict:

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from importlib import import_module
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from .checks.ar_cancellation import check_cancellation
 
@@ -190,6 +190,34 @@ def read_native_result_bytes(run_root: Path, entry: dict, path: Path, operation:
     except (OSError, ValueError):
         return None
     return raw if len(raw) <= 16_000_000 and sha256(raw).hexdigest() == digest else None
+
+
+def validate_native_research_size(operation_id: str, spec: Mapping[str, Any], rows: int) -> None:
+    """Check row bounds on a validated step before touching data values or the engine."""
+    declaration = NATIVE_RESEARCH_OPERATIONS[operation_id]
+    options = spec["options"]
+    if declaration.module == "time_series":
+        from .native_time_series import validate_local_level_holdout, validate_local_level_rows
+
+        holdout = options.get("holdout_periods", declaration.options["holdout_periods"]["default"])
+        validate_local_level_rows(rows)
+        validate_local_level_holdout(rows, holdout, fit_scale=operation_id == "time_series.local_level_fit")
+    elif declaration.module == "ridge":
+        from .native_ridge import nominal_training_rows, validate_prediction_size
+
+        columns = len(spec["column_bindings"]["predictors"])
+        holdout = options.get("holdout_fraction", declaration.options["holdout_fraction"]["default"])
+        validate_prediction_size(rows, columns, elastic_net=operation_id == "prediction.native_elastic_net")
+        nominal_training_rows(rows, holdout)
+    elif operation_id == "quant.replay":
+        from .native_quant_replay import validate_replay_rows
+
+        validate_replay_rows(rows)
+    elif operation_id == "quant.rolling_risk":
+        from .native_quant_replay import validate_risk_rows, validate_risk_window
+
+        validate_risk_rows(rows)
+        validate_risk_window(rows, options["window"])
 
 
 def compute_native_research(frame, request):

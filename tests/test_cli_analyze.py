@@ -66,6 +66,16 @@ def test_refusals_are_specific_and_nonzero(tmp_path):
     assert bad.exit_code != 0 and "JSON object" in bad.output
 
 
+def test_native_preview_rejects_a_window_larger_than_the_selected_dataset(tmp_path):
+    root, run_id, node, artifact = target(tmp_path)
+    spec = {"input_mode": "frame", "column_bindings": {"time_col": "x", "return_columns": ["y"]},
+            "options": {"window": 7}}
+    result = invoke("analyze", "run", "quant.rolling_risk", root, "--run", run_id, "--node", node,
+                    "--artifact", artifact, "--spec", json.dumps(spec))
+    assert result.exit_code == 2, result.output
+    assert "OPERATION_INVALID" in result.stderr and "window must be an integer from 2 to 6" in result.stderr
+
+
 def confirm(root, plan):
     return invoke("analyze", "confirm", root, "--request-id", plan["request_id"],
                   "--preview-id", plan["preview_id"], "--fingerprint", plan["fingerprint"])

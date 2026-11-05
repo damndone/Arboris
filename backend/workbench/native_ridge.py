@@ -151,12 +151,17 @@ def _time_keys(series: pd.Series):
     return dates.array.asi8, lambda position: dates.iloc[position].isoformat()
 
 
-def _split(frame: pd.DataFrame, time_col: str | None, fraction: float):
-    rows = len(frame)
+def nominal_training_rows(rows: int, fraction: float) -> int:
     train_rows = rows - math.ceil(rows * fraction)
-    positions = train_last = test_first = None
     if train_rows < 2:
         raise ValueError("RIDGE_SPLIT_TOO_SMALL: at least two training rows and one test row are required")
+    return train_rows
+
+
+def _split(frame: pd.DataFrame, time_col: str | None, fraction: float):
+    rows = len(frame)
+    train_rows = nominal_training_rows(rows, fraction)
+    positions = train_last = test_first = None
     if time_col is not None:
         keys, label = _time_keys(frame[time_col])
         positions = np.argsort(keys, kind="stable")
@@ -308,6 +313,14 @@ def _prediction_basis(names, parameters, scaled, response_magnitude) -> dict:
     }
 
 
+def validate_prediction_size(rows: int, columns: int, *, elastic_net: bool) -> None:
+    if elastic_net:
+        if rows > _ELASTIC_MAX_ROWS or columns > _ELASTIC_MAX_FEATURES or rows * columns > _ELASTIC_MAX_VALUES:
+            raise ValueError("ELASTIC_NET_WORK_LIMIT: input exceeds 100,000 rows, 128 predictors, or 1,000,000 values")
+    elif rows > _MAX_ROWS or rows * (columns + 1) > _MAX_VALUES:
+        raise ValueError("RIDGE_WORK_LIMIT: input exceeds the native Ridge size limit")
+
+
 def run_ridge(frame: pd.DataFrame, *, outcome: str, predictors: list[str], alpha: float,
               holdout_fraction: float, time_col: str | None = None) -> dict:
     """Fit one dense Ridge and return coefficients, held-out metrics, and a build receipt.
@@ -332,8 +345,7 @@ def run_ridge(frame: pd.DataFrame, *, outcome: str, predictors: list[str], alpha
     fraction = _holdout(holdout_fraction)
 
     rows, columns = len(frame), len(names)
-    if rows > _MAX_ROWS or rows * (columns + 1) > _MAX_VALUES:
-        raise ValueError("RIDGE_WORK_LIMIT: input exceeds the native Ridge size limit")
+    validate_prediction_size(rows, columns, elastic_net=False)
     positions, split = _split(frame, time_col, fraction)
     train_rows = split["train_rows"]
     if train_rows * columns * columns > _MAX_WORK:
@@ -389,8 +401,7 @@ def run_elastic_net(frame: pd.DataFrame, *, outcome: str, predictors: list[str],
     fraction = _holdout(holdout_fraction)
 
     rows, columns = len(frame), len(names)
-    if rows > _ELASTIC_MAX_ROWS or columns > _ELASTIC_MAX_FEATURES or rows * columns > _ELASTIC_MAX_VALUES:
-        raise ValueError("ELASTIC_NET_WORK_LIMIT: input exceeds 100,000 rows, 128 predictors, or 1,000,000 values")
+    validate_prediction_size(rows, columns, elastic_net=True)
     positions, split = _split(frame, time_col, fraction)
     train_rows = split["train_rows"]
     sweeps = min(_ELASTIC_MAX_ITERATIONS, _ELASTIC_MAX_WORK // (train_rows * columns))
