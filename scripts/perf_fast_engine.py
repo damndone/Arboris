@@ -312,6 +312,15 @@ def resource_values(run):
             **{f"delivery_{m}": run.get("requested_delivery", {}).get(m) for m in RESOURCE_METRICS}}
 
 
+def has_verified_host(run):
+    monitor = run.get("host_monitor", {})
+    gap = monitor.get("max_gap_seconds")
+    return (monitor.get("raw_evidence_verified") is True
+            and monitor.get("samples", 0) >= 2 and monitor.get("covers_worker") is True
+            and finite(gap) and gap <= HOST_MAX_GAP_SECONDS
+            and monitor.get("overlap") == [] and monitor.get("errors") == [])
+
+
 def evaluate_report(report):
     failures, numerical = [], []
     calibration, pairs = report.get("calibration", []), report.get("pairs", [])
@@ -359,11 +368,7 @@ def evaluate_report(report):
                 failures.append(f"{label}: requested_delivery_incomplete_or_different")
             if not finite(run.get("disk_free_bytes_before")) or run["disk_free_bytes_before"] < MIN_FREE_BYTES:
                 failures.append(f"{label}: disk_floor")
-            monitor = run.get("host_monitor", {})
-            if (monitor.get("raw_evidence_verified") is not True
-                    or monitor.get("samples", 0) < 2 or monitor.get("covers_worker") is not True
-                    or not finite(monitor.get("max_gap_seconds")) or monitor["max_gap_seconds"] > HOST_MAX_GAP_SECONDS
-                    or monitor.get("overlap") != [] or monitor.get("errors") != []):
+            if not has_verified_host(run):
                 failures.append(f"{label}: host_exclusivity_unverified")
             if run.get("source_identity_before") != identity or run.get("source_identity_after") != identity:
                 failures.append(f"{label}: source_identity_changed")
@@ -472,6 +477,11 @@ def main() -> int:
     report = {"calibration": [], "pairs": []}
     def save():
         (out / "report.json").write_text(json.dumps(report, indent=2, default=str, allow_nan=False))
+    def save_observation(run):
+        save()
+        if not has_verified_host(run):
+            raise RuntimeError(f'{run["label"]}: host_exclusivity_unverified')
+
     try:
         pinned_manifest = out / "input-manifest.json"
         payload, original_sha, manifest_sha = pin_input_manifest(args.manifest, pinned_manifest)
@@ -485,15 +495,16 @@ def main() -> int:
         ledger = out / "journal.jsonl"
         save()
         for index in range(args.calibrations):
-            report["calibration"].append(observe(out, pinned_manifest, "reference", f"calibration-{index}", ledger, commit))
-            save()
+            run = observe(out, pinned_manifest, "reference", f"calibration-{index}", ledger, commit)
+            report["calibration"].append(run)
+            save_observation(run)
         for index in range(args.pairs):
             order = ("fast", "reference") if index % 2 == 0 else ("reference", "fast")
             pair = {}
             report["pairs"].append(pair)
             for engine in order:
                 pair[engine] = observe(out, pinned_manifest, engine, f"pair-{index}-{engine}", ledger, commit)
-                save()
+                save_observation(pair[engine])
         report["summary"] = evaluate_report(report)
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError, SystemExit) as exc:
         report["summary"] = {"passed": False, "failures": [f"measurement_aborted: {type(exc).__name__}: {exc}"]}

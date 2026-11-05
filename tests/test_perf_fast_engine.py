@@ -203,7 +203,7 @@ def input_manifest(perf, tmp_path):
     ('scientific', 'cross_engine_numerical_disagreement'),
     ('determinism', 'reference: repeated_bits_differ'),
     ('receipt', 'pair-0-fast: runtime_build_identity_mismatch'),
-    ('host', 'pair-0-fast: host_exclusivity_unverified'),
+    ('host', 'measurement_aborted: RuntimeError: calibration-0: host_exclusivity_unverified'),
 ])
 def test_main_exit_uses_scientific_and_resource_failures(
     perf, monkeypatch, tmp_path, input_manifest, kind, expected_failure,
@@ -220,7 +220,7 @@ def test_main_exit_uses_scientific_and_resource_failures(
     elif kind == 'receipt':
         evidence['pairs'][0]['fast']['runtime_engine_selection']['build']['binary_sha256'] = 'f' * 64
     else:
-        evidence['pairs'][0]['fast']['host_monitor'].pop('raw_evidence_verified')
+        evidence['calibration'][0]['host_monitor']['overlap'] = ['999 pytest']
     manifest, payload = input_manifest
     digest = perf.source_digest(manifest)
     runs = evidence['calibration'] + [r for pair in evidence['pairs'] for r in pair.values()]
@@ -236,7 +236,12 @@ def test_main_exit_uses_scientific_and_resource_failures(
     assert perf.main() == 1
     saved = json.loads((tmp_path / 'report/report.json').read_text())
     assert saved['summary']['failures'] == [expected_failure]
-    assert len(saved['calibration']) == len(saved['pairs']) == 5
+    if kind == 'host':
+        assert saved['calibration'] == evidence['calibration'][:1]
+        assert saved['pairs'] == []
+        assert next(observations)['label'] == 'calibration-1'
+    else:
+        assert len(saved['calibration']) == len(saved['pairs']) == 5
 
 
 def test_main_pins_current_mount_device_after_validating_original_source(
