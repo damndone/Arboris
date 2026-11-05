@@ -500,25 +500,45 @@ class NodeToolsMixin:
         model_results = read_model_results(run_root)
         preview = build_diagnostic_summary_preview(run_root, manifest, model_results)
         summary, summary_status = _read_diagnostic_summary(run_root)
+        # Include the exact published LMM estimand, beyond the rounded rows.
+        comparison_models = [*model_results, *_lmm_published_results(run_root)]
+        node_id = node.get("id", "")
+        model_id = node_id.removeprefix("model:") if node_id.startswith("model:") else None
+        selected = next(
+            (result for result in comparison_models if result.get("model_id") == model_id), None,
+        ) if model_id is not None else None
+        scoped_models = comparison_models
+        if model_id is not None:
+            scoped_models = [selected] if selected is not None else []
+            coefficients = (summary or {}).get("coefficients_summary")
+            table_ref = coefficients.get("full_table_ref") if isinstance(coefficients, dict) else None
+            # A run narrative may describe a different model. Only old,
+            # single-model runs can bind an unlabelled narrative by exclusion.
+            selected_summary = selected is not None and (
+                table_ref in (f"model_results/{model_id}.json", f"artifacts/model_results/{model_id}.result.json")
+                or (table_ref is None and len(comparison_models) == 1)
+            )
+            if summary is not None and not selected_summary:
+                summary = None
+                summary_status = "unavailable_for_selected_model"
         result_summary = _bounded_result_summary(
             summary,
             summary_status=summary_status,
             preview=preview,
-            # The exact published LMM estimand too, not only the rounded rows.
-            model_results=[*model_results, *_lmm_published_results(run_root)],
+            model_results=scoped_models,
+            comparison_models=comparison_models,
             run_root=run_root,
         )
-        # A run may contain more than the bounded two-model preview. Resolve
-        # the exact selected model in this owner run, never a sibling's receipt.
-        node_id = node.get("id", "")
-        if node_id.startswith("model:"):
-            model_id = node_id.removeprefix("model:")
-            selected = next((result for result in model_results if result.get("model_id") == model_id), None)
+        if model_id is not None:
+            scope = {
+                "model_id": model_id,
+                "status": "available" if selected is not None else "unavailable",
+                "narrative_scope": "selected_model" if selected_summary and summary else "unavailable",
+            }
             provenance = engine_provenance(selected) if selected is not None else None
             if provenance is not None:
-                # Small actual-execution facts precede tables under the
-                # existing tool budget; generic truncation remains explicit.
                 result_summary = {"engine_provenance": {"model_id": model_id, **provenance}, **result_summary}
+            result_summary = {"model_scope": scope, **result_summary}
         omitted_sections = ["raw_model_results"]
         if result_summary["coefficient_rows_omitted"]:
             omitted_sections.append("coefficient_rows")

@@ -396,25 +396,28 @@ def statistical_payloads():
 def persisted_statistics_worker(lane, tmp_path, monkeypatch):
     from types import SimpleNamespace
     monkeypatch.setattr(lane, 'require_space', lambda *a, **kw: 10**12)
-    manifest = lane.prepare_family('ols', tmp_path/'input', rows=40)
     monkeypatch.setattr(lane, 'create_project', lambda out, name: SimpleNamespace(root=out/name))
-    def generate(name, mutate=lambda value: None):
+    def generate(name, mutate=lambda value: None, *, case='ols', registered_evidence=False):
+        manifest = lane.prepare_family(case, tmp_path/'input'/case, rows=40)
+        model_id = {'ols': 'ols_1', 'did': 'did_1', 'panel': 'panel_ols_1', 'cox': 'survival_cox_1'}[case]
         def workflow(root, sources, **kwargs):
             run = root/'runs/r1'
             (run/'model_results/inference_kernels').mkdir(parents=True)
             kernel = observations()[0][0]['numeric_signature']['inference_kernel']
-            (run/'model_results/inference_kernels/ols_1.json').write_text(json.dumps(kernel))
-            (run/'model_results/ols_1.json').write_text(json.dumps({'nobs':100, 'coefficients':{
+            (run/f'model_results/inference_kernels/{model_id}.json').write_text(json.dumps(kernel))
+            (run/f'model_results/{model_id}.json').write_text(json.dumps({'nobs':100, 'coefficients':{
                 'x':{'estimate':1., 'std_error':.5, 'p_value':.01, 'ci_lower':.1, 'ci_upper':1.9}}}))
             stats = statistical_payloads()
             mutate(stats)
             (run/'statistical_tests').mkdir()
             for filename, value in stats.items():
                 (run/'statistical_tests'/filename).write_text(json.dumps(value))
+            registration = [{'artifact_id':'statistical_tests_evidence', 'path':'statistical_tests/evidence.json'}]
+            (run/'artifacts_index.json').write_text(json.dumps({'artifacts':registration if registered_evidence else []}))
             return {'status':'completed', 'run_id':'r1'}
         monkeypatch.setattr(lane, 'run_workflow', workflow)
         out = tmp_path/name
-        lane.family_run('ols', out, manifest=manifest)
+        lane.family_run(case, out, manifest=manifest)
         return json.loads((out/'metrics.json').read_text())
     return generate
 
@@ -481,3 +484,36 @@ def test_unknown_computation_fields_are_never_silently_removed(lane, persisted_s
         stats[filename]['results'][0]['computation'] = metadata
     changed = persisted_statistics_worker('unknown', change)
     assert (changed.get('numeric_signature_error') or baseline['numeric_signature'] != changed['numeric_signature'])
+
+
+@pytest.mark.parametrize("case", ["did", "panel", "cox"])
+def test_non_empty_core_statistics_allow_the_producers_unregistered_optional_evidence_absence(
+    lane, persisted_statistics_worker, case,
+):
+    without = persisted_statistics_worker("optional-absent", lambda stats: stats.pop("evidence.json"), case=case)
+    assert without["numeric_signature_error"] is None
+    assert set(without["numeric_signature"]["statistical_tests"]) == set(STAT_FILES) - {"evidence.json"}
+    calibration, records = observations()
+    for row in calibration + records["A"] + records["B"]:
+        row["numeric_signature"] = without["numeric_signature"]
+    assert lane.evaluate_ab_case(case, calibration, records)["failed"] == []
+
+    with_evidence = persisted_statistics_worker("optional-present", case=case, registered_evidence=True)
+    records["B"][0]["numeric_signature"] = with_evidence["numeric_signature"]
+    assert "numeric_bits" in lane.evaluate_ab_case(case, calibration, records)["failed"]
+
+
+@pytest.mark.parametrize("case", ["ols", "did"])
+def test_missing_required_or_registered_advanced_evidence_does_not_pass(
+    lane, persisted_statistics_worker, case,
+):
+    value = persisted_statistics_worker("missing-advanced", lambda stats: stats.pop("evidence.json"),
+                                        case=case, registered_evidence=(case == "did"))
+    assert value["numeric_signature_error"]
+    calibration, records = observations()
+    for row in calibration + records["A"] + records["B"]:
+        row["numeric_signature"] = value["numeric_signature"]
+        row["numeric_signature_error"] = value["numeric_signature_error"]
+    failures = lane.evaluate_ab_case(case, calibration, records)["failed"]
+    assert "invalid_statistical_tests_signature" in failures
+    assert "invalid_inference_kernel" not in failures

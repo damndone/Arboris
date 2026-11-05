@@ -1977,6 +1977,57 @@ def test_selected_model_result_summary_keeps_public_fit_and_interval_facts(
     ]
 
 
+def test_model_summary_binds_inference_facts_to_the_selected_model_beyond_the_preview(tmp_path: Path) -> None:
+    from workbench.agent.context_tools import InspectResultSummaryRequest
+
+    project = tmp_path / "project"
+    _write_project_run(project)
+    models = project / "runs" / "run-a" / "model_results"
+    for model_id in ("a_sibling", "b_sibling"):
+        (models / f"{model_id}.json").write_text(json.dumps({
+            "model_id": model_id, "model_type": "ols", "nobs": 99,
+            "survey_design": {"degf": 7},
+            "coefficients": {"x1": {"estimate": -9.0}},
+        }))
+        (models / f"checks_{model_id}.json").write_text(json.dumps({
+            "checks": [{"check_id": "sibling.check", "status": "warn"}],
+        }))
+    (models / "checks_ols_1.json").write_text(json.dumps({
+        "checks": [{"check_id": "selected.check", "status": "ok"}],
+    }))
+    summary_path = models.parent / "diagnostic_summary.json"
+    summary = json.loads(summary_path.read_text())
+    summary["model_identity"]["n_observations"] = 99
+    summary["coefficients_summary"] = {
+        "full_table_ref": "model_results/a_sibling.json",
+        "rows": [{"variable": "x1", "estimate": -9.0}],
+    }
+    summary_path.write_text(json.dumps(summary))
+    provider = _load_provider_type()(project)
+    request = InspectResultSummaryRequest(
+        request_id="summary", owner_run_id="run-a", op_node_id="model:ols_1", active_head_run_id="run-a",
+    )
+
+    result = provider.inspect_result_summary(request)["result_summary"]
+    assert result["model_scope"] == {"model_id": "ols_1", "status": "available", "narrative_scope": "unavailable"}
+    assert result["model_identity"] == {}
+    assert result["metrics"] == {}
+    assert result["coefficient_rows"] == []
+    assert result["full_table_ref"] is None
+    assert [row["model_id"] for row in result["persisted_models"]] == ["ols_1"]
+    assert result["persisted_models"][0]["coefficients"][0]["estimate"] == 1.2
+    assert [row["check_id"] for row in result["checks"]] == ["selected.check"]
+    assert result["survey_design"] is None
+    assert {row["id"] for row in result["regression_table"]["models"]} == {"a_sibling", "b_sibling", "ols_1"}
+
+    (models / "ols_1.json").unlink()
+    unavailable = provider.inspect_result_summary(request)["result_summary"]
+    assert unavailable["model_scope"]["status"] == "unavailable"
+    assert unavailable["persisted_models"] == []
+    assert unavailable["checks"] is None
+    assert unavailable["survey_design"] is None
+
+
 def test_model_figure_evidence_exposes_binned_numeric_facts_not_raw_vectors(
     tmp_path: Path,
 ) -> None:

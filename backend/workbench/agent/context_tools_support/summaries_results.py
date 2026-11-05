@@ -246,6 +246,7 @@ def _bounded_result_summary(
     preview: dict[str, Any],
     model_results: list[dict[str, Any]],
     run_root: Path,
+    comparison_models: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     identity = summary.get("model_identity") if isinstance(summary, dict) else None
     identity = identity if isinstance(identity, dict) else {}
@@ -301,7 +302,7 @@ def _bounded_result_summary(
     run_status = preview.get("run_status")
     statistical_evidence = _bounded_statistics_evidence(run_root)
     model_family_evidence = _bounded_model_family_evidence(run_root, model_results)
-    regression_table = _bounded_regression_table(model_results)
+    regression_table = _bounded_regression_table(model_results if comparison_models is None else comparison_models)
     return {
         "available": summary_status == "complete" and preview.get("available") is True,
         "summary_status": summary_status,

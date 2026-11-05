@@ -354,14 +354,21 @@ STATISTICAL_FILES = frozenset(('anova.json', 'chi_square.json', 'correlations.js
                                'fisher_exact.json', 'nonparametric.json', 'rank_correlations.json', 't_tests.json'))
 
 
-def statistical_signature_payloads(payloads):
+# These registered workloads produce advanced tests. Other workloads may
+# legitimately omit the unregistered optional evidence file when its rows are empty.
+ADVANCED_STATISTICAL_CASES = frozenset(('ols', 'wide'))
+
+
+def statistical_signature_payloads(payloads, *, case):
     """Keep every field; only reviewed rank provenance text is not a statistical difference."""
     import copy
-    if (not isinstance(payloads, dict) or not STATISTICAL_FILES <= payloads.keys()
+    required = STATISTICAL_FILES if case in ADVANCED_STATISTICAL_CASES else STATISTICAL_FILES - {'evidence.json'}
+    if (not isinstance(payloads, dict) or not required <= payloads.keys()
             or any(not isinstance(v, dict) or not isinstance(v.get('results'), list) for v in payloads.values())
             or any(not isinstance(row, dict) or not {'statistic', 'p_value'} <= row.keys()
                    for payload in payloads.values() for row in payload['results'])
-            or not any(v['results'] for v in payloads.values())):
+            or not any(v['results'] for v in payloads.values())
+            or ('evidence.json' in payloads and not payloads['evidence.json']['results'])):
         raise ValueError('complete_nonempty_statistical_payloads_required')
     value = copy.deepcopy(payloads)
     for row in value['rank_correlations.json']['results']:
@@ -373,11 +380,19 @@ def statistical_signature_payloads(payloads):
     return value
 
 
-def statistical_tests_signature(run):
+def statistical_tests_signature(run, *, case):
     """Read already persisted small test payloads, without fitting or observation arrays."""
     import json
-    return statistical_signature_payloads({path.name: json.loads(path.read_text())
-                                          for path in sorted((run/'statistical_tests').glob('*.json'))})
+    payloads = {path.name: json.loads(path.read_text())
+                for path in sorted((run/'statistical_tests').glob('*.json'))}
+    if case not in ADVANCED_STATISTICAL_CASES and 'evidence.json' not in payloads:
+        entries = json.loads((run/'artifacts_index.json').read_text())['artifacts']
+        if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+            raise ValueError('statistical_artifact_index_malformed')
+        if any(entry.get('artifact_id') == 'statistical_tests_evidence'
+               or entry.get('path') == 'statistical_tests/evidence.json' for entry in entries):
+            raise ValueError('registered_statistical_evidence_missing')
+    return statistical_signature_payloads(payloads, case=case)
 
 
 def iv_acceptance_signature(run, packet):
@@ -499,13 +514,16 @@ def family_run(case, out, *, manifest, trace_memory=False, allow_low_space=False
     signature = bits({k: packet[k] for k in ('coefficients', 'fit_statistics', 'nobs',
                                            'r_squared', 'r_squared_adj', 'df_model',
                                            'df_resid', 'covariance') if k in packet})
-    signature_error = None
-    try:
-        signature['inference_kernel'] = bits(primary_inference_signature(run, primary_id))
-        signature['statistical_tests'] = bits(statistical_tests_signature(run))
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        # A legacy missing kernel is not comparable; keep measured evidence and fail.
-        signature_error = f'not_comparable: {type(error).__name__}: {error}'
+    signature_errors = []
+    for section, capture in (
+        ('inference_kernel', lambda: primary_inference_signature(run, primary_id)),
+        ('statistical_tests', lambda: statistical_tests_signature(run, case=case)),
+    ):
+        try:
+            signature[section] = bits(capture())
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            signature_errors.append(f'{section}: {type(error).__name__}: {error}')
+    signature_error = 'not_comparable: ' + '; '.join(signature_errors) if signature_errors else None
     result = {'case': case, 'rows': n, 'status': outcome['status'], 'seconds': elapsed,
               'allow_low_space_this_run': allow_low_space,
               'input_sha256': payload['sha256'],
@@ -646,7 +664,7 @@ def evaluate_ab_case(case, calibration, records, *, trace_memory=False):
             figure_sets.append(sorted(figures))
         sig = row.get('numeric_signature', {})
         try:
-            statistical_signature_payloads(sig.get('statistical_tests'))
+            statistical_signature_payloads(sig.get('statistical_tests'), case=case)
         except (AttributeError, ValueError, TypeError):
             misses.append('invalid_statistical_tests_signature')
         coeff = sig.get('coefficients') if isinstance(sig, dict) else None
@@ -672,10 +690,12 @@ def evaluate_ab_case(case, calibration, records, *, trace_memory=False):
                     or kernel['df_method'] not in {'residual', 'clusters_minus_one', 'design', 'design_minus_p', 'asymptotic'}
                     or kernel['weights'] not in {'none', 'frequency', 'analysis', 'sampling'}
                     or (kernel['reference_distribution'] == 't' and not positive(number(kernel['df_resid'])))
-                    or not isinstance(kernel['unavailable'], dict) or row.get('numeric_signature_error')):
+                    or not isinstance(kernel['unavailable'], dict)):
                 misses.append('invalid_inference_kernel')
         except (KeyError, TypeError, ValueError):
             misses.append('invalid_inference_kernel')
+        if row.get('numeric_signature_error'):
+            misses.append('numeric_signature_capture')
         signatures.append(sig)
     if len(calibration) != 5 or any(len(records[k]) != 5 for k in 'AB'):
         misses.append('fixed_five_calibration_and_pairs_required')
@@ -761,7 +781,7 @@ def ab_main(argv):
     shared_sources = {str(path): source_digest(path) for path in
                       (Path(__file__).resolve(), Path(__file__).with_name('perf_evidence.py').resolve(),
                        Path(__file__).with_name('perf_host.py').resolve())}
-    report = {'measurement_version': 6, 'comparison_kind':comparison_kind,
+    report = {'measurement_version': 7, 'comparison_kind':comparison_kind,
               'v1.9.0_regression_gate':not bool(args.attribution_baseline_sha),
               'expected_baseline_sha':expected_baseline, 'v1.9.0_sha':v190_sha,
               'baseline_product_git_state':baseline_state,
@@ -775,7 +795,7 @@ def ab_main(argv):
               'trace_memory':args.trace_memory, 'time_acceptance_eligible':not args.trace_memory,
               'default_product_path':True, 'worker_environment':'inherited unchanged',
               'inputs_policy':'one_fixed_CSV_per_case; product snapshots/uploads written normally',
-              'numeric_comparison_scope':'exact primary coefficient/SE/p/CI/fit, complete small persisted kernel and all statistical_tests JSON fields; only reviewed rank computation engine/reason text omitted; all 15 workers',
+              'numeric_comparison_scope':'exact primary coefficient/SE/p/CI/fit, complete small persisted kernel and all published statistical_tests JSON fields; seven required packets, advanced evidence mandatory for ols/wide or when registered; only reviewed rank computation engine/reason text omitted; all 15 workers',
               'retention':'one_active_tree; durable_verified_JSONL_then_removal; one_archive_per_case_release',
               'minimum_free_bytes':MIN_FREE_BYTES, 'allow_low_space_this_run':args.allow_low_space_this_run,
               'source_sha256':sources, 'native_build':builds, 'shared_source_sha256':shared_sources, 'cases':{}}
@@ -851,7 +871,7 @@ def ab_main(argv):
                 value.update(status='failed', worker_input_sha256=value.get('input_sha256'),
                              measurement_error='worker_input_digest_mismatch')
             value.update(version_commit=revisions[lane], driver_sha256=report['driver_sha256'],
-                         measurement_version=6, input_source=payload['source'], input_sha256=payload['sha256'],
+                         measurement_version=7, input_source=payload['source'], input_sha256=payload['sha256'],
                          free_before_bytes=free, returncode=code, label=label, host_monitor=host)
             value['retained_logs'] = retain_worker_logs(active, out/'logs'/f'{case}-{label}.logs')
             value['retention'] = finalize_active(active,ledger=ledger,record_id=f'{case}-{label}',metadata=value,
