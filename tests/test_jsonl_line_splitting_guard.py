@@ -16,10 +16,7 @@ ROOT = Path(__file__).resolve().parents[1] / "backend" / "workbench"
 # Readers found when the guard was added; remove an entry when its reader is fixed.
 LEGACY_SPLITLINES_JSONL_READERS = {
     "agent/business_identity.py": 1,
-    "agent/events.py": 2,
-    "agent/model_replay.py": 1,
-    "agent/plans.py": 1,
-    "agent/proposals.py": 1,
+    "agent/events.py": 1,
     "analysis_ledger.py": 2,
     "capability_factory/binding_registry.py": 1,
     "capability_factory/dependency_store.py": 1,
@@ -31,7 +28,6 @@ LEGACY_SPLITLINES_JSONL_READERS = {
     "domain_memory/project_index_store.py": 1,
     "domain_memory/review_scheduler.py": 1,
     "domain_memory/store.py": 1,
-    "jsonl_store.py": 1,
     "qa/notebook_acceptance_evidence.py": 1,
     "qa/p7_acceptance.py": 1,
     "research_specifications.py": 1,

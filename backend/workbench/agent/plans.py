@@ -393,14 +393,14 @@ class PlanStore:
         path = self._path(session_id)
         if not path.is_file():
             return None
-        lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        lines = [line for line in path.read_text(encoding="utf-8").split("\n") if line.strip()]
         return Plan.from_dict(json.loads(lines[-1])) if lines else None
 
     def history(self, session_id: str) -> list[Plan]:
         path = self._path(session_id)
         if not path.is_file():
             return []
-        return [Plan.from_dict(json.loads(line)) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        return [Plan.from_dict(json.loads(line)) for line in path.read_text(encoding="utf-8").split("\n") if line.strip()]
 
     def _append(self, session_id: str, plan: Plan) -> None:
         """Caller owns the plan transaction lock; readers see an old or new file."""

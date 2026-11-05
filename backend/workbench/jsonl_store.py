@@ -16,7 +16,7 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
         return []
     raw = path.read_text(encoding="utf-8")
     records: list[dict[str, Any]] = []
-    lines = raw.splitlines(keepends=True)
+    lines = raw.split("\n")
     for index, line in enumerate(lines):
         if not line.strip():
             continue
@@ -27,7 +27,7 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
             # It is safe to discard only that record; corruption anywhere
             # else must remain visible to the caller instead of being silently
             # converted into a different operation history.
-            if index == len(lines) - 1 and not line.endswith(("\n", "\r")):
+            if index == len(lines) - 1:
                 break
             raise ValueError(f"invalid JSONL record at line {index + 1}") from exc
         if not isinstance(value, dict):

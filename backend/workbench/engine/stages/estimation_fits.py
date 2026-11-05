@@ -5,6 +5,7 @@ from __future__ import annotations
 from ..fit_support import _orch, _model_id, _record_fitted_kernel
 import math
 from typing import Any
+from pandas import RangeIndex
 from ..inference_kernels import (
     record_inference_kernel,
     record_single_estimate_kernel,
@@ -505,7 +506,11 @@ def _fit_ols(ctx, env):
             "upload_sha256": ctx.artifacts.get("_upload_hash", ""),
             "model_input_artifact": ctx.data.artifact_id,
         },
-        row_ids=[str(value) for value in ctx.data.frame.index],
+        # The runner already derives the same IDs for an unweighted RangeIndex.
+        row_ids=(None if type(ctx.data.frame.index) is RangeIndex and all(
+            ctx.artifacts.get(key) in (None, "")
+            for key in ("_frequency_weight", "_analysis_weight", "_sampling_weight")
+        ) else [str(value) for value in ctx.data.frame.index]),
         focal_x=persisted_form.get("focal_x"),
         primary_estimand=persisted_form.get("primary_estimand"),
         weights=_ols_weight_spec(ctx),

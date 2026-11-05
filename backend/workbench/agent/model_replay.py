@@ -318,7 +318,8 @@ def _load(raw: bytes) -> list[dict[str, Any]]:
     current = None
     previous = None
     try:
-        for index, line in enumerate(raw.decode("utf-8").splitlines()):
+        lines = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n").split("\n")[:-1]
+        for index, line in enumerate(lines):
             envelope = json.loads(line, object_pairs_hook=_unique_object)
             _json_snapshot(envelope)
             if set(envelope) != {"index", "previous_sha256", "payload", "sha256"}:

@@ -97,7 +97,7 @@ def _read_complete_records(path: Path) -> list[dict[str, Any]]:
         if not raw or not raw.endswith("\n"):
             raise ProposalAdmissionConflict("incomplete prepared proposal record")
         records = [json.loads(line, object_pairs_hook=_unique_prepared_object)
-                   for line in raw.splitlines()]
+                   for line in raw[:-1].split("\n")]
         if any(type(row) is not dict for row in records):
             raise ProposalAdmissionConflict("invalid prepared proposal record")
         return records
