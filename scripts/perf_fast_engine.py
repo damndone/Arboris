@@ -26,7 +26,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from perf_1m import baseline_noise, product_sources, source_digest, validate_family_manifest  # noqa: E402
+from perf_1m import baseline_noise, product_sources, source_digest, source_identity, validate_family_manifest  # noqa: E402
 from perf_evidence import MIN_FREE_BYTES, finalize_active, require_space, retain_worker_logs  # noqa: E402
 from perf_host import HOST_MAX_GAP_SECONDS, other_heavy_runs, monitored_worker, wait_until_idle  # noqa: E402
 from workbench.estimation_engine import (  # noqa: E402
@@ -433,6 +433,31 @@ def evaluate_report(report):
             "reference_bit_preservation": "separate v1.9.0 comparison required"}
 
 
+def pin_input_manifest(manifest: Path, destination: Path):
+    manifest_bytes = manifest.read_bytes()
+    original_sha = hashlib.sha256(manifest_bytes).hexdigest()
+    original = json.loads(manifest_bytes)
+    source = Path(original["source"])
+    current = source_identity(source)
+    payload = validate_family_manifest(manifest)
+    if payload != original or source_digest(manifest) != original_sha:
+        raise ValueError("input_manifest_changed_during_validation")
+    if payload["case"] != "iv":
+        raise ValueError("iv_manifest_required")
+    registered = payload["source_stat"]
+    # A remount can change the device number. Keep the other identity checks
+    # and require a full content hash before binding workers to this mount.
+    if (source_identity(source) != current
+            or current != {**registered, "device": current["device"]}):
+        raise ValueError("registered_source_changed")
+    if current != registered:
+        payload["source_stat"] = current
+        manifest_bytes = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+    with destination.open("xb") as stream:
+        stream.write(manifest_bytes)
+    return payload, original_sha, hashlib.sha256(manifest_bytes).hexdigest()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
@@ -448,20 +473,14 @@ def main() -> int:
     def save():
         (out / "report.json").write_text(json.dumps(report, indent=2, default=str, allow_nan=False))
     try:
-        manifest_bytes = args.manifest.read_bytes()
-        manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
-        payload = validate_family_manifest(args.manifest)
-        if payload != json.loads(manifest_bytes) or source_digest(args.manifest) != manifest_sha:
-            raise ValueError("input_manifest_changed_during_validation")
-        if payload["case"] != "iv":
-            raise ValueError("iv_manifest_required")
         pinned_manifest = out / "input-manifest.json"
-        pinned_manifest.write_bytes(manifest_bytes)
+        payload, original_sha, manifest_sha = pin_input_manifest(args.manifest, pinned_manifest)
         commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         dirty = subprocess.check_output(["git", "status", "--porcelain", "--", "backend", "native", "scripts"],
                                         cwd=ROOT, text=True).strip()
         report.update(commit=commit, dirty_product_files=dirty.splitlines(), manifest=str(args.manifest),
-                      pinned_manifest=str(pinned_manifest), input_manifest_sha256=manifest_sha,
+                      original_input_manifest_sha256=original_sha, pinned_manifest=str(pinned_manifest),
+                      input_manifest_sha256=manifest_sha,
                       input_sha256=payload["sha256"], source_identity=measurement_identity())
         ledger = out / "journal.jsonl"
         save()

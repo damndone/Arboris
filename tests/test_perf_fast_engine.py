@@ -185,11 +185,33 @@ def test_minimum_repeats_and_alternation_are_required(perf):
     assert not evaluate(perf, evidence)['passed']
 
 
-@pytest.mark.parametrize('kind', ['resource', 'scientific', 'determinism', 'receipt', 'host'])
-def test_main_exit_uses_scientific_and_resource_failures(perf, monkeypatch, tmp_path, kind):
+@pytest.fixture
+def input_manifest(perf, tmp_path):
+    from perf_1m import source_identity
+
+    source = tmp_path / 'iv.csv'
+    source.write_text('y,d,z\n1,2,3\n')
+    payload = {'sha256': perf.source_digest(source), 'case': 'iv',
+               'source': str(source), 'source_stat': source_identity(source)}
+    manifest = tmp_path / 'source.json'
+    manifest.write_text(json.dumps(payload))
+    return manifest, payload
+
+
+@pytest.mark.parametrize(('kind', 'expected_failure'), [
+    ('resource', 'seconds: resource_ratio_above_1.05'),
+    ('scientific', 'cross_engine_numerical_disagreement'),
+    ('determinism', 'reference: repeated_bits_differ'),
+    ('receipt', 'pair-0-fast: runtime_build_identity_mismatch'),
+    ('host', 'pair-0-fast: host_exclusivity_unverified'),
+])
+def test_main_exit_uses_scientific_and_resource_failures(
+    perf, monkeypatch, tmp_path, input_manifest, kind, expected_failure,
+):
     evidence = report()
     if kind == 'resource':
-        evidence['pairs'][0]['fast']['seconds'] = 100.
+        for pair in evidence['pairs']:
+            pair['fast']['seconds'] = 11.
     elif kind == 'scientific':
         for pair in evidence['pairs']:
             pair['fast']['acceptance_signature']['packet']['coefficients']['x']['estimate'] = bits(.5)
@@ -199,21 +221,75 @@ def test_main_exit_uses_scientific_and_resource_failures(perf, monkeypatch, tmp_
         evidence['pairs'][0]['fast']['runtime_engine_selection']['build']['binary_sha256'] = 'f' * 64
     else:
         evidence['pairs'][0]['fast']['host_monitor'].pop('raw_evidence_verified')
-    manifest = tmp_path / 'source.json'
-    manifest.write_text(json.dumps({'sha256': 'c' * 64, 'case': 'iv'}))
+    manifest, payload = input_manifest
     digest = perf.source_digest(manifest)
-    for run in evidence['calibration'] + [r for pair in evidence['pairs'] for r in pair.values()]:
+    runs = evidence['calibration'] + [r for pair in evidence['pairs'] for r in pair.values()]
+    for run in runs:
+        run['input_sha256'] = payload['sha256']
         run['input_manifest_sha256_before'] = run['input_manifest_sha256_after'] = digest
-    runs = iter(evidence['calibration'] + [r for p in evidence['pairs'] for r in p.values()])
-    monkeypatch.setattr(perf, 'observe', lambda *a, **k: next(runs))
-    monkeypatch.setattr(perf, 'validate_family_manifest', lambda *a: {'sha256': 'c' * 64, 'case': 'iv'})
-    monkeypatch.setattr(perf, 'measurement_identity', lambda: evidence['source_identity'], raising=False)
+    observations = iter(runs)
+    monkeypatch.setattr(perf, 'observe', lambda *a, **k: next(observations))
+    monkeypatch.setattr(perf, 'measurement_identity', lambda: evidence['source_identity'])
     monkeypatch.setattr(perf.subprocess, 'check_output', lambda *a, **k: 'abc\n')
     monkeypatch.setattr(sys, 'argv', ['perf_fast_engine.py', '--out', str(tmp_path / 'report'),
                                      '--manifest', str(manifest)])
     assert perf.main() == 1
     saved = json.loads((tmp_path / 'report/report.json').read_text())
-    assert saved['summary']['passed'] is False
+    assert saved['summary']['failures'] == [expected_failure]
+    assert len(saved['calibration']) == len(saved['pairs']) == 5
+
+
+def test_main_pins_current_mount_device_after_validating_original_source(
+    perf, monkeypatch, tmp_path, input_manifest,
+):
+    from perf_1m import registered_source
+
+    manifest, payload = input_manifest
+    old_payload = {**payload, 'source_stat': {**payload['source_stat'], 'device': -1}}
+    original = json.dumps(old_payload).encode()
+    manifest.write_bytes(original)
+    out = tmp_path / 'report'
+    monkeypatch.setattr(perf, 'measurement_identity', lambda: report()['source_identity'])
+    monkeypatch.setattr(perf.subprocess, 'check_output', lambda *a, **k: 'abc\n')
+    monkeypatch.setattr(sys, 'argv', ['perf_fast_engine.py', '--out', str(out), '--manifest', str(manifest)])
+
+    def observe(_, pinned_manifest, *args):
+        pinned = json.loads(pinned_manifest.read_bytes())
+        assert pinned == payload
+        assert registered_source(pinned) == Path(payload['source'])
+        raise RuntimeError('test stopped before starting workers')
+
+    monkeypatch.setattr(perf, 'observe', observe)
+    assert perf.main() == 1
+    saved = json.loads((out / 'report.json').read_bytes())
+    assert saved['summary']['failures'] == ['measurement_aborted: RuntimeError: test stopped before starting workers']
+    assert manifest.read_bytes() == original
+    assert saved['original_input_manifest_sha256'] == perf.source_digest(manifest)
+    assert saved['input_manifest_sha256'] == perf.source_digest(out / 'input-manifest.json')
+    assert saved['original_input_manifest_sha256'] != saved['input_manifest_sha256']
+
+
+@pytest.mark.parametrize(('change', 'expected_error'), [
+    ('contents', 'source_digest_mismatch'),
+    ('inode', 'registered_source_changed'),
+])
+def test_main_refuses_changes_other_than_mount_device(
+    perf, monkeypatch, tmp_path, input_manifest, change, expected_error,
+):
+    manifest, payload = input_manifest
+    payload['source_stat']['device'] = -1
+    if change == 'contents':
+        Path(payload['source']).write_text('y,d,z\n7,8,9\n')
+    else:
+        payload['source_stat']['inode'] += 1
+    manifest.write_text(json.dumps(payload))
+    out = tmp_path / 'report'
+    monkeypatch.setattr(sys, 'argv', ['perf_fast_engine.py', '--out', str(out), '--manifest', str(manifest)])
+    monkeypatch.setattr(perf, 'observe', lambda *a, **k: pytest.fail('must not start workers'))
+    assert perf.main() == 1
+    saved = json.loads((out / 'report.json').read_bytes())
+    assert saved['summary']['failures'] == [f'measurement_aborted: ValueError: {expected_error}']
+    assert not (out / 'input-manifest.json').exists()
 
 
 def test_duplicate_labels_cannot_replace_reference_signature(perf):

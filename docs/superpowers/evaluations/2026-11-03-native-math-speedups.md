@@ -183,3 +183,12 @@
 Pearson、Spearman 与 Kendall 共用同一对的缺失筛选和常数判定，列类别基数一次计算。登记 750 行输入的八类统计结果（7,291,256 字节）与 76afd3a7 逐字节一致。DID Bacon 用实际列求均值，复用时间唯一值，三个顺序和类型场景逐字节相同。面板复用已排序实体数，Cox 复用事件时间分组计数、组标签和分组输入。CSV/DTA 导出哈希以流读取最终文件字节，保留文件名和现有身份。
 
 原百万行 OLS 行号存储原型以 row_set_encoding: sorted_row_order_v1 表示可派生集合，31,809,367 → 15,920,501 B，解码后完整模型 JSON 逐字节恢复。生产仍使用既有格式，完整兼容迁移需覆盖持久产物读取、原始 JSON 下载、行号指纹、图形和分析绑定。功能对照证据见 local/native-followup-20261105/。
+
+随后将可派生行号集合做成显式归档工具。它以排序后的 row_order 核对旧 row_set，包括重复项，确认原文件能逐字节重编码后才打包。还原会检查原字节数和 SHA-256。归档输出须为新文件，原模型文件、下载和注册的哈希继续使用现有格式。
+
+```sh
+.venv/bin/python scripts/pack_ols_result.py pack model.json model.archive.json
+.venv/bin/python scripts/pack_ols_result.py restore model.archive.json restored.json
+```
+
+现有百万行 OLS 原件 31,809,367 B，归档用紧凑 JSON 后为 8,914,549 B。还原件与原件通过 cmp 和独立登记 SHA 核对。归档体积对照包含去除重复行号和紧凑排版两项变化，记录见 local/native-followup-20261105/sample-archive-cli-verification.json。该工具在工作流之外执行，生产持久化迁移仍开放。
