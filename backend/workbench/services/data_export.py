@@ -104,6 +104,7 @@ def _registered(run_root: Path, artifact_id: str) -> bool:
 
 
 def _selected(frame: pd.DataFrame, options: ExportOptions) -> pd.DataFrame:
+    # The returned projection belongs to this request's export preparation.
     columns = list(options.columns) if options.columns is not None else [str(column) for column in frame.columns]
     unknown = [column for column in columns if column not in frame.columns]
     if unknown:
@@ -141,6 +142,7 @@ def _prepare(project_root: Path | str, run_id: str, node_id: str, options: Expor
         value_label_mode=options.value_labels,
         missing_code_mode=options.missing_codes,
         dta_version=options.dta_version,
+        take_ownership=True,
     )
     return run_root, context, frame, prepared
 

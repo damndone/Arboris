@@ -220,10 +220,13 @@ def _fit_stats(result: Any, names: list[str]) -> dict[str, dict[str, float | Non
     }
 
 
-def _persist_packet(env: Any, artifact_id: str, relative: str, payload: Mapping[str, Any], *, artifact_type: str = "model_diagnostic") -> None:
+def _persist_packet(
+    env: Any, artifact_id: str, relative: str, payload: Mapping[str, Any], *,
+    artifact_type: str = "model_diagnostic", normalize_json: bool = True,
+) -> None:
     path = env.run_root / relative
     path.parent.mkdir(parents=True, exist_ok=True)
-    write_json(path, _json_safe(dict(payload)))
+    write_json(path, _json_safe(dict(payload)) if normalize_json else payload)
     register_artifact(env.run_root, artifact_id, path, artifact_type, "model_families", ["cleaned_dataset"])
 
 
@@ -598,7 +601,9 @@ def fit_survival(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
         "validation": _validation_metadata("survival_cox"),
     }
     SurvivalEvidenceContract.from_dict(evidence)
-    _persist_packet(env, "survival_evidence", "survival/evidence.json", evidence, artifact_type="survival_evidence")
+    # The curve, log-rank, and residuals are already normalized where built.
+    _persist_packet(env, "survival_evidence", "survival/evidence.json", evidence,
+                    artifact_type="survival_evidence", normalize_json=False)
     primary = {
         "schema_version": 1,
         "model_id": "survival_cox_1",
@@ -612,13 +617,14 @@ def fit_survival(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
     from ..survival_analysis.ph_diagnostics import ph_score_test
     from ...completion_evidence import publish_completion_evidence
     from ....services.completion_products import array_fingerprint
-    ph = ph_score_test(duration, status, exog.to_numpy(dtype=float), fitted.params,
+    design = exog.to_numpy(dtype=float)
+    ph = ph_score_test(duration, status, design, fitted.params,
                        names, ties=str(options.get('ties', 'breslow')), entry=entry)
     required = [ctx.artifacts['_normalized_y'], *ctx.artifacts['_normalized_x'], *extra_columns]
     retained = np.flatnonzero(ctx.data.frame[list(dict.fromkeys(required))].notna().all(axis=1))
     publish_completion_evidence(ctx, env, primary,
         point_definition={'family': 'survival_cox', 'names': names, 'time': array_fingerprint(duration),
-                          'event': array_fingerprint(status), 'design': array_fingerprint(exog.to_numpy(dtype=float)),
+                          'event': array_fingerprint(status), 'design': array_fingerprint(design),
                           'entry': None if entry is None else array_fingerprint(entry),
                           'ties': options.get('ties', 'breslow')},
         retained_positions=retained, diagnostics={'proportional_hazards': ph},

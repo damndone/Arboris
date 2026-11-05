@@ -68,6 +68,30 @@ def test_real_export_and_preview_decode_source_once(monkeypatch, source, action,
 
 
 @pytest.mark.parametrize("fmt", ["csv", "dta"])
+def test_export_writer_reuses_its_private_selection(monkeypatch, source, fmt):
+    project, run_id, _, _, _ = source
+    select = data_export._selected
+    write = data_export.write_prepared
+    frames = []
+
+    def selection(frame, options):
+        chosen = select(frame, options)
+        frames.append((frame, frame.copy(), chosen))
+        return chosen
+
+    def writer(prepared, path):
+        frame, before, chosen = frames[0]
+        assert prepared.data is chosen
+        pd.testing.assert_frame_equal(frame, before)
+        return write(prepared, path)
+
+    monkeypatch.setattr(data_export, "_selected", selection)
+    monkeypatch.setattr(data_export, "write_prepared", writer)
+    data_export.export_dataset(project, run_id, "stage:source", options_for(fmt, "strings", "as_missing", True))
+    assert len(frames) == 1
+
+
+@pytest.mark.parametrize("fmt", ["csv", "dta"])
 def test_export_hash_does_not_materialize_staged_file(monkeypatch, source, fmt):
     project, run_id, _, run, _ = source
     read_bytes = Path.read_bytes

@@ -39,6 +39,7 @@ from .statistical_test_pairs import (
     _mann_whitney_u,
     _anova,
     _kruskal_wallis,
+    _prepare_contingency_table,
     _chi_square,
     _fisher_exact,
     _apply_multiple_testing_correction,
@@ -397,14 +398,16 @@ def _build_core_rows(results, frame, numeric, categorical, binary, multi, check_
     for left, right in combinations(categorical, 2):
         if check_cancel is not None:
             check_cancel()
-        row = _chi_square(frame, left, right)
+        table = _prepare_contingency_table(frame, left, right)
+        row = _chi_square(table, left, right)
         if row is not None:
             results["chi_square"]["results"].append(row)
         if check_cancel is not None:
             check_cancel()
-        row = _fisher_exact(frame, left, right)
+        row = _fisher_exact(table, left, right)
         if row is not None:
             results["fisher_exact"]["results"].append(row)
+        del table
     return results
 
 
@@ -518,12 +521,9 @@ def run_named_statistical_test(
                 f"named {family} requires at least two categorical analysis columns "
                 "and no numeric columns"
             )
+        test = _chi_square if family == "chi_square" else _fisher_exact
         for left, right in combinations(categorical, 2):
-            row = (
-                _chi_square(frame, left, right)
-                if family == "chi_square"
-                else _fisher_exact(frame, left, right)
-            )
+            row = test(_prepare_contingency_table(frame, left, right), left, right)
             if row is not None:
                 payload["results"].append(row)
     elif family == "proportions":

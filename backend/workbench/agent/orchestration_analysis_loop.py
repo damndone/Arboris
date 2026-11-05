@@ -38,8 +38,8 @@ class OrchestrationAnalysisLoop:
             from ..analysis_loop.observation import build_and_store_analysis_loop_packets
             from ..canonical import sha256_canonical
             from ..analysis_loop.resolver import (
-                resolve_analysis_loop_inputs,
                 resolve_analysis_loop_run,
+                resolve_analysis_loop_source,
             )
             from ..analysis_loop.storage import (
                 ComparePacketStore,
@@ -68,15 +68,10 @@ class OrchestrationAnalysisLoop:
             if type(child_run_id) is not str or not child_run_id:
                 raise ValueError("analysis-loop operation has no child run")
 
-            resolved_source = resolve_analysis_loop_inputs(
+            resolved_source, source_run = resolve_analysis_loop_source(
                 project_root,
                 run_id=source_run_id,
                 cluster_variable=cluster_variable,
-            )
-            source_run = resolve_analysis_loop_run(
-                project_root,
-                run_id=source_run_id,
-                require_result=True,
             )
             child_run = resolve_analysis_loop_run(
                 project_root,

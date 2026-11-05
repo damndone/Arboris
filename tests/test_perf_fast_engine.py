@@ -244,6 +244,35 @@ def test_main_exit_uses_scientific_and_resource_failures(
         assert len(saved['calibration']) == len(saved['pairs']) == 5
 
 
+def test_cli_preserves_the_completed_pair_when_the_next_worker_cannot_start(
+    perf, monkeypatch, tmp_path, input_manifest,
+):
+    evidence = report()
+    manifest, _ = input_manifest
+    observed = iter(evidence["calibration"] + list(evidence["pairs"][0].values()))
+
+    def observe(*args):
+        run = next(observed, None)
+        if run is None:
+            raise SystemExit("disk floor")
+        return run
+
+    monkeypatch.setattr(perf, "observe", observe)
+    monkeypatch.setattr(perf, "measurement_identity", lambda: evidence["source_identity"])
+    monkeypatch.setattr(perf.subprocess, "check_output", lambda *args, **kwargs: "abc\n")
+    out = tmp_path / "report"
+    monkeypatch.setattr(sys, "argv", ["perf_fast_engine.py", "--out", str(out), "--manifest", str(manifest)])
+    assert perf.main() == 1
+    saved = json.loads((out / "report.json").read_bytes())
+    assert saved["summary"]["failures"] == ["measurement_aborted: SystemExit: disk floor"]
+    assert len(saved["calibration"]) == 5
+    assert saved["pairs"] == evidence["pairs"][:1]
+    partial = perf.evaluate_report(saved)
+    assert "at_least_five_calibrations_and_pairs_required" in partial["failures"]
+    assert "fast: repeat_evidence_unavailable" in partial["failures"]
+    assert partial["engine_repeats_own_bits"]["fast"] is False
+
+
 def test_main_pins_current_mount_device_after_validating_original_source(
     perf, monkeypatch, tmp_path, input_manifest,
 ):

@@ -314,6 +314,7 @@ def prepare_export(
     value_label_mode: str = "labels",
     missing_code_mode: str = "as_missing",
     dta_version: int = DEFAULT_DTA_VERSION,
+    take_ownership: bool = False,
 ) -> PreparedExport:
     """Translate declared metadata into what ``fmt`` can hold; report the rest.
 
@@ -322,6 +323,9 @@ def prepare_export(
     codes only. ``missing_code_mode``: ``as_missing`` writes declared missing
     codes as missing (SPSS keeps them as native user-missing where it can),
     ``keep_codes`` writes them as ordinary values.
+
+    An exclusively owned projection may be passed with ``take_ownership``.
+    Preparation can then replace its columns and names in place.
     """
 
     if fmt not in EXPORT_FORMATS:
@@ -334,7 +338,7 @@ def prepare_export(
         raise StatisticalFileError(f"dta_version must be one of {sorted(DTA_VERSIONS)}")
     statistical = fmt in {"sav", "zsav", "dta"}
     report = ExportReport(format=fmt)
-    data = frame.copy()
+    data = frame if take_ownership else frame.copy()
     if statistical:
         names = _safe_names([str(column) for column in data.columns], fmt, report)
         data.columns = [names[str(column)] for column in data.columns]

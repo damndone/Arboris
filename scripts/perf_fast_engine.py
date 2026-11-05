@@ -324,12 +324,15 @@ def has_verified_host(run):
 def evaluate_report(report):
     failures, numerical = [], []
     calibration, pairs = report.get("calibration", []), report.get("pairs", [])
-    if len(calibration) < 5 or len(pairs) < 5:
+    complete_pairs = sum(set(pair) == {"reference", "fast"} for pair in pairs)
+    if len(calibration) < 5 or complete_pairs < 5:
         failures.append("at_least_five_calibrations_and_pairs_required")
     for i, pair in enumerate(pairs):
         expected = ["fast", "reference"] if i % 2 == 0 else ["reference", "fast"]
-        if list(pair) != expected:
+        if list(pair) != expected[:len(pair)]:
             failures.append(f"pair-{i}: alternating_order_required")
+        elif len(pair) != len(expected):
+            failures.append(f"pair-{i}: incomplete_pair")
     lanes = {"calibration": calibration,
              **{engine: [p[engine] for p in pairs if engine in p] for engine in ("reference", "fast")}}
     identity = report.get("source_identity")
@@ -385,8 +388,10 @@ def evaluate_report(report):
     repeats = {}
     for engine, runs in {"reference": calibration + lanes["reference"], "fast": lanes["fast"]}.items():
         signatures = [r.get("acceptance_signature") for r in runs]
-        repeats[engine] = bool(signatures) and bool(signatures[0]) and all(s == signatures[0] for s in signatures)
-        if not repeats[engine]:
+        repeats[engine] = len(signatures) >= 2 and bool(signatures[0]) and all(s == signatures[0] for s in signatures)
+        if len(signatures) < 2:
+            failures.append(f"{engine}: repeat_evidence_unavailable")
+        elif not repeats[engine]:
             failures.append(f"{engine}: repeated_bits_differ")
     reference = next((valid[id(r)] for r in calibration if id(r) in valid), None)
     if reference:
@@ -501,10 +506,12 @@ def main() -> int:
         for index in range(args.pairs):
             order = ("fast", "reference") if index % 2 == 0 else ("reference", "fast")
             pair = {}
-            report["pairs"].append(pair)
             for engine in order:
-                pair[engine] = observe(out, pinned_manifest, engine, f"pair-{index}-{engine}", ledger, commit)
-                save_observation(pair[engine])
+                run = observe(out, pinned_manifest, engine, f"pair-{index}-{engine}", ledger, commit)
+                if not pair:
+                    report["pairs"].append(pair)
+                pair[engine] = run
+                save_observation(run)
         report["summary"] = evaluate_report(report)
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError, SystemExit) as exc:
         report["summary"] = {"passed": False, "failures": [f"measurement_aborted: {type(exc).__name__}: {exc}"]}

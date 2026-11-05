@@ -32,8 +32,6 @@ pub struct IvFit {
     pub wu_hausman: f64,
 }
 
-struct LeastSquares { beta: Vec<f64>, residuals: Vec<f64>, qr: Qr }
-
 fn owned(columns: &[&[f64]]) -> Matrix {
     let rows = columns.first().map_or(0, |column| column.len());
     Matrix { rows, cols: columns.len(), columns: columns.iter().map(|column| crate::cancel::copy(column)).collect() }
@@ -50,20 +48,22 @@ fn projection(qr: &Qr, values: &[f64]) -> Vec<f64> {
 }
 
 fn annihilated(qr: &Qr, values: &[f64]) -> Vec<f64> {
-    let fitted = projection(qr, values);
-    let mut result = Vec::with_capacity(values.len());
-    for (values, fitted) in values.chunks(4096).zip(fitted.chunks(4096)) {
+    let mut fitted = projection(qr, values);
+    for (values, fitted) in values.chunks(4096).zip(fitted.chunks_mut(4096)) {
         crate::cancel::checkpoint();
-        result.extend(values.iter().zip(fitted).map(|(value, fitted)| value - fitted));
+        for (value, fit) in values.iter().zip(fitted) { *fit = value - *fit; }
     }
-    result
+    fitted
 }
 
-fn least_squares(columns: &[&[f64]], y: &[f64]) -> Result<LeastSquares, String> {
+fn least_squares_residuals(columns: &[&[f64]], y: &[f64]) -> Result<Vec<f64>, String> {
     let qr = decompose(columns)?;
-    let mut work = crate::cancel::copy(y);
-    qr.qt(&mut work);
-    let beta = qr.solve_r(&work);
+    let beta = {
+        let mut work = crate::cancel::copy(y);
+        qr.qt(&mut work);
+        qr.solve_r(&work)
+    };
+    drop(qr);
     let mut residuals = crate::cancel::copy(y);
     for (column, coefficient) in columns.iter().zip(&beta) {
         for (targets, values) in residuals.chunks_mut(4096).zip(column.chunks(4096)) {
@@ -71,7 +71,7 @@ fn least_squares(columns: &[&[f64]], y: &[f64]) -> Result<LeastSquares, String> 
             for (target, value) in targets.iter_mut().zip(values) { *target -= coefficient * value; }
         }
     }
-    Ok(LeastSquares { beta, residuals, qr })
+    Ok(residuals)
 }
 
 fn sum_of_squares(values: &[f64]) -> f64 { linalg::dot(values, values) }
@@ -141,11 +141,20 @@ pub fn iv_2sls(input: &IvInput) -> Result<IvFit, String> {
     let z = decompose(&z_columns)?;
     let mut x_columns: Vec<&[f64]> = input.exog.clone();
     x_columns.extend(input.endog.iter().copied());
-    let x_hat: Vec<Vec<f64>> = x_columns.iter().map(|column| projection(&z, column)).collect();
-    let x_hat_columns: Vec<&[f64]> = x_hat.iter().map(Vec::as_slice).collect();
-    let LeastSquares { beta: params, residuals: _, qr: second_qr } = least_squares(&x_hat_columns, input.y)?;
-    drop(x_hat);
+    // QR owns the projected design. Its fitted residuals are unused in 2SLS;
+    // reuse the response buffer for structural residuals on the original X.
+    let second_qr = linalg::qr(Matrix {
+        rows: n,
+        cols: x_columns.len(),
+        columns: x_columns.iter().map(|column| projection(&z, column)).collect(),
+    })?;
     let mut residuals = crate::cancel::copy(input.y);
+    second_qr.qt(&mut residuals);
+    let params = second_qr.solve_r(&residuals);
+    for (targets, values) in residuals.chunks_mut(4096).zip(input.y.chunks(4096)) {
+        crate::cancel::checkpoint();
+        targets.copy_from_slice(values);
+    }
     for (column, coefficient) in x_columns.iter().zip(&params) {
         for (targets, values) in residuals.chunks_mut(4096).zip(column.chunks(4096)) {
             crate::cancel::checkpoint();
@@ -162,6 +171,7 @@ pub fn iv_2sls(input: &IvInput) -> Result<IvFit, String> {
         centered.extend(block.iter().map(|value| value - mean));
     }
     let centered_tss = sum_of_squares(&centered);
+    drop(centered);
 
     let first_basis = if input.covariance == Covariance::Robust { orthogonal_tail(&z, n_instruments) } else { Vec::new() };
     let mut first_stage_wald = Vec::with_capacity(n_endog);
@@ -173,6 +183,7 @@ pub fn iv_2sls(input: &IvInput) -> Result<IvFit, String> {
         first_stage_wald.push(orthogonal_wald(&work[n_exog..z_columns.len()], &first_basis, &residual, input.covariance, input.threads)?);
         first_stage_residuals.push(residual);
     }
+    drop(first_basis);
 
     let mut augmented: Vec<&[f64]> = x_columns.clone();
     augmented.extend(first_stage_residuals.iter().map(Vec::as_slice));
@@ -183,7 +194,7 @@ pub fn iv_2sls(input: &IvInput) -> Result<IvFit, String> {
     let control_basis = if input.covariance == Covariance::Robust { orthogonal_tail(&control, n_endog) } else { Vec::new() };
     let wooldridge_regression = orthogonal_wald(&control_coordinates[x_columns.len()..augmented.len()],
         &control_basis, &control_residuals, input.covariance, input.threads)?;
-    drop(control);
+    drop((control, control_coordinates, control_residuals, control_basis));
 
     let wooldridge_overid = if n_instruments > n_endog {
         let fitted_endog: Vec<Vec<f64>> = input.endog.iter().zip(&first_stage_residuals)
@@ -224,16 +235,15 @@ pub fn iv_2sls(input: &IvInput) -> Result<IvFit, String> {
             // n (1 - e'M_Z e / e'e) = n e'P_Z e / e'e, without cancelling e'e against e'M_Z e.
             sargan = n as f64 * sum_of_squares(&projection(&z, &residuals)) / ssr;
         }
-        let ordinary = least_squares(&x_columns, input.y)?;
+        let ordinary = least_squares_residuals(&x_columns, input.y)?;
         let mut z1_columns = z_columns.clone();
         z1_columns.extend(input.endog.iter().copied());
-        let e1 = projection(&decompose(&z1_columns)?, &ordinary.residuals);
+        let e1 = projection(&decompose(&z1_columns)?, &ordinary);
         let e2 = projection(&z, &residuals);
         let delta = sum_of_squares(&e1) - sum_of_squares(&e2);
         let tested = n_endog as f64;
         let df_denom = n as f64 - n_exog as f64 - n_endog as f64 - tested;
-        wu_hausman = (delta / tested) / ((sum_of_squares(&ordinary.residuals) - delta) / df_denom);
-        drop(ordinary);
+        wu_hausman = (delta / tested) / ((sum_of_squares(&ordinary) - delta) / df_denom);
     }
     Ok(IvFit {
         params, cov, ssr, centered_tss, first_stage_wald,

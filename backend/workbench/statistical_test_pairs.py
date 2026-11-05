@@ -346,12 +346,15 @@ def _kruskal_wallis(
     }
 
 
-def _chi_square(frame: pd.DataFrame, left: str, right: str) -> dict[str, Any] | None:
+def _prepare_contingency_table(frame: pd.DataFrame, left: str, right: str) -> pd.DataFrame | None:
     pair = _pairwise(frame, [left, right])
     if len(pair) < 2:
         return None
-    table = pd.crosstab(pair[left], pair[right])
-    if table.shape[0] < 2 or table.shape[1] < 2:
+    return pd.crosstab(pair[left], pair[right])
+
+
+def _chi_square(table: pd.DataFrame | None, left: str, right: str) -> dict[str, Any] | None:
+    if table is None or table.shape[0] < 2 or table.shape[1] < 2:
         return None
     statistic, p_value, dof, _expected = stats.chi2_contingency(table)
     return {
@@ -372,12 +375,8 @@ def _chi_square(frame: pd.DataFrame, left: str, right: str) -> dict[str, Any] | 
     }
 
 
-def _fisher_exact(frame: pd.DataFrame, left: str, right: str) -> dict[str, Any] | None:
-    pair = _pairwise(frame, [left, right])
-    if len(pair) < 2:
-        return None
-    table = pd.crosstab(pair[left], pair[right])
-    if table.shape != (2, 2):
+def _fisher_exact(table: pd.DataFrame | None, left: str, right: str) -> dict[str, Any] | None:
+    if table is None or table.shape != (2, 2):
         return None
     statistic, p_value = stats.fisher_exact(table)
     return {

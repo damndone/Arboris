@@ -169,9 +169,12 @@ def _first_stage(names: list[str], walds: np.ndarray, n_instruments: int, df_res
 def _full_rank_as_the_reference_requires(exog: np.ndarray, endog: np.ndarray, instruments: np.ndarray) -> bool:
     """linearmodels refuses a design whose regressors or instruments lack full column rank by
     numpy.linalg.matrix_rank; the same call on the same arrays refuses exactly the same designs."""
-    regressors, all_instruments = np.column_stack([exog, endog]), np.column_stack([exog, instruments])
-    return (np.linalg.matrix_rank(regressors) == regressors.shape[1]
-            and np.linalg.matrix_rank(all_instruments) == all_instruments.shape[1])
+    regressors = np.column_stack([exog, endog])
+    if np.linalg.matrix_rank(regressors) != regressors.shape[1]:
+        return False
+    del regressors
+    all_instruments = np.column_stack([exog, instruments])
+    return np.linalg.matrix_rank(all_instruments) == all_instruments.shape[1]
 
 
 def _fit(data: pd.DataFrame, y: str, exog: list[str], endog: list[str], instruments: list[str],
@@ -180,7 +183,10 @@ def _fit(data: pd.DataFrame, y: str, exog: list[str], endog: list[str], instrume
     values = data[[y, *exog, *endog, *instruments]].to_numpy(dtype=float)
     check_cancellation()
     notnull = ~np.isnan(values).any(axis=1)
-    complete = values[notnull]
+    # Keep an owned sample while giving the native column interface contiguous
+    # views for complete data. Missing rows keep the same listwise selection.
+    complete = np.array(values, order="F", copy=True) if notnull.all() else values[notnull]
+    del values
     check_cancellation()
     if not np.isfinite(complete).all():
         return None
@@ -188,7 +194,9 @@ def _fit(data: pd.DataFrame, y: str, exog: list[str], endog: list[str], instrume
     dependent, exogenous = complete[:, 0], complete[:, 1:1 + len(exog)]
     endogenous = complete[:, 1 + len(exog):1 + len(exog) + len(endog)]
     excluded = complete[:, 1 + len(exog) + len(endog):]
-    exog_matrix = np.column_stack([np.ones(rows), exogenous])
+    exog_matrix = np.empty((rows, len(exog) + 1), order="F")
+    exog_matrix[:, 0] = 1.0
+    exog_matrix[:, 1:] = exogenous
     check_cancellation()
     full_rank = _full_rank_as_the_reference_requires(exog_matrix, endogenous, excluded)
     check_cancellation()

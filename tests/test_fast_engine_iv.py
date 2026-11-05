@@ -52,6 +52,29 @@ def _design(rows, seed, *, scale=1.0, heavy_tails=False):
 DESIGNS = {"over": (["d1"], ["z1", "z2"]), "just": (["d1"], ["z1"]), "two_endogenous": (["d1", "d2"], ["z1", "z2", "z3"])}
 
 
+@pytest.mark.parametrize("covariance", ["robust", "unadjusted"])
+def test_complete_case_design_passes_owned_contiguous_columns_to_native(monkeypatch, covariance):
+    data = _design(47, 20261105)
+    expected = data[["y", "w", "d1", "d2", "z1", "z2", "z3"]].to_numpy().copy()
+    native_iv = native.iv_2sls
+    calls = []
+
+    def inspect_design(y, exog, endog, instruments, kind):
+        if len(y) == len(data):  # the admitted model, apart from the engine self-check
+            columns = [y, exog[1], *endog, *instruments]
+            assert all(column.flags.c_contiguous for column in [*columns, exog[0]])
+            assert np.column_stack(columns).tobytes() == expected.tobytes()
+            assert np.all(exog[0] == 1.0)
+            calls.append(kind)
+        return native_iv(y, exog, endog, instruments, kind)
+
+    monkeypatch.setattr(native, "iv_2sls", inspect_design)
+    fitted = _fast(data, *DESIGNS["two_endogenous"], covariance)
+    assert calls == [covariance]
+    data["y"] = 0.0
+    assert fitted.model.dependent.ndarray[:, 0].tobytes() == expected[:, 0].tobytes()
+
+
 @pytest.mark.parametrize("case", sorted(DESIGNS))
 @pytest.mark.parametrize("covariance", ["robust", "unadjusted"])
 def test_estimates_and_standard_errors_match_r_fixest(case, covariance):

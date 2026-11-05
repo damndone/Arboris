@@ -15,10 +15,17 @@ import pandas as pd
 def _two_by_two_did(panel: pd.DataFrame, y, time, treat_group, ctrl_group,
                     pre_periods, post_periods) -> float:
     """Standard 2x2 DiD: (treat_post - treat_pre) - (ctrl_post - ctrl_pre)."""
-    def cell(group, periods):
-        return panel.loc[(panel["_grp"] == group) & panel[time].isin(periods), y].mean()
-    return ((cell(treat_group, post_periods) - cell(treat_group, pre_periods))
-            - (cell(ctrl_group, post_periods) - cell(ctrl_group, pre_periods)))
+    cohorts = panel["_grp"]
+    times = panel[time]
+    cohort_mask = cohorts == treat_group
+    post = times.isin(post_periods)
+    treated_post = panel.loc[cohort_mask & post, y].mean()
+    pre = times.isin(pre_periods)
+    treated_change = treated_post - panel.loc[cohort_mask & pre, y].mean()
+    cohort_mask = cohorts == ctrl_group
+    return treated_change - (
+        panel.loc[cohort_mask & post, y].mean() - panel.loc[cohort_mask & pre, y].mean()
+    )
 
 
 def goodman_bacon_decompose(frame: pd.DataFrame, *, y: str, entity: str, time: str,
