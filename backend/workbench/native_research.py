@@ -49,9 +49,9 @@ def _column(title: str) -> dict[str, Any]:
     return {"type": "string", "minLength": 1, "title": title}
 
 
-def _columns(title: str, maximum: int) -> dict[str, Any]:
+def _columns(title: str, maximum: int, *, minimum: int = 1) -> dict[str, Any]:
     return {"type": "array", "items": {"type": "string", "minLength": 1},
-            "minItems": 1, "maxItems": maximum, "uniqueItems": True, "title": title}
+            "minItems": minimum, "maxItems": maximum, "uniqueItems": True, "title": title}
 
 
 _TIME_BINDINGS = {"time_col": _column("Time"), "outcome": _column("Observed series")}
@@ -61,6 +61,31 @@ _FORECAST_OPTIONS = {
     "confidence_level": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, "default": 0.95,
                          "title": "Predictive interval level"},
 }
+_ARIMA_ORDER = {
+    "ar_order": {"type": "integer", "minimum": 0, "maximum": 5, "default": 1, "title": "AR order (p)"},
+    "differences": {"type": "integer", "minimum": 0, "maximum": 2, "default": 0, "title": "Differences (d)"},
+    "ma_order": {"type": "integer", "minimum": 0, "maximum": 5, "default": 0, "title": "MA order (q)"},
+}
+_ARIMA_DETERMINISTIC = {"type": "string", "enum": ["none", "mean", "drift"], "default": "none",
+                        "title": "Deterministic term (mean for d=0, drift for d=1)"}
+_BOUNDED_ARIMA_ORDER = {**_ARIMA_ORDER, **{key: {**_ARIMA_ORDER[key], "maximum": 3} for key in ("ar_order", "ma_order")}}
+_SEASONAL_ORDER = {
+    "seasonal_ar_order": {"type": "integer", "minimum": 0, "maximum": 1, "default": 0, "title": "Seasonal AR order (P)"},
+    "seasonal_differences": {"type": "integer", "minimum": 0, "maximum": 1, "default": 1, "title": "Seasonal differences (D)"},
+    "seasonal_ma_order": {"type": "integer", "minimum": 0, "maximum": 1, "default": 0, "title": "Seasonal MA order (Q)"},
+    "seasonal_period": {"type": "integer", "minimum": 2, "maximum": 12, "title": "Season length (periods)"},
+}
+_SARIMA_DETERMINISTIC = {**_ARIMA_DETERMINISTIC, "title": "Deterministic term (mean for d+D=0, drift for d+D=1)"}
+_XREG_BINDINGS = {**_TIME_BINDINGS, "predictors": _columns("Known predictor columns", 4)}
+_XREG_FORECAST_OPTIONS = {**_FORECAST_OPTIONS, "forecast_periods": {
+    "type": "integer", "minimum": 1, "maximum": 200, "title": "Known future rows at end of dataset",
+}}
+_XREG_ASSUMPTIONS = (
+    "Use a single regular time grid with finite predictor values in every row. Leave outcomes blank on the declared future suffix.",
+    "Fits use only historical outcomes and regressors. Gaussian prediction intervals condition on fitted parameters and supplied future predictors.",
+    "Holdout scores condition on the supplied predictor values for held-out rows; they cannot establish real-time data availability.",
+    "This model estimates regression with ARIMA errors; coefficients do not establish causal effects.",
+)
 _HOLT_WINTERS_OPTIONS = {
     "season_period": {"type": "integer", "minimum": 2, "maximum": 366, "title": "Season length (periods)"},
     "beta": {"type": "number", "minimum": 0, "maximum": 1, "title": "Trend smoothing (beta)"},
@@ -118,14 +143,7 @@ NATIVE_RESEARCH_OPERATIONS = {
         kind="pack", label="ARIMA forecast (Rust)", module="time_series", runner="run_arima",
         summary="Fit a nonseasonal Gaussian AR, MA, ARMA or ARIMA and check forecasts against an optional held-out suffix.",
         bindings=_TIME_BINDINGS,
-        options={
-            "ar_order": {"type": "integer", "minimum": 0, "maximum": 5, "default": 1, "title": "AR order (p)"},
-            "differences": {"type": "integer", "minimum": 0, "maximum": 2, "default": 0, "title": "Differences (d)"},
-            "ma_order": {"type": "integer", "minimum": 0, "maximum": 5, "default": 0, "title": "MA order (q)"},
-            "deterministic": {"type": "string", "enum": ["none", "mean", "drift"], "default": "none",
-                              "title": "Deterministic term (mean for d=0, drift for d=1)"},
-            **_FORECAST_OPTIONS,
-        },
+        options={**_ARIMA_ORDER, "deterministic": _ARIMA_DETERMINISTIC, **_FORECAST_OPTIONS},
         assumptions=(
             "Regular ordered time. Missing outcomes keep their time positions. Differencing uses diffuse level anchors.",
             "Gaussian innovations likelihood with stationary AR and invertible MA dynamics. The combined order p+q is at most six.",
@@ -138,24 +156,73 @@ NATIVE_RESEARCH_OPERATIONS = {
         kind="pack", label="Seasonal ARIMA forecast (Rust)", module="time_series", runner="run_sarima",
         summary="Fit a Gaussian multiplicative seasonal ARIMA with residual checks and an optional fixed-origin holdout.",
         bindings=_TIME_BINDINGS,
-        options={
-            "ar_order": {"type": "integer", "minimum": 0, "maximum": 3, "default": 1, "title": "AR order (p)"},
-            "differences": {"type": "integer", "minimum": 0, "maximum": 2, "default": 0, "title": "Differences (d)"},
-            "ma_order": {"type": "integer", "minimum": 0, "maximum": 3, "default": 0, "title": "MA order (q)"},
-            "seasonal_ar_order": {"type": "integer", "minimum": 0, "maximum": 1, "default": 0, "title": "Seasonal AR order (P)"},
-            "seasonal_differences": {"type": "integer", "minimum": 0, "maximum": 1, "default": 1, "title": "Seasonal differences (D)"},
-            "seasonal_ma_order": {"type": "integer", "minimum": 0, "maximum": 1, "default": 0, "title": "Seasonal MA order (Q)"},
-            "seasonal_period": {"type": "integer", "minimum": 2, "maximum": 12, "title": "Season length (periods)"},
-            "deterministic": {"type": "string", "enum": ["none", "mean", "drift"], "default": "none",
-                              "title": "Deterministic term (mean for d+D=0, drift for d+D=1)"},
-            **_FORECAST_OPTIONS,
-        },
+        options={**_BOUNDED_ARIMA_ORDER, **_SEASONAL_ORDER, "deterministic": _SARIMA_DETERMINISTIC, **_FORECAST_OPTIONS},
         assumptions=(
             "Regular ordered time. Seasonal differencing requires a complete initial block of d + D × season length rows.",
             "The Gaussian likelihood uses stationary AR and invertible MA factors. Combined dynamic order is at most four.",
             "Prediction intervals condition on fitted parameters.",
             "The holdout uses training data only and compares against the last observed training value for each seasonal phase.",
             "Paired correlations of standardized innovations are descriptive residual checks.",
+        ),
+    ),
+    "time_series.native_arimax": NativeResearchOperation(
+        kind="pack", label="ARIMAX scenario forecast (Rust)", module="time_series", adapter="time_series_xreg",
+        runner="run_arimax", bindings=_XREG_BINDINGS,
+        summary="Estimate regression with nonseasonal ARIMA errors and predict under supplied future predictors.",
+        options={**_BOUNDED_ARIMA_ORDER, "deterministic": _ARIMA_DETERMINISTIC, **_XREG_FORECAST_OPTIONS},
+        assumptions=_XREG_ASSUMPTIONS,
+    ),
+    "time_series.native_sarimax": NativeResearchOperation(
+        kind="pack", label="SARIMAX scenario forecast (Rust)", module="time_series", adapter="time_series_xreg",
+        runner="run_sarimax", bindings=_XREG_BINDINGS,
+        summary="Estimate regression with seasonal ARIMA errors and predict under supplied future predictors.",
+        options={**_BOUNDED_ARIMA_ORDER, **_SEASONAL_ORDER, "deterministic": _SARIMA_DETERMINISTIC, **_XREG_FORECAST_OPTIONS},
+        assumptions=(*_XREG_ASSUMPTIONS, "Seasonal differencing requires a complete initial block of outcomes."),
+    ),
+    "time_series.native_var": NativeResearchOperation(
+        kind="pack", label="Vector autoregression (Rust)", module="time_series", adapter="var", runner="run_var",
+        bindings={"time_col": _column("Time"), "series_columns": _columns("Observed series", 8, minimum=2),
+                  "granger_effect": _column("Granger response (optional)"),
+                  "granger_excluded": _columns("Excluded lagged series (optional)", 7)},
+        optional_bindings=("granger_effect", "granger_excluded"),
+        summary="Fit a joint VAR, predict each series and optionally inspect Granger tests or reduced-form innovation responses.",
+        options={
+            "lag_order": {"type": "integer", "minimum": 1, "maximum": 8, "default": 1, "title": "VAR lag order"},
+            "intercept": {"type": "boolean", "default": True},
+            "irf_periods": {"type": "integer", "minimum": 0, "maximum": 200, "default": 0,
+                            "title": "Innovation response periods (0 disables)"},
+            **_FORECAST_OPTIONS,
+        },
+        assumptions=(
+            "All series share a complete regular time grid and lag sample. Residual covariance divides by residual degrees of freedom.",
+            "Marginal Gaussian prediction intervals condition on fitted parameters. The holdout uses a fixed training origin.",
+            "The contraction bound is sufficient for stability when below one with a numerical margin. Other estimates are undetermined.",
+            "Granger F tests are equation-specific predictive restrictions; reduced-form responses describe innovations, without causal identification.",
+        ),
+    ),
+    "time_series.native_vecm": NativeResearchOperation(
+        kind="pack", label="Rank-one VECM (Rust)", module="time_series", adapter="vecm", runner="run_vecm_rank1",
+        bindings={"time_col": _column("Time"), "series_columns": _columns("Observed level series", 2, minimum=2)},
+        summary="Fit a bivariate Johansen VECM at a declared cointegration rank of one and forecast both levels.",
+        options={
+            "difference_lags": {"type": "integer", "minimum": 1, "maximum": 4, "default": 1, "title": "Lagged differences"},
+            **_FORECAST_OPTIONS,
+        },
+        assumptions=(
+            "Two complete level series on a regular grid. The specified rank is one, with a constant restricted to the cointegrating relation.",
+            "The cointegrating vector is normalized on the first bound series. Canonical eigenvalues are diagnostics, not a rank test.",
+            "Forecasts are in levels with marginal Gaussian intervals conditional on the fit. Holdout forecasts use a fixed training origin.",
+        ),
+    ),
+    "time_series.markov_switching": NativeResearchOperation(
+        kind="pack", label="Markov switching mean (Rust)", module="time_series", adapter="markov", runner="run_markov_switching",
+        bindings=_TIME_BINDINGS, options=_FORECAST_OPTIONS,
+        summary="Estimate two Gaussian mean regimes with a shared variance and forecast their mixture distribution.",
+        assumptions=(
+            "A regular time grid with a fixed two-state transition matrix and stationary initial probabilities.",
+            "Regimes are ordered by their fitted means. The innovation variance is shared.",
+            "Filtered probabilities use observations through each time. Smoothed probabilities use the entire fitted sample.",
+            "Forecasts start from the final filtered state. Intervals are conditional quantiles of the two-normal mixture.",
         ),
     ),
     "time_series.holt_winters_additive": NativeResearchOperation(
@@ -192,6 +259,21 @@ NATIVE_RESEARCH_OPERATIONS = {
             "Conditional Gaussian maximum likelihood with constrained persistence. Active boundaries are reported.",
             "Holdout forecasts are one-step ahead and update with the previous observed shock using training-only parameters.",
             "Future values are conditional variances in squared input units.",
+        ),
+    ),
+    "time_series.native_egarch": NativeResearchOperation(
+        kind="pack", label="EGARCH one-step volatility (Rust)", module="time_series", adapter="egarch", runner="run_egarch",
+        bindings={"time_col": _column("Time"), "outcome": _column("Zero-mean returns or residuals")},
+        summary="Fit asymmetric Gaussian log variance with a single future conditional variance forecast.",
+        options={
+            "forecast_periods": {"type": "integer", "minimum": 1, "maximum": 1, "default": 1},
+            "holdout_periods": _FORECAST_OPTIONS["holdout_periods"],
+        },
+        assumptions=(
+            "Complete regular zero-mean return or residual series. The fit uses training-only conditional Gaussian likelihood.",
+            "The signed standardized innovation coefficient makes negative and positive shocks potentially asymmetric.",
+            "The holdout is rolling one-step at fixed parameters. Future variance conditions on the last observed innovation.",
+            "Reported variance uses squared input units. Log variance is the natural logarithm of that quantity.",
         ),
     ),
     "time_series.local_level": NativeResearchOperation(
@@ -266,6 +348,22 @@ NATIVE_RESEARCH_OPERATIONS = {
                      "Numeric labels are 0 or 1. The training set must contain both classes.",
                      "Accuracy uses a 0.5 probability threshold. ROC AUC requires both holdout classes."),
     ),
+    "prediction.native_cart": NativeResearchOperation(
+        kind="prediction_model", label="Classification tree with holdout", module="ridge", adapter="cart", runner="run_cart",
+        bindings={**_PREDICTOR_BINDINGS, "outcome": _column("Binary outcome (0 or 1)"),
+                  "predictors": _columns("Predictors", 64)},
+        optional_bindings=("time_col",),
+        summary="Fit a bounded C++ CART classifier and compare held-out probabilities with training prevalence.",
+        options={
+            "max_depth": {"type": "integer", "minimum": 1, "maximum": 10, "default": 4, "title": "Maximum tree depth"},
+            "min_samples_leaf": {"type": "integer", "minimum": 1, "maximum": 100_000, "default": 1,
+                                 "title": "Minimum training rows per leaf"},
+            "holdout_fraction": _HOLDOUT_FRACTION,
+        },
+        assumptions=(*_PREDICTION_ASSUMPTIONS, "Numeric labels are 0 or 1. The training set must contain both classes.",
+                     "Splits minimize training Gini impurity; ties use predictor order and then the lower cut.",
+                     "Leaf probabilities are Laplace-smoothed. Accuracy uses a 0.5 threshold."),
+    ),
     "quant.rolling_risk": NativeResearchOperation(
         kind="pack", label="Rolling asset risk", module="quant_replay", runner="run_rolling_risk",
         summary="Calculate native rolling volatility and latest-window covariance from aligned dated returns.",
@@ -300,6 +398,25 @@ NATIVE_RESEARCH_OPERATIONS = {
                      "The window ends at the selected completed period. Positive values denote losses.",
                      "VaR is the inverse empirical loss CDF. Expected shortfall averages the worst tail with fractional boundary weighting.",
                      "This is a descriptive, per-period estimate from the simulated history."),
+    ),
+    "quant.min_variance": NativeResearchOperation(
+        kind="pack", label="Long-only minimum variance (Rust)", module="quant_replay", adapter="portfolio",
+        runner="run_min_variance", bindings={"time_col": _column("Return availability time"),
+                                             "return_columns": _columns("Asset returns", 32, minimum=2)},
+        summary="Estimate historical long-only weights using a completed trailing covariance window and an explicit shrinkage choice.",
+        options={
+            "window": {"type": "integer", "minimum": 2, "maximum": 2048, "title": "Completed window observations"},
+            "end_period": {"type": "integer", "minimum": 0, "maximum": 10_000, "default": 0,
+                           "title": "Last completed period (0 uses the final row)"},
+            "shrinkage_bps": {"type": "integer", "minimum": 0, "maximum": 10_000, "default": 0,
+                             "title": "Covariance shrinkage toward equal variances (basis points)"},
+        },
+        assumptions=(
+            "Uses aligned returns in the selected completed window only. The timestamp column records supplied availability order.",
+            "Weights are nonnegative and sum to one. Covariance uses the sample n−1 divisor; shrinkage is explicit.",
+            "Both original and objective covariance are saved. Variance is per period in squared input units.",
+            "Historical allocation analysis does not simulate trades or establish future returns.",
+        ),
     ),
 }
 
@@ -351,11 +468,33 @@ def validate_native_research_size(operation_id: str, spec: Mapping[str, Any], ro
         names = ("ar_order", "differences", "ma_order", "seasonal_ar_order", "seasonal_differences",
                  "seasonal_ma_order", "seasonal_period", "deterministic", "holdout_periods")
         validate_sarima_size(rows, *(options.get(name, declaration.options[name].get("default")) for name in names))
+    elif operation_id in {"time_series.native_arimax", "time_series.native_sarimax"}:
+        from .native_time_series_xreg import validate_xreg_size
+
+        order = tuple(options.get(name, declaration.options[name]["default"]) for name in _ARIMA_ORDER)
+        seasonal = tuple(options.get(name, declaration.options[name].get("default")) for name in _SEASONAL_ORDER
+                         ) if operation_id == "time_series.native_sarimax" else None
+        validate_xreg_size(rows, len(spec["column_bindings"]["predictors"]), order, seasonal,
+                           options.get("deterministic", "none"), options["forecast_periods"], options.get("holdout_periods", 0))
+    elif operation_id == "time_series.native_var":
+        from .native_var import validate_var_size
+
+        validate_var_size(rows, len(spec["column_bindings"]["series_columns"]), options.get("lag_order", 1),
+                          options.get("intercept", True), options.get("holdout_periods", 0))
+    elif operation_id == "time_series.native_vecm":
+        from .native_vecm import validate_vecm_size
+
+        validate_vecm_size(rows, len(spec["column_bindings"]["series_columns"]),
+                           options.get("difference_lags", 1), options.get("holdout_periods", 0))
+    elif operation_id == "time_series.markov_switching":
+        from .native_markov import validate_markov_size
+
+        validate_markov_size(rows, options.get("holdout_periods", 0))
     elif operation_id in {"time_series.holt_winters_additive", "time_series.holt_winters_fit_alpha"}:
         from .native_time_series_ets import validate_holt_winters_size
 
         validate_holt_winters_size(rows, options["season_period"], options.get("holdout_periods", 0))
-    elif operation_id == "time_series.native_volatility":
+    elif operation_id in {"time_series.native_volatility", "time_series.native_egarch"}:
         from .native_volatility import validate_volatility_size
 
         validate_volatility_size(rows, options.get("holdout_periods", declaration.options["holdout_periods"]["default"]))
@@ -370,6 +509,12 @@ def validate_native_research_size(operation_id: str, spec: Mapping[str, Any], ro
 
         columns = len(spec["column_bindings"]["predictors"])
         holdout = options.get("holdout_fraction", declaration.options["holdout_fraction"]["default"])
+        if operation_id == "prediction.native_cart":
+            from .native_cart import validate_cart_size
+
+            validate_cart_size(rows, columns, options.get("max_depth", 4), options.get("min_samples_leaf", 1),
+                               nominal_training_rows(rows, holdout))
+            return
         if operation_id == "prediction.native_logistic":
             from .native_ridge import validate_logistic_size
 
@@ -390,6 +535,10 @@ def validate_native_research_size(operation_id: str, spec: Mapping[str, Any], ro
         from .native_quant_replay import validate_tail_risk_window
 
         validate_tail_risk_window(rows, options["window"], options.get("end_period", 0))
+    elif operation_id == "quant.min_variance":
+        from .native_portfolio import validate_min_variance_window
+
+        validate_min_variance_window(rows, options["window"], options.get("end_period", 0))
 
 
 def compute_native_research(frame, request):
@@ -406,13 +555,30 @@ def compute_native_research(frame, request):
         correlogram = {key: result.pop(key) for key in ("lags", "acf", "pacf")}
         local = {"correlogram": correlogram}
         result["metrics"] = {"lag_one_acf": correlogram["acf"][1], "lag_one_pacf": correlogram["pacf"][1]}
+    elif operation_id in {"time_series.native_var", "time_series.native_vecm"}:
+        local = result.pop("local")
+        forecast = result.pop("forecast")
+        local["series_forecasts"] = forecast
+        if result["holdout"] is not None:
+            holdout = result["holdout"]
+            local["series_holdout_forecasts"] = holdout.pop("forecast")
+            local["holdout_forecast_covariance"] = holdout.pop("forecast_covariance")
+            local["holdout_origin_time"] = holdout.pop("origin_time")
+        result["forecast"] = {
+            "steps": request["options"]["forecast_periods"],
+            "last_by_series": {
+                str(i): {"series": name, **{key: curve[key][-1] for key in ("mean", "lower", "upper")}}
+                for i, (name, curve) in enumerate(forecast.items())
+            },
+        }
     elif declaration.module == "time_series":
         fit = dict(result["fit"])
         forecast = result["forecast"]
-        variance_only = operation_id == "time_series.native_volatility"
+        variance_only = operation_id in {"time_series.native_volatility", "time_series.native_egarch"}
         forecast_key = "variance_forecast" if variance_only else "forecast"
         local = {forecast_key: forecast}
-        if operation_id in {"time_series.native_arima", "time_series.native_sarima"}:
+        if operation_id in {"time_series.native_arima", "time_series.native_sarima",
+                            "time_series.native_arimax", "time_series.native_sarimax"}:
             diagnostics = fit["diagnostics"]
             local["innovation_lag_correlations"] = diagnostics["paired_lag_correlations"]
             fit["diagnostics"] = {
@@ -429,7 +595,12 @@ def compute_native_research(frame, request):
             local["holdout_variance" if variance_only else "holdout_forecast"] = holdout["forecast"]
             local["holdout_origin_time"] = holdout["origin_time"]
             holdout = {key: value for key, value in holdout.items() if key not in {"forecast", "origin_time"}}
-        fields = ("variance",) if variance_only else ("mean", "lower", "upper")
+        if variance_only:
+            fields = ("variance", "log_variance") if operation_id == "time_series.native_egarch" else ("variance",)
+        elif operation_id == "time_series.markov_switching":
+            fields = ("mean", "lower", "upper", "probability_low", "probability_high", "observation_variance")
+        else:
+            fields = ("mean", "lower", "upper")
         result = {
             **result, "fit": fit, "holdout": holdout,
             "forecast": {
@@ -450,6 +621,7 @@ def compute_native_research(frame, request):
             "quant.rolling_risk": ("series", "latest_covariance"),
             "quant.replay": ("series",),
             "quant.replay_tail_risk": ("tail_window",),
+            "quant.min_variance": ("sample_covariance", "objective_covariance", "cutoff"),
         }[operation_id]
         local = {key: result[key] for key in local_fields}
         result = {**{key: value for key, value in result.items() if key not in (*local_fields, "assumptions")},
@@ -462,9 +634,13 @@ def native_result_caption(result: dict[str, Any]) -> str:
     operation_id = result["operation_id"]
     if operation_id == "time_series.correlogram":
         return f"{result['policy']['outcome']} · {result['n_observations']:,} observed · {result['policy']['max_lag']} lags"
+    if operation_id == "time_series.native_var":
+        return f"{len(result['policy']['series_columns'])} series · lag {result['policy']['lag_order']} · {result['forecast']['steps']} forecast periods"
+    if operation_id == "time_series.native_vecm":
+        return f"2 series · rank 1 · {result['forecast']['steps']} forecast periods"
     if operation_id.startswith("time_series."):
         return f"{result['policy']['outcome']} · {result['fit']['n_observed']:,} observed · {result['forecast']['steps']} forecast periods"
-    if operation_id == "prediction.native_logistic":
+    if operation_id in {"prediction.native_logistic", "prediction.native_cart"}:
         return f"{result['outcome']} · {result['split']['test_rows']:,} test rows · log loss {result['metrics']['log_loss']:.4g}"
     if operation_id.startswith("prediction."):
         return f"{result['outcome']} · {result['split']['test_rows']:,} test rows · RMSE {result['metrics']['rmse']:.4g}"
@@ -472,4 +648,6 @@ def native_result_caption(result: dict[str, Any]) -> str:
         return f"{result['inputs']['asset_count']} assets · {result['n_rows']:,} periods · {result['metrics']['cumulative_net_return']:+.2%} net"
     if operation_id == "quant.replay_tail_risk":
         return f"{result['metrics']['window']:,} periods · VaR {result['metrics']['value_at_risk']:.2%} · ES {result['metrics']['expected_shortfall']:.2%}"
+    if operation_id == "quant.min_variance":
+        return f"{result['inputs']['asset_count']} assets · {result['inputs']['window']} periods · variance {result['metrics']['sample_variance']:.4g}"
     return f"{result['inputs']['asset_count']} assets · {result['metrics']['complete_windows']:,} complete risk windows"

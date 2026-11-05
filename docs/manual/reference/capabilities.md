@@ -45,7 +45,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `test.rank_correlations` | Spearman and Kendall rank correlation, for monotonic association that is not linear. |
 | `test.t_tests` | Welch two-sample t-test of a numeric outcome across a binary group. Two paired measurements are test.evidence with options.paired_columns. |
 
-## Statistical packs (76)
+## Statistical packs (83)
 
 | Id | What it does |
 |---|---|
@@ -89,6 +89,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `nonparametric.wilcoxon_signed_rank` | Nonparametric method (typed adapter). |
 | `power_analysis.sensitivity_grid` | Power analysis method (typed adapter). |
 | `power_analysis.solve` | Power analysis method (typed adapter). |
+| `quant.min_variance` | Estimate historical long-only weights using a completed trailing covariance window and an explicit shrinkage choice. |
 | `quant.replay` | Replay a simulated long-only allocation in Rust with explicit signal timing and trading costs. |
 | `quant.replay_tail_risk` | Measure realized historical VaR and expected shortfall from fee-inclusive simulated returns. |
 | `quant.rolling_risk` | Calculate native rolling volatility and latest-window covariance from aligned dated returns. |
@@ -118,18 +119,25 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `time_series.kpss` | Time series method (typed adapter). |
 | `time_series.local_level` | Filter a regular series and forecast with a Rust local-level Gaussian model. |
 | `time_series.local_level_fit` | Estimate the common noise scale of a local-level Gaussian model in Rust at a declared Q/R ratio. |
+| `time_series.markov_switching` | Estimate two Gaussian mean regimes with a shared variance and forecast their mixture distribution. |
 | `time_series.native_arima` | Fit a nonseasonal Gaussian AR, MA, ARMA or ARIMA and check forecasts against an optional held-out suffix. |
+| `time_series.native_arimax` | Estimate regression with nonseasonal ARIMA errors and predict under supplied future predictors. |
+| `time_series.native_egarch` | Fit asymmetric Gaussian log variance with a single future conditional variance forecast. |
 | `time_series.native_sarima` | Fit a Gaussian multiplicative seasonal ARIMA with residual checks and an optional fixed-origin holdout. |
+| `time_series.native_sarimax` | Estimate regression with seasonal ARIMA errors and predict under supplied future predictors. |
+| `time_series.native_var` | Fit a joint VAR, predict each series and optionally inspect Granger tests or reduced-form innovation responses. |
+| `time_series.native_vecm` | Fit a bivariate Johansen VECM at a declared cointegration rank of one and forecast both levels. |
 | `time_series.native_volatility` | Fit ARCH(1), GARCH(1,1), or GJR-GARCH(1,1,1) and forecast conditional innovation variance. |
 | `time_series.pacf` | Time series method (typed adapter). |
 | `time_series.var` | Time series method (typed adapter). |
 | `time_series.vecm` | Time series method (typed adapter). |
 | `treatment_effects.estimate` | Treatment effects method (typed adapter). |
 
-## Prediction models (6)
+## Prediction models (7)
 
 | Id | What it does |
 |---|---|
+| `prediction.native_cart` | Fit a bounded C++ CART classifier and compare held-out probabilities with training prevalence. |
 | `prediction.native_elastic_net` | Fit C++ Elastic Net with a certified first-order convergence check and a reserved test suffix. |
 | `prediction.native_logistic` | Fit native L2-penalized binary probabilities and evaluate them against the training prevalence. |
 | `prediction.native_ridge` | Fit C++ Ridge with an unpenalized intercept and evaluate a reserved suffix against a mean baseline. |

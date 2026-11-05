@@ -35,6 +35,7 @@ _RISK_RTOL = 2e-12
 _DOUBLE = ctypes.POINTER(ctypes.c_double)
 _I64 = ctypes.POINTER(ctypes.c_int64)
 _SIZE = ctypes.c_size_t
+_CHECKPOINT = ctypes.CFUNCTYPE(ctypes.c_int32)
 _NO_ROW = _SIZE(-1).value
 _LOAD_LOCK = Lock()
 
@@ -83,6 +84,10 @@ def _open(path: Path):
         _SIZE, _SIZE, _SIZE, _DOUBLE, _SIZE, _DOUBLE, _SIZE, ctypes.POINTER(_SIZE),
     ]
     library.arboris_quant_tail_risk.restype = ctypes.c_int32
+    library.arboris_quant_min_variance.argtypes = [
+        _SIZE, _SIZE, _SIZE, _I64, _SIZE, _DOUBLE, _SIZE, _DOUBLE, _SIZE, ctypes.POINTER(_SIZE), _CHECKPOINT,
+    ]
+    library.arboris_quant_min_variance.restype = ctypes.c_int32
     return library
 
 

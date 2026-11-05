@@ -4,6 +4,9 @@ use std::{ptr, slice};
 #[path = "arima/optimizer.rs"]
 mod optimizer;
 
+#[path = "arima/regression.rs"]
+mod regression;
+
 #[path = "arima/seasonal.rs"]
 mod seasonal;
 
@@ -63,6 +66,8 @@ enum Failure {
     Unsupported,
     Cancelled,
     MissingAnchor(usize),
+    InvalidTrainingRegressor(usize),
+    InvalidFutureRegressor(usize),
 }
 
 fn checkpoint(check: CancellationCheck) -> Result<(), Failure> {
@@ -94,13 +99,14 @@ impl Row {
     }
 }
 
-struct State<const N: usize> {
+struct State<const N: usize, const X: usize = 0> {
     level: StateVector<N>,
     design: StateVector<N>,
+    regressors: [StateVector<N>; X],
     covariance: Matrix<N>,
 }
 
-impl<const N: usize> State<N> {
+impl<const N: usize, const X: usize> State<N, X> {
     fn zero_level_variance(&mut self, width: usize) {
         self.covariance[0] = [0.0; N];
         for row in &mut self.covariance[1..width] {
@@ -108,10 +114,20 @@ impl<const N: usize> State<N> {
         }
     }
 
-    fn apply_second_diffuse_anchor(&mut self, level: f64, span: usize, width: usize) {
+    fn apply_second_diffuse_anchor(
+        &mut self,
+        level: f64,
+        regressors: [f64; X],
+        span: usize,
+        width: usize,
+    ) {
         let weight = 1.0 / span as f64;
         self.level[1] += weight * (level - self.level[0]);
         self.level[0] = level;
+        for (state, observed) in self.regressors.iter_mut().zip(regressors) {
+            state[1] += weight * (observed - state[0]);
+            state[0] = observed;
+        }
         self.covariance[1][1] +=
             weight * (weight * self.covariance[0][0] - 2.0 * self.covariance[0][1]);
         for column in 2..width {
@@ -127,18 +143,23 @@ impl<const N: usize> State<N> {
         width: usize,
         level: f64,
         design: f64,
-    ) -> Result<(f64, f64, f64), Failure> {
+        regressors: [f64; X],
+    ) -> Result<(f64, f64, [f64; X], f64), Failure> {
         let variance = self.covariance[0][0];
         if !variance.is_finite() || variance < 0.99 {
             return Err(Failure::Numeric);
         }
         let level_error = level - self.level[0];
         let design_error = design - self.design[0];
+        let errors: [f64; X] = std::array::from_fn(|i| regressors[i] - self.regressors[i][0]);
         let deviation = variance.sqrt();
         for row in 1..width {
             let gain = self.covariance[row][0] / variance;
             self.level[row] += gain * level_error;
             self.design[row] += gain * design_error;
+            for (state, error) in self.regressors.iter_mut().zip(errors) {
+                state[row] += gain * error;
+            }
             for column in row..width {
                 let value = self.covariance[row][column] - gain * self.covariance[0][column];
                 self.covariance[row][column] = value;
@@ -147,10 +168,14 @@ impl<const N: usize> State<N> {
         }
         self.level[0] = level;
         self.design[0] = design;
+        for (state, observed) in self.regressors.iter_mut().zip(regressors) {
+            state[0] = observed;
+        }
         self.zero_level_variance(width);
         Ok((
             level_error / deviation,
             design_error / deviation,
+            errors.map(|error| error / deviation),
             variance.ln(),
         ))
     }
@@ -213,7 +238,7 @@ impl<const N: usize> StateSpace<N> {
         system
     }
 
-    fn predict(&self, state: &mut State<N>) {
+    fn predict<const X: usize>(&self, state: &mut State<N, X>) {
         let level = state.level;
         let design = state.design;
         let mut left = [[0.0; N]; N];
@@ -231,6 +256,12 @@ impl<const N: usize> StateSpace<N> {
                 let value = self.rows[j].apply(left_row) + self.loading[i] * self.loading[j];
                 state.covariance[i][j] = value;
                 state.covariance[j][i] = value;
+            }
+        }
+        for regressor in &mut state.regressors {
+            let previous = *regressor;
+            for (index, row) in self.rows[..self.width].iter().enumerate() {
+                regressor[index] = row.apply(&previous);
             }
         }
     }
@@ -438,10 +469,26 @@ impl Sample {
         system: &StateSpace<N>,
         mut visit: impl FnMut(usize, f64, f64, f64),
     ) -> Result<State<N>, Failure> {
+        self.filter_regression(
+            system,
+            |_| [],
+            |time, level, design, [], log_variance| {
+                visit(time, level, design, log_variance);
+            },
+        )
+    }
+
+    fn filter_regression<const N: usize, const X: usize>(
+        &self,
+        system: &StateSpace<N>,
+        regressors_at: impl Fn(usize) -> [f64; X],
+        mut visit: impl FnMut(usize, f64, f64, [f64; X], f64),
+    ) -> Result<State<N, X>, Failure> {
         let stationary = stationary_covariance(system, self.difference)?;
         let mut state = State {
             level: [0.0; N],
             design: [0.0; N],
+            regressors: [[0.0; N]; X],
             covariance: [[0.0; N]; N],
         };
         let d = self.difference;
@@ -454,6 +501,9 @@ impl Sample {
                 let time = d - 1 - index;
                 state.level[index] = self.values[time];
                 state.design[index] = self.trend.at(time);
+                for (channel, value) in state.regressors.iter_mut().zip(regressors_at(time)) {
+                    channel[index] = value;
+                }
             }
             (d, d)
         } else {
@@ -470,18 +520,22 @@ impl Sample {
             if value.is_nan() {
                 continue;
             }
+            let regressors = regressors_at(start + position);
             if anchors < d {
                 if anchors == 0 {
                     state.level[0] = value;
+                    for (channel, value) in state.regressors.iter_mut().zip(regressors) {
+                        channel[0] = value;
+                    }
                 } else {
-                    state.apply_second_diffuse_anchor(value, time, system.width);
+                    state.apply_second_diffuse_anchor(value, regressors, time, system.width);
                 }
                 anchors += 1;
                 continue;
             }
-            let (level, design, log_variance) =
-                state.observe(system.width, value, self.trend.at(time))?;
-            visit(time, level, design, log_variance);
+            let (level, design, regressors, log_variance) =
+                state.observe(system.width, value, self.trend.at(time), regressors)?;
+            visit(time, level, design, regressors, log_variance);
         }
         Ok(state)
     }
@@ -536,40 +590,63 @@ impl LagCorrelation {
     }
 }
 
+struct ResidualSummary {
+    history: [(usize, f64); RESIDUAL_LAGS],
+    pairs: [LagCorrelation; RESIDUAL_LAGS],
+    sum: f64,
+    squares: f64,
+}
+
+impl ResidualSummary {
+    fn new() -> Self {
+        Self {
+            history: [(usize::MAX, 0.0); RESIDUAL_LAGS],
+            pairs: [LagCorrelation::default(); RESIDUAL_LAGS],
+            sum: 0.0,
+            squares: 0.0,
+        }
+    }
+
+    fn add(&mut self, time: usize, current: f64) {
+        self.sum += current;
+        self.squares += current * current;
+        for (index, pair) in self.pairs[..time.min(RESIDUAL_LAGS)].iter_mut().enumerate() {
+            let previous = time - index - 1;
+            let (seen, value) = self.history[previous % RESIDUAL_LAGS];
+            if seen == previous {
+                pair.add(value, current);
+            }
+        }
+        self.history[time % RESIDUAL_LAGS] = (time, current);
+    }
+
+    fn finish(self, count: usize) -> Result<[f64; RESIDUAL_LENGTH], Failure> {
+        let n = count as f64;
+        let mut result = [0.0; RESIDUAL_LENGTH];
+        result[0] = self.sum / n;
+        result[1] = (self.squares / n).sqrt();
+        if !result[0].is_finite() || !result[1].is_finite() {
+            return Err(Failure::Numeric);
+        }
+        for (row, pair) in result[2..].chunks_exact_mut(2).zip(self.pairs) {
+            row.copy_from_slice(&[pair.coefficient(), pair.count as f64]);
+        }
+        Ok(result)
+    }
+}
+
 fn residual_summary<const N: usize>(
     sample: &Sample,
     system: &StateSpace<N>,
     deterministic: f64,
     deviation: f64,
 ) -> Result<[f64; RESIDUAL_LENGTH], Failure> {
-    let mut history = [(usize::MAX, 0.0); RESIDUAL_LAGS];
-    let mut pairs = [LagCorrelation::default(); RESIDUAL_LAGS];
-    let mut sum = 0.0;
-    let mut squares = 0.0;
+    let mut summary = ResidualSummary::new();
     sample.filter(system, |time, level, design, _| {
         let current = (-deterministic).mul_add(design, level) / deviation;
-        sum += current;
-        squares += current * current;
-        for (index, pair) in pairs[..time.min(RESIDUAL_LAGS)].iter_mut().enumerate() {
-            let previous = time - index - 1;
-            let (seen, value) = history[previous % RESIDUAL_LAGS];
-            if seen == previous {
-                pair.add(value, current);
-            }
-        }
-        history[time % RESIDUAL_LAGS] = (time, current);
+        summary.add(time, current);
     })?;
-    let n = sample.effective() as f64;
-    let mut result = [0.0; RESIDUAL_LENGTH];
-    result[0] = sum / n;
-    result[1] = (squares / n).sqrt();
-    if !result[0].is_finite() || !result[1].is_finite() {
-        return Err(Failure::Numeric);
-    }
-    for (row, pair) in result[2..].chunks_exact_mut(2).zip(pairs) {
-        row.copy_from_slice(&[pair.coefficient(), pair.count as f64]);
-    }
-    Ok(result)
+    summary.finish(sample.effective())
 }
 
 struct Fit {
@@ -686,6 +763,11 @@ fn region<T>(pointer: *const T, len: usize) -> Option<(usize, usize)> {
     Some((start, start.checked_add(bytes)?))
 }
 
+fn disjoint_regions<const K: usize>(mut regions: [(usize, usize); K]) -> bool {
+    regions.sort_unstable();
+    regions.windows(2).all(|pair| pair[0].1 <= pair[1].0)
+}
+
 struct FitBuffers {
     fit: (*mut f64, usize),
     forecast: (*mut f64, usize),
@@ -701,13 +783,24 @@ impl FitBuffers {
         coefficient_count: usize,
         horizon: usize,
     ) -> bool {
+        self.regions(values, count, coefficient_count, horizon)
+            .is_some_and(disjoint_regions)
+    }
+
+    fn regions(
+        &self,
+        values: *const f64,
+        count: usize,
+        coefficient_count: usize,
+        horizon: usize,
+    ) -> Option<[(usize, usize); 5]> {
         if count == 0
             || !(1..=MAX_HORIZON).contains(&horizon)
             || self.fit.1 != FIT_HEADER + coefficient_count
             || self.forecast.1 != 2 * horizon
             || self.residuals.1 != RESIDUAL_LENGTH
         {
-            return false;
+            return None;
         }
         let [Some(input), Some(fit), Some(forecast), Some(residuals), Some(error)] = [
             region(values, count),
@@ -716,11 +809,9 @@ impl FitBuffers {
             region(self.residuals.0, self.residuals.1),
             region(self.error_index, 1),
         ] else {
-            return false;
+            return None;
         };
-        let mut regions = [input, fit, forecast, residuals, error];
-        regions.sort_unstable();
-        regions.windows(2).all(|pair| pair[0].1 <= pair[1].0)
+        Some([input, fit, forecast, residuals, error])
     }
 
     unsafe fn write(&self, estimate: &Fit, p: usize, q: usize, seasonal: &[f64]) -> i32 {
@@ -771,6 +862,14 @@ impl FitBuffers {
             Failure::MissingAnchor(index) => {
                 unsafe { self.error_index.write(index) };
                 8
+            }
+            Failure::InvalidTrainingRegressor(index) => {
+                unsafe { self.error_index.write(index) };
+                9
+            }
+            Failure::InvalidFutureRegressor(index) => {
+                unsafe { self.error_index.write(index) };
+                10
             }
         }
     }

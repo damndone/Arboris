@@ -223,16 +223,8 @@ pub(super) fn fit(
     if dimension == 0 {
         return Ok(([0.0; MAX_ORDER], [0.0; MAX_ORDER], 0));
     }
-    let mut starts = [[0.0; MAX_DYNAMICS]; 3];
-    if q > 0 {
-        starts[1][p] = 0.45;
-        starts[2][p] = -0.45;
-        if p > 0 {
-            starts[1][0] = 0.75;
-            starts[2][0] = -0.75;
-        }
-    }
-    let starts = &starts[..if q == 0 { 1 } else { 3 }];
+    let (starts, count) = ordinary_starts(p, q);
+    let starts = &starts[..count];
     let width = p.max(q + 1) + sample.difference;
     let work = sample.values.len() * width * width;
     let (point, iterations) = minimize(starts, dimension, work, |point| {
@@ -245,6 +237,19 @@ pub(super) fn fit(
     })?;
     let (ar, ma) = dynamics(&point, p, q);
     Ok((ar, ma, iterations))
+}
+
+pub(super) fn ordinary_starts(p: usize, q: usize) -> ([[f64; MAX_DYNAMICS]; 3], usize) {
+    let mut starts = [[0.0; MAX_DYNAMICS]; 3];
+    if q > 0 {
+        starts[1][p] = 0.45;
+        starts[2][p] = -0.45;
+        if p > 0 {
+            starts[1][0] = 0.75;
+            starts[2][0] = -0.75;
+        }
+    }
+    (starts, if q == 0 { 1 } else { 3 })
 }
 
 pub(super) fn enough_budget(work: usize, dimension: usize) -> bool {

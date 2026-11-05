@@ -18,6 +18,7 @@ import pandas as pd
 from .checks.ar_cancellation import check_cancellation, current_check
 from .engine.packs.time_series.errors import TimeSeriesPackError
 from .native_build import NativeBuildError, artifact_names, default_output, manifest_path, verify_build
+from .native_time_series_abi import CHECKPOINT as _CHECKPOINT, DOUBLE as _DOUBLE, SIZE as _SIZE, bind_time_series_symbols
 
 
 ABI_VERSION = 1
@@ -32,9 +33,6 @@ _MAX_SAFE_INTEGER = 2**53 - 1
 _MODULE = Path(__file__).resolve().parents[2] / 'native/time_series'
 _BUILD_COMMAND = 'native/time_series/build.py'
 _LOAD_LOCK = Lock()
-_DOUBLE = ctypes.POINTER(ctypes.c_double)
-_SIZE = ctypes.c_size_t
-_CHECKPOINT = ctypes.CFUNCTYPE(ctypes.c_int32)
 _ARIMA_TRENDS = {'none': 0, 'mean': 1, 'drift': 2}
 _TRACE_COLUMNS = (
     'predicted_mean', 'predicted_variance', 'filtered_mean', 'filtered_variance',
@@ -76,40 +74,7 @@ def _load_once():
         library.arboris_time_series_abi.restype = ctypes.c_int32
         if library.arboris_time_series_abi() != ABI_VERSION:
             raise NativeBuildError('time-series ABI mismatch')
-        library.arboris_local_level.argtypes = [
-            _DOUBLE, _SIZE, *([ctypes.c_double] * 4), _DOUBLE, _SIZE, _DOUBLE, ctypes.POINTER(_SIZE),
-        ]
-        library.arboris_local_level.restype = ctypes.c_int32
-        library.arboris_local_level_fit_scale.argtypes = [
-            _DOUBLE, _SIZE, *([ctypes.c_double] * 3), _DOUBLE, _SIZE, ctypes.POINTER(_SIZE),
-        ]
-        library.arboris_local_level_fit_scale.restype = ctypes.c_int32
-        library.arboris_correlogram.argtypes = [
-            _DOUBLE, _SIZE, _SIZE, _DOUBLE, _SIZE, ctypes.POINTER(_SIZE), _CHECKPOINT,
-        ]
-        library.arboris_correlogram.restype = ctypes.c_int32
-        library.arboris_arima_fit.argtypes = [
-            _DOUBLE, _SIZE, _SIZE, _SIZE, _SIZE, ctypes.c_int32, _SIZE,
-            _DOUBLE, _SIZE, _DOUBLE, _SIZE, _DOUBLE, _SIZE, ctypes.POINTER(_SIZE), _CHECKPOINT,
-        ]
-        library.arboris_arima_fit.restype = ctypes.c_int32
-        library.arboris_sarima_fit.argtypes = [
-            _DOUBLE, *([_SIZE] * 8), ctypes.c_int32, _SIZE,
-            _DOUBLE, _SIZE, _DOUBLE, _SIZE, _DOUBLE, _SIZE, ctypes.POINTER(_SIZE), _CHECKPOINT,
-        ]
-        library.arboris_sarima_fit.restype = ctypes.c_int32
-        library.arboris_holt_winters_additive.argtypes = [
-            _DOUBLE, _SIZE, _SIZE, _SIZE, *([ctypes.c_double] * 3), _DOUBLE, _SIZE, ctypes.POINTER(_SIZE), _CHECKPOINT,
-        ]
-        library.arboris_holt_winters_additive.restype = ctypes.c_int32
-        library.arboris_holt_winters_fit_alpha.argtypes = [
-            _DOUBLE, _SIZE, _SIZE, _SIZE, *([ctypes.c_double] * 2), _DOUBLE, _SIZE, ctypes.POINTER(_SIZE), _CHECKPOINT,
-        ]
-        library.arboris_holt_winters_fit_alpha.restype = ctypes.c_int32
-        library.arboris_volatility_fit.argtypes = [
-            _DOUBLE, _SIZE, _SIZE, _SIZE, _SIZE, _DOUBLE, _SIZE, _DOUBLE, _SIZE, ctypes.POINTER(_SIZE), _CHECKPOINT,
-        ]
-        library.arboris_volatility_fit.restype = ctypes.c_int32
+        bind_time_series_symbols(library)
         if _file_identity(path) != identity:
             raise NativeBuildError('the binary changed while loading')
     except (OSError, AttributeError, NativeBuildError) as error:
@@ -431,13 +396,28 @@ def _native_checkpoint():
     check_cancellation()
 
 
-def _numeric_buffer(observations: pd.Series) -> np.ndarray:
+def _numeric_buffer(observations: pd.Series, *, private: bool = True) -> np.ndarray:
     if pd.api.types.is_integer_dtype(observations.dtype):
         minimum, maximum = observations.min(), observations.max()
         if not pd.isna(minimum) and (int(minimum) < -_MAX_SAFE_INTEGER or int(maximum) > _MAX_SAFE_INTEGER):
             raise TimeSeriesPackError('TIME_SERIES_OUTCOME_PRECISION', 'integer outcomes must be within the exact binary64 integer range')
     with np.errstate(over='ignore', invalid='ignore'):
-        return np.require(observations.to_numpy(dtype=np.float64, copy=True, na_value=np.nan), requirements=['C', 'A'])
+        values = observations.to_numpy(dtype=np.float64, copy=private, na_value=np.nan)
+    return np.require(values, requirements=['C', 'A']) if private else values
+
+
+def _numeric_design(frame: pd.DataFrame, names, *, excluded: tuple[str, ...]) -> np.ndarray:
+    if any(type(name) is not str or not name or name in excluded for name in names) or len(set(names)) != len(names):
+        raise TimeSeriesPackError('TIME_SERIES_BAD_INPUT', 'select distinct series columns separate from time and outcome roles')
+    design = np.empty((len(frame), len(names)), dtype=np.float64)
+    for index, name in enumerate(names):
+        if name not in frame.columns:
+            raise TimeSeriesPackError('TIME_SERIES_MISSING_COLUMN', f'missing series column {name!r}')
+        column = frame[name]
+        if not isinstance(column, pd.Series) or not _real_numeric(column.dtype):
+            raise TimeSeriesPackError('TIME_SERIES_NON_NUMERIC_VALUE', f'series column {name!r} must be unique and real numeric')
+        design[:, index] = _numeric_buffer(column, private=False)
+    return design
 
 
 def run_correlogram(
@@ -569,22 +549,34 @@ def _interval_forecast(forecasts, future, critical, model):
             'observation_variance': variances.tolist(), 'lower': lower.tolist(), 'upper': upper.tolist()}
 
 
-def _arima_fit(library, values, order, trend, future, critical, seasonal_order=None):
+def _arima_fit(library, values, order, trend, future, critical, seasonal_order=None, regressors=None):
     p, d, q = order
     seasonal_ar, _, seasonal_ma, _ = seasonal_order or (0, 0, 0, 0)
     model = 'SARIMA' if seasonal_order is not None else 'ARIMA'
-    fit = np.empty(6 + p + q + seasonal_ar + seasonal_ma, dtype=np.float64)
+    names, design_args = (), ()
+    if regressors is not None:
+        names, training_x, future_x = regressors
+        model += 'X'
+        design_args = (training_x.ctypes.data_as(_DOUBLE), training_x.size, future_x.ctypes.data_as(_DOUBLE), future_x.size, len(names))
+    coefficient_end = 6 + p + q + seasonal_ar + seasonal_ma
+    fit = np.empty(coefficient_end + len(names), dtype=np.float64)
     forecasts = np.empty((len(future), 2), dtype=np.float64)
     residuals = np.empty(26, dtype=np.float64)
     error_index = _SIZE()
     with _native_checkpoint() as poll:
-        estimate = library.arboris_sarima_fit if seasonal_order is not None else library.arboris_arima_fit
+        estimate = getattr(library, f'arboris_{model.lower()}_fit')
         status = estimate(
-            values.ctypes.data_as(_DOUBLE), values.size, p, d, q, *(seasonal_order or ()), _ARIMA_TRENDS[trend], len(future),
+            values.ctypes.data_as(_DOUBLE), values.size, *design_args, p, d, q, *(seasonal_order or ()),
+            _ARIMA_TRENDS[trend], len(future),
             fit.ctypes.data_as(_DOUBLE), fit.size, forecasts.ctypes.data_as(_DOUBLE), forecasts.size,
             residuals.ctypes.data_as(_DOUBLE), residuals.size, ctypes.byref(error_index), poll,
         )
     if status:
+        if status in (9, 10):
+            row, column = divmod(error_index.value, len(names))
+            segment = 'historical' if status == 9 else 'future'
+            raise TimeSeriesPackError('TIME_SERIES_INVALID_REGRESSOR',
+                                      f'{segment} predictor {names[column]!r} requires a finite value at row {row}')
         code, message = {
             1: ('TIME_SERIES_BAD_INPUT', f'{model} rejected the inputs at position {error_index.value}'),
             2: ('TIME_SERIES_NUMERIC_FAILURE', f'{model} exceeded its numerical range'),
@@ -602,10 +594,12 @@ def _arima_fit(library, values, order, trend, future, critical, seasonal_order=N
     if seasonal_ar:
         parameters['sar1'] = float(fit[6 + p + q])
     if seasonal_ma:
-        parameters['sma1'] = float(fit[-1])
+        parameters['sma1'] = float(fit[coefficient_end - 1])
     if trend != 'none':
-        parameters[trend] = deterministic
-    k = 1 + len(parameters)
+        parameters['intercept' if names and trend == 'mean' else trend] = deterministic
+    k = 1 + len(parameters) + len(names)
+    if names:
+        parameters['exogenous'] = dict(zip(names, map(float, fit[coefficient_end:]), strict=True))
     diagnostics = {
         'standardized_innovation_mean': float(residuals[0]), 'standardized_innovation_rms': float(residuals[1]),
         'paired_lag_correlations': [{'lag': lag, 'pairs': int(pairs),

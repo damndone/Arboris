@@ -916,10 +916,14 @@ class ToolRegistry:
             for tool_id in sorted(self._definitions)
         ]
 
+    def is_read_only(self, tool_id: str) -> bool:
+        definition = self._definitions.get(tool_id)
+        return definition is not None and definition.side_effect == "none"
+
     def parallel_read_batch(self, calls):
         names = [str(call.get("tool_id", "")) for call in calls]
         return (len(names) > 1 and len(names) == len(set(names))
-            and all(name in self._definitions and self._definitions[name].side_effect == "none" for name in names))
+            and all(self.is_read_only(name) for name in names))
 
     async def execute(
         self,

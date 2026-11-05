@@ -3,6 +3,7 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::slice;
 
+mod min_variance;
 mod risk;
 mod tail;
 

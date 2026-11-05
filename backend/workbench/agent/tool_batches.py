@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 
 from .recovery import record_failure
@@ -43,21 +44,23 @@ async def _invoke(core, call, tool_context):
 
 
 def _publish(core, call, result, recovered=None):
+    repeated = False
+    if result.ok and isinstance(core.tool_runtime, ToolRegistry) and core.tool_runtime.is_read_only(result.tool_id):
+        fingerprint = core._tool_call_fingerprint(call)
+        data = json.dumps(result.output, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+        digest = hashlib.sha256(data.encode()).hexdigest()
+        repeated = core._answered_tool_calls.get(fingerprint) == digest
+        core._answered_tool_calls[fingerprint] = digest
     if recovered is not None:
         payload = recovered
-        if result.ok:
-            core._answered_tool_calls[core._tool_call_fingerprint(call)] = result.tool_id
     else:
         payload = result.to_payload()
-        fingerprint = core._tool_call_fingerprint(call)
-        if result.ok and fingerprint in core._answered_tool_calls:
+        if repeated:
             payload = {**payload,'already_answered_this_turn':True,'guidance':
                 'This exact inspection was already answered in this turn; its evidence is unchanged. '
                 'Stop inspecting and either submit a proposal or answer the user.'}
             core.events.emit(core.session_id,'loop_guard',{'tool_id':result.tool_id,'reason':'repeated_inspection_replayed'},
                 command_id=core._active_command_id)
-        elif result.ok:
-            core._answered_tool_calls[fingerprint] = result.tool_id
         payload = core._annotate_step_budget(payload)
     recovery = payload.get('bounded_recovery') if recovered is not None else None
     if recovery is None:

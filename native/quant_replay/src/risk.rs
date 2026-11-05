@@ -107,7 +107,12 @@ fn rolling_volatility(
     Ok(())
 }
 
-fn latest_covariance(tail: &[f64], width: usize, window: usize, output: &mut [f64]) -> Option<()> {
+pub(super) fn latest_covariance(
+    tail: &[f64],
+    width: usize,
+    window: usize,
+    output: &mut [f64],
+) -> Option<()> {
     // One full latest-window matrix. Center on offsets in a separate pass
     // and reflect the triangle so paired elements have identical bits.
     let anchor = &tail[..width];

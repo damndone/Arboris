@@ -1048,3 +1048,33 @@ def test_a_steer_during_a_tool_reaches_the_model_at_the_tool_boundary(tmp_path: 
         assert len(adapter.requests) == 2  # no extra turn after the answer
 
     asyncio.run(scenario())
+def test_repeated_inspection_only_reports_unchanged_for_the_same_returned_evidence(tmp_path):
+    async def scenario():
+        repository = JsonlSessionRepository(tmp_path / "workbench")
+        repository.create_session("session-a", chain_id="chain-a", role="chain")
+        events = AgentEventStream(tmp_path / "workbench")
+        tools = ToolRegistry()
+        revisions = iter(["draft", "confirmed", "confirmed"])
+
+        async def inspect(arguments, _context):
+            reference = arguments["node_ref"]
+            return {"node_ref": reference, "status": next(revisions) if reference == "model:x" else "ready"}
+
+        tools.register(ToolDefinition(
+            tool_id="inspect_node_context", version="v1", side_effect="none", handler=inspect,
+            input_schema={"type": "object", "required": ["node_ref"], "properties": {"node_ref": {"type": "string"}}},
+        ))
+        adapter = SequencedToolCallAdapter(["model:x", "dataset:y", "model:x", "model:x"])
+        agent = AgentCore(repository, events, adapter, session_id="session-a", tools=tools.descriptors(), tool_runtime=tools)
+        await agent.prompt("Inspect the revised evidence", budget={"max_steps": 4})
+        returned = [json.loads(entry.payload["content"]) for entry in repository.get_branch("session-a")
+                    if entry.entry_type == "message" and entry.payload.get("role") == "tool"]
+        assert len(returned) == 4 and returned[0]["output"]["status"] == "draft"
+        assert returned[2]["output"]["status"] == "confirmed"
+        assert "already_answered_this_turn" not in returned[2]
+        assert returned[3]["already_answered_this_turn"] is True
+        repeated = [event for event in events.replay("session-a")
+                    if event.event_type == "loop_guard" and event.payload.get("reason") == "repeated_inspection_replayed"]
+        assert len(repeated) == 1
+
+    asyncio.run(scenario())

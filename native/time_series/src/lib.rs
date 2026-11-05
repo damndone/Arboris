@@ -6,8 +6,11 @@ use std::slice;
 
 mod arima;
 mod correlogram;
+mod egarch;
 mod ets;
+mod markov;
 mod scale_fit;
+mod var;
 mod volatility;
 
 const ROW_WIDTH: usize = 7;

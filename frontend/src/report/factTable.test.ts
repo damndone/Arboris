@@ -417,6 +417,25 @@ describe("buildPostEstimationFacts", () => {
     });
   });
 
+  it("cites each forecast series and an asset name containing a separator without changing its lookup", () => {
+    const varResult = nativeResult("time_series.native_var", "var", {
+      fit: { n_effective: 100 }, forecast: { steps: 4, last_by_series: {
+        "0": { series: "price", mean: 5, lower: 1, upper: 9 },
+        "1": { series: "income", mean: 25, lower: 21, upper: 29 },
+      } },
+    });
+    const portfolio = nativeResult("quant.min_variance", "portfolio", {
+      metrics: { sample_variance: 0.004 }, allocation: { "market:bond": 0.7, stock: 0.3 },
+    });
+    const facts = buildPostEstimationFacts([varResult, portfolio]);
+    expect(facts.find(fact => fact.label.includes("income marginal interval lower"))).toMatchObject({
+      value: 21, artifact_ids: [varResult.artifact_id], qualifiers: { interval: "conditional_marginal_prediction" },
+    });
+    expect(facts.find(fact => fact.label.includes("market:bond portfolio weight"))).toMatchObject({
+      value: 0.7, artifact_ids: [portfolio.artifact_id],
+    });
+  });
+
   it("makes key findings from the first six native methods citable on the same run", () => {
     const elasticNet = nativeResult("prediction.native_elastic_net", "elastic", {
       metrics: { rmse: 0.19904001118420492, mae: 0.1754549801378836, r2: 0.9702210580180151 },

@@ -271,4 +271,17 @@ Agent 的所选模型事实按模型 ID 隔离。保留跨模型回归表，只�
 | 面板 FE 加完整图表 | 10.1388 s | 5.9904 s | 15 次均通过数值。参考 RSS 校准噪声 5.306% |
 | JSON／CSV／DTA 三次实际下载 | 4.7223 s | 4.1673 s | 下载段波动 0.918%，整流程候选耗时波动 10.309% |
 
-三个原始报告在 `local/perf-evidence/{fast-engine-iv-dc76b74b-robust-20261105,exports-dc76b74b-20261105,default-families-dc76b74b-20261105}/`。JSON/CSV 输出逐字节相等。DTA 排除已验证的 17 字节写入时标后相等，原始 SHA 保留。Cox 初轮仅有两条合格参考校准，第三条被多行 shell 字面内容误判为并发测试。守卫已修正并保留实际子进程识别，待独占窗口只重测 Cox。
+三个原始报告在 `local/perf-evidence/{fast-engine-iv-dc76b74b-robust-20261105,exports-dc76b74b-20261105,default-families-dc76b74b-20261105}/`。JSON/CSV 输出逐字节相等。DTA 排除已验证的 17 字节写入时标后相等，原始 SHA 保留。Cox 初轮第三条被多行 shell 字面内容误判为并发测试，原失败留存。
+
+Cox 独占复测固定在 `c8e2a1df`，5 次参考校准和 5 对交替样本均通过，20 万行默认入口保留同样的 6 张图。分析就绪 74.332→3.350 秒，图表齐备 74.332→3.940 秒。峰值 932,528,128→834,306,048 B，完整写盘 140,691,890→140,695,905 B。各组各项噪声最高 2.4663%。配对数值及文件门通过，原数、输入哈希与 15 份宿主采样见 `local/perf-evidence/cox-c8e2a1df-exclusive-20261105/ab-results.json`。
+
+### 2026-11-05 外生预测、多序列、分类与组合
+
+| 方法 | 实际开放范围 | 对照与限制 |
+|---|---|---|
+| ARIMAX、SARIMAX | Rust 联合拟合回归和 ARIMA 误差。显式绑定同一时间网格的未来 X，未来 y 留空 | 独立 R 稠密似然、固定回归场景和两次扩散锚点。修改未来 X 只改变条件预测 |
+| VAR、VECM | VAR 同一拟合提供 Granger 块约束及非结构创新响应。VECM 为双变量、固定秩一、受限常数 | R 嵌套 OLS、协方差递推、urca Johansen。VECM 未开放自动秩检验 |
+| Markov、EGARCH | 两状态共用方差切换均值与真实混合分位数。Gaussian EGARCH 只输出一步条件方差和滚动留出 | statsmodels、全路径枚举、arch 和独立 R；保留重叠状态及约束失败 |
+| CART、最小方差 | C++ 二分类树，训练段分裂和保留期概率。Rust 长仓历史协方差组合，显式收缩 | sklearn、解析叶概率、解析组合、独立约束优化和后缀隔离。组合权重是离线研究产物 |
+
+八个方法从 Analyze 预览、确认到保存均已实跑，刷新后八个节点均可打开。截图和构建、输入、产物哈希在 `local/native-research-next-20261105/manual-ui/expanded-browser-accepted.json`。同一运行器的离线 Ask/Auto 与报告取数通过，标准组 2822 通过、3 跳过。真实模型科学交付和整版验收仍另算。

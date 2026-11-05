@@ -146,6 +146,50 @@ it("presents the selected training alpha and lets the reader inspect each traini
   expect(screen.getByRole("columnheader", { name: "Training SSE" })).toBeVisible();
 });
 
+it("switches a multivariate forecast by the selected series while keeping its marginal interval", () => {
+  render(<ResultValue value={{
+    result: { operation_id: "time_series.native_var", fit: { n_effective: 48 }, forecast: { steps: 2 },
+      policy: { lag_order: 2, confidence_level: 0.9 } },
+    local_detail: { series_forecasts: {
+      a: { time: [51, 52], mean: [3, 4], lower: [1, 2], upper: [5, 6] },
+      b: { time: [51, 52], mean: [20, 30], lower: [10, 20], upper: [40, 50] },
+    } },
+  }} />);
+  fireEvent.change(screen.getByRole("combobox", { name: "Forecast series" }), { target: { value: "b" } });
+  const chart = screen.getByRole("img", { name: "Forecast with prediction intervals" });
+  fireEvent.keyDown(chart, { key: "End" });
+  const detail = screen.getByRole("tooltip");
+  expect(detail).toHaveTextContent("30");
+  expect(detail).toHaveTextContent("90% marginal prediction interval");
+});
+
+it("renders a learned tree split by predictor name and preserves the smoothed probabilities", () => {
+  render(<ResultValue value={{
+    result: { operation_id: "prediction.native_cart", metrics: { log_loss: 0.42 }, split: { train_rows: 10, test_rows: 4 },
+      prevalence_baseline: { probability: 0.5, log_loss: 0.693 }, model_structure: { node_count: 3, root_predictor: "income" } },
+    local_detail: { prediction_basis: { predictor_order: ["income"],
+      nodes: [{ node_id: 0, feature_index: 0, threshold: 5.3, left_id: 1, right_id: 2, training_rows: 10, probability: 0.5 }] } },
+  }} />);
+  expect(screen.getByText("Training-prevalence baseline")).toBeVisible();
+  const tree = screen.getByText("Tree splits and leaf probabilities").parentElement as HTMLDetailsElement;
+  tree.open = true;
+  fireEvent(tree, new Event("toggle"));
+  expect(screen.getByRole("cell", { name: "income ≤ 5.3" })).toBeVisible();
+});
+
+it("shows portfolio weights and keeps sample and objective covariances distinct", () => {
+  render(<ResultValue value={{
+    result: { operation_id: "quant.min_variance", metrics: { sample_variance: 0.003, objective_variance: 0.004 },
+      allocation: { asset_a: 0.7, asset_b: 0.3 } },
+    local_detail: { sample_covariance: { columns: ["asset_a"], matrix: [[0.005]] },
+      objective_covariance: { columns: ["asset_a"], matrix: [[0.006]] }, cutoff: { last_period: 8, as_of_time: "2026-11-05" } },
+  }} />);
+  expect(screen.getByRole("cell", { name: "70%" })).toBeVisible();
+  expect(screen.getByText("Sample covariance")).toBeVisible();
+  expect(screen.getByText("Objective covariance")).toBeVisible();
+  expect(screen.getByText("2026-11-05")).toBeVisible();
+});
+
 it("shows the ACF and PACF by lag with their exact values and no invented significance bands", () => {
   render(<ResultValue value={{
     result: { operation_id: "time_series.correlogram", n_observations: 24, metrics: { lag_one_acf: -0.25 } },

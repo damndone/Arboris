@@ -756,6 +756,16 @@ Power analysis method (typed adapter).
 | `column_bindings` | yes | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method; each is checked against the method's contract. |
 
+## `prediction.native_cart`
+
+Fit a bounded C++ CART classifier and compare held-out probabilities with training prevalence.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
 ## `prediction.native_elastic_net`
 
 Fit C++ Elastic Net with a certified first-order convergence check and a reserved test suffix.
@@ -809,6 +819,16 @@ Tree-ensemble prediction. Execute the bounded out-of-sample prediction protocol.
 ## `prediction.prediction_ridge`
 
 L2-regularized linear prediction. Execute the bounded out-of-sample prediction protocol.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
+## `quant.min_variance`
+
+Estimate historical long-only weights using a completed trailing covariance window and an explicit shrinkage choice.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1283,6 +1303,16 @@ Estimate the common noise scale of a local-level Gaussian model in Rust at a dec
 | `column_bindings` | yes | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
+## `time_series.markov_switching`
+
+Estimate two Gaussian mean regimes with a shared variance and forecast their mixture distribution.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
 ## `time_series.native_arima`
 
 Fit a nonseasonal Gaussian AR, MA, ARMA or ARIMA and check forecasts against an optional held-out suffix.
@@ -1293,9 +1323,59 @@ Fit a nonseasonal Gaussian AR, MA, ARMA or ARIMA and check forecasts against an 
 | `column_bindings` | yes | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
+## `time_series.native_arimax`
+
+Estimate regression with nonseasonal ARIMA errors and predict under supplied future predictors.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
+## `time_series.native_egarch`
+
+Fit asymmetric Gaussian log variance with a single future conditional variance forecast.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
 ## `time_series.native_sarima`
 
 Fit a Gaussian multiplicative seasonal ARIMA with residual checks and an optional fixed-origin holdout.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
+## `time_series.native_sarimax`
+
+Estimate regression with seasonal ARIMA errors and predict under supplied future predictors.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
+## `time_series.native_var`
+
+Fit a joint VAR, predict each series and optionally inspect Granger tests or reduced-form innovation responses.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
+## `time_series.native_vecm`
+
+Fit a bivariate Johansen VECM at a declared cointegration rank of one and forecast both levels.
 
 | Field | Required | Meaning |
 |---|---|---|

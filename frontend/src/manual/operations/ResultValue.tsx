@@ -115,14 +115,38 @@ function Forecast({ value, title, bandLabel }: { value: Json; title: string; ban
   if (!numberArray(mean) || !numberArray(lower) || !numberArray(upper) || !Array.isArray(time)
       || [lower.length, upper.length, time.length].some(length => length !== mean.length)) return null;
   const rows = mean.map((prediction, i) => ({ time: time[i], prediction, lower: lower[i], upper: upper[i] }));
+  const { probability_low, probability_high } = value;
+  const regimeProbabilities = numberArray(probability_low) && numberArray(probability_high)
+    && probability_low.length === mean.length && probability_high.length === mean.length
+    ? [probability_low, probability_high] : null;
   const points = rows.map((row, i) => ({
     position: i + 1, time: chartTime(row.time), value: row.prediction, lower: row.lower, upper: row.upper,
+    details: regimeProbabilities ? [
+      ["Lower-mean regime", percent.format(regimeProbabilities[0][i])],
+      ["Higher-mean regime", percent.format(regimeProbabilities[1][i])],
+    ] as [string, string][] : undefined,
   }));
   return <section>
     <h4>{title}</h4>
     <ResearchCurve title="Forecast with prediction intervals" xLabel="Forecast period" yLabel="Predicted value"
       points={points} formatValue={chartNumber} bandLabel={bandLabel} />
     <Table rows={rows} />
+  </section>;
+}
+
+function SeriesForecast({ value, title, bandLabel }: { value: Json; title: string; bandLabel: string }) {
+  const [selected, setSelected] = useState("");
+  if (!isRecord(value)) return null;
+  const names = Object.keys(value);
+  const name = names.includes(selected) ? selected : names[0];
+  if (name === undefined) return null;
+  return <section>
+    <label>Forecast series{" "}
+      <select value={name} onChange={event => setSelected(event.target.value)}>
+        {names.map(series => <option key={series} value={series}>{series}</option>)}
+      </select>
+    </label>
+    <Forecast key={name} value={value[name]} title={`${title} · ${name}`} bandLabel={bandLabel} />
   </section>;
 }
 
@@ -149,11 +173,17 @@ function VarianceForecast({ value, title }: { value: Json; title: string }) {
   if (!isRecord(value)) return null;
   const { time, variance } = value;
   if (!numberArray(variance) || !Array.isArray(time) || time.length !== variance.length) return null;
-  const rows = variance.map((estimate, index) => ({ time: time[index], variance: estimate }));
+  const logVariance = numberArray(value.log_variance) && value.log_variance.length === variance.length ? value.log_variance : null;
+  const rows = variance.map((estimate, index) => ({
+    time: time[index], variance: estimate, ...(logVariance ? { log_variance: logVariance[index] } : {}),
+  }));
   return <section>
     <h4>{title}</h4>
     <ResearchCurve title={title} xLabel="Forecast period" yLabel="Variance (squared input units)"
-      points={rows.map((row, index) => ({ position: index + 1, time: chartTime(row.time), value: row.variance }))}
+      points={rows.map((row, index) => ({
+        position: index + 1, time: chartTime(row.time), value: row.variance,
+        details: logVariance ? [["Log variance", chartNumber(logVariance[index])]] : undefined,
+      }))}
       formatValue={chartNumber} />
     <Table rows={rows} />
   </section>;
@@ -176,7 +206,10 @@ function LocalDetail({ value, result }: { value: { [key: string]: Json }; result
   const positions = rows.map(row => typeof row.row === "number" ? row.row + 1 : null);
   const policy = isRecord(result) && isRecord(result.policy) ? result.policy : null;
   const level = policy?.confidence_level;
-  const bandLabel = typeof level === "number" ? `${percent.format(level)} prediction interval` : "Prediction interval";
+  const intervalLabel = policy?.forecast_interval === "conditional_two_normal_mixture_quantiles"
+    ? "mixture prediction interval" : "prediction interval";
+  const bandLabel = typeof level === "number" ? `${percent.format(level)} ${intervalLabel}` : "Prediction interval";
+  const marginalBandLabel = typeof level === "number" ? `${percent.format(level)} marginal prediction interval` : "Marginal prediction interval";
   const inputs = isRecord(result) && isRecord(result.inputs) ? result.inputs : null;
   const assets = latest_covariance && isRecord(latest_covariance) && Array.isArray(latest_covariance.columns)
     ? latest_covariance.columns : [];
@@ -204,6 +237,13 @@ function LocalDetail({ value, result }: { value: { [key: string]: Json }; result
   return <div className="op-result__details">
     {isRecord(value.correlogram) && <Correlogram value={value.correlogram} />}
     {forecast && <Forecast value={forecast} title="Future forecast" bandLabel={bandLabel} />}
+    {value.series_forecasts && <SeriesForecast value={value.series_forecasts} title="Future forecast" bandLabel={marginalBandLabel} />}
+    {value.series_holdout_forecasts && <DeferredDetails title="Holdout forecasts by series">
+      {() => <>
+        {holdout_origin_time != null && <p>Training cutoff {formatScalar(holdout_origin_time)}</p>}
+        <SeriesForecast value={value.series_holdout_forecasts} title="Fixed-origin holdout" bandLabel={marginalBandLabel} />
+      </>}
+    </DeferredDetails>}
     {value.variance_forecast && <VarianceForecast value={value.variance_forecast} title="Conditional variance forecast" />}
     {value.holdout_variance && <DeferredDetails title="Holdout variance">
       {() => <>
@@ -253,23 +293,66 @@ function LocalDetail({ value, result }: { value: { [key: string]: Json }; result
     {latest_covariance && isRecord(latest_covariance) && <DeferredDetails title="Latest covariance matrix">
       {() => <CovarianceTable value={latest_covariance} />}
     </DeferredDetails>}
+    {isRecord(value.innovation_covariance) && <DeferredDetails title="Innovation covariance">
+      {() => <CovarianceTable value={value.innovation_covariance as Record<string, Json>} columnLabel="Series" />}
+    </DeferredDetails>}
+    {isRecord(value.coefficient_table) && <DeferredDetails title="Lag coefficients by equation">
+      {() => <Value value={value.coefficient_table} depth={0} />}
+    </DeferredDetails>}
+    {isRecord(value.short_run_coefficients) && <DeferredDetails title="Error-correction coefficients">
+      {() => <Value value={{ cointegrating_relation: value.cointegrating_relation,
+        loading_coefficients: value.loading_coefficients, short_run_coefficients: value.short_run_coefficients }} depth={0} />}
+    </DeferredDetails>}
+    {isRecord(value.impulse_responses) && <DeferredDetails title="Reduced-form innovation responses">
+      {() => <>
+        <p>Responses are to a unit innovation in one series. Other innovations are held fixed.</p>
+        <Value value={value.impulse_responses} depth={0} />
+      </>}
+    </DeferredDetails>}
+    {isRecord(value.sample_covariance) && <DeferredDetails title="Sample covariance">
+      {() => <CovarianceTable value={value.sample_covariance as Record<string, Json>} />}
+    </DeferredDetails>}
+    {isRecord(value.objective_covariance) && <DeferredDetails title="Objective covariance">
+      {() => <CovarianceTable value={value.objective_covariance as Record<string, Json>} />}
+    </DeferredDetails>}
+    {isRecord(value.cutoff) && <Value value={value.cutoff} depth={0} />}
     {isRecord(value.tail_window) && <section>
       <h4>Completed replay window</h4>
       <Value value={{ first_period: value.tail_window.first_period, as_of_period: value.tail_window.as_of_period,
         first_end_time: value.tail_window.first_end_time, as_of_end_time: value.tail_window.as_of_end_time }} depth={0} />
     </section>}
-    {prediction_basis && <DeferredDetails title="Reproduce predictions">
+    {isRecord(prediction_basis) && Array.isArray(prediction_basis.nodes) && Array.isArray(prediction_basis.predictor_order)
+      ? <DeferredDetails title="Tree splits and leaf probabilities">
+          {() => <ClassificationTree value={prediction_basis} />}
+        </DeferredDetails>
+      : prediction_basis && <DeferredDetails title="Reproduce predictions">
       {() => <Value value={{ split_times: split_times ?? null, prediction_basis }} depth={0} />}
     </DeferredDetails>}
   </div>;
 }
 
-function CovarianceTable({ value }: { value: { [key: string]: Json } }) {
+function ClassificationTree({ value }: { value: Record<string, Json> }) {
+  const { nodes, predictor_order } = value;
+  if (!Array.isArray(nodes) || !Array.isArray(predictor_order)) return null;
+  return <Table rows={nodes.filter(isRecord).map(node => {
+    const feature = typeof node.feature_index === "number" && node.feature_index >= 0 ? predictor_order[node.feature_index] : null;
+    return {
+      node: node.node_id,
+      split: feature == null ? "Leaf" : `${formatScalar(feature)} ≤ ${String(node.threshold)}`,
+      left_child: feature == null ? null : node.left_id,
+      right_child: feature == null ? null : node.right_id,
+      training_rows: node.training_rows,
+      smoothed_probability: node.probability,
+    };
+  })} />;
+}
+
+function CovarianceTable({ value, columnLabel = "Asset" }: { value: { [key: string]: Json }; columnLabel?: string }) {
   const { columns, matrix } = value;
   if (!Array.isArray(columns) || !Array.isArray(matrix)) return null;
   return <div className="op-result__table">
     <table>
-      <thead><tr><th scope="col">Asset</th>{columns.map((name, i) => <th key={i} scope="col">{formatScalar(name)}</th>)}</tr></thead>
+      <thead><tr><th scope="col">{columnLabel}</th>{columns.map((name, i) => <th key={i} scope="col">{formatScalar(name)}</th>)}</tr></thead>
       <tbody>{matrix.map((row, i) => Array.isArray(row) && <tr key={i}>
         <th scope="row">{formatScalar(columns[i])}</th>
         {row.map((cell, j) => <td key={j} data-numeric>{formatScalar(cell)}</td>)}
@@ -284,7 +367,7 @@ function researchSummary(result: { [key: string]: Json }): Json | null {
   if (operation_id === "time_series.correlogram" && isRecord(metrics)) {
     return { observations: result.n_observations, ...metrics };
   }
-  if ((operation_id === "time_series.native_arima" || operation_id === "time_series.native_sarima")
+  if (["time_series.native_arima", "time_series.native_sarima", "time_series.native_arimax", "time_series.native_sarimax"].includes(operation_id)
       && isRecord(fit) && isRecord(forecast) && isRecord(policy)) {
     return {
       order: policy.order,
@@ -294,7 +377,34 @@ function researchSummary(result: { [key: string]: Json }): Json | null {
       forecast_periods: forecast.steps,
       AIC: fit.aic,
       BIC: fit.bic,
+      ...(policy.future_regressors ? { predictor_scenario: "Forecast uses the supplied future values on the selected time grid." } : {}),
       interval_basis: "Gaussian prediction intervals condition on the fit and exclude parameter uncertainty.",
+      holdout_errors: isRecord(holdout) ? holdout.metrics : null,
+    };
+  }
+  if (operation_id === "time_series.native_var" && isRecord(fit) && isRecord(forecast) && isRecord(policy)) {
+    return {
+      lag_order: policy.lag_order,
+      fitted_periods: fit.n_effective,
+      forecast_periods: forecast.steps,
+      stability: fit.stability === "sufficient_contraction" ? "Certified by contraction bound" : "Undetermined by contraction bound",
+      holdout_errors: isRecord(holdout) ? holdout.metrics : null,
+      granger: isRecord(result.diagnostics) ? result.diagnostics.granger ?? null : null,
+    };
+  }
+  if (operation_id === "time_series.native_vecm" && isRecord(fit) && isRecord(forecast) && isRecord(policy)) {
+    return {
+      fixed_cointegration_rank: fit.rank, lagged_differences: policy.difference_lags,
+      normalized_series: fit.normalized_series, fitted_periods: fit.n_effective, forecast_periods: forecast.steps,
+      holdout_errors: isRecord(holdout) ? holdout.metrics : null,
+    };
+  }
+  if (operation_id === "time_series.markov_switching" && isRecord(fit) && isRecord(forecast)) {
+    return {
+      lower_regime_mean: fit.mean_low, higher_regime_mean: fit.mean_high,
+      stay_probability_low: fit.p_low_low, stay_probability_high: fit.p_high_high,
+      shared_innovation_variance: fit.shared_variance,
+      forecast_periods: forecast.steps,
       holdout_errors: isRecord(holdout) ? holdout.metrics : null,
     };
   }
@@ -312,12 +422,14 @@ function researchSummary(result: { [key: string]: Json }): Json | null {
       holdout_errors: isRecord(holdout) ? holdout.metrics : null,
     };
   }
-  if (operation_id === "time_series.native_volatility" && isRecord(fit) && isRecord(forecast) && isRecord(policy)) {
+  if ((operation_id === "time_series.native_volatility" || operation_id === "time_series.native_egarch")
+      && isRecord(fit) && isRecord(forecast) && isRecord(policy)) {
     return {
       model: policy.family,
       training_periods: fit.n_observed,
       forecast_periods: forecast.steps,
-      persistence: fit.persistence,
+      ...(operation_id === "time_series.native_egarch" && isRecord(result.parameters)
+        ? { log_variance_persistence: result.parameters.beta } : { persistence: fit.persistence }),
       active_bounds: fit.active_bounds,
       holdout_errors: isRecord(holdout) ? holdout.metrics : null,
     };
@@ -344,7 +456,8 @@ function researchSummary(result: { [key: string]: Json }): Json | null {
       ],
     };
   }
-  if (operation_id === "prediction.native_logistic" && isRecord(metrics) && isRecord(result.prevalence_baseline) && isRecord(split)) {
+  if ((operation_id === "prediction.native_logistic" || operation_id === "prediction.native_cart")
+      && isRecord(metrics) && isRecord(result.prevalence_baseline) && isRecord(split)) {
     const { probability, ...baseline } = result.prevalence_baseline;
     return {
       training_rows: split.train_rows,
@@ -354,6 +467,7 @@ function researchSummary(result: { [key: string]: Json }): Json | null {
         { prediction: "Fitted model", ...metrics },
         { prediction: "Training-prevalence baseline", ...baseline },
       ],
+      ...(isRecord(result.model_structure) ? { tree: result.model_structure } : {}),
       auc_note: result.roc_auc_reason === "single_class_test_outcome" ? "ROC AUC needs both classes in the holdout." : null,
     };
   }
@@ -365,6 +479,15 @@ function researchSummary(result: { [key: string]: Json }): Json | null {
       window_periods: metrics.window,
       tail_observation_equivalent: metrics.tail_observation_equivalent,
       interpretation: "Positive values denote losses per period in the simulated history.",
+    };
+  }
+  if (operation_id === "quant.min_variance" && isRecord(metrics) && isRecord(result.allocation)) {
+    return {
+      sample_variance_per_period: metrics.sample_variance,
+      shrinkage_objective_per_period: metrics.objective_variance,
+      allocation: Object.entries(result.allocation).map(([asset, weight]) => ({
+        asset, weight: typeof weight === "number" ? percent.format(weight) : null,
+      })),
     };
   }
   if ((operation_id === "quant.replay" || operation_id === "quant.rolling_risk") && isRecord(metrics)) return metrics;

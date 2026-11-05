@@ -6,22 +6,22 @@ const MAX_ROWS: usize = 20_000;
 const MAX_HORIZON: usize = 200;
 const MAX_HOLDOUT: usize = 200;
 const SUMMARY: usize = 19;
-const WIDTH: usize = 4;
+pub(super) const WIDTH: usize = 4;
 const STARTS: usize = 3;
 const MAX_ITERATIONS: usize = 100;
-const MAX_EVALUATIONS: usize = 256;
+pub(super) const MAX_EVALUATIONS: usize = 256;
 const MAX_PERSISTENCE: f64 = 0.999;
 const MIN_LOG_OMEGA: f64 = -18.420_680_743_952_367;
 const MAX_LOG_OMEGA: f64 = std::f64::consts::LN_10;
-const GRADIENT_TOLERANCE: f64 = 1e-7;
+pub(super) const GRADIENT_TOLERANCE: f64 = 1e-7;
 const OBJECTIVE_TIE: f64 = 1e-9;
 
-type Vector = [f64; WIDTH];
-type Matrix = [Vector; WIDTH];
-type Check = Option<extern "C" fn() -> i32>;
+pub(super) type Vector = [f64; WIDTH];
+pub(super) type Matrix = [Vector; WIDTH];
+pub(super) type Check = Option<extern "C" fn() -> i32>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Failure {
+pub(super) enum Failure {
     Input(usize),
     Numeric,
     Degenerate,
@@ -77,17 +77,17 @@ impl Family {
     }
 }
 
-fn checkpoint(check: Check) -> Result<(), Failure> {
+pub(super) fn checkpoint(check: Check) -> Result<(), Failure> {
     if check.is_some_and(|poll| poll() != 0) {
         return Err(Failure::Cancelled);
     }
     Ok(())
 }
 
-struct Sample {
-    shocks: Vec<f64>,
-    rms: f64,
-    backcast: f64,
+pub(super) struct Sample {
+    pub(super) shocks: Vec<f64>,
+    pub(super) rms: f64,
+    pub(super) backcast: f64,
 }
 
 fn signed_square(value: f64, rms: f64) -> Result<f64, Failure> {
@@ -100,7 +100,11 @@ fn signed_square(value: f64, rms: f64) -> Result<f64, Failure> {
 }
 
 impl Sample {
-    fn new(training: &[f64], family: Family, check: Check) -> Result<Self, Failure> {
+    pub(super) fn new(
+        training: &[f64],
+        require_both_signs: bool,
+        check: Check,
+    ) -> Result<Self, Failure> {
         let (mut largest, mut smallest) = (0.0_f64, f64::INFINITY);
         for value in training {
             largest = largest.max(value.abs());
@@ -109,7 +113,7 @@ impl Sample {
         if largest == smallest {
             return Err(Failure::Degenerate);
         }
-        if matches!(family, Family::Gjr) {
+        if require_both_signs {
             let lagged = &training[..training.len() - 1];
             if !lagged.iter().any(|&value| value < 0.0) || !lagged.iter().any(|&value| value > 0.0)
             {
@@ -192,24 +196,33 @@ fn project(mut point: Vector, dimension: usize) -> Vector {
     point
 }
 
-fn bounded_step(point: &Vector, direction: &Vector, dimension: usize) -> (Vector, f64) {
+fn bounded_step(
+    point: &Vector,
+    direction: &Vector,
+    project: &impl Fn(Vector) -> Vector,
+) -> (Vector, f64) {
     let step = 1.0_f64.min(2.0 / max_abs(direction));
-    let next = project(
-        std::array::from_fn(|i| point[i] + step * direction[i]),
-        dimension,
-    );
+    let next = project(std::array::from_fn(|i| point[i] + step * direction[i]));
     (std::array::from_fn(|i| next[i] - point[i]), step)
 }
 
-fn gradient_norm(point: &Vector, gradient: &Vector, dimension: usize) -> f64 {
-    let (movement, step) = bounded_step(point, &gradient.map(|value| -value), dimension);
+pub(super) fn projected_gradient(
+    point: &Vector,
+    gradient: &Vector,
+    project: &impl Fn(Vector) -> Vector,
+) -> f64 {
+    let (movement, step) = bounded_step(point, &gradient.map(|value| -value), project);
     max_abs(&movement) / step
 }
 
-struct Evaluation {
-    value: f64,
-    gradient: Vector,
-    hessian: Matrix,
+fn gradient_norm(point: &Vector, gradient: &Vector, dimension: usize) -> f64 {
+    projected_gradient(point, gradient, &|p| project(p, dimension))
+}
+
+pub(super) struct Evaluation {
+    pub(super) value: f64,
+    pub(super) gradient: Vector,
+    pub(super) hessian: Matrix,
 }
 
 fn evaluate(
@@ -302,12 +315,12 @@ fn update_inverse(inverse: &mut Matrix, step: &Vector, change: &Vector, dimensio
     }
 }
 
-struct Candidate {
-    point: Vector,
-    evaluation: Evaluation,
-    iterations: usize,
-    evaluations: usize,
-    converged: bool,
+pub(super) struct Candidate {
+    pub(super) point: Vector,
+    pub(super) evaluation: Evaluation,
+    pub(super) iterations: usize,
+    pub(super) evaluations: usize,
+    pub(super) converged: bool,
 }
 
 fn fixed_axes(point: &Vector, gradient: &Vector, dimension: usize) -> [bool; WIDTH] {
@@ -330,9 +343,27 @@ fn search(
     check: Check,
 ) -> Result<Candidate, Failure> {
     let dimension = family.dimension();
+    search_bounded(
+        dimension,
+        start,
+        budget,
+        &|p| project(p, dimension),
+        &|p, g| fixed_axes(p, g, dimension),
+        &|p| evaluate(sample, family, p, false, check),
+    )
+}
+
+pub(super) fn search_bounded(
+    dimension: usize,
+    start: Vector,
+    budget: usize,
+    project: &impl Fn(Vector) -> Vector,
+    fixed: &impl Fn(&Vector, &Vector) -> [bool; WIDTH],
+    evaluate: &impl Fn(&Vector) -> Result<Evaluation, Failure>,
+) -> Result<Candidate, Failure> {
     let mut result = Candidate {
         point: start,
-        evaluation: evaluate(sample, family, &start, false, check)?,
+        evaluation: evaluate(&start)?,
         iterations: 0,
         evaluations: 1,
         converged: false,
@@ -340,7 +371,7 @@ fn search(
     let mut inverse = identity();
     for _ in 0..=MAX_ITERATIONS {
         let current = &result.evaluation;
-        let norm = gradient_norm(&result.point, &current.gradient, dimension);
+        let norm = projected_gradient(&result.point, &current.gradient, project);
         if norm <= GRADIENT_TOLERANCE {
             result.converged = true;
             break;
@@ -348,7 +379,7 @@ fn search(
         if result.iterations == MAX_ITERATIONS || result.evaluations >= budget {
             break;
         }
-        let active = fixed_axes(&result.point, &current.gradient, dimension);
+        let active = fixed(&result.point, &current.gradient);
         let face_gradient =
             std::array::from_fn(|i| if active[i] { 0.0 } else { current.gradient[i] });
         let quasi_newton = std::array::from_fn(|i| {
@@ -364,7 +395,7 @@ fn search(
             if !raw_direction.iter().all(|value| value.is_finite()) {
                 continue;
             }
-            let (direction, _) = bounded_step(&result.point, &raw_direction, dimension);
+            let (direction, _) = bounded_step(&result.point, &raw_direction, project);
             let slope = dot(&direction, &current.gradient);
             if slope >= 0.0 || !slope.is_finite() {
                 continue;
@@ -375,19 +406,18 @@ fn search(
                 if result.evaluations >= budget {
                     break;
                 }
-                let point = project(
-                    std::array::from_fn(|i| result.point[i] + fraction * direction[i]),
-                    dimension,
-                );
+                let point = project(std::array::from_fn(|i| {
+                    result.point[i] + fraction * direction[i]
+                }));
                 result.evaluations += 1;
-                match evaluate(sample, family, &point, false, check) {
+                match evaluate(&point) {
                     Ok(next) => {
                         let decrease = -fraction * slope;
                         let armijo = next.value < current.value
                             && next.value <= current.value - 1e-4 * decrease;
                         let precise = decrease <= roundoff
                             && next.value <= current.value + roundoff
-                            && gradient_norm(&point, &next.gradient, dimension) < norm;
+                            && projected_gradient(&point, &next.gradient, project) < norm;
                         if armijo || precise {
                             accepted = Some((point, next));
                             break;
@@ -405,7 +435,7 @@ fn search(
         }
         let Some((point, next)) = accepted else { break };
         let step = std::array::from_fn(|i| point[i] - result.point[i]);
-        if fixed_axes(&point, &next.gradient, dimension) == active {
+        if fixed(&point, &next.gradient) == active {
             let change = std::array::from_fn(|i| {
                 if active[i] {
                     0.0
@@ -464,6 +494,14 @@ fn certify_curvature(
             last_dynamic = Some(i);
         }
     }
+    Ok((certify_free_curvature(hessian, &basis, count)?, boundary))
+}
+
+pub(super) fn certify_free_curvature(
+    hessian: &Matrix,
+    basis: &Matrix,
+    count: usize,
+) -> Result<f64, Failure> {
     if count == 0 {
         return Err(Failure::Degenerate);
     }
@@ -492,7 +530,7 @@ fn certify_curvature(
     if smallest <= (1e-8 * largest).max(1e-10) {
         return Err(Failure::Degenerate);
     }
-    Ok((smallest, boundary))
+    Ok(smallest)
 }
 
 struct Solution {
@@ -511,27 +549,7 @@ fn estimate(sample: &Sample, family: Family, check: Check) -> Result<Solution, F
     for start in family.starts() {
         candidates.push(search(sample, family, start, MAX_EVALUATIONS, check)?);
     }
-    let best = candidates
-        .iter()
-        .filter(|candidate| candidate.converged)
-        .min_by(|a, b| a.evaluation.value.total_cmp(&b.evaluation.value))
-        .ok_or(Failure::Convergence)?;
-    for candidate in &candidates {
-        let difference = candidate.evaluation.value - best.evaluation.value;
-        if difference < -OBJECTIVE_TIE {
-            return Err(Failure::Convergence);
-        }
-        if candidate.converged
-            && difference.abs() <= OBJECTIVE_TIE
-            && candidate
-                .point
-                .iter()
-                .zip(best.point)
-                .any(|(a, b)| (a - b).abs() > 1e-3)
-        {
-            return Err(Failure::Degenerate);
-        }
-    }
+    let best = best_candidate(&candidates)?;
     let evidence = evaluate(sample, family, &best.point, true, check)?;
     let gradient = gradient_norm(&best.point, &evidence.gradient, family.dimension());
     if gradient > GRADIENT_TOLERANCE {
@@ -556,6 +574,31 @@ fn estimate(sample: &Sample, family: Family, check: Check) -> Result<Solution, F
     })
 }
 
+pub(super) fn best_candidate(candidates: &[Candidate]) -> Result<&Candidate, Failure> {
+    let best = candidates
+        .iter()
+        .filter(|candidate| candidate.converged)
+        .min_by(|a, b| a.evaluation.value.total_cmp(&b.evaluation.value))
+        .ok_or(Failure::Convergence)?;
+    for candidate in candidates {
+        let difference = candidate.evaluation.value - best.evaluation.value;
+        if difference < -OBJECTIVE_TIE {
+            return Err(Failure::Convergence);
+        }
+        if candidate.converged
+            && difference.abs() <= OBJECTIVE_TIE
+            && candidate
+                .point
+                .iter()
+                .zip(best.point)
+                .any(|(a, b)| (a - b).abs() > 1e-3)
+        {
+            return Err(Failure::Degenerate);
+        }
+    }
+    Ok(best)
+}
+
 fn fit(
     values: &[f64],
     train: usize,
@@ -572,7 +615,7 @@ fn fit(
         }
     }
     let (training, holdout) = values.split_at(train);
-    let sample = Sample::new(training, family, check)?;
+    let sample = Sample::new(training, matches!(family, Family::Gjr), check)?;
     let solution = estimate(&sample, family, check)?;
     let point = &solution.point;
     let omega = point[0].exp();
@@ -643,7 +686,7 @@ fn fit(
     Ok(summary)
 }
 
-fn region<T>(pointer: *const T, length: usize) -> Option<(usize, usize)> {
+pub(super) fn region<T>(pointer: *const T, length: usize) -> Option<(usize, usize)> {
     if pointer.is_null() || !pointer.is_aligned() {
         return None;
     }
@@ -780,7 +823,7 @@ mod tests {
             .take(96)
             .collect();
         for family in [Family::Arch, Family::Garch, Family::Gjr] {
-            let sample = Sample::new(&values, family, None).unwrap();
+            let sample = Sample::new(&values, matches!(family, Family::Gjr), None).unwrap();
             let point = family.starts()[0];
             let actual = evaluate(&sample, family, &point, true, None).unwrap();
             let step = 1e-6;
@@ -810,7 +853,7 @@ mod tests {
     fn exhausted_start_cannot_publish_convergence() {
         let values: Vec<_> = [1.0, -2.0].into_iter().cycle().take(64).collect();
         let family = Family::Arch;
-        let sample = Sample::new(&values, family, None).unwrap();
+        let sample = Sample::new(&values, matches!(family, Family::Gjr), None).unwrap();
         let start = search(&sample, family, family.starts()[0], 1, None).unwrap();
         assert!(!start.converged);
         assert_eq!(start.evaluations, 1);

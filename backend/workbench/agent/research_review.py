@@ -109,13 +109,14 @@ def _computed_summary(payload):
             public, _ = _public_operation_artifact_result('workflow_capability_result', payload)
             required = {'operation_id', 'n_rows', 'assumptions'} | (
                 {'metrics', 'n_observations', 'engine', 'policy'} if operation_id == 'time_series.correlogram'
+                else {'metrics', 'native_build', 'split', 'prevalence_baseline', 'model_structure'} if operation_id == 'prediction.native_cart'
                 else {'metrics', 'native_build', 'split', 'prevalence_baseline'} if operation_id == 'prediction.native_logistic'
                 else {'fit', 'forecast', 'engine'} if operation_id.startswith('time_series.')
                 else {'metrics', 'native_build', 'split', 'mean_baseline'} if operation_id.startswith('prediction.')
                 else {'metrics', 'engine', 'policy'}
             )
             valid_coefficients = True
-            if NATIVE_RESEARCH_OPERATIONS[operation_id].kind == 'prediction_model':
+            if NATIVE_RESEARCH_OPERATIONS[operation_id].kind == 'prediction_model' and operation_id != 'prediction.native_cart':
                 required |= {'coefficients', 'coefficient_count'}
                 coefficients = result.get('coefficients')
                 valid_coefficients = isinstance(coefficients, dict) and 0 < len(coefficients) <= 64 and all(

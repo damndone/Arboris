@@ -947,7 +947,13 @@ def _validate_native_research(operation_id: str, request: Mapping[str, Any]) -> 
         if bindings["outcome"] in bindings["predictors"] or bindings["outcome"] == bindings.get("time_col"):
             raise WorkflowCapabilityAdapterError(f"{operation_id} outcome cannot be a predictor or time column")
     else:
-        columns = [column for value in bindings.values() for column in ([value] if isinstance(value, str) else value)]
+        source_roles = bindings
+        if operation_id == "time_series.native_var":
+            from ..native_var import validate_granger_roles
+
+            validate_granger_roles(bindings["series_columns"], bindings.get("granger_effect"), bindings.get("granger_excluded"))
+            source_roles = {key: bindings[key] for key in ("time_col", "series_columns")}
+        columns = [column for value in source_roles.values() for column in ([value] if isinstance(value, str) else value)]
         if len(set(columns)) != len(columns):
             raise WorkflowCapabilityAdapterError(f"{operation_id} column roles must be distinct")
     if operation_id in ("quant.replay", "quant.replay_tail_risk") and len(bindings["return_columns"]) != len(bindings["weight_columns"]):

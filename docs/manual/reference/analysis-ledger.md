@@ -24,6 +24,7 @@ Every executed step is recorded in `workbench/analysis_ledger.jsonl` under one c
 | `multivariate.cronbach_alpha` | `descriptive` |
 | `network.centrality` | `descriptive` |
 | `nonparametric.robust_summary` | `descriptive` |
+| `quant.min_variance` | `descriptive` |
 | `quant.replay` | `descriptive` |
 | `quant.replay_tail_risk` | `descriptive` |
 | `quant.rolling_risk` | `descriptive` |
@@ -46,8 +47,14 @@ Every executed step is recorded in `workbench/analysis_ledger.jsonl` under one c
 | `time_series.irf` | `model` |
 | `time_series.local_level` | `model` |
 | `time_series.local_level_fit` | `model` |
+| `time_series.markov_switching` | `model` |
 | `time_series.native_arima` | `model` |
+| `time_series.native_arimax` | `model` |
+| `time_series.native_egarch` | `model` |
 | `time_series.native_sarima` | `model` |
+| `time_series.native_sarimax` | `model` |
+| `time_series.native_var` | `model` |
+| `time_series.native_vecm` | `model` |
 | `time_series.native_volatility` | `model` |
 | `time_series.pacf` | `descriptive` |
 | `time_series.var` | `model` |

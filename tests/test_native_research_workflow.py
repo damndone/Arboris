@@ -30,6 +30,26 @@ CASES = {
         {"time_col": "t", "outcome": "y"},
         {"ar_order": 0, "seasonal_differences": 1, "seasonal_period": 4, "forecast_periods": 5, "holdout_periods": 3},
     ),
+    "time_series.native_arimax": (
+        {"time_col": "t", "outcome": "y", "predictors": ["x"]},
+        {"ar_order": 0, "forecast_periods": 4, "holdout_periods": 8},
+    ),
+    "time_series.native_sarimax": (
+        {"time_col": "t", "outcome": "y", "predictors": ["x"]},
+        {"ar_order": 0, "seasonal_differences": 1, "seasonal_period": 4, "forecast_periods": 4, "holdout_periods": 8},
+    ),
+    "time_series.native_var": (
+        {"time_col": "t", "series_columns": ["a", "b"], "granger_effect": "a", "granger_excluded": ["b"]},
+        {"lag_order": 2, "forecast_periods": 5, "holdout_periods": 7, "irf_periods": 5},
+    ),
+    "time_series.native_vecm": (
+        {"time_col": "t", "series_columns": ["a", "b"]},
+        {"difference_lags": 2, "forecast_periods": 5, "holdout_periods": 7},
+    ),
+    "time_series.markov_switching": (
+        {"time_col": "t", "outcome": "y"},
+        {"forecast_periods": 4, "holdout_periods": 8},
+    ),
     "time_series.holt_winters_additive": (
         {"time_col": "t", "outcome": "y"},
         {"season_period": 3, "alpha": 0.4, "beta": 0.2, "gamma": 0.15, "forecast_periods": 4},
@@ -41,6 +61,9 @@ CASES = {
     "time_series.native_volatility": (
         {"time_col": "t", "outcome": "y"},
         {"family": "gjr_garch_1_1_1", "forecast_periods": 4, "holdout_periods": 20},
+    ),
+    "time_series.native_egarch": (
+        {"time_col": "t", "outcome": "y"}, {"holdout_periods": 20},
     ),
     "time_series.local_level": (
         {"time_col": "t", "outcome": "y"},
@@ -64,6 +87,10 @@ CASES = {
         {"outcome": "binary", "predictors": ["x"], "time_col": "t"},
         {"alpha": 0.2, "holdout_fraction": 0.25},
     ),
+    "prediction.native_cart": (
+        {"outcome": "binary", "predictors": ["x"], "time_col": "t"},
+        {"max_depth": 2, "min_samples_leaf": 2, "holdout_fraction": 0.25},
+    ),
     "quant.replay": (
         {"signal_time_col": "signal", "execution_time_col": "start", "end_time_col": "end",
          "return_columns": ["ret"], "weight_columns": ["weight"]},
@@ -79,6 +106,10 @@ CASES = {
         {"time_col": "t", "return_columns": ["ret"]},
         {"window": 4},
     ),
+    "quant.min_variance": (
+        {"time_col": "t", "return_columns": ["ret", "ret2"]},
+        {"window": 5, "end_period": 9, "shrinkage_bps": 600},
+    ),
 }
 
 
@@ -86,20 +117,28 @@ CASES = {
     ("time_series.correlogram", "time_series"),
     ("time_series.native_arima", "time_series"),
     ("time_series.native_sarima", "time_series"),
+    ("time_series.native_arimax", "time_series"),
+    ("time_series.native_sarimax", "time_series"),
+    ("time_series.native_var", "time_series"),
+    ("time_series.native_vecm", "time_series"),
+    ("time_series.markov_switching", "time_series"),
     ("time_series.holt_winters_additive", "time_series"),
     ("time_series.holt_winters_fit_alpha", "time_series"),
     ("time_series.native_volatility", "time_series"),
+    ("time_series.native_egarch", "time_series"),
     ("time_series.local_level", "time_series"),
     ("time_series.local_level_fit", "time_series"),
     ("prediction.native_ridge", "ridge"),
     ("prediction.native_elastic_net", "ridge"),
     ("prediction.native_logistic", "ridge"),
+    ("prediction.native_cart", "ridge"),
     ("quant.replay", "quant_replay"),
     ("quant.replay_tail_risk", "quant_replay"),
     ("quant.rolling_risk", "quant_replay"),
-], ids=["correlogram", "arima", "sarima", "holt_winters", "holt_winters_fit", "volatility",
-        "local_level", "local_level_fit", "ridge", "elastic_net", "logistic",
-        "quant_replay", "tail_risk", "rolling_risk"])
+    ("quant.min_variance", "quant_replay"),
+], ids=["correlogram", "arima", "sarima", "arimax", "sarimax", "var", "vecm", "markov", "holt_winters", "holt_winters_fit", "volatility", "egarch",
+        "local_level", "local_level_fit", "ridge", "elastic_net", "logistic", "cart",
+        "quant_replay", "tail_risk", "rolling_risk", "minimum_variance"])
 def native_case(request):
     operation_id, module = request.param
     native = Path(__file__).resolve().parents[1] / "native" / module
@@ -110,13 +149,31 @@ def native_case(request):
         "t": list(range(12)), "y": [i / 2 + i % 3 for i in range(12)],
         "x": [i + i % 2 for i in range(12)], "binary": [0, 1] * 6, "signal": list(range(-1, 11)),
         "start": list(range(12)), "end": list(range(1, 13)),
-        "ret": [0.01, -0.005] * 6, "weight": [0.4, 0.5] * 6,
+        "ret": [0.01, -0.005] * 6, "ret2": [0.005, 0.002, -0.009] * 4, "weight": [0.4, 0.5] * 6,
     })
     if operation_id == "time_series.native_sarima":
         values = [10., 20., 30., 40., 12., 17., 31., 38., 13., 20., 32., 39., 14.]
         frame = pd.DataFrame({"t": range(len(values)), "y": values})
     elif operation_id.startswith("time_series.holt_winters_"):
         frame["y"] += 0.15 * np.sin(0.7 * frame["t"])
+    elif operation_id in {"time_series.native_arimax", "time_series.native_sarimax", "time_series.native_var"}:
+        from tests.test_native_research_extensions import var_frame, xreg_frame
+
+        frame = var_frame() if operation_id == "time_series.native_var" else xreg_frame(operation_id == "time_series.native_sarimax")
+    elif operation_id == "time_series.native_vecm":
+        from tests.vecm_fixed_rank_reference import fixture
+
+        values = fixture(547)
+        frame = pd.DataFrame({"t": np.arange(len(values)), "a": values[:, 0], "b": values[:, 1]})
+    elif operation_id == "time_series.markov_switching":
+        from tests.test_native_markov import regime_frame
+
+        frame = regime_frame()
+    elif operation_id == "time_series.native_egarch":
+        from tests.test_native_egarch import CASES as EGARCH_CASES, synthetic
+
+        values = synthetic(EGARCH_CASES[0], rows=320)
+        frame = pd.DataFrame({"t": np.arange(len(values)), "y": values})
     elif operation_id == "time_series.native_volatility":
         rng = np.random.default_rng(401)
         innovations = rng.standard_normal(800)
@@ -339,6 +396,27 @@ def test_manual_confirmation_publishes_an_exact_download_and_agent_readable_line
         assert holdout["training_steps"] == 10
         assert holdout["metrics"]["naive_mae"] == 1
         assert holdout["metrics"]["mae"] == pytest.approx(1)
+    if operation_id in {"time_series.native_arimax", "time_series.native_sarimax"}:
+        assert saved["result"]["policy"]["future_regressors"] == "supplied_in_aligned_suffix"
+        assert saved["result"]["fit"]["n_observed"] == 100
+        assert saved["local_detail"]["forecast"]["time"] == [100, 101, 102, 103]
+        assert saved["result"]["parameters"]["exogenous"]["x"] == pytest.approx(2.5, abs=0.09)
+    if operation_id == "time_series.native_var":
+        assert saved["result"]["fit"]["n_effective"] == 98
+        assert saved["result"]["diagnostics"]["granger"]["df_num"] == 2
+        assert set(saved["local_detail"]["series_forecasts"]) == {"a", "b"}
+        assert len(saved["local_detail"]["forecast_covariance"]) == 5
+    if operation_id == "time_series.native_vecm":
+        assert saved["result"]["fit"]["rank"] == 1
+        assert saved["result"]["policy"]["rank_policy"] == "fixed_rank_one"
+        assert set(saved["local_detail"]["series_forecasts"]) == {"a", "b"}
+        assert len(saved["local_detail"]["forecast_covariance"]) == 5
+    if operation_id == "time_series.markov_switching":
+        forecast = saved["result"]["forecast"]["first"]
+        assert forecast["probability_low"] + forecast["probability_high"] == pytest.approx(1)
+        assert saved["result"]["fit"]["mean_low"] < saved["result"]["fit"]["mean_high"]
+        assert "trace" not in saved["result"]["fit"]
+        assert len(saved["local_detail"]["trace"]["filtered_low"]) == 360
     if operation_id == "time_series.holt_winters_fit_alpha":
         assert saved["result"]["estimation"]["training_steps"] == 9
         assert saved["local_detail"]["holdout_forecast"]["time"] == [9, 10, 11]
@@ -349,16 +427,28 @@ def test_manual_confirmation_publishes_an_exact_download_and_agent_readable_line
         assert saved["result"]["fit"]["n_observed"] == 780
         assert all(variance > 0 for variance in saved["local_detail"]["variance_forecast"]["variance"])
         assert "mean" not in saved["result"]["forecast"]["first"]
+    if operation_id == "time_series.native_egarch":
+        last = saved["result"]["forecast"]["last"]
+        assert saved["result"]["forecast"]["steps"] == 1
+        assert last["variance"] == pytest.approx(np.exp(last["log_variance"]))
     if operation_id == "prediction.native_logistic":
         assert saved["result"]["split"]["test_rows"] == 3
         assert 0 < saved["result"]["prevalence_baseline"]["probability"] < 1
         assert 0 <= saved["result"]["metrics"]["roc_auc"] <= 1
         assert "rmse" not in saved["result"]["metrics"]
+    if operation_id == "prediction.native_cart":
+        assert saved["result"]["model_structure"]["node_count"] == len(saved["local_detail"]["prediction_basis"]["nodes"])
+        assert saved["result"]["split"]["test_rows"] == 3
+        assert "coefficients" not in saved["result"]
     if operation_id == "quant.replay_tail_risk":
         assert saved["local_detail"]["tail_window"]["as_of_end_time"] == "9"
         assert saved["result"]["inputs"]["end_period"] == 9
         assert saved["result"]["metrics"]["expected_shortfall"] >= saved["result"]["metrics"]["value_at_risk"]
         assert saved["result"]["policy"]["annualized"] is False
+    if operation_id == "quant.min_variance":
+        assert sum(saved["result"]["allocation"].values()) == pytest.approx(1)
+        assert saved["local_detail"]["cutoff"]["last_period"] == 9
+        assert saved["result"]["metrics"]["normalized_kkt_residual"] <= 1e-9
     assert "rows" not in json.dumps(saved["result"].get("series", {}))
     assert "train_last_time" not in saved["result"].get("split", {})
     assert "origin_time" not in (saved["result"].get("holdout") or {})

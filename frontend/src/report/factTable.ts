@@ -150,7 +150,7 @@ const POST_ESTIMATION_FACT_LABELS: Record<string, string> = {
   "model.white_test": "White test",
 };
 
-type NativeReportFields = readonly (readonly [path: string, label: string])[];
+type NativeReportFields = readonly (readonly [path: string | string[], label: string])[];
 type NativeReportQualifiers = Readonly<Record<string, string | boolean>>;
 
 const PREDICTION_REPORT_FIELDS: NativeReportFields = [
@@ -171,6 +171,14 @@ const LOCAL_LEVEL_REPORT_FIELDS: NativeReportFields = [
 ];
 
 const HELD_OUT_QUALIFIERS = { evaluation: "held_out" };
+const CLASSIFICATION_REPORT_FIELDS: NativeReportFields = [
+  ["metrics:log_loss", "Holdout log loss"],
+  ["metrics:brier_score", "Holdout Brier score"],
+  ["metrics:roc_auc", "Holdout ROC AUC"],
+  ["metrics:accuracy", "Holdout accuracy at 0.5"],
+  ["prevalence_baseline:log_loss", "Training-prevalence baseline log loss"],
+  ["split:test_rows", "Holdout rows"],
+];
 
 const NATIVE_REPORT_FIELDS = new Map<string, {
   label: string;
@@ -184,15 +192,12 @@ const NATIVE_REPORT_FIELDS = new Map<string, {
     label: "Ridge prediction", fields: PREDICTION_REPORT_FIELDS, qualifiers: HELD_OUT_QUALIFIERS,
   }],
   ["prediction.native_logistic", {
-    label: "Logistic classification", qualifiers: HELD_OUT_QUALIFIERS,
-    fields: [
-      ["metrics:log_loss", "Holdout log loss"],
-      ["metrics:brier_score", "Holdout Brier score"],
-      ["metrics:roc_auc", "Holdout ROC AUC"],
-      ["metrics:accuracy", "Holdout accuracy at 0.5"],
-      ["prevalence_baseline:log_loss", "Training-prevalence baseline log loss"],
-      ["split:test_rows", "Holdout rows"],
-    ],
+    label: "Logistic classification", fields: CLASSIFICATION_REPORT_FIELDS, qualifiers: HELD_OUT_QUALIFIERS,
+  }],
+  ["prediction.native_cart", {
+    label: "Classification tree", qualifiers: HELD_OUT_QUALIFIERS,
+    fields: [...CLASSIFICATION_REPORT_FIELDS, ["model_structure:node_count", "Tree nodes"],
+      ["model_structure:root_predictor", "Root split predictor"]],
   }],
   ["time_series.correlogram", {
     label: "Correlogram", qualifiers: { scope: "descriptive" },
@@ -208,6 +213,36 @@ const NATIVE_REPORT_FIELDS = new Map<string, {
   }],
   ["time_series.native_sarima", {
     label: "Seasonal ARIMA forecast", fields: LOCAL_LEVEL_REPORT_FIELDS, qualifiers: { interval: "conditional_prediction" },
+  }],
+  ["time_series.native_arimax", {
+    label: "ARIMAX scenario forecast", fields: LOCAL_LEVEL_REPORT_FIELDS, qualifiers: { interval: "given_supplied_predictors" },
+  }],
+  ["time_series.native_sarimax", {
+    label: "SARIMAX scenario forecast", fields: LOCAL_LEVEL_REPORT_FIELDS, qualifiers: { interval: "given_supplied_predictors" },
+  }],
+  ["time_series.native_var", {
+    label: "Vector autoregression", qualifiers: { interval: "conditional_marginal_prediction" },
+    fields: [
+      ["fit:n_effective", "Fitted periods"], ["policy:lag_order", "VAR lag order"],
+      ["forecast:steps", "Forecast periods"], ["fit:stability", "Stability assessment"],
+      ["diagnostics:granger:f_statistic", "Granger conditional F statistic"],
+      ["diagnostics:granger:p_value", "Granger conditional p-value"],
+    ],
+  }],
+  ["time_series.native_vecm", {
+    label: "Rank-one VECM", qualifiers: { interval: "conditional_marginal_prediction", rank: "fixed_one" },
+    fields: [
+      ["fit:n_effective", "Fitted periods"], ["fit:rank", "Declared rank"], ["policy:difference_lags", "Lagged differences"],
+      ["forecast:steps", "Forecast periods"], ["fit:normalized_series", "Normalized level series"],
+    ],
+  }],
+  ["time_series.markov_switching", {
+    label: "Markov switching mean", qualifiers: { interval: "conditional_mixture_prediction" },
+    fields: [...LOCAL_LEVEL_REPORT_FIELDS,
+      ["fit:mean_low", "Lower-regime mean"], ["fit:mean_high", "Higher-regime mean"],
+      ["forecast:last:probability_low", "Lower-regime probability at horizon"],
+      ["forecast:last:probability_high", "Higher-regime probability at horizon"],
+    ],
   }],
   ["time_series.holt_winters_additive", {
     label: "Additive Holt-Winters forecast", qualifiers: { interval: "conditional_prediction" },
@@ -226,6 +261,14 @@ const NATIVE_REPORT_FIELDS = new Map<string, {
       ["fit:persistence", "Estimated variance persistence"],
       ["holdout:metrics:mean_gaussian_loss", "Holdout mean Gaussian loss"],
       ["holdout:metrics:variance_mae", "Holdout variance MAE versus squared innovations"],
+    ],
+  }],
+  ["time_series.native_egarch", {
+    label: "EGARCH one-step variance", qualifiers: { quantity: "conditional_variance", units: "squared_input" },
+    fields: [
+      ["forecast:last:variance", "Next conditional variance"], ["forecast:last:log_variance", "Next log variance"],
+      ["parameters:gamma", "Signed innovation coefficient"], ["parameters:beta", "Log variance persistence"],
+      ["holdout:metrics:mean_gaussian_loss", "Holdout mean Gaussian loss"],
     ],
   }],
   ["time_series.local_level", { label: "Local-level forecast", fields: LOCAL_LEVEL_REPORT_FIELDS }],
@@ -263,12 +306,42 @@ const NATIVE_REPORT_FIELDS = new Map<string, {
       ["policy:units:volatility", "Volatility units"],
     ],
   }],
+  ["quant.min_variance", {
+    label: "Historical minimum variance", qualifiers: { frequency: "per_observation", annualized: false },
+    fields: [
+      ["metrics:sample_variance", "Portfolio sample variance"],
+      ["metrics:objective_variance", "Regularized objective variance"],
+      ["metrics:sample_rank", "Sample covariance rank"],
+      ["inputs:shrinkage_bps", "Shrinkage (basis points)"], ["inputs:end_period", "Last completed period"],
+    ],
+  }],
 ]);
 
 function nativeReportDefinition(entry: PostEstimationResult) {
-  return entry.artifact_type === "workflow_capability_result"
-    ? NATIVE_REPORT_FIELDS.get(entry.operation_id)
-    : undefined;
+  if (entry.artifact_type !== "workflow_capability_result") return undefined;
+  const definition = NATIVE_REPORT_FIELDS.get(entry.operation_id);
+  if (!definition) return undefined;
+  const extra: Array<NativeReportFields[number]> = [];
+  if (entry.operation_id === "time_series.native_var" || entry.operation_id === "time_series.native_vecm") {
+    for (let i = 0; i < 8; i += 1) {
+      const base = ["forecast", "last_by_series", String(i)];
+      const name = valueAt(entry.result, [...base, "series"]);
+      if (typeof name === "string") {
+        extra.push([[...base, "mean"], `${name} forecast mean at horizon`],
+          [[...base, "lower"], `${name} marginal interval lower bound`],
+          [[...base, "upper"], `${name} marginal interval upper bound`]);
+      }
+    }
+  }
+  if (entry.operation_id === "quant.min_variance") {
+    const allocation = valueAt(entry.result, ["allocation"]);
+    if (allocation && typeof allocation === "object" && !Array.isArray(allocation)) {
+      for (const asset of Object.keys(allocation).slice(0, 32)) {
+        extra.push([["allocation", asset], `${asset} portfolio weight`]);
+      }
+    }
+  }
+  return extra.length ? { ...definition, fields: [...definition.fields, ...extra] } : definition;
 }
 
 function workflowProviderId(entry: PostEstimationResult): string | undefined {
@@ -344,13 +417,14 @@ export function buildPostEstimationFacts(
   results: PostEstimationResult[],
   startAt = 0,
 ): CitableFact[] {
-  const legacy = results.filter((entry) => !nativeReportDefinition(entry));
-  const native = results.flatMap((entry) => {
-    const definition = nativeReportDefinition(entry);
+  const definitions = results.map(entry => ({ entry, definition: nativeReportDefinition(entry) }));
+  const legacy = definitions.filter(({ definition }) => !definition).map(({ entry }) => entry);
+  const native = definitions.flatMap(({ entry, definition }) => {
     if (!definition) return [];
     const findings = definition.fields.flatMap(([path, label]) => {
-      const value = valueAt(entry.result, path.split(":"));
-      return isAtomicFact(value) ? [{ entry, definition, path, label, value }] : [];
+      const parts = typeof path === "string" ? path.split(":") : path;
+      const value = valueAt(entry.result, parts);
+      return isAtomicFact(value) ? [{ entry, definition, path: parts.join(":"), label, value }] : [];
     });
     return [findings];
   });

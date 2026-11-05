@@ -11,23 +11,23 @@ const MAX_ORDINARY_ORDER: usize = 3;
 const MAX_PERIOD: usize = 12;
 const MAX_LAG: usize = MAX_ORDINARY_ORDER + MAX_PERIOD;
 const MAX_INTEGRATION: usize = MAX_DIFFERENCE + MAX_PERIOD;
-const MAX_SEASONAL_STATE: usize = 28;
+pub(super) const MAX_SEASONAL_STATE: usize = 28;
 const MAX_SEASONAL_OBSERVATIONS: usize = 2_000;
 const MAX_SEASONAL_DYNAMICS: usize = 4;
 
 #[derive(Clone, Copy)]
-struct Order {
-    p: usize,
-    d: usize,
-    q: usize,
-    seasonal_ar: usize,
-    seasonal_difference: usize,
-    seasonal_ma: usize,
-    period: usize,
+pub(super) struct Order {
+    pub(super) p: usize,
+    pub(super) d: usize,
+    pub(super) q: usize,
+    pub(super) seasonal_ar: usize,
+    pub(super) seasonal_difference: usize,
+    pub(super) seasonal_ma: usize,
+    pub(super) period: usize,
 }
 
 impl Order {
-    const fn new(
+    pub(super) const fn new(
         [p, d, q]: [usize; 3],
         [seasonal_ar, seasonal_difference, seasonal_ma, period]: [usize; 4],
     ) -> Self {
@@ -42,7 +42,7 @@ impl Order {
         }
     }
 
-    fn dimensions(self) -> usize {
+    pub(super) fn dimensions(self) -> usize {
         self.p + self.q + self.seasonal_ar + self.seasonal_ma
     }
 
@@ -58,11 +58,11 @@ impl Order {
         self.q + self.seasonal_ma * self.period
     }
 
-    fn width(self) -> usize {
+    pub(super) fn width(self) -> usize {
         self.integration() + self.ar_lags().max(self.ma_lags() + 1)
     }
 
-    fn supported(self, count: usize, trend: Trend) -> bool {
+    pub(super) fn supported(self, count: usize, trend: Trend) -> bool {
         self.p <= MAX_ORDINARY_ORDER
             && self.q <= MAX_ORDINARY_ORDER
             && self.d <= MAX_DIFFERENCE
@@ -96,7 +96,7 @@ impl Order {
         difference
     }
 
-    fn starts(self) -> ([[f64; MAX_DYNAMICS]; 3], usize) {
+    pub(super) fn starts(self) -> ([[f64; MAX_DYNAMICS]; 3], usize) {
         let mut starts = [[0.0; MAX_DYNAMICS]; 3];
         if self.q + self.seasonal_ma == 0 {
             return (starts, 1);
@@ -137,15 +137,15 @@ fn expand_factor(
     expanded
 }
 
-struct Factors {
-    ar: Coefficients,
-    ma: Coefficients,
-    seasonal_ar: f64,
-    seasonal_ma: f64,
+pub(super) struct Factors {
+    pub(super) ar: Coefficients,
+    pub(super) ma: Coefficients,
+    pub(super) seasonal_ar: f64,
+    pub(super) seasonal_ma: f64,
 }
 
 impl Factors {
-    fn new(point: &optimizer::Coordinates, order: Order) -> Self {
+    pub(super) fn new(point: &optimizer::Coordinates, order: Order) -> Self {
         let (ar, ma) = optimizer::dynamics(point, order.p, order.q);
         let next = order.p + order.q;
         let seasonal_ar = if order.seasonal_ar > 0 {
@@ -166,7 +166,7 @@ impl Factors {
         }
     }
 
-    fn system(&self, order: Order) -> StateSpace<MAX_SEASONAL_STATE> {
+    pub(super) fn system(&self, order: Order) -> StateSpace<MAX_SEASONAL_STATE> {
         let expanded_ar = expand_factor(&self.ar[..order.p], self.seasonal_ar, order.period, -1.0);
         let expanded_ma = expand_factor(&self.ma[..order.q], self.seasonal_ma, order.period, 1.0);
         let ar = &expanded_ar[..order.ar_lags()];
@@ -221,6 +221,25 @@ struct SeasonalFit {
     seasonal_ma: f64,
 }
 
+pub(super) fn prepare_sample(
+    values: &[f64],
+    order: Order,
+    trend: Trend,
+    check: CancellationCheck,
+) -> Result<Sample, Failure> {
+    checkpoint(check)?;
+    let integration = order.integration();
+    if order.seasonal_difference > 0 {
+        validate_anchors(values, integration)?;
+    }
+    let dimensions = order.dimensions();
+    let sample = Sample::new(values, dimensions, integration, trend, check)?;
+    if order.seasonal_ar + order.seasonal_ma > 0 {
+        validate_phases(&sample, order.period)?;
+    }
+    Ok(sample)
+}
+
 fn fit_seasonal(
     values: &[f64],
     order: Order,
@@ -234,16 +253,8 @@ fn fit_seasonal(
     if !(1..=MAX_HORIZON).contains(&horizon) {
         return Err(Failure::Input(usize::MAX));
     }
-    checkpoint(check)?;
-    let integration = order.integration();
-    if order.seasonal_difference > 0 {
-        validate_anchors(values, integration)?;
-    }
     let dimensions = order.dimensions();
-    let sample = Sample::new(values, dimensions, integration, trend, check)?;
-    if order.seasonal_ar + order.seasonal_ma > 0 {
-        validate_phases(&sample, order.period)?;
-    }
+    let sample = prepare_sample(values, order, trend, check)?;
     let (point, iterations) = if dimensions == 0 {
         ([0.0; MAX_DYNAMICS], 0)
     } else {
