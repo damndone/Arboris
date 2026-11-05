@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useLineage } from "../lineage/LineageContext";
+import { ReportPreviewSelectionProvider } from "../lineage/api/reportPreviewSelection";
 import { useGraphKeyboard } from "../lineage/hooks/useGraphKeyboard";
 import { DetailDrawer } from "../lineage/detail/DetailDrawer";
 import { DetailDrawerTabs } from "../lineage/detail/DetailDrawerTabs";
@@ -712,21 +713,23 @@ export function WorkbenchShell({
   );
 
   return (
+    <ReportPreviewSelectionProvider key={projectRoot}>
       <AgentNavigationContext.Provider value={openAgentNavigation}>
         <AgentSurfaceProvider projectRoot={projectRoot} runId={runId}>
-        <WorkbenchWorkspace
-          runId={runId}
-          projectRoot={projectRoot}
-          stageTabs={stageTabs}
-          stagePanelKind={reportReviewTabActive && reportReviewLayout === "docked" ? "report-review" : nodePanelTabActive ? "node" : null}
-          stagePanel={reportReviewTabActive && reportReviewLayout === "docked" ? reportReviewPanel : nodePanelTabActive ? nodePanelContent : null}
-          reportFocusRequest={reportFocusRequest}
-          newAnalysis={onOpenGenesisWizard ? { label: hasGenesisDraft ? "Resume new analysis" : "New analysis", open: onOpenGenesisWizard } : undefined}
-          onOpenSettings={onOpenSettings}
-          overlays={overlays}
-        />
+          <WorkbenchWorkspace
+            runId={runId}
+            projectRoot={projectRoot}
+            stageTabs={stageTabs}
+            stagePanelKind={reportReviewTabActive && reportReviewLayout === "docked" ? "report-review" : nodePanelTabActive ? "node" : null}
+            stagePanel={reportReviewTabActive && reportReviewLayout === "docked" ? reportReviewPanel : nodePanelTabActive ? nodePanelContent : null}
+            reportFocusRequest={reportFocusRequest}
+            newAnalysis={onOpenGenesisWizard ? { label: hasGenesisDraft ? "Resume new analysis" : "New analysis", open: onOpenGenesisWizard } : undefined}
+            onOpenSettings={onOpenSettings}
+            overlays={overlays}
+          />
         </AgentSurfaceProvider>
       </AgentNavigationContext.Provider>
-    );
+    </ReportPreviewSelectionProvider>
+  );
 }
 

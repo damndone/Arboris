@@ -219,6 +219,7 @@ def build_headset(
     family: Family,
     *,
     annotate: Optional[Callable[..., None]] = None,
+    include_card_previews: bool = True,
 ) -> dict[str, Any]:
     """Build the head-set union DAG for `family`. `annotate` (optional) is applied to
     each NodeView as `annotate(view, manifest, form)` with the manifest + run_inputs.form
@@ -264,7 +265,7 @@ def build_headset(
         card_previews = build_card_previews(
             runs_dir / run_id, graph, manifest, inputs,
             [nid for nid, key in keymap.items() if key not in nodes],
-        )
+        ) if include_card_previews else {}
         # Only well-formed provenance is served (older runs also used the key
         # for dataset bridges and context-less Agent reruns).
         rerun_from = run_rerun_from(inputs)

@@ -7265,6 +7265,7 @@ export interface components {
             detail?: string;
             /** Lines */
             lines: string[];
+            report?: components["schemas"]["GraphReportPreview"];
             /** Title */
             title: string;
         };
@@ -7335,6 +7336,47 @@ export interface components {
             trust: components["schemas"]["Trust"];
             /** Trust Reason */
             trust_reason: string | null;
+        };
+        /** GraphReportCoefficient */
+        GraphReportCoefficient: {
+            /** Estimate */
+            estimate: number | null;
+            /** Interval Unavailable */
+            interval_unavailable?: string;
+            /** Intervals */
+            intervals: components["schemas"]["GraphReportInterval"][];
+            /** Label */
+            label: string;
+            /** P Value */
+            p_value: number | null;
+            saved_interval: components["schemas"]["GraphReportInterval"] | null;
+            /** Term */
+            term: string;
+        };
+        /** GraphReportInterval */
+        GraphReportInterval: {
+            /** Level */
+            level: number | null;
+            /** Lower */
+            lower: number;
+            /** Upper */
+            upper: number;
+        };
+        /** GraphReportPreview */
+        GraphReportPreview: {
+            /** Coefficients */
+            coefficients: components["schemas"]["GraphReportCoefficient"][];
+            /** Default Term */
+            default_term: string | null;
+            /** Df */
+            df?: number;
+            /**
+             * Distribution
+             * @enum {string}
+             */
+            distribution?: "t" | "z";
+            /** Model Id */
+            model_id: string;
         };
         /** GraphStats */
         GraphStats: {

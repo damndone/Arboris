@@ -45,12 +45,37 @@ GraphNodeView = view_of(
 )
 
 
+class GraphReportInterval(TypedDict):
+    level: float | None
+    lower: float
+    upper: float
+
+
+class GraphReportCoefficient(TypedDict):
+    term: str
+    label: str
+    estimate: float | None
+    p_value: float | None
+    saved_interval: GraphReportInterval | None
+    intervals: list[GraphReportInterval]
+    interval_unavailable: NotRequired[str]
+
+
+class GraphReportPreview(TypedDict):
+    model_id: str
+    default_term: str | None
+    coefficients: list[GraphReportCoefficient]
+    distribution: NotRequired[Literal["t", "z"]]
+    df: NotRequired[float]
+
+
 class GraphCardPreview(TypedDict):
     """Compact visual summary from the node's owning run."""
 
     title: str
     lines: list[str]
     detail: NotRequired[str]
+    report: NotRequired[GraphReportPreview]
 
 
 class ForestNodeView(GraphNodeView):  # type: ignore[valid-type,misc]
