@@ -249,7 +249,8 @@ def test_many_workflows_on_one_run_do_not_break_the_next_one(tmp_path: Path) -> 
     assert len(latest) == MAX_PROJECTED_POST_ESTIMATION_RESULTS
 
 
-def test_identical_rows_are_kept_as_observations(tmp_path: Path) -> None:
+@pytest.mark.parametrize("with_duplicates", [True, False], ids=["duplicates", "distinct"])
+def test_identical_rows_are_kept_as_observations(tmp_path: Path, monkeypatch, with_duplicates: bool) -> None:
     """Found live: a women-only subset with three columns had 24 distinct
     combinations among 176 respondents; the run dropped 152 of them as
     'duplicates' and refused the logit for too small a sample."""
@@ -261,6 +262,18 @@ def test_identical_rows_are_kept_as_observations(tmp_path: Path) -> None:
 
     rng = np.random.default_rng(9)
     frame = pd.DataFrame({"union": rng.binomial(1, 0.3, 176), "education": rng.integers(9, 21, 176), "female": 1})
+    if not with_duplicates:
+        frame["respondent_id"] = np.arange(len(frame))
+    expected_duplicates = int(frame.duplicated().sum())
+    duplicated = pd.DataFrame.duplicated
+    scanned = []
+
+    def count_duplicate_scan(data, *args, **kwargs):
+        if len(data) == len(frame) and tuple(data.columns) == tuple(frame.columns):
+            scanned.append(id(data))
+        return duplicated(data, *args, **kwargs)
+
+    monkeypatch.setattr(pd.DataFrame, "duplicated", count_duplicate_scan)
     source = tmp_path / "women.csv"
     frame.to_csv(source, index=False)
     root = create_project(tmp_path, "p").root
@@ -270,7 +283,13 @@ def test_identical_rows_are_kept_as_observations(tmp_path: Path) -> None:
     [result] = [item for item in analysis_ledger_read_models(run_root)]
     assert result["nobs"] == 176
     issues = json.loads((run_root / "errors.json").read_text())["issues"]
-    assert any(issue["code"] == "DUPLICATE_ROWS_KEPT" for issue in issues)
+    duplicate_issues = [issue["evidence"] for issue in issues if issue["code"] == "DUPLICATE_ROWS_KEPT"]
+    actions = json.loads((run_root / "processed" / "cleaning_actions.json").read_text())["actions"]
+    duplicate_actions = [action for action in actions if action["action"] == "duplicate_rows_found"]
+    assert duplicate_issues == ([{"rows": expected_duplicates}] if with_duplicates else [])
+    assert duplicate_actions == ([{"action": "duplicate_rows_found", "rows": expected_duplicates, "kept": True}]
+                                 if with_duplicates else [])
+    assert len(scanned) == 1, f"{len(scanned)} duplicate scans on {len(set(scanned))} frames"
 
 
 def analysis_ledger_read_models(run_root: Path) -> list[dict]:
