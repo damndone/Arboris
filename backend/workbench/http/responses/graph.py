@@ -45,6 +45,14 @@ GraphNodeView = view_of(
 )
 
 
+class GraphCardPreview(TypedDict):
+    """Compact visual summary from the node's owning run."""
+
+    title: str
+    lines: list[str]
+    detail: NotRequired[str]
+
+
 class ForestNodeView(GraphNodeView):  # type: ignore[valid-type,misc]
     """A head-set or forest node: one per content key across the runs that share it."""
 
@@ -52,6 +60,7 @@ class ForestNodeView(GraphNodeView):  # type: ignore[valid-type,misc]
     cas_ref: CasRef | None
     runs: list[str]
     presentation_created_at: str
+    card_preview: NotRequired[GraphCardPreview]
     produced_by_rerun_request_id: NotRequired[str]
     # Node-level provenance: the source this node was rerun from, or, when
     # runs sharing the node disagree, every record (and no source).

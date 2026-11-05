@@ -77,6 +77,9 @@ export function BasicInfoSection({ node }: { node: GraphViewNode }) {
           value={formatCreated(node.createdAt)}
           testid="created"
         />
+        {node.cardPreview?.detail && (
+          <KV label="Details" value={node.cardPreview.detail} testid="card-details" />
+        )}
       </dl>
     </section>
   );
@@ -104,7 +107,7 @@ function KV({
       </dt>
       <dd
         data-testid={`basic-info-${testid}`}
-        style={{ margin: 0, color: "var(--label)" }}
+        style={{ margin: 0, color: "var(--label)", overflowWrap: "anywhere", whiteSpace: "pre-line" }}
       >
         {value}
       </dd>

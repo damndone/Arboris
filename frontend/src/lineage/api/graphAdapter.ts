@@ -273,6 +273,7 @@ function adaptHeadSetNodeWithRunProvenance(
     title: displayTitle(raw, stage, isTerminal),
     subtitle: stage !== "unknown" ? `${stage} · ${raw.kind}` : undefined,
     summary: raw.summary ?? undefined,
+    cardPreview: raw.card_preview,
     parentStageId: raw.parent_stage_id ?? null,
     trust: normalizeTrust(raw.trust as BackendTrust),
     trustReason: raw.trust_reason ?? undefined,

@@ -130,6 +130,19 @@ function renderWithRerun(node: GraphViewNode, submitRerun = vi.fn().mockResolved
 }
 
 describe("OperationSection (editable)", () => {
+  it("disables preview when a role selection is restored to the same ordered values", () => {
+    const { submitRerun } = renderWithRerun({ ...modelNode(), editableSchema: [{
+      kind: "columns", key: "iv_endog", label: "Endogenous", options: ["d0", "d30"], value: ["d0", "d30"],
+    }] });
+    const preview = screen.getByRole("button", { name: "Preview changes" });
+    const last = screen.getByRole("checkbox", { name: "d30" });
+    expect(preview).toBeDisabled();
+    fireEvent.click(last);
+    expect(preview).toBeEnabled();
+    fireEvent.click(last);
+    expect(preview).toBeDisabled();
+    expect(submitRerun).not.toHaveBeenCalled();
+  });
   it("wraps long child identifiers and original issues without clipping their text", () => {
     const runId = "child_" + "r".repeat(500), issue = "WORKFLOW_FAILED: " + "e".repeat(1000);
     resolvedContextMock.current = {ok: true, context: makeContext()};

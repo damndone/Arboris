@@ -159,6 +159,7 @@ export function GraphNode({ data }: GraphNodeProps) {
     groupId,
     onToggleGroup,
   } = data;
+  const { cardPreview } = node;
   const badge = badgeFor(node);
   const colorVar = stageColorVar(node.stage);
   const isSelected = state === "selected";
@@ -279,16 +280,29 @@ export function GraphNode({ data }: GraphNodeProps) {
             </span>
           )}
         </div>
-        <div className="ln-graph-node__title">{node.title}</div>
+        <div
+          className="ln-graph-node__title"
+          title={cardPreview ? [cardPreview.title, cardPreview.detail].filter(Boolean).join("\n") : undefined}
+        >
+          {cardPreview?.title ?? node.title}
+        </div>
         {(() => {
           const id = forestModelIdentity(node);
           return id ? (
-            <div className="ln-graph-node__meta" data-testid="node-model-badge">
+            <div className="ln-graph-node__meta nodrag nopan" data-testid="node-model-badge">
               <ModelNodeBadge runId={id.runId} nodeHash={id.nodeHash} role={id.role} />
             </div>
           ) : null;
         })()}
-        {node.summary && (
+        {cardPreview ? (
+          <div data-testid="node-summary">
+            {cardPreview.lines.map((line, index) => (
+              <div className="ln-graph-node__meta ln-graph-node__preview-line" title={line} key={index}>
+                {line}
+              </div>
+            ))}
+          </div>
+        ) : node.summary && (
           <div className="ln-graph-node__meta" data-testid="node-summary">
             {node.summary}
           </div>

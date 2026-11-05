@@ -7153,6 +7153,7 @@ export interface components {
             artifacts?: components["schemas"]["NodeArtifact"][];
             /** Branch Id */
             branch_id: string;
+            card_preview?: components["schemas"]["GraphCardPreview"];
             cas_ref: components["schemas"]["CasRef"] | null;
             /** Created At */
             created_at: string;
@@ -7254,6 +7255,18 @@ export interface components {
             head_node_ids: string[];
             /** Id */
             id: string;
+        };
+        /**
+         * GraphCardPreview
+         * @description Compact visual summary from the node's owning run.
+         */
+        GraphCardPreview: {
+            /** Detail */
+            detail?: string;
+            /** Lines */
+            lines: string[];
+            /** Title */
+            title: string;
         };
         /** GraphEdgeView */
         GraphEdgeView: {

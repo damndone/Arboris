@@ -6,6 +6,11 @@
 .op-form[hidden] { display: none; }
 .op-form > button { align-self: flex-start; }
 .op-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: var(--space-3); }
+.op-fields:has(> .op-field--iv-endog) {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+}
+/* Start the IV role pair on its own row when the form has two columns. */
+.op-field--iv-endog { grid-column: 1; }
 .op-field, .op-fields > label { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; color: var(--label-secondary); font-size: var(--text-small); }
 .op-field__label { color: var(--label-secondary); font-size: var(--text-small); }
 .op-note { margin: 0; color: var(--label-secondary); font-size: var(--text-small); }

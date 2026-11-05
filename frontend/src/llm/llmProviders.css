@@ -7,8 +7,8 @@
 }
 
 .llm-provider-card[data-active="true"] {
-  border-color: color-mix(in srgb, var(--tint) 35%, var(--separator));
-  background: var(--tint-bg);
+  border-color: color-mix(in srgb, var(--status-holds-fg) 35%, var(--separator));
+  background: var(--status-holds-bg);
 }
 
 .llm-provider-status {
@@ -21,7 +21,7 @@
 
 .llm-provider-card[data-active="true"] .llm-provider-status {
   background: var(--bg-card);
-  color: var(--tint-label);
+  color: var(--status-holds-fg);
   font-weight: 600;
 }
 

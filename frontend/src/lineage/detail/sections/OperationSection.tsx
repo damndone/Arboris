@@ -26,6 +26,7 @@ import type { NodeOperationContextV1 } from "../../api/nodeOperationContext";
 import {
   buildManualRerunPatch,
   buildManualRerunPatchId,
+  normalizeForCompare,
   type ManualRerunPatch,
 } from "./manualRerunPatch";
 import "./operationForms.css";
@@ -82,15 +83,8 @@ function EditableOperation({
   const observing = Boolean(rerun.receipt && ["submitted", "running", "queued", "cancelling", "indexing"].includes(rerun.receipt.status));
   const unsuccessful = receipt && ["failed", "blocked", "cancelled", "interrupted", "partial", "unconfirmed"].includes(receipt.status);
 
-  const overrides = useMemo(() => {
-    const diff: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(values)) {
-      if (value !== initial[key]) diff[key] = value;
-    }
-    return diff;
-  }, [values, initial]);
-
-  const dirty = Object.keys(overrides).length > 0;
+  const dirty = Object.entries(values).some(([key, value]) => value !== initial[key] &&
+    normalizeForCompare(value) !== normalizeForCompare(initial[key]));
   const validationErrors = schema.flatMap(control => controlErrors({...control, value: values[control.key]}));
 
   const onChange = (key: string, value: unknown) => {
@@ -139,7 +133,7 @@ function EditableOperation({
   const row = (control: EditableControl) => (
     <div
       key={control.key}
-      className="op-field"
+      className={control.key === "iv_endog" ? "op-field op-field--iv-endog" : "op-field"}
       data-testid={`operation-control-${control.key}`}
       title={control.key === "x" ? "Uncheck a regressor to drop it. To add a column, go back to the analysis setup." : undefined}
     >
