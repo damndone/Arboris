@@ -110,10 +110,20 @@
 
 **实际引擎来源。** 模型、表格和旧结果页共用紧凑notice；公共结果与Agent只投影该模型持久化的requested/used/reason/bit标准/build identity，不根据当前库或另一个模型猜测。旧无记录结果不补造。后端20pass、前端相关44pass及notice最终4pass；实际notice高37.109px、宽615/scroll615，无横向溢出。这里SHA是build identity，不错误称为单个binary SHA。
 
-**真实浏览器重跑。** 96行、双内生/三工具原始fixture通过手动fast创建、保存重开、切回reference和不支持设定拒绝；`20261104_185225_834148_bbbd02c9`实际用了Rust。浏览器另发现IV旧JSON列角色未回填，已合并HTTP到原服务helper，37红绿角色案例及相关94pass；d1/d2和z1/z2/z3实际勾选恢复。手动异步提交不再写completed，沿原单一pending watcher，仅completed且已索引才聚焦；失败/未知回执留原编辑区和child链接，91项前端测试通过；独立审查再修迟到POST和manual/draft观察所有权覆盖，新增8红转绿、受影响21pass（58未选），最终tsc exit0。两个原错误容器保留长原文并允许换行，独立差异复查无具体阻断。真实`hac`重跑暴露旧库别名错误，失败`20261104_192302_461014_4c1592ab`原样保留并在界面显示`WORKFLOW_FAILED: 'hac'`；涉及受保护核心的一行修复仍待精确许可。另一次unadjusted重跑`20261104_194644_943079_9320aadf`成功后才聚焦，实际引擎为arboris-engine。截图及受控产物在`local/fast-engine-ui-admission-review-20261104/`，未调用LLM。
+**真实浏览器重跑。** 96行、双内生/三工具原始fixture通过手动fast创建、保存重开、切回reference和不支持设定拒绝；`20261104_185225_834148_bbbd02c9`实际用了Rust。浏览器另发现IV旧JSON列角色未回填，已合并HTTP到原服务helper，37红绿角色案例及相关94pass；d1/d2和z1/z2/z3实际勾选恢复。手动异步提交不再写completed，沿原单一pending watcher，仅completed且已索引才聚焦；失败/未知回执留原编辑区和child链接，91项前端测试通过；独立审查再修迟到POST和manual/draft观察所有权覆盖，新增8红转绿、受影响21pass（58未选），最终tsc exit0。两个原错误容器保留长原文并允许换行，独立差异复查无具体阻断。真实`hac`重跑暴露旧库别名错误，失败`20261104_192302_461014_4c1592ab`原样保留并在界面显示`WORKFLOW_FAILED: 'hac'`；该时点尚待核心保护例外；后续获批闭环见末节。另一次unadjusted重跑`20261104_194644_943079_9320aadf`成功后才聚焦，实际引擎为arboris-engine。截图及受控产物在`local/fast-engine-ui-admission-review-20261104/`，未调用LLM。
 
 **新增独立Stata历史实值对照。** 用原650行CSV与原Stata18 do/log/TSV，核SHA、样本/常数/工具/HC0及非small定义后，当前fast系数、完整4×4协方差、SE/z/p/联合Wald按既定规则4项通过。不是本机新执行Stata，也不扩展为HAC等验证。原JSON sidecar SHA与历史manifest不符，原归档也不符，原因未知；该sidecar标`integrity_failed_unused`，未修清单/旧证据。详见`local/fast-engine-stata-archive-review-20261104/review.json`及正式GAP。
 
 **RSS诊断仍不等于验收。** 一次正常reference运行仅新增外部/线程20ms OS记账采样，不改allocator/GC/产品。RSS 3,338,600,448B、physical footprint生命周期峰3,348,204,904B；worker压缩峰391,528,448B。parent371/worker199样本，无API错误；不同指标并非可相加关系，压缩存在也不足以解释跨运行RSS噪声。保留原5% RSS FAIL，不换指标放行。57文件记账归档，仅清本次active；记录`local/reference-memory-diagnostic-20261104/observed/`，标not_acceptance。
 
 本批标准组第二次集中检查为2790pass/0fail/3skip、36warnings、159.99秒（`local/native-entry-standard-20261104.log`），其后只跑上述变更的针对性delta；不能将其改写成“最新整版full tests全绿”。最终前端tsc exit0，记录`local/native-manual-owner-tsc-20261104.log`。无实模/留出集/M5/full gate/发版。
+
+## 2026-11-04（America/New_York）：获批HAC别名修复闭环
+
+用户精确批准`panel_iv.py` IV入口一行`hac → kernel`；实际受保护差异只这一行，与先前候选patch完全相同，after SHA `3665141a9d7dd3c96b43085c14017f3d80700b4090ed0c43ee6d6eef0f60e644`。它选择既有linearmodels kernel协方差，带宽/核/有限样本设置不改，不新增Rust/HAC算法或适用性认证。4项真实回归先红后绿；连同原默认/不覆盖路径7pass。以保存的SHA固定旧源码对真实新源码，400/650行两份原始fixture的完整coef/cov/SE/t/p/CI/第一阶段/检验与样本、残差向量等12项逐位比较全部通过，默认、robust、unadjusted不变。证据`local/fast-engine-hac-alias-review-20261104/actual_evidence.json`。
+
+真实96行HAC重跑`20261105_014826_731949_9ae90c0e`完成，原请求仍记录hac、实际kernel记录kernel；fast请求沿原具名reference分流，界面显示实际reference及原因。旧失败`20261104_192302_461014_4c1592ab`保留，errors.json SHA仍`0541d0ebc31395cd0e993042e06d6122f65478609e9c184cccf9bf7e30d78a99`。这不是LLM/付费模型回退，没有Provider调用。
+
+界面验收另发现导出builder把IV的这两个同义名误报为实际核不一致。通过正式CLI只扩充非保护`script_export/builder.py`路径，保护/allow列表不变；仅为IV接受kernel名称并转为脚本词汇hac，真正robust/kernel不一致、其他family和所有owner/source/kernel约束继续拒绝。2单元+1真实工作流红测复现后修正；受影响的HAC/准入/渲染50pass，执行来源/固有协方差/谱系导出回归63pass，独立差异复查无阻断。没有改三语言exporter能力：IV/HAC原生再估计仍未验证，`require_native=True`在Python/R/Stata均NOT_FULLY_NATIVE；浏览器实际Stata导出也明确拒绝，没有下载或以保存结果冒充原生复现。
+
+提交前集中标准2790pass/0fail/3skip、36warnings、163.11秒（`standard.log`）。原保护边界以外没有其他数值核变更，无前端改动/tsc重复、性能A-B重跑、实模/留出/M5/full gate；原性能噪声FAIL不追认。浏览器/源/旧失败及模型SHA记录`actual-ui-evidence.json`，截图`hac-fixed-result.png`、`hac-native-export-refused.png`；均位于上述local证据目录。

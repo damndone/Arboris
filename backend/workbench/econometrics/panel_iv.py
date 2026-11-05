@@ -239,6 +239,7 @@ def run_iv_2sls(
     estimation_engine: str = "reference",
 ) -> tuple[dict[str, Any], Any]:
     from ..estimation_engine import FAST, FAST_ENGINE_NAME, normalize_engine_choice
+    covariance = "kernel" if covariance == "hac" else covariance
 
     if not endog or not instruments:
         raise ValueError(
