@@ -54,7 +54,7 @@ def numerical_fields(fitted):
             out[attr], out[f"{attr}.df"] = float(test.stat), float(test.df)
     if fitted.cov_type == "unadjusted":
         test = fitted.wu_hausman()
-        key = "wu_hausman_excluded_projection"
+        key = "wu_hausman_control_function"
         out[key], out[f"{key}.df"], out[f"{key}.df_denom"] = float(test.stat), float(test.df), float(test.df_denom)
     return out
 
@@ -192,7 +192,7 @@ def test_native_covariance_statistics_df_and_tail_probabilities_match_r(shape, c
         if key in case[covariance]:
             assert_probability(getattr(fitted, key).pval, case[covariance][key]["pval"])
     if covariance == "unadjusted":
-        assert_probability(fitted.wu_hausman().pval, case[covariance]["wu_hausman_excluded_projection"]["pval"])
+        assert_probability(fitted.wu_hausman().pval, case[covariance]["wu_hausman_control_function"]["pval"])
     if shape == "tail":
         assert 0 < fitted.pvalues["d1"] < 1e-100
 
@@ -287,11 +287,12 @@ def test_translation_preserves_slopes_and_transforms_intercept_covariance(covari
         if np.isfinite(getattr(before, attr).stat):
             assert getattr(after, attr).stat == pytest.approx(getattr(before, attr).stat, rel=1e-9, abs=1e-12)
     np.testing.assert_allclose(after.first_stage.diagnostics["f.stat"], before.first_stage.diagnostics["f.stat"], rtol=1e-9, atol=1e-12)
-    # The excluded-only Wu-Hausman definition is intentionally excluded from this invariant.
-    # Its definition boundary is tested against both R calculations below.
+    if covariance == "unadjusted":
+        assert after.wu_hausman().stat == pytest.approx(before.wu_hausman().stat, rel=1e-9, abs=1e-12)
+        assert_probability(after.wu_hausman().pval, before.wu_hausman().pval)
 
 
-def test_wu_hausman_definitions_are_retained_separately_under_instrument_translation():
+def test_legacy_excluded_only_projection_defect_is_retained_under_instrument_translation():
     base = high_precision(shaped_data("plain"), ["d1", "d2"], ["z1", "z2", "z3"])
     shifted = high_precision(shaped_data("shifted"), ["d1", "d2"], ["z1", "z2", "z3"])
     assert shifted["wu_hausman_control_function"] == pytest.approx(base["wu_hausman_control_function"], rel=1e-12)
@@ -337,7 +338,19 @@ def test_explicit_reference_disagreements_pass_independent_precision_gates(case)
             elif field.startswith("first_stage."):
                 actual = fitted.first_stage.diagnostics.loc[field.split(".")[1], "f.pval"]
             else:
+                # Retain the old raw evidence for the legacy arithmetic, but
+                # validate current Wu against the independently derived standard F.
+                from scipy import stats
+                hp = high_precision(data, *DESIGNS[case["case"]], case["covariance"])
+                df, denominator = hp["wu_hausman_control_function.df"], hp["wu_hausman_control_function.df_denom"]
+                legacy_p = float(stats.f.sf(hp["wu_hausman_excluded_projection"], df, denominator))
+                assert_probability(legacy_p, expected)
+                with pytest.raises(AssertionError):
+                    assert_probability(item["reference"], expected)
+                expected = float(stats.f.sf(hp["wu_hausman_control_function"], df, denominator))
                 actual = fitted.wu_hausman().pval
+                assert_probability(float(actual), expected)
+                continue
             assert_probability(float(actual), expected)
             with pytest.raises(AssertionError):
                 assert_probability(item["reference"], expected)

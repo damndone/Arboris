@@ -167,3 +167,13 @@
 现有产物时间窗把B1额外时间主要定位到统计输出之前；图表增量约1.96s，与其他候选1.91–1.96s相近。macOS限定日志另记录syspolicyd对`_studentized_range.cpython-314-darwin.so`的扫描：15:12:06.175531−05:00开始，15:12:07.612825结束，约1.437294s，与该窗口重合；`scoped-loader-target-log.json`保存原始记录。这是具体外部扫描证据，尚未独立证明整个阻塞因果；余下时间和RSS跨轮波动原因仍未知。不修改OS检查、不剔除慢样本、不自动重跑完整A/B。
 
 补充审查（非重新验收）：随后v6工具把全部8个原始统计JSON纳入精确比较，缺文件/共同缺stat或p/空结果/非有限值拒绝；只剥离已审查的rank计算来源engine/reason文本，其余新字段保留比较。以实际family_run→mock公开workflow→磁盘产物接缝做16个红绿反例，受影响两脚本134pass、1个真实workflow未选；先前40行真实接缝已由root另跑1pass。无新产品/A-B。`posthoc-statistical-tests-v6-supplement.json`独立核对代表归档全部49/51文件、15×8逐文件SHA链：7统计文件跨lane原样相同，rank仅新增10条native-average-rank和10条native-counts来源元数据，全部既有字段及binary64一致。完整OLS JSON（31,809,367B）、完整kernel（1,299B）及18 PNG也跨全部轮次SHA相同；HTML差异仅4行空白/16B。补充证据标posthoc、acceptance_recomputed=false、FAIL_UNCHANGED，旧v5报告/源pin/15条journal未改。
+
+### 后续阶段诊断与重复读取（非重新验收）
+
+`3891bbee`只让无权重exact RangeIndex复用既有隐式行号，56小例完整包/5指纹/数值一致。两份行号JSON仍各15,888,896B、合计占完整model的99.901%；格式和保护代码未改，不能宣称已解决重复存储。
+
+一次独占原百万CSV正常workflow＋公开18图服务，分析4.907273458s、完整图表6.916083375s、RSS峰1,475,215,360B；统计段1.3115s，估计含诊断1.5862s，后续图表约2.0125s。进程CPU含观察线程且嵌套阶段不能相加。parent336/worker210样本无API错误，worker在清洗段最长缺口283ms；RSS峰与系统高水位一致，但阶段内仍可能漏峰。footprint生命周期峰773,031,664B、compressed峰58,818,560B、reusable峰892,551,168B属于不同OS记账口径，不能相加或据此断言旧波动原因。宿主全窗口37样本无重叠，源码/9变体身份不变，69文件逐SHA归档后只清本次active。
+
+完整31,809,367B model与旧15/15记录SHA一致。此caller没有旧测量器的大packet读取；核对旧v5顺序确认analysis RSS在packet前、delivery RSS在packet/绘图后而signature前，且旧候选4/5轮两处RSS相同，不能归因全部差距于校验解析。记录`local/ols-memory-phase-diagnostic-20261104/run-01/{report,analysis,model-byte-comparison}.json`均为NOT_ACCEPTANCE；没有新A/B、收益归因或旧FAIL改判。
+
+导出原profile另定位同次调用重复CSV解析约0.25s：复用已核验frame后，每次CSV/DTA export/preview由2次解码降为1次；46新测试、12旧options及7相关回归通过。CSV bytes/内容身份/报告原样，DTA保持原writer输入及真实回读的日期、标签、类型和缺失元数据；SHA错误和导出钩子仍先拒绝，无跨请求缓存。证据`local/export-io-review-20261104/`。未认证当前提速；不改ReadStat/C writer、CSV格式化或JSON缩进。

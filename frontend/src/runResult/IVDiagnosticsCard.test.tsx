@@ -11,6 +11,22 @@ const over: IVDiagnostics = {
 };
 
 describe("IVDiagnosticsCard", () => {
+  it("distinguishes an unrequested AR analysis from an attempted inversion", () => {
+    render(<IVDiagnosticsCard diagnostics={{...over, weak_instruments: {...over.weak_instruments,
+      anderson_rubin_95: {kind: "not_computed", reason: "request_ar_confidence_explicitly"}}}}/>);
+    expect(screen.getByTestId("iv-anderson-rubin")).toHaveTextContent("Not requested");
+    expect(screen.getByTestId("iv-anderson-rubin")).toHaveTextContent("Run AR confidence analysis explicitly");
+    expect(screen.getByTestId("iv-anderson-rubin")).not.toHaveTextContent("Global inversion unverified");
+  });
+  it("shows an unavailable Wu reason without an exogeneity conclusion or null p-value", () => {
+    const diagnosis = {...over, endogeneity: {test: "wu_hausman", statistic: null, pvalue: null,
+      verdict: "unavailable", reason: "rank_deficient_augmented_design",
+      message: "Wu-Hausman unavailable: rank_deficient_augmented_design."}} as unknown as IVDiagnostics;
+    render(<IVDiagnosticsCard diagnostics={diagnosis}/>);
+    expect(screen.getByText("Wu-Hausman unavailable: rank_deficient_augmented_design")).toBeInTheDocument();
+    expect(screen.queryByText(/rejects_exogeneity|does_not_reject|exogenous/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Wu-Hausman stat=/)).not.toBeInTheDocument();
+  });
   it("renders all three diagnostics + over-identified badge", () => {
     render(<IVDiagnosticsCard diagnostics={over} />);
     expect(screen.getByLabelText("IV identification")).toHaveTextContent("over-identified");

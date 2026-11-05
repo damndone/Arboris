@@ -194,6 +194,13 @@ def _fit(data: pd.DataFrame, y: str, exog: list[str], endog: list[str], instrume
     check_cancellation()
     if not full_rank:
         return None
+    if covariance == "unadjusted":
+        from ..engine.iv_diagnostics import _wu_control_projection
+
+        # A valid point estimate need not identify its augmented Wu regression.
+        # Admit only the native diagnostic domain before calling the ABI; do
+        # not reclassify arbitrary native numerical errors as reference dispatch.
+        _wu_control_projection(dependent, exog_matrix, endogenous, excluded)
     out = native.iv_2sls(dependent, list(exog_matrix.T), list(endogenous.T), list(excluded.T), covariance)
     if out is None:
         return None
@@ -257,13 +264,16 @@ def comparable_numbers(fitted: Any) -> dict[str, float]:
     if np.isfinite(getattr(fitted.wooldridge_overid, "stat", np.nan)):
         numbers["wooldridge_overid"] = float(fitted.wooldridge_overid.stat)
     if fitted.cov_type == "unadjusted":
-        numbers["wu_hausman"] = float(fitted.wu_hausman().stat)
+        from ..engine.iv_diagnostics import wu_hausman_statistic
+
+        wu_hausman = wu_hausman_statistic(fitted)
+        numbers["wu_hausman"] = float(wu_hausman.stat)
         if np.isfinite(getattr(fitted.sargan, "stat", np.nan)):
             numbers["sargan"] = float(fitted.sargan.stat)
     tests = {"wooldridge_regression": fitted.wooldridge_regression,
              "wooldridge_overid": fitted.wooldridge_overid}
     if fitted.cov_type == "unadjusted":
-        tests |= {"sargan": fitted.sargan, "wu_hausman": fitted.wu_hausman()}
+        tests |= {"sargan": fitted.sargan, "wu_hausman": wu_hausman}
     for name, test in tests.items():
         valid = np.isfinite(test.stat)
         numbers[f"{name}.valid"] = float(valid)
@@ -347,9 +357,17 @@ def fast_iv_2sls(data: pd.DataFrame, *, y: str, exog: list[str], endog: list[str
     if failure is not None:
         raise RuntimeError(f"native engine self-check failed: {failure}; rebuild and validate the native engine")
     selection = EngineSelection(FAST, FAST_ENGINE_NAME, build=native.build_record())
-    fitted = _fit(data, y, exog, endog, instruments, covariance, selection)
+    from ..engine.iv_diagnostics import WuHausmanUnavailable
+
+    try:
+        fitted = _fit(data, y, exog, endog, instruments, covariance, selection)
+    except WuHausmanUnavailable as error:
+        check_cancellation()
+        return None, EngineSelection(FAST, REFERENCE,
+            f"the native homoskedastic Wu-Hausman diagnostic domain is unavailable ({error.reason}); "
+            "the reference fits the point estimate and records the unavailable diagnostic")
     check_cancellation()
     if fitted is None:
-        return None, EngineSelection(FAST, REFERENCE, "the native engine could not identify the model "
+        return None, EngineSelection(FAST, REFERENCE, "the native engine does not cover this fitting/diagnostic domain "
                                      "(collinear regressors, too few complete rows or non-finite values)")
     return fitted, selection

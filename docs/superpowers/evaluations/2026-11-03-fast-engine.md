@@ -127,3 +127,17 @@
 界面验收另发现导出builder把IV的这两个同义名误报为实际核不一致。通过正式CLI只扩充非保护`script_export/builder.py`路径，保护/allow列表不变；仅为IV接受kernel名称并转为脚本词汇hac，真正robust/kernel不一致、其他family和所有owner/source/kernel约束继续拒绝。2单元+1真实工作流红测复现后修正；受影响的HAC/准入/渲染50pass，执行来源/固有协方差/谱系导出回归63pass，独立差异复查无阻断。没有改三语言exporter能力：IV/HAC原生再估计仍未验证，`require_native=True`在Python/R/Stata均NOT_FULLY_NATIVE；浏览器实际Stata导出也明确拒绝，没有下载或以保存结果冒充原生复现。
 
 提交前集中标准2790pass/0fail/3skip、36warnings、163.11秒（`standard.log`）。原保护边界以外没有其他数值核变更，无前端改动/tsc重复、性能A-B重跑、实模/留出/M5/full gate；原性能噪声FAIL不追认。浏览器/源/旧失败及模型SHA记录`actual-ui-evidence.json`，截图`hac-fixed-result.png`、`hac-native-export-refused.png`；均位于上述local证据目录。
+
+## 后续：Wu定义缺陷修正及现代结果页闭环
+
+先前§“实现/定义差异待核验”现已收敛：安装的linearmodels7.0及原Rust第二投影只用排除工具Q，标准Wu T₂使用全部Z=[含常数的外生变量,Q]。8行整数反例只把Q一列加1，旧F由5/4变10/3，标准/R及精确有理数仍为5/4；同工具空间不应改变检验。已读Stata官方公式及Hausman1978，未获得Wu原文全文；旧Stata18日志无estat endogenous，不能声称新Stata数值认证。来源、代码版本、原始R与Fraction链在`local/iv-definition-review-20261104/findings.json`。
+
+用户明确批准仅新同方差IV的Wu stat/p及其派生判断/hash例外于默认逐位一致。Rust改full-Z，默认采用Arboris自有QR控制函数F，两条路径的比较与selfcheck共用定义；正常fast始终读取真实ABI槽，不以Python重算遮错。正式构建identity `1496e12b570737d8bee3bf0408b28ee350b1b7eac94c3159bd8c3d4395cf91e3`；8模块/9变体再次核验均current。12组真实旧/新ABI除Wu外逐位相同，robust整向量逐位相同，旧fixture、tape和容差原样。
+
+支持无权重、同方差、全内生联合检验；缺增广自由度、缺独立控制方向或零残差方差具名unavailable。fast在调用ABI前按这一科学域明确转reference并记录原因，保留其可估点结果；坏ABI/非有限域内输出/意外错误硬错，不能归类为不支持。publisher写null stat/p与具体原因，完成门不接受为已核验诊断。新增unadjusted QR/rank开销和中途取消成本尚未大样本测量，旧robust A/B不能认证这个分支。
+
+35核心/R/旧合同、37独立精度测试通过，最后checkpoint差异29项通过；后端集中标准2815pass/0fail/3skip、36warnings（168.06s）。相关前端最终29pass：旧卡与现代ModelResultView均覆盖，坏weak/AR字段在HTTP边界显式拒绝并保留主结果；最终tsc exit0。精确日志与复跑命令在上述目录及`local/test-evidence/native-review-batch-20261104/`。不把这些相互重叠的调用相加成一次全量验收。
+
+真实现代Graph页原来没有结构化IV卡，现读取所选run/model的已注册`${modelId}.completion`，核v2合同/模型身份，缺失、错绑、坏内容和HTTP失败均明确显示；不把run级诊断盲绑兄弟模型。64行正常流程`20261105_041340_302634_2218c9bf`实际Rust、Wu F=30已显示；不足增广df的`20261105_041554_083025_6f0700dc`整条workflow完成，明确reference来源、保留系数、显示Wu不可用且无假p值。默认AR未请求现明确提示Not requested及下一步，不再暗示曾尝试全局反演。截图`wu-modern-defined.png`和`wu-modern-unavailable.png`。另一完美结构拟合`20261105_041340_835506_916ccd7b`在旧point producer联合统计量已报Singular matrix，原失败保留，未冒认为Wu不可用的成功流程。
+
+没有真实Provider、评委、留出/M5、全量tests或full gate；参考RSS/噪声及新分支资源门仍开放。后续先剖析新unadjusted重复QR，若成本确实显著再做有版本的Rust诊断状态/计算复用，不先承诺提速。

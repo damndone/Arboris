@@ -18,6 +18,13 @@ export interface IVDiagnostics {
     pvalue: number;
     verdict: "rejects_exogeneity" | "does_not_reject" | "endogenous" | "exogenous";
     message: string;
+  } | {
+    test: string;
+    statistic: null;
+    pvalue: null;
+    verdict: "unavailable";
+    reason: string;
+    message: string;
   };
   overidentification:
     | {
@@ -41,6 +48,7 @@ interface ARSet {
 }
 
 function arText(set: ARSet): string {
+  if (set.kind === "not_computed") return "Not requested. Run AR confidence analysis explicitly before claiming weak-instrument-robust inference.";
   if (set.kind === "unavailable") return "unavailable: " + (({
     singular_covariance_on_real_line: "the test covariance is singular at some parameter values",
     outside_exact_certification_envelope: "this design is outside the validated inversion scope",
@@ -117,7 +125,9 @@ export function IVDiagnosticsCard(props: {
         ) : null}
         <li className="iv-row">
           <span>
-            {testLabel(d.endogeneity.test)} stat={fmt(d.endogeneity.statistic)} {pText(d.endogeneity.pvalue)}
+            {d.endogeneity.verdict === "unavailable"
+              ? `${testLabel(d.endogeneity.test)} unavailable: ${d.endogeneity.reason}`
+              : <>{testLabel(d.endogeneity.test)} stat={fmt(d.endogeneity.statistic)} {pText(d.endogeneity.pvalue)}</>}
           </span>
           <strong className={`iv-badge iv-endo-${d.endogeneity.verdict}`}>
             {d.endogeneity.verdict}

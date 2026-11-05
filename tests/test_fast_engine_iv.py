@@ -74,20 +74,19 @@ def test_specification_statistics_match_r_fixest(case):
         assert first_stage.loc[name, "f.stat"] == pytest.approx(value, rel=1e-10)
     if "sargan" in oracle:
         assert fitted.sargan.stat == pytest.approx(oracle["sargan"], rel=1e-10)
-    if case == "just":
-        assert fitted.wu_hausman().stat == pytest.approx(oracle["wu_hausman"], rel=1e-10)
+    assert fitted.wu_hausman().stat == pytest.approx(oracle["wu_hausman"], rel=1e-10)
 
 
 @pytest.mark.parametrize("case", ["over", "two_endogenous"])
-def test_wu_hausman_follows_the_reference_definition_which_departs_from_fixest_when_overidentified(case):
-    """linearmodels projects the IV residuals on the excluded instruments only; fixest and the
-    control-function F project on all instruments. Both engines report linearmodels' definition."""
+def test_wu_hausman_matches_standard_fixest_while_retaining_the_legacy_projection_defect(case):
+    """The raw linearmodels 7.0 expression is retained as a defect regression."""
     oracle = json.loads((FIXTURE / "oracle.json").read_text())["cases"][case]
     data = pd.read_csv(FIXTURE / "data.csv", float_precision="round_trip")
     endog, instruments = DESIGNS[case]
     fast = _fast(data, endog, instruments, "unadjusted").wu_hausman().stat
-    assert fast == pytest.approx(_reference(data, endog, instruments, "unadjusted").wu_hausman().stat, rel=1e-12)
-    assert 1e-9 < abs(fast / oracle["wu_hausman"] - 1) < 1e-4
+    assert fast == pytest.approx(oracle["wu_hausman"], rel=1e-10)
+    legacy = _reference(data, endog, instruments, "unadjusted").wu_hausman().stat
+    assert 1e-9 < abs(legacy / oracle["wu_hausman"] - 1) < 1e-4
 
 
 @pytest.mark.parametrize("rows", [30, 400, 20_000])
@@ -118,7 +117,9 @@ def test_original_agreement_grid_and_explicit_expanded_reference_gaps(rows, case
     known = next((entry for entry in recorded if (entry["rows"], entry["case"], entry["covariance"], entry["shape"])
                   == (rows, case, covariance, shape)), None)
     expanded = disagreements(mine, reference, fitted.nobs)
-    assert [line.split(": fast ", 1)[0] for line in expanded] == ([] if known is None else [entry["field"] for entry in known["fields"]])
+    # Old Wu-tail records describe the excluded-only defect. Both current
+    # product paths now use full-Z Wu T2 and remain compared at the same tolerances.
+    assert [line.split(": fast ", 1)[0] for line in expanded] == ([] if known is None else [entry["field"] for entry in known["fields"] if entry["field"] != "wu_hausman.pval"])
     worst = max(abs(mine[name] - value) / abs(value) for name, value in reference.items() if name in original_names
                 if abs(value) > AGREEMENT_ABSOLUTE and name not in N_R_SQUARED_STATISTICS)
     assert worst < MEASURED_WORST_RELATIVE[shape] < AGREEMENT_RELATIVE

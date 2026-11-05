@@ -98,9 +98,9 @@ def wald(beta, cov, count):
 def high_precision(data, endog, instruments, covariance_type="unadjusted", *, exog=("w",), precision=80):
     """Flat numerical fields for an intercept model with iid/n or HC0 covariance.
 
-    Wu-Hausman is deliberately named twice: the installed linearmodels 7.0 excluded-only
-    projection definition and the augmented-regression F used by R fixest. They need not
-    agree in overidentified models, and the former need not be translation invariant.
+    The standard Wu T2 is the augmented-regression F used by R fixest. The
+    excluded-only linearmodels 7.0 expression is retained separately as an
+    arithmetic record of its projection defect, not an interchangeable test.
     """
     if covariance_type not in {"unadjusted", "robust"}:
         raise ValueError("oracle only implements unadjusted and HC0")

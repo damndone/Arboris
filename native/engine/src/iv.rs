@@ -1,5 +1,5 @@
-//! Two-stage least squares and the diagnostics the product reports, by linearmodels' definitions
-//! with `debiased = false`: large-sample covariance, chi-square or F references as linearmodels names them.
+//! Two-stage least squares and compatible linearmodels diagnostics with `debiased = false`.
+//! Wu-Hausman uses the standard full-instrument Wu T2 projection, correcting linearmodels 7.0.
 use crate::linalg::{self, Matrix, Qr};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -228,7 +228,7 @@ pub fn iv_2sls(input: &IvInput) -> Result<IvFit, String> {
         let mut z1_columns = z_columns.clone();
         z1_columns.extend(input.endog.iter().copied());
         let e1 = projection(&decompose(&z1_columns)?, &ordinary.residuals);
-        let e2 = projection(&decompose(&input.instruments)?, &residuals);
+        let e2 = projection(&z, &residuals);
         let delta = sum_of_squares(&e1) - sum_of_squares(&e2);
         let tested = n_endog as f64;
         let df_denom = n as f64 - n_exog as f64 - n_endog as f64 - tested;

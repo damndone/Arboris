@@ -97,6 +97,20 @@ def resolve_data_column_cast_context(
     from guessing an artifact id from display text or from an Agent message.
     """
 
+    context, _frame = _resolve_data_column_cast_source(
+        project_root, source_run_id=source_run_id, source_node_id=source_node_id
+    )
+    return context
+
+
+def _resolve_data_column_cast_source(
+    project_root: Path | str,
+    *,
+    source_run_id: str,
+    source_node_id: str,
+) -> tuple[dict[str, Any], pd.DataFrame]:
+    """Resolve the validated source and its context once within one call."""
+
     root = Path(project_root).expanduser().resolve()
     runs_root = root / "runs"
     run_root = (runs_root / source_run_id).resolve()
@@ -174,7 +188,7 @@ def resolve_data_column_cast_context(
             for node_id, candidate in graph.nodes.items()
             if candidate.kind == NodeKind.MODEL
         ],
-    }
+    }, frame
 
 
 def data_column_cast_execution_key(
