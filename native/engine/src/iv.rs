@@ -39,21 +39,28 @@ fn owned(columns: &[&[f64]]) -> Matrix {
 
 fn decompose(columns: &[&[f64]]) -> Result<Qr, String> { linalg::qr(owned(columns)) }
 
+fn project_coordinates(qr: &Qr, work: &mut [f64]) {
+    for block in work[qr.vectors.cols..].chunks_mut(4096) { crate::cancel::checkpoint(); block.fill(0.0); }
+    qr.q(work);
+}
+
 fn projection(qr: &Qr, values: &[f64]) -> Vec<f64> {
     let mut work = crate::cancel::copy(values);
     qr.qt(&mut work);
-    for block in work[qr.vectors.cols..].chunks_mut(4096) { crate::cancel::checkpoint(); block.fill(0.0); }
-    qr.q(&mut work);
+    project_coordinates(qr, &mut work);
     work
 }
 
-fn annihilated(qr: &Qr, values: &[f64]) -> Vec<f64> {
-    let mut fitted = projection(qr, values);
-    for (values, fitted) in values.chunks(4096).zip(fitted.chunks_mut(4096)) {
+fn residuals_with_coordinates(qr: &Qr, values: &[f64], first: usize) -> (Vec<f64>, Vec<f64>) {
+    let mut work = crate::cancel::copy(values);
+    qr.qt(&mut work);
+    let coordinates = work[first..qr.vectors.cols].to_vec();
+    project_coordinates(qr, &mut work);
+    for (values, fitted) in values.chunks(4096).zip(work.chunks_mut(4096)) {
         crate::cancel::checkpoint();
         for (value, fit) in values.iter().zip(fitted) { *fit = value - *fit; }
     }
-    fitted
+    (work, coordinates)
 }
 
 fn least_squares_residuals(columns: &[&[f64]], y: &[f64]) -> Result<Vec<f64>, String> {
@@ -177,10 +184,8 @@ pub fn iv_2sls(input: &IvInput) -> Result<IvFit, String> {
     let mut first_stage_wald = Vec::with_capacity(n_endog);
     let mut first_stage_residuals = Vec::with_capacity(n_endog);
     for endogenous in &input.endog {
-        let mut work = crate::cancel::copy(endogenous);
-        z.qt(&mut work);
-        let residual = annihilated(&z, endogenous);
-        first_stage_wald.push(orthogonal_wald(&work[n_exog..z_columns.len()], &first_basis, &residual, input.covariance, input.threads)?);
+        let (residual, coordinates) = residuals_with_coordinates(&z, endogenous, n_exog);
+        first_stage_wald.push(orthogonal_wald(&coordinates, &first_basis, &residual, input.covariance, input.threads)?);
         first_stage_residuals.push(residual);
     }
     drop(first_basis);
@@ -188,11 +193,9 @@ pub fn iv_2sls(input: &IvInput) -> Result<IvFit, String> {
     let mut augmented: Vec<&[f64]> = x_columns.clone();
     augmented.extend(first_stage_residuals.iter().map(Vec::as_slice));
     let control = decompose(&augmented)?;
-    let mut control_coordinates = crate::cancel::copy(input.y);
-    control.qt(&mut control_coordinates);
-    let control_residuals = annihilated(&control, input.y);
+    let (control_residuals, control_coordinates) = residuals_with_coordinates(&control, input.y, x_columns.len());
     let control_basis = if input.covariance == Covariance::Robust { orthogonal_tail(&control, n_endog) } else { Vec::new() };
-    let wooldridge_regression = orthogonal_wald(&control_coordinates[x_columns.len()..augmented.len()],
+    let wooldridge_regression = orthogonal_wald(&control_coordinates,
         &control_basis, &control_residuals, input.covariance, input.threads)?;
     drop((control, control_coordinates, control_residuals, control_basis));
 
@@ -211,7 +214,7 @@ pub fn iv_2sls(input: &IvInput) -> Result<IvFit, String> {
         let w = decompose(&w_columns)?;
         let scores: Vec<Vec<f64>> = input.instruments[..n_instruments - n_endog].iter()
             .map(|instrument| {
-                let annihilated = annihilated(&w, instrument);
+                let (annihilated, _) = residuals_with_coordinates(&w, instrument, w.vectors.cols);
                 let mut result = Vec::with_capacity(n);
                 for (values, residuals) in annihilated.chunks(4096).zip(residuals.chunks(4096)) {
                     crate::cancel::checkpoint();

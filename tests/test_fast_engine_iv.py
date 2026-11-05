@@ -75,6 +75,19 @@ def test_complete_case_design_passes_owned_contiguous_columns_to_native(monkeypa
     assert fitted.model.dependent.ndarray[:, 0].tobytes() == expected[:, 0].tobytes()
 
 
+def test_complete_case_does_not_materialize_a_second_table_for_native_fit():
+    class ColumnSource(pd.DataFrame):
+        def __getitem__(self, key):
+            assert not isinstance(key, list), "native input must be assembled from source columns"
+            return super().__getitem__(key)
+
+    data = ColumnSource(_design(49, 12345))
+    original = data.y.to_numpy(copy=True)
+    fitted = _fast(data, *DESIGNS["two_endogenous"], "robust")
+    data.loc[:, "y"] = 0.0
+    np.testing.assert_array_equal(fitted.model.dependent.ndarray[:, 0], original)
+
+
 @pytest.mark.parametrize("case", sorted(DESIGNS))
 @pytest.mark.parametrize("covariance", ["robust", "unadjusted"])
 def test_estimates_and_standard_errors_match_r_fixest(case, covariance):

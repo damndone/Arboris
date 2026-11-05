@@ -179,14 +179,16 @@ def _full_rank_as_the_reference_requires(exog: np.ndarray, endog: np.ndarray, in
 
 def _fit(data: pd.DataFrame, y: str, exog: list[str], endog: list[str], instruments: list[str],
          covariance: str, selection: EngineSelection) -> FastIVResults | None:
-    check_cancellation()
-    values = data[[y, *exog, *endog, *instruments]].to_numpy(dtype=float)
-    check_cancellation()
-    notnull = ~np.isnan(values).any(axis=1)
-    # Keep an owned sample while giving the native column interface contiguous
-    # views for complete data. Missing rows keep the same listwise selection.
-    complete = np.array(values, order="F", copy=True) if notnull.all() else values[notnull]
-    del values
+    columns = (y, *exog, *endog, *instruments)
+    complete = np.empty((len(data), len(columns)), dtype=float, order="F")
+    notnull = np.ones(len(data), dtype=bool)
+    for target, column in zip(complete.T, columns, strict=True):
+        check_cancellation()
+        target[:] = data[column].to_numpy(dtype=float, na_value=np.nan)
+        notnull &= ~np.isnan(target)
+    del target
+    if not notnull.all():
+        complete = complete[notnull]
     check_cancellation()
     if not np.isfinite(complete).all():
         return None
