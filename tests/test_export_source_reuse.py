@@ -67,6 +67,23 @@ def test_real_export_and_preview_decode_source_once(monkeypatch, source, action,
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("fmt", ["csv", "dta"])
+def test_export_hash_does_not_materialize_staged_file(monkeypatch, source, fmt):
+    project, run_id, _, run, _ = source
+    read_bytes = Path.read_bytes
+
+    def bounded(path):
+        if path.parent == run / "exports" / "data":
+            pytest.fail("export hash materialized the staged file")
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", bounded)
+    result = data_export.export_dataset(project, run_id, "stage:source", {"format": fmt, "filename": "数据"})
+    output = exported_file(run, result)
+    expected = hashlib.sha256(output.read_bytes() + "数据".encode()).hexdigest()
+    assert result["artifact_id"] == f"data_export_{fmt}_{expected[:16]}"
+
+
 def test_public_resolver_retains_exact_JSON_protocol_and_sidecar_dtypes(source):
     project, run_id, artifact_id, _, path = source
     result = resolve_data_column_cast_context(project, source_run_id=run_id, source_node_id="stage:source")

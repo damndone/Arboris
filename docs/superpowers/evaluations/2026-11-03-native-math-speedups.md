@@ -177,3 +177,9 @@
 完整31,809,367B model与旧15/15记录SHA一致。此caller没有旧测量器的大packet读取；核对旧v5顺序确认analysis RSS在packet前、delivery RSS在packet/绘图后而signature前，且旧候选4/5轮两处RSS相同，不能归因全部差距于校验解析。记录`local/ols-memory-phase-diagnostic-20261104/run-01/{report,analysis,model-byte-comparison}.json`均为NOT_ACCEPTANCE；没有新A/B、收益归因或旧FAIL改判。
 
 导出原profile另定位同次调用重复CSV解析约0.25s：复用已核验frame后，每次CSV/DTA export/preview由2次解码降为1次；46新测试、12旧options及7相关回归通过。CSV bytes/内容身份/报告原样，DTA保持原writer输入及真实回读的日期、标签、类型和缺失元数据；SHA错误和导出钩子仍先拒绝，无跨请求缓存。证据`local/export-io-review-20261104/`。未认证当前提速；不改ReadStat/C writer、CSV格式化或JSON缩进。
+
+### 2026-11-05 重复准备与写盘审查
+
+Pearson、Spearman 与 Kendall 共用同一对的缺失筛选和常数判定，列类别基数一次计算。登记 750 行输入的八类统计结果（7,291,256 字节）与 76afd3a7 逐字节一致。DID Bacon 用实际列求均值，复用时间唯一值，三个顺序和类型场景逐字节相同。面板复用已排序实体数，Cox 复用事件时间分组计数、组标签和分组输入。CSV/DTA 导出哈希以流读取最终文件字节，保留文件名和现有身份。
+
+原百万行 OLS 行号存储原型以 row_set_encoding: sorted_row_order_v1 表示可派生集合，31,809,367 → 15,920,501 B，解码后完整模型 JSON 逐字节恢复。生产仍使用既有格式，完整兼容迁移需覆盖持久产物读取、原始 JSON 下载、行号指纹、图形和分析绑定。功能对照证据见 local/native-followup-20261105/。

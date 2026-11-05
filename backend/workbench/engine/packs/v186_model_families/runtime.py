@@ -492,12 +492,13 @@ def _survival_curve(
     curves: list[dict[str, Any]] = []
     for label, mask in groups:
         group_entry = entry[mask] if entry is not None else None
-        curve = SurvfuncRight(time[mask], status[mask], entry=group_entry)
+        group_time = time[mask]
+        curve = SurvfuncRight(group_time, status[mask], entry=group_entry)
         points = np.asarray(curve.surv_times)
         curves.extend(
             {"group": label, "time": _json_safe(point), "survival": _json_safe(probability), "n_at_risk": at_risk}
             for point, probability, at_risk in zip(
-                points.tolist(), np.asarray(curve.surv_prob).tolist(), _at_risk_counts(points, time[mask], group_entry).tolist(), strict=True)
+                points.tolist(), np.asarray(curve.surv_prob).tolist(), _at_risk_counts(points, group_time, group_entry).tolist(), strict=True)
         )
     return curves
 
@@ -542,28 +543,31 @@ def fit_survival(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
     coefficient_map = _fit_stats(fitted, names)
     for name, values in coefficient_map.items():
         values["hazard_ratio"] = _json_safe(np.exp(float(values["estimate"]))) if values["estimate"] is not None else None
-    event_times = np.unique(duration[status == 1])
-    events_sorted, censored_sorted = np.sort(duration[status == 1]), np.sort(duration[status == 0])
+    event_mask = status == 1
+    event_axis = duration[event_mask]
+    event_times, event_counts = np.unique(event_axis, return_counts=True)
+    censored_sorted = np.sort(duration[~event_mask])
     risk_set = [
         {"time": point, "at_risk": at_risk, "events": events, "censored": censored}
         for point, at_risk, events, censored in zip(
             event_times.tolist(),
             _at_risk_counts(event_times, duration, entry).tolist(),
-            (np.searchsorted(events_sorted, event_times, "right") - np.searchsorted(events_sorted, event_times, "left")).tolist(),
+            event_counts.tolist(),
             (np.searchsorted(censored_sorted, event_times, "right") - np.searchsorted(censored_sorted, event_times, "left")).tolist(),
             strict=True)
     ]
     log_rank: dict[str, Any] = {"status": "not_requested"}
-    if group is not None and len(np.unique(group)) == 2:
-        chisq, pvalue = survdiff(duration, status, group, entry=entry)
-        log_rank = {"status": "computed", "statistic": _json_safe(chisq), "p_value": _json_safe(pvalue), "groups": [str(value) for value in np.unique(group)]}
+    if group is not None:
+        group_levels = np.unique(group)
+        if len(group_levels) == 2:
+            chisq, pvalue = survdiff(duration, status, group, entry=entry)
+            log_rank = {"status": "computed", "statistic": _json_safe(chisq), "p_value": _json_safe(pvalue), "groups": [str(value) for value in group_levels]}
     residuals = np.asarray(getattr(fitted, "schoenfeld_residuals", np.empty((0, len(names)))), dtype=float)
-    event_axis = np.asarray(duration[status == 1], dtype=float)
     schoenfeld: list[dict[str, Any]] = []
     for index, name in enumerate(names):
         if residuals.ndim == 2 and residuals.shape[1] > index:
             values = (
-                residuals[status == 1, index]
+                residuals[event_mask, index]
                 if residuals.shape[0] == len(duration)
                 else residuals[:, index]
             )

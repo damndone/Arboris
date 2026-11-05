@@ -16,7 +16,7 @@ from .artifacts import register_artifact, write_json
 from .statistical_test_requests import DEFAULT_TEST_PARAMETERS, PROPORTION_PARAMETERS, StatisticalTestRequest, TestParameter
 # Kernels, scan tests and evidence builders live in statistical_test_*; the names
 # callers import from this module are re-exported here.
-from .statistical_test_values import CATEGORY_MAX_UNIQUE, StatisticalTestContractError
+from .statistical_test_values import StatisticalTestContractError
 from .statistical_test_kernels import (
     cohens_d,
     _GroupSummary,
@@ -31,8 +31,8 @@ from .statistical_test_kernels import (
 from .statistical_test_pairs import (
     _PreparedGroups,
     _is_numeric,
-    _non_null_unique,
-    _is_categorical,
+    _categorical_cardinality,
+    _prepare_correlation_pair,
     _pearson,
     _rank_correlations,
     _welch_t_test,
@@ -139,10 +139,12 @@ _STATISTICS_PARALLEL_MIN_ROWS = 100_000
 def _statistical_columns(frame, analysis_columns):
     columns = [column for column in analysis_columns if column in frame.columns]
     numeric = [column for column in columns if _is_numeric(frame[column])]
-    categorical = [column for column in columns if _is_categorical(frame[column])]
-    binary = [column for column in categorical if _non_null_unique(frame[column]) == 2]
-    multi = [column for column in categorical
-             if 3 <= _non_null_unique(frame[column]) <= CATEGORY_MAX_UNIQUE]
+    categorical, binary, multi = [], [], []
+    for column in columns:
+        size = _categorical_cardinality(frame[column])
+        if size is not None:
+            categorical.append(column)
+            (binary if size == 2 else multi).append(column)
     return numeric, categorical, binary, multi
 
 
@@ -349,13 +351,14 @@ def _build_core_rows(results, frame, numeric, categorical, binary, multi, check_
     for left, right in combinations(numeric, 2):
         if check_cancel is not None:
             check_cancel()
-        row = _pearson(frame, left, right)
+        prepared = _prepare_correlation_pair(frame, left, right)
+        row = _pearson(frame, left, right, prepared=prepared)
         if row is not None:
             results["correlations"]["results"].append(row)
         rank_rows = _rank_correlations(frame, left, right, check_cancel=check_cancel,
-                                       rank_cache=rank_cache, kendall_pool=kendall_pool)
-        for rank_row in rank_rows:
-            results["rank_correlations"]["results"].append(rank_row)
+                                       rank_cache=rank_cache, kendall_pool=kendall_pool, prepared=prepared)
+        results["rank_correlations"]["results"].extend(rank_rows)
+        del prepared
 
     for outcome in numeric:
         for group in binary:
@@ -453,8 +456,7 @@ def run_named_statistical_test(
             "use a family published by TEST_FAMILIES"
         )
     columns = _named_analysis_columns(frame, analysis_columns)
-    numeric = [column for column in columns if _is_numeric(frame[column])]
-    categorical = [column for column in columns if _is_categorical(frame[column])]
+    numeric, categorical, binary, multi = _statistical_columns(frame, columns)
     unclassified = [column for column in columns if column not in {*numeric, *categorical}]
     # A family run by declared roles checks its own columns (a one-valued group column says so there);
     # the dtype classification would call it an "unsupported semantic type" (QRData 070, 3724e8b2 round).
@@ -490,31 +492,24 @@ def run_named_statistical_test(
     elif family == "t_tests":
         _require_named_group_shape(family, numeric, categorical)
         for outcome in numeric:
-            for group in categorical:
-                if _non_null_unique(frame[group]) == 2:
-                    row = _welch_t_test(frame, outcome, group)
-                    if row is not None:
-                        payload["results"].append(row)
+            for group in binary:
+                row = _welch_t_test(frame, outcome, group)
+                if row is not None:
+                    payload["results"].append(row)
     elif family == "anova":
         _require_named_group_shape(family, numeric, categorical)
         for outcome in numeric:
-            for group in categorical:
-                if 3 <= _non_null_unique(frame[group]) <= CATEGORY_MAX_UNIQUE:
-                    row = _anova(frame, outcome, group)
-                    if row is not None:
-                        payload["results"].append(row)
+            for group in multi:
+                row = _anova(frame, outcome, group)
+                if row is not None:
+                    payload["results"].append(row)
     elif family == "nonparametric":
         _require_named_group_shape(family, numeric, categorical)
+        binary_groups = set(binary)
         for outcome in numeric:
             for group in categorical:
-                unique = _non_null_unique(frame[group])
-                row = (
-                    _mann_whitney_u(frame, outcome, group)
-                    if unique == 2
-                    else _kruskal_wallis(frame, outcome, group)
-                    if 3 <= unique <= CATEGORY_MAX_UNIQUE
-                    else None
-                )
+                test = _mann_whitney_u if group in binary_groups else _kruskal_wallis
+                row = test(frame, outcome, group)
                 if row is not None:
                     payload["results"].append(row)
     elif family in {"chi_square", "fisher_exact"}:

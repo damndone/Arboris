@@ -35,7 +35,7 @@ def panel_evidence(fitted, primary, frame, *, y, x, entity, time, cluster=None):
     correlation = None
     if len(left) > 1 and np.std(left) > 0 and np.std(right) > 0:
         correlation = float(np.corrcoef(left, right)[0, 1])
-    n_entities = int(np.unique(entity_ids).size)
+    n_entities = int(ordered_ids.size > 0) + int(np.count_nonzero(~adjacent))
     clusters = covariance.get('cluster_count')
     cluster_assessment = ('not_applicable' if clusters is None else
         'severe' if clusters < CLUSTER_COUNT.threshold('severe_below') else

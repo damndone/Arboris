@@ -194,7 +194,10 @@ def export_dataset(project_root: Path | str, run_id: str, node_id: str,
     report = write_prepared(prepared, staging)
     # Content and chosen name together: the same bytes under another name are
     # another download.
-    digest = hashlib.sha256(staging.read_bytes() + (options.filename or "").encode("utf-8")).hexdigest()[:16]
+    with staging.open("rb") as handle:
+        content_digest = hashlib.file_digest(handle, "sha256")
+    content_digest.update((options.filename or "").encode("utf-8"))
+    digest = content_digest.hexdigest()[:16]
     # A chosen file name keeps its name; the content hash names the folder,
     # so two different exports can share a file name without colliding.
     folder = directory / digest

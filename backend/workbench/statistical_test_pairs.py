@@ -21,11 +21,13 @@ def _non_null_unique(series: pd.Series) -> int:
     return int(series.nunique())  # dropna=True already; no copy of the column
 
 
-def _is_categorical(series: pd.Series) -> bool:
-    if _is_numeric(series):
-        unique = _non_null_unique(series)
-        return 2 <= unique <= CATEGORY_MAX_UNIQUE and unique < int(series.dropna().shape[0])
-    return 2 <= _non_null_unique(series) <= CATEGORY_MAX_UNIQUE
+def _categorical_cardinality(series: pd.Series) -> int | None:
+    unique = _non_null_unique(series)
+    if 2 <= unique <= CATEGORY_MAX_UNIQUE and (
+        not _is_numeric(series) or unique < int(series.count())
+    ):
+        return unique
+    return None
 
 
 def _pairwise(frame: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
@@ -77,11 +79,24 @@ class _PreparedGroups:
         return self._samples[index]
 
 
-def _pearson(frame: pd.DataFrame, left: str, right: str) -> dict[str, Any] | None:
+def _prepare_correlation_pair(
+    frame: pd.DataFrame, left: str, right: str,
+) -> tuple[pd.DataFrame, bool]:
     pair = _pairwise(frame, [left, right])
+    constant = len(pair) >= 3 and (
+        _non_null_unique(pair[left]) < 2 or _non_null_unique(pair[right]) < 2
+    )
+    return pair, constant
+
+
+def _pearson(
+    frame: pd.DataFrame, left: str, right: str, *,
+    prepared: tuple[pd.DataFrame, bool] | None = None,
+) -> dict[str, Any] | None:
+    pair, constant_input = prepared if prepared is not None else _prepare_correlation_pair(frame, left, right)
     if len(pair) < 3:
         return None
-    if _non_null_unique(pair[left]) < 2 or _non_null_unique(pair[right]) < 2:
+    if constant_input:
         return {
             "test_id": f"correlation:{left}:{right}",
             "test_type": "pearson_correlation",
@@ -108,7 +123,8 @@ def _pearson(frame: pd.DataFrame, left: str, right: str) -> dict[str, Any] | Non
 
 
 def _rank_correlations(frame: pd.DataFrame, left: str, right: str, *, check_cancel=None,
-                       rank_cache: dict | None = None, kendall_pool=None) -> list[Any]:
+                       rank_cache: dict | None = None, kendall_pool=None,
+                       prepared: tuple[pd.DataFrame, bool] | None = None) -> list[Any]:
     """Spearman and Kendall rows of a pair.
 
     With kendall_pool (an executor) the Kendall row is a Future of that row: the native count
@@ -116,11 +132,10 @@ def _rank_correlations(frame: pd.DataFrame, left: str, right: str, *, check_canc
     """
     if check_cancel is not None:
         check_cancel()
-    pair = _pairwise(frame, [left, right])
+    pair, constant_input = prepared if prepared is not None else _prepare_correlation_pair(frame, left, right)
     if len(pair) < 3:
         return []
     rows: list[dict[str, Any]] = []
-    constant_input = _non_null_unique(pair[left]) < 2 or _non_null_unique(pair[right]) < 2
     if constant_input:
         warning_codes = ["CORRELATION_CONSTANT_INPUT"]
     else:

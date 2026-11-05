@@ -24,6 +24,24 @@ def test_correlation_reports_pearson_p_value():
     assert row["source_id"] == "statistical_tests.correlations.y.x"
 
 
+def test_default_correlations_prepare_each_numeric_pair_once(monkeypatch):
+    from workbench import statistical_test_pairs
+
+    frame = pd.DataFrame({"x": [1.0, 2.0, None, 3.0, 5.0], "y": [4.0, 1.0, 2.0, 8.0, 3.0]})
+    original = statistical_test_pairs._pairwise
+    calls = []
+
+    def counted(frame, columns):
+        calls.append(tuple(columns))
+        return original(frame, columns)
+
+    monkeypatch.setattr(statistical_test_pairs, "_pairwise", counted)
+    results = run_statistical_tests(frame, analysis_columns=["x", "y"])
+    assert [row["nobs"] for row in results["correlations"]["results"]] == [4]
+    assert [row["nobs"] for row in results["rank_correlations"]["results"]] == [4, 4]
+    assert calls == [("x", "y")]
+
+
 def test_constant_correlation_is_typed_without_numeric_warning():
     frame = pd.DataFrame({
         "constant": [1, 1, 1, 1],
