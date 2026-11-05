@@ -127,6 +127,7 @@ def _live_declarations() -> tuple[dict[str, Any], ...]:
     from ..statistical_tests import TEST_FAMILIES
     from ..engine.packs.builtin_declarations import BUILTIN_PACK_DECLARATIONS
     from ..engine.capabilities import build_capabilities
+    from ..native_research import NATIVE_RESEARCH_OPERATIONS
 
     # Capability discovery is part of app import.  It must not bootstrap every
     # executable pack just to publish a typed workflow contract: ARMA-GARCH's
@@ -225,6 +226,13 @@ def _live_declarations() -> tuple[dict[str, Any], ...]:
             "produces_dataset": False,
             "accepted_dataset_kinds": ("derived_data", "prepared_data"),
         })
+    declarations.extend({
+        "operation_id": operation_id,
+        "kind": operation.kind,
+        "summary": operation.summary,
+        "adapter_key": "native_research",
+        "accepted_dataset_kinds": ("derived_data", "prepared_data"),
+    } for operation_id, operation in NATIVE_RESEARCH_OPERATIONS.items())
     unique: dict[str, dict[str, Any]] = {}
     for declaration in declarations:
         operation_id = declaration["operation_id"]
@@ -269,9 +277,11 @@ def workflow_capability_step_contracts() -> dict[str, Any]:
     """Project the live adapter declarations into workflow step contracts."""
 
     from .workflow_contract_parts.contracts import StepSpecContract
+    from ..native_research import NATIVE_RESEARCH_OPERATIONS
 
     contracts: dict[str, StepSpecContract] = {}
     for operation in workflow_capability_registry()._operations.values():
+        publishes_lineage = operation.produces_dataset or operation.operation_id in NATIVE_RESEARCH_OPERATIONS
         contracts[operation.operation_id] = StepSpecContract(
             summary=operation.summary,
             fields={
@@ -291,8 +301,8 @@ def workflow_capability_step_contracts() -> dict[str, Any]:
             output_schema_ref=operation.output_schema_ref,
             dispatcher_key=WORKFLOW_CAPABILITY_DISPATCHER,
             scope="typed workflow capability",
-            risk_level="mutating" if operation.produces_dataset else "none",
-            effect_level="mutation" if operation.produces_dataset else "read_only",
+            risk_level="mutating" if publishes_lineage else "none",
+            effect_level="mutation" if publishes_lineage else "read_only",
             reconciler_key=WORKFLOW_CAPABILITY_DISPATCHER,
             diff_builder_key="workflow_capability.diff.v1",
             verification_builder_key="workflow_capability.verification.v1",

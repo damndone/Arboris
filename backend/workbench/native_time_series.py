@@ -1,0 +1,472 @@
+"""Verified Rust local-level filtering, fixed-origin diagnostics and forecasts."""
+from __future__ import annotations
+
+import ctypes
+from dataclasses import dataclass
+from functools import lru_cache
+import math
+from numbers import Real
+from pathlib import Path
+from statistics import NormalDist
+from threading import Lock
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from .checks.ar_cancellation import check_cancellation
+from .engine.packs.time_series.errors import TimeSeriesPackError
+from .native_build import NativeBuildError, artifact_names, default_output, manifest_path, verify_build
+
+
+ABI_VERSION = 1
+MAX_OBSERVATIONS = 100_000
+MAX_FORECAST_PERIODS = 200
+MAX_HOLDOUT_PERIODS = 200
+MAX_TRACE_ROWS = 512
+_MAX_SAFE_INTEGER = 2**53 - 1
+_MODULE = Path(__file__).resolve().parents[2] / 'native/time_series'
+_BUILD_COMMAND = 'native/time_series/build.py'
+_LOAD_LOCK = Lock()
+_DOUBLE = ctypes.POINTER(ctypes.c_double)
+_SIZE = ctypes.c_size_t
+_TRACE_COLUMNS = (
+    'predicted_mean', 'predicted_variance', 'filtered_mean', 'filtered_variance',
+    'innovation', 'innovation_variance', 'log_likelihood',
+)
+_CALENDAR_OFFSETS = (
+    pd.offsets.MonthBegin, pd.offsets.MonthEnd, pd.offsets.QuarterBegin, pd.offsets.QuarterEnd,
+    pd.offsets.YearBegin, pd.offsets.YearEnd,
+)
+_ISO_DATE = r'[0-9]{4}-[0-9]{2}-[0-9]{2}'
+_ISO_DATETIME = _ISO_DATE + r'[T ](?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\.[0-9]{1,9})?)?'
+_ISO_OFFSET = r'Z|[+-][0-9]{2}:[0-9]{2}'
+
+
+def _file_identity(path: Path) -> tuple[int, ...]:
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+@lru_cache(maxsize=1)
+def _load_once():
+    out = default_output(_MODULE)
+    path = out / artifact_names(_MODULE)[0]
+    record_path = manifest_path(out)
+    if not any(item.exists() or item.is_symlink() for item in (path, record_path)):
+        raise TimeSeriesPackError('TIME_SERIES_NATIVE_BUILD_MISSING', f'build offline with {_BUILD_COMMAND}')
+    try:
+        identity = _file_identity(path)
+        manifest = verify_build(_MODULE, out)
+        if _file_identity(path) != identity:
+            raise NativeBuildError('the binary changed during verification')
+    except (OSError, NativeBuildError) as error:
+        raise TimeSeriesPackError(
+            'TIME_SERIES_NATIVE_BUILD_INVALID', f'build identity could not be verified. Rebuild offline with {_BUILD_COMMAND}',
+        ) from error
+    try:
+        library = ctypes.CDLL(str(path))
+        library.arboris_time_series_abi.argtypes = []
+        library.arboris_time_series_abi.restype = ctypes.c_int32
+        if library.arboris_time_series_abi() != ABI_VERSION:
+            raise NativeBuildError('time-series ABI mismatch')
+        library.arboris_local_level.argtypes = [
+            _DOUBLE, _SIZE, *([ctypes.c_double] * 4), _DOUBLE, _SIZE, _DOUBLE, ctypes.POINTER(_SIZE),
+        ]
+        library.arboris_local_level.restype = ctypes.c_int32
+        library.arboris_local_level_fit_scale.argtypes = [
+            _DOUBLE, _SIZE, *([ctypes.c_double] * 3), _DOUBLE, _SIZE, ctypes.POINTER(_SIZE),
+        ]
+        library.arboris_local_level_fit_scale.restype = ctypes.c_int32
+        if _file_identity(path) != identity:
+            raise NativeBuildError('the binary changed while loading')
+    except (OSError, AttributeError, NativeBuildError) as error:
+        # dlopen can leave the previous image mapped. Retrying that path after
+        # a rebuild could otherwise attest a different binary than the handle.
+        return error
+    engine = {'name': 'arboris_time_series', 'abi_version': ABI_VERSION}
+    engine.update({key: manifest[key] for key in ('build_identity_sha256', 'binary_sha256', 'source_sha256')})
+    return library, engine, path, identity
+
+
+def _loaded():
+    with _LOAD_LOCK:
+        loaded = _load_once()
+    try:
+        if isinstance(loaded, Exception):
+            raise loaded
+        library, engine, path, identity = loaded
+        if _file_identity(path) != identity:
+            raise NativeBuildError('the loaded time-series binary has changed')
+    except (OSError, AttributeError, NativeBuildError) as error:
+        raise TimeSeriesPackError(
+            'TIME_SERIES_NATIVE_BUILD_INVALID',
+            f'loaded library failed ABI or file-identity validation. Rebuild offline with {_BUILD_COMMAND} and restart the application',
+        ) from error
+    return library, engine.copy()
+
+
+def _real_numeric(dtype) -> bool:
+    return (pd.api.types.is_numeric_dtype(dtype)
+            and not pd.api.types.is_bool_dtype(dtype)
+            and not pd.api.types.is_complex_dtype(dtype))
+
+
+def _option_number(value: Real, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, Real):
+        raise TimeSeriesPackError('TIME_SERIES_INVALID_OPTION', f'{name} must be a finite number')
+    try:
+        result = float(value)
+    except OverflowError:
+        result = math.inf
+    if not math.isfinite(result):
+        raise TimeSeriesPackError('TIME_SERIES_INVALID_OPTION', f'{name} must be a finite number')
+    return result
+
+
+def _option_periods(value: int, name: str, minimum: int, maximum: int) -> None:
+    if type(value) is not int or not minimum <= value <= maximum:
+        raise TimeSeriesPackError('TIME_SERIES_INVALID_OPTION', f'{name} must be an integer in [{minimum}, {maximum}]')
+
+
+def _numeric_time_grid(time: pd.Series, horizon: int):
+    raw = time.to_numpy(na_value=np.nan)
+    if not np.isfinite(raw).all():
+        raise TimeSeriesPackError('TIME_SERIES_NON_FINITE_TIME', 'numeric time values must be finite')
+    if np.any(raw[1:] <= raw[:-1]):
+        raise TimeSeriesPackError('TIME_SERIES_ORDER_INVALID', 'time must already be strictly increasing and unique')
+    if pd.api.types.is_integer_dtype(time.dtype):
+        if int(raw[0]) < -_MAX_SAFE_INTEGER or int(raw[-1]) > _MAX_SAFE_INTEGER:
+            raise TimeSeriesPackError('TIME_SERIES_INVALID_TIME', 'integer time is outside the exact JSON integer range')
+        values = raw.astype(np.int64, copy=False)
+        differences = np.diff(values)
+        step = int(differences[0])
+        if not np.all(differences == step):
+            raise TimeSeriesPackError('TIME_SERIES_IRREGULAR_TIME', 'integer time steps must be equal')
+        future = [int(values[-1]) + step * index for index in range(1, horizon + 1)]
+        if future[-1] > _MAX_SAFE_INTEGER:
+            raise TimeSeriesPackError('TIME_SERIES_INVALID_TIME', 'future time is outside the exact JSON integer range')
+        return values, future, {'kind': 'numeric', 'step': step}
+
+    with np.errstate(over='ignore', invalid='ignore'):
+        values = raw.astype(np.float64, copy=False)
+        differences = np.diff(values)
+        span = float(values[-1]) - float(values[0])
+        step = span / (len(values) - 1)
+    if not math.isfinite(step) or step <= 0 or not np.isfinite(differences).all() or np.any(differences <= 0):
+        raise TimeSeriesPackError('TIME_SERIES_INVALID_TIME', 'numeric time steps must be representable in float64')
+    # Roundoff tolerance uses the source precision, capped at 1% of one step.
+    magnitude = max(abs(float(values[0])), abs(float(values[-1])))
+    roundoff = (4 * float(np.finfo(raw.dtype).eps)) * magnitude
+    tolerance = min(step * 0.01, max(step * 1e-10, roundoff))
+    expected = float(values[0]) + step * np.arange(len(values), dtype=np.float64)
+    if not np.all(np.abs(values - expected) <= tolerance):
+        raise TimeSeriesPackError('TIME_SERIES_IRREGULAR_TIME', 'numeric time steps must be equal within roundoff')
+    future = [float(values[-1]) + step * index for index in range(1, horizon + 1)]
+    if not all(map(math.isfinite, future)) or any(
+        right <= left for left, right in zip([float(values[-1]), *future[:-1]], future, strict=True)
+    ):
+        raise TimeSeriesPackError('TIME_SERIES_INVALID_TIME', 'future time cannot be represented as increasing float64 values')
+    return values, future, {'kind': 'numeric', 'step': step}
+
+
+def _datetime_time_grid(time: pd.Series, horizon: int):
+    try:
+        values = pd.DatetimeIndex(time)
+        if not values.is_monotonic_increasing or not values.is_unique:
+            raise TimeSeriesPackError('TIME_SERIES_ORDER_INVALID', 'time must already be strictly increasing and unique')
+        frequency = pd.infer_freq(values) if len(values) >= 3 else None
+        offset = pd.tseries.frequencies.to_offset(frequency) if frequency else None
+        if isinstance(offset, _CALENDAR_OFFSETS):
+            expected = pd.date_range(start=values[0], periods=len(values), freq=offset)
+            if np.all(values == expected):
+                future = pd.date_range(start=values[-1], periods=horizon + 1, freq=offset)[1:]
+                return values, [item.isoformat() for item in future], {'kind': 'calendar', 'offset': offset.freqstr}
+        differences = values[1:] - values[:-1]
+        step = differences[0]
+        if not np.all(differences == step):
+            raise TimeSeriesPackError(
+                'TIME_SERIES_IRREGULAR_TIME', 'datetime time must follow a fixed interval or a supported calendar cadence',
+            )
+        future = [values[-1] + step * index for index in range(1, horizon + 1)]
+        return values, [item.isoformat() for item in future], {'kind': 'datetime', 'step': step.isoformat()}
+    except TimeSeriesPackError:
+        raise
+    except (ValueError, OverflowError) as error:
+        raise TimeSeriesPackError('TIME_SERIES_INVALID_TIME', 'datetime cadence or future time is out of range') from error
+
+
+def _iso_time_grid(time: pd.Series, horizon: int):
+    if not (time.str.fullmatch(_ISO_DATE).all() or time.str.fullmatch(_ISO_DATETIME).all()):
+        if not time.str.fullmatch(f'{_ISO_DATETIME}(?:{_ISO_OFFSET})').all():
+            raise TimeSeriesPackError('TIME_SERIES_INVALID_TIME', 'use uniformly ISO dates or ISO timestamps')
+        # Preserve the recorded wall clock for calendar periods. An offset
+        # change in text cannot identify a time zone for future periods.
+        offsets = time.str.extract(f'({_ISO_OFFSET})$', expand=False).replace('Z', '+00:00')
+        if offsets.nunique() != 1:
+            raise TimeSeriesPackError('TIME_SERIES_INVALID_TIME', 'ISO timestamps must share one offset or use a typed time zone')
+    try:
+        dates = pd.to_datetime(time, format='ISO8601')
+    except (TypeError, ValueError, OverflowError) as error:
+        raise TimeSeriesPackError('TIME_SERIES_INVALID_TIME', 'ISO time contains an invalid date or timestamp') from error
+    values, future, cadence = _datetime_time_grid(dates, horizon)
+    return values, future, cadence | {'input': 'iso8601'}
+
+
+def _time_grid(time: pd.Series, horizon: int):
+    if time.isna().any():
+        raise TimeSeriesPackError('TIME_SERIES_NON_FINITE_TIME', 'time cannot be missing')
+    if _real_numeric(time.dtype):
+        return _numeric_time_grid(time, horizon)
+    if pd.api.types.is_datetime64_any_dtype(time.dtype):
+        return _datetime_time_grid(time, horizon)
+    if pd.api.types.infer_dtype(time, skipna=False) == 'string':
+        return _iso_time_grid(time, horizon)
+    raise TimeSeriesPackError('TIME_SERIES_INVALID_TIME', 'time must be real numeric, datetime-typed or uniformly ISO text')
+
+
+def _time_label(value):
+    return value.isoformat() if isinstance(value, pd.Timestamp) else value.item()
+
+
+def _filter(values: np.ndarray, q: float, r: float, mean: float, variance: float):
+    library, engine = _loaded()
+    check_cancellation()
+    rows = np.empty((len(values), len(_TRACE_COLUMNS)), dtype=np.float64)
+    total = ctypes.c_double()
+    error_index = _SIZE()
+    status = library.arboris_local_level(
+        values.ctypes.data_as(_DOUBLE), len(values), q, r, mean, variance,
+        rows.ctypes.data_as(_DOUBLE), rows.size, ctypes.byref(total), ctypes.byref(error_index),
+    )
+    check_cancellation()
+    if status == 2:
+        raise TimeSeriesPackError('TIME_SERIES_NUMERIC_FAILURE', f'non-finite filtering result at row {error_index.value}')
+    if status:
+        raise TimeSeriesPackError('TIME_SERIES_NATIVE_EXECUTION_ERROR', 'native local-level filter rejected its inputs')
+    return rows, total.value, engine
+
+
+def _fit_scale(values: np.ndarray, ratio: float, mean: float, prior_ratio: float):
+    library, _ = _loaded()
+    check_cancellation()
+    estimate = np.empty(4, dtype=np.float64)
+    error_index = _SIZE()
+    status = library.arboris_local_level_fit_scale(
+        values.ctypes.data_as(_DOUBLE), len(values), ratio, mean, prior_ratio,
+        estimate.ctypes.data_as(_DOUBLE), estimate.size, ctypes.byref(error_index),
+    )
+    check_cancellation()
+    if status:
+        errors = {
+            2: ('TIME_SERIES_NUMERIC_FAILURE', f'non-finite scale calculation at row {error_index.value}'),
+            3: ('TIME_SERIES_INSUFFICIENT_TRAINING_OBSERVATIONS', 'scale fitting requires at least two observed training points'),
+            4: ('TIME_SERIES_SCALE_UNIDENTIFIED', 'all training innovations are zero; there is no positive likelihood maximum'),
+            5: ('TIME_SERIES_NUMERIC_FAILURE', 'fitted scale is outside the positive normal float64 range'),
+            6: ('TIME_SERIES_NUMERIC_FAILURE', 'a fitted process or prior variance overflowed or rounded to zero'),
+        }
+        reason, message = errors.get(status, ('TIME_SERIES_NATIVE_EXECUTION_ERROR', 'native scale fitter rejected its inputs'))
+        raise TimeSeriesPackError(reason, message)
+    return tuple(map(float, estimate))
+
+
+def _forecast(state, future, q: float, r: float, critical: float):
+    mean, variance = map(float, state[2:4])
+    output = {key: [] for key in ('steps', 'time', 'mean', 'state_variance', 'observation_variance', 'lower', 'upper')}
+    for index, time in enumerate(future, start=1):
+        state_variance = variance + index * q
+        observation_variance = state_variance + r
+        margin = critical * math.sqrt(observation_variance)
+        lower, upper = mean - margin, mean + margin
+        if not all(map(math.isfinite, (observation_variance, lower, upper))):
+            raise TimeSeriesPackError('TIME_SERIES_NUMERIC_FAILURE', f'non-finite forecast at horizon {index}')
+        for column, value in zip(output.values(), (index, time, mean, state_variance, observation_variance, lower, upper), strict=True):
+            column.append(value)
+    return output
+
+
+def _error_scores(actual: np.ndarray, prediction) -> tuple[float, float]:
+    with np.errstate(over='ignore'):
+        errors = np.abs(actual - prediction)
+    scale = float(np.max(errors))
+    if not math.isfinite(scale):
+        raise TimeSeriesPackError('TIME_SERIES_NUMERIC_FAILURE', 'non-finite holdout forecast error')
+    if scale == 0:
+        return 0.0, 0.0
+    scaled = errors / scale
+    return float(scaled.mean()) * scale, math.sqrt(float(np.square(scaled).mean())) * scale
+
+
+def _holdout(values, observed, rows, time, train_size: int, q: float, r: float, critical: float):
+    retained = observed[train_size:]
+    count = int(np.count_nonzero(retained))
+    forecast = _forecast(rows[train_size - 1], [_time_label(value) for value in time[train_size:]], q, r, critical)
+    metrics = None
+    if count:
+        actual = values[train_size:][retained]
+        lower, upper = np.asarray(forecast['lower'])[retained], np.asarray(forecast['upper'])[retained]
+        naive_mean = float(values[:train_size][observed[:train_size]][-1])
+        mae, rmse = _error_scores(actual, np.asarray(forecast['mean'])[retained])
+        naive_mae, naive_rmse = _error_scores(actual, naive_mean)
+        metrics = {'mae': mae, 'rmse': rmse, 'interval_coverage': float(np.mean((lower <= actual) & (actual <= upper))),
+                   'naive_mae': naive_mae, 'naive_rmse': naive_rmse}
+    return {
+        'status': 'completed' if count else 'no_observed_holdout', 'training_steps': train_size,
+        'origin_time': _time_label(time[train_size - 1]), 'n_observed': count, 'n_missing': len(retained) - count,
+        'forecast': forecast, 'metrics': metrics,
+    }
+
+
+def _validate_frame(frame: pd.DataFrame, time_col: str, outcome: str, forecast_periods: int, holdout_periods: int):
+    check_cancellation()
+    if not isinstance(frame, pd.DataFrame) or any(type(name) is not str or not name for name in (time_col, outcome)):
+        raise TimeSeriesPackError('TIME_SERIES_BAD_INPUT', 'provide a DataFrame and distinct time/outcome column names')
+    if time_col == outcome:
+        raise TimeSeriesPackError('TIME_SERIES_BAD_INPUT', 'time and outcome columns must be distinct')
+    if time_col not in frame.columns or outcome not in frame.columns:
+        raise TimeSeriesPackError('TIME_SERIES_MISSING_COLUMN', 'time or outcome column is missing')
+    if len(frame) < 2:
+        raise TimeSeriesPackError('TIME_SERIES_TOO_FEW_OBSERVATIONS', 'at least two time rows are required')
+    if len(frame) > MAX_OBSERVATIONS:
+        raise TimeSeriesPackError('TIME_SERIES_SIZE_LIMIT', f'local-level filtering supports at most {MAX_OBSERVATIONS} time rows')
+    time_series, outcome_series = frame[time_col], frame[outcome]
+    if not isinstance(time_series, pd.Series) or not isinstance(outcome_series, pd.Series):
+        raise TimeSeriesPackError('TIME_SERIES_BAD_INPUT', 'time and outcome names must select unique columns')
+    if not _real_numeric(outcome_series.dtype):
+        raise TimeSeriesPackError('TIME_SERIES_NON_NUMERIC_VALUE', 'outcome must be real numeric')
+    _option_periods(forecast_periods, 'forecast_periods', 1, MAX_FORECAST_PERIODS)
+    _option_periods(holdout_periods, 'holdout_periods', 0, min(MAX_HOLDOUT_PERIODS, len(frame) - 1))
+    return time_series, outcome_series
+
+
+@dataclass(frozen=True)
+class _PreparedSeries:
+    time: np.ndarray | pd.DatetimeIndex
+    future: list[int | float | str]
+    cadence: dict[str, Any]
+    values: np.ndarray
+    observed: np.ndarray
+    n_observed: int
+    train_size: int
+
+
+def _prepare_series(time_series: pd.Series, outcome_series: pd.Series, forecast_periods: int, holdout_periods: int):
+    time, future, cadence = _time_grid(time_series, forecast_periods)
+    with np.errstate(over='ignore', invalid='ignore'):
+        values = outcome_series.to_numpy(dtype=np.float64, copy=True, na_value=np.nan)
+    if np.isinf(values).any():
+        raise TimeSeriesPackError('TIME_SERIES_NON_FINITE_VALUE', 'outcome contains infinity')
+    observed = ~np.isnan(values)
+    count = int(np.count_nonzero(observed))
+    if not count:
+        raise TimeSeriesPackError('TIME_SERIES_NO_OBSERVATIONS', 'at least one observed outcome is required')
+    train_size = len(values) - holdout_periods
+    if not observed[:train_size].any():
+        raise TimeSeriesPackError('TIME_SERIES_NO_TRAINING_OBSERVATIONS', 'holdout requires an observed outcome in training')
+    return _PreparedSeries(time, future, cadence, values, observed, count, train_size)
+
+
+def _result(data: _PreparedSeries, *, time_col: str, outcome: str, parameters, confidence_level: float):
+    q, r, mean, variance = parameters
+    check_cancellation()
+    rows, total, engine = _filter(data.values, q, r, mean, variance)
+    critical = -NormalDist().inv_cdf((1.0 - confidence_level) / 2.0)
+    forecast = _forecast(rows[-1], data.future, q, r, critical)
+    holdout_periods = len(data.values) - data.train_size
+    holdout = (_holdout(data.values, data.observed, rows, data.time, data.train_size, q, r, critical)
+               if holdout_periods else None)
+    first = max(0, len(rows) - MAX_TRACE_ROWS)
+    trace = []
+    for index in range(first, len(rows)):
+        record = dict(zip(_TRACE_COLUMNS, map(float, rows[index]), strict=True))
+        if not data.observed[index]:
+            record['innovation'] = None
+        trace.append({'index': index, 'time': _time_label(data.time[index]), **record})
+    check_cancellation()
+    return {
+        'schema_version': 1, 'model': 'local_level', 'engine': engine,
+        'parameters': {'process_variance': q, 'observation_variance': r, 'initial_mean': mean, 'initial_variance': variance},
+        'policy': {'time_col': time_col, 'outcome': outcome, 'cadence': data.cadence, 'forecast_periods': len(data.future),
+                   'holdout_periods': holdout_periods, 'confidence_level': confidence_level, 'missing': 'skip_measurement_keep_time',
+                   'forecast_interval': 'gaussian_observation', 'holdout_method': 'fixed_origin'},
+        'fit': {'n_steps': len(data.values), 'n_observed': data.n_observed, 'n_missing': len(data.values) - data.n_observed,
+                'log_likelihood': total,
+                'final_state': {'mean': float(rows[-1, 2]), 'variance': float(rows[-1, 3])},
+                'trace': {'first_index': first, 'total_steps': len(rows), 'rows': trace}},
+        'forecast': forecast, 'holdout': holdout,
+    }
+
+
+def run_local_level(
+    frame: pd.DataFrame,
+    *,
+    time_col: str,
+    outcome: str,
+    process_variance: float,
+    observation_variance: float,
+    initial_mean: float,
+    initial_variance: float,
+    forecast_periods: int = 1,
+    holdout_periods: int = 0,
+    confidence_level: float = 0.95,
+) -> dict[str, Any]:
+    """Filter a regular series using a known prior and fixed variances.
+
+    Outcome gaps retain their time positions. The returned trace is limited to
+    the final 512 steps, and holdout forecasts use only the training prefix.
+    Datetimes and uniform ISO dates/timestamps support fixed durations and
+    calendar cadence for month, quarter and year starts and ends.
+    """
+    time, values = _validate_frame(frame, time_col, outcome, forecast_periods, holdout_periods)
+    q = _option_number(process_variance, 'process_variance')
+    r = _option_number(observation_variance, 'observation_variance')
+    mean = _option_number(initial_mean, 'initial_mean')
+    variance = _option_number(initial_variance, 'initial_variance')
+    level = _option_number(confidence_level, 'confidence_level')
+    if q < 0 or r <= 0 or variance < 0 or not 0 < level < 1:
+        raise TimeSeriesPackError(
+            'TIME_SERIES_INVALID_OPTION',
+            'require process_variance >= 0, observation_variance > 0, initial_variance >= 0 and 0 < confidence_level < 1',
+        )
+    data = _prepare_series(time, values, forecast_periods, holdout_periods)
+    return _result(data, time_col=time_col, outcome=outcome, parameters=(q, r, mean, variance), confidence_level=level)
+
+
+def run_local_level_fit(
+    frame: pd.DataFrame,
+    *,
+    time_col: str,
+    outcome: str,
+    variance_ratio: float,
+    initial_mean: float,
+    relative_initial_variance: float,
+    forecast_periods: int = 1,
+    holdout_periods: int = 0,
+    confidence_level: float = 0.95,
+) -> dict[str, Any]:
+    """Estimate R on the training prefix with fixed Q/R and P0/R ratios.
+
+    The future state uses all measurements with that same fitted scale.
+    Both forecast intervals condition on the estimated variances.
+    """
+    time, values = _validate_frame(frame, time_col, outcome, forecast_periods, holdout_periods)
+    ratio = _option_number(variance_ratio, 'variance_ratio')
+    mean = _option_number(initial_mean, 'initial_mean')
+    prior_ratio = _option_number(relative_initial_variance, 'relative_initial_variance')
+    level = _option_number(confidence_level, 'confidence_level')
+    if ratio < 0 or prior_ratio < 0 or not 0 < level < 1:
+        raise TimeSeriesPackError(
+            'TIME_SERIES_INVALID_OPTION',
+            'require variance_ratio >= 0, relative_initial_variance >= 0 and 0 < confidence_level < 1',
+        )
+    data = _prepare_series(time, values, forecast_periods, holdout_periods)
+    q, r, variance, training_log_likelihood = _fit_scale(data.values[:data.train_size], ratio, mean, prior_ratio)
+    result = _result(data, time_col=time_col, outcome=outcome, parameters=(q, r, mean, variance), confidence_level=level)
+    count = int(np.count_nonzero(data.observed[:data.train_size]))
+    result['estimation'] = {
+        'method': 'gaussian_concentrated_ml_fixed_ratio', 'variance_ratio': ratio,
+        'relative_initial_variance': prior_ratio, 'training_steps': data.train_size,
+        'n_observed': count, 'n_missing': data.train_size - count, 'training_log_likelihood': training_log_likelihood,
+    }
+    result['policy'].update(parameter_mode='estimated_common_scale', forecast_interval='gaussian_observation_plugin')
+    return result

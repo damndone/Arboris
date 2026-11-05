@@ -27,8 +27,9 @@ export const reportExportUrl = (root: string, run: string, id: string, format: s
 /** A saved result. Its content is whatever the step wrote (JSON, a table, a
  *  figure), so the caller reads the response by its content type. */
 export async function readArtifact(root: string, run: string, id: string): Promise<Response> {
-    const response = await fetch(artifactUrl(root, run, id));
+    const response = await fetch(manualUrl(root, artifactPath(run, id), {view: "local"}));
     if (!response.ok) await readResponse(response);
     return response;
 }
-export const artifactUrl = (root: string, run: string, id: string) => manualUrl(root, `/runs/${encodeURIComponent(run)}/artifacts/${encodeURIComponent(id)}`);
+const artifactPath = (run: string, id: string) => `/runs/${encodeURIComponent(run)}/artifacts/${encodeURIComponent(id)}`;
+export const artifactUrl = (root: string, run: string, id: string) => manualUrl(root, artifactPath(run, id));

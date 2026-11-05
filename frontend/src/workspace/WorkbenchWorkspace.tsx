@@ -32,7 +32,7 @@ import { DeferredMap } from "./DeferredMap";
 import { StageHost } from "./StageHost";
 import { WorkspaceBottomPanel, type BottomTab } from "./WorkspaceBottomPanel";
 import { WorkspaceShell, type MapPresentation } from "./WorkspaceShell";
-import { OperationsPanel } from "../manual/OperationsPanel";
+import { OperationsPanel, type AnalysisReplay } from "../manual/OperationsPanel";
 import { TimelinePanel, timelineSummary, useTimeline } from "./TimelinePanel";
 import { WorkspaceTopbar } from "./WorkspaceTopbar";
 import { openDedicated } from "./dedicatedOperations";
@@ -100,10 +100,12 @@ export function WorkbenchWorkspace({
   const { model } = useLineage();
   const [analyzing, setAnalyzing] = useState(false);
   const [analysisSearch, setAnalysisSearch] = useState("");
+  const [analysisReplay, setAnalysisReplay] = useState<AnalysisReplay>();
   const agentHandle = useRef<{ show(): void } | null>(null);
   const commands = useMemo<WorkspaceCommands>(() => ({
-    analyze: (search = "") => {
+    analyze: (search = "", replay) => {
       setAnalysisSearch(search);
+      setAnalysisReplay(replay);
       setAnalyzing(true);
     },
     showAgent: () => agentHandle.current?.show(),
@@ -172,17 +174,30 @@ export function WorkbenchWorkspace({
     <>
       {operationError && <p role="alert">{operationError}</p>}
       <OperationsPanel
-        key={projectRoot}
+        key={JSON.stringify([projectRoot, analysisReplay])}
         projectRoot={projectRoot}
         runId={runId}
         initialSearch={analysisSearch}
+        replay={analysisReplay}
         models={models}
         onClose={() => setAnalyzing(false)}
         onRefresh={refresh}
-        onOpenRun={(owner) => {
+        onOpenRun={(owner, nodeId) => {
+          if (nodeId.startsWith("native-result:")) {
+            const node = forest?.forest.nodes.find((item) => item.opNodeId === nodeId && item.runs.includes(owner));
+            if (!node) {
+              forest?.refetch?.();
+              setOperationError("The saved result is not in the graph yet. Try Open result again or use View saved result.");
+              return;
+            }
+            dispatch.selectByCanvasClick(node.nodeKey);
+            dispatch.setView("graph");
+          } else {
+            dispatch.setView("table");
+          }
           forest?.setActiveRunId(owner);
+          setOperationError(null);
           setAnalyzing(false);
-          dispatch.setView("table");
         }}
         onDedicated={async (op, target) => {
           setOperationError(null);

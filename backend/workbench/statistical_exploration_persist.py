@@ -29,9 +29,9 @@ def resolve_statistical_source(
     source_artifact_id: str,
 ) -> tuple[dict[str, Any], pd.DataFrame]:
     """Resolve a dataset node through the existing data-operation binding."""
-    from .data_operations import _read_frame, resolve_data_column_cast_context
+    from .data_operations.casts import _resolve_data_column_cast_source
 
-    context = resolve_data_column_cast_context(
+    context, frame = _resolve_data_column_cast_source(
         project_root,
         source_run_id=source_run_id,
         source_node_id=source_node_id,
@@ -40,9 +40,7 @@ def resolve_statistical_source(
         raise StatisticalExplorationValidationError(
             "source artifact is not owned by the selected dataset node"
         )
-    root = Path(project_root).expanduser().resolve()
-    source_path = root / "runs" / source_run_id / context["source_artifact_path"]
-    return context, _read_frame(source_path)
+    return context, frame
 
 
 def persist_exploration(

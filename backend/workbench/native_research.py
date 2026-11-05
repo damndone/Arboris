@@ -1,0 +1,246 @@
+"""Declarations for the built-in native research operations."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from dataclasses import dataclass
+from hashlib import sha256
+from importlib import import_module
+from pathlib import Path
+from typing import Any
+
+from .checks.ar_cancellation import check_cancellation
+
+
+@dataclass(frozen=True)
+class NativeResearchOperation:
+    kind: str
+    label: str
+    summary: str
+    module: str
+    runner: str
+    bindings: dict[str, dict[str, Any]]
+    options: dict[str, dict[str, Any]]
+    assumptions: tuple[str, ...]
+    optional_bindings: tuple[str, ...] = ()
+
+    def schema(self) -> dict[str, Any]:
+        return deepcopy({
+            "type": "object",
+            "required": ["operation_id", "input_mode", "column_bindings", "options"],
+            "additionalProperties": False,
+            "properties": {
+                "operation_id": {"type": "string"},
+                "input_mode": {"const": "frame"},
+                "column_bindings": {
+                    "type": "object", "properties": self.bindings, "additionalProperties": False,
+                    "required": [name for name in self.bindings if name not in self.optional_bindings],
+                },
+                "options": {
+                    "type": "object", "properties": self.options, "additionalProperties": False,
+                    "required": [name for name, option in self.options.items() if "default" not in option],
+                },
+            },
+        })
+
+
+def _column(title: str) -> dict[str, Any]:
+    return {"type": "string", "minLength": 1, "title": title}
+
+
+def _columns(title: str, maximum: int) -> dict[str, Any]:
+    return {"type": "array", "items": {"type": "string", "minLength": 1},
+            "minItems": 1, "maxItems": maximum, "uniqueItems": True, "title": title}
+
+
+_TIME_BINDINGS = {"time_col": _column("Time"), "outcome": _column("Observed series")}
+_FORECAST_OPTIONS = {
+    "forecast_periods": {"type": "integer", "minimum": 1, "maximum": 200, "default": 1},
+    "holdout_periods": {"type": "integer", "minimum": 0, "maximum": 200, "default": 0},
+    "confidence_level": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, "default": 0.95,
+                         "title": "Predictive interval level"},
+}
+_PREDICTOR_BINDINGS = {
+    "outcome": _column("Outcome"), "predictors": _columns("Predictors", 512),
+    "time_col": _column("Time (optional)"),
+}
+_HOLDOUT_FRACTION = {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, "default": 0.2}
+_PREDICTION_ASSUMPTIONS = (
+    "The training prefix supplies all scaling and fit parameters. The test suffix supplies evaluation only.",
+    "Specify time to evaluate a chronological split. An omitted time column uses the persisted row order.",
+    "Predictive coefficients do not supply causal effects or inferential p-values.",
+)
+
+
+NATIVE_RESEARCH_OPERATIONS = {
+    "time_series.local_level": NativeResearchOperation(
+        kind="pack", label="Local-level forecast", module="time_series", runner="run_local_level",
+        summary="Filter a regular series and forecast with a Rust local-level Gaussian model.",
+        bindings=_TIME_BINDINGS,
+        options={
+            "process_variance": {"type": "number", "minimum": 0, "title": "Level innovation variance (Q)"},
+            "observation_variance": {"type": "number", "exclusiveMinimum": 0, "title": "Observation noise variance (R)"},
+            "initial_mean": {"type": "number", "title": "Prior level mean"},
+            "initial_variance": {"type": "number", "minimum": 0, "title": "Prior level variance"},
+            **_FORECAST_OPTIONS,
+        },
+        assumptions=(
+            "Equally spaced observations of a scalar random-walk level with independent Gaussian errors.",
+            "Parameters and initialization are fixed by the request. Intervals are conditional on these choices.",
+            "An enabled holdout is predicted from a fixed training origin. Missing measurements still advance time.",
+        ),
+    ),
+    "time_series.local_level_fit": NativeResearchOperation(
+        kind="pack", label="Local-level fit", module="time_series", runner="run_local_level_fit",
+        summary="Estimate the common noise scale of a local-level Gaussian model in Rust at a declared Q/R ratio.",
+        bindings=_TIME_BINDINGS,
+        options={
+            "variance_ratio": {"type": "number", "minimum": 0, "title": "Process to observation variance ratio (Q/R)"},
+            "initial_mean": {"type": "number", "title": "Prior level mean"},
+            "relative_initial_variance": {"type": "number", "minimum": 0, "title": "Prior variance relative to observation variance"},
+            **_FORECAST_OPTIONS,
+        },
+        assumptions=(
+            "Equally spaced observations of a scalar random-walk level with independent Gaussian errors.",
+            "The common scale is estimated by Gaussian likelihood on training data at the declared fixed variance ratios.",
+            "Predictive intervals are conditional on the fitted parameters and exclude parameter uncertainty.",
+        ),
+    ),
+    "prediction.native_ridge": NativeResearchOperation(
+        kind="prediction_model", label="Ridge with holdout", module="ridge", runner="run_ridge",
+        summary="Fit C++ Ridge with an unpenalized intercept and evaluate a reserved suffix against a mean baseline.",
+        bindings=_PREDICTOR_BINDINGS,
+        optional_bindings=("time_col",),
+        options={
+            "alpha": {"type": "number", "exclusiveMinimum": 0, "default": 1.0},
+            "holdout_fraction": _HOLDOUT_FRACTION,
+        },
+        assumptions=_PREDICTION_ASSUMPTIONS,
+    ),
+    "prediction.native_elastic_net": NativeResearchOperation(
+        kind="prediction_model", label="Elastic Net with holdout", module="ridge", runner="run_elastic_net",
+        summary="Fit C++ Elastic Net with a certified first-order convergence check and a reserved test suffix.",
+        bindings={**_PREDICTOR_BINDINGS, "predictors": _columns("Predictors", 128)},
+        optional_bindings=("time_col",),
+        options={
+            "alpha": {"type": "number", "exclusiveMinimum": 0, "title": "Penalty scale (mean squared loss)"},
+            "l1_ratio": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1,
+                         "title": "L1 penalty share"},
+            "holdout_fraction": _HOLDOUT_FRACTION,
+        },
+        assumptions=(*_PREDICTION_ASSUMPTIONS, "The penalty combines L1 and L2 with both components strictly positive."),
+    ),
+    "quant.rolling_risk": NativeResearchOperation(
+        kind="pack", label="Rolling asset risk", module="quant_replay", runner="run_rolling_risk",
+        summary="Calculate native rolling volatility and latest-window covariance from aligned dated returns.",
+        bindings={"time_col": _column("Return availability time"), "return_columns": _columns("Asset returns", 32)},
+        options={"window": {"type": "integer", "minimum": 2, "maximum": 2048, "title": "Window observations"}},
+        assumptions=(
+            "Rows are ordered by the supplied availability time, with complete aligned observations.",
+            "Volatility and sample covariance use n−1 and are reported in the input return frequency.",
+            "Input timestamps alone do not verify data vintages.",
+        ),
+    ),
+    "quant.replay": NativeResearchOperation(
+        kind="pack", label="Portfolio replay", module="quant_replay", runner="run_replay",
+        summary="Replay a simulated long-only allocation in Rust with explicit signal timing and trading costs.",
+        bindings={
+            "signal_time_col": _column("Signal time"), "execution_time_col": _column("Execution time"),
+            "end_time_col": _column("Holding-period end time"),
+            "return_columns": _columns("Asset return columns, in order", 32),
+            "weight_columns": _columns("Target weight columns, in the same asset order", 32),
+        },
+        options={
+            "transaction_cost_bps": {"type": "number", "minimum": 0, "exclusiveMaximum": 10_000,
+                                     "title": "Linear trading cost (basis points)"},
+            "initial_equity": {"type": "number", "exclusiveMinimum": 0, "title": "Initial portfolio equity"},
+        },
+        assumptions=(
+            "Replay assumes full simulated fills, long-only risky assets, and cash with zero return.",
+            "Return columns are simple holding-period returns. Weights are fractions paired by column order.",
+            "Contiguous intervals and signal times are checked. Input timestamps alone do not establish data vintage or trading feasibility.",
+        ),
+    ),
+}
+
+
+_RESULT_OPERATION_TOKENS = {operation.replace(".", "_"): operation for operation in NATIVE_RESEARCH_OPERATIONS}
+
+
+def native_result_operation(artifact_id: str) -> str | None:
+    prefix = "workflow_capability_"
+    if artifact_id.startswith(prefix):
+        return _RESULT_OPERATION_TOKENS.get(artifact_id[len(prefix):].rsplit("_", 2)[0])
+    return None
+
+
+def read_native_result_bytes(run_root: Path, entry: dict, path: Path, operation: str) -> bytes | None:
+    """Read the bytes attested by both the artifact registry and its result node."""
+    from .lineage.node_write_validation import _read_indexed_node_hash
+
+    digest = entry.get("sha256")
+    if (entry.get("artifact_type") != "workflow_capability_result" or entry.get("step") != operation
+            or not isinstance(digest, str) or path.suffix != ".json"):
+        return None
+    try:
+        if digest != _read_indexed_node_hash(run_root, f"native-result:{entry['artifact_id']}"):
+            return None
+        with path.open("rb") as stream:
+            raw = stream.read(16_000_001)
+    except (OSError, ValueError):
+        return None
+    return raw if len(raw) <= 16_000_000 and sha256(raw).hexdigest() == digest else None
+
+
+def compute_native_research(frame, request):
+    """Invoke the named built-in adapter and separate locally displayed detail."""
+    operation_id = request["operation_id"]
+    declaration = NATIVE_RESEARCH_OPERATIONS[operation_id]
+    bindings = request["column_bindings"]
+    run = getattr(import_module(f".native_{declaration.module}", __package__), declaration.runner)
+    check_cancellation()
+    result = run(frame, **bindings, **request["options"])
+    check_cancellation()
+    local = None
+    if declaration.module == "time_series":
+        fit = dict(result["fit"])
+        forecast = result["forecast"]
+        local = {"trace": fit.pop("trace"), "forecast": forecast}
+        holdout = result["holdout"]
+        if holdout is not None:
+            local["holdout_forecast"] = holdout["forecast"]
+            local["holdout_origin_time"] = holdout["origin_time"]
+            holdout = {key: value for key, value in holdout.items() if key not in {"forecast", "origin_time"}}
+        result = {
+            **result, "fit": fit, "holdout": holdout,
+            "forecast": {
+                "steps": request["options"]["forecast_periods"],
+                "first": {key: forecast[key][0] for key in ("mean", "lower", "upper")},
+                "last": {key: forecast[key][-1] for key in ("mean", "lower", "upper")},
+            },
+        }
+    elif declaration.module == "ridge":
+        split = dict(result["split"])
+        local = {
+            "split_times": {key: split.pop(key) for key in ("train_last_time", "test_first_time")},
+            "prediction_basis": result.pop("prediction_basis"),
+        }
+        result["split"] = split
+    elif declaration.module == "quant_replay":
+        local_fields = ("series", "latest_covariance") if operation_id == "quant.rolling_risk" else ("series",)
+        local = {key: result[key] for key in local_fields}
+        result = {**{key: value for key, value in result.items() if key not in (*local_fields, "assumptions")},
+                  "policy": result["assumptions"]}
+    return {**result, "operation_id": operation_id, "n_rows": len(frame),
+            "assumptions": list(declaration.assumptions)}, local
+
+
+def native_result_caption(result: dict[str, Any]) -> str:
+    operation_id = result["operation_id"]
+    if operation_id.startswith("time_series."):
+        return f"{result['policy']['outcome']} · {result['fit']['n_observed']:,} observed · {result['forecast']['steps']} forecast periods"
+    if operation_id.startswith("prediction."):
+        return f"{result['outcome']} · {result['split']['test_rows']:,} test rows · RMSE {result['metrics']['rmse']:.4g}"
+    if operation_id == "quant.replay":
+        return f"{result['inputs']['asset_count']} assets · {result['n_rows']:,} periods · {result['metrics']['cumulative_net_return']:+.2%} net"
+    return f"{result['inputs']['asset_count']} assets · {result['metrics']['complete_windows']:,} complete risk windows"

@@ -35,3 +35,27 @@ it("puts the result before its provenance and tabulates rows with one level of n
   expect(screen.getByText("2.4E-17")).toBeInTheDocument();
   expect(screen.getByText("Request fingerprint")).not.toBeVisible();
 });
+
+it("shows a local portfolio curve and keeps its rows out of provenance", () => {
+  render(<ResultValue value={{
+    result: { operation_id: "quant.replay", metrics: { final_equity: 110 } },
+    local_detail: { series: { total_rows: 3, truncated: true, rows: [
+      { row: 0, end_time: "1", ending_equity: 100 },
+      { row: 2, end_time: "3", ending_equity: 110 },
+    ] } },
+  }} />);
+  expect(screen.getByRole("img", { name: "Portfolio equity" })).toBeVisible();
+  expect(screen.getByText("2 of 3 periods displayed. Metrics use all periods.")).toBeVisible();
+  expect(screen.getByRole("columnheader", { name: "Ending equity" })).toBeVisible();
+  expect(screen.queryByText("Local detail")).toBeNull();
+});
+
+it("renders forecast periods as rows with predictive interval bounds", () => {
+  render(<ResultValue value={{
+    result: { operation_id: "time_series.local_level", forecast: { steps: 2 } },
+    local_detail: { forecast: { steps: 2, time: ["2027-01-01", "2027-02-01"], mean: [2, 3], lower: [0, 1], upper: [4, 5] } },
+  }} />);
+  expect(screen.getByRole("img", { name: "Forecast with prediction intervals" })).toBeVisible();
+  expect(screen.getByRole("columnheader", { name: "Lower" })).toBeVisible();
+  expect(screen.getByText("2027-02-01")).toBeVisible();
+});

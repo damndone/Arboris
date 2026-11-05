@@ -406,6 +406,12 @@ def resolve_registered_artifact(
     artifact remains unavailable rather than becoming an alternate file-read
     capability.
     """
+    from ..native_research import native_result_operation
+
+    if native_result_operation(artifact_id) is not None:
+        verified = read_completion_artifact(run_root, artifact_id)
+        return ((verified.artifact_type, verified.sha256, verified.payload)
+                if verified is not None and verified.payload is not None else None)
 
     index = _read_json(run_root / "artifacts_index.json")
     entries = index.get("artifacts") if isinstance(index, dict) else None
@@ -475,6 +481,7 @@ def read_completion_artifact(run_root: Path, artifact_id: str) -> VerifiedComple
     """
     import hashlib
     from ..artifacts import sha256_file
+    from ..native_research import native_result_operation, read_native_result_bytes
 
     index = _read_json(run_root / "artifacts_index.json")
     entries = index.get("artifacts", []) if isinstance(index, dict) else []
@@ -484,7 +491,8 @@ def read_completion_artifact(run_root: Path, artifact_id: str) -> VerifiedComple
     if len(matches) != 1:
         return None
     entry = matches[0]
-    if entry.get('artifact_type') in {'model_result_packet', 'lmm_analysis_evidence'}:
+    native_operation = native_result_operation(artifact_id)
+    if native_operation is None and entry.get('artifact_type') in {'model_result_packet', 'lmm_analysis_evidence'}:
         from ..services.lmm_result_adapter import read_lmm_completion_product
         native = read_lmm_completion_product(run_root, artifact_id)
         if native is None:
@@ -499,7 +507,14 @@ def read_completion_artifact(run_root: Path, artifact_id: str) -> VerifiedComple
         path.relative_to(run_root.resolve())
         if not path.is_file():
             return None
-        if path.suffix.lower() == ".json":
+        if native_operation is not None:
+            raw = read_native_result_bytes(run_root, entry, path, native_operation)
+            if raw is None:
+                return None
+            digest, payload = entry["sha256"], json.loads(raw)
+            if not isinstance(payload, dict):
+                return None
+        elif path.suffix.lower() == ".json":
             if path.stat().st_size > 16_000_000:
                 return None
             raw = path.read_bytes()

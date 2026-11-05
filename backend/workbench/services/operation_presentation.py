@@ -25,6 +25,7 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("multivariate", "Multivariate & scales"),
     ("survival", "Survival"),
     ("predict", "Prediction"),
+    ("quant", "Quantitative research"),
     ("spatial", "Spatial"),
     ("plan", "Power & meta-analysis"),
     ("missing", "Missing data"),
@@ -137,6 +138,8 @@ PRESENTATION: Mapping[str, Presentation] = {
     "time_series.cointegration": P("time_series", "Cointegration test", "Whether non-stationary series share a long-run relation."),
     "time_series.granger": P("time_series", "Granger causality", "Whether one series' past helps predict another."),
     "time_series.irf": P("time_series", "Impulse responses", "How a shock to one series moves the others over time."),
+    "time_series.local_level": P("time_series", "Local-level forecast · Rust", "Filter and forecast a changing level using supplied noise variances and prior."),
+    "time_series.local_level_fit": P("time_series", "Local-level fit · Rust", "Fit the noise scale from training data with a declared variance ratio."),
     # Causal designs
     "treatment_effects.estimate": P("causal", "Treatment effect", "ATE, ATT or ATC adjusted for covariates; not an OLS coefficient when effects vary."),
     "matching.att": P("causal", "Propensity-score matching", "Average effect on the treated by nearest-neighbour matching."),
@@ -159,6 +162,10 @@ PRESENTATION: Mapping[str, Presentation] = {
     # Prediction
     "prediction.prediction_lasso": P("predict", "Lasso prediction", "L1-penalized linear prediction, checked out of sample."),
     "prediction.prediction_ridge": P("predict", "Ridge prediction", "L2-penalized linear prediction, checked out of sample."),
+    "prediction.native_ridge": P("predict", "Ridge with holdout · C++", "Fit on the training prefix and compare test errors with a training-mean baseline."),
+    "prediction.native_elastic_net": P("predict", "Elastic Net with holdout · C++", "Combine L1 and L2 penalties and check predictions against a holdout."),
+    "quant.replay": P("quant", "Portfolio replay · Rust", "Replay portfolio weights with trading costs and explicit signal times."),
+    "quant.rolling_risk": P("quant", "Rolling asset risk · Rust", "Measure rolling volatility and latest-window covariance for aligned returns."),
     "prediction.prediction_random_forest": P("predict", "Random-forest prediction", "Tree-ensemble prediction, checked out of sample."),
     "resample.oversample": P("predict", "Oversample training data", "Repeat minority-class rows in the training split."),
     "resample.undersample": P("predict", "Undersample training data", "Drop majority-class rows in the training split."),

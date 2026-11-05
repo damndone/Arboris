@@ -2,7 +2,8 @@
 // objects become labelled lists, numbers keep six significant digits. The
 // exact JSON stays one click away for anyone who needs it verbatim.
 
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import "./operations.css";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
@@ -100,15 +101,155 @@ function Value({ value, depth }: { value: Json; depth: number }): ReactNode {
   );
 }
 
+function ResearchCurve({ title, values, lower, upper }: {
+  title: string; values: number[]; lower?: number[]; upper?: number[];
+}) {
+  const all = [...values, ...(lower ?? []), ...(upper ?? [])];
+  const scale = Math.max(...all.map(Math.abs)) || 1;
+  const min = Math.min(...all) / scale;
+  const max = Math.max(...all) / scale;
+  const x = (i: number) => 16 + 488 * i / Math.max(1, values.length - 1);
+  const y = (v: number) => max === min ? 70 : 125 - 110 * (v / scale - min) / (max - min);
+  const points = (series: number[]) => series.map((v, i) => [x(i), y(v)]);
+  return (
+    <figure className="op-result__curve">
+      <svg viewBox="0 0 520 140" role="img" aria-label={title}>
+        {lower && upper && <polygon className="op-result__band" points={[...points(upper), ...points(lower).reverse()].join(" ")} />}
+        {values.length === 1 && lower && upper && <line className="op-result__line" x1={x(0)} x2={x(0)} y1={y(lower[0])} y2={y(upper[0])} />}
+        {values.length === 1
+          ? <circle className="op-result__dot" cx={x(0)} cy={y(values[0])} r={4} />
+          : <polyline className="op-result__line" points={points(values).join(" ")} />}
+      </svg>
+      <figcaption>{title} · range {formatScalar(Math.min(...all))} to {formatScalar(Math.max(...all))}</figcaption>
+    </figure>
+  );
+}
+
+const numberArray = (value: Json | undefined): value is number[] =>
+  Array.isArray(value) && value.length > 0 && value.every(item => typeof item === "number" && Number.isFinite(item));
+
+function Forecast({ value, title }: { value: Json; title: string }) {
+  if (!isRecord(value)) return null;
+  const { time, mean, lower, upper } = value;
+  if (!numberArray(mean) || !numberArray(lower) || !numberArray(upper) || !Array.isArray(time)
+      || [lower.length, upper.length, time.length].some(length => length !== mean.length)) return null;
+  const rows = mean.map((prediction, i) => ({ time: time[i], prediction, lower: lower[i], upper: upper[i] }));
+  return <section>
+    <h4>{title}</h4>
+    <ResearchCurve title="Forecast with prediction intervals" values={mean} lower={lower} upper={upper} />
+    <Table rows={rows} />
+  </section>;
+}
+
+function DeferredDetails({ title, children }: { title: string; children: () => ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return <details className="op-result__raw" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>{title}</summary>
+    {open && children()}
+  </details>;
+}
+
+function LocalDetail({ value }: { value: { [key: string]: Json } }) {
+  const { forecast, holdout_forecast, holdout_origin_time, series, trace, latest_covariance, split_times, prediction_basis } = value;
+  const rows = series && isRecord(series) && Array.isArray(series.rows) ? series.rows.filter(isRecord) : [];
+  const equity = rows.map(row => row.ending_equity);
+  const risk = rows.map(row => numberArray(row.volatility) ? Math.max(...row.volatility) : null);
+  return <div className="op-result__details">
+    {forecast && <Forecast value={forecast} title="Future forecast" />}
+    {holdout_forecast && <DeferredDetails title="Holdout forecast">
+      {() => <>
+        {holdout_origin_time != null && <p>Training cutoff {formatScalar(holdout_origin_time)}</p>}
+        <Forecast value={holdout_forecast} title="Fixed-origin holdout" />
+      </>}
+    </DeferredDetails>}
+    {trace && isRecord(trace) && <DeferredDetails title="Filter diagnostics">
+      {() => <Value value={trace} depth={0} />}
+    </DeferredDetails>}
+    {series && isRecord(series) && numberArray(equity) && <section>
+      <h4>Simulated portfolio</h4>
+      <ResearchCurve title="Portfolio equity" values={equity} />
+      {series.truncated && <p className="op-result__more">
+        {rows.length} of {formatScalar(series.total_rows)} periods displayed. Metrics use all periods.
+      </p>}
+      <Table rows={rows.map(row => ({
+        end_time: row.end_time, ending_equity: row.ending_equity,
+        fees: row.fees, net_return: row.net_return, drawdown: row.drawdown,
+      }))} />
+    </section>}
+    {numberArray(risk) && <section>
+      <h4>Rolling volatility</h4>
+      <ResearchCurve title="Highest asset volatility in each displayed window" values={risk} />
+      {series && isRecord(series) && series.truncated && <p className="op-result__more">
+        {rows.length} of {formatScalar(series.total_rows)} windows displayed. Metrics use all complete windows.
+      </p>}
+      <Table rows={rows.map((row, index) => ({ time: row.time, maximum_volatility: risk[index] }))} />
+    </section>}
+    {latest_covariance && isRecord(latest_covariance) && <DeferredDetails title="Latest covariance matrix">
+      {() => <CovarianceTable value={latest_covariance} />}
+    </DeferredDetails>}
+    {prediction_basis && <DeferredDetails title="Reproduce predictions">
+      {() => <Value value={{ split_times: split_times ?? null, prediction_basis }} depth={0} />}
+    </DeferredDetails>}
+  </div>;
+}
+
+function CovarianceTable({ value }: { value: { [key: string]: Json } }) {
+  const { columns, matrix } = value;
+  if (!Array.isArray(columns) || !Array.isArray(matrix)) return null;
+  return <div className="op-result__table">
+    <table>
+      <thead><tr><th scope="col">Asset</th>{columns.map((name, i) => <th key={i} scope="col">{formatScalar(name)}</th>)}</tr></thead>
+      <tbody>{matrix.map((row, i) => Array.isArray(row) && <tr key={i}>
+        <th scope="row">{formatScalar(columns[i])}</th>
+        {row.map((cell, j) => <td key={j} data-numeric>{formatScalar(cell)}</td>)}
+      </tr>)}</tbody>
+    </table>
+  </div>;
+}
+
+function researchSummary(result: { [key: string]: Json }): Json | null {
+  const { operation_id, metrics, mean_baseline, fit, forecast, holdout, split, policy } = result;
+  if (typeof operation_id !== "string") return null;
+  if (operation_id.startsWith("time_series.local_level") && isRecord(fit) && isRecord(forecast)) {
+    return {
+      observed_periods: fit.n_observed,
+      missing_periods: fit.n_missing,
+      forecast_periods: forecast.steps,
+      predictive_interval_level: isRecord(policy) ? policy.confidence_level : null,
+      interval_basis: operation_id === "time_series.local_level_fit"
+        ? "Common scale fitted on the training segment at fixed variance ratios. Intervals are conditional on the fit."
+        : "Intervals use the supplied Gaussian variances.",
+      holdout_errors: isRecord(holdout) ? holdout.metrics : null,
+    };
+  }
+  if (operation_id.startsWith("prediction.native_") && isRecord(metrics) && isRecord(mean_baseline) && isRecord(split)) {
+    return {
+      training_rows: split.train_rows,
+      test_rows: split.test_rows,
+      test_errors: [
+        { prediction: "Fitted model", ...metrics },
+        { prediction: "Training-mean baseline", rmse: mean_baseline.rmse, mae: mean_baseline.mae, r2: mean_baseline.r2 },
+      ],
+    };
+  }
+  if ((operation_id === "quant.replay" || operation_id === "quant.rolling_risk") && isRecord(metrics)) return metrics;
+  return null;
+}
+
 export function ResultValue({ value }: { value: unknown }) {
   const json = value as Json;
   // A saved result is an envelope: the result, plus where it came from
   // (source, request, fingerprints). The result comes first.
   const envelope = isRecord(json) && isRecord(json.result) ? json : null;
-  const provenance = envelope ? Object.fromEntries(Object.entries(envelope).filter(([key]) => key !== "result")) : null;
+  const local = envelope?.local_detail;
+  const result = envelope ? envelope.result : json;
+  const headline = isRecord(result) ? researchSummary(result) : null;
+  const provenance = envelope ? Object.fromEntries(Object.entries(envelope).filter(([key]) => key !== "result" && key !== "local_detail")) : null;
   return (
     <div className="op-result" aria-label="Analysis result">
-      <Value value={envelope ? envelope.result : json} depth={0} />
+      <Value value={headline ?? result} depth={0} />
+      {local && isRecord(local) && <LocalDetail value={local} />}
+      {headline && <DeferredDetails title="Method and full results">{() => <Value value={result} depth={0} />}</DeferredDetails>}
       {provenance && Object.keys(provenance).length > 0 && (
         <details className="op-result__raw">
           <summary>Provenance</summary>

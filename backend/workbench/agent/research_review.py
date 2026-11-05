@@ -98,11 +98,26 @@ def _correlation_summary(result, summary):
 
 def _computed_summary(payload):
     """Only explicitly supported aggregate lists may cross the review boundary."""
-    summary = _summary(payload)
     result = payload.get('result', {})
     if payload.get('schema_version') == 'workbench.workflow.capability/v1':
+        from ..native_research import NATIVE_RESEARCH_OPERATIONS
+
+        operation_id = result.get('operation_id') if isinstance(result, dict) else None
+        if isinstance(operation_id, str) and operation_id in NATIVE_RESEARCH_OPERATIONS:
+            from .context_tools_support.summaries_public import _public_operation_artifact_result
+
+            public, _ = _public_operation_artifact_result('workflow_capability_result', payload)
+            required = {'operation_id', 'n_rows', 'assumptions'} | (
+                {'fit', 'forecast', 'engine'} if operation_id.startswith('time_series.')
+                else {'metrics', 'native_build', 'split', 'mean_baseline'} if operation_id.startswith('prediction.')
+                else {'metrics', 'engine', 'policy'}
+            )
+            complete = (required <= public.keys() and type(public['n_rows']) is int and public['n_rows'] > 0
+                        and public.get('coefficient_count', 0) == len(public.get('coefficients', {})))
+            return {'source': _summary(payload.get('source')), 'result': public}, complete
         # Its tests are a list, omitted by _summary; no list form is supported here yet.
-        return summary, False
+        return _summary(payload), False
+    summary = _summary(payload)
     if result.get('operation') == 'corr':
         return _correlation_summary(result, summary)
     if result.get('group_by') is not None:

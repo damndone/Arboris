@@ -45,7 +45,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `test.rank_correlations` | Spearman and Kendall rank correlation, for monotonic association that is not linear. |
 | `test.t_tests` | Welch two-sample t-test of a numeric outcome across a binary group. Two paired measurements are test.evidence with options.paired_columns. |
 
-## Statistical packs (65)
+## Statistical packs (69)
 
 | Id | What it does |
 |---|---|
@@ -89,6 +89,8 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `nonparametric.wilcoxon_signed_rank` | Nonparametric method (typed adapter). |
 | `power_analysis.sensitivity_grid` | Power analysis method (typed adapter). |
 | `power_analysis.solve` | Power analysis method (typed adapter). |
+| `quant.replay` | Replay a simulated long-only allocation in Rust with explicit signal timing and trading costs. |
+| `quant.rolling_risk` | Calculate native rolling volatility and latest-window covariance from aligned dated returns. |
 | `repeated_measures_anova.mixed_design` | Repeated measures anova method (typed adapter). |
 | `repeated_measures_anova.repeated_only` | Repeated measures anova method (typed adapter). |
 | `resampling.bootstrap` | Resampling method (typed adapter). |
@@ -110,15 +112,19 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `time_series.granger` | Time series method (typed adapter). |
 | `time_series.irf` | Time series method (typed adapter). |
 | `time_series.kpss` | Time series method (typed adapter). |
+| `time_series.local_level` | Filter a regular series and forecast with a Rust local-level Gaussian model. |
+| `time_series.local_level_fit` | Estimate the common noise scale of a local-level Gaussian model in Rust at a declared Q/R ratio. |
 | `time_series.pacf` | Time series method (typed adapter). |
 | `time_series.var` | Time series method (typed adapter). |
 | `time_series.vecm` | Time series method (typed adapter). |
 | `treatment_effects.estimate` | Treatment effects method (typed adapter). |
 
-## Prediction models (3)
+## Prediction models (5)
 
 | Id | What it does |
 |---|---|
+| `prediction.native_elastic_net` | Fit C++ Elastic Net with a certified first-order convergence check and a reserved test suffix. |
+| `prediction.native_ridge` | Fit C++ Ridge with an unpenalized intercept and evaluate a reserved suffix against a mean baseline. |
 | `prediction.prediction_lasso` | L1-regularized linear prediction. Execute the bounded out-of-sample prediction protocol. |
 | `prediction.prediction_random_forest` | Tree-ensemble prediction. Execute the bounded out-of-sample prediction protocol. |
 | `prediction.prediction_ridge` | L2-regularized linear prediction. Execute the bounded out-of-sample prediction protocol. |

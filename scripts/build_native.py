@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Build every declared production variant (8 components, 9 variants; output under local/).
+"""Build every declared production variant (output under local/).
 
-A worktree, a merge or a release needs this once: without a build the product runs the Python
-reference, which is correct but slower, and the native tests skip. `--check` builds nothing and
+A worktree, a merge or a release needs this once. Some operations have a Python reference;
+native-only operations require a verified build. `--check` builds nothing and
 reports each named variant whose build is missing, stale, incomplete or damaged.
 
     .venv/bin/python scripts/build_native.py

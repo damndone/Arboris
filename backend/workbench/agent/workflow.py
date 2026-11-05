@@ -12,6 +12,7 @@ from typing import Any, Mapping
 from ..exploration_log import ExplorationLog
 from ..contracts.common.errors import OperationValidationError
 from ..jsonl_store import append_jsonl_atomic, read_jsonl
+from ..native_research import NATIVE_RESEARCH_OPERATIONS
 from .workflow_contracts import WORKFLOW_TEMPLATE, validate_workflow_steps
 
 
@@ -473,6 +474,12 @@ class WorkflowExecutor:
             for dependency in step.depends_on
             for artifact_id in states[dependency].artifact_ids
         ]
+        source_artifact_ids = [str(draft.target["artifact_id"])]
+        if step.operation_id in NATIVE_RESEARCH_OPERATIONS and "source" in step.spec:
+            upstream = states.get(step.spec["source"]["from_step"])
+            binding = upstream.produced_dataset if upstream is not None else None
+            artifact_id = binding.get("artifact_id") if binding is not None else None
+            source_artifact_ids = [artifact_id] if isinstance(artifact_id, str) and artifact_id else []
         log.append_event(
             {
                 "event_id": f"{step.step_id}:{state.status}:{state.fingerprint[:16]}",
@@ -480,7 +487,7 @@ class WorkflowExecutor:
                 "workflow_step_id": step.step_id,
                 "operation_id": f"{step.operation_id}@{step.operation_version}",
                 "spec_fingerprint": step.fingerprint,
-                "source_artifact_ids": [str(draft.target["artifact_id"])],
+                "source_artifact_ids": source_artifact_ids,
                 "dependency_artifact_ids": dependency_artifacts,
                 "row_counts": state.row_counts,
                 "status": state.status,

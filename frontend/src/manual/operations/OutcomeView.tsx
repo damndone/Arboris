@@ -37,7 +37,7 @@ export function OutcomeView({
   operations: Operation[];
   busy: boolean;
   onConfirm: () => void;
-  onOpenRun: (runId: string) => void;
+  onOpenRun: (runId: string, nodeId: string) => void;
 }) {
   const [shown, setShown] = useState<Shown | null>(null);
   const name = (id: string) => operations.find((op) => op.id === id)?.name ?? id.replace(/[._]/g, " ");
@@ -79,7 +79,7 @@ export function OutcomeView({
                 <span className="op-chip" data-status={step.status}>{statusLabel(step.status)}</span>
                 <span className="op-outcome__actions">
                   {step.node_refs.map((node) => (
-                    <button key={`${node.run_id}:${node.node_id}`} type="button" className="op-link" title={node.run_id} onClick={() => onOpenRun(node.run_id)}>
+                    <button key={`${node.run_id}:${node.node_id}`} type="button" className="op-link" title={node.run_id} onClick={() => onOpenRun(node.run_id, node.node_id)}>
                       Open result
                     </button>
                   ))}

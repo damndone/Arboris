@@ -26,6 +26,30 @@ def _frame() -> pd.DataFrame:
     )
 
 
+def test_source_resolution_reuses_the_frame_that_was_bound_to_the_artifact(tmp_path, monkeypatch):
+    from workbench import data_operations
+    from workbench.data_operations import casts
+    from workbench.statistical_exploration import resolve_statistical_source
+
+    frame = _frame()
+    project, run_id, artifact_id = _source_project(tmp_path, frame)
+    read = casts._read_frame
+    calls = []
+
+    def count(path):
+        calls.append(path)
+        return read(path)
+
+    monkeypatch.setattr(casts, "_read_frame", count)
+    monkeypatch.setattr(data_operations, "_read_frame", count)
+    source, resolved = resolve_statistical_source(
+        project, source_run_id=run_id, source_node_id="stage:source", source_artifact_id=artifact_id,
+    )
+    assert source["source_artifact_id"] == artifact_id
+    pd.testing.assert_frame_equal(frame, resolved)
+    assert len(calls) == 1
+
+
 def _compile(project, run_id: str, artifact_id: str, frame: pd.DataFrame, steps: list[dict]):
     return compile_workflow(
         workflow_id="wf-generic-capability-runtime",

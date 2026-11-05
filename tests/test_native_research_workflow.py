@@ -1,0 +1,325 @@
+"""The same native research operation contracts serve manual and Agent workflows."""
+
+from copy import deepcopy
+import json
+from pathlib import Path
+import socket
+
+import pandas as pd
+import pytest
+from fastapi.testclient import TestClient
+
+from tests.test_data_column_cast import _source_project
+from workbench.agent.operations import OperationRegistry
+from workbench.agent.workflow_capability_registry import workflow_capability_registry
+from workbench.artifacts import sha256_file
+from workbench.native_build import default_output, manifest_path
+from workbench.services.operation_catalog import operation_catalog
+
+
+CASES = {
+    "time_series.local_level": (
+        {"time_col": "t", "outcome": "y"},
+        {"process_variance": 0.1, "observation_variance": 0.5,
+         "initial_mean": 0.0, "initial_variance": 1.0, "forecast_periods": 4, "holdout_periods": 3},
+    ),
+    "time_series.local_level_fit": (
+        {"time_col": "t", "outcome": "y"},
+        {"variance_ratio": 0.3, "initial_mean": 0.0, "relative_initial_variance": 2.0,
+         "forecast_periods": 4, "holdout_periods": 3},
+    ),
+    "prediction.native_ridge": (
+        {"outcome": "y", "predictors": ["x"], "time_col": "t"},
+        {"alpha": 0.2, "holdout_fraction": 0.25},
+    ),
+    "prediction.native_elastic_net": (
+        {"outcome": "y", "predictors": ["x"], "time_col": "t"},
+        {"alpha": 0.2, "l1_ratio": 0.5, "holdout_fraction": 0.25},
+    ),
+    "quant.replay": (
+        {"signal_time_col": "signal", "execution_time_col": "start", "end_time_col": "end",
+         "return_columns": ["ret"], "weight_columns": ["weight"]},
+        {"transaction_cost_bps": 5.0, "initial_equity": 1_000.0},
+    ),
+    "quant.rolling_risk": (
+        {"time_col": "t", "return_columns": ["ret"]},
+        {"window": 4},
+    ),
+}
+
+
+@pytest.fixture(params=[
+    ("time_series.local_level", "time_series"),
+    ("time_series.local_level_fit", "time_series"),
+    ("prediction.native_ridge", "ridge"),
+    ("prediction.native_elastic_net", "ridge"),
+    ("quant.replay", "quant_replay"),
+    ("quant.rolling_risk", "quant_replay"),
+], ids=["local_level", "local_level_fit", "ridge", "elastic_net", "quant_replay", "rolling_risk"])
+def native_case(request):
+    operation_id, module = request.param
+    native = Path(__file__).resolve().parents[1] / "native" / module
+    if not manifest_path(default_output(native)).is_file():
+        pytest.skip(f"Explicit native build required for {module}")
+    bindings, options = CASES[operation_id]
+    frame = pd.DataFrame({
+        "t": list(range(12)), "y": [i / 2 + i % 3 for i in range(12)],
+        "x": [i + i % 2 for i in range(12)], "signal": list(range(-1, 11)),
+        "start": list(range(12)), "end": list(range(1, 13)),
+        "ret": [0.01, -0.005] * 6, "weight": [0.4, 0.5] * 6,
+    })
+    return operation_id, frame, {"input_mode": "frame", "column_bindings": bindings, "options": options}
+
+
+@pytest.mark.parametrize("operation_id", CASES)
+def test_native_contract_is_discoverable_and_closed(operation_id):
+    bindings, options = CASES[operation_id]
+    operations = {entry["id"]: entry for entry in operation_catalog()["operations"]}
+    assert operations[operation_id]["execution"]["path"] == "/operations/run"
+    assert operation_id in OperationRegistry().operation_ids()
+    operation = workflow_capability_registry().require(operation_id)
+    request = {"operation_id": operation_id, "input_mode": "frame",
+               "column_bindings": bindings, "options": options}
+    normalized = operation.validate(request)
+    assert normalized["column_bindings"] == bindings
+    assert normalized["options"] | options == normalized["options"]
+    for field, unknown in (("column_bindings", "extra"), ("options", "code")):
+        invalid = deepcopy(request)
+        invalid[field][unknown] = "not part of this contract"
+        with pytest.raises(ValueError, match=unknown):
+            operation.validate(invalid)
+
+
+@pytest.mark.parametrize(
+    "operation_id, field, value",
+    [("time_series.local_level", "forecast_periods", 201),
+     ("time_series.local_level", "forecast_periods", 4.0),
+     ("prediction.native_ridge", "holdout_fraction", 1.0),
+     ("quant.replay", "transaction_cost_bps", 10_000)],
+)
+def test_invalid_native_options_fail_before_execution(operation_id, field, value):
+    bindings, options = CASES[operation_id]
+    operation = workflow_capability_registry().require(operation_id)
+    with pytest.raises(ValueError, match=field):
+        operation.validate({"operation_id": operation_id, "input_mode": "frame",
+                            "column_bindings": bindings, "options": {**options, field: value}})
+
+
+def test_native_agent_result_prioritizes_holdout_and_build_over_wide_coefficients():
+    from workbench.agent.context_tools_support.summaries_public import _public_operation_artifact_result
+
+    result = {
+        "operation_id": "prediction.native_ridge",
+        "coefficients": {f"x{i}-" + "d" * 90: i / 20 for i in range(32)},
+        "metrics": {"rmse": 0.2, "mae": 0.1, "r2": 0.9},
+        "mean_baseline": {"rmse": 0.7}, "split": {"train_rows": 80, "test_rows": 20},
+        "native_build": {"build_identity_sha256": "a" * 64},
+    }
+    projected, omitted = _public_operation_artifact_result(
+        "workflow_capability_result", {"result": result, "local_detail": {"secret": [12345]}},
+    )
+    for field in ("operation_id", "metrics", "mean_baseline", "split", "native_build"):
+        assert projected[field] == result[field]
+    assert 0 < len(projected["coefficients"]) < len(result["coefficients"])
+    assert "local_detail" in omitted and "secret" not in json.dumps(projected)
+
+
+def test_manual_confirmation_publishes_an_exact_download_and_agent_readable_lineage(
+    tmp_path, monkeypatch, native_case,
+):
+    from workbench.agent.context_tools import InspectArtifactPreviewRequest, NodeOperationContextProvider
+    from workbench.app import app
+    from workbench.graph_store import GraphStore
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Manual native research must not construct a model provider")
+
+    monkeypatch.setattr("workbench.agent.model.OpenAICompatibleModelAdapter.__init__", forbidden)
+    operation_id, frame, spec = native_case
+    root, run_id, source_id = _source_project(tmp_path, frame)
+    run = root / "runs" / run_id
+    source_sha = sha256_file(run / "data.csv")
+    client = TestClient(app, base_url="http://127.0.0.1")
+    params = {"project_root": str(root)}
+    body = {
+        "mode": "preview", "request_id": "native-product-path",
+        "target": {"kind": "dataset_node", "run_id": run_id, "node_id": "stage:source", "artifact_id": source_id},
+        "steps": [{"step_id": "analyze", "operation_id": operation_id,
+                   "spec": spec}],
+    }
+    response = client.post("/operations/run", params=params, json=body)
+    assert response.status_code == 200, response.text
+    preview = response.json()
+    assert preview["status"] == "awaiting_confirmation"
+    confirm = {"mode": "confirm", **{key: preview[key] for key in ("request_id", "preview_id", "fingerprint")}}
+    response = client.post("/operations/run", params=params, json=confirm)
+    assert response.status_code == 200, response.text
+    outcome = response.json()
+    assert outcome["status"] == "completed", outcome
+    step = outcome["steps"][0]
+    artifact_id = step["artifact_refs"][0]["artifact_id"]
+    node_id = step["node_refs"][0]["node_id"]
+    graph = GraphStore(root / "runs").read(run_id)
+    assert graph.nodes[node_id].parent_stage_id == "stage:source"
+    assert any(edge.source_id == "stage:source" and edge.target_id == node_id for edge in graph.edges.values())
+    downloaded = client.get(f"/runs/{run_id}/artifacts/{artifact_id}", params=params)
+    assert downloaded.status_code == 200, downloaded.text
+    saved = downloaded.json()
+    assert saved["source"]["sha256"] == source_sha
+    assert saved["source"]["operation_id"] == operation_id
+    assert saved["request"]["column_bindings"] == spec["column_bindings"]
+    assert sha256_file(run / "data.csv") == source_sha
+    assert saved["local_detail"]
+    assert "rows" not in json.dumps(saved["result"].get("series", {}))
+    assert "train_last_time" not in saved["result"].get("split", {})
+    assert "origin_time" not in (saved["result"].get("holdout") or {})
+    with monkeypatch.context() as local_policy:
+        from workbench.api_errors import WorkbenchAPIError
+
+        def deny_export(*args):
+            raise WorkbenchAPIError(403, "EXPORT_DENIED", "Exports are disabled")
+
+        local_policy.setattr("workbench.http.runs_routes.authorize_export", deny_export)
+        assert client.get(f"/runs/{run_id}/artifacts/{artifact_id}", params=params).status_code == 403
+        inline = client.get(f"/runs/{run_id}/artifacts/{artifact_id}", params={**params, "view": "local"})
+        assert inline.content == downloaded.content and "content-disposition" not in inline.headers
+    assert client.post("/operations/run", params=params, json=confirm).json() == outcome
+
+    evidence = NodeOperationContextProvider(root).inspect_artifact_preview(
+        InspectArtifactPreviewRequest(request_id="native-result", owner_run_id=run_id,
+                                      op_node_id=node_id, active_head_run_id=run_id)
+    )["artifact_preview"]["public_result_evidence"]
+    assert [item["artifact_id"] for item in evidence] == [artifact_id]
+    assert evidence[0]["result"]["operation_id"] == operation_id
+    assert "local_detail" not in json.dumps(evidence)
+
+    artifact_path = run / graph.nodes[node_id].payload_ref
+    index_path = run / "artifacts_index.json"
+    original_index = index_path.read_bytes()
+    index = json.loads(original_index)
+    entries = index["artifacts"]
+    entry = next(item for item in entries if item["artifact_id"] == artifact_id)
+    entries.append(dict(entry))
+    index_path.write_text(json.dumps(index), encoding="utf-8")
+    assert client.get(f"/runs/{run_id}/artifacts/{artifact_id}", params={**params, "view": "local"}).status_code == 409
+    entries.pop()
+    index_path.write_bytes(original_index)
+    artifact_path.write_bytes(artifact_path.read_bytes() + b"\n")
+    changed = client.get(f"/runs/{run_id}/artifacts/{artifact_id}", params=params)
+    assert changed.status_code == 409
+    entry["sha256"] = sha256_file(artifact_path)
+    index_path.write_text(json.dumps(index), encoding="utf-8")
+    assert client.get(f"/runs/{run_id}/artifacts/{artifact_id}", params=params).status_code == 409
+    evidence = NodeOperationContextProvider(root).inspect_artifact_preview(
+        InspectArtifactPreviewRequest(request_id="changed-native-result", owner_run_id=run_id,
+                                      op_node_id=node_id, active_head_run_id=run_id)
+    )["artifact_preview"]["public_result_evidence"]
+    assert evidence == []
+    from workbench.agent.context_compiler import resolve_registered_artifact
+
+    assert resolve_registered_artifact(run, artifact_id) is None
+
+
+@pytest.mark.parametrize("mode", ["ask", "auto"])
+def test_offline_agent_executes_the_same_native_operation_and_only_receives_aggregate(
+    native_case, mode, tmp_path, monkeypatch,
+):
+    from tests.test_agent_routes import _config
+    from workbench.agent.context_tools import InspectNodeContextRequest, NodeOperationContextProvider
+    from workbench.agent.model import ModelStreamEvent
+    from workbench.agent.operations import OperationRecordStore
+    from workbench.agent.runtime_adapter import headless_runtime_scope
+    from workbench.app import app
+    from workbench.orchestrator import run_workflow
+    from workbench.projects import create_project
+
+    operation_id, frame, spec = native_case
+    csv = tmp_path / "data.csv"
+    frame.to_csv(csv, index=False)
+    root = create_project(tmp_path, "offline-native").root
+    run = run_workflow(root, [csv], mode="import", y="", x=[])
+    run_id = run["run_id"]
+    node_id = "stage:cleaned"
+    source_id = "cleaned_dataset"
+    context = NodeOperationContextProvider(root).inspect_node_context(
+        InspectNodeContextRequest(request_id="native-source", owner_run_id=run_id,
+                                  op_node_id=node_id, active_head_run_id=run_id)
+    )
+    requests = []
+    question = "Run the specified method on this imported table."
+
+    class ScriptedModel:
+        async def stream(self, request):
+            requests.append(request)
+            if mode == "auto" and len(requests) == 1:
+                yield ModelStreamEvent.tool_call_delta(request.request_id, {
+                    "tool_call_id": "draft-native", "tool_id": "update_plan",
+                    "arguments": {
+                        "question": question, "criteria": ["Save the requested computed result."],
+                        "steps": [{"step_id": "native", "title": "Compute the selected method",
+                                   "operation_ids": [operation_id]}],
+                    },
+                })
+                yield ModelStreamEvent.done(request.request_id, "tool_calls")
+            elif len(requests) == (2 if mode == "auto" else 1):
+                yield ModelStreamEvent.tool_call_delta(request.request_id, {
+                    "tool_call_id": "native-analysis", "tool_id": "run_operation",
+                    "arguments": {
+                        "operation_id": "operation.multi_step", "operation_version": "v1",
+                        "target": {"run_id": run_id, "node_ref": node_id, "artifact_id": source_id},
+                        "preconditions": {key: context[key] for key in (
+                            "context_version", "context_fingerprint", "active_head_run_id", "owner_resolution")},
+                        "changes": {"steps": [{"step_id": "native", "operation_id": operation_id, "spec": spec}]},
+                        "evidence_refs": ["verified source"], "expected_effect": ["Calculate and save the selected result."],
+                        "risks": [],
+                    },
+                })
+                yield ModelStreamEvent.done(request.request_id, "tool_calls")
+            else:
+                yield ModelStreamEvent.text_delta(request.request_id, "The saved result is available for review.")
+                yield ModelStreamEvent.done(request.request_id)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("An offline Agent replay attempted to open a connection")
+
+    monkeypatch.setattr(socket.socket, "connect", forbidden)
+    monkeypatch.setattr(socket.socket, "connect_ex", forbidden)
+    with headless_runtime_scope(adapter_factory=lambda config: ScriptedModel(), config=_config()):
+        with TestClient(app, base_url="http://127.0.0.1") as client:
+            params = {"project_root": str(root)}
+            response = client.post("/agent/sessions", params=params, json={
+                "role": "chain", "chain_id": f"run:{run_id}", "run_id": run_id, "context_packet": {},
+                "focus": {"kind": "node", "id": node_id, "run_id": run_id, "label": "Imported data"},
+            })
+            assert response.status_code == 200, response.text
+            session = response.json()["session_id"]
+            path = f"/agent/sessions/{session}"
+            response = client.post(path + "/turns", params=params, json={
+                "question": question, "execution_policy": "proposal_only", "execution_mode": mode,
+            })
+            assert response.status_code == 200, response.text
+            if mode == "auto":
+                plan = client.get(path + "/plan", params=params).json()["plan"]
+                assert plan["status"] == "draft"
+                approved = client.post(path + "/plan/approve", params=params, json={"version": plan["version"]})
+                assert approved.status_code == 200, approved.text
+            else:
+                listed = client.get(path + "/proposals", params=params).json()["proposals"]
+                [proposal] = [item for item in listed if item["status"] == "pending"]
+                confirmed = client.post(path + f"/proposals/{proposal['proposal_id']}/confirm", params=params, json={
+                    "revision": proposal["revision"], "fingerprint": proposal["fingerprint"], "active_head_run_id": run_id,
+                })
+                assert confirmed.status_code == 200, confirmed.text
+                assert confirmed.json()["operation"]["status"] == "completed", confirmed.json()
+            continued = client.post(path + "/continue", params=params, json={"execution_mode": mode})
+            assert continued.status_code == 200, continued.text
+
+    [record] = [item for item in OperationRecordStore(root / "workbench", create=False).list_records()
+                if item.operation_id == "operation.multi_step"]
+    assert record.status == "completed" and record.actor_type == ("user" if mode == "ask" else "approved_plan")
+    [result] = record.outputs["post_estimation_results"]
+    assert result["result"]["operation_id"] == operation_id
+    assert result["result"]["n_rows"] == len(frame)
+    assert "local_detail" not in json.dumps(record.outputs)
+    assert "prediction_basis" not in json.dumps(record.outputs)
+    assert all("local_detail" not in json.dumps(request.messages) for request in requests)

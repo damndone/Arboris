@@ -293,7 +293,10 @@ def test_rebuild_cannot_adopt_a_cargo_cached_binary(recorded_build, monkeypatch)
         elif clean:
             cached_library.write_bytes(b"freshly compiled binary")
     monkeypatch.setattr(native_build.subprocess, "run", cargo)
-    record = native_build.build(module, out)
+    # A consumer can retain an already mapped image across an explicit rebuild.
+    with (out / native_build.artifact_names(module)[0]).open("rb") as old_image:
+        record = native_build.build(module, out)
+        assert old_image.read() == b"compiled output"
     assert Path(record["binary"]).read_bytes() == b"freshly compiled binary"
 
 

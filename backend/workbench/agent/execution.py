@@ -257,9 +257,13 @@ class WorkbenchOperationLifecycle:
 
     async def execute(self, record_id: str) -> OperationRecord:
         record = self.operation_store.get(record_id)
-        has_ar = record.operation_id == 'operation.multi_step' and any(
-            step.get('operation_id') == 'iv.ar_confidence' for step in record.changes.get('steps', []))
-        if has_ar:
+        from ..native_research import NATIVE_RESEARCH_OPERATIONS
+
+        cancellable_math = record.operation_id == 'operation.multi_step' and any(
+            step.get('operation_id') in {'iv.ar_confidence', *NATIVE_RESEARCH_OPERATIONS}
+            for step in record.changes.get('steps', [])
+        )
+        if cancellable_math:
             # Reuse this operation's caller cancellation and owned lifetime.
             # The math layer only receives a check; it imports no Agent state.
             from ..checks.ar_cancellation import cancellation_scope

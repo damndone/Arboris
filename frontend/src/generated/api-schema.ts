@@ -15854,6 +15854,7 @@ export interface operations {
         parameters: {
             query: {
                 project_root: string;
+                view?: "download" | "local";
             };
             header?: never;
             path: {

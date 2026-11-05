@@ -756,6 +756,26 @@ Power analysis method (typed adapter).
 | `column_bindings` | yes | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method; each is checked against the method's contract. |
 
+## `prediction.native_elastic_net`
+
+Fit C++ Elastic Net with a certified first-order convergence check and a reserved test suffix.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
+## `prediction.native_ridge`
+
+Fit C++ Ridge with an unpenalized intercept and evaluate a reserved suffix against a mean baseline.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
 ## `prediction.prediction_lasso`
 
 L1-regularized linear prediction. Execute the bounded out-of-sample prediction protocol.
@@ -779,6 +799,26 @@ Tree-ensemble prediction. Execute the bounded out-of-sample prediction protocol.
 ## `prediction.prediction_ridge`
 
 L2-regularized linear prediction. Execute the bounded out-of-sample prediction protocol.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
+## `quant.replay`
+
+Replay a simulated long-only allocation in Rust with explicit signal timing and trading costs.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
+## `quant.rolling_risk`
+
+Calculate native rolling volatility and latest-window covariance from aligned dated returns.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1172,6 +1212,26 @@ Time series method (typed adapter).
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method; each is checked against the method's contract. |
+
+## `time_series.local_level`
+
+Filter a regular series and forecast with a Rust local-level Gaussian model.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
+## `time_series.local_level_fit`
+
+Estimate the common noise scale of a local-level Gaussian model in Rust at a declared Q/R ratio.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `time_series.pacf`
 

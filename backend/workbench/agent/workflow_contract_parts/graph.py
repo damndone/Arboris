@@ -7,6 +7,7 @@ from typing import Any
 
 from ...contracts.common.errors import OperationValidationError
 from ...contracts.model.family import family_context_columns, model_family_contract
+from ...native_research import NATIVE_RESEARCH_OPERATIONS
 from .contracts import SUPPORTED_STEP_OUTPUTS, _STEP_ID_PATTERN
 from . import registry
 from .registry import WORKFLOW_STEP_SPEC_CONTRACTS, workflow_step_operations
@@ -251,15 +252,20 @@ def _infer_source_from_single_producer(step: dict[str, Any], by_id: Mapping[str,
     The 3f281a47 round had 8 of 24 refusals of this one shape (QRData 104, 106, 355, 368, 380, 381):
     the step named its producer in depends_on and left out source. Without a source it would read the
     original table and drop the producer's dataset, which _reject_unreadable_data_sources refuses with
-    exactly this source as the fix. Only that refused case is filled: a producer the runtime replays
-    keeps the sourceless path, and a step depending on two producers still has to choose.
+    exactly this source as the fix. Legacy consumers can replay a declared recipe. Native research
+    results bind to persisted datasets so the saved request and graph identify the frame used.
+    A step depending on two producers still has to choose.
     """
 
     if "source" in step["spec"] or step["operation_id"] not in registry.STEP_CONSUMES_INPUT_FRAME:
         return
     producers = [dependency for dependency in step["depends_on"]
                  if dependency in by_id and by_id[dependency]["operation_id"] in registry.STEP_PRODUCES_DATASET]
-    if len(producers) != 1 or by_id[producers[0]]["operation_id"] in registry.STEP_REPLAYABLE_BY_RECIPE:
+    if len(producers) != 1:
+        return
+    producer_operation = by_id[producers[0]]["operation_id"]
+    if (producer_operation in registry.STEP_REPLAYABLE_BY_RECIPE
+            and step["operation_id"] not in NATIVE_RESEARCH_OPERATIONS):
         return
     step["spec"]["source"] = {"from_step": producers[0], "output": "produced_dataset"}
 
@@ -547,6 +553,9 @@ def _reject_unreadable_data_sources(steps: list[dict[str, Any]]) -> None:
     the plan says otherwise. Today the two sets are equal so this cannot happen;
     the rule exists so that the day P3 adds a transform without wiring it up,
     the plan fails to compile rather than quietly reporting the wrong number.
+
+    Native research needs a persisted frame binding when an ancestor produced
+    a dataset, including recipe producers that legacy consumers can replay.
     """
 
     by_id = {step["step_id"]: step for step in steps}
@@ -560,19 +569,25 @@ def _reject_unreadable_data_sources(steps: list[dict[str, Any]]) -> None:
             continue
         step_id = step["step_id"]
         if "source" not in step["spec"]:
-            unreplayable = sorted(
+            native_research = step["operation_id"] in NATIVE_RESEARCH_OPERATIONS
+            unbound = sorted(
                 candidate
                 for candidate in ancestors[step_id]
                 if by_id[candidate]["operation_id"] in registry.STEP_PRODUCES_DATASET
-                and by_id[candidate]["operation_id"] not in registry.STEP_REPLAYABLE_BY_RECIPE
+                and (native_research or by_id[candidate]["operation_id"] not in registry.STEP_REPLAYABLE_BY_RECIPE)
             )
-            if unreplayable:
+            if unbound and native_research:
+                raise OperationValidationError(
+                    f"workflow step {step_id} must declare source.from_step to bind its persisted dataset "
+                    "from " + ", ".join(unbound) + "." + _source_hint(step_id, unbound, ancestors)
+                )
+            if unbound:
                 raise OperationValidationError(
                     f"workflow step {step_id} does not declare a source, so it reads "
                     "the original table; the dataset(s) produced by "
-                    + ", ".join(unreplayable)
+                    + ", ".join(unbound)
                     + " would be ignored. Declare source.from_step to read them."
-                    + _source_hint(step_id, unreplayable, ancestors)
+                    + _source_hint(step_id, unbound, ancestors)
                 )
             continue
         from_step = str(step["spec"]["source"]["from_step"])

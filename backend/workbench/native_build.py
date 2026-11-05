@@ -29,8 +29,11 @@ MODULES = {
     "engine": ("native-engine", None, "arboris_engine", 1),
     "kendall_counts": ("native-kendall", "kendall_counts.cpp", "_kendall_counts", 4),
     "kernels": ("native-kernels", None, "arboris_kernels", 2),
+    "quant_replay": ("native-quant-replay", None, "arboris_quant_replay", 1),
+    "ridge": ("native-ridge", "ridge.cpp", "_ridge", 1),
     "spearman_ranks": ("native-spearman-ranks", "spearman_rank.cpp", "_spearman_rank", 1),
     "studentized_range": ("native-studentized-range", "studentized_range.cpp", "_studentized_range", 1),
+    "time_series": ("native-time-series", None, "arboris_time_series", 1),
 }
 
 
@@ -121,7 +124,7 @@ def _configuration(module: Path, out: Path, variant: str) -> dict:
     if not linker:
         raise NativeBuildError("this interpreter does not supply LDCXXSHARED")
     command = shlex.split(linker) + ["-std=c++17", "-O3", "-Wall", "-Wextra", "-Werror", "-fPIC"]
-    if module.name == "cox_breslow":
+    if module.name in {"cox_breslow", "ridge"}:
         command += ["-ffp-contract=off"]
     elif module.name == "studentized_range":
         command += ["-ffp-contract=on"]
@@ -219,7 +222,12 @@ def build(module: Path, out: Path, *, variant: str = "row-exact") -> dict:
     subprocess.run(before["command"], cwd=module.parents[1], check=True)
     names = artifact_names(module, variant)
     if MODULES[module.name][1] is None:
-        shutil.copy2(out / "target/release" / names[0], out / names[0])
+        # Overwriting an already mapped Mach-O inode can kill even a fresh
+        # loader on macOS. Publish the new image via a fresh inode.
+        with tempfile.TemporaryDirectory(prefix=".native-publish-", dir=out) as staging:
+            candidate = Path(staging) / names[0]
+            shutil.copy2(out / "target/release" / names[0], candidate)
+            candidate.replace(out / names[0])
     if before != _inputs(module, out, variant) or compiler != _compiler(module, before["configuration"]):
         raise NativeBuildError("native build inputs/compiler changed during compilation; rebuild")
     record = before | {"compiler": compiler, "artifacts": {name: digest(out / name) for name in names},

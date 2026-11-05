@@ -6,7 +6,7 @@ from pathlib import Path
 from collections.abc import Mapping
 from typing import Any
 from ...artifacts import read_json
-from ..context_compiler import resolve_registered_artifact
+from ..context_compiler import read_completion_artifact, resolve_registered_artifact
 from ..bounds import _bounded_label, _public_stat_number
 from .summaries_public_values import (
     _PublicResultBudget,
@@ -85,6 +85,33 @@ def _public_operation_artifact_result(
     result = payload.get("result")
     if not isinstance(result, dict):
         return None, ["raw_artifact_payloads"]
+    if artifact_type == "workflow_capability_result":
+        from ...native_research import NATIVE_RESEARCH_OPERATIONS
+
+        operation_id = result.get("operation_id")
+        if isinstance(operation_id, str) and operation_id in NATIVE_RESEARCH_OPERATIONS:
+            secondary = {"coefficients", "predictors", "inputs", "policy", "assumptions"}
+            core = {key: value for key, value in result.items() if key not in secondary}
+            # Older saved results can still carry these exact observation
+            # labels inside aggregate sections. They are local-only now.
+            for field, private in (("split", {"train_last_time", "test_first_time"}), ("holdout", {"origin_time"})):
+                if isinstance(core.get(field), dict):
+                    core[field] = {key: value for key, value in core[field].items() if key not in private}
+            public = _bounded_public_result_value(
+                core, budget=_PublicResultBudget(remaining_items=192), max_depth=5,
+            )
+            public.update(_bounded_public_result_value(
+                {key: result[key] for key in ("assumptions", "policy") if key in result},
+            ))
+            if isinstance(result.get("inputs"), dict):
+                public["inputs"] = _bounded_public_result_value({
+                    key: value for key, value in result["inputs"].items() if not isinstance(value, list)
+                })
+            if isinstance(result.get("coefficients"), dict):
+                coefficients = result["coefficients"]
+                public["coefficients"] = _bounded_public_result_value(dict(list(coefficients.items())[:12]))
+                public["coefficient_count"] = len(coefficients)
+            return public, ["raw_artifact_payloads", "local_detail"]
     if artifact_type == "post_estimation" and result.get("contract") == "iv-ar.evidence.v1":
         return _public_iv_ar_result(payload), ["raw_artifact_payloads", "raw_rows", "full_ar_certificate"]
     if artifact_type == "workflow_capability_result" and isinstance(result.get("result"), dict):
@@ -178,6 +205,20 @@ def _node_public_result_evidence(
     its artifact-index inputs; only those descendants become Agent evidence.
     """
 
+    run_root = project_root / "runs" / owner_run_id
+    if op_node_id.startswith("native-result:"):
+        from ...native_research import native_result_operation
+
+        artifact_id = op_node_id.removeprefix("native-result:")
+        if native_result_operation(artifact_id) is None:
+            return []
+        artifact = read_completion_artifact(run_root, artifact_id)
+        if artifact is None or artifact.payload is None:
+            return []
+        public, _ = _public_operation_artifact_result(artifact.artifact_type, artifact.payload)
+        return [{"artifact_id": artifact_id, "artifact_type": artifact.artifact_type,
+                 "sha256": artifact.sha256, "result": public}] if public is not None else []
+
     try:
         from ...data_operations import resolve_data_column_cast_context
 
@@ -191,7 +232,6 @@ def _node_public_result_evidence(
     source_artifact_id = source.get("source_artifact_id")
     if not isinstance(source_artifact_id, str) or not source_artifact_id:
         return []
-    run_root = project_root / "runs" / owner_run_id
     try:
         index = read_json(run_root / "artifacts_index.json")
     except (FileNotFoundError, OSError, ValueError):

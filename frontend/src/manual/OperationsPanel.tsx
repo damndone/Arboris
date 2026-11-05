@@ -18,6 +18,11 @@ import "./manual.css";
 import "./operations/operations.css";
 
 export type { ModelChoice };
+export type AnalysisReplay = {
+  target: Extract<Target, { kind: "dataset_node" }>;
+  operationId: string;
+  spec: Step["spec"];
+};
 
 const uid = () => crypto.randomUUID();
 
@@ -27,6 +32,7 @@ export function OperationsPanel({
   models,
   initialSearch = "",
   initialTarget,
+  replay,
   onClose,
   onRefresh,
   onOpenRun,
@@ -36,22 +42,25 @@ export function OperationsPanel({
   runId: string;
   initialSearch?: string;
   initialTarget?: Target;
+  replay?: AnalysisReplay;
   models: ModelChoice[];
   onClose: () => void;
   onRefresh: () => void;
-  onOpenRun: (runId: string) => void;
+  onOpenRun: (runId: string, nodeId: string) => void;
   /** An operation with its own place in the workbench (its `execution.surface`). */
   onDedicated: (op: Operation, target?: Target) => void;
 }) {
   // A run produced here can become the active run while Analyze is open; this
   // session stays bound to the run it was opened on.
-  const [sourceRunId] = useState(runId);
+  const [sourceRunId] = useState(replay?.target.run_id ?? runId);
   const [revision, setRevision] = useState(0);
   const { choices, error: targetError } = useTargetChoices(projectRoot, sourceRunId, models, revision);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [operations, setOperations] = useState<Operation[]>([]);
   const [catalogBusy, setCatalogBusy] = useState(true);
-  const [steps, setSteps] = useState<Step[]>([]);
+  const [steps, setSteps] = useState<Step[]>(() => replay ? [{
+    step_id: "saved_analysis", operation_id: replay.operationId, spec: structuredClone(replay.spec),
+  }] : []);
   const [picking, setPicking] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [busy, setBusy] = useState(false);
@@ -76,8 +85,15 @@ export function OperationsPanel({
   useEffect(() => {
     if (!choices) return;
     if (selectedKey === null) {
-      const wanted = initialTarget ? JSON.stringify(initialTarget) : undefined;
-      setSelectedKey(choices.find((c) => c.key === wanted)?.key ?? choices[0]?.key ?? "");
+      const requested = replay?.target ?? initialTarget;
+      const wanted = requested ? JSON.stringify(requested) : undefined;
+      const matched = choices.find((c) => c.key === wanted);
+      if (replay && !matched) {
+        setError("Saved analysis source is unavailable. Select data before starting a new analysis.");
+        setSelectedKey("");
+      } else {
+        setSelectedKey(matched?.key ?? choices[0]?.key ?? "");
+      }
     } else if (selectedKey && !choices.some((c) => c.key === selectedKey)) {
       invalidate();
       setSteps([]);

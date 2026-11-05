@@ -16,7 +16,7 @@ def test_live_gap_declarations_have_one_generic_workflow_entry_each() -> None:
     declared = declared_workflow_capability_ids()
     registry = workflow_capability_registry()
 
-    assert len(declared) == 20  # v1.9.1: test.proportions, network.centrality
+    assert len(declared) == 26  # Includes six v1.9.1 native research operations.
     assert set(registry.operation_ids()) == set(declared)
     for operation_id in declared:
         operation = registry.require(operation_id)

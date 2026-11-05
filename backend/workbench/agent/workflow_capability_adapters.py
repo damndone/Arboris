@@ -19,6 +19,9 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from jsonschema import Draft202012Validator
+
+from ..native_research import NATIVE_RESEARCH_OPERATIONS, compute_native_research
 
 
 MAX_WORKFLOW_ROWS = 100_000
@@ -37,6 +40,7 @@ class WorkflowCapabilityExecution:
     output_frame: pd.DataFrame | None = None
     dataset_kind: str | None = None
     artifact_type: str = "workflow_capability_result"
+    local_detail: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -928,6 +932,38 @@ def _execute_network(frame: pd.DataFrame, request: Mapping[str, Any]) -> Workflo
     return WorkflowCapabilityExecution(payload=execute_network_request(frame, request, WorkflowCapabilityAdapterError))
 
 
+def _validate_native_research(operation_id: str, request: Mapping[str, Any]) -> dict[str, Any]:
+    normalized = _validate_common_request(operation_id, request)
+    declaration = NATIVE_RESEARCH_OPERATIONS[operation_id]
+    error = next(Draft202012Validator(declaration.schema()).iter_errors(normalized), None)
+    if error is not None:
+        field = ".".join(map(str, error.absolute_path))
+        raise WorkflowCapabilityAdapterError(f"{operation_id} {field}: {error.message}")
+    for name, value in normalized["options"].items():
+        if declaration.options[name]["type"] == "integer" and type(value) is not int:
+            raise WorkflowCapabilityAdapterError(f"{operation_id} options.{name} must be an integer")
+    bindings = normalized["column_bindings"]
+    if operation_id.startswith("prediction."):
+        if bindings["outcome"] in bindings["predictors"] or bindings["outcome"] == bindings.get("time_col"):
+            raise WorkflowCapabilityAdapterError(f"{operation_id} outcome cannot be a predictor or time column")
+    else:
+        columns = [column for value in bindings.values() for column in ([value] if isinstance(value, str) else value)]
+        if len(set(columns)) != len(columns):
+            raise WorkflowCapabilityAdapterError(f"{operation_id} column roles must be distinct")
+    if operation_id == "quant.replay" and len(bindings["return_columns"]) != len(bindings["weight_columns"]):
+        raise WorkflowCapabilityAdapterError("quant.replay requires one return and one target weight per asset")
+    normalized["options"] = {
+        **{name: field["default"] for name, field in declaration.options.items() if "default" in field},
+        **normalized["options"],
+    }
+    return normalized
+
+
+def _execute_native_research(frame: pd.DataFrame, request: Mapping[str, Any]) -> WorkflowCapabilityExecution:
+    result, local = compute_native_research(frame, request)
+    return WorkflowCapabilityExecution(payload=_json_safe(result), local_detail=_json_safe(local))
+
+
 _ADAPTERS: dict[str, WorkflowCapabilityAdapter] = {
     "statistical_test": WorkflowCapabilityAdapter(
         "statistical_test", _validate_statistical_request, _execute_statistical, _validate_result
@@ -952,6 +988,9 @@ _ADAPTERS: dict[str, WorkflowCapabilityAdapter] = {
     ),
     "network": WorkflowCapabilityAdapter(
         "network", _validate_network_request, _execute_network, _validate_result
+    ),
+    "native_research": WorkflowCapabilityAdapter(
+        "native_research", _validate_native_research, _execute_native_research, _validate_result
     ),
 }
 
@@ -1135,6 +1174,8 @@ def workflow_capability_request_schema(adapter_key: str, *, operation_id: str | 
         from .network_capability import REQUEST_SCHEMA
 
         return deepcopy(REQUEST_SCHEMA)
+    if adapter_key == "native_research":
+        return NATIVE_RESEARCH_OPERATIONS[operation_id].schema()
     try:
         schema = deepcopy(_ADAPTER_REQUEST_SCHEMAS[adapter_key])
         if adapter_key == "statistical_test":

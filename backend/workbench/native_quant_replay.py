@@ -1,0 +1,495 @@
+"""Verified native portfolio replay and rolling risk for offline research."""
+from __future__ import annotations
+
+import ctypes
+from functools import lru_cache
+from itertools import chain
+import math
+from numbers import Integral, Real
+from pathlib import Path
+import re
+from threading import Lock
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from pandas.api import types as dtypes
+
+from .native_build import NativeBuildError, artifact_names, default_output, manifest_path, verify_build
+
+
+_MODULE = Path(__file__).resolve().parents[2] / "native" / "quant_replay"
+ABI_VERSION = 1
+MAX_PERIODS = 10_000
+MAX_ASSETS = 32
+MAX_SERIES_POINTS = 256
+MAX_RISK_WINDOW = 2048
+_MAX_NAME_BYTES = 256
+_ISO_TIMESTAMP_LENGTH = 64
+_SUBNANOSECOND = re.compile(r"[.,][0-9]{10}")
+_START, _POST, _END, _EXPOSURE, _FEES, _NOTIONAL, _HOLDING, _PNL, _RETURN = range(9)
+_OUTPUT_COLUMNS = 9
+_ACCOUNTING_RTOL = 128.0 * np.finfo(np.float64).eps
+_RISK_RTOL = 2e-12
+_DOUBLE = ctypes.POINTER(ctypes.c_double)
+_I64 = ctypes.POINTER(ctypes.c_int64)
+_SIZE = ctypes.c_size_t
+_NO_ROW = _SIZE(-1).value
+_LOAD_LOCK = Lock()
+
+
+class QuantReplayError(ValueError):
+    """Invalid input, unavailable native build, or a failed replay."""
+
+    def __init__(self, code: str, message: str, *, row: int | None = None):
+        super().__init__(message)
+        self.code = code
+        self.row = row
+
+
+def _output_directory() -> Path:
+    return default_output(_MODULE)
+
+
+def _invalid(message: str) -> QuantReplayError:
+    return QuantReplayError("QUANT_REPLAY_INVALID_INPUT", message)
+
+
+def _native_invalid(message: str, row: int | None = None) -> QuantReplayError:
+    return QuantReplayError("QUANT_REPLAY_NATIVE_INVALID", message, row=row)
+
+
+def _open(path: Path):
+    library = ctypes.CDLL(str(path))
+    library.arboris_quant_replay_abi.argtypes = []
+    library.arboris_quant_replay_abi.restype = ctypes.c_int32
+    if library.arboris_quant_replay_abi() != ABI_VERSION:
+        raise _native_invalid("Quant replay ABI mismatch. Rebuild the library and restart Workbench.")
+    library.arboris_quant_replay_output_len.argtypes = [_SIZE]
+    library.arboris_quant_replay_output_len.restype = _SIZE
+    library.arboris_quant_replay.argtypes = [
+        _SIZE, _SIZE, _I64, _SIZE, _DOUBLE, _SIZE, _DOUBLE, _SIZE,
+        ctypes.c_double, ctypes.c_double, _DOUBLE, _SIZE, ctypes.POINTER(_SIZE),
+    ]
+    library.arboris_quant_replay.restype = ctypes.c_int32
+    library.arboris_quant_risk_output_len.argtypes = [_SIZE, _SIZE, _SIZE]
+    library.arboris_quant_risk_output_len.restype = _SIZE
+    library.arboris_quant_risk.argtypes = [
+        _SIZE, _SIZE, _SIZE, _I64, _SIZE, _DOUBLE, _SIZE, _DOUBLE, _SIZE, ctypes.POINTER(_SIZE),
+    ]
+    library.arboris_quant_risk.restype = ctypes.c_int32
+    return library
+
+
+def _file_identity(path: Path) -> tuple[int, ...]:
+    stat = path.lstat()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+@lru_cache(maxsize=1)
+def _load_once():
+    output = _output_directory()
+    path = output / artifact_names(_MODULE)[0]
+    manifest_file = manifest_path(output)
+    if not (path.exists() or path.is_symlink() or manifest_file.exists() or manifest_file.is_symlink()
+            or any(output.glob("*arboris_quant_replay*"))):
+        raise QuantReplayError(
+            "QUANT_REPLAY_NATIVE_UNAVAILABLE",
+            "Build the local replay library with native/quant_replay/build.py before running this operation.",
+        )
+    try:
+        before = _file_identity(path)
+        manifest = verify_build(_MODULE, output)
+        if _file_identity(path) != before:
+            raise _native_invalid("Quant replay binary changed during verification. Restart Workbench.")
+    except (NativeBuildError, OSError) as error:
+        raise _native_invalid("Quant replay requires a current verified local build. Rebuild it and restart Workbench.") from error
+    try:
+        library = _open(path)
+        if _file_identity(path) != before:
+            raise _native_invalid("Quant replay binary changed while loading. Restart Workbench.")
+    except (AttributeError, OSError, QuantReplayError) as error:
+        # The image may already be mapped. A different file at this path
+        # cannot safely replace it within the same process.
+        return error
+    receipt = {key: manifest[key] for key in ("source_sha256", "binary_sha256", "build_identity_sha256")}
+    return library, {"id": "arboris_quant_replay", "abi_version": ABI_VERSION, **receipt}, path, before
+
+
+def _loaded():
+    with _LOAD_LOCK:
+        result = _load_once()
+        if isinstance(result, Exception):
+            raise _native_invalid("Could not load the verified quant replay ABI. Rebuild it and restart Workbench.") from result
+        library, receipt, path, identity = result
+        try:
+            same_image = _file_identity(path) == identity
+        except OSError:
+            same_image = False
+        if not same_image:
+            raise _native_invalid("Quant replay binary changed after loading. Restart Workbench.")
+    return library, receipt
+
+
+def _valid_name(value: Any) -> bool:
+    if type(value) is not str or not value:
+        return False
+    try:
+        return len(value.encode("utf-8")) <= _MAX_NAME_BYTES
+    except UnicodeEncodeError:
+        return False
+
+
+def _number(value: Any, option: str) -> float:
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
+        raise _invalid(f"{option} must be a finite number.")
+    try:
+        number = float(value)
+    except OverflowError as error:
+        raise _invalid(f"{option} must be a finite number.") from error
+    if not math.isfinite(number):
+        raise _invalid(f"{option} must be a finite number.")
+    return number
+
+
+def _time_matrix(frame: pd.DataFrame, names: tuple[str, ...], *, invalid=_invalid) -> tuple[np.ndarray, str]:
+    output = np.empty((len(frame), len(names)), dtype=np.int64)
+    domains = set()
+    for index, name in enumerate(names):
+        values = frame[name]
+        if values.isna().any():
+            raise invalid("Timestamp columns must be complete.")
+        if dtypes.is_integer_dtype(values.dtype):
+            if dtypes.is_unsigned_integer_dtype(values.dtype) and int(values.max()) > np.iinfo(np.int64).max:
+                raise invalid("Integer timestamps must fit in signed 64 bits.")
+            output[:, index] = values.to_numpy(dtype=np.int64)
+            domains.add("integer_tick")
+            continue
+        try:
+            if dtypes.is_datetime64_any_dtype(values.dtype):
+                parsed = pd.to_datetime(values, utc=True)
+            else:
+                for value in values:
+                    if not isinstance(value, str):
+                        raise invalid("Timestamps must be integer ticks, datetimes, or ISO 8601 strings.")
+                    if len(value) > _ISO_TIMESTAMP_LENGTH or _SUBNANOSECOND.search(value):
+                        raise invalid("ISO 8601 timestamps allow at most 64 characters and nine fractional second digits.")
+                parsed = pd.to_datetime(values, format="ISO8601", utc=True)
+            if parsed.isna().any():
+                raise invalid("Timestamp columns must be complete.")
+            output[:, index] = pd.DatetimeIndex(parsed).as_unit("ns").asi8
+        except QuantReplayError:
+            raise
+        except (TypeError, ValueError, OverflowError) as error:
+            raise invalid("ISO 8601 timestamps must be representable at nanosecond precision.") from error
+        domains.add("iso8601_utc")
+    if len(domains) != 1:
+        raise invalid("The timestamps must use a single clock domain.")
+    return output, domains.pop()
+
+
+def _numeric_matrix(frame: pd.DataFrame, columns: tuple[str, ...], *, invalid=_invalid) -> np.ndarray:
+    # Own the aligned C-order snapshot for the complete GIL-releasing call.
+    output = np.empty((len(frame), len(columns)), dtype=np.float64)
+    for index, name in enumerate(columns):
+        values = frame[name]
+        if (not dtypes.is_numeric_dtype(values.dtype) or dtypes.is_bool_dtype(values.dtype)
+                or dtypes.is_complex_dtype(values.dtype)):
+            raise invalid("Selected numeric columns must contain real values.")
+        try:
+            output[:, index] = values.to_numpy(dtype=np.float64, na_value=np.nan)
+        except (TypeError, ValueError, OverflowError) as error:
+            raise invalid("Selected numeric columns must be representable as binary64.") from error
+    return output
+
+
+_REPLAY_ERRORS = {
+    2: ("QUANT_REPLAY_TIME_ORDER", "Holding intervals must be ordered and contiguous, with execution before end."),
+    3: ("QUANT_REPLAY_LOOKAHEAD", "Signal availability must be strictly earlier than simulated execution."),
+    4: ("QUANT_REPLAY_RETURN", "Each simple asset return must be finite and at least -1."),
+    5: ("QUANT_REPLAY_WEIGHT", "Weights must be finite and long-only, and their sum cannot exceed one."),
+    6: ("QUANT_REPLAY_NONPOSITIVE_EQUITY", "Replay cannot continue after portfolio equity has reached zero."),
+    7: ("QUANT_REPLAY_NUMERICAL", "The portfolio ledger cannot be represented and reconciled in binary64."),
+}
+
+
+def _native_call(library, times, returns, weights, fee_rate, initial_equity) -> np.ndarray:
+    rows, width = returns.shape
+    output = np.full((rows, _OUTPUT_COLUMNS), np.nan)
+    if library.arboris_quant_replay_output_len(rows) != output.size:
+        raise _native_invalid("The quant replay ABI returned an invalid output length.")
+    error_row = _SIZE(_NO_ROW)
+    status = library.arboris_quant_replay(
+        rows, width, times.ctypes.data_as(_I64), times.size,
+        returns.ctypes.data_as(_DOUBLE), returns.size, weights.ctypes.data_as(_DOUBLE), weights.size,
+        fee_rate, initial_equity, output.ctypes.data_as(_DOUBLE), output.size, ctypes.byref(error_row),
+    )
+    if status in _REPLAY_ERRORS and 0 <= error_row.value < rows:
+        code, message = _REPLAY_ERRORS[status]
+        raise QuantReplayError(code, message, row=error_row.value)
+    if status != 0 or error_row.value != _NO_ROW:
+        raise _native_invalid("The verified quant replay library returned an invalid result status.")
+    return output
+
+
+def _verify_accounting(output, returns, weights, fee_rate, initial_equity) -> None:
+    if output.shape != (len(weights), _OUTPUT_COLUMNS) or not np.isfinite(output).all():
+        raise _native_invalid("The quant replay output is incomplete or non-finite.")
+    start, post, end, exposure, fees, notional, hold, pnl, net = output.T
+    invalid = ((start <= 0) | (post <= 0) | (end < 0) | (exposure < 0) | (exposure > 1)
+               | (fees < 0) | (notional < 0) | (net < -1))
+    # Verify the candidate funded value and every ledger field with NumPy
+    # portfolio identities. This check does not reuse the Rust root solver.
+    with np.errstate(over="ignore", invalid="ignore", under="ignore", divide="ignore"):
+        targets = post[:, None] * weights
+        marked = targets * (1.0 + returns)
+        prior = np.empty_like(targets)
+        prior[0] = 0.0
+        prior[1:] = marked[:-1]
+        expected_notional = np.sum(np.abs(targets - prior), axis=1)
+        expected_fee = fee_rate * expected_notional
+        expected_hold = np.sum(targets * returns, axis=1)
+        cash_weight = np.fromiter(
+            (math.fsum(chain((1.0,), (-weight for weight in row))) for row in weights),
+            dtype=np.float64, count=len(weights),
+        )
+        invalid |= cash_weight < 0
+        expected_exposure = 1.0 - cash_weight
+        expected_end = np.sum(marked, axis=1) + post * cash_weight
+        expected_start = np.concatenate(([initial_equity], expected_end[:-1]))
+        expected_pnl = expected_hold - expected_fee
+        expected_net = np.where(end == 0, -1.0, expected_pnl / expected_start)
+        money_scale = np.maximum(start, end)
+        for actual, expected in (
+            (start, expected_start), (post, expected_start - expected_fee), (end, expected_end),
+            (fees, expected_fee), (notional, expected_notional), (hold, expected_hold), (pnl, expected_pnl),
+        ):
+            invalid |= ~np.isfinite(expected) | (np.abs(actual - expected) / money_scale > _ACCOUNTING_RTOL)
+        for actual, expected in ((exposure, expected_exposure), (net, expected_net)):
+            relative_error = np.abs(actual - expected) / np.maximum(1.0, np.abs(expected))
+            invalid |= ~np.isfinite(expected) | (relative_error > _ACCOUNTING_RTOL)
+    if invalid.any():
+        raise _native_invalid("The quant replay output failed independent accounting checks.", int(np.flatnonzero(invalid)[0]))
+
+
+def _time_label(value: int, clock: str) -> str:
+    if clock == "integer_tick":
+        return str(value)  # Preserve all 64 bits through a JavaScript JSON reader.
+    return pd.Timestamp(value, unit="ns", tz="UTC").isoformat()
+
+
+def _preview_indices(count: int):
+    if count <= MAX_SERIES_POINTS:
+        return range(count)
+    return (index * (count - 1) // (MAX_SERIES_POINTS - 1) for index in range(MAX_SERIES_POINTS))
+
+
+def _summarize(output, times, clock) -> tuple[dict, dict]:
+    end = output[:, _END]
+    initial_equity = float(output[0, _START])
+    peak = np.maximum.accumulate(np.concatenate(([initial_equity], end)))[1:]
+    drawdown = (peak - end) / peak
+    n = len(end)
+    try:
+        metrics = {
+            "initial_equity": initial_equity, "final_equity": float(end[-1]),
+            "cumulative_net_return": float(end[-1]) / initial_equity - 1.0,
+            "total_fees": math.fsum(output[:, _FEES]),
+            "total_traded_notional": math.fsum(output[:, _NOTIONAL]),
+            "max_drawdown": float(drawdown.max()),
+            "max_gross_exposure": float(output[:, _EXPOSURE].max()),
+            "max_net_exposure": float(output[:, _EXPOSURE].max()),
+        }
+    except OverflowError as error:
+        raise QuantReplayError("QUANT_REPLAY_NUMERICAL", "Replay aggregate exceeds the supported numeric range.") from error
+    if not all(math.isfinite(value) for value in metrics.values()):
+        raise QuantReplayError("QUANT_REPLAY_NUMERICAL", "Replay aggregate exceeds the supported numeric range.")
+    series = {
+        "privacy": "local_only", "total_rows": n, "truncated": n > MAX_SERIES_POINTS,
+        "rows": [
+            {"row": index, "execution_time": _time_label(int(times[index, 1]), clock),
+             "end_time": _time_label(int(times[index, 2]), clock),
+             "starting_equity": float(output[index, _START]), "post_trade_equity": float(output[index, _POST]),
+             "ending_equity": float(end[index]), "gross_exposure": float(output[index, _EXPOSURE]),
+             "net_exposure": float(output[index, _EXPOSURE]), "fees": float(output[index, _FEES]),
+             "traded_notional": float(output[index, _NOTIONAL]), "holding_pnl": float(output[index, _HOLDING]),
+             "net_pnl": float(output[index, _PNL]), "net_return": float(output[index, _RETURN]),
+             "drawdown": float(drawdown[index])}
+            for index in _preview_indices(n)
+        ],
+    }
+    return metrics, series
+
+
+def run_replay(
+    frame: pd.DataFrame, *, signal_time_col: str, execution_time_col: str, end_time_col: str,
+    return_columns: list[str] | tuple[str, ...], weight_columns: list[str] | tuple[str, ...],
+    transaction_cost_bps: float, initial_equity: float,
+) -> dict[str, Any]:
+    """Replay supplied holdings targets with explicit fees and timing, offline."""
+    if not isinstance(frame, pd.DataFrame) or not 1 <= len(frame) <= MAX_PERIODS:
+        raise _invalid(f"Replay requires a table with 1 to {MAX_PERIODS} periods.")
+    if (not isinstance(return_columns, (list, tuple)) or not isinstance(weight_columns, (list, tuple))
+            or len(return_columns) != len(weight_columns) or not 1 <= len(return_columns) <= MAX_ASSETS):
+        raise _invalid(f"Select 1 to {MAX_ASSETS} ordered pairs of return and weight columns.")
+    returns_names, weight_names = tuple(return_columns), tuple(weight_columns)
+    time_names = (signal_time_col, execution_time_col, end_time_col)
+    names = (*time_names, *returns_names, *weight_names)
+    if (not all(_valid_name(name) for name in names) or len(set(names)) != len(names)
+            or not frame.columns.is_unique or not all(name in frame.columns for name in names)):
+        raise _invalid("Each replay column must have a distinct, nonempty name present in the table.")
+    bps = _number(transaction_cost_bps, "transaction_cost_bps")
+    equity = _number(initial_equity, "initial_equity")
+    fee_rate = bps / 10_000.0
+    if not 0.0 <= bps < 10_000.0 or fee_rate >= 1.0 or equity <= 0:
+        raise _invalid("Transaction cost must be in [0, 10000) bps and initial equity must be positive.")
+    times, clock = _time_matrix(frame, time_names)
+    returns, weights = _numeric_matrix(frame, returns_names), _numeric_matrix(frame, weight_names)
+    library, receipt = _loaded()
+    output = _native_call(library, times, returns, weights, fee_rate, equity)
+    _verify_accounting(output, returns, weights, fee_rate, equity)
+    metrics, series = _summarize(output, times, clock)
+    return {
+        "contract_version": "quant_replay_v1", "engine": dict(receipt),
+        "inputs": {
+            "signal_time_col": signal_time_col, "execution_time_col": execution_time_col, "end_time_col": end_time_col,
+            "return_columns": list(returns_names), "weight_columns": list(weight_names),
+            "transaction_cost_bps": bps, "initial_equity": equity,
+            "period_count": len(frame), "asset_count": len(returns_names), "time_format": clock,
+        },
+        "assumptions": {
+            "scope": "offline_simulation", "interval_policy": "contiguous",
+            "timestamp_evidence": "supplied_values_order_only", "source_vintage_verified": False,
+            "naive_datetime_timezone": "UTC", "fill_model": "full_simulated_fill_at_execution",
+            "initial_positions": "all_cash", "cash_return": 0.0, "return_type": "simple_total_return",
+            "fee_model": "one_way_bps_on_absolute_traded_notional",
+            "exposure_basis": "post_fee_risky_value_fraction", "drawdown_basis": "initial_and_period_end_equity",
+        },
+        "metrics": metrics, "series": series,
+    }
+
+
+def _risk_invalid(message: str) -> QuantReplayError:
+    return QuantReplayError("QUANT_ROLLING_RISK_INVALID_INPUT", message)
+
+
+def _risk_native_invalid(message: str, row: int | None = None) -> QuantReplayError:
+    return QuantReplayError("QUANT_ROLLING_RISK_NATIVE_INVALID", message, row=row)
+
+
+_RISK_ERRORS = {
+    2: ("QUANT_ROLLING_RISK_TIME_ORDER", "Observation availability timestamps must be strictly increasing."),
+    4: ("QUANT_ROLLING_RISK_RETURN", "Each observation must have a finite return for every selected column."),
+    7: ("QUANT_ROLLING_RISK_NUMERICAL", "The rolling risk result exceeds the supported binary64 range."),
+}
+
+
+def _risk_native_call(library, times, returns, window) -> tuple[np.ndarray, np.ndarray]:
+    rows, width = returns.shape
+    complete = rows - window + 1
+    covariance_offset = complete * width
+    expected = covariance_offset + width * width
+    if library.arboris_quant_risk_output_len(rows, width, window) != expected:
+        raise _risk_native_invalid("The rolling risk ABI returned an invalid output length.")
+    output = np.full(expected, np.nan)
+    error_row = _SIZE(_NO_ROW)
+    status = library.arboris_quant_risk(
+        rows, width, window, times.ctypes.data_as(_I64), times.size,
+        returns.ctypes.data_as(_DOUBLE), returns.size,
+        output.ctypes.data_as(_DOUBLE), output.size, ctypes.byref(error_row),
+    )
+    if status in _RISK_ERRORS and 0 <= error_row.value < rows:
+        code, message = _RISK_ERRORS[status]
+        raise QuantReplayError(code, message, row=error_row.value)
+    if status != 0 or error_row.value != _NO_ROW:
+        raise _risk_native_invalid("The verified rolling risk library returned an invalid status.")
+    return output[:covariance_offset].reshape(complete, width), output[covariance_offset:].reshape(width, width)
+
+
+def _risk_agrees(observed, expected, scale) -> bool:
+    error = np.abs(observed - expected)
+    relative = np.divide(error, scale, out=np.zeros_like(error), where=scale > 0)
+    return bool(np.isfinite(expected).all() and np.all(np.where(scale > 0, relative <= _RISK_RTOL, error == 0)))
+
+
+def _verify_risk(volatility, covariance, returns, window) -> None:
+    rows, width = returns.shape
+    complete = rows - window + 1
+    if (volatility.shape != (complete, width) or covariance.shape != (width, width)
+            or not np.isfinite(volatility).all() or not np.isfinite(covariance).all()
+            or np.any(volatility < 0) or np.any(np.diag(covariance) < 0)
+            or not np.array_equal(covariance, covariance.T)):
+        raise _risk_native_invalid("The rolling risk output is incomplete, non-finite, or nonsymmetric.")
+    # Independent two-pass checks on bounded first, middle and last windows.
+    with np.errstate(over="ignore", invalid="ignore", under="ignore", divide="ignore"):
+        for index in dict.fromkeys((0, complete // 2, complete - 1)):
+            sample = returns[index:index + window]
+            offsets = sample - sample[0]
+            centered = offsets - offsets.mean(axis=0)
+            std = np.sqrt(np.einsum("ij,ij->j", centered, centered) / (window - 1))
+            row = index + window - 1
+            if not _risk_agrees(volatility[index], std, std):
+                raise _risk_native_invalid("Rolling volatility failed an independent trailing-window check.", row)
+            if index == complete - 1:
+                expected = centered.T @ centered / (window - 1)
+                if not _risk_agrees(covariance, expected, np.outer(std, std)):
+                    raise _risk_native_invalid("Latest covariance failed an independent trailing-window check.", row)
+
+
+def run_rolling_risk(
+    frame: pd.DataFrame, *, time_col: str, return_columns: list[str] | tuple[str, ...], window: int,
+) -> dict[str, Any]:
+    """Return trailing sample volatility and the latest complete covariance."""
+    if not isinstance(frame, pd.DataFrame) or not 2 <= len(frame) <= MAX_PERIODS:
+        raise _risk_invalid(f"Rolling risk requires a table with 2 to {MAX_PERIODS} observations.")
+    if not isinstance(return_columns, (list, tuple)) or not 1 <= len(return_columns) <= MAX_ASSETS:
+        raise _risk_invalid(f"Select 1 to {MAX_ASSETS} ordered return columns.")
+    columns = tuple(return_columns)
+    names = (time_col, *columns)
+    if (not all(_valid_name(name) for name in names) or len(set(names)) != len(names)
+            or not frame.columns.is_unique or not all(name in frame.columns for name in names)):
+        raise _risk_invalid("Each rolling risk column must have a distinct, nonempty name present in the table.")
+    maximum_window = min(len(frame), MAX_RISK_WINDOW)
+    if isinstance(window, (bool, np.bool_)) or not isinstance(window, Integral) or not 2 <= window <= maximum_window:
+        raise _risk_invalid(f"The rolling window must be an integer from 2 to {maximum_window} observations.")
+    window = int(window)
+    times, clock = _time_matrix(frame, (time_col,), invalid=_risk_invalid)
+    returns = _numeric_matrix(frame, columns, invalid=_risk_invalid)
+    try:
+        library, receipt = _loaded()
+    except QuantReplayError as error:
+        suffix = error.code.removeprefix("QUANT_REPLAY_")
+        raise QuantReplayError(f"QUANT_ROLLING_RISK_{suffix}", str(error), row=error.row) from error
+    volatility, covariance = _risk_native_call(library, times, returns, window)
+    _verify_risk(volatility, covariance, returns, window)
+    n = len(frame)
+    complete = n - window + 1
+    return {
+        "contract_version": "quant_rolling_risk_v1", "engine": dict(receipt),
+        "inputs": {"time_col": time_col, "return_columns": list(columns), "window": window,
+                   "observation_count": n, "asset_count": len(columns), "time_format": clock},
+        "assumptions": {
+            "scope": "offline_descriptive_statistics", "timestamp_evidence": "supplied_values_order_only",
+            "source_vintage_verified": False, "naive_datetime_timezone": "UTC", "annualized": False,
+            "units": {"volatility": "input_return_units", "covariance": "squared_input_return_units",
+                      "frequency": "per_observation"},
+            "window_basis": "complete_trailing_observation_count", "covariance_divisor": "window_minus_one",
+            "missing_policy": "reject",
+        },
+        "metrics": {"observation_count": n, "asset_count": len(columns), "window": window,
+                    "complete_windows": complete, "warmup_rows": window - 1,
+                    "latest_max_volatility": float(volatility[-1].max()),
+                    "maximum_volatility": float(volatility.max())},
+        "series": {
+            "privacy": "local_only", "total_rows": complete, "truncated": complete > MAX_SERIES_POINTS,
+            "rows": [
+                {"row": index + window - 1, "time": _time_label(int(times[index + window - 1, 0]), clock),
+                 "volatility": volatility[index].tolist()}
+                for index in _preview_indices(complete)
+            ],
+        },
+        "latest_covariance": {
+            "privacy": "local_only", "row": n - 1, "time": _time_label(int(times[-1, 0]), clock),
+            "columns": list(columns), "matrix": covariance.tolist(), "volatility": volatility[-1].tolist(),
+        },
+    }

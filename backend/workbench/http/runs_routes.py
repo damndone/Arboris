@@ -17,6 +17,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from urllib.parse import quote
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
@@ -34,6 +35,7 @@ from ..agent.family_evidence import bounded_model_family_evidence
 from ..agent.workflow_runtime import collect_post_estimation_results, count_post_estimation_results
 from ..services.operation_presentation import operation_title
 from ..artifacts import read_json
+from ..native_research import native_result_operation, read_native_result_bytes
 from ..config import load_config
 from ..diagnostic_preview import build_diagnostic_summary_preview
 from ..events import get_event_manager
@@ -1075,23 +1077,32 @@ def list_artifacts_endpoint(run_id: str, project_root: str) -> ArtifactGroups:
 
 @router.get("/runs/{run_id}/artifacts/{artifact_id}")
 def download_artifact_endpoint(
-    run_id: str, artifact_id: str, project_root: str
-) -> FileResponse:
+    run_id: str, artifact_id: str, project_root: str, view: Literal["download", "local"] = "download",
+) -> Response:
     run_root = _resolve_run_root(project_root, run_id)
     records = _read_artifact_records(run_root)
-    matched = next(
-        (record for record in records if record.get("artifact_id") == artifact_id),
-        None,
-    )
-    if matched is None:
+    matches = [record for record in records if record.get("artifact_id") == artifact_id]
+    if not matches:
         raise WorkbenchAPIError(
             status_code=404,
             code=ERROR_ARTIFACT_NOT_FOUND,
             message=f"Artifact not found: {artifact_id}",
             details={"artifact_id": artifact_id, "run_id": run_id},
         )
+    matched = matches[0]
     path = _resolve_artifact_path(run_root, matched)
-    authorize_export(project_root, "artifact.export")
+    native_operation = native_result_operation(artifact_id)
+    if native_operation is None or view == "download":
+        authorize_export(project_root, "artifact.export")
+    if native_operation is not None:
+        payload = read_native_result_bytes(run_root, matched, path, native_operation) if len(matches) == 1 else None
+        if payload is None:
+            raise WorkbenchAPIError(
+                status_code=409, code="ARTIFACT_SHA256_MISMATCH",
+                message="The saved native result no longer matches its registered fingerprint.",
+            )
+        headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(path.name, safe='')}"} if view == "download" else {}
+        return Response(payload, media_type="application/json", headers=headers)
     return FileResponse(
         path,
         filename=path.name,

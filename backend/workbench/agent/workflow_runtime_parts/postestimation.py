@@ -1,6 +1,7 @@
 """Postestimation service for workflow execution."""
 
 from __future__ import annotations
+from dataclasses import replace
 import hashlib
 import json
 import math
@@ -14,6 +15,7 @@ from ...artifacts import read_json, register_artifact, sha256_file, write_json, 
 from ...graph_model import BranchRef, Edge, Graph, Node, NodeKind, Stage, Trust
 from ...graph_store import GraphStore
 from ...model_terms import polynomial_column_name
+from ...native_research import NATIVE_RESEARCH_OPERATIONS, native_result_caption
 from ...repository.run_repository import _read_artifacts_index
 from ..workflow import WorkflowDraft, WorkflowExecutionError, WorkflowStepResult
 from ..workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
@@ -192,6 +194,52 @@ def _workflow_request_fingerprint(request: Mapping[str, Any]) -> str:
 
 
 
+def _publish_native_result_node(
+    run_root: Path,
+    lineage: Mapping[str, str],
+    artifact_id: str,
+    artifact_path: Path,
+    label: str,
+    operation_id: str,
+    caption: str,
+) -> None:
+    node_id = f"native-result:{artifact_id}"
+    source_node = lineage["node_ref"]
+    relative = artifact_path.relative_to(run_root).as_posix()
+    node_hash = sha256_file(artifact_path)
+    index_path = run_root / "node_index.json"
+    entry = {"node_hash": node_hash, "producing_stage": operation_id,
+             "cas_ref": {"node_hash": node_hash, "artifact": relative}}
+    edge_id = f"edge:{node_id}"
+
+    def attach(graph: Graph) -> Graph:
+        if source_node not in graph.nodes:
+            raise WorkflowExecutionError("native result source node is missing")
+        index = read_json(index_path) if index_path.is_file() else {}
+        if node_id in index and index[node_id] != entry:
+            raise WorkflowExecutionError("native result node index identity changed")
+        existing = graph.nodes.get(node_id)
+        if existing is not None and (existing.payload_ref != relative or existing.parent_stage_id != source_node):
+            raise WorkflowExecutionError("native result node identity changed")
+        if node_id not in index:
+            write_json(index_path, {**index, node_id: entry})
+        if existing is not None:
+            return graph
+        return replace(
+            graph,
+            nodes={**graph.nodes, node_id: Node(
+                id=node_id, kind=NodeKind.OPERATION, display_label=label, stage=Stage.MODEL,
+                parent_stage_id=source_node, branch_id=node_id,
+                created_at=datetime.now(timezone.utc).isoformat(), payload_ref=relative,
+                node_hash=node_hash, summary=caption,
+            )},
+            edges={**graph.edges, edge_id: Edge(edge_id, source_node, node_id, operation_id)},
+            branches={**graph.branches, node_id: BranchRef(node_id, source_node, (node_id,))},
+        )
+
+    GraphStore(run_root.parent).mutate(run_root.name, attach)
+
+
 def _persist_workflow_capability_result(
     root: Path,
     draft: WorkflowDraft,
@@ -245,11 +293,16 @@ def _persist_workflow_capability_result(
             "result_sha256": result_digest,
             "result": result_payload,
         }
+        # Local artifact views can display bounded timelines. The operation
+        # receipt and the report/Agent evidence readers only receive result.
+        artifact_payload = envelope
+        if execution.local_detail is not None:
+            artifact_payload = {**envelope, "local_detail": execution.local_detail}
         if artifact_path.exists():
-            if read_json(artifact_path) != envelope:
+            if read_json(artifact_path) != artifact_payload:
                 raise WorkflowExecutionError("workflow capability artifact path is occupied")
         else:
-            write_json(artifact_path, envelope)
+            write_json(artifact_path, artifact_payload)
         index = _read_artifacts_index(run_root)
         existing = [item for item in index.get("artifacts", []) if item.get("artifact_id") == artifact_id]
         if len(existing) > 1:
@@ -265,6 +318,12 @@ def _persist_workflow_capability_result(
             )
         elif existing[0].get("path") != artifact_path.relative_to(run_root).as_posix():
             raise WorkflowExecutionError("workflow capability artifact identity is inconsistent")
+        native = NATIVE_RESEARCH_OPERATIONS.get(step.operation_id)
+        if native is not None:
+            _publish_native_result_node(
+                run_root, lineage, artifact_id, artifact_path, native.label, step.operation_id,
+                native_result_caption(result_payload),
+            )
         row_counts = {
             key: int(result_payload[key])
             for key in ("n_observations", "n_rows", "input_rows", "output_rows", "row_count")

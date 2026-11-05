@@ -24,6 +24,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 
 from ..analysis_ledger import step_category
+from ..native_research import NATIVE_RESEARCH_OPERATIONS
 
 
 class Mode(str, Enum):
@@ -61,6 +62,9 @@ _CATEGORY_CLASS = {
 _OVERRIDES = {
     "code.execute": PermissionClass.EXTERNAL,
     "graph.fork": PermissionClass.DERIVE,
+    # These steps publish a new result node even when their statistics are
+    # classified as descriptive in the disclosure ledger.
+    **dict.fromkeys(NATIVE_RESEARCH_OPERATIONS, PermissionClass.DERIVE),
 }
 #: Classes a per-conversation "don't ask again" may cover.
 GRANTABLE = frozenset({PermissionClass.ANALYZE, PermissionClass.DERIVE, PermissionClass.MODIFY})
