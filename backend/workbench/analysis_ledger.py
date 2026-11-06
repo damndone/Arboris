@@ -29,7 +29,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from .jsonl_store import _exclusive_jsonl_lock
+from .jsonl_store import _exclusive_jsonl_lock, jsonl_lines
 
 Category = Literal[
     "data_change", "metadata_change", "deletion", "model", "inferential", "descriptive", "report", "export",
@@ -257,7 +257,7 @@ def record_plan_event_once(project_root: Path | str, *, session_id: str, event_t
         raw = path.read_text(encoding="utf-8") if path.exists() else ""
         if raw and not raw.endswith("\n"):
             raise ValueError("incomplete analysis ledger needs reconciliation")
-        entries = [json.loads(line) for line in raw.splitlines() if line.strip()]
+        entries = [json.loads(line) for line in jsonl_lines(raw) if line.strip()]
         matches = [entry for entry in entries if entry.get("event_id") == event_id]
         if matches:
             recorded = {k: v for k, v in matches[0].items() if k != "at"}
@@ -307,7 +307,7 @@ def read(project_root: Path | str) -> list[dict[str, Any]]:
     if not path.is_file():
         return []
     entries = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in jsonl_lines(path.read_text(encoding="utf-8")):
         try:
             entries.append(json.loads(line))
         except json.JSONDecodeError:

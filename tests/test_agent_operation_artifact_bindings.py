@@ -122,16 +122,18 @@ def test_qualified_reference_does_not_disclose_foreign_chain_declarations(tmp_pa
 def test_receipt_does_not_offer_an_unbound_child_as_available(tmp_path):
     root, record, artifact_id = _completed_branch(tmp_path)
     record.outputs["workflow_state"]["steps"]["summary"]["model_branches"] = []
-    item = _load_provider_type()(root).executed_workflow_results(record)[0]["artifacts"][0]
-    assert item["available"] is False
-    assert "result" not in item
+    entry = _load_provider_type()(root).executed_workflow_results(record)[0]
+    assert entry["artifacts"] == []
+    assert entry["artifacts_without_result_view"] == [f"run-child:{artifact_id}"]
 
 
 def test_outcome_names_model_reader_and_keeps_operation_read_scope(tmp_path):
     root, record, _artifact_id = _completed_branch(tmp_path)
     results = _load_provider_type()(root).executed_workflow_results(record)
     text = outcome_text({"operation_id": record.operation_id, "status": "completed", "results": results})
-    assert 'inspect_project_model_coefficients using run_ids ["run-child"]' in text
+    assert 'model branches ["run-child"]' in text
+    assert "call it only for runs_not_shown or terms_not_shown" in text
+    assert '"runs_not_shown": ["run-child"]' in text
     assert "Do not remove run prefixes" in text
     assert "unavailable artifacts are not numerical evidence" in text
     assert '"owner_run_id": "run-a"' in text
@@ -158,7 +160,41 @@ def test_child_non_json_artifacts_are_not_parsed_as_public_results(tmp_path):
     registry = json.loads(index.read_text())
     registry["artifacts"][0]["path"] = "source.parquet"
     index.write_text(json.dumps(registry))
-    item = _load_provider_type()(root).executed_workflow_results(record)[0]["artifacts"][0]
-    assert item["available"] is False
+    entry = _load_provider_type()(root).executed_workflow_results(record)[0]
+    assert entry["artifacts"] == [] and entry["artifacts_without_result_view"] == [f"run-child:{artifact_id}"]
     with pytest.raises(ToolVisibleError, match="a .parquet file"):
         _inspect(root, _request(record, f"run-child:{artifact_id}"))
+
+
+def _fitted_branch(tmp_path, coefficients):
+    root, record, artifact_id = _completed_branch(tmp_path)
+    results = root / "runs" / "run-child" / "model_results"
+    results.mkdir()
+    results.joinpath("ols_1.json").write_text(json.dumps({
+        "model_id": "ols_1", "model_type": "ols", "nobs": 100, "y_column": "y", "x_columns": list(coefficients),
+        "coefficients": {term: {"estimate": value, "std_error": 0.5, "p_value": 0.01} for term, value in coefficients.items()},
+    }))
+    return root, record
+
+
+def test_executed_fit_carries_the_coefficient_view_so_no_separate_read_is_needed(tmp_path):
+    root, record = _fitted_branch(tmp_path, {"Intercept": 0.25, "x1": 1.2})
+    provider = _load_provider_type()(root)
+    [entry] = provider.executed_workflow_results(record)
+    estimates = entry["model_estimates"]
+    from workbench.agent.context_tools_support.requests import InspectProjectModelCoefficientsRequest
+    direct = provider.inspect_project_model_coefficients(
+        InspectProjectModelCoefficientsRequest(run_ids=("run-child",), terms=("Intercept", "x1")))
+    assert estimates["models"] == direct["models"]
+    assert estimates["runs_not_shown"] == []
+    text = outcome_text({"operation_id": record.operation_id, "status": "completed", "results": [entry]})
+    assert '"estimate": 1.2' in text and '"term": "x1"' in text
+
+
+def test_estimates_name_the_terms_they_leave_out(tmp_path):
+    from workbench.agent.context_tools_support.workflow_results import ESTIMATED_TERMS
+    terms = {f"x{index}": float(index) for index in range(ESTIMATED_TERMS + 3)}
+    root, record = _fitted_branch(tmp_path, terms)
+    [model] = _load_provider_type()(root).executed_workflow_results(record)[0]["model_estimates"]["models"]
+    assert len(model["coefficients"]) == ESTIMATED_TERMS
+    assert model["terms_not_shown"] == list(terms)[ESTIMATED_TERMS:]

@@ -76,7 +76,7 @@ def _delta_text(raw: str) -> str:
             for item in value:
                 collect(item)
 
-    for line in raw.splitlines():
+    for line in raw.split("\n"):
         if line.startswith("data:") and line[5:].strip() not in {"", "[DONE]"}:
             collect([choice.get("delta") for choice in json.loads(line[5:]).get("choices", [])])
     return "".join(parts)
@@ -84,7 +84,7 @@ def _delta_text(raw: str) -> str:
 
 def _answered_tape(source: Path, destination: Path, renames: dict[str, str]) -> int:
     """Answered exchanges only, with recorded run ids mapped to this replay's run ids."""
-    records = [json.loads(line) for line in gzip.decompress(source.read_bytes()).splitlines() if line.strip()]
+    records = [json.loads(line) for line in gzip.decompress(source.read_bytes()).split(b"\n") if line.strip()]
     answered = []
     for record in records:
         if record["status"] != 200:
@@ -216,7 +216,7 @@ def run(args) -> dict:
 
     _check_product_origin(backend)
     session_file = project.root / "workbench" / "agent-sessions" / f"{conversation['session_id']}.jsonl"
-    entries = [json.loads(line) for line in session_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    entries = [json.loads(line) for line in session_file.read_text(encoding="utf-8").split("\n") if line.strip()]
     semantic = [{"entry_type": e["entry_type"], "payload": e.get("payload")} for e in entries]
     normalized_journal = normalized(json.dumps(semantic, ensure_ascii=False, sort_keys=True))
     steps = [value for turn in turns for value in turn["step_nonmodel_s"]]

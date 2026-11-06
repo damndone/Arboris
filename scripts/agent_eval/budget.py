@@ -11,6 +11,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from filelock import FileLock
+from workbench.jsonl_store import jsonl_lines
 
 MISS = Decimal("0.14") / 1_000_000
 HIT = Decimal("0.0028") / 1_000_000
@@ -809,7 +810,7 @@ class NvidiaFreeEndpointGuard(FreeRouteGuard):
         if ACCEPT_UNKNOWN_USAGE or not self.skip_incomplete_stream_task or status != 200 or "text/event-stream" not in content_type:
             return
         public_output = False
-        for line in raw.splitlines():
+        for line in jsonl_lines(raw):
             if not line.startswith(b"data:"):
                 continue
             data = line[5:].strip()

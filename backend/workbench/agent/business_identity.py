@@ -20,6 +20,7 @@ from threading import RLock
 from typing import Any, Callable, Iterator, Literal
 
 from ..identity.root import open_validated_project_root
+from ..jsonl_store import jsonl_lines
 
 
 class BusinessIdentityError(ValueError):
@@ -159,7 +160,7 @@ class _IdentityJournal:
             raise BusinessIdentityError("incomplete business identity journal")
         payloads = []
         previous = None
-        for index, line in enumerate(raw.splitlines()):
+        for index, line in enumerate(jsonl_lines(raw)):
             row = json.loads(line, object_pairs_hook=_object)
             if (type(row) is not dict or set(row) != {"index", "previous_sha256", "payload", "sha256"}
                     or type(row["index"]) is not int or row["index"] != index or row["previous_sha256"] != previous):

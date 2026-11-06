@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_eval.external import final_answer_lines
+from workbench.jsonl_store import jsonl_lines
 
 COMPLETION_MARKERS = ("分析完成", "ANALYSIS COMPLETE")
 NUDGE_ZH = "请继续，把这项分析做完。全部完成后，请回复「分析完成」并给出最终总结。"
@@ -53,7 +54,7 @@ def _session_entries(root: Path, session_id: str) -> list[dict[str, Any]]:
     path = root / "workbench" / "agent-sessions" / f"{session_id}.jsonl"
     if not path.exists():
         return []
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return [json.loads(line) for line in jsonl_lines(path.read_text(encoding="utf-8")) if line.strip()]
 
 
 def _pending_proposals(client, root: Path, session_id: str) -> list[dict[str, Any]]:

@@ -20,6 +20,7 @@ from typing import Any
 
 from ..identity.root import open_validated_project_root
 from .model import ModelAdapter, ModelRequest, ModelStreamEvent
+from ..jsonl_store import jsonl_lines
 
 
 class RecordingError(ValueError):
@@ -318,8 +319,8 @@ def _load(raw: bytes) -> list[dict[str, Any]]:
     current = None
     previous = None
     try:
-        lines = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n").split("\n")[:-1]
-        for index, line in enumerate(lines):
+        normalized = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+        for index, line in enumerate(jsonl_lines(normalized)):
             envelope = json.loads(line, object_pairs_hook=_unique_object)
             _json_snapshot(envelope)
             if set(envelope) != {"index", "previous_sha256", "payload", "sha256"}:

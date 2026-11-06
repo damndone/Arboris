@@ -248,3 +248,22 @@ def test_a_recovery_wait_does_not_trip_the_adapter_idle_clock(tmp_path, monkeypa
             return adapter
         asyncio.run(scenario())
         assert seen[-2:] == [expected, expected]
+
+
+def test_a_round_may_pace_its_starts_slower_but_never_faster(tmp_path, monkeypatch):
+    from agent_eval import nvidia_serial
+
+    clock = [1000.0]
+    monkeypatch.setattr(nvidia_serial.time, 'time', lambda: clock[0])
+    monkeypatch.setattr(nvidia_serial.time, 'sleep', lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    for setting, expected in (('3', 3.0), ('0.5', 1.6), (None, 1.6)):
+        if setting is None:
+            monkeypatch.delenv('WORKBENCH_EVAL_MIN_START_INTERVAL_S', raising=False)
+        else:
+            monkeypatch.setenv('WORKBENCH_EVAL_MIN_START_INTERVAL_S', setting)
+        monkeypatch.setenv('WORKBENCH_EVAL_SHARED_PACE', str(tmp_path / f'pace-{setting}'))
+        pace = nvidia_serial.shared_pace()
+        pace.wait_turn()
+        first = clock[0]
+        pace.wait_turn()
+        assert round(clock[0] - first, 6) == expected

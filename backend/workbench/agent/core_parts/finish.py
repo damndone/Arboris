@@ -163,22 +163,24 @@ class FinishMixin:
             if self.tool_runtime is None:
                 error = "tool_runtime_unavailable"
             else:
-                from ..tool_batches import can_parallelize, run_reads, run_single
+                from ..tool_batches import partition, run_reads, run_single
                 confirmation_ready = False
                 recovery_stopped = False
-                prepared = None
+                prepared = {}
                 calls = list(tool_calls.values())
-                if can_parallelize(self, calls):
-                    task = asyncio.create_task(run_reads(self, calls, tool_context=tool_context))
-                    self._active_tool_task = task
-                    try:
-                        prepared = await task
-                    finally:
-                        if self._active_tool_task is task:
-                            self._active_tool_task = None
+                groups = {id(group[0]): group for group in partition(self, calls) if len(group) > 1}
                 for tool_call in calls:
                     tool_id = str(tool_call.get("tool_id", ""))
-                    result, recovery = (prepared[tool_call["tool_call_id"]] if prepared is not None else
+                    batch = groups.get(id(tool_call))
+                    if batch is not None and not recovery_stopped:
+                        task = asyncio.create_task(run_reads(self, batch, tool_context=tool_context))
+                        self._active_tool_task = task
+                        try:
+                            prepared.update(await task)
+                        finally:
+                            if self._active_tool_task is task:
+                                self._active_tool_task = None
+                    result, recovery = (prepared.pop(tool_call["tool_call_id"]) if tool_call["tool_call_id"] in prepared else
                         await run_single(self, tool_call, tool_context=tool_context, skip=recovery_stopped))
                     recovery_stopped = recovery_stopped or bool(recovery and recovery["exhausted"])
                     if not result.ok and result.error in {

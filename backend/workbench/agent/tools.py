@@ -922,8 +922,9 @@ class ToolRegistry:
 
     def parallel_read_batch(self, calls):
         names = [str(call.get("tool_id", "")) for call in calls]
-        return (len(names) > 1 and len(names) == len(set(names))
-            and all(self.is_read_only(name) for name in names))
+        # The same read tool twice (two datasets' schemas, two contracts) overlaps too: each
+        # call has its own id, intent and receipt, published in request order.
+        return len(names) > 1 and all(self.is_read_only(name) for name in names)
 
     async def execute(
         self,

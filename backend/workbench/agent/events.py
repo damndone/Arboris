@@ -10,7 +10,7 @@ from threading import RLock
 from typing import Any
 from uuid import uuid4
 
-from ..jsonl_store import _exclusive_jsonl_lock
+from ..jsonl_store import _exclusive_jsonl_lock, jsonl_lines
 
 
 def _now() -> str:
@@ -127,7 +127,7 @@ class AgentEventStream:
                 chunk = handle.read(size - cached.size)
         # Only complete lines move the read position forward.
         complete = chunk[: chunk.rfind(b"\n") + 1]
-        for raw in complete.splitlines():
+        for raw in jsonl_lines(complete):
             if not raw.strip():
                 continue
             try:
@@ -163,7 +163,7 @@ class AgentEventStream:
         if not path.exists():
             return []
         events: list[AgentEvent] = []
-        for line in path.read_text(encoding="utf-8").split("\n"):
+        for line in jsonl_lines(path.read_text(encoding="utf-8")):
             if not line.strip():
                 continue
             try:

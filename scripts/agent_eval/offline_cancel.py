@@ -9,6 +9,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "backend"), str(ROOT / "scripts")]
 from perf_evidence import digest, finalize_active, require_space
+from workbench.jsonl_store import jsonl_lines
 from workbench.events import get_event_manager
 from workbench.projects import create_project
 from workbench.services.run_service import _submit_run
@@ -35,7 +36,7 @@ def main():
     requested = None
     deadline = started + 180
     while time.perf_counter() < deadline:
-        history = [json.loads(line) for line in (run / "workflow_log.jsonl").read_text().splitlines()]
+        history = [json.loads(line) for line in jsonl_lines((run / "workflow_log.jsonl").read_text())]
         if requested is None and any(e.get("step") == "estimation" and e.get("event") == "step_start" for e in history):
             requested = time.perf_counter()
             assert events.request_cancel(run_id)

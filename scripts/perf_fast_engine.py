@@ -57,7 +57,9 @@ def verify_host_trace(monitor: dict, evidence: Path) -> None:
     raw = evidence.read_bytes()
     if Path(monitor["evidence"]).resolve() != evidence or hashlib.sha256(raw).hexdigest() != monitor["sha256"]:
         raise ValueError("host_trace_identity_mismatch")
-    samples = [json.loads(line) for line in raw.splitlines()]
+    from workbench.jsonl_store import jsonl_lines
+
+    samples = [json.loads(line) for line in jsonl_lines(raw)]
     stamps = [sample["monotonic_seconds"] for sample in samples]
     if len(stamps) < 2 or len(stamps) != monitor["samples"] or not all(finite(stamp) for stamp in stamps):
         raise ValueError("host_trace_sample_mismatch")

@@ -9,11 +9,14 @@ from typing import Any
 from ..context_compiler import registered_artifact_suffix, resolve_registered_artifact
 from ..operations import OperationRecord, OperationRecordStore
 from ...jsonl_store import read_jsonl
+from ...services.results_service import read_model_results
 from ..tools import ToolVisibleError
+from .coefficients import _lmm_published_results
 from .requests import (
     InspectCompletedOperationsRequest,
     InspectNotebookWorkflowResultsRequest,
     InspectOperationArtifactRequest,
+    InspectProjectModelCoefficientsRequest,
     InspectProjectNotebookWorkflowResultsRequest,
     _PROJECT_RUN_ID_RE,
 )
@@ -26,6 +29,11 @@ from .summaries import (
     _public_operation_artifact_result,
     _resolve_verified_registered_artifact,
 )
+
+#: Fitted branches and terms per branch whose estimates go out with an executed workflow's
+#: results; the rest are named and stay readable with inspect_project_model_coefficients.
+ESTIMATED_BRANCHES = 4
+ESTIMATED_TERMS = 16
 
 
 def _resolve_operation_artifact(project_root: Path, record: OperationRecord, artifact_id: str) -> tuple[str, str, Any]:
@@ -358,13 +366,17 @@ class WorkflowResultsMixin:
                 **({"model_branches": model_branches} if model_branches else {}),
                 "artifacts": [],
             }
+            without_view: list[str] = []
             for artifact_id in step_state.get("artifact_ids") or ():
                 source_run_id, registered_id, artifact = _resolve_operation_artifact(self.project_root, record, str(artifact_id))
                 if artifact is None:
-                    entry["artifacts"].append({"artifact_id": artifact_id, "available": False})
+                    without_view.append(str(artifact_id))
                     continue
                 artifact_type, sha256, payload = artifact
                 public_result, _omitted = _public_operation_artifact_result(artifact_type, payload)
+                if public_result is None and not (artifact_type == "model_result" and not model_branches):
+                    without_view.append(str(artifact_id))
+                    continue
                 item: dict[str, Any] = {
                     "artifact_id": artifact_id, "artifact_type": artifact_type,
                     "evidence_ref": {"operation_record_id": record.record_id, "artifact_id": artifact_id,
@@ -374,16 +386,52 @@ class WorkflowResultsMixin:
                 }
                 if public_result is None:
                     item["available"] = False
-                    if artifact_type == "model_result":
-                        item["reason"] = "Read model estimates with inspect_project_model_coefficients using the returned model_branches run_id."
+                    item["reason"] = "Read model estimates with inspect_project_model_coefficients using the returned model_branches run_id."
                 elif len(json.dumps(public_result, ensure_ascii=False, default=str)) > max_chars:
                     item["available"] = False
                     item["reason"] = "too large to include; read it with inspect_operation_artifact"
                 else:
                     item["result"] = public_result
                 entry["artifacts"].append(item)
+            if without_view:
+                # Files and records with no public result view (data copies, profiles, exports):
+                # not numerical evidence, so only their ids, not a sha-bearing entry each.
+                entry["artifacts_without_result_view"] = without_view
+            if model_branches:
+                entry["model_estimates"] = self._branch_estimates(model_branches)
             results.append(entry)
         return results
+
+    def _branch_estimates(self, model_branches: list[dict[str, str]]) -> dict[str, Any]:
+        """Every term of the first fitted branches, in the inspect_project_model_coefficients view.
+
+        After a confirmed fit the Agent read these with a separate call in most model tasks
+        (QRData round 7: 8 of 22); handing them over with the result saves that round trip.
+        """
+
+        models: list[dict[str, Any]] = []
+        for branch in model_branches[:ESTIMATED_BRANCHES]:
+            run_id = branch["run_id"]
+            try:
+                run_root = self._project_run_root(run_id)
+                terms = list(dict.fromkeys(
+                    term for result in [*read_model_results(run_root), *_lmm_published_results(run_root)]
+                    if isinstance(result, dict) and isinstance(result.get("coefficients"), dict)
+                    for term in result["coefficients"]))
+                view = self.inspect_project_model_coefficients(InspectProjectModelCoefficientsRequest(
+                    run_ids=(run_id,), terms=tuple(terms[:ESTIMATED_TERMS])))
+            except (ToolVisibleError, OSError, ValueError, TypeError, KeyError):
+                continue  # the branch stays readable with inspect_project_model_coefficients
+            for model in view.get("models") or ():
+                if len(terms) > ESTIMATED_TERMS:
+                    model = {**model, "terms_not_shown": terms[ESTIMATED_TERMS:]}
+                models.append(model)
+        shown = {model.get("run_id") for model in models}
+        return {
+            "models": models,
+            "runs_not_shown": [branch["run_id"] for branch in model_branches if branch["run_id"] not in shown],
+            "read_more_with": "inspect_project_model_coefficients (run_ids and terms not shown here)",
+        }
 
     def inspect_notebook_workflow_results(
         self,

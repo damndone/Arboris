@@ -437,7 +437,8 @@ def main() -> int:
                 if args.replay_round is not None:
                     taped = _taped_replies(args.replay_round, name)
                     record["replay_of"] = str(taped)
-                    tape_scope = provider_tape(taped, mode="replay", answered_only=True)
+                    tape_scope = provider_tape(taped, mode="replay", answered_only=True,
+                                               request_log=directory / "replayed_requests.jsonl")
                 else:
                     tape_scope = provider_tape(directory / "provider_tape.jsonl", budget=budget)
                 with tape_scope as tape:

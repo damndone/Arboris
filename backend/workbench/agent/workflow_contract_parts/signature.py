@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from typing import Any
 
 _MAX_DEPTH = 3
+_SCALAR_TYPES = frozenset({"string", "number", "integer", "boolean"})
 
 
 def _value(value: Any) -> str:
@@ -33,11 +34,13 @@ def schema_text(schema: Any, depth: int = 0) -> str:
         if not isinstance(properties, Mapping) or not properties or depth >= _MAX_DEPTH:
             return "object"
         required = set(schema.get("required") or ())
-        # An optional field keeps its name, and its values when they are closed; its plain type is left to
-        # the contract, which keeps long option lists short in the prompt.
+        # An optional field keeps its name, its values when they are closed, and its plain scalar type; a nested
+        # optional shape is left to the contract, which keeps long option lists short in the prompt. The scalar
+        # type was the only thing 7 of round 7's treatment_effects contract lookups added (trim?, seed?).
         return "{" + ", ".join(
             f"{name}: {schema_text(item, depth + 1)}" if name in required
             else f"{name}?: {schema_text(item, depth + 1)}" if isinstance(item, Mapping) and ("enum" in item or "const" in item)
+            else f"{name}?: {item['type']}" if isinstance(item, Mapping) and isinstance(item.get("type"), str) and item["type"] in _SCALAR_TYPES
             else f"{name}?" for name, item in properties.items()) + "}"
     if kind == "array":
         low, high = schema.get("minItems"), schema.get("maxItems")
