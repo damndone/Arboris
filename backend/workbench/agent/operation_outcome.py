@@ -116,7 +116,9 @@ def outcome_extras(project_root: Path, session_id: str, record: Any) -> dict[str
     try:
         before = store.current(session_id)
         if before is not None:
-            after = store.update(session_id, lambda current: plan_module.mark_covered(current, operation_ids, record.status))
+            ref = plan_module.PlanProposalRef(record.proposal_id, record.proposal_revision, record.proposal_fingerprint)
+            after = store.update(session_id, lambda current: plan_module.mark_covered(current, operation_ids,
+                                                                                     record.status, proposal_ref=ref))
             changed = [step.step_id for old, step in zip(before.steps, after.steps) if old.status != step.status]
             if changed:
                 extras["plan_steps_marked"] = {"steps": changed, "status": "done" if record.status == "completed" else "failed"}

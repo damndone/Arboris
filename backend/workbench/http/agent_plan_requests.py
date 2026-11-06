@@ -9,6 +9,13 @@ class AgentPlanApproveRequest(BaseModel):
     version: int = Field(gt=0)
 
 
+class AgentPlanProposalRef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    proposal_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,200}$")
+    revision: int = Field(gt=0, strict=True)
+    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class AgentPlanStepEdit(BaseModel):
     model_config = ConfigDict(extra="forbid")
     step_id: str = Field(min_length=1, max_length=200)
@@ -16,6 +23,7 @@ class AgentPlanStepEdit(BaseModel):
     operation_ids: list[str] = Field(min_length=1, max_length=40)
     depends_on: list[str] = Field(default_factory=list, max_length=40)
     expected_outputs: list[str] = Field(default_factory=list, max_length=40)
+    proposal_ref: AgentPlanProposalRef | None = None
 
 
 class AgentPlanPatchRequest(BaseModel):

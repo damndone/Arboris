@@ -10,8 +10,8 @@ import type { LlmConfigInfo, LlmProvider } from "../../llm/llmTypes";
 import { useForest } from "../ForestContext";
 import { useWorkbench } from "../WorkbenchStateProvider";
 import { useAgentNavigationOptional } from "./agentNavigation";
-import { approveAgentPlan, getAgentPlan, getAgentPlanVerification, patchAgentPlan, getAgentTurnState, continueAgentTurn, resumeAgentTurn, queueAgentTurnMessage, abortAgentTurn, createAgentSession, createAgentForkProposal, confirmAgentProposal, declineAgentProposal, fallbackProjectContext, getAgentEvents, getAgentCapabilities, getAgentOperationProjection, agentAttachmentUrl, getAgentSession, uploadAgentAttachment, getAgentSessionProjection, forkAgentSession, pinAgentChapter, reconcileAgentOperation, rewindAgentSession, compactAgentSession, unpinAgentChapter, reviseAgentProposal, sendAgentTurn } from "./agentApi";
-import type { AgentPlan, AgentPlanPatch, AgentPlanVersion, AgentPlanVerification, AgentDurableTurn, AgentChapter, AgentSession, AgentContextPacket, AgentCapabilityCatalog, AgentEvent, AgentHierarchyNode, AgentMessage, AgentModelOption, AgentModelSettings, AgentNavigationRef, AgentProposal, AgentRole } from "./agentTypes";
+import { approveAgentPlan, getAgentPlan, getAgentPlanPreflight, getAgentPlanVerification, patchAgentPlan, getAgentTurnState, continueAgentTurn, resumeAgentTurn, queueAgentTurnMessage, abortAgentTurn, createAgentSession, createAgentForkProposal, confirmAgentProposal, declineAgentProposal, fallbackProjectContext, getAgentEvents, getAgentCapabilities, getAgentOperationProjection, agentAttachmentUrl, getAgentSession, uploadAgentAttachment, getAgentSessionProjection, forkAgentSession, pinAgentChapter, reconcileAgentOperation, rewindAgentSession, compactAgentSession, unpinAgentChapter, reviseAgentProposal, sendAgentTurn } from "./agentApi";
+import type { AgentPlan, AgentPlanPatch, AgentPlanVersion, AgentPlanPreflight, AgentPlanVerification, AgentDurableTurn, AgentChapter, AgentSession, AgentContextPacket, AgentCapabilityCatalog, AgentEvent, AgentHierarchyNode, AgentMessage, AgentModelOption, AgentModelSettings, AgentNavigationRef, AgentProposal, AgentRole } from "./agentTypes";
 import { groupPendingProposals } from "./proposalGroups";
 import { updateActiveToolCalls, type ActiveToolCall } from "./toolActivity";
 import { TERMINAL_OPERATION_STATUSES, type AgentOperationStatus, toOperationStatus, boundedGlobalProjectContext, readConversation, writeConversation } from "./agentSurfaceHelpers";
@@ -29,6 +29,7 @@ export interface AgentSurfaceContextValue {
   planVerificationBusy?: boolean;
   planVerificationError?: string | null;
   verifyPlan?: () => Promise<void>;
+  readPlanPreflight?: () => Promise<AgentPlanPreflight>;
   refreshPlan?: () => Promise<void>;
   savePlan?: (draft: AgentPlanPatch) => Promise<void>;
   approvePlan?: (version: number) => Promise<void>;
@@ -77,7 +78,7 @@ export interface AgentSurfaceContextValue {
   sessionStatus: string;
   proposals: AgentProposal[];
   confirmationBusyId: string | null;
-  confirmProposal: (proposalId: string) => Promise<void>;
+  confirmProposal: (proposalId: string, options?: { grantSession: true }) => Promise<void>;
   confirmProposals?: (proposalIds: string[]) => Promise<void>;
   declineProposal: (proposalId: string, reason?: string) => Promise<boolean>;
   reviseProposal: (
@@ -625,6 +626,12 @@ export function AgentSurfaceProvider({
       if (activeScopeRef.current === scope && currentSessionRef.current === sessionId && revision === planReadRevisionRef.current) setPlanError(reason instanceof Error ? reason.message : "Could not load plan.");
     }
   }, [projectRoot,sessionId,sessionScope]);
+  const readPlanPreflight = useCallback(() => {
+    if (!sessionId || activeScopeRef.current !== sessionScope) {
+      return Promise.reject(new Error("The conversation changed. Reload the current plan."));
+    }
+    return getAgentPlanPreflight(projectRoot, sessionId);
+  }, [projectRoot, sessionId, sessionScope]);
   const verifyPlan = useCallback(async () => {
     if (!sessionId || !latestPlanRef.current || planVerificationBusy) return;
     const scope = sessionScope;
@@ -884,7 +891,7 @@ export function AgentSurfaceProvider({
     if (controller) setSessionStatus("cancelled");
   }, [isSubmitting, projectRoot, sessionId, sessionStatus, sessionScope]);
 
-  const confirmProposals = useCallback(async (proposalIds: string[]) => {
+  const confirmProposals = useCallback(async (proposalIds: string[], options?: { grantSession: true }) => {
     if (!sessionId || confirmationBusyId !== null || confirmationControllerRef.current) return;
     const requestScope = sessionScope;
     if (activeScopeRef.current !== requestScope) return;
@@ -924,6 +931,7 @@ export function AgentSurfaceProvider({
           revision: proposal.revision,
           fingerprint: proposal.fingerprint,
           active_head_run_id: activeHeadRunId,
+          ...(options?.grantSession && { grant_session: true }),
         });
         if (!ownsSession()) return;
         setProposals((current) => current.map((item) => (
@@ -974,34 +982,43 @@ export function AgentSurfaceProvider({
       if (ownsSession()) setConfirmationBusyId(null);
     }
   }, [capabilityCatalog, confirmationBusyId, contextPacket, forest?.activeRunId, projectRoot, proposals, refreshNavigation, runContinuation, runId, sessionId, sessionScope]);
-  const confirmProposal = useCallback((proposalId: string) => confirmProposals([proposalId]), [confirmProposals]);
+  const confirmProposal = useCallback((proposalId: string, options?: { grantSession: true }) =>
+    confirmProposals([proposalId], options), [confirmProposals]);
 
   const declineProposal = useCallback(async (proposalId: string, reason?: string) => {
-    if (!sessionId || confirmationBusyId !== null) return false;
+    if (!sessionId || confirmationBusyId !== null || confirmationControllerRef.current) return false;
     const requestScope = sessionScope;
     if (activeScopeRef.current !== requestScope) return false;
     const proposal = proposals.find((item) => item.proposal_id === proposalId);
     if (!proposal || proposal.status !== "pending") return false;
+    const ownsSession = () => activeScopeRef.current === requestScope && currentSessionRef.current === sessionId;
+    const controller = new AbortController();
+    confirmationControllerRef.current = controller;
     setConfirmationBusyId(proposalId);
     setError(null);
     try {
-      const result = await declineAgentProposal(projectRoot, sessionId, proposalId, reason);
-      if (activeScopeRef.current !== requestScope) return false;
+      const result = await declineAgentProposal(projectRoot, sessionId, proposalId,
+        { revision: proposal.revision, fingerprint: proposal.fingerprint, reason });
+      if (!ownsSession()) return false;
       setProposals((current) => current.map((item) => (
         item.proposal_id === proposalId ? result.proposal : item
       )));
       await refreshNavigation(sessionId, requestScope);
       await replayEvents(sessionId, eventCursor, requestScope);
+      if (ownsSession() && !controller.signal.aborted && result.continue_after_decline) {
+        await runContinuation();
+      }
       return true;
     } catch (requestError) {
-      if (activeScopeRef.current === requestScope) {
+      if (ownsSession()) {
         setError(requestError instanceof Error ? requestError.message : "Proposal decline failed");
       }
       return false;
     } finally {
-      if (activeScopeRef.current === requestScope) setConfirmationBusyId(null);
+      if (confirmationControllerRef.current === controller) confirmationControllerRef.current = null;
+      if (ownsSession()) setConfirmationBusyId(null);
     }
-  }, [confirmationBusyId, eventCursor, projectRoot, proposals, refreshNavigation, replayEvents, sessionId, sessionScope]);
+  }, [confirmationBusyId, eventCursor, projectRoot, proposals, refreshNavigation, replayEvents, runContinuation, sessionId, sessionScope]);
 
   const reviseProposal = useCallback(async (
     proposalId: string,
@@ -1169,7 +1186,7 @@ export function AgentSurfaceProvider({
 
   const value = useMemo<AgentSurfaceContextValue>(() => ({
     executionMode,setExecutionMode,showPlan,planViewRequest,plan,planVersions,planBusy,planError,refreshPlan,savePlan,approvePlan,approveAndRunPlan,
-    planVerification,planVerificationBusy,planVerificationError,verifyPlan,
+    planVerification,planVerificationBusy,planVerificationError,verifyPlan,readPlanPreflight,
     durableTurns,continueTurn,resumeTurn,queueTurnMessage,queueMessageBusy,queueMessageNotice,
     messages,
     prompt,
@@ -1223,7 +1240,7 @@ export function AgentSurfaceProvider({
     capabilityCatalog,
   }), [
     executionMode,showPlan,planViewRequest,plan,planVersions,planBusy,planError,refreshPlan,savePlan,approvePlan,approveAndRunPlan,
-    planVerification,planVerificationBusy,planVerificationError,verifyPlan,
+    planVerification,planVerificationBusy,planVerificationError,verifyPlan,readPlanPreflight,
     durableTurns,continueTurn,resumeTurn,queueTurnMessage,queueMessageBusy,queueMessageNotice,
     activeOperation,
     contextPercent,

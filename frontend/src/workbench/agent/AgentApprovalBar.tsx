@@ -42,13 +42,14 @@ export function AgentApprovalBar({ proposals, projectRoot }: { proposals: AgentP
   const steps = proposal.readable ?? [];
   const isEditing = editing === proposal.proposal_id;
   const canStop = typeof agent.abortTurn === "function";
+  const grantClass = agent.executionMode === "ask" && !isBatch ? proposal.session_grant_class : undefined;
   const edit = () => {
     if (busy || decisionPending.current || isEditing) return;
     setEditing(proposal.proposal_id);
     setDraft(proposal.changes);
     setFailure(null);
   };
-  const decide = async (action: "confirm" | "decline") => {
+  const decide = async (action: "confirm" | "decline", grantSession = false) => {
     if (busy || decisionPending.current || isEditing || proposal.status !== "pending") return;
     decisionPending.current = true;
     setActing(true);
@@ -58,7 +59,8 @@ export function AgentApprovalBar({ proposals, projectRoot }: { proposals: AgentP
         if (isBatch) {
           if (!selected.length) return;
           await agent.confirmProposals!(selected.map(item => item.proposal_id));
-        } else await agent.confirmProposal(proposal.proposal_id);
+        } else if (grantSession) await agent.confirmProposal(proposal.proposal_id, { grantSession: true });
+        else await agent.confirmProposal(proposal.proposal_id);
       }
       else await agent.declineProposal(proposal.proposal_id);
     } catch (error) {
@@ -225,6 +227,12 @@ export function AgentApprovalBar({ proposals, projectRoot }: { proposals: AgentP
         >
           Edit
         </button>
+        {grantClass && <button type="button" disabled={busy || isEditing}
+          aria-label={`Run and allow ${grantClass} operations in this conversation`}
+          title={`Allows the ${grantClass} permission class for this conversation. Project rules and protected operations still apply.`}
+          onClick={() => void decide("confirm", true)}>
+          Run &amp; allow similar operations
+        </button>}
       </div>
     </article>
   );

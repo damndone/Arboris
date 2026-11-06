@@ -314,6 +314,20 @@ def test_quick_mode_verifies_formal_agent_control_files(tmp_path: Path) -> None:
     )
 
 
+def test_quick_mode_verifies_an_archived_formal_event_log(tmp_path: Path) -> None:
+    result, invocations, _ = _run_gate(
+        tmp_path,
+        local_has_pytest=True,
+        common_has_pytest=True,
+        mode="--quick",
+        changed_files=(".agent/devlines/v1-9-1/events.jsonl.gz",),
+        devline_control_exit=2,
+    )
+
+    assert result.returncode == 1, result.stdout
+    assert any(line.startswith("local:scripts/devline_control.py verify --all") for line in invocations)
+
+
 def test_quick_mode_does_not_replay_fms_history_for_product_only_change(tmp_path: Path) -> None:
     result, invocations, _ = _run_gate(
         tmp_path,

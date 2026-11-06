@@ -6,9 +6,8 @@ from ..agent.context_tools import NodeOperationContextProvider
 from ..agent.context_tools import InspectNodeContextRequest
 from ..agent.proposals import ProposalStore
 from ..api_errors import WorkbenchAPIError
-from ..agent.proposal_text import proposal_lines
 from .agent_route_context import (_authoritative_active_head)
-from .agent_route_projection import (_proposal_labels)
+from .agent_route_projection import _proposal_view
 
 def _proposal_for_session(
     store: ProposalStore,
@@ -39,19 +38,7 @@ def _proposal_for_session(
 
 
 def _public_proposal(store: ProposalStore, proposal_id: str) -> dict[str, Any]:
-    revision = store.latest_revision(proposal_id)
-    proposal = revision.to_dict()
-    proposal["status"] = store.latest_status(proposal_id)
-    # What it will do, in sentences with the data's own variable labels; the
-    # raw changes stay beside it for anyone who wants to check them.
-    proposal["readable"] = proposal_lines(proposal, _proposal_labels(store, proposal))
-    confirmation = store.latest_confirmation(proposal_id)
-    if confirmation is not None:
-        proposal["confirmation"] = confirmation.to_dict()
-    decision = store.latest_decision(proposal_id)
-    if decision is not None:
-        proposal["decision"] = decision.to_dict()
-    return proposal
+    return _proposal_view(store, store.latest_revision(proposal_id), store.latest_status(proposal_id))
 
 
 def _current_data_columns_cast_fingerprint(root: Path, proposal) -> str:

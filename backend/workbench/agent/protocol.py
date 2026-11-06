@@ -192,9 +192,10 @@ def chain_agent_protocol(registry: OperationRegistry) -> str:
 #: What the Agent is told when it is resumed after a confirmation. The outcome
 #: itself is the ``agent_operation_result`` message just before this one.
 CONTINUATION_NOTE = (
-    "Workbench: the person confirmed your proposal and the Workbench executed it; the result is in the "
-    "workbench message just above. Confirmation is how your proposals run, so you did execute it. Continue "
-    "the work the person asked for: read the results you still need and propose the next step, or, if the "
+    "Workbench: use the recorded decisions and execution receipts above. Confirmation is how your proposals run "
+    "when required. Report execution only if the corresponding receipt shows it. Honor declined proposals as "
+    "skipped and do not resubmit them unchanged. Continue the work the person asked for: read the results you "
+    "still need and propose the next eligible step, or, if the "
     "analysis is complete, give your final answer. Do not ask the person to say continue."
 )
 

@@ -634,6 +634,16 @@ describe("AgentPanel", () => {
     expect(failure).not.toHaveTextContent("configured provider");
   });
 
+  it("shows a current approval failure ahead of an older turn error", () => {
+    render(<AgentSurfaceContext.Provider value={value({
+      error: "This proposal has already been decided. Reload the proposal.",
+      messages: [agentMessageFixture({ entry_id: "old", role: "assistant", content: "", stop_reason: "error", error: "max_steps_exceeded" })],
+    })}>
+      <AgentPanel runId="run-a" projectRoot="/proj" />
+    </AgentSurfaceContext.Provider>);
+    expect(screen.getByTestId("agent-turn-error")).toHaveTextContent("This proposal has already been decided.");
+  });
+
   it("keeps a historical step-budget stop accurate when a proposal is pending", () => {
     render(
       <AgentSurfaceContext.Provider value={value({

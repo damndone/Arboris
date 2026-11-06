@@ -82,6 +82,7 @@ def admit(
     proposal_store: ProposalStore,
     events: AgentEventStream,
     invocation: ProposalInvocation | None = None,
+    plan_only: bool = False,
 ) -> OperationReceipt:
     """Validate scope and the declaration before persisting the original records."""
 
@@ -104,7 +105,18 @@ def admit(
         command_id=command_id,
         proposal_id=proposal_id,
         **({"invocation": invocation} if invocation is not None else {}),
+        **({"plan_only": True} if plan_only else {}),
     )
+    if not plan_only:
+        publish(proposal, repository=repository, events=events, invocation=invocation)
+    return OperationReceipt(proposal=proposal)
+
+
+def publish(proposal: ProposalRevision, *, repository: JsonlSessionRepository,
+            events: AgentEventStream, invocation: ProposalInvocation | None = None) -> None:
+    """Use the ordinary review projection for an admitted or activated proposal."""
+
+    session_id, command_id = proposal.session_id, proposal.command_id
     proposal_content = bounded_audit_content(proposal.to_dict())
     append = repository.append if invocation is None else repository.append_once
     append(
@@ -135,7 +147,6 @@ def admit(
         **({"event_id": _invocation_event_id(invocation, "needs_confirmation")}
            if invocation is not None else {}),
     )
-    return OperationReceipt(proposal=proposal)
 
 
 def _invocation_event_id(invocation: ProposalInvocation, stage: str) -> str:

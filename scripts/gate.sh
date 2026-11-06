@@ -348,7 +348,7 @@ run_quick() {
       backend/workbench/development_control/*|tests/test_devline_control_*.py|scripts/devline_control.py|AGENTS.md|.agent/development-control/*)
         has_dev_control_surface=1
         ;;
-      .agent/devlines/*/context-pack.md|.agent/devlines/*/context-pack.manifest.json|.agent/devlines/*/events.jsonl.anchor)
+      .agent/devlines/*/context-pack.md|.agent/devlines/*/context-pack.manifest.json|.agent/devlines/*/events.jsonl.anchor|.agent/devlines/*/events.jsonl.gz)
         has_dev_control_surface=1
         ;;
       .agent/devlines/*/events.jsonl|.agent/devlines/*/RETROSPECTIVE.md)

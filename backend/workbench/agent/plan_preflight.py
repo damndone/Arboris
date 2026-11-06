@@ -1,0 +1,259 @@
+"""Read-only checks of the exact requests named in a plan version."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from ..contracts.common.errors import OperationValidationError
+from ..graph_model import NodeKind
+from ..graph_store import GraphStore
+from ..lineage.node_write_validation import build_rerun_operation_context
+from .chains import ChainStore, session_owns_chain
+from .context_compiler import registered_artifact_records
+from .operation_definitions import UnknownOperationError
+from .operations import OperationRegistry
+from .plans import MAX_STEPS, Plan, PlanProposalRef, PlanStep
+from .proposals import ProposalRevision, ProposalStore
+
+
+class PlanBindingError(ValueError):
+    """An exact request or its current source could not be verified."""
+
+
+_SOURCE_BYTES = 1_000_000
+_SOURCE_READS = 4
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+_CONTEXT_FIELDS = ("context_version", "context_fingerprint", "active_head_run_id", "owner_resolution")
+
+
+@dataclass(frozen=True)
+class RegisteredSource:
+    run_id: str
+    node_ref: str
+    artifact_id: str
+    sha256: str
+    path: Path
+
+    def view(self) -> dict[str, str]:
+        return {"run_id": self.run_id, "node_ref": self.node_ref, "artifact_id": self.artifact_id, "sha256": self.sha256}
+
+
+def registered_workflow_source(root: Path, target: dict[str, Any]) -> RegisteredSource:
+    """Read the graph and registered digest without opening observation rows."""
+    run_id, node_ref = target["run_id"], target["node_ref"]
+    runs = root.resolve() / "runs"
+    run_root = runs / run_id
+    if (Path(run_id).name != run_id or run_id.startswith(".") or "\\" in run_id
+            or run_root.resolve() != run_root):
+        raise PlanBindingError("The dataset run is outside the project run directory.")
+    node = GraphStore(runs).read(run_id).nodes[node_ref]
+    if node.kind != NodeKind.DATASET_STAGE:
+        raise PlanBindingError("The request does not target a dataset stage.")
+    records = registered_artifact_records(run_root)
+    if node.payload_ref:
+        matches = [item for item in records if item.get("path") == node.payload_ref]
+    else:
+        matches = [item for item in records if node_ref in {"stage:raw", "stage:source"}
+                   and item.get("artifact_type") == "raw_data"
+                   and str(item.get("path") or "").startswith("raw_snapshot/")]
+    if len(matches) != 1:
+        raise PlanBindingError("The dataset stage needs one registered source artifact.")
+    item = matches[0]
+    artifact_id, digest = item.get("artifact_id"), item.get("sha256")
+    if (not isinstance(artifact_id, str) or not artifact_id or not isinstance(digest, str)
+            or not _DIGEST.fullmatch(digest) or sum(r.get("artifact_id") == artifact_id for r in records) != 1):
+        raise PlanBindingError("The dataset artifact needs an unambiguous registered digest.")
+    path = (run_root / item["path"]).resolve()
+    if not path.is_relative_to(run_root) or not path.is_file():
+        raise PlanBindingError("The registered dataset artifact is unavailable in its run directory.")
+    return RegisteredSource(run_id, node_ref, artifact_id, digest, path)
+
+
+def operation_ids(proposal: ProposalRevision) -> list[str]:
+    if proposal.operation_id == "operation.multi_step":
+        return [str(step.get("operation_id", "")) for step in proposal.changes.get("steps") or ()
+                if isinstance(step, dict)]
+    return [proposal.operation_id]
+
+
+def resolve_proposal(repository, session_id: str, ref: PlanProposalRef) -> ProposalRevision:
+    store = ProposalStore(repository.root, create=False)
+    try:
+        proposal = store.latest_revision(ref.proposal_id)
+        if (proposal.session_id != session_id or not session_owns_chain(repository, session_id=session_id,
+                                                                       chain_id=proposal.chain_id)):
+            raise PlanBindingError("The proposal does not belong to this conversation.")
+        if PlanProposalRef.of(proposal) != ref or not proposal.has_valid_fingerprint():
+            raise PlanBindingError("The referenced proposal revision or fingerprint has changed. Bind the current revision.")
+        if store.latest_status(ref.proposal_id) not in {"plan_prepared", "pending"}:
+            raise PlanBindingError("The referenced proposal has already been decided. Bind a new proposal for new work.")
+    except (KeyError, OSError, TypeError) as exc:
+        raise PlanBindingError("The referenced proposal is unavailable.") from exc
+    return proposal
+
+
+def _check(level, status, code, message, **details):
+    return {"level": level, "status": status, "code": code, "message": message, **details}
+
+
+def _status(checks):
+    states = {check["status"] for check in checks}
+    return "blocked" if "blocked" in states else "deferred" if "deferred" in states else "ready"
+
+
+def _bounded_frame(root, source, cache):
+    if source in cache:
+        return cache[source]
+    size = source.path.stat().st_size
+    if len(cache) >= _SOURCE_READS or size > _SOURCE_BYTES:
+        return None
+    if source.path.suffix.lower() in {".parquet", ".pq"}:
+        from pyarrow.parquet import ParquetFile
+
+        metadata = ParquetFile(source.path).metadata
+        uncompressed = sum(metadata.row_group(index).total_byte_size for index in range(metadata.num_row_groups))
+        if uncompressed > 2 * _SOURCE_BYTES or metadata.num_rows * metadata.num_columns > 500_000:
+            return None
+    elif source.path.suffix.lower() != ".csv":
+        return None
+
+    from ..statistical_exploration import resolve_statistical_source
+
+    context, frame = resolve_statistical_source(root, source_run_id=source.run_id, source_node_id=source.node_ref,
+                                                 source_artifact_id=source.artifact_id)
+    if context["source_sha256"] != source.sha256:
+        raise PlanBindingError("The registered dataset contents changed during preflight.")
+    cache[source] = frame
+    return frame
+
+
+def _workflow_checks(root, proposal, checks, cache):
+    from ..data_operations.frames import _schema_sidecar_path
+    from ..native_research import NATIVE_RESEARCH_OPERATIONS, validate_native_research_size
+    from ..statistical_tests import TEST_FAMILIES
+    from .p7_pack_adapters.base import validate_frame_request_passthrough
+    from .p7_pack_registry import p7_pack_registry
+    from .plan_model_inputs import check_model_inputs
+    from .postestimation_steps import model_step_reference
+    from .workflow_capability_adapters import preflight_statistical
+    from .workflow_contract_parts.graph import _spec_columns, validate_workflow_steps
+    from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
+
+    source = registered_workflow_source(root, proposal.target)
+    if source.artifact_id != proposal.target["artifact_id"]:
+        raise PlanBindingError("The registered artifact is no longer owned by the selected dataset stage.")
+    digest = proposal.preconditions.get("source_artifact_fingerprint")
+    if digest is not None and digest != source.sha256:
+        raise PlanBindingError("The registered dataset digest changed since the proposal was prepared.")
+    if digest is None:
+        checks.append(_check("L0", "deferred", "SOURCE_DIGEST_UNBOUND",
+                             "This proposal does not pin a dataset digest. Prepare a new exact request to bind the data."))
+    if len(proposal.changes["steps"]) > MAX_STEPS:
+        checks.append(_check("L1", "deferred", "WORKFLOW_CHECK_LIMIT",
+                             f"Plan preflight checks at most {MAX_STEPS} operations per workflow."))
+        return source
+    sidecar = _schema_sidecar_path(source.path)
+    if sidecar.exists() or sidecar.is_symlink():
+        checks.append(_check("L0", "deferred", "SOURCE_SCHEMA_UNBOUND",
+                             "The dataset has an auxiliary type schema outside the proposal's source digest."))
+        frame = None
+    else:
+        frame = _bounded_frame(root, source, cache)
+    steps = validate_workflow_steps(proposal.changes["steps"],
+                                    available_columns=list(frame.columns) if frame is not None else None)
+    checks.append(_check("L0", "passed", "WORKFLOW_SPEC_CHECKED",
+                         "The workflow parameter and dependency declarations passed the registered contract."
+                         if frame is None else
+                         "The workflow parameter declarations passed the registered contract and source column checks."))
+    pack_ops = set(p7_pack_registry.operation_ids())
+    for item in steps:
+        op, spec = item["operation_id"], item["spec"]
+        fields = [f"{field}.{name}" if name else field
+                  for field, value in spec.items() if field != "source"
+                  for name in (value if isinstance(value, dict) and value else [""])]
+        details = {"operation_id": op, "workflow_step_id": item["step_id"],
+                   "columns": [column[:160] for column in sorted(_spec_columns(op, spec))[:32]],
+                   "parameter_fields": [field[:160] for field in sorted(fields)[:32]]}
+        if "source" in spec or any(model_step_reference(spec.get(field)) is not None
+                                  for field in WORKFLOW_STEP_SPEC_CONTRACTS[op].model_reference_fields):
+            checks.append(_check("L1", "deferred", "UPSTREAM_SOURCE_PENDING",
+                                 "The declared input will be produced by an earlier workflow step.", **details))
+            continue
+        if frame is None:
+            checks.append(_check("L1", "deferred", "SOURCE_CHECK_DEFERRED",
+                                 "This dataset is outside the bounded source scope of plan preflight.", **details))
+            continue
+        pack = p7_pack_registry.get(op) if op in pack_ops else None
+        test = TEST_FAMILIES.get(op.removeprefix("test.")) if op.startswith("test.") else None
+        request = {"operation_id": op, "input_mode": spec.get("input_mode"),
+                   "column_bindings": spec.get("column_bindings"), "options": spec.get("options")}
+        message = None
+        try:
+            if pack is not None and pack.validate_frame_request is not validate_frame_request_passthrough:
+                pack.preflight(frame if pack.input_mode == "frame" else None, request)
+                message = "The operation's input validator accepted the bound parameters."
+            elif test is not None and test.preflight is not None and not spec.get("by_group"):
+                preflight_statistical(frame, request)
+                message = "The test family's data validator accepted the bound parameters and source values."
+            elif op in NATIVE_RESEARCH_OPERATIONS:
+                validate_native_research_size(op, spec, len(frame))
+                message = "The native operation's size policy accepted the bound parameters and row count."
+            elif op == "model.genesis":
+                message = check_model_inputs(frame, spec)
+        except (ValueError, OperationValidationError) as exc:
+            checks.append(_check("L1", "blocked", "OWNER_CHECK_FAILED", str(exc)[:600], **details))
+            continue
+        if message is not None:
+            checks.append(_check("L1", "passed", "OWNER_CHECK_PASSED", message, **details))
+        else:
+            checks.append(_check("L1", "deferred", "OWNER_CHECK_UNAVAILABLE",
+                                 "This operation has no supported pre-execution data check here.", **details))
+    return source
+
+
+def check_step(root: Path, repository, session_id: str, step: PlanStep, *, registry, cache) -> dict[str, Any]:
+    checks, source = [], None
+    if step.status in {"done", "skipped"}:
+        checks.append(_check("L0", "deferred", "STEP_CLOSED", "This step is already recorded as closed."))
+    elif step.proposal_ref is None:
+        checks.append(_check("L0", "deferred", "REQUEST_UNBOUND", "No exact operation proposal is bound to this step."))
+    else:
+        try:
+            proposal = resolve_proposal(repository, session_id, step.proposal_ref)
+            if set(operation_ids(proposal)) != set(step.operation_ids):
+                raise PlanBindingError("The proposal's operations do not match this plan step's declared operations.")
+            registry.require(proposal.operation_id, proposal.operation_version).validate(
+                target=proposal.target, preconditions=proposal.preconditions, changes=proposal.changes)
+            head = ChainStore(repository.root, create=False).resolve_active_head(proposal.chain_id)
+            if head != proposal.preconditions.get("active_head_run_id"):
+                raise PlanBindingError("The active chain head changed since the proposal was prepared.")
+            if proposal.operation_id == "operation.multi_step":
+                snapshot = build_rerun_operation_context(root / "runs", request_id="plan-preflight",
+                    owner_run_id=proposal.target["run_id"], op_node_id=proposal.target["node_ref"], active_head_run_id=head)
+                if any(getattr(snapshot, field) != proposal.preconditions.get(field) for field in _CONTEXT_FIELDS):
+                    raise PlanBindingError("The dataset node context changed since the proposal was prepared.")
+                source = _workflow_checks(root, proposal, checks, cache)
+            else:
+                checks.append(_check("L1", "deferred", "OWNER_CHECK_UNAVAILABLE",
+                                     "This proposal type has no supported plan preflight validator."))
+        except (PlanBindingError, OperationValidationError, UnknownOperationError) as exc:
+            checks.append(_check("L0", "blocked", "REQUEST_OR_SOURCE_INVALID", str(exc)[:600]))
+        except (OSError, ValueError, KeyError, TypeError):
+            checks.append(_check("L0", "blocked", "SOURCE_UNAVAILABLE",
+                                 "The proposal's current source, registered bytes or context could not be verified."))
+    return {"step_id": step.step_id, "status": _status(checks), "checks": checks, "estimated_seconds": None,
+            **({"source": source.view()} if source is not None else {})}
+
+
+def check_plan(root, repository, session_id: str, plan: Plan, *, registry=None) -> dict[str, Any]:
+    """Evaluate one version with a shared, bounded source-frame cache."""
+    cache = {}
+    if registry is None and any(step.proposal_ref is not None for step in plan.steps):
+        registry = OperationRegistry()
+    steps = [check_step(Path(root), repository, session_id, step, registry=registry, cache=cache) for step in plan.steps]
+    states = {step["status"] for step in steps}
+    status = "blocked" if "blocked" in states else "deferred" if "deferred" in states else "ready"
+    return {"plan_id": plan.plan_id, "plan_version": plan.version, "status": status,
+            "can_approve": status != "blocked", "steps": steps}

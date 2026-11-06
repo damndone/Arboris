@@ -671,6 +671,15 @@ class JsonlSessionRepository:
             self._atomic_write_json(self._metadata_path(session_id), metadata)
             return metadata.copy()
 
+    def add_permission_grant(self, session_id: str, permission_class: str) -> None:
+        with self._lock, _exclusive_jsonl_lock(self._session_path(session_id)):
+            metadata = self.get_metadata(session_id)
+            grants = metadata.get("permission_grants") or []
+            entry = {"class": permission_class}
+            if entry not in grants:
+                metadata["permission_grants"] = [*grants, entry]
+                self._atomic_write_json(self._metadata_path(session_id), metadata)
+
     def branches_of(self, session_id: str) -> list[str]:
         """Sessions that continue from an entry of this one (fork children)."""
 

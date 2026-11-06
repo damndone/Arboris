@@ -114,6 +114,15 @@ def test_the_agent_capability_runs_proportions_through_the_named_path():
         adapter.execute(frame, conflicting)
 
 
+def test_the_agent_contract_distinguishes_totals_from_complement_counts():
+    from workbench.agent.workflow_capability_adapters import workflow_capability_request_schema
+
+    schema = workflow_capability_request_schema("statistical_test", operation_id="test.proportions")
+    options = schema["properties"]["options"]["properties"]
+    assert "including events" in options["trials_column"]["description"]
+    assert "events and non-events" in options["non_events_column"]["description"]
+
+
 def test_role_columns_count_as_declared_columns():
     """3724e8b2 round (QRData 070): group_column named only as a role was refused as undeclared."""
     from workbench.agent.workflow_capability_adapters import get_workflow_capability_adapter

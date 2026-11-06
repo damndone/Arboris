@@ -9,8 +9,8 @@ alone cannot rule that out, so the rule is enforced here:
 - ``check`` runs before a reply is shown. Every decimal number in the reply
   must equal some number the model was given -- a tool result, a server
   record, the user's own words, or a ``calculate`` value whose operands are
-  themselves supported -- rounded correctly to the digits written. A reply
-  that fails goes back to the model once with the offending numbers and the
+  themselves supported -- rounded correctly to the digits and sign written. A
+  reply that fails goes back to the model once with the offending numbers and the
   closest real values (``correction_message``); if the rewrite still fails,
   the reply is shown with a visible warning naming the unverified numbers
   (``unverified_note``). Nothing is silently rewritten.
@@ -44,13 +44,14 @@ MAX_REPAIRS = 1
 # A number may be written in scientific notation as a statistician would:
 # 1.984×10⁻³⁸, 1.98 × 10^-38, 3.3*10**-38 -- one number, not "1.984".
 _REPLY_NUMBER = re.compile(
-    r"(?<![A-Za-z0-9_.,])"
-    r"(?P<number>(?P<mantissa>(?:\d{1,3}(?:[,\u00a0\u2009\u202f]\d{3})+|\d+)(?:\.\d+(?:[eE][-+]?\d+)?)?)"
+    r"(?<![A-Za-z0-9_.])"
+    r"(?P<number>(?P<mantissa>[+−–-]?(?:(?:\d{1,3}(?:[,\u00a0\u2009\u202f]\d{3})+|\d+)(?:\.\d+)?|\.\d+)"
+    r"(?:[eE][+−-]?\d+)?)"
     r"(?:\s*[×xX*·]\s*10\s*(?:"
     r"(?P<superscript>[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)"
     r"|(?:\^|\*\*)\s*\(?\s*(?P<exponent>[-+−]?\d+)\s*\)?"
     r"))?)"
-    r"(?![A-Za-z0-9_]|[.,]\d)"
+    r"(?![A-Za-z0-9_]|\.\d)"
 )
 _SUPERSCRIPT = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺−", "0123456789-+-")
 # Other whole numbers are checked from here up: smaller ones are too often
@@ -68,9 +69,6 @@ _COUNT_AFTER = re.compile(
     r"|(?:observations?|participants?|subjects?)\b)",
     re.IGNORECASE,
 )
-# Letters on either side mean an identifier or a hash ("run-3e45ab"), not a number.
-_EVIDENCE_NUMBER = re.compile(r"(?<![0-9A-Za-z_.])\d+(?:\.\d+)?(?:[eE][-+]?\d+)?(?![0-9A-Za-z_]|\.\d)")
-
 # Significance levels and coverage people state without citing a result;
 # exempt only where the wording shows they are thresholds ("p < 0.05",
 # "the 0.05 level", "α = 0.05").
@@ -80,6 +78,12 @@ _THRESHOLD_BEFORE = re.compile(
     re.IGNORECASE,
 )
 _THRESHOLD_AFTER = re.compile(r"^\s*(?:的)?\s*(?:水平|显著性水平|level|significance)", re.IGNORECASE)
+# An unsigned quantity in "4.91 points lower" states the magnitude only.
+_MAGNITUDE_AFTER = re.compile(
+    r"^\s*%?\s*(?:(?:percentage points?|points?|days?|hours?|years?|dollars?|units?)\s+)?"
+    r"(?:more|fewer|less|lower|higher)\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -103,7 +107,7 @@ class Evidence:
     """The numbers a reply may use, sorted for window lookups."""
 
     def __init__(self, values: Iterable[Decimal]) -> None:
-        unique = sorted({abs(value) for value in values if value.is_finite()})
+        unique = sorted({value for value in values if value.is_finite()})
         self._values = unique
         self._floats = [float(value) for value in unique]
 
@@ -165,21 +169,12 @@ def _plain(value: Decimal) -> str:
 
 def _decimal(text: str) -> Decimal | None:
     try:
-        value = Decimal(re.sub(r"[,\u00a0\u2009\u202f]", "", text))
+        value = Decimal(re.sub(r"[,\u00a0\u2009\u202f]", "", text).replace("−", "-").replace("–", "-"))
     except (InvalidOperation, ArithmeticError):
         return None
     if not value.is_finite() or not -400 < value.adjusted() < 400:
         return None
     return value
-
-
-def _numbers_in(text: str) -> list[Decimal]:
-    values = []
-    for token in _EVIDENCE_NUMBER.findall(text):
-        value = _decimal(token)
-        if value is not None:
-            values.append(value)
-    return values
 
 
 def _content_text(content: Any) -> str:
@@ -208,11 +203,19 @@ def evidence_from_messages(messages: Sequence[Mapping[str, Any]]) -> Evidence:
         if message.get("role") == "tool" and message.get("name") == CALCULATE_TOOL_ID:
             calculations.extend(_calculation_records(text))
             continue
-        values.extend(_numbers_in(text))
+        values.extend(value for match in _REPLY_NUMBER.finditer(text) if (value := _reply_value(match)) is not None)
     evidence = Evidence(values)
     for record in calculations:
-        operands = [_decimal(str(operand)) for operand in record.get("operands") or ()]
-        if all(operand is not None and (operand == operand.to_integral_value() or evidence.supports(abs(operand))) for operand in operands):
+        written = record.get("operands") or ()
+        expression = record.get("expression")
+        # Old receipts stored only the constant's unsigned token.
+        if isinstance(expression, str) and "-" in expression and all(not str(token).startswith("-") for token in written):
+            try:
+                _, written = evaluate(expression)
+            except (CalculationError, OverflowError):
+                continue
+        operands = [_decimal(str(operand)) for operand in written]
+        if all(operand is not None and (operand == operand.to_integral_value() or evidence.supports(operand)) for operand in operands):
             value = _decimal(str(record.get("value")))
             if value is not None:
                 values.append(value)
@@ -265,20 +268,22 @@ def check(reply: str, messages: Sequence[Mapping[str, Any]]) -> tuple[Finding, .
         value = _reply_value(match)
         if value is None or text in seen:
             continue
-        value = abs(value)
-        scientific = bool(match.group("superscript") or match.group("exponent"))
+        scientific = bool(match.group("superscript") or match.group("exponent") or "e" in match.group("mantissa").lower())
         integer = not scientific and "." not in text
         count = integer and bool(
             _COUNT_BEFORE.search(reply[max(0, match.start() - 64):match.start()])
             or _COUNT_AFTER.match(reply[match.end():match.end() + 32])
         )
-        if integer and not count and (value < _MIN_CHECKED_INTEGER or int(value) in _YEARS):
+        if integer and not count and (abs(value) < _MIN_CHECKED_INTEGER or int(value) in _YEARS):
             continue
-        supported = evidence.supports_integer(value) if count else evidence.supports(value)
+        supported = value >= 0 and evidence.supports_integer(value) if count else evidence.supports(value)
         if _is_threshold(reply, match.start(), match.end(), value) or supported:
             continue
+        opposite = not count and evidence.supports(-value)
+        if opposite and text[0] not in "+−–-" and _MAGNITUDE_AFTER.match(reply[match.end():match.end() + 40]):
+            continue
         seen.add(text)
-        findings.append(Finding(text, evidence.closest(value)))
+        findings.append(Finding(text, evidence.closest(-value if opposite else value)))
     return tuple(findings) + group_comparison_findings(reply, messages)
 
 
@@ -353,7 +358,7 @@ def group_comparison_findings(reply: str, messages: Sequence[Mapping[str, Any]])
     evidence = Evidence(_decimal(repr(value)) for value in values if math.isfinite(value))
     for match in _REPLY_NUMBER.finditer(reply):
         number = _reply_value(match)
-        if number is not None and len(evidence) and evidence.supports(abs(number)):
+        if number is not None and len(evidence) and evidence.supports(number):
             return ()
     if any(value < 0.001 for value in values) and re.search(r"[<＜]\s*0?\.001", reply):
         return ()
@@ -511,6 +516,10 @@ def evaluate(expression: str) -> tuple[float, tuple[str, ...]]:
             return float(node.value)
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
             value = walk(node.operand)
+            if isinstance(node.operand, ast.Constant):
+                literal = ast.get_source_segment(source, node)
+                if literal and _decimal(literal) is not None:
+                    operands[-1] = literal
             return -value if isinstance(node.op, ast.USub) else value
         if isinstance(node, ast.BinOp) and type(node.op) in _BINARY:
             left, right = walk(node.left), walk(node.right)

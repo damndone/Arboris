@@ -71,6 +71,26 @@ def test_findings_name_the_closest_real_values() -> None:
     assert finding.closest[0] == "0.098491234"
 
 
+def test_signed_estimates_and_interval_endpoints_cannot_ground_the_opposite_sign() -> None:
+    evidence = _tool({"estimate": -2.8984771573604062, "lower": -5.310131921282001,
+                      "upper": -0.4868223934388114})
+    assert grounding.check("Difference = −2.90, interval [−5.31,−.49].", [evidence]) == ()
+    findings = grounding.check("Difference = +2.90, interval [−5.31,0.49].", [evidence])
+    assert [finding.text for finding in findings] == ["+2.90", "0.49"]
+    assert "-2.8984771573604062" in findings[0].closest
+    assert [finding.text for finding in grounding.check("p = −.0985", [RESULT])] == ["−.0985"]
+
+
+def test_signed_zero_still_matches_zero() -> None:
+    assert grounding.check("Estimate = −0.00.", [_tool({"estimate": 0.0})]) == ()
+
+
+def test_an_explicit_comparative_magnitude_does_not_reverse_the_estimate() -> None:
+    evidence = _tool({"estimate": -2.8984771573604062})
+    assert grounding.check("Estimate = –2.90. The second group averaged 2.90 more days.", [evidence]) == ()
+    assert [finding.text for finding in grounding.check("Estimate = 2.90.", [evidence])] == ["2.90"]
+
+
 def test_the_agents_own_words_and_the_correction_are_not_evidence() -> None:
     messages = [
         RESULT,
@@ -93,6 +113,18 @@ def test_a_calculation_counts_only_when_its_operands_come_from_results() -> None
 
     laundered = _tool(grounding.calculate([{"expression": "5.1234 - 3.9"}]), name="calculate")
     assert [f.text for f in grounding.check("两组差 1.2234", [RESULT, laundered])] == ["1.2234"]
+
+
+def test_a_calculation_verifies_signed_operands() -> None:
+    calculated = _tool(grounding.calculate([{"expression": "abs(-1.6602)"}]), name="calculate")
+    assert grounding.check("Magnitude = 1.6602", [RESULT, calculated]) == ()
+    wrong_sign = _tool(grounding.calculate([{"expression": "5.1234 - (-4.0221)"}]), name="calculate")
+    assert [finding.text for finding in grounding.check("Sum = 9.1455", [RESULT, wrong_sign])] == ["9.1455"]
+
+
+def test_a_recorded_calculation_keeps_its_signed_operand_evidence() -> None:
+    old_result = {"results": [{"expression": "abs(-1.6602)", "operands": ["1.6602"], "value": "1.6602"}]}
+    assert grounding.check("Magnitude = 1.6602", [RESULT, _tool(old_result, name="calculate")]) == ()
 
 
 def test_a_calculated_value_carries_no_binary_rounding_noise() -> None:

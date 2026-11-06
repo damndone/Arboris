@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useAgentSurfaceOptional } from "./AgentSurfaceContext";
-import type { AgentPlan, AgentPlanPatch, AgentPlanRequirement } from "./agentTypes";
+import type { AgentPlan, AgentPlanPatch, AgentPlanPreflight, AgentPlanRequirement } from "./agentTypes";
 
 function slotText(plan: AgentPlan, slot: AgentPlanRequirement["covers"][number]) {
   return "criterion_index" in slot ? plan.criteria[slot.criterion_index]
@@ -13,6 +13,11 @@ export function AgentPlanPanel() {
   const [draft, setDraft] = useState<AgentPlanPatch | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
+  const [parameterCheck, setParameterCheck] = useState<{
+    scope: string;
+    result?: AgentPlanPreflight;
+    error?: string;
+  } | null>(null);
   const summaryRef = useRef<HTMLElement>(null);
   const plan = agent?.plan;
   useEffect(() => { setDraft(null); setFailure(null); }, [agent?.sessionId]);
@@ -27,6 +32,24 @@ export function AgentPlanPanel() {
   const busy = agent.planBusy || agent.isSubmitting || agent.sessionStatus === "running";
   const changed = draft !== null && draft.version !== plan.version;
   const awaitingApproval = plan.approved_version !== plan.version && ["draft","needs_approval"].includes(plan.status);
+  const checkScope = JSON.stringify([agent.sessionId, plan.plan_id, plan.version]);
+  const check = parameterCheck?.scope === checkScope ? parameterCheck : null;
+  const preflight = check?.result;
+  const checking = check !== null && !check.result && !check.error;
+  const blocked = preflight?.can_approve === false;
+  const checkParameters = async () => {
+    const pending = { scope: checkScope };
+    setParameterCheck(pending);
+    try {
+      const result = await agent.readPlanPreflight?.();
+      if (result?.plan_id !== plan.plan_id || result.plan_version !== plan.version) {
+        throw new Error("The plan changed. Reload it and check the current parameters.");
+      }
+      setParameterCheck(current => current === pending ? { ...pending, result } : current);
+    } catch (error) {
+      setParameterCheck(current => current === pending ? { ...pending, error: error instanceof Error ? error.message : "Could not check plan parameters." } : current);
+    }
+  };
   const approve = () => {setFailure(null);void agent.approvePlan?.(plan.version).catch(error => setFailure(error instanceof Error ? error.message : "Could not approve plan."));};
   const verifiedDone = new Set(plan.steps.filter(step => ["done", "completed"].includes(step.status)
     && step.operation_ids.every(operation => step.completed_operation_ids?.includes(operation))).map(step => step.step_id));
@@ -38,7 +61,8 @@ export function AgentPlanPanel() {
     <summary ref={summaryRef} tabIndex={0}>
       <span className="wb-agent-plan__title">Plan v{plan.version}</span>
       <span className="wb-agent-plan__meta">{plan.status} · Execution: {verifiedDone.size}/{plan.steps.length} completed {plan.steps.length === 1 ? "step" : "steps"}</span>
-      {!draft && awaitingApproval && <button type="button" className="wb-agent-plan__approve" disabled={busy}
+      {blocked && <span className="wb-agent-plan__meta">Parameters blocked</span>}
+      {!draft && awaitingApproval && <button type="button" className="wb-agent-plan__approve" disabled={busy || checking || blocked}
         onClick={event => {event.preventDefault();approve();}}>Approve plan v{plan.version}</button>}
     </summary>
     <p className="wb-agent-plan__note">Approval authorizes this plan version. It does not establish statistical preregistration.</p>
@@ -78,6 +102,33 @@ export function AgentPlanPanel() {
         {step.expected_outputs.length > 0 && <div className="wb-agent-plan__detail">Expected: {step.expected_outputs.join(", ")}</div>}
       </div>
     </li>)}</ol>
+    {agent.readPlanPreflight && <section className="wb-agent-plan__verification" aria-label="Parameter preflight">
+      <div className="wb-agent-plan__actions"><strong>Parameter preflight</strong>
+        <button type="button" disabled={busy || checking || draft !== null} onClick={() => void checkParameters()}>
+          {checking ? "Checking…" : "Check parameters"}
+        </button>
+      </div>
+      <p className="wb-agent-plan__note">Checks this saved plan without running the analysis or calling a model.</p>
+      {check?.error && <p role="alert">{check.error}</p>}
+      {preflight && <>
+        <p role="status">{preflight.status === "ready" ? "Available parameter checks passed"
+          : preflight.status === "blocked" ? "Resolve the blocked checks before approval" : "Some checks are deferred"}</p>
+        <ul>{preflight.steps.map(step => <li key={step.step_id}>
+          <strong>{plan.steps.find(item => item.step_id === step.step_id)?.title ?? step.step_id}</strong>
+          {` · ${step.status} · ${step.estimated_seconds == null ? "duration unknown" : `estimated ${step.estimated_seconds} s`}`}
+          {step.source && <div className="wb-agent-plan__detail" title={step.source.sha256}>
+            {`Source: ${step.source.run_id} · ${step.source.node_ref} · ${step.source.artifact_id}`}
+          </div>}
+          <ul>{step.checks.map((item, index) => <li key={index}>
+            {item.operation_id && <>{item.operation_id} · </>}{item.message}
+            {Boolean(item.columns?.length || item.parameter_fields?.length) && <div className="wb-agent-plan__detail">
+              {[item.columns?.length && `Columns: ${item.columns.join(", ")}`,
+                item.parameter_fields?.length && `Fields: ${item.parameter_fields.join(", ")}`].filter(Boolean).join(" · ")}
+            </div>}
+          </li>)}</ul>
+        </li>)}</ul>
+      </>}
+    </section>}
     <section className="wb-agent-plan__verification" aria-label="Deliverable verification">
       <div className="wb-agent-plan__actions"><strong>Deliverable verification</strong>
         <button type="button" disabled={agent.planBusy || agent.planVerificationBusy}
@@ -114,7 +165,7 @@ export function AgentPlanPanel() {
       </> : <>
         <button disabled={busy} onClick={() => setDraft({version:plan.version,question:plan.question,criteria:[...plan.criteria],steps:plan.steps.map(s => ({step_id:s.step_id,title:s.title,operation_ids:[...s.operation_ids],depends_on:[...s.depends_on],expected_outputs:[...s.expected_outputs]}))})}>Edit plan</button>
         {agent.executionMode === "auto" && agent.approveAndRunPlan && plan.approved_version !== plan.version && ["draft","needs_approval"].includes(plan.status) && <>
-          <button disabled={busy || Boolean(agent.durableTurns?.length)} onClick={() => {
+          <button disabled={busy || checking || blocked || Boolean(agent.durableTurns?.length)} onClick={() => {
             setFailure(null);
             void agent.approveAndRunPlan?.(plan.version).catch(error => setFailure(error instanceof Error ? error.message : "Could not approve and run plan."));
           }}>Approve and run plan v{plan.version}</button>

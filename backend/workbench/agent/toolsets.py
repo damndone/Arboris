@@ -10,6 +10,26 @@ from .completion import AGENT_CONTRACT_SCHEMA, EVIDENCE_SCHEMA, INSPECT_SCHEMA
 from .operation_request_refs import wire_schema
 
 
+_PROPOSAL_REF_SCHEMA = {"type": "object", "required": ["proposal_id", "revision", "fingerprint"],
+    "properties": {"proposal_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,200}$"},
+                   "revision": {"type": "integer", "minimum": 1},
+                   "fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"}},
+    "additionalProperties": False}
+
+
+def _run_schema(operation_schema):
+    schema = wire_schema(operation_schema)
+    prepare = {"const": True}
+    schema["properties"].update(prepare_only=prepare, proposal_ref=_PROPOSAL_REF_SCHEMA)
+    for branch in schema["oneOf"]:
+        properties = branch["properties"]
+        if properties.get("operation_id", {}).get("const") == "operation.multi_step":
+            properties["prepare_only"] = prepare
+    schema["oneOf"].append({"type": "object", "required": ["proposal_ref"],
+        "properties": {"proposal_ref": _PROPOSAL_REF_SCHEMA}, "additionalProperties": False})
+    return schema
+
+
 _UPDATE_PLAN_SCHEMA: dict[str, Any] = {
     "type": "object",
     # The question is required for a first plan (the server refuses a plan
@@ -33,6 +53,7 @@ _UPDATE_PLAN_SCHEMA: dict[str, Any] = {
                     "operation_ids": {"type": "array", "items": {"type": "string"}},
                     "depends_on": {"type": "array", "items": {"type": "string"}},
                     "expected_outputs": {"type": "array", "items": {"type": "string"}},
+                    "proposal_ref": {"oneOf": [_PROPOSAL_REF_SCHEMA, {"type": "null"}]},
                     "status": {"type": "string", "enum": ["pending", "running", "awaiting", "done", "skipped", "failed"]},
                 },
                 "additionalProperties": False,
@@ -92,13 +113,15 @@ def build_chain_tool_registry(
                 "outputs, statuses). In Auto mode the person approves it once and planned steps then run "
                 "without a card. For full analysis, bind textual promises in completion.requirements to exact "
                 "registered step specifications; attach original producer records and artifact refs in "
-                "completion_evidence.requirements. Unbound or unsupported promises remain partial."
+                "completion_evidence.requirements. To check an exact step before approval, first call "
+                "run_operation with prepare_only and put its proposal_ref on the step. Omit unchanged references. "
+                "Future inputs and unsupported checks stay deferred."
             ),
         )
     )
 
     registry.register(ToolDefinition(
-        tool_id="run_operation", version="v1", input_schema=wire_schema(proposal_tool_schema()), max_output_budget=24_000,
+        tool_id="run_operation", version="v1", input_schema=_run_schema(proposal_tool_schema()), max_output_budget=24_000,
         side_effect="proposal", scope_requirements=("chain",), handler=run_operation, normalize=normalize_target,
         description=(
             "Run one typed operation under the current permissions, or return its reviewable proposal. "
@@ -109,6 +132,9 @@ def build_chain_tool_registry(
             "depends_on, expected_artifacts) go on that step in changes.steps, never on changes itself. "
             "evidence_refs names inspected source evidence; "
             "use the bound target and preconditions, and never invent references."
+            " For plan preflight, add prepare_only: true to a workflow request. This only prepares its exact "
+            "proposal_ref. Bind the ref with update_plan and later submit only proposal_ref to run the "
+            "same revision under normal permissions."
             " Alternatively submit only request_ref from inspect_analysis_completion's operation_requests; "
             "a reference cannot be combined with overrides and does not authorize execution."
         )

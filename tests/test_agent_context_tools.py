@@ -29,6 +29,45 @@ class IdleAdapter:
             yield request
 
 
+@pytest.mark.parametrize(("artifact_type", "source"), [
+    ("statistical_exploration", {"source_artifact_id": "filtered_table", "source_sha256": "a" * 64}),
+    ("workflow_capability_result", {"source": {"artifact_id": "filtered_table", "sha256": "a" * 64,
+                                              "path": "/private/source.csv"}}),
+])
+def test_public_operation_result_keeps_the_producers_input_binding(artifact_type: str, source: dict) -> None:
+    from workbench.agent.context_tools import _public_operation_artifact_result
+
+    public, _ = _public_operation_artifact_result(artifact_type, {
+        **source, "result": {"filtered_row_count": 12, "filters": []},
+    })
+
+    assert public["dataset_source"] == {"artifact_id": "filtered_table", "sha256": "a" * 64}
+    assert public["filtered_row_count"] == 12 and public["filters"] == []
+
+
+def test_public_proportions_result_keeps_estimands_and_sample_bindings() -> None:
+    from workbench.agent.context_tools import _public_operation_artifact_result
+
+    public, _ = _public_operation_artifact_result("workflow_capability_result", {
+        "request": {"options": {"events_column": "events", "non_events_column": "no_events"}},
+        "result": {
+            "operation_id": "test.proportions",
+            "result": {"results": [{"nobs": 200, "effect": {
+                "counts": {"row 1": {"events": 6, "trials": 100}, "row 2": {"events": 10, "trials": 100}},
+                "rate_difference": {"estimate": -0.041, "ci_lower": -0.07, "ci_upper": -0.012},
+                "risk_ratio": {"estimate": 0.81, "ci_lower": 0.79, "ci_upper": 0.83},
+            }}]},
+        },
+    })
+
+    effect = public["results"][0]["effect"]
+    assert effect["rate_difference"] == {"estimate": -0.041, "ci_lower": -0.07, "ci_upper": -0.012}
+    assert effect["risk_ratio"]["estimate"] == 0.81
+    assert effect["counts"]["row 1"] == {"events": 6, "trials": 100}
+    assert public["results"][0]["nobs"] == 200
+    assert public["column_roles"] == {"events_column": "events", "non_events_column": "no_events"}
+
+
 def test_p7_public_projection_preserves_hurdle_approximation_labels() -> None:
     """Agent evidence must not detach an approximate p-value from its method."""
 

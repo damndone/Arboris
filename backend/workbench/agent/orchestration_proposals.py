@@ -269,6 +269,7 @@ class OrchestrationProposals:
         command_id: str | None = None,
         proposal_id: str | None = None,
         invocation: ProposalInvocation | None = None,
+        plan_only: bool = False,
     ) -> OperationReceipt:
         """Admit a typed request under a server-selected Chain session."""
 
@@ -285,6 +286,7 @@ class OrchestrationProposals:
             proposal_store=self.proposal_store,
             events=self.events,
             invocation=invocation,
+            plan_only=plan_only,
         )
 
 
@@ -339,12 +341,16 @@ class OrchestrationProposals:
         *,
         actor_type: str,
         reason: str | None = None,
-    ) -> ProposalDecision:
-        decision = self.proposal_store.decline(
+        expected: tuple[int, str] | None = None,
+    ) -> tuple[ProposalDecision, bool]:
+        decision, created, last_pending = self.proposal_store.decline_with_status(
             proposal_id,
             actor_type=actor_type,
             reason=reason,
+            expected=expected,
         )
+        if not created:
+            return decision, False
         self.repository.append(
             decision.session_id,
             "custom_message",
@@ -362,7 +368,7 @@ class OrchestrationProposals:
             decision.to_dict(),
             command_id=decision.command_id,
         )
-        return decision
+        return decision, last_pending
 
 
     def confirm_proposal(

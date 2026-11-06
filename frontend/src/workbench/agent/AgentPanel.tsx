@@ -97,11 +97,10 @@ function terminalFailureMessage(
   transportError: string | null,
   hasPendingProposal: boolean,
 ): string | null {
-  // Only the latest reply decides: a turn that failed earlier and was then
-  // asked again and answered is over.
+  // A current UI action failure takes precedence over the latest saved reply.
   const latest = [...messages].reverse().find((message) => message.role === "assistant");
   const terminal = latest?.stop_reason === "error" ? latest : undefined;
-  const error = terminal?.error ?? transportError;
+  const error = transportError ?? terminal?.error;
   if (!error) return null;
   if (error === "max_steps_exceeded" && hasPendingProposal) {
     return "The Agent reached its step limit after creating a proposal that is still awaiting your review. The proposal will not execute automatically; confirm, revise, or decline it below.";

@@ -10,7 +10,8 @@ from ..agent.compaction import CompactionPolicy
 from ..agent.core import AgentCore
 from ..agent.plan_control import PlanControl, PlanControlError
 from .agent_plan_requests import AgentPlanApproveRequest, AgentPlanPatchRequest
-from .responses.agent import AgentPlanResponse, AgentPlanMutationResponse, AgentPlanVerificationResponse, AgentTurnStateResponse
+from .responses.agent import (AgentPlanResponse, AgentPlanMutationResponse, AgentPlanPreflightResponse,
+                              AgentPlanVerificationResponse, AgentTurnStateResponse)
 from ..agent.runtime_adapter import runtime_config_identity
 from ..agent.operations import OperationRegistry
 from ..agent.orchestrator import WorkbenchOrchestrator
@@ -118,6 +119,17 @@ def verify_agent_plan(session_id: str, project_root: str) -> AgentPlanVerificati
 def _plan_control_error(error: PlanControlError) -> WorkbenchAPIError:
     return WorkbenchAPIError(status_code=error.status, code=error.code,
                              message=str(error), details=error.details)
+
+
+@router.get("/agent/sessions/{session_id}/plan/preflight")
+def preflight_agent_plan(session_id: str, project_root: str) -> AgentPlanPreflightResponse:
+    """Check the current version's exact proposals without fitting or authorizing them."""
+    root = _project_root(project_root)
+    repository, _events, _metadata = _get_session(root, session_id)
+    try:
+        return PlanControl(root, repository, session_id).preflight()
+    except PlanControlError as exc:
+        raise _plan_control_error(exc) from exc
 
 
 @router.post("/agent/sessions/{session_id}/plan/approve")

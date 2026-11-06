@@ -1,7 +1,7 @@
 """agent route requests: extracted HTTP responsibility."""
 from __future__ import annotations
 from typing import Any, Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .agent_route_runtime import (MAX_QUESTION_CHARS)
 
 class AgentFocus(BaseModel):
@@ -71,6 +71,14 @@ class AgentProposalDeclineRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reason: str | None = Field(default=None, max_length=1_000)
+    revision: int | None = Field(default=None, gt=0)
+    fingerprint: str | None = Field(default=None, min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def require_complete_pin(self):
+        if (self.revision is None) != (self.fingerprint is None):
+            raise ValueError("revision and fingerprint must be supplied together")
+        return self
 
 
 class AgentProposalRevisionRequest(BaseModel):

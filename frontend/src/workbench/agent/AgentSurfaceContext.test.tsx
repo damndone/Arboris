@@ -285,6 +285,7 @@ describe("AgentSurfaceProvider", () => {
     mocks.declineAgentProposal.mockResolvedValue({
       proposal: { ...pendingProposal, status: "declined" },
       status: "declined",
+      continue_after_decline: true,
     });
     mocks.reviseAgentProposal.mockResolvedValue({
       proposal: { ...pendingProposal, revision: 2, status: "pending" },
@@ -1793,6 +1794,9 @@ describe("AgentSurfaceProvider", () => {
       "agent_chain_saved",
     );
     mocks.getAgentSession.mockResolvedValue(session("agent_chain_saved", [], [pendingProposal]));
+    mocks.continueAgentTurn.mockResolvedValue({
+      session: session("agent_chain_saved", [], [{ ...pendingProposal, status: "declined" }]), status: "idle",
+    });
 
     mount();
 
@@ -1801,11 +1805,26 @@ describe("AgentSurfaceProvider", () => {
       "/proj",
       "agent_chain_saved",
       "proposal-1",
-      undefined,
+      { revision: 1, fingerprint: "fingerprint-1", reason: undefined },
     ));
     // A decided proposal leaves the approval bar; the conversation keeps a receipt.
     expect(await screen.findByTestId("agent-proposal-proposal-1")).toHaveTextContent("Declined");
     expect(screen.queryByRole("button", { name: "Confirm proposal proposal-1" })).toBeNull();
+    await waitFor(() => expect(mocks.continueAgentTurn).toHaveBeenCalledTimes(1));
+    expect(mocks.confirmAgentProposal).not.toHaveBeenCalled();
+  });
+
+  it("leaves other pending proposals in review when one is declined", async () => {
+    sessionStorage.setItem("workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone", "agent_chain_saved");
+    const second = { ...pendingProposal, proposal_id: "proposal-2" };
+    mocks.getAgentSession.mockResolvedValue(session("agent_chain_saved", [], [pendingProposal, second]));
+    mocks.declineAgentProposal.mockResolvedValue({
+      proposal: { ...pendingProposal, status: "declined" }, status: "declined", continue_after_decline: false,
+    });
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: "Decline proposal proposal-1" }));
+    expect(await screen.findByRole("button", { name: "Confirm proposal proposal-2" })).toBeEnabled();
+    expect(mocks.continueAgentTurn).not.toHaveBeenCalled();
   });
 
   it("revises a visible proposal through the scoped Agent API", async () => {

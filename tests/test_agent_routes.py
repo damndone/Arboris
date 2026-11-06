@@ -1033,9 +1033,11 @@ def _create_route_proposal(
     )
 
 
+@pytest.mark.parametrize("grant_session", [False, True])
 def test_proposal_is_listed_and_confirmation_is_pending_without_rerun_mutation(
     tmp_path: Path,
     monkeypatch,
+    grant_session: bool,
 ) -> None:
     from workbench.http import agent_routes
 
@@ -1066,6 +1068,7 @@ def test_proposal_is_listed_and_confirmation_is_pending_without_rerun_mutation(
         assert listed.status_code == 200
         [listed_proposal] = listed.json()["proposals"]
         assert listed_proposal.pop("readable")  # the card's sentences
+        assert listed_proposal.pop("session_grant_class") == "derive"
         assert listed_proposal == proposal.to_dict() | {"status": "pending"}
 
         confirmed = client.post(
@@ -1075,6 +1078,7 @@ def test_proposal_is_listed_and_confirmation_is_pending_without_rerun_mutation(
                 "revision": proposal.revision,
                 "fingerprint": proposal.fingerprint,
                 "active_head_run_id": "run-a",
+                "grant_session": grant_session,
             },
         )
         assert confirmed.status_code == 200, confirmed.text
@@ -1090,6 +1094,16 @@ def test_proposal_is_listed_and_confirmation_is_pending_without_rerun_mutation(
         assert payload["operation"]["error"]
         assert payload["operation"]["proposal_id"] == proposal.proposal_id
         assert list((project_root / "runs").iterdir()) == [project_root / "runs" / "run-a"]
+        metadata = JsonlSessionRepository(project_root / "workbench").get_metadata(session_id)
+        assert metadata.get("permission_grants", []) == ([{"class": "derive"}] if grant_session else [])
+        repeated = client.post(
+            f"/agent/sessions/{session_id}/proposals/{proposal.proposal_id}/confirm",
+            params={"project_root": str(project_root)},
+            json={"revision": proposal.revision, "fingerprint": proposal.fingerprint,
+                  "active_head_run_id": "run-a", "grant_session": True},
+        )
+        assert repeated.status_code == (200 if grant_session else 409), repeated.text
+        assert JsonlSessionRepository(project_root / "workbench").get_metadata(session_id).get("permission_grants", []) == metadata.get("permission_grants", [])
 
 
 def test_proposal_confirmation_is_scoped_and_stale_context_fails_closed(
@@ -1230,16 +1244,25 @@ def test_proposal_decline_is_a_scoped_append_only_decision(
             },
         ).json()["session_id"]
         proposal = _create_route_proposal(project_root, session_id=session_id)
-
+        path = f"/agent/sessions/{session_id}/proposals/{proposal.proposal_id}/decline"
+        params = {"project_root": str(project_root)}
+        stale = client.post(path, params=params, json={"revision": proposal.revision + 1, "fingerprint": proposal.fingerprint})
+        assert stale.status_code == 409, stale.text
+        assert ProposalStore(project_root / "workbench").latest_status(proposal.proposal_id) == "pending"
+        body = {"revision": proposal.revision, "fingerprint": proposal.fingerprint, "reason": "保留当前模型设定"}
         declined = client.post(
-            f"/agent/sessions/{session_id}/proposals/{proposal.proposal_id}/decline",
-            params={"project_root": str(project_root)},
-            json={"reason": "保留当前模型设定"},
+            path, params=params, json=body,
         )
 
         assert declined.status_code == 200, declined.text
         payload = declined.json()
         assert payload["status"] == "declined"
+        assert payload["continue_after_decline"] is True
+        repeated = client.post(path, params=params, json=body)
+        assert repeated.status_code == 200 and repeated.json()["continue_after_decline"] is False
+        notices = [entry for entry in JsonlSessionRepository(project_root / "workbench").get_branch(session_id)
+                   if entry.payload.get("message_type") == "operation_proposal_declined"]
+        assert len(notices) == 1
         assert payload["proposal"]["status"] == "declined"
         assert payload["proposal"]["decision"]["reason"] == "保留当前模型设定"
         assert not list((project_root / "workbench" / "operation-records").glob("*.jsonl"))

@@ -97,6 +97,42 @@ def test_session_grants_and_project_rules_are_read_from_their_stores(tmp_path: P
     assert grants.entries == frozenset({Rule(PermissionClass.DERIVE)})
 
 
+def test_review_every_step_does_not_offer_a_class_grant_for_a_mixed_workflow(tmp_path: Path) -> None:
+    from tests.test_read_only_analysis import _Fixture, _recode, _t_test
+
+    fixture = _Fixture(tmp_path)
+    receipt = fixture.propose([_recode(), _t_test("test")])
+    proposal = fixture.orchestrator.proposal_store.latest_revision(receipt["proposal"]["proposal_id"])
+    registry = fixture.orchestrator.operation_registry
+    assert agent_route_permissions._session_grant_class(fixture.repository, registry, proposal,
+        {"execution_mode": "ask", "execution_policy": "proposal_only"}) is None
+    assert agent_route_permissions._session_grant_class(fixture.repository, registry, proposal,
+        {"execution_mode": "ask", "execution_policy": "auto_read_only"}) == "derive"
+
+
+def test_concurrent_grants_preserve_both_classes(tmp_path: Path, monkeypatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from workbench.agent.session import JsonlSessionRepository
+
+    repository = JsonlSessionRepository(tmp_path)
+    repository.create_session("s1", chain_id="c", role="chain")
+    previous_update = repository.update_metadata
+    synchronized = Barrier(2, timeout=2)
+
+    def write_after_both_reads(session_id, **fields):
+        synchronized.wait()
+        return previous_update(session_id, **fields)
+
+    monkeypatch.setattr(repository, "update_metadata", write_after_both_reads)
+    with ThreadPoolExecutor(2) as executor:
+        futures = [executor.submit(agent_route_permissions._grant_for_session, repository, "s1", cls)
+                   for cls in ("analyze", "derive")]
+        for future in futures:
+            future.result(timeout=4)
+    assert {entry["class"] for entry in repository.get_metadata("s1")["permission_grants"]} == {"analyze", "derive"}
+
+
 def test_the_turn_budget_follows_the_execution_mode(tmp_path: Path, monkeypatch) -> None:
     from workbench.agent.core import AgentCore
     from workbench.http import agent_routes

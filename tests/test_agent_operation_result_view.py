@@ -36,9 +36,10 @@ def test_long_series_are_shortened_and_scalars_kept():
     assert text.startswith("Workbench: this result was shortened")
     for kept in ("art_km", "art_cox", "oprec_1", "21.4375", "15.8125", "-0.3751", "0.0912", "0.6123", '"length": 3000'):
         assert kept in text
-    # The numbers the Agent would cite remain evidence for the numeric check (stored unsigned).
+    # The numbers the Agent would cite remain signed evidence for the numeric check.
     evidence = numeric_grounding.evidence_from_messages([{"role": "system", "content": text}])
-    assert evidence.supports(Decimal("0.375")) and evidence.supports(Decimal("21.44"))
+    assert evidence.supports(Decimal("-0.375")) and evidence.supports(Decimal("21.44"))
+    assert not evidence.supports(Decimal("0.375"))
 
 
 def test_oversized_result_falls_back_to_a_named_prefix():

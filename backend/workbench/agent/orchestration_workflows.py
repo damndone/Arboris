@@ -30,6 +30,11 @@ class OrchestrationWorkflows:
             source_node_id=str(record.target["node_ref"]),
             source_artifact_id=str(record.target["artifact_id"]),
         )
+        pinned_digest = record.preconditions.get("source_artifact_fingerprint")
+        if pinned_digest is not None and pinned_digest != source_context["source_sha256"]:
+            from .proposals import ProposalStaleError
+
+            raise ProposalStaleError("the proposal's registered dataset digest changed")
         from .workflow import compile_workflow
 
         workflow_id = (

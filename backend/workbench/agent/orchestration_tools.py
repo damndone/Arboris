@@ -7,7 +7,7 @@ from .chains import ChainHeadConflict
 from .context_tools import InspectNodeContextRequest
 from .operation_requests import OperationRequest
 from .operations import RERUN_OPERATIONS, is_rerun_operation
-from .proposals import ProposalInvocation, ProposalRevision
+from .proposals import ProposalConfirmationError, ProposalInvocation, ProposalRevision
 from .tools import ToolRegistry, ToolVisibleError
 from .toolsets import build_chain_tool_registry
 from .operations import normalize_operation_target
@@ -366,18 +366,38 @@ class OrchestrationTools:
         async def run_operation(arguments: dict[str, Any], context) -> dict[str, Any]:
             if context.session_id != session_id:
                 raise ValueError("tool session is outside the registered chain scope")
+            plan_only = arguments.get("prepare_only") is True
+            bound_proposal = None
+            if "proposal_ref" in arguments:
+                from .plans import PlanProposalRef
+                from .plan_preflight import PlanBindingError, resolve_proposal
+
+                ref = PlanProposalRef.from_dict(arguments["proposal_ref"])
+                try:
+                    bound_proposal = resolve_proposal(self.repository, session_id, ref)
+                except PlanBindingError as exc:
+                    raise ToolVisibleError(str(exc)) from exc
+                arguments = bound_proposal.to_dict()
             referenced = "request_ref" in arguments
             if referenced:
                 from .operation_request_refs import resolve_completion_request
                 arguments = resolve_completion_request(self, session_id=session_id, request_ref=arguments["request_ref"])
                 bound_target, bound_preconditions = dict(arguments["target"]), dict(arguments["preconditions"])
             operation_id = str(arguments["operation_id"])
-            operation_chain = self._operation_chain(session_id, arguments["target"])
-            arguments = self._canonicalize_proposal_arguments(
-                operation_id,
-                arguments,
-                session_id=session_id, chain_id=operation_chain,
-            )
+            if bound_proposal is not None:
+                operation_chain = bound_proposal.chain_id
+            else:
+                if plan_only:
+                    run_id = arguments["target"]["run_id"]
+                    if Path(run_id).name != run_id or run_id.startswith(".") or "\\" in run_id:
+                        raise ToolVisibleError("Plan preparation needs a project run identifier.")
+                operation_chain = self._operation_chain(session_id, arguments["target"])
+                if plan_only:
+                    arguments = self._bind_plan_workflow_source(arguments, session_id, operation_chain)
+                else:
+                    arguments = self._canonicalize_proposal_arguments(
+                        operation_id, arguments, session_id=session_id, chain_id=operation_chain,
+                    )
             if referenced and (arguments["target"] != bound_target or arguments["preconditions"] != bound_preconditions):
                 from .operation_request_refs import _fail
                 raise _fail("canonical source or preconditions changed")
@@ -398,6 +418,21 @@ class OrchestrationTools:
             command_id = metadata.get("command_id")
             if command_id is not None and not isinstance(command_id, str):
                 raise ValueError("invalid_command_id")
+            invocation = (ProposalInvocation(invocation_id=metadata["invocation_id"],
+                provider_step=metadata["provider_step"], tool_call_id=metadata["tool_call_id"])
+                if metadata.get("invocation_id") is not None else None)
+            if bound_proposal is not None:
+                return await self._run_bound_plan_proposal(bound_proposal, session_id, invocation)
+            if plan_only:
+                from .plan_preflight import operation_ids
+                from .plans import PlanProposalRef
+
+                proposal = self.admit_operation_request(OperationRequest.from_arguments(arguments),
+                    chain_id=operation_chain, session_id=session_id, command_id=command_id,
+                    invocation=invocation, plan_only=True).proposal
+                return {"prepared": True, "proposal_ref": PlanProposalRef.of(proposal).to_dict(),
+                        "operation_ids": operation_ids(proposal),
+                        "guidance": "Bind proposal_ref to a plan step with update_plan. This request has not executed."}
             cluster_variable = self._clustered_analysis_loop_intent(arguments)
             if operation_id == "model.rerun" and cluster_variable is not None:
                 proposal, details = self._prepare_analysis_loop_proposal_from_agent_arguments(
@@ -434,11 +469,7 @@ class OrchestrationTools:
                 chain_id=operation_chain,
                 session_id=session_id,
                 command_id=command_id,
-                invocation=(ProposalInvocation(
-                    invocation_id=metadata["invocation_id"],
-                    provider_step=metadata["provider_step"],
-                    tool_call_id=metadata["tool_call_id"],
-                ) if metadata.get("invocation_id") is not None else None),
+                invocation=invocation,
             )
             proposal = receipt.proposal
             return await self._run_or_await_confirmation(proposal, session_id=session_id)
@@ -468,8 +499,10 @@ class OrchestrationTools:
                                   f"differed in {wrong} of 64 characters and was not used.")
                     completion = {**completion, "source": receipt}
                     arguments = {**arguments, "completion": completion}
-                steps = plan_module.parse_steps(arguments.get("steps"), self.known_plan_operations())
+                known_operations = self.known_plan_operations()
                 def revise(previous):
+                    steps = plan_module.parse_steps(arguments.get("steps"), known_operations,
+                        previous_steps=previous.steps if previous else ())
                     if 'completion_evidence' in arguments:
                         effective_completion = completion if completion is not None else previous.completion if previous else None
                         root = getattr(self.context_provider, 'project_root', self.repository.root.parent)
@@ -546,8 +579,19 @@ class OrchestrationTools:
                                     "human revision, pause for takeover rather than retrying the same change."}
             needs_person = self.execution_mode == "auto" and plan.status in {"draft", "needs_approval"}
             reopened = plan.status == "needs_approval" and plan.approved_version is not None
+            preflight = None
+            if any(step.proposal_ref is not None for step in plan.steps):
+                from .plan_preflight import check_plan
+
+                report = check_plan(self.data_operation_project_root or self.repository.root.parent,
+                                    self.repository, session_id, plan, registry=self.operation_registry)
+                blockers = [{"step_id": step["step_id"], "message": check["message"]}
+                            for step in report["steps"] for check in step["checks"] if check["status"] == "blocked"]
+                preflight = {"status": report["status"], "blockers": blockers[:5]}
+                needs_person = needs_person and report["can_approve"]
             return {
                 "saved": True,
+                **({"preflight": preflight} if preflight is not None else {}),
                 "plan": plan.to_dict(),
                 **({"approval_reopened": (
                     "The approved plan's question, criteria, budget or allowed kinds changed, so it needs the "
@@ -555,6 +599,9 @@ class OrchestrationTools:
                     "once approved: to record progress, send update_plan without them.")} if reopened else {}),
                 **({"requires_confirmation": True, "awaiting": "plan_approval"} if needs_person else {}),
                 "guidance": (
+                    "The plan contains a blocked parameter or source check. Correct the exact proposal and "
+                    "update its binding before requesting plan approval."
+                    if preflight and preflight["status"] == "blocked" else
                     "The plan is shown to the person, who approves it before anything in it runs. End your turn "
                     "with a short summary of the plan; you will be resumed after the approval."
                     if needs_person else
@@ -600,4 +647,55 @@ class OrchestrationTools:
             inspect_analysis_completion=inspect_analysis_completion,
             normalize_target=lambda arguments: normalize_operation_target(self.operation_registry, arguments),
         )
+
+    def _bind_plan_workflow_source(self, arguments, session_id, chain_id):
+        from .operation_handlers.proposal_arguments import _workflow_dataset_node
+        from .plan_preflight import PlanBindingError, registered_workflow_source
+        from .plans import MAX_STEPS
+
+        root = self.data_operation_project_root
+        if root is None or arguments["operation_id"] != "operation.multi_step":
+            raise ToolVisibleError("Plan preparation requires a project dataset workflow.")
+        if len(arguments["changes"]["steps"]) > MAX_STEPS:
+            raise ToolVisibleError(f"A plan-bound workflow can contain at most {MAX_STEPS} workflow steps.")
+        target = dict(arguments["target"])
+        try:
+            target["node_ref"] = _workflow_dataset_node(root, target["run_id"], target["node_ref"])
+            source = registered_workflow_source(root, target)
+        except (KeyError, OSError, TypeError, ValueError) as exc:
+            reason = str(exc) if isinstance(exc, PlanBindingError) else "Inspect the dataset and select a registered source."
+            raise ToolVisibleError(f"PLAN_SOURCE_UNAVAILABLE: {reason}") from exc
+        if target.get("artifact_id") not in (None, source.artifact_id):
+            from .tools import tool_note
+
+            tool_note("The source artifact was bound from the selected dataset node. Inspect its registered identity.")
+        target["artifact_id"] = source.artifact_id
+        bound = self._bind_workflow_preconditions({**arguments, "target": target}, session_id=session_id, chain_id=chain_id)
+        return {**bound, "preconditions": {**bound["preconditions"], "source_artifact_fingerprint": source.sha256}}
+
+    async def _run_bound_plan_proposal(self, proposal, session_id, invocation):
+        from .operation_requests import publish
+        from .plan_preflight import check_step
+        from .plans import PlanProposalRef
+
+        plan = self._current_plan(session_id)
+        ref = PlanProposalRef.of(proposal)
+        step = next((item for item in (plan.steps if plan else ()) if item.proposal_ref == ref), None)
+        if step is None or step.status in {"done", "skipped", "failed"}:
+            raise ToolVisibleError("Bind the exact proposal to an open step of the current plan before running it.")
+        root = self.data_operation_project_root or self.repository.root.parent
+        check = check_step(root, self.repository, session_id, step, registry=self.operation_registry, cache={})
+        if check["status"] == "blocked":
+            reason = next(item["message"] for item in check["checks"] if item["status"] == "blocked")
+            raise ToolVisibleError(f"PLAN_PREFLIGHT_BLOCKED: {reason}")
+        if proposal.operation_id == "operation.multi_step":
+            self._preflight_claimed_exclusions(proposal.to_dict(), self._latest_user_text(session_id))
+        try:
+            active = self.proposal_store.activate_plan_proposal(proposal)
+        except ProposalConfirmationError as exc:
+            raise ToolVisibleError(str(exc)) from exc
+        if proposal.status == "plan_prepared":
+            publish(active, repository=self.repository, events=self.events, invocation=invocation)
+        return await self._run_or_await_confirmation(active, session_id=session_id, checked_plan=plan,
+                                                     bound_preflight_ready=check["status"] == "ready")
 

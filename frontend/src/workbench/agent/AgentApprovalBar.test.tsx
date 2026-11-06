@@ -7,7 +7,8 @@ const surface = { confirmationBusyId: null as string | null, confirmProposal: vi
   proposals: undefined as AgentProposal[] | undefined,
   capabilityCatalog: agentCapabilitiesFixture({ capabilities: [operationCapabilityFixture({operation_id:"model.rerun"})] }),
   declineProposal: vi.fn(), reviseProposal: vi.fn(),
-  abortTurn: vi.fn() as ReturnType<typeof vi.fn> | undefined, isSubmitting: false, sessionStatus: "idle" };
+  abortTurn: vi.fn() as ReturnType<typeof vi.fn> | undefined, isSubmitting: false, sessionStatus: "idle",
+  executionMode: "ask" as "ask" | "auto" };
 vi.mock("./AgentSurfaceContext", () => ({ useAgentSurfaceOptional: () => surface }));
 vi.mock("./ProposalFields", () => ({ ProposalFields: () => <>
   <input aria-label="Proposal text" />
@@ -34,12 +35,25 @@ describe("AgentApprovalBar", () => {
     surface.confirmationBusyId = null;
     surface.isSubmitting = false;
     surface.sessionStatus = "idle";
+    surface.executionMode = "ask";
     surface.proposals = undefined;
     surface.confirmProposal.mockReset().mockResolvedValue(undefined);
     surface.confirmProposals.mockReset().mockResolvedValue(undefined);
     surface.declineProposal.mockReset().mockResolvedValue(true);
     surface.reviseProposal.mockReset().mockResolvedValue(true);
     surface.abortTurn = vi.fn().mockResolvedValue(undefined);
+  });
+
+  test("scopes an explicit session grant to the current revision and its server-authorized class", async () => {
+    const eligible = proposal("p1", {session_grant_class: "derive"});
+    const view = render(<AgentApprovalBar proposals={[eligible]} projectRoot="/proj" />);
+    fireEvent.click(screen.getByRole("button", { name: "Run and allow derive operations in this conversation" }));
+    expect(surface.confirmProposal).toHaveBeenCalledWith("p1", { grantSession: true });
+    await waitFor(() => expect(screen.getByRole("button", {name:"Confirm proposal p1"})).not.toBeDisabled());
+    view.rerender(<AgentApprovalBar proposals={[proposal("p2")]} projectRoot="/proj" />);
+    expect(screen.queryByRole("button", { name: /Run and allow/ })).not.toBeInTheDocument();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Confirm proposal p2" })));
+    expect(surface.confirmProposal).toHaveBeenLastCalledWith("p2");
   });
 
   test("same-turn reruns share a card and run only the checked proposals", async () => {

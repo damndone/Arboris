@@ -20,9 +20,9 @@ from ..agent.execution import OperationClaimConflict
 from ..agent.orchestrator import WorkbenchOrchestrator
 from ..agent.proposals import ProposalConfirmationError, ProposalStaleError, ProposalStore
 from ..api_errors import WorkbenchAPIError
-from .responses.agent import AgentOperationProjection, OperationReconciled, ProposalConfirmed, ProposalStatus
+from .responses.agent import AgentOperationProjection, OperationReconciled, ProposalConfirmed, ProposalDeclined, ProposalStatus
 from .agent_route_context import (_authoritative_active_head, _ensure_main_session, _get_session, _project_root)
-from .agent_route_permissions import (_grant_for_session)
+from .agent_route_permissions import _grant_for_session, _session_grant_class
 from .agent_route_proposals import (_current_proposal_context_fingerprint, _proposal_for_session, _public_proposal)
 from .agent_route_requests import (AgentProposalConfirmRequest, AgentProposalDeclineRequest, AgentProposalRevisionRequest)
 
@@ -81,7 +81,7 @@ def decline_agent_proposal(
     proposal_id: str,
     project_root: str,
     body: AgentProposalDeclineRequest | None = None,
-) -> ProposalStatus:
+) -> ProposalDeclined:
     root = _project_root(project_root)
     repository, events, metadata = _get_session(root, session_id)
     store = ProposalStore(repository.root)
@@ -97,11 +97,13 @@ def decline_agent_proposal(
         main_session_id=session_id if metadata["role"] == "main" else _ensure_main_session(repository, root),
         context_provider=NodeOperationContextProvider(root),
     )
+    expected = (body.revision, body.fingerprint) if body is not None and body.revision is not None else None
     try:
-        decision = orchestrator.decline_proposal(
+        decision, continue_after_decline = orchestrator.decline_proposal(
             proposal_id,
             actor_type="user",
             reason=body.reason if body is not None else None,
+            expected=expected,
         )
     except ProposalConfirmationError as exc:
         raise WorkbenchAPIError(
@@ -113,6 +115,7 @@ def decline_agent_proposal(
     return {
         "proposal": _public_proposal(store, proposal_id),
         "status": decision.status,
+        "continue_after_decline": continue_after_decline,
     }
 
 
@@ -275,6 +278,15 @@ async def confirm_agent_proposal(
         main_session_id=session_id if metadata["role"] == "main" else _ensure_main_session(repository, root),
         context_provider=NodeOperationContextProvider(root),
     )
+    grant_class = None
+    if body.grant_session:
+        grant_class = _session_grant_class(repository, orchestrator.operation_registry, proposal, metadata)
+        if grant_class is None:
+            raise WorkbenchAPIError(status_code=409, code="AGENT_SESSION_GRANT_UNAVAILABLE",
+                message="This proposal cannot grant a class for the conversation. Review and approve it individually.")
+        if store.latest_status(proposal_id) != "pending" and {"class": grant_class} not in metadata.get("permission_grants", []):
+            raise WorkbenchAPIError(status_code=409, code="AGENT_SESSION_GRANT_UNAVAILABLE",
+                message="This proposal has already been decided. A new class grant needs a pending proposal.")
     is_analysis_loop = isinstance(proposal.preconditions.get("analysis_loop"), dict)
     try:
         if is_analysis_loop:
@@ -341,8 +353,8 @@ async def confirm_agent_proposal(
             message="The proposal revision or fingerprint is no longer confirmable.",
             details={"proposal_id": proposal_id},
         ) from exc
-    if body.grant_session:
-        _grant_for_session(repository, session_id, orchestrator, proposal)
+    if grant_class is not None:
+        _grant_for_session(repository, session_id, grant_class)
     # Design §8.2: the user confirmation IS the execution gate. The registry
     # selects the request-independent operation handler; no model text
     # participates in execution.

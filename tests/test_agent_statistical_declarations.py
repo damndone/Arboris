@@ -58,7 +58,9 @@ def test_native_declaration_publishes_validates_and_binds_new_parameters(tmp_pat
     with pytest.raises(OperationValidationError, match="offset"):
         _validate_step_spec(operation_id, {**spec, "offset":"invalid"})
     operation = workflow_capability_registry().require(operation_id)
-    assert operation.request_schema["properties"]["options"]["properties"]["offset"] == {"type":"number"}
+    assert operation.request_schema["properties"]["options"]["properties"]["offset"] == {
+        "type": "number", "description": "Declared numeric offset.",
+    }
     with pytest.raises(ValueError, match="offset"):
         operation.validate({"operation_id":operation_id, "input_mode":"frame",
             "column_bindings":{"columns":["x", "y", "z"]}, "options":{"offset":True}})

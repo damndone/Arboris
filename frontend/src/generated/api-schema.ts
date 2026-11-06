@@ -589,6 +589,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/agent/sessions/{session_id}/plan/preflight": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preflight Agent Plan
+         * @description Check the current version's exact proposals without fitting or authorizing them.
+         */
+        get: operations["preflight_agent_plan_agent_sessions__session_id__plan_preflight_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/agent/sessions/{session_id}/plan/verification": {
         parameters: {
             query?: never;
@@ -3433,6 +3453,82 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** AgentPlanPreflightCheck */
+        AgentPlanPreflightCheck: {
+            /** Code */
+            code: string;
+            /** Columns */
+            columns?: string[];
+            /**
+             * Level
+             * @enum {string}
+             */
+            level: "L0" | "L1";
+            /** Message */
+            message: string;
+            /** Operation Id */
+            operation_id?: string;
+            /** Parameter Fields */
+            parameter_fields?: string[];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "passed" | "deferred" | "blocked";
+            /** Workflow Step Id */
+            workflow_step_id?: string;
+        };
+        /** AgentPlanPreflightResponse */
+        AgentPlanPreflightResponse: {
+            /** Can Approve */
+            can_approve: boolean;
+            /** Plan Id */
+            plan_id: string;
+            /** Plan Version */
+            plan_version: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ready" | "deferred" | "blocked";
+            /** Steps */
+            steps: components["schemas"]["AgentPlanPreflightStep"][];
+        };
+        /** AgentPlanPreflightSource */
+        AgentPlanPreflightSource: {
+            /** Artifact Id */
+            artifact_id: string;
+            /** Node Ref */
+            node_ref: string;
+            /** Run Id */
+            run_id: string;
+            /** Sha256 */
+            sha256: string;
+        };
+        /** AgentPlanPreflightStep */
+        AgentPlanPreflightStep: {
+            /** Checks */
+            checks: components["schemas"]["AgentPlanPreflightCheck"][];
+            /** Estimated Seconds */
+            estimated_seconds: number | null;
+            source?: components["schemas"]["AgentPlanPreflightSource"];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ready" | "deferred" | "blocked";
+            /** Step Id */
+            step_id: string;
+        };
+        /** AgentPlanProposalRef */
+        AgentPlanProposalRef: {
+            /** Fingerprint */
+            fingerprint: string;
+            /** Proposal Id */
+            proposal_id: string;
+            /** Revision */
+            revision: number;
+        };
         /** AgentPlanResponse */
         AgentPlanResponse: {
             plan: components["schemas"]["AgentAnalysisPlan"] | null;
@@ -3447,6 +3543,7 @@ export interface components {
             expected_outputs?: string[];
             /** Operation Ids */
             operation_ids: string[];
+            proposal_ref?: components["schemas"]["AgentPlanProposalRef"] | null;
             /** Step Id */
             step_id: string;
             /** Title */
@@ -3466,6 +3563,7 @@ export interface components {
             operation_ids: string[];
             /** Permission Class */
             permission_class: string;
+            proposal_ref?: components["schemas"]["PlanProposalRefView"];
             /** Status */
             status: string;
             /** Step Id */
@@ -3514,8 +3612,12 @@ export interface components {
         };
         /** AgentProposalDeclineRequest */
         AgentProposalDeclineRequest: {
+            /** Fingerprint */
+            fingerprint?: string | null;
             /** Reason */
             reason?: string | null;
+            /** Revision */
+            revision?: number | null;
         };
         /** AgentProposalList */
         AgentProposalList: {
@@ -9475,6 +9577,15 @@ export interface components {
             /** Step Id */
             step_id: string;
         };
+        /** PlanProposalRefView */
+        PlanProposalRefView: {
+            /** Fingerprint */
+            fingerprint: string;
+            /** Proposal Id */
+            proposal_id: string;
+            /** Revision */
+            revision: number;
+        };
         /** PlanRequirementDefinition */
         PlanRequirementDefinition: {
             /** Allow Not Applicable */
@@ -9837,6 +9948,14 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** ProposalDeclined */
+        ProposalDeclined: {
+            /** Continue After Decline */
+            continue_after_decline: boolean;
+            proposal: components["schemas"]["PublicProposal"];
+            /** Status */
+            status: string;
+        };
         /** ProposalRevisionView */
         ProposalRevisionView: {
             /** Chain Id */
@@ -10029,6 +10148,11 @@ export interface components {
             revision: number;
             /** Risks */
             risks: string[];
+            /**
+             * Session Grant Class
+             * @enum {string}
+             */
+            session_grant_class?: "analyze" | "derive" | "modify";
             /** Session Id */
             session_id: string;
             /** Status */
@@ -12324,6 +12448,39 @@ export interface operations {
             };
         };
     };
+    preflight_agent_plan_agent_sessions__session_id__plan_preflight_get: {
+        parameters: {
+            query: {
+                project_root: string;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentPlanPreflightResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     verify_agent_plan_agent_sessions__session_id__plan_verification_get: {
         parameters: {
             query: {
@@ -12485,7 +12642,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProposalStatus"];
+                    "application/json": components["schemas"]["ProposalDeclined"];
                 };
             };
             /** @description Validation Error */

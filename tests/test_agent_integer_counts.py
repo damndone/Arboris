@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 from decimal import Decimal
@@ -42,9 +43,13 @@ def test_recorded_validation_excerpt_does_not_support_an_invented_sample_count()
 def test_real_development_request_rejects_a_controlled_sample_count() -> None:
     tape = (Path(__file__).resolve().parents[1] / "local/agent-eval/baseline-v190/tasks"
             / "ts_garch.open.r1/provider_tape.jsonl")
-    if not tape.is_file():
+    compacted = tape.with_suffix(".jsonl.gz")
+    if tape.is_file():
+        raw = tape.read_bytes()
+    elif compacted.is_file():
+        raw = gzip.decompress(compacted.read_bytes())
+    else:
         pytest.skip("local development recording is not included in the repository")
-    raw = tape.read_bytes()
     assert hashlib.sha256(raw).hexdigest() == "89148bca5baac2a622861bb006d282f6f4c8aafa1234224179dfdd125a59e468"
     messages = json.loads(raw.splitlines()[15])["request"]["messages"]
     assert len(messages) == 87

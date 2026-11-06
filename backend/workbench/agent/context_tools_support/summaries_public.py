@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from collections.abc import Mapping
+import re
 from typing import Any
 from ...artifacts import read_json
 from ..context_compiler import read_completion_artifact, resolve_registered_artifact
@@ -114,6 +115,7 @@ def _public_operation_artifact_result(
             return public, ["raw_artifact_payloads", "local_detail"]
     if artifact_type == "post_estimation" and result.get("contract") == "iv-ar.evidence.v1":
         return _public_iv_ar_result(payload), ["raw_artifact_payloads", "raw_rows", "full_ar_certificate"]
+    source = _dataset_source(artifact_type, payload)
     if artifact_type == "workflow_capability_result" and isinstance(result.get("result"), dict):
         # {operation_id, family, source_columns, result: {...}}: the inner
         # result holds the statistics; lifting it keeps them inside the
@@ -132,7 +134,23 @@ def _public_operation_artifact_result(
         # `rows` for the UI table, a key the projection withholds as raw data.
         result = {**{key: value for key, value in result.items() if key != "rows"}, "frequencies": result["rows"]}
     if artifact_type == "statistical_test" and isinstance(result.get("by_group"), Mapping):
-        return _public_test_by_group(result), ["raw_artifact_payloads", "raw_rows", "test_effect_details"]
+        return ({**source, **_public_test_by_group(result)},
+                ["raw_artifact_payloads", "raw_rows", "test_effect_details"])
+    budget, max_depth = None, 4
+    if artifact_type == "workflow_capability_result":
+        # Test effect summaries can contain distinct estimands with their own
+        # intervals. Keep the bounded fields paired with their method labels.
+        max_depth = 5
+        if result.get("operation_id") == "test.proportions":
+            from ...statistical_test_proportions import ROLE_PARAMETERS
+
+            max_depth = 6  # The two groups each have events, trials and a rate.
+            request = payload.get("request")
+            options = request.get("options") if isinstance(request, dict) else None
+            if isinstance(options, dict):
+                result = {**result, "column_roles": {
+                    key: options[key] for key in ROLE_PARAMETERS if isinstance(options.get(key), str)
+                }}
     if artifact_type == "statistical_exploration":
         # Grouped statistics sit at groups[i].variables[name].percentiles --
         # one level deeper than any other result. Lifting each group's
@@ -149,11 +167,27 @@ def _public_operation_artifact_result(
                           if isinstance(group, dict) and isinstance(group.get("rows"), list) else group
                           for group in groups]
             result = {**result, "groups": [_lift_group_variables(group) for group in groups]}
-        return (
-            _bounded_public_result_value(result, budget=_PublicResultBudget(remaining_items=320), max_depth=5),
-            ["raw_artifact_payloads", "raw_rows"],
-        )
-    return _bounded_public_result_value(result), ["raw_artifact_payloads", "raw_rows"]
+        budget, max_depth = _PublicResultBudget(remaining_items=320), 5
+    public = _bounded_public_result_value(result, budget=budget, max_depth=max_depth)
+    public.update(source)
+    return public, ["raw_artifact_payloads", "raw_rows"]
+
+
+def _dataset_source(artifact_type: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Show the producer's immediate data pin, which may already be a subset."""
+    if artifact_type == "statistical_exploration":
+        source = {"artifact_id": payload.get("source_artifact_id"), "sha256": payload.get("source_sha256")}
+    elif artifact_type in {"statistical_test", "p7_analysis", "workflow_capability_result"}:
+        source = payload.get("source")
+    else:
+        return {}
+    if not isinstance(source, dict):
+        return {}
+    pin = {key: source[key] for key in ("run_id", "node_ref", "artifact_id", "sha256")
+           if isinstance(source.get(key), str) and 0 < len(source[key]) <= 300}
+    if "artifact_id" not in pin or not re.fullmatch(r"[0-9a-f]{64}", pin.get("sha256", "")):
+        return {}
+    return {"dataset_source": pin}
 
 
 _BY_GROUP_TEST_FIELDS = (

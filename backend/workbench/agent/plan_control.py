@@ -38,6 +38,14 @@ class PlanControl:
             raise PlanControlError("AGENT_PLAN_CHANGED", "The plan changed since it was shown; review the new version.",
                                    details={"current_version": plan.version})
 
+    def preflight(self):
+        from .plan_preflight import check_plan
+
+        plan = self.store.current(self.session_id)
+        if plan is None:
+            raise PlanControlError("AGENT_PLAN_NOT_FOUND", "This conversation has no plan.", status=404)
+        return check_plan(self.root, self.repository, self.session_id, plan)
+
     def approve(self, version):
         from .analysis_history import require_active_session
         require_active_session(self.repository, self.session_id)
@@ -50,6 +58,15 @@ class PlanControl:
                     return plan
             if plan.status not in {"draft", "needs_approval"}:
                 raise plans.PlanError(f"a {plan.status} plan cannot be approved")
+            if any(step.proposal_ref is not None for step in plan.steps):
+                from .plan_preflight import check_plan
+
+                report = check_plan(self.root, self.repository, self.session_id, plan)
+                if not report["can_approve"]:
+                    reason = next(check["message"] for step in report["steps"] for check in step["checks"]
+                                  if check["status"] == "blocked")
+                    raise PlanControlError("AGENT_PLAN_PREFLIGHT_BLOCKED",
+                        f"A plan parameter or source check failed. {reason}", details={"preflight": report})
             analysis_ledger.record_plan_event_once(self.root, session_id=self.session_id,
                 event_type="criteria_fixed", plan_snapshot=plan.to_dict())
             return plans.approve(plan)
@@ -57,10 +74,12 @@ class PlanControl:
             approved = self.store.update(self.session_id, apply)
         except plans.PlanError as exc:
             raise PlanControlError("AGENT_PLAN_NOT_APPROVABLE", str(exc)) from exc
+        notice = ("Its question and criteria are now fixed. An exact proposal still needs its current preflight and "
+                  "permission checks to run without a card." if any(step.proposal_ref is not None for step in approved.steps)
+                  else "Its question and criteria are now fixed; planned steps of the allowed kinds run without a card.")
         self.repository.append_once(self.session_id, "custom_message", {
             "message_type": "agent_plan_approved", "audience": "model", "name": "workbench_plan",
-            "content": (f"Workbench: the person approved plan {approved.plan_id} version {approved.version}. "
-                        "Its question and criteria are now fixed; planned steps of the allowed kinds run without a card."),
+            "content": f"Workbench: the person approved plan {approved.plan_id} version {approved.version}. {notice}",
         }, key=f"{approved.plan_id}:{approved.version}", stage="plan_approved")
         from .extension_runtime import dispatch_hooks
         dispatch_hooks(self.root, "plan_approved", {"session_id": self.session_id,
@@ -110,7 +129,7 @@ class PlanControl:
                 from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
                 known = set(WORKFLOW_STEP_SPEC_CONTRACTS) | set(OperationRegistry().natural_language_operation_ids(
                     scope_requirements=("chain", "active_head")))
-                requested = plans.parse_steps(changes["steps"], known)
+                requested = plans.parse_steps(changes["steps"], known, previous_steps=previous.steps)
                 old = {step.step_id: step for step in previous.steps}
                 incoming = {step.step_id: step for step in requested}
                 for step_id, step in old.items():
@@ -139,7 +158,8 @@ class PlanControl:
                 plan = replace(plan, task_requirements=human_revision(self.repository, self.session_id, question,
                     plan_id=plan.plan_id, version=plan.version, changes=changes))
             def execution_scope(items):
-                return [(step.step_id, step.operation_ids, step.depends_on, step.expected_outputs) for step in items]
+                return [(step.step_id, step.operation_ids, step.depends_on, step.expected_outputs, step.proposal_ref)
+                        for step in items]
             if previous.approved_version is not None and (contract_changed or execution_scope(steps) != execution_scope(previous.steps)):
                 plan = replace(plan, status="needs_approval")
             if previous.approved_version is not None and plan.question != previous.question:

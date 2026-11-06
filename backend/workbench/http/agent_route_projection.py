@@ -6,11 +6,14 @@ from typing import Any
 from ..agent.compaction import CompactionPolicy, estimate_messages_tokens, estimate_text_tokens
 from ..agent.context import ContextBuilder
 from ..agent.navigation import AgentNavigationProjector
+from ..agent.operations import OperationRegistry, UnknownOperationError
 from ..agent.proposals import ProposalStore
 from ..agent.session import JsonlSessionRepository
 from ..agent.proposal_text import proposal_lines
 from ..agent.tool_activity import describe_tool_call
+from ..api_errors import WorkbenchAPIError
 from ..services.dataset_view import run_labels
+from .agent_route_permissions import _session_grant_class
 
 def _seconds_between(start: Any, end: str) -> float | None:
     try:
@@ -194,20 +197,37 @@ def _public_session(
 
 def _public_proposals(store: ProposalStore, session_id: str) -> list[dict[str, Any]]:
     proposals: list[dict[str, Any]] = []
+    registry = None
     for revision in store.latest_revisions_for_session(session_id):
-        proposal = revision.to_dict()
-        proposal["status"] = store.latest_status(revision.proposal_id)
-        # The session's list is what the transcript cards show, confirmed and
-        # executed ones included: sentences there too, not raw steps.
-        proposal["readable"] = proposal_lines(proposal, _proposal_labels(store, proposal))
-        confirmation = store.latest_confirmation(revision.proposal_id)
-        if confirmation is not None:
-            proposal["confirmation"] = confirmation.to_dict()
-        decision = store.latest_decision(revision.proposal_id)
-        if decision is not None:
-            proposal["decision"] = decision.to_dict()
-        proposals.append(proposal)
+        status = store.latest_status(revision.proposal_id)
+        if status == "plan_prepared":
+            continue
+        if status == "pending" and registry is None:
+            registry = OperationRegistry()
+        proposals.append(_proposal_view(store, revision, status, registry))
     return proposals
+
+
+def _proposal_view(store, revision, status, registry=None):
+    proposal = revision.to_dict()
+    proposal["status"] = status
+    proposal["readable"] = proposal_lines(proposal, _proposal_labels(store, proposal))
+    confirmation = store.latest_confirmation(revision.proposal_id)
+    if confirmation is not None:
+        proposal["confirmation"] = confirmation.to_dict()
+    decision = store.latest_decision(revision.proposal_id)
+    if decision is not None:
+        proposal["decision"] = decision.to_dict()
+    if status == "pending":
+        repository = JsonlSessionRepository(store.root, create=False)
+        try:
+            cls = _session_grant_class(repository, registry or OperationRegistry(), revision,
+                                       repository.get_metadata(revision.session_id))
+        except (UnknownOperationError, KeyError, ValueError, WorkbenchAPIError):
+            cls = None
+        if cls is not None:
+            proposal["session_grant_class"] = cls
+    return proposal
 
 
 def _proposal_labels(store: ProposalStore, proposal: dict[str, Any]) -> dict[str, str]:

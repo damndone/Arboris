@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import threading
 from collections import Counter
@@ -39,6 +40,31 @@ class PlanError(ValueError):
 
 
 @dataclass(frozen=True)
+class PlanProposalRef:
+    proposal_id: str
+    revision: int
+    fingerprint: str
+
+    @classmethod
+    def from_dict(cls, value: Any) -> "PlanProposalRef":
+        if (not isinstance(value, dict) or set(value) != {"proposal_id", "revision", "fingerprint"}
+                or not isinstance(value["proposal_id"], str)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", value["proposal_id"])
+                or type(value["revision"]) is not int or value["revision"] < 1
+                or not isinstance(value["fingerprint"], str)
+                or not re.fullmatch(r"[0-9a-f]{64}", value["fingerprint"])):
+            raise PlanError("proposal_ref must contain an exact proposal_id, revision and fingerprint")
+        return cls(**value)
+
+    @classmethod
+    def of(cls, proposal) -> "PlanProposalRef":
+        return cls(proposal.proposal_id, proposal.revision, proposal.fingerprint)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"proposal_id": self.proposal_id, "revision": self.revision, "fingerprint": self.fingerprint}
+
+
+@dataclass(frozen=True)
 class PlanStep:
     step_id: str
     title: str
@@ -48,6 +74,7 @@ class PlanStep:
     status: str = "pending"
     added_after_results: bool = False
     completed_operation_ids: tuple[str, ...] = ()  # Server execution receipts only.
+    proposal_ref: PlanProposalRef | None = None
 
     @property
     def permission_class(self) -> PermissionClass:
@@ -58,6 +85,7 @@ class PlanStep:
                 "depends_on": list(self.depends_on), "expected_outputs": list(self.expected_outputs),
                 "status": self.status, "added_after_results": self.added_after_results,
                 "permission_class": self.permission_class.value,
+                **({"proposal_ref": self.proposal_ref.to_dict()} if self.proposal_ref is not None else {}),
                 **({"completed_operation_ids": list(self.completed_operation_ids)} if self.completed_operation_ids else {})}
 
 
@@ -102,7 +130,9 @@ class Plan:
                                  expected_outputs=tuple(s.get("expected_outputs") or ()),
                                  status=s.get("status", "pending"),
                                  added_after_results=bool(s.get("added_after_results")),
-                                 completed_operation_ids=tuple(s.get("completed_operation_ids") or ()))
+                                 completed_operation_ids=tuple(s.get("completed_operation_ids") or ()),
+                                 proposal_ref=(PlanProposalRef.from_dict(s["proposal_ref"])
+                                               if s.get("proposal_ref") is not None else None))
                         for s in value.get("steps") or ()),
             allowed_classes=tuple(value.get("allowed_classes") or ()), budget=dict(value.get("budget") or {}),
             approved_version=value.get("approved_version"), approved_at=value.get("approved_at"),
@@ -116,11 +146,12 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds")
 
 
-def parse_steps(raw: Any, known_operations: set[str]) -> tuple[PlanStep, ...]:
+def parse_steps(raw: Any, known_operations: set[str], *, previous_steps: tuple[PlanStep, ...] = ()) -> tuple[PlanStep, ...]:
     if not isinstance(raw, list) or not raw:
         raise PlanError("steps must be a non-empty list")
     if len(raw) > MAX_STEPS:
         raise PlanError(f"a plan has at most {MAX_STEPS} steps")
+    previous_refs = {step.step_id: step.proposal_ref for step in previous_steps}
     steps, seen = [], set()
     for index, item in enumerate(raw):
         if not isinstance(item, dict):
@@ -139,11 +170,18 @@ def parse_steps(raw: Any, known_operations: set[str]) -> tuple[PlanStep, ...]:
         status = str(item.get("status") or "pending")
         if status not in STEP_STATUSES:
             raise PlanError(f"step {step_id}: status must be one of {STEP_STATUSES}")
+        if "proposal_ref" in item:
+            ref = None if item["proposal_ref"] is None else PlanProposalRef.from_dict(item["proposal_ref"])
+        else:
+            ref = previous_refs.get(step_id)
         steps.append(PlanStep(step_id=step_id, title=str(item.get("title") or step_id)[:200], operation_ids=operations,
                               depends_on=tuple(str(d) for d in item.get("depends_on") or ()),
                               expected_outputs=tuple(str(o)[:200] for o in item.get("expected_outputs") or ()),
-                              status=status))
+                              status=status, proposal_ref=ref))
     ids = {step.step_id for step in steps}
+    proposal_ids = [step.proposal_ref.proposal_id for step in steps if step.proposal_ref is not None]
+    if len(proposal_ids) != len(set(proposal_ids)):
+        raise PlanError("an exact proposal may be bound to only one plan step")
     for step in steps:
         missing = [d for d in step.depends_on if d not in ids]
         if missing:
@@ -199,6 +237,9 @@ def merge(previous: Plan | None, *, question: str, criteria: list[str], steps: t
         if (old and old.operation_ids and (old.completed_operation_ids or old.status in {"done", "running"})
                 and step.operation_ids != old.operation_ids and not human_revision):
             raise PlanError(f"step {step.step_id} has execution history; only a human plan revision can change its declared operation_ids")
+        if (old and (old.completed_operation_ids or old.status in {"done", "running", "failed"})
+                and step.proposal_ref != old.proposal_ref):
+            raise PlanError(f"step {step.step_id} has execution history; its proposal reference cannot be replaced")
         coverage = old.completed_operation_ids if old else step.completed_operation_ids
         status = step.status
         if old and old.status in {"done", "failed"}:
@@ -250,7 +291,9 @@ def merge(previous: Plan | None, *, question: str, criteria: list[str], steps: t
                              for step in steps)
     outputs_changed = {(s.step_id, s.expected_outputs) for s in steps if s.expected_outputs} != {
         (s.step_id, s.expected_outputs) for s in previous.steps if s.expected_outputs}
-    widened = completion_changed or outputs_changed or dependency_changed or (set(allowed) - set(previous.allowed_classes)) or question.strip() != previous.question.strip() or \
+    binding_changed = {s.step_id: s.proposal_ref for s in steps if s.proposal_ref is not None} != {
+        s.step_id: s.proposal_ref for s in previous.steps if s.proposal_ref is not None}
+    widened = completion_changed or outputs_changed or dependency_changed or binding_changed or (set(allowed) - set(previous.allowed_classes)) or question.strip() != previous.question.strip() or \
         tuple(criteria) != previous.criteria or _bigger(budget, previous.budget)
     status = "needs_approval" if previous.status in {"approved", "needs_approval", "completed"} and widened else previous.status
     return replace(previous, version=previous.version + 1, status=status, completion=completion,
@@ -280,22 +323,29 @@ def _verified_done(step: PlanStep) -> bool:
     return step.status == "done" and set(step.operation_ids) <= set(step.completed_operation_ids)
 
 
-def _ready_step_index(plan: Plan, operation_ids: list[str]) -> int | None:
+def _ready_step_index(plan: Plan, operation_ids: list[str], proposal_ref: PlanProposalRef | None = None,
+                      *, bound_preflight_ready: bool = True) -> int | None:
     """Select one covering open step, in plan order, after every dependency succeeded."""
 
     requested = set(operation_ids)
     if not requested:
         return None
     done = {step.step_id for step in plan.steps if _verified_done(step)}
+    open_statuses = {"pending", "running", "awaiting"}
+    binding_reserved = any(step.proposal_ref is not None and step.status in open_statuses
+                           and requested & set(step.operation_ids) for step in plan.steps)
     for index, step in enumerate(plan.steps):
-        if (step.status in {"pending", "running", "awaiting"}
+        matches = (not binding_reserved if step.proposal_ref is None else
+                   bound_preflight_ready and step.proposal_ref == proposal_ref and requested == set(step.operation_ids))
+        if (matches and step.status in open_statuses
                 and all(dependency in done for dependency in step.depends_on)
                 and requested <= set(step.operation_ids)):
             return index
     return None
 
 
-def scope_for(plan: Plan | None, operation_ids: list[str], *, executed_steps: int = 0) -> dict[str, Any]:
+def scope_for(plan: Plan | None, operation_ids: list[str], *, executed_steps: int = 0,
+              proposal_ref: PlanProposalRef | None = None, bound_preflight_ready: bool = False) -> dict[str, Any]:
     """What the permission engine needs to know about a request and the approved plan."""
 
     if plan is None:
@@ -303,7 +353,8 @@ def scope_for(plan: Plan | None, operation_ids: list[str], *, executed_steps: in
     gaps = [{"step_id": step.step_id,
              "missing_operation_ids": sorted(set(step.operation_ids) - set(step.completed_operation_ids))}
             for step in plan.steps if step.status == "done" and not _verified_done(step)]
-    in_plan = plan.status == "approved" and _ready_step_index(plan, operation_ids) is not None
+    in_plan = plan.status == "approved" and _ready_step_index(plan, operation_ids, proposal_ref,
+                                                              bound_preflight_ready=bound_preflight_ready) is not None
     max_steps = int(plan.budget.get("steps") or 0)
     return {"in_plan": in_plan, "allowed_classes": list(plan.allowed_classes),
             "within_budget": not max_steps or executed_steps < max_steps,
@@ -327,11 +378,11 @@ def _finished(steps) -> bool:
     return all(step.status == "skipped" or _verified_done(step) for step in steps)
 
 
-def mark_executed(plan: Plan, operation_ids: list[str], status: str) -> Plan:
+def mark_executed(plan: Plan, operation_ids: list[str], status: str, *, proposal_ref: PlanProposalRef | None = None) -> Plan:
     """Mark the same ready covering step that can supply plan authority."""
 
     steps = list(plan.steps)
-    index = _ready_step_index(plan, operation_ids)
+    index = _ready_step_index(plan, operation_ids, proposal_ref)
     if index is not None:
         steps[index] = _with_receipt(steps[index], operation_ids, status)
     finished = _finished(steps)
@@ -341,10 +392,10 @@ def mark_executed(plan: Plan, operation_ids: list[str], status: str) -> Plan:
                                                      "status": status}, create=_now))
 
 
-def mark_covered(plan: Plan, operation_ids: list[str], status: str) -> Plan:
+def mark_covered(plan: Plan, operation_ids: list[str], status: str, *, proposal_ref: PlanProposalRef | None = None) -> Plan:
     """Apply confirmed receipt coverage; partial steps keep their remaining work."""
 
-    selected = _ready_step_index(plan, operation_ids)
+    selected = _ready_step_index(plan, operation_ids, proposal_ref)
     steps = list(plan.steps)
     if selected is not None:
         steps[selected] = _with_receipt(steps[selected], operation_ids, status)
@@ -360,7 +411,7 @@ def mark_covered(plan: Plan, operation_ids: list[str], status: str) -> Plan:
             done = {step.step_id for step in steps if _verified_done(step)}
             for index, step in enumerate(steps):
                 needed = Counter(set(step.operation_ids))
-                if (step.status in {"pending", "running", "awaiting"} and step.operation_ids
+                if (step.proposal_ref is None and step.status in {"pending", "running", "awaiting"} and step.operation_ids
                         and all(unused[name] >= count for name, count in needed.items())
                         and all(item in done for item in step.depends_on)):
                     steps[index] = _with_receipt(step, list(needed), status)

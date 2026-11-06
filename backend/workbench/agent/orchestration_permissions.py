@@ -34,23 +34,14 @@ class OrchestrationPermissions:
 
 
     def _permission_request(self, proposal: Any, *, within_budget: bool):
-        from . import permissions
+        from .permissions import request_for_proposal
 
-        definition = self.operation_registry.require(proposal.operation_id, proposal.operation_version)
-        request = permissions.request_for_operation(proposal.operation_id, proposal.changes,
-            risk_level=definition.risk_level, within_budget=within_budget, scope=self.plan_scope)
-        run_id, node_ref = proposal.target.get("run_id"), proposal.target.get("node_ref")
-        if run_id and node_ref:
-            from dataclasses import replace
-            from ..analysis_loop.lifecycle import latest_target_correction
-
-            correction = latest_target_correction(self.repository, proposal.session_id, run_id, node_ref)
-            if correction is not None and not correction["confirmed"]:
-                request = replace(request, target_decision_required=True)
-        return request
+        return request_for_proposal(self.repository, self.operation_registry, proposal,
+                                    within_budget=within_budget, scope=self.plan_scope)
 
 
-    async def _run_or_await_confirmation(self, proposal: Any, *, session_id: str) -> dict[str, Any]:
+    async def _run_or_await_confirmation(self, proposal: Any, *, session_id: str,
+                                         checked_plan=None, bound_preflight_ready: bool = False) -> dict[str, Any]:
         """Run what the person's mode, rules and grants allow; leave the rest for them.
 
         The model receives an executed operation's results in the same turn, so
@@ -69,7 +60,9 @@ class OrchestrationPermissions:
             from . import plans as plan_module
 
             self.plan_scope = plan_module.scope_for(plan, operation_ids,
-                                                    executed_steps=sum(s.status == "done" for s in plan.steps))
+                executed_steps=sum(s.status == "done" for s in plan.steps),
+                proposal_ref=plan_module.PlanProposalRef.of(proposal),
+                bound_preflight_ready=bound_preflight_ready and checked_plan == plan)
         budget = read_only_budget(proposal.operation_id, proposal.changes, prior_inferential_steps=prior)
         request = self._permission_request(proposal, within_budget=True)
         if request.permission_class == permissions.PermissionClass.ANALYZE:
@@ -79,11 +72,7 @@ class OrchestrationPermissions:
 
             request = replace(request, within_budget=budget.allowed)
         configured_rules = self.permission_rules or permissions.Rules()
-        rules = configured_rules
-        if self.execution_policy != "auto_read_only":
-            # "Review before running": every class asks, read-only analysis included.
-            rules = permissions.Rules(allow=rules.allow, deny=rules.deny,
-                                      ask=(*rules.ask, permissions.Rule(permissions.PermissionClass.ANALYZE)))
+        rules = permissions.with_execution_policy(configured_rules, self.execution_policy)
         mode = permissions.Mode(self.execution_mode if self.execution_mode in {"ask", "auto"} else "ask")
         decision = permissions.decide(mode, request, rules, self.session_grants or permissions.Grants())
         if decision.outcome == permissions.Outcome.DENY:
@@ -108,6 +97,10 @@ class OrchestrationPermissions:
                         configured_rules, self.session_grants or permissions.Grants())
                     if without_session_budget.outcome == permissions.Outcome.ALLOW:
                         reason = budget.reason
+            if (mode == permissions.Mode.AUTO and checked_plan is not None and checked_plan == plan
+                    and plan.status == "approved" and not bound_preflight_ready
+                    and reason == "this step is not in the approved plan"):
+                reason = "This exact proposal still has deferred parameter checks and needs your review."
             return {"requires_confirmation": True, "proposal": proposal.to_dict(), "confirmation_reason": reason,
                     **({"plan_recovery": self.plan_scope["plan_recovery"]}
                        if self.plan_scope and self.plan_scope.get("plan_recovery") else {}),
@@ -140,7 +133,8 @@ class OrchestrationPermissions:
             def mark_current(current):
                 if current != expected_plan:
                     raise plan_module.PlanError("plan changed during execution")
-                return plan_module.mark_executed(current, operation_ids, record.status)
+                return plan_module.mark_executed(current, operation_ids, record.status,
+                                                  proposal_ref=plan_module.PlanProposalRef.of(proposal))
             try:
                 plan = self.plan_store.update(session_id, mark_current)
             except plan_module.PlanError:

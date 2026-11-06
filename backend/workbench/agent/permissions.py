@@ -102,6 +102,20 @@ def request_for_operation(operation_id, changes, *, risk_level=None, within_budg
         named_in_plan=bool(scope.get("named")), within_budget=within_budget and scope.get("within_budget") is not False)
 
 
+def request_for_proposal(repository, registry, proposal, *, within_budget=True, scope=None):
+    definition = registry.require(proposal.operation_id, proposal.operation_version)
+    request = request_for_operation(proposal.operation_id, proposal.changes,
+        risk_level=definition.risk_level, within_budget=within_budget, scope=scope)
+    run_id, node_ref = proposal.target.get("run_id"), proposal.target.get("node_ref")
+    if run_id and node_ref:
+        from ..analysis_loop.lifecycle import latest_target_correction
+
+        correction = latest_target_correction(repository, proposal.session_id, run_id, node_ref)
+        if correction is not None and not correction["confirmed"]:
+            request = replace(request, target_decision_required=True)
+    return request
+
+
 def strictest(classes: Iterable[PermissionClass]) -> PermissionClass:
     """The class of a multi-step request: its most restrictive step."""
     order = list(PermissionClass)
@@ -127,6 +141,12 @@ class Rules:
     allow: tuple[Rule, ...] = ()
     ask: tuple[Rule, ...] = ()
     deny: tuple[Rule, ...] = ()
+
+
+def with_execution_policy(rules: Rules, policy: str) -> Rules:
+    if policy == "auto_read_only":
+        return rules
+    return replace(rules, ask=(*rules.ask, Rule(PermissionClass.ANALYZE)))
 
 
 @dataclass(frozen=True)

@@ -45,9 +45,11 @@ PROPORTION_PARAMETERS = {
     "events_column": TestParameter(
         "Event counts for rows already counted; rows are summed within each group.", "string", _COLUMN, column_role="column"),
     "trials_column": TestParameter(
-        "Trial counts beside events_column. Not with non_events_column.", "string", _COLUMN, column_role="column"),
+        "Total trial counts, including events. Use this when the data already contain the denominator. Omit non_events_column.",
+        "string", _COLUMN, column_role="column"),
     "non_events_column": TestParameter(
-        "Non-event counts beside events_column. Not with trials_column.", "string", _COLUMN, column_role="column"),
+        "Complement counts beside events_column. The denominator is the sum of events and non-events. Omit trials_column.",
+        "string", _COLUMN, column_role="column"),
     "group_order": TestParameter(
         "The two group values in order: estimates are first minus (or over) second. Default: sorted order.",
         "list", {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": ["string", "number", "boolean"]}}),
@@ -94,7 +96,8 @@ class StatisticalTestRequest:
 
     @property
     def option_schemas(self):
-        return {name: deepcopy(dict(parameter.schema)) for name, parameter in self.parameters.items()}
+        return {name: {**deepcopy(dict(parameter.schema)), "description": parameter.description}
+                for name, parameter in self.parameters.items()}
 
     def _validate_new_parameters(self, operation_id, values):
         for name, parameter in self.parameters.items():

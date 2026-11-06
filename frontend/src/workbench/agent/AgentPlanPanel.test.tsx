@@ -160,6 +160,44 @@ it("shows approval failures without an unhandled rejection", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("Version changed");
 });
 
+it("keeps preflight read-only and shows the exact blocked step before approval", async () => {
+  state.agent.executionMode = "auto";
+  state.agent.approveAndRunPlan = vi.fn();
+  state.agent.readPlanPreflight = vi.fn().mockResolvedValue({
+    plan_id: "p1", plan_version: 3, status: "blocked", can_approve: false,
+    steps: [{ step_id: "b", status: "blocked", estimated_seconds: null,
+      source: { run_id: "source-run", node_ref: "stage:cleaned", artifact_id: "cleaned_dataset", sha256: "b".repeat(64) },
+      checks: [{ level: "L1", status: "blocked", code: "SOURCE_COLUMN_MISSING", message: "The source lacks column wage.",
+        columns: ["wage"], parameter_fields: ["outcome"] }] }],
+  });
+  render(<AgentPlanPanel />);
+  expect(state.agent.readPlanPreflight).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Check parameters" }));
+  expect(await screen.findByText(/The source lacks column wage/)).toBeInTheDocument();
+  expect(screen.getByText(/source-run.*stage:cleaned.*cleaned_dataset/)).toBeInTheDocument();
+  expect(screen.getByText(/Fields: outcome/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Approve plan v3" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Approve and run plan v3" })).toBeDisabled();
+  expect(state.agent.approvePlan).not.toHaveBeenCalled();
+  expect(state.agent.approveAndRunPlan).not.toHaveBeenCalled();
+});
+
+it("shows deferred inputs and discards a check after the plan revision changes", async () => {
+  state.agent.readPlanPreflight = vi.fn().mockResolvedValue({
+    plan_id: "p1", plan_version: 3, status: "deferred", can_approve: true,
+    steps: [{ step_id: "b", status: "deferred", estimated_seconds: null,
+      checks: [{ level: "L1", status: "deferred", code: "UPSTREAM_NOT_READY", message: "Requires the output of Inspect." }] }],
+  });
+  const view = render(<AgentPlanPanel />);
+  fireEvent.click(screen.getByRole("button", { name: "Check parameters" }));
+  expect(await screen.findByText(/Requires the output of Inspect/)).toBeInTheDocument();
+  expect(screen.getByText(/duration unknown/i)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Approve plan v3" })).toBeEnabled();
+  state.agent.plan = { ...plan(), version: 4 };
+  view.rerender(<AgentPlanPanel />);
+  expect(screen.queryByText(/Requires the output of Inspect/)).not.toBeInTheDocument();
+});
+
 it("offers non-local running turn recovery and explains server ownership validation", () => {
   state.agent.sessionId="saved";
   state.agent.sessionStatus="idle";

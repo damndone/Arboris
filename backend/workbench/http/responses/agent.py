@@ -23,7 +23,7 @@ from ...agent.navigation import (
     AgentNavigationRef,
 )
 from ...agent.proposals import ProposalConfirmation, ProposalDecision, ProposalRevision
-from ...agent.plans import Plan, PlanStep
+from ...agent.plans import Plan, PlanProposalRef, PlanStep
 from ...agent.turn_store import TurnRecord
 from ...analysis_loop.recovery import RecoveryAction
 from ...analysis_loop.validation import PacketStatus
@@ -44,13 +44,16 @@ PublicProposal = view_of(
     record_type=Literal["revision"],
     status=str,
     readable=list[str],
+    session_grant_class=NotRequired[Literal["analyze", "derive", "modify"]],
     confirmation=NotRequired[ProposalConfirmationView],
     decision=NotRequired[ProposalDecisionView],
 )
 ActivityOperationItem = view_of(AgentActivityItem, "ActivityOperationItem", kind=Literal["operation"])
 ActivityEventItem = view_of(AgentActivityEventItem, "ActivityEventItem", kind=Literal["event"])
 IntentDecisionView = view_of(AnalysisLoopDecision, "IntentDecisionView", omit=("packets",))
+PlanProposalRefView = view_of(PlanProposalRef, "PlanProposalRefView")
 AgentPlanStepView = view_of(PlanStep, "AgentPlanStepView", permission_class=str,
+                          proposal_ref=NotRequired[PlanProposalRefView],
                           completed_operation_ids=NotRequired[list[str]])
 AgentTurnRecord = view_of(TurnRecord, "AgentTurnRecord")
 
@@ -68,6 +71,40 @@ class AgentPlanResponse(TypedDict):
 
 class AgentPlanMutationResponse(TypedDict):
     plan: AgentAnalysisPlan
+
+
+class AgentPlanPreflightCheck(TypedDict):
+    level: Literal["L0", "L1"]
+    status: Literal["passed", "deferred", "blocked"]
+    code: str
+    message: str
+    operation_id: NotRequired[str]
+    workflow_step_id: NotRequired[str]
+    columns: NotRequired[list[str]]
+    parameter_fields: NotRequired[list[str]]
+
+
+class AgentPlanPreflightSource(TypedDict):
+    run_id: str
+    node_ref: str
+    artifact_id: str
+    sha256: str
+
+
+class AgentPlanPreflightStep(TypedDict):
+    step_id: str
+    status: Literal["ready", "deferred", "blocked"]
+    checks: list[AgentPlanPreflightCheck]
+    estimated_seconds: float | None
+    source: NotRequired[AgentPlanPreflightSource]
+
+
+class AgentPlanPreflightResponse(TypedDict):
+    plan_id: str
+    plan_version: int
+    status: Literal["ready", "deferred", "blocked"]
+    can_approve: bool
+    steps: list[AgentPlanPreflightStep]
 
 
 class PlanCriterionTextSlot(TypedDict):
@@ -432,6 +469,10 @@ class AgentOperationProjection(TypedDict):
 class ProposalStatus(TypedDict):
     proposal: PublicProposal
     status: str
+
+
+class ProposalDeclined(ProposalStatus):
+    continue_after_decline: bool
 
 
 class ProposalConfirmed(TypedDict):

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import RLock
@@ -123,6 +123,13 @@ class ProposalRevision:
     created_at: str
     fingerprint: str
     status: str = "pending"
+
+    def has_valid_fingerprint(self) -> bool:
+        row = self.to_dict()
+        identity = {key: row[key] for key in ("proposal_id", "operation_id", "operation_version", "revision",
+                    "target", "preconditions", "changes", "evidence_refs", "expected_effect", "risks")}
+        canonical = json.dumps(identity, ensure_ascii=False, sort_keys=True)
+        return self.fingerprint == hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -313,6 +320,7 @@ class ProposalStore:
         operation_version: str = "v1",
         command_id: str | None = None,
         proposal_id: str | None = None,
+        plan_only: bool = False,
     ) -> ProposalRevision:
         evidence_refs, expected_effect, risks = tuple(evidence_refs), tuple(expected_effect), tuple(risks)
         proposal_id = proposal_id or identity_value(
@@ -340,6 +348,7 @@ class ProposalStore:
                 evidence_refs=evidence_refs,
                 expected_effect=expected_effect,
                 risks=risks,
+                plan_only=plan_only,
             )
             append_jsonl_atomic(path, proposal.to_dict())
             return proposal
@@ -360,6 +369,7 @@ class ProposalStore:
         operation_version: str = "v1",
         command_id: str | None = None,
         proposal_id: str | None = None,
+        plan_only: bool = False,
     ) -> ProposalRevision:
         """Commit one prepared first revision, or verify its pending replay.
 
@@ -373,6 +383,7 @@ class ProposalStore:
             "preconditions": preconditions, "changes": changes,
             "evidence_refs": list(evidence_refs), "expected_effect": list(expected_effect),
             "risks": list(risks),
+            **({"plan_only": True} if plan_only else {}),
         }
         request = json.loads(_canonical_prepared(request))
         key = hashlib.sha256(invocation.invocation_id.encode("utf-8")).hexdigest()
@@ -421,8 +432,9 @@ class ProposalStore:
     def _verified_prepared_revision(value: Any, request: dict[str, Any]) -> ProposalRevision:
         try:
             proposal = ProposalRevision.from_dict(value)
+            status = "plan_prepared" if request.get("plan_only") else "pending"
             if (_canonical_prepared(proposal.to_dict()) != _canonical_prepared(value)
-                    or proposal.revision != 1 or proposal.status != "pending"
+                    or proposal.revision != 1 or proposal.status != status
                     or (request["proposal_id"] is not None and proposal.proposal_id != request["proposal_id"])):
                 raise ValueError("invalid prepared revision shape")
             datetime.fromisoformat(proposal.created_at)
@@ -433,15 +445,25 @@ class ProposalStore:
             for name in ("evidence_refs", "expected_effect", "risks"):
                 if value[name] != [str(item) for item in request[name]]:
                     raise ValueError("invalid prepared revision sequence")
-            identity = {key: value[key] for key in ("proposal_id", "operation_id", "operation_version",
-                        "revision", "target", "preconditions", "changes", "evidence_refs", "expected_effect", "risks")}
-            fingerprint = hashlib.sha256(json.dumps(identity, ensure_ascii=False, sort_keys=True,
-                                                    default=list).encode("utf-8")).hexdigest()
-            if proposal.fingerprint != fingerprint:
+            if not proposal.has_valid_fingerprint():
                 raise ValueError("invalid prepared revision fingerprint")
             return proposal
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
             raise ProposalAdmissionConflict("corrupt prepared proposal revision") from exc
+
+    def activate_plan_proposal(self, proposal: ProposalRevision) -> ProposalRevision:
+        """Publish a previously prepared proposal without changing its confirmation identity."""
+        with self._creation_lock():
+            latest = self.latest_revision(proposal.proposal_id)
+            if latest != proposal:
+                raise ProposalConfirmationError("the plan proposal revision changed")
+            status = self.latest_status(proposal.proposal_id)
+            if status == "plan_prepared":
+                append_jsonl_atomic(self._path(proposal.proposal_id), {"record_type": "plan_activation",
+                    "revision": proposal.revision, "fingerprint": proposal.fingerprint, "status": "pending"})
+            elif status != "pending":
+                raise ProposalConfirmationError(f"proposal is {status}")
+            return replace(latest, status="pending")
 
     def revise(
         self,
@@ -560,13 +582,21 @@ class ProposalStore:
         actor_type: str,
         reason: str | None = None,
     ) -> ProposalDecision:
+        return self.decline_with_status(proposal_id, actor_type=actor_type, reason=reason)[0]
+
+    def decline_with_status(
+        self, proposal_id: str, *, actor_type: str, reason: str | None = None,
+        expected: tuple[int, str] | None = None,
+    ) -> tuple[ProposalDecision, bool, bool]:
         with self._creation_lock():
             latest = self.latest_revision(proposal_id)
+            if expected is not None and expected != (latest.revision, latest.fingerprint):
+                raise ProposalConfirmationError("proposal revision or fingerprint changed")
             status = self.latest_status(proposal_id)
             if status == "declined":
                 existing = self.latest_decision(proposal_id)
                 if existing is not None:
-                    return existing
+                    return existing, False, False
             if status != "pending":
                 raise ProposalConfirmationError(f"proposal is {status}")
             decision = ProposalDecision(
@@ -588,7 +618,11 @@ class ProposalStore:
                 reason=reason,
             )
             append_jsonl_atomic(self._path(proposal_id), decision.to_dict())
-            return decision
+            last_pending = expected is not None and not any(
+                self.latest_status(item.proposal_id) == "pending"
+                for item in self.latest_revisions_for_session(decision.session_id)
+            )
+            return decision, True, last_pending
 
     def latest_revision(self, proposal_id: str) -> ProposalRevision:
         revisions = self.revisions(proposal_id)
@@ -665,6 +699,9 @@ class ProposalStore:
         for item in reversed(records):
             if item.get("record_type") in {"confirmation", "decision"}:
                 return str(item.get("status", "pending"))
+            if (item.get("record_type") == "plan_activation" and item.get("revision") == latest.revision
+                    and item.get("fingerprint") == latest.fingerprint):
+                return "pending"
         return latest.status
 
     def _path(self, proposal_id: str) -> Path:
@@ -689,6 +726,7 @@ class ProposalStore:
         expected_effect: Iterable[str],
         risks: Iterable[str],
         _identity_previous: dict[str, Any] | None = None,
+        plan_only: bool = False,
     ) -> ProposalRevision:
         evidence = tuple(str(item) for item in evidence_refs)
         effects = tuple(str(item) for item in expected_effect)
@@ -726,4 +764,5 @@ class ProposalStore:
                                                            "chain_id": chain_id, "command_id": command_id},
                                               "previous": _identity_previous}, create=_now),
             fingerprint=fingerprint,
+            status="plan_prepared" if plan_only else "pending",
         )

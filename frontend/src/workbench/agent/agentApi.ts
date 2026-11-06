@@ -254,7 +254,7 @@ export function declineAgentProposal(
   projectRoot: string,
   sessionId: string,
   proposalId: string,
-  reason?: string,
+  body: RequestOf<"/agent/sessions/{session_id}/proposals/{proposal_id}/decline", "post">,
 ): Promise<ResponseOf<"/agent/sessions/{session_id}/proposals/{proposal_id}/decline", "post">> {
   return request(
     agentPath(
@@ -264,7 +264,7 @@ export function declineAgentProposal(
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(reason ? { reason } : {}),
+      body: JSON.stringify(body),
     },
   );
 }
@@ -368,6 +368,9 @@ export function getAgentPlan(projectRoot: string, sessionId: string): Promise<Re
 }
 export function getAgentPlanVerification(projectRoot: string, sessionId: string): Promise<ResponseOf<"/agent/sessions/{session_id}/plan/verification", "get">> {
   return request(agentPath(projectRoot, sessionPath(sessionId, "/plan/verification")));
+}
+export function getAgentPlanPreflight(projectRoot: string, sessionId: string): Promise<ResponseOf<"/agent/sessions/{session_id}/plan/preflight", "get">> {
+  return request(agentPath(projectRoot, sessionPath(sessionId, "/plan/preflight")));
 }
 export function patchAgentPlan(projectRoot: string, sessionId: string, body: RequestOf<"/agent/sessions/{session_id}/plan", "patch">): Promise<ResponseOf<"/agent/sessions/{session_id}/plan", "patch">> {
   return request(agentPath(projectRoot, sessionPath(sessionId, "/plan")), {method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
