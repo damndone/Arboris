@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from typing import Any
 from uuid import uuid4
 
-from . import __version__
+from . import __version__, native_io
 from .domain import ArtifactRecord
 from .artifact_index import artifact_index_transaction
 from .predictive_research.schema import PayloadContractError, default_v1_prediction_registry
@@ -67,6 +67,10 @@ def write_bytes_durable(path: Path, data: bytes) -> None:
 
 
 def write_json(path: Path, payload: Any) -> None:
+    data = native_io.json_bytes(payload, indent=2, ensure_ascii=False)
+    if data is not None and os.linesep == "\n":
+        write_bytes_durable(path, data)
+        return
     text = json.dumps(payload, indent=2, ensure_ascii=False)
     write_text_durable(path, text)
 

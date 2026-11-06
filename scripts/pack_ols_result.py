@@ -37,6 +37,9 @@ def _legacy_bytes(result: dict) -> bytes:
 def pack(source: bytes) -> bytes:
     result = json.loads(source)
     sample = _analysis_sample(result)
+    if "row_set" not in sample:
+        raise ValueError("this result already stores one copy of its row IDs (written by v1.9.1 or later); "
+                         "there is nothing to archive")
     if sample.get("row_set") != sorted(sample["row_order"]):
         raise ValueError("row_set must equal the sorted row_order, including duplicates")
     if _legacy_bytes(result) != source:

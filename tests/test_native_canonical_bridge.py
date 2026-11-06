@@ -18,6 +18,9 @@ def test_bridge_is_a_product_module():
 
 
 def test_canonical_numeric_product_path_uses_native(monkeypatch):
+    # workbench.native_io encodes these lists first when it is built; this bridge is its fallback.
+    monkeypatch.setattr(canonical, "_native_canonical_list", lambda values: None)
+    monkeypatch.setattr(canonical, "_native_list_kind", lambda values: 0)
     native = bridge()
     calls = []
     values = [1] * 100_000

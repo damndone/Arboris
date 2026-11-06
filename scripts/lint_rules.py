@@ -135,6 +135,30 @@ def jsonl_is_split_at_newlines_only(root: Path) -> Iterator[Violation]:
                                 "leaves raw inside strings")
 
 
+#: The one reader that derives the set, and the archive tool that packs results saved before v1.9.1.
+_ROW_SET_READERS = frozenset({"backend/workbench/econometrics/ols_contract.py", "scripts/pack_ols_result.py"})
+
+
+def _reads_row_set(node: ast.AST) -> bool:
+    if isinstance(node, ast.Subscript):
+        key = node.slice
+        return isinstance(key, ast.Constant) and key.value == "row_set"
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get"
+            and bool(node.args) and isinstance(node.args[0], ast.Constant) and node.args[0].value == "row_set")
+
+
+def analysis_sample_row_set_is_derived(root: Path) -> Iterator[Violation]:
+    for folder in ("backend", "scripts"):
+        for path in sorted((root / folder).rglob("*.py")):
+            if _relative(path, root) in _ROW_SET_READERS:
+                continue
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if _reads_row_set(node):
+                    yield Violation("analysis-sample-row-set-derived", _relative(path, root), node.lineno,
+                                    "read the analysis rows through ols_contract.analysis_sample_row_set: results "
+                                    "written since v1.9.1 store only row_order")
+
+
 RULES: tuple[Rule, ...] = (
     Rule("ols-fit-through-omission",
          "QRData 355 (6af0a0da round): a constant column was reported as an effect of 0.00 with standard error 0",
@@ -150,6 +174,10 @@ RULES: tuple[Rule, ...] = (
          "v1.9.1 agent pipeline (2026-11-03): one U+2028 in a message made a whole session log unreadable; "
          "21 more readers had the same split",
          jsonl_is_split_at_newlines_only),
+    Rule("analysis-sample-row-set-derived",
+         "v1.9.1 native-io merge (2026-11-06): OLS results stopped storing analysis_sample.row_set (about 19 MB per "
+         "1M-row model); a direct reader would get nothing from a new result",
+         analysis_sample_row_set_is_derived),
 )
 
 

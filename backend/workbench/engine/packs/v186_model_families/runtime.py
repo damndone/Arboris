@@ -9,6 +9,7 @@ import pandas as pd
 import statsmodels.api as sm
 from scipy import stats
 
+from .... import native_io
 from ....artifacts import register_artifact, write_json
 from ....contracts.model.v186_model_families import (
     MultinomialResultContract,
@@ -147,7 +148,14 @@ def _frame(ctx: Any, y: str, x: list[str], extra: list[str] | None = None) -> tu
 
 
 def _json_safe(value: Any) -> Any:
-    # Exact builtins first: a Cox packet reaches here 1.8 million times, mostly with these.
+    # A 200,000-row Cox packet is 1.8 million nested builtins: walk dicts and lists natively.
+    kind = type(value)
+    if kind is dict or kind is list:
+        return native_io.json_safe(value, _json_safe_reference)
+    return _json_safe_reference(value)
+
+
+def _json_safe_reference(value: Any) -> Any:
     kind = type(value)
     if kind is float:
         return value if math.isfinite(value) else None

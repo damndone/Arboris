@@ -28,6 +28,7 @@ MODULES = {
     "cox_breslow": ("native-cox-breslow", "cox_breslow.cpp", "_cox_breslow", 1),
     "engine": ("native-engine", None, "arboris_engine", 1),
     "kendall_counts": ("native-kendall", "kendall_counts.cpp", "_kendall_counts", 4),
+    "io_writers": ("native-io", "io_writers.cpp", "_arboris_io", 1),
     "kernels": ("native-kernels", None, "arboris_kernels", 2),
     "quant_replay": ("native-quant-replay", None, "arboris_quant_replay", 1),
     "ridge": ("native-ridge", "ridge.cpp", "_ridge", 1),
@@ -124,7 +125,7 @@ def _configuration(module: Path, out: Path, variant: str) -> dict:
     if not linker:
         raise NativeBuildError("this interpreter does not supply LDCXXSHARED")
     command = shlex.split(linker) + ["-std=c++17", "-O3", "-Wall", "-Wextra", "-Werror", "-fPIC"]
-    if module.name in {"cox_breslow", "ridge"}:
+    if module.name in {"cox_breslow", "io_writers", "ridge"}:
         command += ["-ffp-contract=off"]
     elif module.name == "studentized_range":
         command += ["-ffp-contract=on"]

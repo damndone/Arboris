@@ -52,3 +52,12 @@ def test_an_ols_call_without_a_dataset_snapshot_is_flagged(tmp_path):
                       "b = _orch().run_ols(frame, y='y', x=['x'], robust=True, model_id='m', dataset_snapshot={})\n")
     [violation] = lint_rules.ols_calls_pass_a_dataset_snapshot(root)
     assert (violation.path, violation.line) == ("backend/workbench/caller.py", 1)
+
+
+def test_a_direct_row_set_read_is_flagged_outside_the_derivation(tmp_path):
+    root = _fake_root(tmp_path, "")
+    reader = root / "backend/workbench/reader.py"
+    reader.write_text("a = sample['row_set']\nb = sample.get('row_set')\nc = sample.get('row_order')\n")
+    found = list(lint_rules.analysis_sample_row_set_is_derived(root))
+    assert [(violation.path, violation.line) for violation in found] == [
+        ("backend/workbench/reader.py", 1), ("backend/workbench/reader.py", 2)]
