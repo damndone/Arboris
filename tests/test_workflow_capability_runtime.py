@@ -320,7 +320,7 @@ def test_post_estimation_projection_refuses_to_silently_truncate(
     monkeypatch.setattr(
         projection,
         "_read_post_estimation_entry",
-        lambda _run_dir, record: {
+        lambda _run_dir, record, native_operation=None: {
             "artifact_id": record["artifact_id"],
             "run_id": "run",
             "model_run_id": "",
