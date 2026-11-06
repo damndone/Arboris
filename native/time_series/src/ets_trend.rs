@@ -4,6 +4,8 @@ const MAX_ROWS: usize = 100_000;
 const MAX_HORIZON: usize = 200;
 const CHECK_EVERY: usize = 512;
 const FIT_LENGTH: usize = 7;
+const LOWER_GAIN: f64 = 0.0001;
+const UPPER_GAIN: f64 = 0.9999;
 
 type Checkpoint = Option<extern "C" fn() -> i32>;
 
@@ -148,16 +150,26 @@ fn fit_initial(
     qr.solve()
 }
 
-fn fit(
+#[derive(Clone, Copy)]
+struct Profile {
+    initial: State,
+    state: State,
+    relative_deviation: f64,
+    gradient: [f64; 2],
+}
+
+fn profile<const GRADIENT: bool>(
     values: &[f64],
+    offset: f64,
+    scale: f64,
     smoothing: Smoothing,
-    horizon: usize,
     check: Checkpoint,
-) -> Result<Fit, Failure> {
-    let (offset, scale) = normalize(values, check)?;
+) -> Result<Profile, Failure> {
     let initial = fit_initial(values, offset, scale, smoothing, check)?;
     let mut state = initial;
     let mut squared_innovations = 0.0;
+    let mut derivatives = [State::default(); 2];
+    let mut gradient = [0.0; 2];
     for (index, &value) in values.iter().enumerate() {
         if index % CHECK_EVERY == 0 {
             checkpoint(check)?;
@@ -166,12 +178,67 @@ fn fit(
         let innovation = (value - offset) / scale - prediction;
         squared_innovations = innovation.mul_add(innovation, squared_innovations);
         state = state.update(smoothing, prediction, innovation);
+        if GRADIENT {
+            for (derivative, sum) in derivatives.iter_mut().zip(&mut gradient) {
+                let projection = derivative.predict(smoothing);
+                *sum = (-innovation).mul_add(projection, *sum);
+                *derivative = derivative.update(smoothing, projection, -projection);
+            }
+            derivatives[0].level += innovation;
+            derivatives[1].slope += innovation;
+        }
     }
-    let n = values.len() as f64;
-    let relative_deviation = (squared_innovations / n).sqrt();
+    let relative_deviation = (squared_innovations / values.len() as f64).sqrt();
     if relative_deviation <= 128.0 * f64::EPSILON {
         return Err(Failure::Degenerate);
     }
+    let gradient = gradient.map(|value| 2.0 * value / squared_innovations);
+    if !relative_deviation.is_finite() || gradient.iter().any(|value| !value.is_finite()) {
+        return Err(Failure::Numeric);
+    }
+    Ok(Profile {
+        initial,
+        state,
+        relative_deviation,
+        gradient,
+    })
+}
+
+fn fit(
+    values: &[f64],
+    smoothing: Smoothing,
+    horizon: usize,
+    check: Checkpoint,
+) -> Result<Fit, Failure> {
+    let (offset, scale) = normalize(values, check)?;
+    let result = profile::<false>(values, offset, scale, smoothing, check)?;
+    forecast(
+        result,
+        offset,
+        scale,
+        smoothing,
+        values.len(),
+        horizon,
+        check,
+    )
+}
+
+fn forecast(
+    profile: Profile,
+    offset: f64,
+    scale: f64,
+    smoothing: Smoothing,
+    rows: usize,
+    horizon: usize,
+    check: Checkpoint,
+) -> Result<Fit, Failure> {
+    let Profile {
+        initial,
+        state,
+        relative_deviation,
+        ..
+    } = profile;
+    let n = rows as f64;
     let variance = (scale * relative_deviation).powi(2);
     if !variance.is_normal() {
         return Err(Failure::Numeric);
@@ -219,6 +286,32 @@ fn region<T>(pointer: *const T, length: usize) -> Option<(usize, usize)> {
     Some((start, start.checked_add(bytes)?))
 }
 
+fn valid_phi(phi: f64) -> bool {
+    phi == 1.0 || (0.8..=0.98).contains(&phi)
+}
+
+fn valid_buffers(
+    values: *const f64,
+    rows: usize,
+    estimates: *mut f64,
+    estimates_len: usize,
+    forecasts: *mut f64,
+    forecasts_len: usize,
+    error_index: *mut usize,
+) -> bool {
+    let [Some(input), Some(estimate), Some(forecast), Some(error)] = [
+        region(values, rows),
+        region(estimates, estimates_len),
+        region(forecasts, forecasts_len),
+        region(error_index, 1),
+    ] else {
+        return false;
+    };
+    let mut regions = [input, estimate, forecast, error];
+    regions.sort_unstable();
+    !regions.windows(2).any(|pair| pair[0].1 > pair[1].0)
+}
+
 /// # Safety
 /// Buffers must be valid for their stated lengths. The callback must not unwind.
 #[no_mangle]
@@ -237,9 +330,9 @@ pub unsafe extern "C" fn arboris_ets_trend_fit(
     check: Checkpoint,
 ) -> i32 {
     if rows > MAX_ROWS
-        || !(0.0001..=0.9999).contains(&alpha)
-        || !(0.0001..=alpha).contains(&beta)
-        || (phi != 1.0 && !(0.8..=0.98).contains(&phi))
+        || !(LOWER_GAIN..=UPPER_GAIN).contains(&alpha)
+        || !(LOWER_GAIN..=alpha).contains(&beta)
+        || !valid_phi(phi)
     {
         return 6;
     }
@@ -252,17 +345,15 @@ pub unsafe extern "C" fn arboris_ets_trend_fit(
     {
         return 1;
     }
-    let [Some(input), Some(estimate), Some(forecast), Some(error)] = [
-        region(values, rows),
-        region(estimates, estimates_len),
-        region(forecasts, forecasts_len),
-        region(error_index, 1),
-    ] else {
-        return 1;
-    };
-    let mut regions = [input, estimate, forecast, error];
-    regions.sort_unstable();
-    if regions.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+    if !valid_buffers(
+        values,
+        rows,
+        estimates,
+        estimates_len,
+        forecasts,
+        forecasts_len,
+        error_index,
+    ) {
         return 1;
     }
 
@@ -287,3 +378,5 @@ pub unsafe extern "C" fn arboris_ets_trend_fit(
 
 #[cfg(test)]
 mod tests;
+
+mod auto;

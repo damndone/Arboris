@@ -333,8 +333,8 @@ function LocalDetail({ value, result }: { value: { [key: string]: Json }; result
         first_end_time: value.tail_window.first_end_time, as_of_end_time: value.tail_window.as_of_end_time }} depth={0} />
     </section>}
     {isRecord(prediction_basis) && Array.isArray(prediction_basis.nodes) && Array.isArray(prediction_basis.predictor_order)
-      ? <DeferredDetails title="Tree splits and leaf probabilities">
-          {() => <ClassificationTree value={prediction_basis} />}
+      ? <DeferredDetails title={prediction_basis.kind === "regression" ? "Tree splits and leaf means" : "Tree splits and leaf probabilities"}>
+          {() => <PredictionTree value={prediction_basis} />}
         </DeferredDetails>
       : prediction_basis && <DeferredDetails title="Reproduce predictions">
       {() => <Value value={{ split_times: split_times ?? null, prediction_basis }} depth={0} />}
@@ -342,7 +342,7 @@ function LocalDetail({ value, result }: { value: { [key: string]: Json }; result
   </div>;
 }
 
-function ClassificationTree({ value }: { value: Record<string, Json> }) {
+function PredictionTree({ value }: { value: Record<string, Json> }) {
   const { nodes, predictor_order } = value;
   if (!Array.isArray(nodes) || !Array.isArray(predictor_order)) return null;
   return <Table rows={nodes.filter(isRecord).map(node => {
@@ -353,7 +353,10 @@ function ClassificationTree({ value }: { value: Record<string, Json> }) {
       left_child: feature == null ? null : node.left_id,
       right_child: feature == null ? null : node.right_id,
       training_rows: node.training_rows,
-      smoothed_probability: node.probability,
+      ...(value.kind === "regression"
+        ? { training_mean: node.training_mean, "Training MSE": node.training_mse,
+            "MSE reduction": feature == null ? null : node.mse_gain }
+        : { smoothed_probability: node.probability }),
     };
   })} />;
 }
@@ -377,6 +380,18 @@ function researchSummary(result: { [key: string]: Json }): Json | null {
   if (typeof operation_id !== "string") return null;
   if (operation_id === "time_series.correlogram" && isRecord(metrics)) {
     return { observations: result.n_observations, ...metrics };
+  }
+  if (operation_id === "time_series.stationarity_statistic" && isRecord(policy)) {
+    const adf = result.method === "adf";
+    return {
+      diagnostic: adf ? "ADF (constant)" : "KPSS (level)",
+      null_hypothesis: adf ? "Unit root" : "Level stationarity",
+      statistic: result.statistic,
+      [adf ? "lagged_differences" : "bartlett_truncation_lag"]: policy.lag,
+      effective_observations: result.n_effective,
+      evidence_scope: "Statistic only",
+      ...(isRecord(result.adf_regression) ? result.adf_regression : {}),
+    };
   }
   if (["time_series.native_arima", "time_series.native_sarima", "time_series.native_arimax", "time_series.native_sarimax"].includes(operation_id)
       && isRecord(fit) && isRecord(forecast) && isRecord(policy)) {
@@ -447,11 +462,13 @@ function researchSummary(result: { [key: string]: Json }): Json | null {
       holdout_errors: isRecord(holdout) ? holdout.metrics : null,
     };
   }
-  if (operation_id === "time_series.ets_trend" && isRecord(fit) && isRecord(forecast) && isRecord(result.parameters)) {
+  if (["time_series.ets_trend", "time_series.ets_trend_estimate"].includes(operation_id)
+      && isRecord(fit) && isRecord(forecast) && isRecord(result.parameters)) {
     return {
       model: result.model_name, alpha: result.parameters.alpha, beta: result.parameters.beta,
       damping: result.parameters.phi, initial_level: fit.initial_level, initial_slope: fit.initial_slope,
       observed_periods: fit.n_observed, forecast_periods: forecast.steps,
+      ...(isRecord(policy) && isRecord(policy.smoothing_modes) ? { smoothing_modes: policy.smoothing_modes } : {}),
       holdout_errors: isRecord(holdout) ? holdout.metrics : null,
     };
   }
@@ -495,8 +512,10 @@ function researchSummary(result: { [key: string]: Json }): Json | null {
       test_rows: split.test_rows,
       test_errors: [
         { prediction: "Fitted model", ...metrics },
-        { prediction: "Training-mean baseline", rmse: mean_baseline.rmse, mae: mean_baseline.mae, r2: mean_baseline.r2 },
+        { prediction: "Training-mean baseline", mse: mean_baseline.mse, rmse: mean_baseline.rmse,
+          mae: mean_baseline.mae, r2: mean_baseline.r2 },
       ],
+      ...(isRecord(result.model_structure) ? { tree: result.model_structure } : {}),
     };
   }
   if ((operation_id === "prediction.native_logistic" || operation_id === "prediction.native_cart")

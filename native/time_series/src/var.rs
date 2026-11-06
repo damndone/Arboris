@@ -11,6 +11,9 @@ mod vecm;
 #[path = "varma.rs"]
 mod varma;
 
+#[path = "stationarity.rs"]
+mod stationarity;
+
 const MAX_ROWS: usize = 20_000;
 const MAX_SERIES: usize = 8;
 const MAX_LAG: usize = 8;

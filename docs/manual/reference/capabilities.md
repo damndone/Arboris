@@ -45,7 +45,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `test.rank_correlations` | Spearman and Kendall rank correlation, for monotonic association that is not linear. |
 | `test.t_tests` | Welch two-sample t-test of a numeric outcome across a binary group. Two paired measurements are test.evidence with options.paired_columns. |
 
-## Statistical packs (88)
+## Statistical packs (90)
 
 | Id | What it does |
 |---|---|
@@ -113,6 +113,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `time_series.cointegration` | Time series method (typed adapter). |
 | `time_series.correlogram` | Inspect native sample autocorrelation and partial autocorrelation before choosing lag orders. |
 | `time_series.ets_trend` | Forecast additive errors and trend with optional damping at supplied smoothing coefficients. |
+| `time_series.ets_trend_estimate` | Estimate one or both additive trend smoothing coefficients at a declared damping factor. |
 | `time_series.figarch_fixed` | Filter fractional conditional variance and forecast with supplied coefficients and a finite lag window. |
 | `time_series.granger` | Time series method (typed adapter). |
 | `time_series.holt_winters_additive` | Forecast a regular seasonal series with additive Holt-Winters at supplied smoothing parameters. |
@@ -133,16 +134,18 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `time_series.native_vecm` | Fit a bivariate Johansen VECM at a declared cointegration rank of one and forecast both levels. |
 | `time_series.native_volatility` | Fit ARCH(1), GARCH(1,1), or GJR-GARCH(1,1,1) and forecast conditional innovation variance. |
 | `time_series.pacf` | Time series method (typed adapter). |
+| `time_series.stationarity_statistic` | Compute a fixed-lag ADF unit root statistic or KPSS level stationarity statistic on one complete regular series. |
 | `time_series.var` | Time series method (typed adapter). |
 | `time_series.varma11_fixed_ma` | Estimate the bivariate AR matrix with a supplied shared diagonal MA coefficient. |
 | `time_series.vecm` | Time series method (typed adapter). |
 | `treatment_effects.estimate` | Treatment effects method (typed adapter). |
 
-## Prediction models (7)
+## Prediction models (8)
 
 | Id | What it does |
 |---|---|
 | `prediction.native_cart` | Fit a bounded C++ CART classifier and compare held-out probabilities with training prevalence. |
+| `prediction.native_cart_regression` | Fit a C++ squared-error CART tree and score its held-out predictions against the training mean. |
 | `prediction.native_elastic_net` | Fit C++ Elastic Net with a certified first-order convergence check and a reserved test suffix. |
 | `prediction.native_logistic` | Fit native L2-penalized binary probabilities and evaluate them against the training prevalence. |
 | `prediction.native_ridge` | Fit C++ Ridge with an unpenalized intercept and evaluate a reserved suffix against a mean baseline. |

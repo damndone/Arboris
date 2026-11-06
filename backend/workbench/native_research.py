@@ -51,6 +51,10 @@ def validate_native_research_size(operation_id: str, spec: Mapping[str, Any], ro
         from .native_time_series import validate_correlogram_size
 
         validate_correlogram_size(rows, options.get("max_lag", declaration.options["max_lag"]["default"]))
+    elif operation_id == "time_series.stationarity_statistic":
+        from .native_stationarity import validate_stationarity_size
+
+        validate_stationarity_size(rows, options["method"], options["lag"])
     elif operation_id == "time_series.native_arima":
         from .native_time_series import validate_arima_size
 
@@ -97,10 +101,11 @@ def validate_native_research_size(operation_id: str, spec: Mapping[str, Any], ro
         from .native_time_series_ets import validate_holt_winters_size
 
         validate_holt_winters_size(rows, options["season_period"], options.get("holdout_periods", 0))
-    elif operation_id == "time_series.ets_trend":
+    elif operation_id in {"time_series.ets_trend", "time_series.ets_trend_estimate"}:
         from .native_ets_trend import validate_ets_trend_size
 
-        validate_ets_trend_size(rows, options.get("holdout_periods", 0))
+        free_gains = sum(options.get(name) is None for name in ("alpha", "beta")) if operation_id.endswith("_estimate") else 0
+        validate_ets_trend_size(rows, options.get("holdout_periods", 0), free_gains)
     elif operation_id == "time_series.figarch_fixed":
         from .native_figarch import validate_figarch_size
 
@@ -121,7 +126,7 @@ def validate_native_research_size(operation_id: str, spec: Mapping[str, Any], ro
 
         columns = len(spec["column_bindings"]["predictors"])
         holdout = options.get("holdout_fraction", declaration.options["holdout_fraction"]["default"])
-        if operation_id == "prediction.native_cart":
+        if operation_id in {"prediction.native_cart", "prediction.native_cart_regression"}:
             from .native_cart import validate_cart_size
 
             validate_cart_size(rows, columns, options.get("max_depth", 4), options.get("min_samples_leaf", 1),
@@ -166,7 +171,11 @@ def compute_native_research(frame, request):
     if operation_id == "time_series.correlogram":
         correlogram = {key: result.pop(key) for key in ("lags", "acf", "pacf")}
         local = {"correlogram": correlogram}
-        result["metrics"] = {"lag_one_acf": correlogram["acf"][1], "lag_one_pacf": correlogram["pacf"][1]}
+        result["metrics"] = {
+            "lag_one_acf": correlogram["acf"][1],
+            "lag_one_pacf": correlogram["pacf"][1],
+            "at_max_lag": {"lag": correlogram["lags"][-1], "acf": correlogram["acf"][-1], "pacf": correlogram["pacf"][-1]},
+        }
     elif operation_id in _MULTIVARIATE_FORECASTS:
         local = result.pop("local")
         forecast = result.pop("forecast")
@@ -183,7 +192,7 @@ def compute_native_research(frame, request):
                 for i, (name, curve) in enumerate(forecast.items())
             },
         }
-    elif declaration.module == "time_series":
+    elif declaration.module == "time_series" and operation_id != "time_series.stationarity_statistic":
         fit = dict(result["fit"])
         forecast = result["forecast"]
         variance_only = operation_id in _VARIANCE_FORECASTS
@@ -246,6 +255,8 @@ def compute_native_research(frame, request):
 
 def native_result_caption(result: dict[str, Any]) -> str:
     operation_id = result["operation_id"]
+    if operation_id == "time_series.stationarity_statistic":
+        return f"{result['method'].upper()} statistic {result['statistic']:.4g} · fixed lag {result['policy']['lag']} · {result['n_effective']:,} effective rows"
     if operation_id == "time_series.correlogram":
         return f"{result['policy']['outcome']} · {result['n_observations']:,} observed · {result['policy']['max_lag']} lags"
     if operation_id == "time_series.native_var":

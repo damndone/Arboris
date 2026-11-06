@@ -766,6 +766,16 @@ Fit a bounded C++ CART classifier and compare held-out probabilities with traini
 | `column_bindings` | yes | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
+## `prediction.native_cart_regression`
+
+Fit a C++ squared-error CART tree and score its held-out predictions against the training mean.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
 ## `prediction.native_elastic_net`
 
 Fit C++ Elastic Net with a certified first-order convergence check and a reserved test suffix.
@@ -1243,6 +1253,16 @@ Forecast additive errors and trend with optional damping at supplied smoothing c
 | `column_bindings` | yes | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
+## `time_series.ets_trend_estimate`
+
+Estimate one or both additive trend smoothing coefficients at a declared damping factor.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
 ## `time_series.figarch_fixed`
 
 Filter fractional conditional variance and forecast with supplied coefficients and a finite lag window.
@@ -1442,6 +1462,16 @@ Time series method (typed adapter).
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method; each is checked against the method's contract. |
+
+## `time_series.stationarity_statistic`
+
+Compute a fixed-lag ADF unit root statistic or KPSS level stationarity statistic on one complete regular series.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `time_series.var`
 

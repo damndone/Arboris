@@ -199,6 +199,18 @@ const NATIVE_REPORT_FIELDS = new Map<string, {
     fields: [...CLASSIFICATION_REPORT_FIELDS, ["model_structure:node_count", "Tree nodes"],
       ["model_structure:root_predictor", "Root split predictor"]],
   }],
+  ["prediction.native_cart_regression", {
+    label: "Regression tree", qualifiers: HELD_OUT_QUALIFIERS,
+    fields: [
+      ["metrics:mse", "Holdout MSE"],
+      ["mean_baseline:mse", "Training-mean baseline MSE"],
+      ["metrics:rmse", "Holdout RMSE"],
+      ["metrics:mae", "Holdout MAE"],
+      ["split:test_rows", "Holdout observations"],
+      ["model_structure:node_count", "Tree nodes"],
+      ["model_structure:root_predictor", "Root split predictor"],
+    ],
+  }],
   ["time_series.correlogram", {
     label: "Correlogram", qualifiers: { scope: "descriptive" },
     fields: [
@@ -207,6 +219,11 @@ const NATIVE_REPORT_FIELDS = new Map<string, {
       ["policy:max_lag", "Maximum lag"],
       ["n_observations", "Observed periods"],
     ],
+  }],
+  ["time_series.stationarity_statistic", {
+    label: "Fixed-lag stationarity statistic", qualifiers: { evidence_scope: "statistic_only" },
+    fields: [["statistic", "Diagnostic statistic"], ["null_hypothesis", "Null hypothesis"],
+      ["method", "Diagnostic method"], ["n_effective", "Effective observations"], ["policy:lag", "Fixed lag"]],
   }],
   ["time_series.native_arima", {
     label: "ARIMA forecast", fields: LOCAL_LEVEL_REPORT_FIELDS, qualifiers: { interval: "conditional_prediction" },
@@ -266,6 +283,12 @@ const NATIVE_REPORT_FIELDS = new Map<string, {
     label: "Additive ETS trend", qualifiers: { interval: "conditional_prediction", smoothing: "fixed" },
     fields: [...LOCAL_LEVEL_REPORT_FIELDS, ["model_name", "ETS specification"], ["parameters:alpha", "Level smoothing"],
       ["parameters:beta", "Trend smoothing"], ["parameters:phi", "Damping"]],
+  }],
+  ["time_series.ets_trend_estimate", {
+    label: "Estimated ETS trend", qualifiers: { interval: "conditional_prediction", smoothing: "profiled" },
+    fields: [...LOCAL_LEVEL_REPORT_FIELDS, ["model_name", "ETS specification"], ["parameters:alpha", "Level smoothing"],
+      ["policy:smoothing_modes:alpha", "Level smoothing mode"], ["parameters:beta", "Trend smoothing"],
+      ["policy:smoothing_modes:beta", "Trend smoothing mode"], ["parameters:phi", "Damping"]],
   }],
   ["time_series.native_volatility", {
     label: "Conditional variance forecast", qualifiers: { quantity: "conditional_variance", units: "squared_input" },

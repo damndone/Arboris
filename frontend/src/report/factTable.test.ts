@@ -417,6 +417,23 @@ describe("buildPostEstimationFacts", () => {
     });
   });
 
+  it("cites held-out regression tree errors and structure without expanding the node table", () => {
+    const tree = nativeResult("prediction.native_cart_regression", "regression-tree", {
+      metrics: { mse: 2.5, rmse: 1.581, mae: 1.5 },
+      mean_baseline: { prediction: 2, mse: 4.5, rmse: 2.121 },
+      model_structure: { node_count: 3, root_predictor: "income" },
+      split: { test_rows: 2 },
+      prediction_basis: { nodes: [{ training_mean: 2 }] },
+    });
+    const facts = buildPostEstimationFacts([tree]);
+    expect(facts.find(fact => fact.field.endsWith("metrics:mse"))).toMatchObject({
+      value: 2.5, artifact_ids: [tree.artifact_id], qualifiers: { evaluation: "held_out" },
+    });
+    expect(facts.find(fact => fact.field.endsWith("mean_baseline:mse"))?.value).toBe(4.5);
+    expect(facts.find(fact => fact.field.endsWith("model_structure:root_predictor"))?.value).toBe("income");
+    expect(facts.some(fact => fact.field.includes("prediction_basis"))).toBe(false);
+  });
+
   it("cites each forecast series and an asset name containing a separator without changing its lookup", () => {
     const varResult = nativeResult("time_series.native_var", "var", {
       fit: { n_effective: 100 }, forecast: { steps: 4, last_by_series: {

@@ -22,6 +22,9 @@ CASES = {
     "time_series.correlogram": (
         {"time_col": "t", "outcome": "y"}, {"max_lag": 4},
     ),
+    "time_series.stationarity_statistic": (
+        {"time_col": "t", "outcome": "y"}, {"method": "adf", "lag": 2},
+    ),
     "time_series.native_arima": (
         {"time_col": "t", "outcome": "y"},
         {"ar_order": 0, "differences": 1, "forecast_periods": 4, "holdout_periods": 3},
@@ -70,6 +73,10 @@ CASES = {
         {"time_col": "t", "outcome": "y"},
         {"alpha": 0.4, "beta": 0.12, "phi": 0.8, "forecast_periods": 4, "holdout_periods": 3},
     ),
+    "time_series.ets_trend_estimate": (
+        {"time_col": "t", "outcome": "y"},
+        {"phi": 1.0, "forecast_periods": 6, "holdout_periods": 12},
+    ),
     "time_series.native_volatility": (
         {"time_col": "t", "outcome": "y"},
         {"family": "gjr_garch_1_1_1", "forecast_periods": 4, "holdout_periods": 20},
@@ -112,6 +119,10 @@ CASES = {
         {"outcome": "binary", "predictors": ["x"], "time_col": "t"},
         {"max_depth": 2, "min_samples_leaf": 2, "holdout_fraction": 0.25},
     ),
+    "prediction.native_cart_regression": (
+        {"outcome": "y", "predictors": ["x"], "time_col": "t"},
+        {"max_depth": 2, "min_samples_leaf": 2, "holdout_fraction": 0.25},
+    ),
     "quant.replay": (
         {"signal_time_col": "signal", "execution_time_col": "start", "end_time_col": "end",
          "return_columns": ["ret"], "weight_columns": ["weight"]},
@@ -136,6 +147,7 @@ CASES = {
 
 @pytest.fixture(params=[
     ("time_series.correlogram", "time_series"),
+    ("time_series.stationarity_statistic", "time_series"),
     ("time_series.native_arima", "time_series"),
     ("time_series.native_sarima", "time_series"),
     ("time_series.native_arimax", "time_series"),
@@ -148,6 +160,7 @@ CASES = {
     ("time_series.holt_winters_additive", "time_series"),
     ("time_series.holt_winters_fit_alpha", "time_series"),
     ("time_series.ets_trend", "time_series"),
+    ("time_series.ets_trend_estimate", "time_series"),
     ("time_series.native_volatility", "time_series"),
     ("time_series.native_egarch", "time_series"),
     ("time_series.native_igarch", "time_series"),
@@ -158,13 +171,14 @@ CASES = {
     ("prediction.native_elastic_net", "ridge"),
     ("prediction.native_logistic", "ridge"),
     ("prediction.native_cart", "ridge"),
+    ("prediction.native_cart_regression", "ridge"),
     ("quant.replay", "quant_replay"),
     ("quant.replay_tail_risk", "quant_replay"),
     ("quant.rolling_risk", "quant_replay"),
     ("quant.min_variance", "quant_replay"),
-], ids=["correlogram", "arima", "sarima", "arimax", "sarimax", "var", "vecm", "varma", "markov", "arfima",
-        "holt_winters", "holt_winters_fit", "ets_trend", "volatility", "egarch", "igarch", "figarch",
-        "local_level", "local_level_fit", "ridge", "elastic_net", "logistic", "cart",
+], ids=["correlogram", "stationarity", "arima", "sarima", "arimax", "sarimax", "var", "vecm", "varma", "markov", "arfima",
+        "holt_winters", "holt_winters_fit", "ets_trend", "estimated_ets", "volatility", "egarch", "igarch", "figarch",
+        "local_level", "local_level_fit", "ridge", "elastic_net", "logistic", "cart", "cart_regression",
         "quant_replay", "tail_risk", "rolling_risk", "minimum_variance"])
 def native_case(request):
     operation_id, module = request.param
@@ -178,7 +192,15 @@ def native_case(request):
         "start": list(range(12)), "end": list(range(1, 13)),
         "ret": [0.01, -0.005] * 6, "ret2": [0.005, 0.002, -0.009] * 4, "weight": [0.4, 0.5] * 6,
     })
-    if operation_id == "time_series.native_sarima":
+    if operation_id == "time_series.stationarity_statistic":
+        values = np.random.default_rng(5408).standard_normal(40)
+        frame = pd.DataFrame({"t": range(len(values)), "y": values})
+    elif operation_id == "time_series.ets_trend_estimate":
+        from tests.native_ets_reference import trend_fixture
+
+        observed = trend_fixture()
+        frame = pd.DataFrame({"t": range(len(observed)), "y": observed})
+    elif operation_id == "time_series.native_sarima":
         values = [10., 20., 30., 40., 12., 17., 31., 38., 13., 20., 32., 39., 14.]
         frame = pd.DataFrame({"t": range(len(values)), "y": values})
     elif operation_id.startswith("time_series.holt_winters_"):
@@ -414,12 +436,23 @@ def test_manual_confirmation_publishes_an_exact_download_and_agent_readable_line
     assert saved["source"]["operation_id"] == operation_id
     assert saved["request"]["column_bindings"] == spec["column_bindings"]
     assert sha256_file(run / "data.csv") == source_sha
-    assert saved["local_detail"]
+    if operation_id == "time_series.stationarity_statistic":
+        assert saved.get("local_detail") is None
+        result = saved["result"]
+        assert result["n_effective"] == 37
+        assert result["adf_regression"]["residual_df"] == 33
+        assert result["null_hypothesis"] == "unit_root"
+        assert result["evidence_scope"] == "statistic_only" and "p_value" not in result
+    else:
+        assert saved["local_detail"]
     if operation_id == "time_series.correlogram":
         correlogram = saved["local_detail"]["correlogram"]
         assert correlogram["lags"] == [0, 1, 2, 3, 4]
         assert correlogram["acf"][0] == 1 and correlogram["pacf"][0] is None
         assert saved["result"]["metrics"]["lag_one_acf"] == correlogram["acf"][1]
+        assert saved["result"]["metrics"]["at_max_lag"] == {
+            "lag": correlogram["lags"][-1], "acf": correlogram["acf"][-1], "pacf": correlogram["pacf"][-1],
+        }
     if operation_id == "time_series.native_arima":
         assert saved["result"]["policy"]["order"] == [0, 1, 0]
         assert saved["result"]["fit"]["n_effective"] == 11
@@ -473,6 +506,13 @@ def test_manual_confirmation_publishes_an_exact_download_and_agent_readable_line
         assert saved["result"]["holdout"]["training_steps"] == 9
         assert saved["local_detail"]["forecast"]["time"] == [12, 13, 14, 15]
         assert all(value > 0 for value in saved["local_detail"]["forecast"]["observation_variance"])
+    if operation_id == "time_series.ets_trend_estimate":
+        fit = saved["result"]["fit"]
+        assert fit["estimated_parameter_count"] == 5
+        assert fit["optimizer_diagnostics"]["agreeing_searches"] > 0
+        assert saved["result"]["policy"]["smoothing_modes"] == {"alpha": "estimate", "beta": "estimate", "phi": "fixed"}
+        assert saved["result"]["holdout"]["training_steps"] == 168
+        assert saved["result"]["holdout"]["training_parameters"] != saved["result"]["parameters"]
     if operation_id == "time_series.native_volatility":
         assert saved["result"]["policy"]["family"] == "gjr_garch_1_1_1"
         assert saved["result"]["fit"]["n_observed"] == 780
@@ -504,6 +544,15 @@ def test_manual_confirmation_publishes_an_exact_download_and_agent_readable_line
         assert saved["result"]["model_structure"]["node_count"] == len(saved["local_detail"]["prediction_basis"]["nodes"])
         assert saved["result"]["split"]["test_rows"] == 3
         assert "coefficients" not in saved["result"]
+    if operation_id == "prediction.native_cart_regression":
+        result = saved["result"]
+        tree = saved["local_detail"]["prediction_basis"]
+        assert tree["kind"] == "regression"
+        assert result["model_structure"]["node_count"] == len(tree["nodes"])
+        assert result["split"]["test_rows"] == 3
+        assert result["metrics"]["mse"] == pytest.approx(result["metrics"]["rmse"] ** 2)
+        assert result["mean_baseline"]["prediction"] == pytest.approx(frame["y"].iloc[:9].mean())
+        assert "coefficients" not in result
     if operation_id == "quant.replay_tail_risk":
         assert saved["local_detail"]["tail_window"]["as_of_end_time"] == "9"
         assert saved["result"]["inputs"]["end_period"] == 9
@@ -663,6 +712,8 @@ def test_offline_agent_executes_the_same_native_operation_and_only_receives_aggr
     [result] = record.outputs["post_estimation_results"]
     assert result["result"]["operation_id"] == operation_id
     assert result["result"]["n_rows"] == len(frame)
+    if operation_id == "time_series.correlogram":
+        assert result["result"]["metrics"]["at_max_lag"]["lag"] == spec["options"]["max_lag"]
     assert "local_detail" not in json.dumps(record.outputs)
     assert "prediction_basis" not in json.dumps(record.outputs)
     assert all("local_detail" not in json.dumps(request.messages) for request in requests)

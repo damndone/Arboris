@@ -58,6 +58,11 @@ _FORECAST_OPTIONS = {
 }
 _VOLATILITY_BINDINGS = {"time_col": _column("Time"), "outcome": _column("Zero-mean returns or residuals")}
 _VOLATILITY_OPTIONS = {key: _FORECAST_OPTIONS[key] for key in ("forecast_periods", "holdout_periods")}
+_ETS_SMOOTHING = {
+    "alpha": {"type": "number", "minimum": 0.0001, "maximum": 0.9999, "title": "Level smoothing (alpha)"},
+    "beta": {"type": "number", "minimum": 0.0001, "maximum": 0.9999, "title": "Trend smoothing (beta)"},
+}
+_ETS_DAMPING = {"type": "number", "minimum": 0.8, "maximum": 1, "default": 1.0, "title": "Damping (phi, 0.80–0.98 or 1)"}
 _ARIMA_ORDER = {
     "ar_order": {"type": "integer", "minimum": 0, "maximum": 5, "default": 1, "title": "AR order (p)"},
     "differences": {"type": "integer", "minimum": 0, "maximum": 2, "default": 0, "title": "Differences (d)"},
@@ -124,6 +129,21 @@ _REPLAY_ASSUMPTIONS = (
 
 
 NATIVE_RESEARCH_OPERATIONS = {
+    "time_series.stationarity_statistic": NativeResearchOperation(
+        kind="pack", label="Fixed-lag stationarity statistic", module="time_series", adapter="stationarity",
+        runner="run_stationarity_statistic",
+        summary="Compute a fixed-lag ADF unit root statistic or KPSS level stationarity statistic on one complete regular series.",
+        bindings=_TIME_BINDINGS,
+        options={
+            "method": {"type": "string", "enum": ["adf", "kpss"], "title": "Diagnostic method"},
+            "lag": {"type": "integer", "minimum": 0, "maximum": 20, "title": "Fixed lag (periods)"},
+        },
+        assumptions=(
+            "ADF includes a constant and uses the declared number of lagged differences. Its null hypothesis is a unit root.",
+            "KPSS tests level stationarity as the null and uses the declared Bartlett truncation lag.",
+            "Result scope is the statistic. Inference requires a separately validated reference distribution.",
+        ),
+    ),
     "time_series.correlogram": NativeResearchOperation(
         kind="pack", label="ACF and PACF", module="time_series", runner="run_correlogram",
         summary="Inspect native sample autocorrelation and partial autocorrelation before choosing lag orders.",
@@ -235,7 +255,7 @@ NATIVE_RESEARCH_OPERATIONS = {
         bindings=_TIME_BINDINGS, options=_FORECAST_OPTIONS,
         summary="Estimate two Gaussian mean regimes with a shared variance and forecast their mixture distribution.",
         assumptions=(
-            "A regular time grid with a fixed two-state transition matrix and stationary initial probabilities.",
+            "A regular time grid with time-invariant transitions estimated from the data and stationary initial probabilities.",
             "Regimes are ordered by their fitted means. The innovation variance is shared.",
             "Filtered probabilities use observations through each time. Smoothed probabilities use the entire fitted sample.",
             "Forecasts start from the final filtered state. Intervals are conditional quantiles of the two-normal mixture.",
@@ -287,18 +307,31 @@ NATIVE_RESEARCH_OPERATIONS = {
         kind="pack", label="Additive ETS trend (Rust)", module="time_series", adapter="ets_trend", runner="run_ets_trend",
         bindings=_TIME_BINDINGS,
         summary="Forecast additive errors and trend with optional damping at supplied smoothing coefficients.",
-        options={
-            "alpha": {"type": "number", "minimum": 0.0001, "maximum": 0.9999, "title": "Level smoothing (alpha)"},
-            "beta": {"type": "number", "minimum": 0.0001, "maximum": 0.9999, "title": "Trend smoothing (beta)"},
-            "phi": {"type": "number", "minimum": 0.8, "maximum": 1, "default": 1.0,
-                    "title": "Damping (phi, 0.80–0.98 or 1)"},
-            **_FORECAST_OPTIONS,
-        },
+        options={**_ETS_SMOOTHING, "phi": _ETS_DAMPING, **_FORECAST_OPTIONS},
         assumptions=(
             "Complete regular observations, additive errors and trend, and no seasonality.",
             "Smoothing is supplied with beta at most alpha. A damping coefficient of one leaves the trend undamped.",
             "Conditional Gaussian likelihood estimates the initial level, initial slope and innovation variance.",
             "Prediction intervals condition on the fitted parameters. Holdout forecasts use a separately fitted training prefix.",
+        ),
+    ),
+    "time_series.ets_trend_estimate": NativeResearchOperation(
+        kind="pack", label="Estimated ETS trend (Rust)", module="time_series", adapter="ets_trend", runner="run_ets_trend_auto",
+        bindings=_TIME_BINDINGS,
+        summary="Estimate one or both additive trend smoothing coefficients at a declared damping factor.",
+        options={
+            **{name: {"title": option["title"], "default": None, "oneOf": [
+                {"type": "null", "title": f"Estimate {name}"},
+                {**option, "title": f"Enter fixed {name}"},
+            ]} for name, option in _ETS_SMOOTHING.items()},
+            "phi": _ETS_DAMPING,
+            **_FORECAST_OPTIONS,
+        },
+        assumptions=(
+            "Complete regular observations, additive errors and trend, and no seasonality.",
+            "Leave one or both smoothing coefficients unset to estimate them. Damping is supplied or defaults to one.",
+            "Returns a verified interior solution for a bounded profile search. Boundary, ambiguous and failed fits are reported.",
+            "Holdout forecasts use a separately fitted training prefix and intervals condition on the fitted parameters.",
         ),
     ),
     "time_series.native_volatility": NativeResearchOperation(
@@ -448,6 +481,23 @@ NATIVE_RESEARCH_OPERATIONS = {
         assumptions=(*_PREDICTION_ASSUMPTIONS, "Numeric labels are 0 or 1. The training set must contain both classes.",
                      "Splits minimize training Gini impurity; ties use predictor order and then the lower cut.",
                      "Leaf probabilities are Laplace-smoothed. Accuracy uses a 0.5 threshold."),
+    ),
+    "prediction.native_cart_regression": NativeResearchOperation(
+        kind="prediction_model", label="Regression tree with holdout", module="ridge", adapter="cart_regression",
+        runner="run_cart_regression",
+        bindings={**_PREDICTOR_BINDINGS, "outcome": _column("Numeric outcome"), "predictors": _columns("Predictors", 64)},
+        optional_bindings=("time_col",),
+        summary="Fit a C++ squared-error CART tree and score its held-out predictions against the training mean.",
+        options={
+            "max_depth": {"type": "integer", "minimum": 1, "maximum": 10, "default": 4, "title": "Maximum tree depth"},
+            "min_samples_leaf": {"type": "integer", "minimum": 1, "maximum": 100_000, "default": 1,
+                                 "title": "Minimum training rows per leaf"},
+            "holdout_fraction": _HOLDOUT_FRACTION,
+        },
+        assumptions=(*_PREDICTION_ASSUMPTIONS,
+                     "Each leaf predicts its training mean. Splits minimize weighted child mean squared error.",
+                     "Equal predictor values stay together. Near-ties use predictor order and the lower cut.",
+                     "Holdout metrics measure prediction errors on the reserved suffix."),
     ),
     "quant.rolling_risk": NativeResearchOperation(
         kind="pack", label="Rolling asset risk", module="quant_replay", runner="run_rolling_risk",

@@ -43,6 +43,7 @@ Every executed step is recorded in `workbench/analysis_ledger.jsonl` under one c
 | `time_series.arima` | `model` |
 | `time_series.correlogram` | `descriptive` |
 | `time_series.ets_trend` | `model` |
+| `time_series.ets_trend_estimate` | `model` |
 | `time_series.figarch_fixed` | `model` |
 | `time_series.holt_winters_additive` | `model` |
 | `time_series.holt_winters_fit_alpha` | `model` |
@@ -61,6 +62,7 @@ Every executed step is recorded in `workbench/analysis_ledger.jsonl` under one c
 | `time_series.native_vecm` | `model` |
 | `time_series.native_volatility` | `model` |
 | `time_series.pacf` | `descriptive` |
+| `time_series.stationarity_statistic` | `descriptive` |
 | `time_series.var` | `model` |
 | `time_series.varma11_fixed_ma` | `model` |
 | `time_series.vecm` | `model` |

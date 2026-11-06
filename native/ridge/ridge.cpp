@@ -243,6 +243,7 @@ PyObject* fit(PyObject*, PyObject* args) {
 #include "elastic_net.hpp"
 #include "logistic.hpp"
 #include "cart.hpp"
+#include "cart_regression.hpp"
 
 PyMethodDef methods[] = {
     {"fit", fit, METH_VARARGS, "Fit dense Ridge and return native binary64 slopes followed by the intercept."},
@@ -250,6 +251,8 @@ PyMethodDef methods[] = {
     {"fit_logistic", logistic::fit, METH_VARARGS, "Fit binary L2 Logistic and return slopes, intercept, and convergence evidence."},
     {"fit_cart", cart::fit, METH_VARARGS, "Fit CART and return its preorder node table."},
     {"predict_cart", cart::predict, METH_VARARGS, "Score probabilities with a validated CART node table."},
+    {"fit_cart_regression", cart_regression::fit, METH_VARARGS, "Fit squared-error CART and return its preorder node table."},
+    {"predict_cart_regression", cart_regression::predict, METH_VARARGS, "Score a validated CART regression tree."},
     {nullptr, nullptr, 0, nullptr},
 };
 PyModuleDef module_def = {PyModuleDef_HEAD_INIT, "_ridge", nullptr, -1, methods,

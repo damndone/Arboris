@@ -16,6 +16,7 @@ def bind_time_series_symbols(library):
         'arboris_local_level': [DOUBLE, SIZE, *([_SCALAR] * 4), DOUBLE, SIZE, DOUBLE, _INDEX],
         'arboris_local_level_fit_scale': [DOUBLE, SIZE, *([_SCALAR] * 3), DOUBLE, SIZE, _INDEX],
         'arboris_correlogram': [DOUBLE, SIZE, SIZE, DOUBLE, SIZE, _INDEX, CHECKPOINT],
+        'arboris_stationarity_constant_fixed': [DOUBLE, SIZE, ctypes.c_uint32, SIZE, DOUBLE, SIZE, _INDEX, CHECKPOINT],
         'arboris_arima_fit': [DOUBLE, *([SIZE] * 4), _INT, SIZE, *_FIT_OUTPUTS],
         'arboris_sarima_fit': [DOUBLE, *([SIZE] * 8), _INT, SIZE, *_FIT_OUTPUTS],
         'arboris_arimax_fit': [DOUBLE, SIZE, DOUBLE, SIZE, DOUBLE, SIZE, *([SIZE] * 4), _INT, SIZE, *_FIT_OUTPUTS],
@@ -27,6 +28,10 @@ def bind_time_series_symbols(library):
             DOUBLE, SIZE, SIZE, SIZE, *([_SCALAR] * 2), DOUBLE, SIZE, _INDEX, CHECKPOINT,
         ],
         'arboris_ets_trend_fit': [DOUBLE, SIZE, _SCALAR, _SCALAR, _SCALAR, SIZE, DOUBLE, SIZE, DOUBLE, SIZE, _INDEX, CHECKPOINT],
+        'arboris_ets_trend_fit_auto': [
+            DOUBLE, SIZE, _INT, _SCALAR, _INT, _SCALAR, _SCALAR, SIZE,
+            DOUBLE, SIZE, DOUBLE, SIZE, _INDEX, CHECKPOINT,
+        ],
         'arboris_volatility_fit': [DOUBLE, SIZE, SIZE, SIZE, SIZE, DOUBLE, SIZE, DOUBLE, SIZE, _INDEX, CHECKPOINT],
         'arboris_var_fit': _VAR_FIT,
         'arboris_var_fit_with_evidence': _VAR_FIT,

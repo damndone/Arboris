@@ -195,6 +195,24 @@ it("renders a learned tree split by predictor name and preserves the smoothed pr
   expect(screen.getByRole("cell", { name: "income ≤ 5.3" })).toBeVisible();
 });
 
+it("uses the shared tree display for original-unit regression means and MSE", () => {
+  render(<ResultValue value={{
+    result: { operation_id: "prediction.native_cart_regression", metrics: { mse: 2.5, rmse: 1.581, mae: 1.5 },
+      mean_baseline: { prediction: 2, mse: 4.5, rmse: 2.121, mae: 1.5 }, split: { train_rows: 8, test_rows: 2 },
+      model_structure: { node_count: 3, root_predictor: "income" } },
+    local_detail: { prediction_basis: { kind: "regression", predictor_order: ["income"],
+      nodes: [{ node_id: 0, feature_index: 0, threshold: 5.3, left_id: 1, right_id: 2, training_rows: 8,
+                training_mean: 2, training_mse: 4, mse_gain: 1.333 }] } },
+  }} />);
+  expect(within(screen.getByRole("row", { name: /Training-mean baseline/ })).getByRole("cell", { name: "4.5" })).toBeVisible();
+  const tree = screen.getByText("Tree splits and leaf means").parentElement as HTMLDetailsElement;
+  tree.open = true;
+  fireEvent(tree, new Event("toggle"));
+  expect(screen.getByRole("cell", { name: "income ≤ 5.3" })).toBeVisible();
+  expect(screen.getByRole("columnheader", { name: "Training MSE" })).toBeVisible();
+  expect(screen.queryByRole("columnheader", { name: "Smoothed probability" })).toBeNull();
+});
+
 it("shows portfolio weights and keeps sample and objective covariances distinct", () => {
   render(<ResultValue value={{
     result: { operation_id: "quant.min_variance", metrics: { sample_variance: 0.003, objective_variance: 0.004 },
