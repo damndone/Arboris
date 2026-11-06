@@ -1,4 +1,4 @@
-"""Verify a one-use v1.9.1 held-out seal without loading cases or a provider."""
+"""Verify and claim a one-use v1.9.1 held-out seal before loading cases."""
 from __future__ import annotations
 
 from contextlib import ExitStack
@@ -18,10 +18,16 @@ SOURCE_SHA256 = "d75733bc8a46854512f9a2523468caa0491047157e98daa3d1e5de5ab90a042
 SCENARIOS, VARIANTS = 7, 3
 TASK_COUNT = SCENARIOS * VARIANTS
 APPROVAL_SCHEMA = "agent-heldout-approval/v1"
+LIVE_APPROVAL_SCHEMA = "agent-heldout-live-approval/v2"
+DIRECT_BASES = ("https://api.deepseek.com", "https://api.deepseek.com/v1")
+DIRECT_MODEL = "deepseek-flash"
+MAX_NUDGES, MAX_WALL_S = 8, 1800
+CONTEXT_LIMIT, OUTPUT_LIMIT = 1_048_576, 393_216
 _RELEASE_WORKTREE = Path(".worktrees/workbench-v1.9.1")
 _MARKER = _RELEASE_WORKTREE / "local/agent-eval/heldout-v1.9.1-consumed.json"
 _SCOPE_FIELDS = ("release", "candidate_sha", "run_root", "heldout_source_sha256", "allocation_sha256", "task_count")
 _APPROVAL_FIELDS = {*_SCOPE_FIELDS, "schema", "historical_exposure_review", "approval_ref"}
+_LIVE_FIELDS = {"provider_id", "base_url", "model", "reasoning_effort", "quote", "cap_cny", "max_requests"}
 _MAX_RECEIPT_BYTES = 8192
 
 
@@ -37,6 +43,12 @@ def _git(root: Path, *args: str) -> str:
 
 def _json_bytes(value) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
+def frozen_allocation() -> tuple[list[dict], str]:
+    allocation = [{"ordinal": ordinal, "mode": "auto" if ordinal % 2 else "ask"}
+                  for ordinal in range(1, TASK_COUNT + 1)]
+    return allocation, hashlib.sha256(_json_bytes(allocation)).hexdigest()
 
 
 def _require_release_worktree(common: Path) -> None:
@@ -74,14 +86,13 @@ def describe(repository_root: Path, run_root: Path) -> dict:
 
     _require_release_worktree(common)
     marker = common.parent / _MARKER
-    allocation = [{"ordinal": ordinal, "mode": "auto" if ordinal % 2 else "ask"}
-                  for ordinal in range(1, TASK_COUNT + 1)]
+    allocation, allocation_sha = frozen_allocation()
     return {"release": RELEASE, "candidate_sha": candidate, "candidate_clean": not dirty,
             "run_root": str(out), "run_root_unused": not os.path.lexists(out),
             "heldout_source_sha256": source_sha, "scenario_count": SCENARIOS, "variants_per_scenario": VARIANTS,
             "task_count": TASK_COUNT, "repeat": 1, "transport": "headless",
             "allocation_policy": "source-order-alternating-auto-first/v1", "allocation": allocation,
-            "allocation_sha256": hashlib.sha256(_json_bytes(allocation)).hexdigest(),
+            "allocation_sha256": allocation_sha,
             "mode_counts": {"ask": TASK_COUNT // 2, "auto": (TASK_COUNT + 1) // 2},
             "consumption_marker": str(marker), "consumed": os.path.lexists(marker)}
 
@@ -107,12 +118,27 @@ def _receipt(path: Path) -> tuple[dict, str]:
         value = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields)
     except (OSError, UnicodeError, json.JSONDecodeError, RecursionError) as exc:
         raise HeldoutAdmissionError("The held-out approval receipt could not be read as JSON.") from exc
-    if (type(value) is not dict or set(value) != _APPROVAL_FIELDS or value["schema"] != APPROVAL_SCHEMA
+    schema = value.get("schema") if type(value) is dict else None
+    expected = _APPROVAL_FIELDS | {"live_scope"} if schema == LIVE_APPROVAL_SCHEMA else _APPROVAL_FIELDS
+    if (schema not in (APPROVAL_SCHEMA, LIVE_APPROVAL_SCHEMA) or set(value) != expected
             or type(value["task_count"]) is not int or not isinstance(value["approval_ref"], str)
             or not 0 < len(value["approval_ref"].strip()) <= 500):
         raise HeldoutAdmissionError("The held-out approval receipt has invalid fields or lacks an approval reference.")
     if value["historical_exposure_review"] != "verified_unexposed":
         raise HeldoutAdmissionError("The held-out approval receipt must record a completed human review of prior exposure.")
+    if schema == LIVE_APPROVAL_SCHEMA:
+        from .budget import QUOTE, CNY_MISS, CNY_OUTPUT
+        from decimal import Decimal
+
+        scope = value["live_scope"]
+        if (type(scope) is not dict or set(scope) != _LIVE_FIELDS
+                or not isinstance(scope["provider_id"], str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", scope["provider_id"])
+                or scope["base_url"] not in DIRECT_BASES or scope["model"] != DIRECT_MODEL
+                or scope["reasoning_effort"] not in ("high", "none") or scope["quote"] != QUOTE
+                or type(scope["max_requests"]) is not int or not 1 <= scope["max_requests"] <= 999999
+                or not isinstance(scope["cap_cny"], str) or not re.fullmatch(r"[0-9]{1,6}(\.[0-9]{1,2})?", scope["cap_cny"])
+                or Decimal(scope["cap_cny"]) < CONTEXT_LIMIT * CNY_MISS + OUTPUT_LIMIT * CNY_OUTPUT):
+            raise HeldoutAdmissionError("Invalid held-out live provider scope, tariff, request limit or CNY cap.")
     return value, hashlib.sha256(raw).hexdigest()
 
 
@@ -127,20 +153,27 @@ def verify(receipt: Path, *, repository_root: Path, run_root: Path) -> dict:
     mismatches = [field for field in _SCOPE_FIELDS if approval[field] != plan[field]]
     if mismatches:
         raise HeldoutAdmissionError("The held-out receipt differs from the frozen scope for " + ", ".join(mismatches) + ".")
-    return {**plan, "approval_ref": approval["approval_ref"], "approval_receipt_sha256": receipt_sha}
+    result = {**plan, "approval_ref": approval["approval_ref"], "approval_receipt_sha256": receipt_sha}
+    if approval["schema"] == LIVE_APPROVAL_SCHEMA:
+        result["live_scope"] = approval["live_scope"]
+    return result
 
 
-def consume(receipt: Path, *, repository_root: Path, run_root: Path) -> Path:
+def consume(receipt: Path, *, repository_root: Path, run_root: Path, expected_receipt_sha: str | None = None) -> Path:
     """Claim before opening cases, after an independent live provider and cost gate.
 
     A crash, partial marker, or later failure leaves the cohort consumed. The
     canonical release worktree owns the marker shared by its Git clone.
     """
     plan = verify(receipt, repository_root=repository_root, run_root=run_root)
+    if expected_receipt_sha is not None and plan["approval_receipt_sha256"] != expected_receipt_sha:
+        raise HeldoutAdmissionError("The held-out approval receipt changed after preflight.")
     marker = Path(plan["consumption_marker"])
     canonical_root = marker.parents[len(_MARKER.parts) - 1]
     record = {"schema": "agent-heldout-consumed/v1", "consumed_at": datetime.now(UTC).isoformat(),
               **{key: plan[key] for key in (*_SCOPE_FIELDS, "approval_ref", "approval_receipt_sha256")}}
+    if "live_scope" in plan:
+        record["live_scope"] = plan["live_scope"]
     directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
         with ExitStack() as opened:

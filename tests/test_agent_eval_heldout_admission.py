@@ -1,13 +1,15 @@
 """Exercise held-out admission with synthetic bytes and no provider or case imports."""
 from concurrent.futures import ThreadPoolExecutor
+import asyncio
 import builtins
+from contextlib import contextmanager
 import hashlib
 import importlib.util
 import json
 from pathlib import Path
 import stat
 import sys
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -30,7 +32,7 @@ def runner(monkeypatch):
     original_import = builtins.__import__
 
     def protected_import(name, *args, **kwargs):
-        if name == "agent_eval.heldout":
+        if name == "agent_eval.heldout" and not getattr(sealed_cases, "synthetic_dispatch", False):
             pytest.fail("the held-out task module was imported")
         return original_import(name, *args, **kwargs)
 
@@ -130,6 +132,189 @@ def test_verified_receipt_is_read_only_and_cannot_bypass_live_cost_gate(runner, 
     plan = admission.describe(root, out)
     assert not out.exists() and not Path(plan["consumption_marker"]).exists()
     assert not (tmp_path / "unguarded.json").exists()
+
+
+LIVE_SCOPE = {"provider_id": "synthetic-direct", "base_url": "https://api.deepseek.com/v1",
+              "model": "deepseek-flash", "reasoning_effort": "high", "cap_cny": "20.00",
+              "max_requests": 50, "quote": "deepseek-flash-cny-peak-2026-10-21"}
+
+
+@pytest.fixture
+def live_synthetic(runner, sealed_source, tmp_path, monkeypatch):
+    from workbench.llm.config import LLMConfig
+
+    admission, (root, _) = sealed_source
+    out = tmp_path / "sealed-new-run"
+    receipt = _approval(admission, root, out, tmp_path / "synthetic-live.json",
+                        schema="agent-heldout-live-approval/v2", live_scope=LIVE_SCOPE)
+    monkeypatch.setattr(runner, "ROOT", root)
+    monkeypatch.setattr(runner, "_git", lambda *args: "" if args[0] == "status" else CANDIDATE)
+    monkeypatch.delenv("WORKBENCH_REASONING_EFFORT", raising=False)
+    config = LLMConfig(LIVE_SCOPE["base_url"], "synthetic-not-a-secret", LIVE_SCOPE["model"],
+                       provider_id=LIVE_SCOPE["provider_id"], reasoning_effort="high")
+    monkeypatch.setattr(runner, "load_llm_config", lambda: config)
+    plan = admission.describe(root, out)
+    marker = Path(plan["consumption_marker"])
+    calls = []
+    source = sys.modules["agent_eval.heldout"]
+    source.synthetic_dispatch = True
+
+    def fake_tasks():
+        assert marker.is_file(), "attempt to open sealed source before claiming the cohort"
+        scenario = SimpleNamespace(id="synthetic", frame=lambda seed: SimpleNamespace(
+            to_csv=lambda path, **_: path.write_text("x,y\n1,2\n")))
+        return [SimpleNamespace(id=f"case-{i}", language="en", prompt=f"synthetic {i}", scenario=scenario,
+                                variant="fixture", seed=i, seed_model={}) for i in range(1, 22)]
+
+    @contextmanager
+    def fake_tape(path, *, budget):
+        assert budget.path == out / "budget.json"
+        yield SimpleNamespace(context={})
+
+    def fake_conversation(client, root, run, prompt, policy, **kwargs):
+        assert (out / "schedule.json").is_file(), "the schedule was not persisted before dispatch"
+        calls.append((prompt, policy.mode))
+        return {"stop_reason": "completion_marker", "completed_marker": True}
+
+    source.heldout_tasks = fake_tasks
+    monkeypatch.setattr(runner, "TestClient", lambda *_, **__: None)
+    monkeypatch.setattr(runner, "create_project", lambda directory, name: SimpleNamespace(root=directory / name))
+    monkeypatch.setattr(runner, "_seed", lambda *args: "synthetic-run")
+    monkeypatch.setattr(runner, "provider_tape", fake_tape)
+    monkeypatch.setattr(runner, "run_conversation", fake_conversation)
+    return out, receipt, marker, config, calls
+
+
+def test_live_receipt_dispatches_source_order_and_splits_grade_compatible_groups(
+        runner, live_synthetic, monkeypatch):
+    out, receipt, marker, config, calls = live_synthetic
+    options = ("--heldout-approval-receipt", str(receipt))
+    assert _invoke(monkeypatch, runner, out, *options, "--check-heldout-admission") == 0
+    assert not marker.exists() and not out.exists() and calls == []
+    assert _invoke(monkeypatch, runner, out, *options) == 0
+    assert calls == [(f"synthetic {i}", "auto" if i % 2 else "ask") for i in range(1, 22)]
+    for mode, n in (("ask", 10), ("auto", 11)):
+        meta = json.loads((out / mode / "run_meta.json").read_text())
+        assert meta["policy"]["mode"] == mode and meta["repeat"] == 1 and len(meta["tasks"]) == n
+        assert len(list((out / mode / "tasks").glob("*/record.json"))) == n
+    with pytest.raises(SystemExit):
+        _invoke(monkeypatch, runner, out, *options)
+    assert len(calls) == 21
+
+
+def test_live_receipt_stops_and_keeps_all_21_planned_slots(runner, live_synthetic, monkeypatch):
+    out, receipt, marker, config, calls = live_synthetic
+
+    def interrupted(*args, **kwargs):
+        calls.append("first request")
+        raise runner.BudgetStop("unknown usage")
+
+    monkeypatch.setattr(runner, "run_conversation", interrupted)
+    assert _invoke(monkeypatch, runner, out, "--heldout-approval-receipt", str(receipt)) == 86
+    record = json.loads((out / "auto/tasks/case-1.r1/record.json").read_text())
+    assert marker.exists() and calls == ["first request"] and record["status"] == "round_budget_stopped"
+    assert len(json.loads((out / "schedule.json").read_text())["slots"]) == 21
+    assert not list((out / "ask/tasks").glob("*/record.json"))
+
+
+def test_durable_provider_stop_takes_precedence_over_a_normal_task_return(runner, live_synthetic, monkeypatch):
+    out, receipt, marker, config, calls = live_synthetic
+
+    @contextmanager
+    def cancelled_tape(path, *, budget):
+        yield SimpleNamespace(context={})
+        budget.stop("transport interrupted; provider usage unknown")
+
+    monkeypatch.setattr(runner, "provider_tape", cancelled_tape)
+    assert _invoke(monkeypatch, runner, out, "--heldout-approval-receipt", str(receipt)) == 86
+    assert marker.exists() and calls == [("synthetic 1", "auto")]
+    record = json.loads((out / "auto/tasks/case-1.r1/record.json").read_text())
+    assert record["status"] == "round_budget_stopped" and "usage unknown" in record["error"]
+    assert not (out / "ask/tasks/case-2.r1").exists()
+
+
+@pytest.mark.parametrize("refusal", ["route", "storage", "override", "reasoning_catalog"])
+def test_live_receipt_preflight_refusal_keeps_seal_unconsumed(
+        runner, live_synthetic, monkeypatch, capsys, refusal):
+    from dataclasses import replace
+
+    out, receipt, marker, config, calls = live_synthetic
+    options = ["--heldout-approval-receipt", str(receipt)]
+    if refusal == "route":
+        monkeypatch.setattr(runner, "load_llm_config",
+                            lambda: replace(config, base_url="https://proxy.example/v1"))
+    elif refusal == "reasoning_catalog":
+        monkeypatch.setattr(runner, "load_llm_config", lambda: replace(config, reasoning_efforts=()))
+    elif refusal == "storage":
+        monkeypatch.setattr(runner.shutil, "disk_usage", lambda _: SimpleNamespace(free=0))
+    else:
+        options.extend(["--max-nudges", "9"])
+    with pytest.raises(SystemExit) as refused:
+        _invoke(monkeypatch, runner, out, *options)
+    assert refused.value.code == 2
+    assert {"route": "provider", "storage": "storage", "override": "policy",
+            "reasoning_catalog": "provider"}[refusal] in capsys.readouterr().err
+    assert not marker.exists() and not out.exists() and not calls
+
+
+@pytest.mark.parametrize("fault", ["count", "cost", "route", "model", "credential", "usage", "http", "sync",
+                                   "reasoning", "auxiliary", "bounded_auxiliary"])
+def test_heldout_recorder_fails_closed_at_wire_boundary(tmp_path, monkeypatch, fault):
+    import httpx
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from agent_eval.budget import BudgetStop, HeldoutProviderBudget
+    from agent_eval.recorder import provider_tape
+    from workbench.llm import client as llm
+    from workbench.llm.config import LLMConfig
+
+    monkeypatch.delenv("WORKBENCH_REASONING_EFFORT", raising=False)
+    scope = {**LIVE_SCOPE, "cap_cny": "5.25" if fault == "cost" else "20.00",
+             "max_requests": 1 if fault in ("count", "bounded_auxiliary") else 50,
+             "reasoning_effort": "none" if fault == "reasoning" else "high"}
+    config = LLMConfig(scope["base_url"], "synthetic-only", scope["model"],
+                       provider_id=scope["provider_id"], reasoning_effort=scope["reasoning_effort"])
+    budget = HeldoutProviderBudget(tmp_path / "ledger.json", scope=scope, config=config)
+    requests = []
+
+    def mocked(request):
+        requests.append(str(request.url))
+        usage = None if fault == "usage" else {"prompt_tokens": 4000, "completion_tokens": 1000}
+        return httpx.Response(503 if fault == "http" else 200, json={"usage": usage})
+
+    def fake_transport(*, trust_env):
+        assert trust_env is False
+        return httpx.MockTransport(mocked)
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", fake_transport)
+    tape = tmp_path / "tape.jsonl"
+    original_sync = llm._client_factory
+
+    async def scenario():
+        payload = {"model": "fallback" if fault == "model" else scope["model"], "reasoning_effort": "high"}
+        if fault == "reasoning":
+            payload.update(reasoning_effort="none", thinking={"type": "enabled"})
+        if fault in ("auxiliary", "bounded_auxiliary"):
+            payload.pop("reasoning_effort")
+            payload["thinking"] = {"type": "disabled"}
+            if fault == "bounded_auxiliary":
+                payload["max_tokens"] = 8192
+        url = ("https://wrong.invalid/v1" if fault == "route" else scope["base_url"]) + "/chat/completions"
+        headers = {"Authorization": "Bearer " + ("changed" if fault == "credential" else config.api_key)}
+        with provider_tape(tape, budget=budget):
+            if fault == "sync":
+                llm._client_factory(config)
+            async with llm._async_client_factory(config) as client:
+                await client.post(url, json=payload, headers=headers)
+                await client.post(url, json=payload, headers=headers)
+
+    with pytest.raises(BudgetStop):
+        asyncio.run(scenario())
+    assert llm._client_factory is original_sync and budget.stopped
+    count = int(fault in ("count", "cost", "usage", "http", "bounded_auxiliary"))
+    assert requests == [scope["base_url"] + "/chat/completions"] * count
+    assert budget.state.get("requests", 0) == count
+    assert bool(budget.state["reservations"]) is (fault in ("usage", "http"))
+    assert len(tape.read_text().splitlines() if tape.exists() else []) == count
 
 
 @pytest.mark.parametrize("changes", [

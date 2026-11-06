@@ -96,9 +96,13 @@ class RoundBudget:
             with temp.open("w") as stream:
                 json.dump(state, stream, indent=2)
                 stream.flush()
-                import os
                 os.fsync(stream.fileno())
             temp.replace(self.path)
+            fd = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
 
     @property
     def state(self):
@@ -147,17 +151,25 @@ class RoundBudget:
             self.stop("unbounded output request")
             raise BudgetStop("unbounded output request")
         ceiling = (len(body) + 2048) * CNY_MISS + output_bound * CNY_OUTPUT
+        return self._reserve_cost(ceiling)
+
+    def _reserve_cost(self, ceiling, *, request_limit=None):
         key = uuid4().hex
-        refused = False
         with self._change() as state:
             reserved = sum(map(Decimal, state["reservations"].values()), Decimal(0))
-            if state["stopped"] or Decimal(state["spent_cny_upper"]) + reserved + ceiling > self.cap:
-                state.update(stopped=True, reason="remaining cap cannot cover the next request's worst case")
-                refused = True
-            else:
+            reason = state["reason"] if state["stopped"] else None
+            if not reason and request_limit is not None and state.get("requests", 0) >= request_limit:
+                reason = "authorized provider request limit reached"
+            if not reason and Decimal(state["spent_cny_upper"]) + reserved + ceiling > self.cap:
+                reason = "remaining cap cannot cover the next request's worst case"
+            if reason is None:
                 state["reservations"][key] = str(ceiling)
-        if refused:
-            raise BudgetStop(self.state["reason"])
+                if request_limit is not None:
+                    state["requests"] = state.get("requests", 0) + 1
+            else:
+                state.update(stopped=True, reason=reason)
+        if reason is not None:
+            raise BudgetStop(reason)
         return key
 
     def release(self, key):
@@ -182,6 +194,82 @@ class RoundBudget:
                 state.update(stopped=True, reason="cost bound reached")
         if self.stopped:
             raise BudgetStop(self.state["reason"])
+
+
+class HeldoutProviderBudget(RoundBudget):
+    """Pin the official provider, without trusting wire bytes as a token bound."""
+
+    def __init__(self, path, *, scope, config):
+        from .heldout_admission import CONTEXT_LIMIT
+
+        self.scope = scope
+        self.api_key = config.api_key
+        super().__init__(path, cap_cny=scope["cap_cny"], context_tokens=CONTEXT_LIMIT)
+
+    @staticmethod
+    def config_matches(config, scope):
+        from workbench.llm.client import LLMUpstreamError, agent_reasoning_effort
+        from workbench.llm.provider_store import default_efforts
+
+        try:
+            efforts = default_efforts(config.model) if config.reasoning_efforts is None else config.reasoning_efforts
+            return (config.is_configured() and config.data_location == "remote"
+                    and all(getattr(config, key) == scope[key] for key in ("provider_id", "base_url", "model"))
+                    and scope["reasoning_effort"] in efforts
+                    and agent_reasoning_effort(config) == scope["reasoning_effort"])
+        except LLMUpstreamError:
+            return False
+
+    def _refuse(self, reason):
+        self.stop(reason)
+        raise BudgetStop(reason)
+
+    def check_client_config(self, config):
+        if not self.config_matches(config, self.scope) or config.api_key != self.api_key:
+            self._refuse("held-out provider configuration changed")
+
+    def reject_sync_client(self, config):
+        self._refuse("held-out synchronous provider path is not authorized")
+
+    def unreachable(self, error_type):
+        self._refuse(f"held-out provider unreachable ({error_type}); no retry")
+
+    def check_request(self, request):
+        if (request.method != "POST" or str(request.url) != self.scope["base_url"] + "/chat/completions"
+                or request.headers.get("authorization") != f"Bearer {self.api_key}"):
+            self._refuse("held-out wire route or credential differs from the approved provider")
+
+    def reserve(self, body):
+        from .heldout_admission import OUTPUT_LIMIT
+
+        request = json.loads(body)
+        disabled = request.get("thinking") == {"type": "disabled"}
+        effort = request.get("reasoning_effort")
+        output = request.get("max_tokens", OUTPUT_LIMIT)
+        approved_effort = self.scope["reasoning_effort"]
+        if disabled:
+            permitted_reasoning = effort in (None, "none") and (approved_effort == "none" or output == 8192)
+        else:
+            permitted_reasoning = (approved_effort == effort == "high"
+                                   and request.get("thinking") in (None, {"type": "enabled"}))
+        if request.get("model") != self.scope["model"] or not permitted_reasoning:
+            self._refuse("held-out wire model or reasoning differs from the approved policy")
+        if type(output) is not int or not 0 < output <= OUTPUT_LIMIT:
+            self._refuse("held-out output exceeds the approved model bound")
+        return self._reserve_cost(self.context_tokens * CNY_MISS + output * CNY_OUTPUT,
+                                  request_limit=self.scope["max_requests"])
+
+    def check_response(self, status, raw):
+        if status != 200:
+            self._refuse(f"held-out provider HTTP {status}; preserve reservation pending billing review")
+        if b'"error"' in raw:
+            for part in [raw, *(line[5:].strip() for line in raw.splitlines() if line.startswith(b"data:"))]:
+                try:
+                    value = json.loads(part)
+                except ValueError:
+                    continue
+                if isinstance(value, dict) and "error" in value:
+                    self._refuse("held-out provider sent an error frame; preserve reservation")
 
 
 FREE_PROVIDER_ID = "magpie-workbuddy-ai"

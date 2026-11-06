@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -36,9 +37,10 @@ from agent_eval.recorder import provider_tape  # noqa: E402
 from agent_eval.runner import Policy, run_conversation  # noqa: E402
 from agent_eval.external import ExternalTask, blade_tasks, qrdata_fresh, qrdata_subset, replication_tasks  # noqa: E402
 from agent_eval.tasks import dev_tasks  # noqa: E402
-from agent_eval.budget import BudgetStop, FreeRouteGuard, NvidiaFreeEndpointGuard, RoundBudget, TaskStop  # noqa: E402
+from agent_eval.budget import BudgetStop, FreeRouteGuard, HeldoutProviderBudget, NvidiaFreeEndpointGuard, RoundBudget, TaskStop  # noqa: E402
 from perf_evidence import MIN_FREE_BYTES  # noqa: E402
 from workbench.app import app  # noqa: E402
+from workbench.artifacts import write_text_durable  # noqa: E402
 from workbench.dev_fixtures.agent_navigation import _wait_for_terminal_run  # noqa: E402
 from workbench.events import get_event_manager  # noqa: E402
 from workbench.llm.config import load_llm_config  # noqa: E402
@@ -137,6 +139,7 @@ def main() -> int:
                         help="replay the answered model replies taped in this earlier round folder, task by task: "
                              "the current code judges the same calls, with no provider request")
     args = parser.parse_args()
+    heldout = None
     if args.suite == "heldout":
         from agent_eval import heldout_admission
 
@@ -155,13 +158,21 @@ def main() -> int:
         except heldout_admission.HeldoutAdmissionError as exc:
             parser.error(str(exc))
         if args.check_heldout_admission:
-            print(json.dumps({**plan, "status": status, "live_gate": "separate_m5_authorization_not_wired"}, ensure_ascii=False, indent=2))
+            print(json.dumps({**plan, "status": status, "live_gate": "receipt_scoped" if "live_scope" in plan
+                              else "separate_m5_authorization_required"}, ensure_ascii=False, indent=2))
             return 0
-        parser.error("heldout seal verified; separate M5 live provider and cost authorization is still required before launch")
-    if args.heldout_approval_receipt is not None or args.check_heldout_admission:
+        if "live_scope" not in plan:
+            parser.error("heldout seal verified; separate M5 live provider and cost authorization is still required before launch")
+        if (args.max_nudges != heldout_admission.MAX_NUDGES or args.max_wall_s != heldout_admission.MAX_WALL_S
+                or any(value for key, value in vars(args).items()
+                       if key.startswith("nvidia_") or key in ("round_budget_cny", "budget_ledger", "free_route_ledger"))):
+            parser.error("heldout requires the receipt's provider and budget policy without overrides")
+        heldout = plan
+    elif args.heldout_approval_receipt is not None or args.check_heldout_admission:
         parser.error("heldout admission options require --suite heldout")
     args.mode = args.mode or "legacy"
-    _hold_machine_awake()
+    if heldout is None:
+        _hold_machine_awake()
     if sum(item is not None for item in (args.round_budget_cny, args.free_route_ledger, args.nvidia_free_ledger)) > 1:
         parser.error("choose one CNY budget, Magpie free route, or NVIDIA free endpoint guard")
     if (args.nvidia_free_ledger is None) != (args.nvidia_free_round is None):
@@ -203,11 +214,34 @@ def main() -> int:
             parser.error("a shared ledger and a positive cap no greater than CNY 5 are required")
 
     config = load_llm_config()
+    out = args.out.resolve()
+    if heldout is not None:
+        if not HeldoutProviderBudget.config_matches(config, heldout["live_scope"]):
+            parser.error("active provider does not match the held-out live receipt")
+        if str(out) != heldout["run_root"]:
+            parser.error("held-out output path changed after verification")
+        parent = out.parent
+        if not parent.is_dir() or min(shutil.disk_usage(path).free for path in (parent, ROOT)) < MIN_FREE_BYTES:
+            parser.error("heldout storage preflight failed; a precreated parent and sufficient disk space are required")
     if not config.is_configured():
         print("no model provider configured", file=sys.stderr)
         return 2
     budget = None
-    if args.nvidia_free_ledger is not None:
+    if heldout is not None:
+        try:
+            heldout_admission.consume(args.heldout_approval_receipt, repository_root=ROOT, run_root=out,
+                                      expected_receipt_sha=heldout["approval_receipt_sha256"])
+        except heldout_admission.HeldoutAdmissionError as exc:
+            parser.error(str(exc))
+        _hold_machine_awake()
+        out.mkdir(mode=0o700, exist_ok=False)
+        fd = os.open(out.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        budget = HeldoutProviderBudget(out / "budget.json", scope=heldout["live_scope"], config=config)
+    elif args.nvidia_free_ledger is not None:
         try:
             budget = NvidiaFreeEndpointGuard(args.nvidia_free_ledger, provider_id=config.provider_id,
                 base_url=config.base_url, model=config.model, round_kind=args.nvidia_free_round,
@@ -248,10 +282,19 @@ def main() -> int:
             print(f"free-route guard already stopped ({budget.state['reason']}); no provider call", flush=True)
             return 86
     selected = {item for item in args.tasks.split(",") if item}
-    suite = {"dev": dev_tasks,
-             "external": lambda: [*qrdata_subset(), *blade_tasks(), *replication_tasks(),
-                                  *(qrdata_fresh() if selected else [])]}[args.suite]()
-    tasks = [task for task in suite if not selected or task.id in selected]
+    if heldout is not None:
+        from agent_eval.heldout import heldout_tasks
+
+        tasks = heldout_tasks()
+        ids = {task.id for task in tasks}
+        if len(tasks) != heldout["task_count"] or len(ids) != len(tasks) or any(
+                not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", task_id) for task_id in ids):
+            raise RuntimeError("Invalid sealed held-out task inventory after claim; no task dispatched")
+    else:
+        suite = {"dev": dev_tasks,
+                 "external": lambda: [*qrdata_subset(), *blade_tasks(), *replication_tasks(),
+                                      *(qrdata_fresh() if selected else [])]}[args.suite]()
+        tasks = [task for task in suite if not selected or task.id in selected]
     if selected - {task.id for task in tasks}:
         print(f"unknown task ids: {sorted(selected - {t.id for t in tasks})}", file=sys.stderr)
         return 2
@@ -261,7 +304,6 @@ def main() -> int:
     if args.nvidia_free_round == "qrdata40" and (not selected or not selected <= {task.id for task in [*qrdata_subset(), *qrdata_fresh()]}):
         parser.error("NVIDIA qrdata40 accepts only explicit subsets of the frozen QRData40 tasks or the fresh QRData tasks")
 
-    out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     meta = {
         "label": args.label,
@@ -309,34 +351,60 @@ def main() -> int:
         "reasoning_effort": os.environ.get("WORKBENCH_REASONING_EFFORT") or "default(high)",
         "low_space_exception": args.allow_low_space_this_round,
     }
-    (out / "run_meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    if heldout is not None:
+        if meta["git_head"] != heldout["candidate_sha"] or meta["product_dirty"]:
+            raise RuntimeError("Candidate changed after claiming heldout; no task dispatched")
+        slots = [{"suite": "heldout", "task_id": task.id, "repeat": 1, "mode": slot["mode"]}
+                 for task, slot in zip(tasks, heldout["allocation"], strict=True)]
+        write_text_durable(out / "schedule.json", json.dumps({"schema": "agent-heldout-schedule/v1", "slots": slots,
+            "candidate_sha": heldout["candidate_sha"], "allocation_sha256": heldout["allocation_sha256"],
+            "approval_receipt_sha256": heldout["approval_receipt_sha256"]}, indent=2) + "\n")
+        for mode in ("ask", "auto"):
+            group = out / mode
+            (group / "tasks").mkdir(parents=True, exist_ok=False)
+            group_meta = {**meta, "tasks": [slot["task_id"] for slot in slots if slot["mode"] == mode],
+                          "policy": {**meta["policy"], "mode": mode, "execution_mode_request": mode,
+                                     "denied_operation_classes": ["external", "high"]},
+                          "round_budget": str(budget.path), "reasoning_effort": heldout["live_scope"]["reasoning_effort"],
+                          "approval_receipt_sha256": heldout["approval_receipt_sha256"]}
+            write_text_durable(group / "run_meta.json", json.dumps(group_meta, indent=2) + "\n")
+    else:
+        (out / "run_meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
 
     # The local-request guard admits loopback host names only.
     # A server error is a result to record, not a harness crash.
     client = TestClient(app, base_url="http://127.0.0.1", raise_server_exceptions=False)
     provider_down = False
-    for task in tasks:
+    for ordinal, task in enumerate(tasks, start=1):
         if provider_down:
             break
+        if heldout is not None and budget.stopped:
+            print("heldout: durable budget stop; no new task started", flush=True)
+            return 86
+        mode = slots[ordinal - 1]["mode"] if heldout is not None else args.mode
         for rep in range(1, args.repeat + 1):
             # Each new task is a new measurement, not just each mode/process.
             free = shutil.disk_usage(ROOT).free
+            if heldout is not None:
+                free = min(free, shutil.disk_usage(out).free)
             if free < MIN_FREE_BYTES and not args.allow_low_space_this_round:
                 if budget is not None:
                     budget.stop(f"storage threshold: less than {MIN_FREE_BYTES/1e9:g} GB free before next task")
                 print(f"storage stop: {free / 1e9:.3f} GB free; no new task started", flush=True)
                 return 86
             name = f"{task.id}.r{rep}"
-            directory = out / "tasks" / name
-            if (directory / "record.json").exists():
+            directory = (out / mode if heldout is not None else out) / "tasks" / name
+            if heldout is None and (directory / "record.json").exists():
                 print(f"skip {name} (done)", flush=True)
                 continue
-            directory.mkdir(parents=True, exist_ok=True)
+            directory.mkdir(parents=True, exist_ok=heldout is None)
             started = time.monotonic()
             queue_wait_before = getattr(budget, "serial_queue_wait_s", 0.0)
             external = isinstance(task, ExternalTask)
             record = {"task_id": task.id, "repeat": rep, "language": task.language, "prompt": task.prompt,
                       "transport": args.transport}
+            if heldout is not None:
+                record.update(mode=mode, ordinal=ordinal)
             if external:
                 record.update({"suite": "external", "source": task.source, "answer": task.answer,
                                "question_type": task.question_type, "reference": task.reference})
@@ -344,6 +412,11 @@ def main() -> int:
                 record.update({"suite": args.suite, "scenario": task.scenario.id, "variant": task.variant, "seed": task.seed})
             try:
                 project = create_project(directory, "project")
+                if heldout is not None:
+                    permission_file = project.root / "workbench/agent-permissions.json"
+                    permission_file.parent.mkdir(parents=True, exist_ok=True)
+                    with permission_file.open("x", encoding="utf-8") as stream:
+                        json.dump({"deny": [{"class": "external"}, {"class": "high"}]}, stream)
                 if external:
                     dataset = directory / task.data_path.name
                     dataset.write_bytes(task.data_path.read_bytes())
@@ -360,7 +433,7 @@ def main() -> int:
                 record["seed_run_id"] = run_id = _seed(project.root, dataset, seed_form)
                 record["project_root"] = str(project.root)
                 policy = Policy(max_nudges=args.max_nudges, max_wall_s=args.max_wall_s, language=task.language,
-                                mode=args.mode, transport=args.transport)
+                                mode=mode, transport=args.transport)
                 if args.replay_round is not None:
                     taped = _taped_replies(args.replay_round, name)
                     record["replay_of"] = str(taped)
@@ -414,13 +487,28 @@ def main() -> int:
                 record["status"] = "harness_error"
                 record["error"] = f"{type(exc).__name__}: {exc}"
                 record["traceback"] = traceback.format_exc()
+            if heldout is not None:
+                billing = budget.state
+                if billing["reservations"] and not billing["stopped"]:
+                    reason = "held-out task ended with unsettled provider usage"
+                    budget.stop(reason)
+                    billing.update(stopped=True, reason=reason)
+                if billing["stopped"] and record["status"] != "round_budget_stopped":
+                    record.update(status="round_budget_stopped", error=billing["reason"])
             record["elapsed_s"] = round(time.monotonic() - started, 1)
             if args.nvidia_shared_serial_ledger is not None:
                 record["queue_wait_s"] = round(budget.serial_queue_wait_s - queue_wait_before, 3)
                 record["queue_wait_counts_toward_task_wall"] = True
-            (directory / "record.json").write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
+            encoded = json.dumps(record, ensure_ascii=False, indent=1)
+            if heldout is not None:
+                write_text_durable(directory / "record.json", encoded)
+            else:
+                (directory / "record.json").write_text(encoded, encoding="utf-8")
             if record["status"] == "round_budget_stopped":
                 print(f"{name}: round stopped; no further tasks or provider requests", flush=True)
+                return 86
+            if heldout is not None and record["status"] in ("harness_error", "task_stopped"):
+                print(f"{name}: {record['status']}; inspect the first failed receipt; no further tasks", flush=True)
                 return 86
             conversation = record.get("conversation") or {}
             # Stop the round when the provider stops serving (402 balance, 5xx):

@@ -164,6 +164,36 @@ def test_pass3_will_not_pool_other_candidates_or_shrink_the_frozen_plan(tmp_path
     assert missing.returncode != 0 and "108 approved" in missing.stderr
 
 
+@pytest.mark.parametrize(("completed", "expected_exit"), [(16, 1), (17, 0)])
+def test_sealed_heldout_completion_uses_all_planned_slots(tmp_path, completed, expected_exit):
+    from hashlib import sha256
+
+    slots = [_slot(f"synthetic-{i}", suite="heldout", mode="auto" if i % 2 else "ask") for i in range(1, 22)]
+    allocation = [{"ordinal": i, "mode": slot["mode"]} for i, slot in enumerate(slots, 1)]
+    schedule = {"schema": "agent-heldout-schedule/v1", "slots": slots, "candidate_sha": CANDIDATE,
+                "approval_receipt_sha256": "a" * 64, "allocation_sha256": sha256(
+                    json.dumps(allocation, sort_keys=True, separators=(",", ":")).encode()).hexdigest()}
+    groups = []
+    for mode in ("ask", "auto"):
+        assigned = [slot["task_id"] for slot in slots if slot["mode"] == mode]
+        rows = [{"task": f"{slot['task_id']}.r1", "status": "ran", "grader": "v2", "completed_marker": True}
+                for slot in slots[:completed] if slot["mode"] == mode]
+        group = _group(tmp_path / mode, assigned, rows, suite="heldout", mode=mode, candidate=CANDIDATE)
+        meta_path = group.with_name("run_meta.json")
+        meta_path.write_text(json.dumps({**json.loads(meta_path.read_text()), "approval_receipt_sha256": "a" * 64}))
+        groups.append(group)
+    result = _audit(tmp_path, schedule, *groups)
+    assert result.returncode == expected_exit, result.stderr
+    score = json.loads(result.stdout)["heldout"]
+    assert score["completed"] == completed and score["planned"] == 21
+    assert score["modes"]["ask"]["planned"] == 10 and score["modes"]["auto"]["planned"] == 11
+
+    meta_path = groups[0].with_name("run_meta.json")
+    meta_path.write_text(json.dumps({**json.loads(meta_path.read_text()), "git_head": "2" * 40}))
+    rejected = _audit(tmp_path, schedule, *groups)
+    assert rejected.returncode == 2 and "frozen candidate" in rejected.stderr
+
+
 def test_dev_grading_and_calibration_do_not_load_heldout_material():
     check = """
 from importlib.abc import MetaPathFinder

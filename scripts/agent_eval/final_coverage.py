@@ -33,15 +33,15 @@ def _source(suite, task_id):
     return task_id.partition(".")[0] if suite == "external" else None
 
 
-def _read_grades(plan, groups, pass3_candidate):
+def _read_grades(plan, groups, candidate):
     declared = set()
     seen = {}
     for meta, grades in groups:
-        if pass3_candidate is not None and (
-            meta.get("git_head") != pass3_candidate or meta.get("product_dirty") is not False
+        if candidate is not None and (
+            meta.get("git_head") != candidate or meta.get("product_dirty") is not False
             or grades.get("summary", {}).get("grader") != "v2"
         ):
-            raise ValueError("pass3 grades must use the frozen candidate, clean product tree and grader v2")
+            raise ValueError("formal grades must use the frozen candidate, clean product tree and grader v2")
         suite, mode, repeat = meta["suite"], meta["policy"]["mode"], meta["repeat"]
         tasks = meta["tasks"]
         if not isinstance(tasks, list) or not tasks:
@@ -120,6 +120,29 @@ def _pass3_summary(plan, grades):
 
 def audit_coverage(plan, groups, *, pass3_candidate=None):
     """Join the planned slots to (run_meta, grade document) pairs."""
+    heldout_candidate = None
+    if isinstance(plan, dict) and plan.get("schema") == "agent-heldout-schedule/v1":
+        if __package__:
+            from .heldout_admission import frozen_allocation
+        else:
+            from heldout_admission import frozen_allocation
+
+        allocation, allocation_sha = frozen_allocation()
+        heldout_candidate = plan["candidate_sha"]
+        receipt = plan["approval_receipt_sha256"]
+        if (pass3_candidate is not None or not re.fullmatch(r"[0-9a-f]{40}", heldout_candidate)
+                or not re.fullmatch(r"[0-9a-f]{64}", receipt) or plan["allocation_sha256"] != allocation_sha):
+            raise ValueError("invalid sealed heldout schedule identity")
+        plan = plan["slots"]
+        if (len(plan) != len(allocation) or len({row["task_id"] for row in plan}) != len(allocation)
+                or any(row["suite"] != "heldout" or row["repeat"] != 1 or row["mode"] != slot["mode"]
+                       for row, slot in zip(plan, allocation, strict=True))):
+            raise ValueError("heldout schedule must keep the exact single-exposure allocation")
+        groups = list(groups)
+        for meta, _ in groups:
+            if (meta.get("approval_receipt_sha256") != receipt
+                    or meta["tasks"] != [row["task_id"] for row in plan if row["mode"] == meta["policy"]["mode"]]):
+                raise ValueError("heldout grades do not match the sealed receipt and assigned group")
     if not isinstance(plan, list) or not plan:
         raise ValueError("plan must be a nonempty list of explicit slots")
     slots = [_slot(**row) for row in plan]
@@ -128,7 +151,7 @@ def audit_coverage(plan, groups, *, pass3_candidate=None):
         raise ValueError("duplicate planned slot")
     if pass3_candidate is not None and not re.fullmatch(r"[0-9a-f]{40}", pass3_candidate):
         raise ValueError("pass3 requires the full frozen candidate commit SHA")
-    grades = _read_grades(expected, groups, pass3_candidate)
+    grades = _read_grades(expected, groups, heldout_candidate or pass3_candidate)
     rows = []
     counts = defaultdict(Counter)
     for key in slots:
@@ -150,6 +173,18 @@ def audit_coverage(plan, groups, *, pass3_candidate=None):
     result = {"groups": summaries, "slots": rows}
     if pass3_candidate is not None:
         result["pass3"] = _pass3_summary(expected, grades)
+    if heldout_candidate is not None:
+        completed = Counter()
+        for key, (row, _) in grades.items():
+            if row["status"] == "ran":
+                if row.get("grader") != "v2" or type(row.get("completed_marker")) is not bool:
+                    raise ValueError("ran heldout tasks require a v2 completion record")
+                completed[key[2]] += row["completed_marker"]
+        count = sum(completed.values())
+        result["heldout"] = {"completed": count, "planned": len(slots),
+            "completion_rate": count / len(slots), "passed": count * 5 >= len(slots) * 4,
+            "modes": {mode: {"completed": completed[mode], "planned": sum(key[2] == mode for key in slots)}
+                      for mode in ("ask", "auto")}}
     return result
 
 
@@ -170,7 +205,7 @@ def main() -> int:
     except (KeyError, OSError, TypeError, ValueError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, indent=2))
-    return int("pass3" in result and not result["pass3"]["passed"])
+    return int(any(key in result and not result[key]["passed"] for key in ("pass3", "heldout")))
 
 
 if __name__ == "__main__":

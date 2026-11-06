@@ -356,12 +356,20 @@ def provider_tape(path: Path, *, mode: str = "record", budget=None, answered_onl
     path.parent.mkdir(parents=True, exist_ok=True)
     tape = _Tape(path, mode, answered_only=answered_only)
     original = llm_client._async_client_factory
+    sync_original = llm_client._client_factory
+    pinned = mode == "record" and hasattr(budget, "check_client_config")
 
     def factory(config):
-        inner = None if mode == "replay" else httpx.AsyncHTTPTransport()
-        return httpx.AsyncClient(timeout=config.timeout_s, transport=_RecordingTransport(tape, inner, budget=budget))
+        if pinned:
+            budget.check_client_config(config)
+        options = {"trust_env": False} if pinned else {}
+        inner = None if mode == "replay" else httpx.AsyncHTTPTransport(**options)
+        return httpx.AsyncClient(timeout=config.timeout_s,
+                                 transport=_RecordingTransport(tape, inner, budget=budget), **options)
 
     llm_client._async_client_factory = factory
+    if pinned:
+        llm_client._client_factory = budget.reject_sync_client
     stream_original = model_original = adapter_original = None
     if mode == "record" and getattr(budget, "serial_coordinator", None) is not None:
         from workbench.agent import model as agent_model
@@ -405,6 +413,8 @@ def provider_tape(path: Path, *, mode: str = "record", budget=None, answered_onl
         yield tape
     finally:
         llm_client._async_client_factory = original
+        if pinned:
+            llm_client._client_factory = sync_original
         if adapter_original is not None:
             agent_model.OpenAICompatibleModelAdapter.stream = adapter_original
         if stream_original is not None:
