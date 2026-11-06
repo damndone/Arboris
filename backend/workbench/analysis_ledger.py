@@ -89,6 +89,7 @@ _EXACT: Mapping[str, str] = {
     "time_series.stationarity_statistic": "descriptive",
     "time_series.johansen_rank": "descriptive",
     "quant.replay": "descriptive",
+    "quant.replay_fee_comparison": "descriptive",
     "quant.replay_tail_risk": "descriptive",
     "quant.rolling_risk": "descriptive",
     "quant.min_variance": "descriptive",

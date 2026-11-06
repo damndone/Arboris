@@ -118,6 +118,10 @@ CASES = {
         {"outcome": "y", "predictors": ["x"], "time_col": "t"},
         {"alpha": 0.2, "holdout_fraction": 0.25},
     ),
+    "prediction.native_ridge_selection": (
+        {"outcome": "y", "predictors": ["x"], "time_col": "t"},
+        {"alpha_grid": [0.1, 1, 6, 24], "validation_fraction": 0.25, "holdout_fraction": 0.2},
+    ),
     "prediction.native_elastic_net": (
         {"outcome": "y", "predictors": ["x"], "time_col": "t"},
         {"alpha": 0.2, "l1_ratio": 0.5, "holdout_fraction": 0.25},
@@ -147,6 +151,11 @@ CASES = {
          "return_columns": ["ret"], "weight_columns": ["weight"]},
         {"transaction_cost_bps": 5.0, "initial_equity": 1_000.0},
     ),
+    "quant.replay_fee_comparison": (
+        {"signal_time_col": "signal", "execution_time_col": "start", "end_time_col": "end",
+         "return_columns": ["a", "b"], "weight_columns": ["wa", "wb"]},
+        {"base_transaction_cost_bps": 0.0, "higher_transaction_cost_bps": 156.25, "initial_equity": 100.0},
+    ),
     "quant.replay_tail_risk": (
         {"signal_time_col": "signal", "execution_time_col": "start", "end_time_col": "end",
          "return_columns": ["ret"], "weight_columns": ["weight"]},
@@ -174,8 +183,10 @@ CASES = {
     ("time_series.native_arima", "time_series"),
     ("time_series.arima_residual_check", "time_series"),
     ("time_series.native_sarima", "time_series"),
+    ("time_series.native_sarima", "time_series", 24),
     ("time_series.native_arimax", "time_series"),
     ("time_series.native_sarimax", "time_series"),
+    ("time_series.native_sarimax", "time_series", 24),
     ("time_series.native_var", "time_series"),
     ("time_series.native_vecm", "time_series"),
     ("time_series.johansen_rank", "time_series"),
@@ -194,6 +205,7 @@ CASES = {
     ("time_series.local_level", "time_series"),
     ("time_series.local_level_fit", "time_series"),
     ("prediction.native_ridge", "ridge"),
+    ("prediction.native_ridge_selection", "ridge"),
     ("prediction.native_elastic_net", "ridge"),
     ("prediction.native_logistic", "ridge"),
     ("prediction.native_cart", "ridge"),
@@ -201,16 +213,19 @@ CASES = {
     ("prediction.native_random_forest_regression", "ridge"),
     ("prediction.native_random_forest_classification", "ridge"),
     ("quant.replay", "quant_replay"),
+    ("quant.replay_fee_comparison", "quant_replay"),
     ("quant.replay_tail_risk", "quant_replay"),
     ("quant.rolling_risk", "quant_replay"),
     ("quant.min_variance", "quant_replay"),
     ("quant.min_variance_walk_forward", "quant_replay"),
-], ids=["correlogram", "stationarity", "arima", "arima_residual", "sarima", "arimax", "sarimax", "var", "vecm", "johansen", "varma", "markov", "arfima",
+], ids=["correlogram", "stationarity", "arima", "arima_residual", "sarima", "sarima_hourly", "arimax", "sarimax", "sarimax_hourly",
+        "var", "vecm", "johansen", "varma", "markov", "arfima",
         "holt_winters", "holt_winters_fit", "holt_winters_joint", "ets_trend", "estimated_ets", "volatility", "egarch", "igarch", "figarch",
-        "local_level", "local_level_fit", "ridge", "elastic_net", "logistic", "cart", "cart_regression", "random_forest", "classification_forest",
-        "quant_replay", "tail_risk", "rolling_risk", "minimum_variance", "walk_forward"])
+        "local_level", "local_level_fit", "ridge", "ridge_selection", "elastic_net", "logistic", "cart", "cart_regression",
+        "random_forest", "classification_forest", "quant_replay", "fee_comparison", "tail_risk", "rolling_risk",
+        "minimum_variance", "walk_forward"])
 def native_case(request):
-    operation_id, module = request.param
+    operation_id, module, *season = request.param
     native = Path(__file__).resolve().parents[1] / "native" / module
     if not manifest_path(default_output(native)).is_file():
         pytest.skip(f"Explicit native build required for {module}")
@@ -221,7 +236,17 @@ def native_case(request):
         "start": list(range(12)), "end": list(range(1, 13)),
         "ret": [0.01, -0.005] * 6, "ret2": [0.005, 0.002, -0.009] * 4, "weight": [0.4, 0.5] * 6,
     })
-    if operation_id == "time_series.stationarity_statistic":
+    if season:
+        from tests.test_native_sarima_period24 import HISTORY, HORIZON, hourly_exogenous_frame, hourly_frame
+
+        bindings = {"time_col": "time", "outcome": "y"}
+        options = {"ar_order": 0, "seasonal_period": season[0], "forecast_periods": HORIZON, "holdout_periods": 12}
+        if operation_id == "time_series.native_sarimax":
+            bindings["predictors"] = ["promotion", "load"]
+            frame = hourly_exogenous_frame()
+        else:
+            frame = hourly_frame().iloc[:HISTORY]
+    elif operation_id == "time_series.stationarity_statistic":
         values = np.random.default_rng(5408).standard_normal(40)
         frame = pd.DataFrame({"t": range(len(values)), "y": values})
     elif operation_id == "time_series.arima_residual_check":
@@ -241,6 +266,13 @@ def native_case(request):
             "t": range(12), "x": [*range(8), 0.5, 2.5, 4.5, 6.5], "z": [0, 1] * 6,
             "binary": [0, 0, 1, 1, 1, 1, 0, 0, 0, 1, 1, 0],
         })
+    elif operation_id == "prediction.native_ridge_selection":
+        frame = pd.DataFrame({"t": range(10), "x": [-1, 1] * 5,
+                              "y": [-2, 2] * 3 + [-1, 1, -1.5, 1.5]})
+    elif operation_id == "quant.replay_fee_comparison":
+        frame = pd.DataFrame({"signal": range(4), "start": range(1, 5), "end": range(2, 6),
+                              "a": [0.125] * 4, "b": [-0.0625] * 4,
+                              "wa": [0.5] * 4, "wb": [0.25] * 4})
     elif operation_id == "time_series.native_sarima":
         values = [10., 20., 30., 40., 12., 17., 31., 38., 13., 20., 32., 39., 14.]
         frame = pd.DataFrame({"t": range(len(values)), "y": values})
@@ -330,6 +362,39 @@ def test_invalid_native_options_fail_before_execution(operation_id, field, value
     with pytest.raises(ValueError, match=field):
         operation.validate({"operation_id": operation_id, "input_mode": "frame",
                             "column_bindings": bindings, "options": {**options, field: value}})
+
+
+@pytest.mark.parametrize("operation_id", ["time_series.native_sarima", "time_series.native_sarimax"])
+def test_hourly_daily_period_uses_the_shared_seasonal_contract(operation_id):
+    operation = workflow_capability_registry().require(operation_id)
+    bindings, options = CASES[operation_id]
+    request = {"operation_id": operation_id, "input_mode": "frame", "column_bindings": bindings,
+               "options": {**options, "seasonal_period": 24, "holdout_periods": 0}}
+    assert operation.validate(request)["options"]["seasonal_period"] == 24
+    with pytest.raises(ValueError, match="seasonal_period"):
+        operation.validate({**request, "options": {**request["options"], "seasonal_period": 25}})
+
+
+@pytest.mark.parametrize("operation_id", ["time_series.native_sarima", "time_series.native_sarimax"])
+def test_hourly_preview_refuses_a_specification_with_insufficient_search_budget(tmp_path, operation_id):
+    from workbench.app import app
+
+    rng = np.random.default_rng(25)
+    frame = pd.DataFrame({"t": range(100), "y": rng.normal(size=100), "x": rng.normal(size=100)})
+    root, run_id, source_id = _source_project(tmp_path, frame)
+    bindings, _ = CASES[operation_id]
+    response = TestClient(app).post("/operations/run", params={"project_root": str(root)}, json={
+        "mode": "preview", "request_id": "hourly-budget",
+        "target": {"kind": "dataset_node", "run_id": run_id, "node_id": "stage:source", "artifact_id": source_id},
+        "steps": [{"step_id": "native", "operation_id": operation_id, "spec": {
+            "input_mode": "frame", "column_bindings": bindings,
+            "options": {"seasonal_period": 24, "ar_order": 2, "seasonal_ar_order": 1,
+                        "seasonal_differences": 0, "forecast_periods": 4},
+        }}],
+    })
+    assert response.status_code == 422, response.text
+    assert "budget" in response.json()["error"]["message"]
+    assert not (root / "workbench" / "proposals").exists()
 
 
 @pytest.mark.parametrize("operation_id, rows, override, message", [
@@ -508,7 +573,14 @@ def test_manual_confirmation_publishes_an_exact_download_and_agent_readable_line
         assert saved["local_detail"]["forecast"]["mean"] == [7.5] * 4
         assert saved["local_detail"]["holdout_forecast"]["mean"] == [6.0] * 3
         assert saved["local_detail"]["forecast"]["upper"][-1] > saved["local_detail"]["forecast"]["upper"][0]
-    if operation_id == "time_series.native_sarima":
+    if operation_id in {"time_series.native_sarima", "time_series.native_sarimax"} and spec["options"]["seasonal_period"] == 24:
+        result = saved["result"]
+        assert result["policy"]["seasonal_order"] == [0, 1, 0, 24]
+        assert result["forecast"]["steps"] == 30
+        assert result["holdout"]["training_steps"] == 98
+        expected = -68.685303501556945 if operation_id == "time_series.native_sarima" else -75.106336087327222
+        assert result["fit"]["log_likelihood"] == pytest.approx(expected, abs=3e-11)
+    if operation_id == "time_series.native_sarima" and spec["options"]["seasonal_period"] != 24:
         assert saved["result"]["policy"]["seasonal_order"] == [0, 1, 0, 4]
         assert saved["local_detail"]["forecast"]["mean"][:4] == pytest.approx([20, 32, 39, 14])
         holdout = saved["result"]["holdout"]
@@ -521,7 +593,7 @@ def test_manual_confirmation_publishes_an_exact_download_and_agent_readable_line
         assert check["fit_df"] == 2 and check["df"] == 4
         assert check["statistic"] == pytest.approx(2.04190896498115, abs=1e-10)
         assert check["p_value"] == pytest.approx(0.728050717298245, abs=1e-10)
-    if operation_id in {"time_series.native_arimax", "time_series.native_sarimax"}:
+    if operation_id in {"time_series.native_arimax", "time_series.native_sarimax"} and spec["options"].get("seasonal_period") != 24:
         assert saved["result"]["policy"]["future_regressors"] == "supplied_in_aligned_suffix"
         assert saved["result"]["fit"]["n_observed"] == 100
         assert saved["local_detail"]["forecast"]["time"] == [100, 101, 102, 103]
@@ -644,6 +716,27 @@ def test_manual_confirmation_publishes_an_exact_download_and_agent_readable_line
         assert result["metrics"]["log_loss"] == pytest.approx(0.5305614831166794, abs=1e-14)
         assert result["prevalence_baseline"]["log_loss"] == pytest.approx(0.6931471805599453, abs=1e-14)
         assert "trees" not in result
+    if operation_id == "prediction.native_ridge_selection":
+        result = saved["result"]
+        selection = result["selection"]
+        assert (selection["fit_rows"], selection["validation_rows"], result["split"]["test_rows"]) == (6, 2, 2)
+        assert selection["selected_alpha"] == result["alpha"] == 6
+        assert result["metrics"]["rmse"] == pytest.approx(0.5)
+        assert result["mean_baseline"]["rmse"] == pytest.approx(1.5)
+        assert "selection_times" not in result
+    if operation_id == "quant.replay_fee_comparison":
+        result = saved["result"]
+        metrics = result["metrics"]
+        assert metrics["base"]["total_fees"] == 0 < metrics["higher"]["total_fees"]
+        assert metrics["higher_minus_base"]["final_equity"] == pytest.approx(
+            metrics["higher"]["final_equity"] - metrics["base"]["final_equity"],
+        )
+        assert metrics["higher"]["final_equity"] < metrics["base"]["final_equity"]
+        paths = saved["local_detail"]["fee_comparison"]
+        assert [row["end_time"] for row in paths["base"]["rows"]] == [
+            row["end_time"] for row in paths["higher"]["rows"]
+        ]
+        assert "series" not in result
     if operation_id == "quant.replay_tail_risk":
         assert saved["local_detail"]["tail_window"]["as_of_end_time"] == "9"
         assert saved["result"]["inputs"]["end_period"] == 9
@@ -689,7 +782,7 @@ def test_manual_confirmation_publishes_an_exact_download_and_agent_readable_line
     assert evidence[0]["result"]["operation_id"] == operation_id
     assert "local_detail" not in json.dumps(evidence)
     if operation_id in {"time_series.johansen_rank", "time_series.holt_winters_fit_joint",
-                        "prediction.native_random_forest_classification"}:
+                        "prediction.native_random_forest_classification", "prediction.native_ridge_selection"}:
         from workbench.agent.research_review import _computed_summary
 
         review, complete = _computed_summary(saved)
@@ -834,6 +927,11 @@ def test_offline_agent_executes_the_same_native_operation_and_only_receives_aggr
         assert "trace" not in result["result"]["fit"]
     if operation_id == "prediction.native_random_forest_classification":
         assert result["result"]["metrics"]["log_loss"] == pytest.approx(0.5305614831166794)
+    if operation_id == "prediction.native_ridge_selection":
+        assert result["result"]["selection"]["selected_alpha"] == 6
+    if operation_id == "quant.replay_fee_comparison":
+        assert result["result"]["metrics"]["higher_minus_base"]["cumulative_net_return"] < 0
+        assert "series" not in result["result"]
     assert "local_detail" not in json.dumps(record.outputs)
     assert "prediction_basis" not in json.dumps(record.outputs)
     assert all("local_detail" not in json.dumps(request.messages) for request in requests)

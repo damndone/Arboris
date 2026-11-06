@@ -1,16 +1,22 @@
 use super::{
     checkpoint, finish_fit, optimizer, slice, CancellationCheck, Coefficients, Failure, Fit,
     FitBuffers, Sample, StateSpace, Trend, CHECK_EVERY, MAX_DIFFERENCE, MAX_DYNAMICS, MAX_HORIZON,
+    STATIONARY_COVARIANCE_MAX_ITERATIONS,
 };
 
 #[cfg(test)]
 #[path = "seasonal_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "period24_tests.rs"]
+mod period24_tests;
+
 const MAX_ORDINARY_ORDER: usize = 3;
-const MAX_PERIOD: usize = 12;
-const MAX_LAG: usize = MAX_ORDINARY_ORDER + MAX_PERIOD;
-const MAX_INTEGRATION: usize = MAX_DIFFERENCE + MAX_PERIOD;
+const LEGACY_MAX_PERIOD: usize = 12;
+const DAILY_PERIOD: usize = 24;
+const MAX_LAG: usize = MAX_ORDINARY_ORDER + DAILY_PERIOD;
+const MAX_INTEGRATION: usize = MAX_DIFFERENCE + DAILY_PERIOD;
 pub(super) const MAX_SEASONAL_STATE: usize = 28;
 const MAX_SEASONAL_OBSERVATIONS: usize = 2_000;
 const MAX_SEASONAL_DYNAMICS: usize = 4;
@@ -58,8 +64,20 @@ impl Order {
         self.q + self.seasonal_ma * self.period
     }
 
+    fn stationary_width(self) -> usize {
+        self.ar_lags().max(self.ma_lags() + 1)
+    }
+
     pub(super) fn width(self) -> usize {
-        self.integration() + self.ar_lags().max(self.ma_lags() + 1)
+        self.integration() + self.stationary_width()
+    }
+
+    pub(super) fn optimizer_setup_work(self) -> usize {
+        if self.period == DAILY_PERIOD {
+            3 * STATIONARY_COVARIANCE_MAX_ITERATIONS * self.stationary_width().pow(3)
+        } else {
+            0
+        }
     }
 
     pub(super) fn supported(self, count: usize, trend: Trend) -> bool {
@@ -69,7 +87,7 @@ impl Order {
             && self.seasonal_ar <= 1
             && self.seasonal_difference <= 1
             && self.seasonal_ma <= 1
-            && (2..=MAX_PERIOD).contains(&self.period)
+            && ((2..=LEGACY_MAX_PERIOD).contains(&self.period) || self.period == DAILY_PERIOD)
             && self.seasonal_ar + self.seasonal_difference + self.seasonal_ma > 0
             && self.dimensions() <= MAX_SEASONAL_DYNAMICS
             && self.width() <= MAX_SEASONAL_STATE
@@ -195,7 +213,7 @@ fn validate_anchors(values: &[f64], count: usize) -> Result<(), Failure> {
 
 fn validate_phases(sample: &Sample, period: usize) -> Result<(), Failure> {
     let mut anchors = sample.difference;
-    let mut counts = [0; MAX_PERIOD];
+    let mut counts = [0; DAILY_PERIOD];
     for (time, &value) in sample.values.iter().enumerate() {
         if time % CHECK_EVERY == 0 {
             checkpoint(sample.check)?;
@@ -259,7 +277,7 @@ fn fit_seasonal(
         ([0.0; MAX_DYNAMICS], 0)
     } else {
         let width = order.width();
-        let work = values.len() * width * width;
+        let work = values.len() * width * width + order.optimizer_setup_work();
         if !optimizer::enough_budget(work, dimensions) {
             return Err(Failure::Unsupported);
         }

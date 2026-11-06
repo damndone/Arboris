@@ -826,6 +826,16 @@ Fit C++ Ridge with an unpenalized intercept and evaluate a reserved suffix again
 | `column_bindings` | yes | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
+## `prediction.native_ridge_selection`
+
+Choose the ridge penalty on a validation block, then refit and score on a separate holdout.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
 ## `prediction.prediction_lasso`
 
 L1-regularized linear prediction. Execute the bounded out-of-sample prediction protocol.
@@ -879,6 +889,16 @@ Evaluate a fixed rolling minimum-variance policy and an equal-weight benchmark w
 ## `quant.replay`
 
 Replay a simulated long-only allocation in Rust with explicit signal timing and trading costs.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
+## `quant.replay_fee_comparison`
+
+Compare two one-way fees on identical simulated targets, returns, and execution times.
 
 | Field | Required | Meaning |
 |---|---|---|

@@ -74,6 +74,11 @@ def _open(path: Path):
         ctypes.c_double, ctypes.c_double, _DOUBLE, _SIZE, ctypes.POINTER(_SIZE),
     ]
     library.arboris_quant_replay.restype = ctypes.c_int32
+    library.arboris_quant_replay_fee_comparison.argtypes = [
+        _SIZE, _SIZE, _I64, _SIZE, _DOUBLE, _SIZE, _DOUBLE, _SIZE,
+        ctypes.c_double, ctypes.c_double, ctypes.c_double, _DOUBLE, _SIZE, ctypes.POINTER(_SIZE), _CHECKPOINT,
+    ]
+    library.arboris_quant_replay_fee_comparison.restype = ctypes.c_int32
     library.arboris_quant_risk_output_len.argtypes = [_SIZE, _SIZE, _SIZE]
     library.arboris_quant_risk_output_len.restype = _SIZE
     library.arboris_quant_risk.argtypes = [
@@ -351,10 +356,9 @@ _REPLAY_ASSUMPTIONS = {
 }
 
 
-def _verified_replay(
+def _replay_bindings(
     frame: pd.DataFrame, *, signal_time_col: str, execution_time_col: str, end_time_col: str,
     return_columns: list[str] | tuple[str, ...], weight_columns: list[str] | tuple[str, ...],
-    transaction_cost_bps: float, initial_equity: float,
 ):
     validate_replay_rows(len(frame) if isinstance(frame, pd.DataFrame) else 0)
     if (not isinstance(return_columns, (list, tuple)) or not isinstance(weight_columns, (list, tuple))
@@ -366,22 +370,42 @@ def _verified_replay(
     if (not all(_valid_name(name) for name in names) or len(set(names)) != len(names)
             or not frame.columns.is_unique or not all(name in frame.columns for name in names)):
         raise _invalid("Each replay column must have a distinct, nonempty name present in the table.")
+    return time_names, returns_names, weight_names
+
+
+def _prepare_replay_input(frame: pd.DataFrame, bindings, options: dict):
+    time_names, returns_names, weight_names = bindings
+    signal_time_col, execution_time_col, end_time_col = time_names
+    times, clock = _time_matrix(frame, time_names)
+    returns, weights = _numeric_matrix(frame, returns_names), _numeric_matrix(frame, weight_names)
+    inputs = {
+        "signal_time_col": signal_time_col, "execution_time_col": execution_time_col, "end_time_col": end_time_col,
+        "return_columns": list(returns_names), "weight_columns": list(weight_names),
+        **options, "period_count": len(frame), "asset_count": len(returns_names), "time_format": clock,
+    }
+    return times, returns, weights, inputs
+
+
+def _verified_replay(
+    frame: pd.DataFrame, *, signal_time_col: str, execution_time_col: str, end_time_col: str,
+    return_columns: list[str] | tuple[str, ...], weight_columns: list[str] | tuple[str, ...],
+    transaction_cost_bps: float, initial_equity: float,
+):
+    bindings = _replay_bindings(
+        frame, signal_time_col=signal_time_col, execution_time_col=execution_time_col, end_time_col=end_time_col,
+        return_columns=return_columns, weight_columns=weight_columns,
+    )
     bps = _number(transaction_cost_bps, "transaction_cost_bps")
     equity = _number(initial_equity, "initial_equity")
     fee_rate = bps / 10_000.0
     if not 0.0 <= bps < 10_000.0 or fee_rate >= 1.0 or equity <= 0:
         raise _invalid("Transaction cost must be in [0, 10000) bps and initial equity must be positive.")
-    times, clock = _time_matrix(frame, time_names)
-    returns, weights = _numeric_matrix(frame, returns_names), _numeric_matrix(frame, weight_names)
+    times, returns, weights, inputs = _prepare_replay_input(
+        frame, bindings, {"transaction_cost_bps": bps, "initial_equity": equity},
+    )
     library, receipt = _loaded()
     output = _native_call(library, times, returns, weights, fee_rate, equity)
     _verify_accounting(output, returns, weights, fee_rate, equity)
-    inputs = {
-        "signal_time_col": signal_time_col, "execution_time_col": execution_time_col, "end_time_col": end_time_col,
-        "return_columns": list(returns_names), "weight_columns": list(weight_names),
-        "transaction_cost_bps": bps, "initial_equity": equity,
-        "period_count": len(frame), "asset_count": len(returns_names), "time_format": clock,
-    }
     return library, receipt, output, times, inputs
 
 

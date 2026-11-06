@@ -423,7 +423,7 @@ fn fit_regression<const N: usize>(
     regressors: Regressors<'_>,
     horizon: usize,
     dimensions: usize,
-    width: usize,
+    (width, setup_work): (usize, usize),
     starts: &[optimizer::Coordinates],
     model: impl Fn(&optimizer::Coordinates) -> Model<N>,
 ) -> Result<RegressionFit, Failure> {
@@ -433,8 +433,9 @@ fn fit_regression<const N: usize>(
     if sample.effective() < 2 * dimensions + columns + 2 {
         return Err(Failure::Insufficient);
     }
-    let work =
-        sample.values.len() * (width * width + width * (MAX_REGRESSORS + 1) + columns * columns);
+    let work = sample.values.len()
+        * (width * width + width * (MAX_REGRESSORS + 1) + columns * columns)
+        + setup_work;
     let regression = Regression {
         sample,
         design,
@@ -484,7 +485,7 @@ fn fit_arimax(
         regressors,
         horizon,
         p + q,
-        width,
+        (width, 0),
         &starts[..count],
         |point| {
             let (ar, ma) = optimizer::dynamics(point, p, q);
@@ -519,7 +520,7 @@ fn fit_sarimax(
         regressors,
         horizon,
         order.dimensions(),
-        order.width(),
+        (order.width(), order.optimizer_setup_work()),
         &starts[..count],
         |point| {
             let factors = seasonal::Factors::new(point, order);

@@ -85,6 +85,38 @@ it("shows jointly fitted smoothing and the held-out comparison", () => {
   expect(screen.getByRole("cell", { name: "Seasonal naive" })).toBeVisible();
 });
 
+it("shows validation selection separately from final held-out Ridge errors", () => {
+  render(<ResultValue value={{ result: {
+    operation_id: "prediction.native_ridge_selection",
+    selection: { selected_alpha: 6, fit_rows: 6, validation_rows: 2, refit_rows: 8,
+      candidates: [{ alpha: 1, validation_rmse: 0.8 }, { alpha: 6, validation_rmse: 0 }] },
+    metrics: { rmse: 0.5 }, mean_baseline: { rmse: 1.5 }, split: { train_rows: 8, test_rows: 2 },
+  } }} />);
+  expect(screen.getByText("Selected penalty")).toBeVisible();
+  expect(screen.getByRole("columnheader", { name: "Validation RMSE" })).toBeVisible();
+  expect(screen.getByRole("cell", { name: "Training-mean baseline" })).toBeVisible();
+});
+
+it("compares both saved equity paths and shows the two fees for a period", () => {
+  const path = (ending_equity: number, fees: number) => ({ rows: [
+    { row: 0, end_time: "2026-01-02", ending_equity, fees, net_return: ending_equity / 100 - 1 },
+  ] });
+  render(<ResultValue value={{
+    result: { operation_id: "quant.replay_fee_comparison", inputs: { base_transaction_cost_bps: 0,
+      higher_transaction_cost_bps: 25 },
+    metrics: { base: { final_equity: 108, total_fees: 0 }, higher: { final_equity: 106, total_fees: 2 },
+      higher_minus_base: { final_equity: -2, cumulative_net_return: -0.02, total_fees: 2 } } },
+    local_detail: { fee_comparison: { base: path(108, 0), higher: path(106, 2) } },
+  }} />);
+  expect(screen.getByRole("columnheader", { name: "Final equity" })).toBeVisible();
+  const chart = screen.getByRole("img", { name: "Fee comparison equity" });
+  expect(chart).toBeVisible();
+  fireEvent.keyDown(chart, { key: "End" });
+  const detail = screen.getByRole("tooltip", { name: "Fee comparison equity details" });
+  expect(detail).toHaveTextContent("Higher fee paid");
+  expect(detail).toHaveTextContent("2026-01-02");
+});
+
 it("puts the result before its provenance and tabulates rows with one level of nesting", () => {
   const saved = {
     schema_version: "v1",

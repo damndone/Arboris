@@ -45,7 +45,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `test.rank_correlations` | Spearman and Kendall rank correlation, for monotonic association that is not linear. |
 | `test.t_tests` | Welch two-sample t-test of a numeric outcome across a binary group. Two paired measurements are test.evidence with options.paired_columns. |
 
-## Statistical packs (94)
+## Statistical packs (95)
 
 | Id | What it does |
 |---|---|
@@ -92,6 +92,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `quant.min_variance` | Estimate historical long-only weights using a completed trailing covariance window and an explicit shrinkage choice. |
 | `quant.min_variance_walk_forward` | Evaluate a fixed rolling minimum-variance policy and an equal-weight benchmark with the same fees. |
 | `quant.replay` | Replay a simulated long-only allocation in Rust with explicit signal timing and trading costs. |
+| `quant.replay_fee_comparison` | Compare two one-way fees on identical simulated targets, returns, and execution times. |
 | `quant.replay_tail_risk` | Measure realized historical VaR and expected shortfall from fee-inclusive simulated returns. |
 | `quant.rolling_risk` | Calculate native rolling volatility and latest-window covariance from aligned dated returns. |
 | `repeated_measures_anova.mixed_design` | Repeated measures anova method (typed adapter). |
@@ -144,7 +145,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `time_series.vecm` | Time series method (typed adapter). |
 | `treatment_effects.estimate` | Treatment effects method (typed adapter). |
 
-## Prediction models (10)
+## Prediction models (11)
 
 | Id | What it does |
 |---|---|
@@ -155,6 +156,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `prediction.native_random_forest_classification` | Fit a seeded C++ binary classification forest and evaluate held-out probabilities. |
 | `prediction.native_random_forest_regression` | Fit a seeded C++ regression forest and compare held-out predictions with the training mean. |
 | `prediction.native_ridge` | Fit C++ Ridge with an unpenalized intercept and evaluate a reserved suffix against a mean baseline. |
+| `prediction.native_ridge_selection` | Choose the ridge penalty on a validation block, then refit and score on a separate holdout. |
 | `prediction.prediction_lasso` | L1-regularized linear prediction. Execute the bounded out-of-sample prediction protocol. |
 | `prediction.prediction_random_forest` | Tree-ensemble prediction. Execute the bounded out-of-sample prediction protocol. |
 | `prediction.prediction_ridge` | L2-regularized linear prediction. Execute the bounded out-of-sample prediction protocol. |

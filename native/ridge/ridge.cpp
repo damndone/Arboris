@@ -81,9 +81,21 @@ bool rotate(double& top, double& bottom, double cosine, double sine) {
     return std::isfinite(top) && std::isfinite(bottom);
 }
 
-FitStatus fit_ridge(
+struct RidgeMeans {
+    std::vector<double> predictors;
+    double response;
+};
+
+struct RidgeWorkspace {
+    std::vector<double> triangle;
+    std::vector<double> centered;
+
+    explicit RidgeWorkspace(std::size_t columns) : triangle(columns * columns, 0.0), centered(columns) {}
+};
+
+FitStatus prepare_ridge(
     const char* design, const char* target, std::size_t rows, std::size_t columns,
-    double alpha, std::vector<double>& result, Checkpoint& checkpoint
+    RidgeMeans& means, Checkpoint& checkpoint
 ) {
     std::vector<Sum> column_means(columns);
     Sum target_mean;
@@ -107,15 +119,28 @@ FitStatus fit_ridge(
         }
     }
 
-    const double response_mean = target_mean.value();
+    means.response = target_mean.value();
+    means.predictors.resize(columns);
+    for (std::size_t col = 0; col < columns; ++col) {
+        means.predictors[col] = column_means[col].value();
+    }
+    return FitStatus::ok;
+}
+
+FitStatus fit_prepared_ridge(
+    const char* design, const char* target, std::size_t rows, std::size_t columns,
+    const RidgeMeans& prepared, double alpha, RidgeWorkspace& workspace,
+    std::vector<double>& result, Checkpoint& checkpoint
+) {
+    const double count = static_cast<double>(rows);
+    const auto& means = prepared.predictors;
+    const double response_mean = prepared.response;
     const double diagonal = std::sqrt(alpha);
     // sqrt(n * p) * max(abs(centered X)) bounds the spectral norm of X.
     const double max_element = diagonal * (max_design_to_penalty / std::sqrt(count * columns));
-    std::vector<double> means(columns);
-    std::vector<double> triangle(columns * columns, 0.0);
-    std::vector<double> centered(columns);
+    auto& triangle = workspace.triangle;
+    auto& centered = workspace.centered;
     for (std::size_t col = 0; col < columns; ++col) {
-        means[col] = column_means[col].value();
         triangle[col * columns + col] = diagonal;
     }
 
@@ -184,6 +209,19 @@ FitStatus fit_ridge(
     return checkpoint.poll() ? FitStatus::ok : FitStatus::interrupted;
 }
 
+FitStatus fit_ridge(
+    const char* design, const char* target, std::size_t rows, std::size_t columns,
+    double alpha, std::vector<double>& result, Checkpoint& checkpoint
+) {
+    RidgeMeans prepared{};
+    const auto status = prepare_ridge(design, target, rows, columns, prepared, checkpoint);
+    if (status != FitStatus::ok) {
+        return status;
+    }
+    RidgeWorkspace workspace(columns);
+    return fit_prepared_ridge(design, target, rows, columns, prepared, alpha, workspace, result, checkpoint);
+}
+
 PyObject* fit(PyObject*, PyObject* args) {
     PyObject* design;
     PyObject* target;
@@ -243,6 +281,7 @@ PyObject* fit(PyObject*, PyObject* args) {
 }
 
 #include "elastic_net.hpp"
+#include "ridge_selection.hpp"
 #include "logistic.hpp"
 #include "cart.hpp"
 #include "cart_regression.hpp"
@@ -251,6 +290,7 @@ PyObject* fit(PyObject*, PyObject* args) {
 
 PyMethodDef methods[] = {
     {"fit", fit, METH_VARARGS, "Fit dense Ridge and return native binary64 slopes followed by the intercept."},
+    {"select_ridge", ridge_selection::select, METH_VARARGS, "Compare Ridge alphas on a separate validation block."},
     {"fit_elastic_net", elastic_net::fit, METH_VARARGS, "Fit dense Elastic Net and return slopes, intercept, and convergence evidence."},
     {"fit_logistic", logistic::fit, METH_VARARGS, "Fit binary L2 Logistic and return slopes, intercept, and convergence evidence."},
     {"fit_cart", cart::fit, METH_VARARGS, "Fit CART and return its preorder node table."},

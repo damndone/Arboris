@@ -27,6 +27,7 @@ const FIT_HEADER: usize = 6;
 const RESIDUAL_LAGS: usize = 12;
 const RESIDUAL_LENGTH: usize = 2 + 2 * RESIDUAL_LAGS;
 const CHECK_EVERY: usize = 512;
+const STATIONARY_COVARIANCE_MAX_ITERATIONS: usize = 32;
 
 type StateVector<const N: usize> = [f64; N];
 type Matrix<const N: usize> = [StateVector<N>; N];
@@ -298,7 +299,7 @@ fn stationary_covariance<const N: usize>(
             covariance[i][j] = system.loading[difference + i] * system.loading[difference + j];
         }
     }
-    for _ in 0..32 {
+    for _ in 0..STATIONARY_COVARIANCE_MAX_ITERATIONS {
         let left = product(&transition, &covariance, width);
         let mut largest_added = 0.0_f64;
         let mut largest_covariance = 0.0_f64;

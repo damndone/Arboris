@@ -27,6 +27,7 @@ Every executed step is recorded in `workbench/analysis_ledger.jsonl` under one c
 | `quant.min_variance` | `descriptive` |
 | `quant.min_variance_walk_forward` | `descriptive` |
 | `quant.replay` | `descriptive` |
+| `quant.replay_fee_comparison` | `descriptive` |
 | `quant.replay_tail_risk` | `descriptive` |
 | `quant.rolling_risk` | `descriptive` |
 | `roc.calibration` | `descriptive` |

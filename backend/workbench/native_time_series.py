@@ -30,6 +30,9 @@ MAX_CORRELOGRAM_LAG = 200
 MAX_ARIMA_ROWS = 20_000
 MAX_ARIMA_WHITENESS_LAG = 12
 MAX_SARIMA_ROWS = 2_000
+_MAX_LIKELIHOOD_WORK = 180_000_000
+_STATIONARY_COVARIANCE_MAX_ITERATIONS = 32
+_MAX_REGRESSION_DESIGN_COLUMNS = 5
 _MAX_SAFE_INTEGER = 2**53 - 1
 _MODULE = Path(__file__).resolve().parents[2] / 'native/time_series'
 _BUILD_COMMAND = 'native/time_series/build.py'
@@ -502,6 +505,7 @@ def validate_arima_size(rows: int, ar_order: int, differences: int, ma_order: in
 def validate_sarima_size(
     rows: int, ar_order: int, differences: int, ma_order: int, seasonal_ar_order: int,
     seasonal_differences: int, seasonal_ma_order: int, seasonal_period: int, deterministic: str, holdout_periods: int,
+    *, predictors: int = 0,
 ) -> None:
     _option_periods(ar_order, 'ar_order', 0, 3)
     _option_periods(ma_order, 'ma_order', 0, 3)
@@ -509,7 +513,8 @@ def validate_sarima_size(
     _option_periods(seasonal_ar_order, 'seasonal_ar_order', 0, 1)
     _option_periods(seasonal_differences, 'seasonal_differences', 0, 1)
     _option_periods(seasonal_ma_order, 'seasonal_ma_order', 0, 1)
-    _option_periods(seasonal_period, 'seasonal_period', 2, 12)
+    if type(seasonal_period) is not int or not (2 <= seasonal_period <= 12 or seasonal_period == 24):
+        raise TimeSeriesPackError('TIME_SERIES_INVALID_OPTION', 'seasonal_period must be an integer from 2 through 12, or 24')
     _option_periods(holdout_periods, 'holdout_periods', 0, MAX_HOLDOUT_PERIODS)
     if seasonal_ar_order + seasonal_differences + seasonal_ma_order == 0:
         raise TimeSeriesPackError('TIME_SERIES_INVALID_OPTION', 'SARIMA requires at least one seasonal term')
@@ -517,8 +522,10 @@ def validate_sarima_size(
     if dynamics > 4:
         raise TimeSeriesPackError('TIME_SERIES_INVALID_OPTION', 'the combined ordinary and seasonal AR/MA order cannot exceed four')
     integration = differences + seasonal_differences * seasonal_period
-    if integration + max(ar_order + seasonal_ar_order * seasonal_period,
-                         ma_order + seasonal_ma_order * seasonal_period + 1) > 28:
+    stationary_width = max(ar_order + seasonal_ar_order * seasonal_period,
+                           ma_order + seasonal_ma_order * seasonal_period + 1)
+    width = integration + stationary_width
+    if width > 28:
         raise TimeSeriesPackError('TIME_SERIES_SIZE_LIMIT', 'SARIMA state dimension cannot exceed 28')
     total_differences = differences + seasonal_differences
     if deterministic != 'none' and not (
@@ -527,9 +534,34 @@ def validate_sarima_size(
         raise TimeSeriesPackError('TIME_SERIES_INVALID_OPTION', f'{deterministic} is unsupported with d+D={total_differences}')
     if rows > MAX_SARIMA_ROWS:
         raise TimeSeriesPackError('TIME_SERIES_SIZE_LIMIT', f'SARIMA supports at most {MAX_SARIMA_ROWS} time rows')
-    minimum = integration + 2 * dynamics + int(deterministic != 'none') + 2
-    if rows - holdout_periods < minimum:
+    trend_columns = int(deterministic != 'none')
+    minimum = integration + 2 * dynamics + trend_columns + 2
+    training_rows = rows - holdout_periods
+    if training_rows < minimum:
         raise TimeSeriesPackError('TIME_SERIES_TOO_FEW_OBSERVATIONS', f'SARIMA requires at least {minimum} observed training rows')
+    if predictors and training_rows < minimum + predictors:
+        raise TimeSeriesPackError(
+            'TIME_SERIES_TOO_FEW_OBSERVATIONS', f'need at least {minimum + predictors} historical training rows for the regression',
+        )
+    if seasonal_period == 24 and dynamics:
+        setup_work = 3 * _STATIONARY_COVARIANCE_MAX_ITERATIONS * stationary_width ** 3
+        row_work = width ** 2
+        model = 'SARIMA'
+        if predictors:
+            model = 'SARIMAX'
+            row_work += width * _MAX_REGRESSION_DESIGN_COLUMNS + (predictors + trend_columns) ** 2
+        required = (2 * dynamics + 1) * 18 + 2 * dynamics ** 2
+        phases = [('full historical fit', rows)]
+        if holdout_periods:
+            phases.insert(0, ('holdout training fit', training_rows))
+        for phase, phase_rows in phases:
+            allowed = _MAX_LIKELIHOOD_WORK // (setup_work + phase_rows * row_work)
+            if allowed < required:
+                raise TimeSeriesPackError(
+                    'TIME_SERIES_SIZE_LIMIT',
+                    f'period-24 {model} {phase} ({phase_rows} rows) requires at least {required} likelihood evaluations '
+                    f'but its native work budget allows {allowed}',
+                )
 
 
 def _prediction_level(confidence_level: float) -> tuple[float, float]:

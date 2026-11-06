@@ -111,6 +111,28 @@ def test_native_prediction_review_keeps_full_bounded_scalar_coefficients(columns
         assert summary['result']['coefficients'] == coefficients
 
 
+@pytest.mark.parametrize('receipt_state', ['missing', 'wrong_winner', 'wrong_split', 'valid'])
+def test_ridge_selection_review_requires_reproducible_validation_evidence(receipt_state):
+    from workbench.agent.research_review import _computed_summary
+
+    result = {
+        'operation_id': 'prediction.native_ridge_selection', 'n_rows': 10, 'assumptions': ['held-out scores'],
+        'alpha': 6, 'coefficients': {'x': 1.0}, 'split': {'train_rows': 8, 'test_rows': 2},
+        'metrics': {'rmse': .5}, 'mean_baseline': {'rmse': 1.5}, 'native_build': {'build_identity_sha256': 'a' * 64},
+    }
+    if receipt_state != 'missing':
+        result['selection'] = {
+            'criterion': 'validation_rmse', 'tie_break': 'largest_alpha',
+            'fit_rows': 6, 'validation_rows': 3 if receipt_state == 'wrong_split' else 2, 'refit_rows': 8,
+            'selected_alpha': 1 if receipt_state == 'wrong_winner' else 6, 'selected_validation_rmse': 0.0,
+            'candidates': [{'alpha': 1, 'validation_rmse': .7}, {'alpha': 6, 'validation_rmse': 0.0}],
+        }
+    summary, complete = _computed_summary({'schema_version': 'workbench.workflow.capability/v1', 'result': result})
+    assert complete is (receipt_state == 'valid')
+    if complete:
+        assert summary['result']['selection'] == result['selection']
+
+
 def test_oversize_review_context_is_marked_incomplete(tmp_path, monkeypatch):
     from tests.test_agent_completion import artifact
     from workbench.agent.plans import Plan

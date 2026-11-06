@@ -134,6 +134,15 @@ def validate_native_research_size(operation_id: str, spec: Mapping[str, Any], ro
 
         columns = len(spec["column_bindings"]["predictors"])
         holdout = options.get("holdout_fraction", declaration.options["holdout_fraction"]["default"])
+        if operation_id == "prediction.native_ridge_selection":
+            from .native_ridge_selection import validate_ridge_selection_size
+
+            validate_ridge_selection_size(
+                rows, columns, holdout_fraction=holdout,
+                **{name: options.get(name, declaration.options[name]["default"])
+                   for name in ("alpha_grid", "validation_fraction")},
+            )
+            return
         if operation_id in {"prediction.native_random_forest_regression", "prediction.native_random_forest_classification"}:
             from .native_random_forest import validate_random_forest_size
 
@@ -156,10 +165,16 @@ def validate_native_research_size(operation_id: str, spec: Mapping[str, Any], ro
         else:
             validate_prediction_size(rows, columns, elastic_net=operation_id == "prediction.native_elastic_net")
         nominal_training_rows(rows, holdout)
-    elif operation_id == "quant.replay":
+    elif operation_id in {"quant.replay", "quant.replay_fee_comparison"}:
         from .native_quant_replay import validate_replay_rows
 
         validate_replay_rows(rows)
+        if operation_id == "quant.replay_fee_comparison":
+            from .native_quant_fee_comparison import validate_replay_fee_comparison_options
+
+            validate_replay_fee_comparison_options(
+                options["base_transaction_cost_bps"], options["higher_transaction_cost_bps"], options["initial_equity"],
+            )
     elif operation_id == "quant.rolling_risk":
         from .native_quant_replay import validate_risk_rows, validate_risk_window
 
@@ -263,6 +278,9 @@ def compute_native_research(frame, request):
             "prediction_basis": result.pop("prediction_basis"),
         }
         result["split"] = split
+    elif operation_id == "quant.replay_fee_comparison":
+        local = {"fee_comparison": result.pop("series")}
+        result["policy"] = result.pop("assumptions")
     elif declaration.module == "quant_replay":
         local_fields = {
             "quant.rolling_risk": ("series", "latest_covariance"),
@@ -300,6 +318,9 @@ def native_result_caption(result: dict[str, Any]) -> str:
         return f"{result['outcome']} · {result['split']['test_rows']:,} test rows · RMSE {result['metrics']['rmse']:.4g}"
     if operation_id == "quant.replay":
         return f"{result['inputs']['asset_count']} assets · {result['n_rows']:,} periods · {result['metrics']['cumulative_net_return']:+.2%} net"
+    if operation_id == "quant.replay_fee_comparison":
+        difference = result["metrics"]["higher_minus_base"]["cumulative_net_return"]
+        return f"{result['n_rows']:,} periods · higher-fee net return difference {100 * difference:+.2f} pp"
     if operation_id == "quant.replay_tail_risk":
         return f"{result['metrics']['window']:,} periods · VaR {result['metrics']['value_at_risk']:.2%} · ES {result['metrics']['expected_shortfall']:.2%}"
     if operation_id == "quant.min_variance":

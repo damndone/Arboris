@@ -75,8 +75,9 @@ _SEASONAL_ORDER = {
     "seasonal_ar_order": {"type": "integer", "minimum": 0, "maximum": 1, "default": 0, "title": "Seasonal AR order (P)"},
     "seasonal_differences": {"type": "integer", "minimum": 0, "maximum": 1, "default": 1, "title": "Seasonal differences (D)"},
     "seasonal_ma_order": {"type": "integer", "minimum": 0, "maximum": 1, "default": 0, "title": "Seasonal MA order (Q)"},
-    "seasonal_period": {"type": "integer", "minimum": 2, "maximum": 12, "title": "Season length (periods)"},
+    "seasonal_period": {"type": "integer", "enum": [*range(2, 13), 24], "title": "Season length (periods)"},
 }
+_PERIOD_24_ASSUMPTION = "At season length 24, seasonal differencing cannot be combined with seasonal AR or MA."
 _SARIMA_DETERMINISTIC = {**_ARIMA_DETERMINISTIC, "title": "Deterministic term (mean for d+D=0, drift for d+D=1)"}
 _XREG_BINDINGS = {**_TIME_BINDINGS, "predictors": _columns("Known predictor columns", 4)}
 _XREG_FORECAST_OPTIONS = {**_FORECAST_OPTIONS, "forecast_periods": {
@@ -205,6 +206,7 @@ NATIVE_RESEARCH_OPERATIONS = {
         assumptions=(
             "Regular ordered time. Seasonal differencing requires a complete initial block of d + D × season length rows.",
             "The Gaussian likelihood uses stationary AR and invertible MA factors. Combined dynamic order is at most four.",
+            _PERIOD_24_ASSUMPTION,
             "Prediction intervals condition on fitted parameters.",
             "The holdout uses training data only and compares against the last observed training value for each seasonal phase.",
             "Paired correlations of standardized innovations are descriptive residual checks.",
@@ -222,7 +224,8 @@ NATIVE_RESEARCH_OPERATIONS = {
         runner="run_sarimax", bindings=_XREG_BINDINGS,
         summary="Estimate regression with seasonal ARIMA errors and predict under supplied future predictors.",
         options={**_BOUNDED_ARIMA_ORDER, **_SEASONAL_ORDER, "deterministic": _SARIMA_DETERMINISTIC, **_XREG_FORECAST_OPTIONS},
-        assumptions=(*_XREG_ASSUMPTIONS, "Seasonal differencing requires a complete initial block of outcomes."),
+        assumptions=(*_XREG_ASSUMPTIONS, "Seasonal differencing requires a complete initial block of outcomes.",
+                     _PERIOD_24_ASSUMPTION),
     ),
     "time_series.native_var": NativeResearchOperation(
         kind="pack", label="Vector autoregression (Rust)", module="time_series", adapter="var", runner="run_var",
@@ -492,6 +495,23 @@ NATIVE_RESEARCH_OPERATIONS = {
         },
         assumptions=_PREDICTION_ASSUMPTIONS,
     ),
+    "prediction.native_ridge_selection": NativeResearchOperation(
+        kind="prediction_model", label="Ridge with validation and holdout", module="ridge", adapter="ridge_selection",
+        runner="run_ridge_selection", bindings={**_PREDICTOR_BINDINGS, "predictors": _columns("Predictors", 64)},
+        optional_bindings=("time_col",),
+        summary="Choose the ridge penalty on a validation block, then refit and score on a separate holdout.",
+        options={
+            "alpha_grid": {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0},
+                           "uniqueItems": True, "minItems": 2, "maxItems": 16, "default": [0.01, 0.1, 1, 10, 100],
+                           "title": "Candidate ridge penalties"},
+            "validation_fraction": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, "default": 0.25,
+                                    "title": "Validation fraction of pre-holdout rows"},
+            "holdout_fraction": {**_HOLDOUT_FRACTION, "title": "Final holdout fraction"},
+        },
+        assumptions=(*_PREDICTION_ASSUMPTIONS,
+                     "Candidates fit the earliest block and are compared on later validation rows. Ties choose the larger penalty.",
+                     "The selected penalty is refit on all pre-holdout rows. Final holdout outcomes are used only to score predictions."),
+    ),
     "prediction.native_elastic_net": NativeResearchOperation(
         kind="prediction_model", label="Elastic Net with holdout", module="ridge", runner="run_elastic_net",
         summary="Fit C++ Elastic Net with a certified first-order convergence check and a reserved test suffix.",
@@ -595,6 +615,19 @@ NATIVE_RESEARCH_OPERATIONS = {
         bindings=_REPLAY_BINDINGS,
         options=_REPLAY_OPTIONS,
         assumptions=_REPLAY_ASSUMPTIONS,
+    ),
+    "quant.replay_fee_comparison": NativeResearchOperation(
+        kind="pack", label="Portfolio replay fee comparison (Rust)", module="quant_replay", adapter="quant_fee_comparison",
+        runner="run_replay_fee_comparison", bindings=_REPLAY_BINDINGS,
+        summary="Compare two one-way fees on identical simulated targets, returns, and execution times.",
+        options={
+            "base_transaction_cost_bps": {**_REPLAY_OPTIONS["transaction_cost_bps"], "title": "Base fee (basis points)"},
+            "higher_transaction_cost_bps": {**_REPLAY_OPTIONS["transaction_cost_bps"], "title": "Higher fee (basis points)"},
+            "initial_equity": _REPLAY_OPTIONS["initial_equity"],
+        },
+        assumptions=(*_REPLAY_ASSUMPTIONS,
+                     "Both paths begin with the same equity and use the same weights, returns, and clock.",
+                     "The comparison subtracts base-fee metrics from higher-fee metrics."),
     ),
     "quant.replay_tail_risk": NativeResearchOperation(
         kind="pack", label="Historical portfolio tail risk", module="quant_replay", runner="run_replay_tail_risk",

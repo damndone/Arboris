@@ -192,6 +192,12 @@ const NATIVE_REPORT_FIELDS = new Map<string, {
   ["prediction.native_ridge", {
     label: "Ridge prediction", fields: PREDICTION_REPORT_FIELDS, qualifiers: HELD_OUT_QUALIFIERS,
   }],
+  ["prediction.native_ridge_selection", {
+    label: "Ridge with validation and holdout", qualifiers: HELD_OUT_QUALIFIERS,
+    fields: [...PREDICTION_REPORT_FIELDS, ["selection:selected_alpha", "Validation-selected ridge penalty"],
+      ["selection:selected_validation_rmse", "Validation RMSE"], ["selection:fit_rows", "Initial fit rows"],
+      ["selection:validation_rows", "Validation rows"], ["selection:refit_rows", "Refit rows"]],
+  }],
   ["prediction.native_logistic", {
     label: "Logistic classification", fields: CLASSIFICATION_REPORT_FIELDS, qualifiers: HELD_OUT_QUALIFIERS,
   }],
@@ -258,13 +264,15 @@ const NATIVE_REPORT_FIELDS = new Map<string, {
       ["fit:diagnostics:whiteness:df", "Ljung–Box degrees of freedom"], ["fit:diagnostics:whiteness:p_value", "Ljung–Box p-value"]],
   }],
   ["time_series.native_sarima", {
-    label: "Seasonal ARIMA forecast", fields: LOCAL_LEVEL_REPORT_FIELDS, qualifiers: { interval: "conditional_prediction" },
+    label: "Seasonal ARIMA forecast", qualifiers: { interval: "conditional_prediction" },
+    fields: [...LOCAL_LEVEL_REPORT_FIELDS, ["policy:seasonal_order:3", "Season length (periods)"]],
   }],
   ["time_series.native_arimax", {
     label: "ARIMAX scenario forecast", fields: LOCAL_LEVEL_REPORT_FIELDS, qualifiers: { interval: "given_supplied_predictors" },
   }],
   ["time_series.native_sarimax", {
-    label: "SARIMAX scenario forecast", fields: LOCAL_LEVEL_REPORT_FIELDS, qualifiers: { interval: "given_supplied_predictors" },
+    label: "SARIMAX scenario forecast", qualifiers: { interval: "given_supplied_predictors" },
+    fields: [...LOCAL_LEVEL_REPORT_FIELDS, ["policy:seasonal_order:3", "Season length (periods)"]],
   }],
   ["time_series.native_var", {
     label: "Vector autoregression", qualifiers: { interval: "conditional_marginal_prediction" },
@@ -371,6 +379,18 @@ const NATIVE_REPORT_FIELDS = new Map<string, {
       ["metrics:final_equity", "Simulated final equity"],
       ["metrics:max_drawdown", "Maximum drawdown"],
       ["inputs:transaction_cost_bps", "Transaction cost (bps)"],
+    ],
+  }],
+  ["quant.replay_fee_comparison", {
+    label: "Portfolio replay fee comparison", qualifiers: { scope: "offline_simulation", difference: "higher_minus_base" },
+    fields: [
+      ["inputs:base_transaction_cost_bps", "Base fee (bps)"],
+      ["inputs:higher_transaction_cost_bps", "Higher fee (bps)"],
+      ["metrics:base:cumulative_net_return", "Base-fee net return"],
+      ["metrics:higher:cumulative_net_return", "Higher-fee net return"],
+      ["metrics:higher_minus_base:cumulative_net_return", "Net return difference (fraction)"],
+      ["metrics:higher_minus_base:total_fees", "Additional simulated fees paid"],
+      ["metrics:higher_minus_base:final_equity", "Final equity difference"],
     ],
   }],
   ["quant.replay_tail_risk", {

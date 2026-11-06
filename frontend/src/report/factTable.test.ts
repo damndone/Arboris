@@ -447,6 +447,14 @@ describe("buildPostEstimationFacts", () => {
     expect(facts.some(fact => fact.field.endsWith("trace_statistics:3"))).toBe(false);
   });
 
+  it.each(["time_series.native_sarima", "time_series.native_sarimax"])("cites the saved season length for %s", operation => {
+    const model = nativeResult(operation, "hourly", { policy: { seasonal_order: [0, 1, 0, 24] } });
+    const facts = buildPostEstimationFacts([model]);
+    expect(facts.find(fact => fact.field.endsWith("policy:seasonal_order:3"))).toMatchObject({
+      value: 24, artifact_ids: [model.artifact_id],
+    });
+  });
+
   it("cites each forecast series and an asset name containing a separator without changing its lookup", () => {
     const varResult = nativeResult("time_series.native_var", "var", {
       fit: { n_effective: 100 }, forecast: { steps: 4, last_by_series: {

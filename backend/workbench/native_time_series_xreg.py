@@ -15,19 +15,17 @@ def validate_xreg_size(rows, predictors, order, seasonal_order, deterministic, f
     _option_periods(forecast_periods, 'forecast_periods', 1, MAX_FORECAST_PERIODS)
     historical_rows = rows - forecast_periods
     if seasonal_order is not None:
-        validate_sarima_size(historical_rows, *order, *seasonal_order, deterministic, holdout_periods)
-    else:
-        p, _, q = order
-        _option_periods(p, 'ar_order', 0, 3)
-        _option_periods(q, 'ma_order', 0, 3)
-        if p + q > 4:
-            raise TimeSeriesPackError('TIME_SERIES_INVALID_OPTION', 'the combined AR and MA order cannot exceed four for ARIMAX')
-        if historical_rows > 10_000:
-            raise TimeSeriesPackError('TIME_SERIES_SIZE_LIMIT', 'ARIMAX supports at most 10000 historical time rows')
-        validate_arima_size(historical_rows, *order, deterministic, holdout_periods)
+        validate_sarima_size(historical_rows, *order, *seasonal_order, deterministic, holdout_periods, predictors=predictors)
+        return
     p, d, q = order
-    sp, sd, sq, period = seasonal_order or (0, 0, 0, 0)
-    minimum = d + sd * period + 2 * (p + q + sp + sq) + predictors + int(deterministic != 'none') + 2
+    _option_periods(p, 'ar_order', 0, 3)
+    _option_periods(q, 'ma_order', 0, 3)
+    if p + q > 4:
+        raise TimeSeriesPackError('TIME_SERIES_INVALID_OPTION', 'the combined AR and MA order cannot exceed four for ARIMAX')
+    if historical_rows > 10_000:
+        raise TimeSeriesPackError('TIME_SERIES_SIZE_LIMIT', 'ARIMAX supports at most 10000 historical time rows')
+    validate_arima_size(historical_rows, *order, deterministic, holdout_periods)
+    minimum = d + 2 * (p + q) + predictors + int(deterministic != 'none') + 2
     if historical_rows - holdout_periods < minimum:
         raise TimeSeriesPackError('TIME_SERIES_TOO_FEW_OBSERVATIONS', f'need at least {minimum} historical training rows for the regression')
 

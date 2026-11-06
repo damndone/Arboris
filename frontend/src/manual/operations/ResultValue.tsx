@@ -329,6 +329,7 @@ function LocalDetail({ value, result }: { value: { [key: string]: Json }; result
       {() => <CovarianceTable value={value.objective_covariance as Record<string, Json>} />}
     </DeferredDetails>}
     {isRecord(value.cutoff) && <Value value={value.cutoff} depth={0} />}
+    {isRecord(value.fee_comparison) && <FeeComparisonDetail value={value.fee_comparison} />}
     {isRecord(value.sample) && <section>
       <h4>Fitted sample</h4>
       <Value value={value.sample} depth={0} />
@@ -386,6 +387,28 @@ function ForestDetail({ value }: { value: Record<string, Json> }) {
     <PredictionTree value={{ kind: value.kind === "random_forest_regression" ? "regression" : "classification",
       predictor_order: value.predictor_order, nodes: trees[index].nodes }} />
   </>;
+}
+
+function FeeComparisonDetail({ value }: { value: Record<string, Json> }) {
+  const { base, higher } = value;
+  if (!isRecord(base) || !isRecord(higher) || !Array.isArray(base.rows) || !Array.isArray(higher.rows)) return null;
+  const rows = base.rows.filter(isRecord);
+  const comparison = higher.rows.filter(isRecord);
+  const baseEquity = rows.map(row => row.ending_equity);
+  const higherEquity = comparison.map(row => row.ending_equity);
+  if (rows.length !== comparison.length || !numberArray(baseEquity) || !numberArray(higherEquity)
+      || rows.some((row, index) => row.end_time !== comparison[index].end_time || row.row !== comparison[index].row)) return null;
+  const points = rows.map((row, index) => ({
+    position: typeof row.row === "number" ? row.row + 1 : index + 1,
+    time: chartTime(row.end_time), value: baseEquity[index],
+    details: [["Base fee paid", formatScalar(row.fees)], ["Higher fee paid", formatScalar(comparison[index].fees)]] as const,
+  }));
+  return <section>
+    <h4>Simulated equity by fee</h4>
+    <ResearchCurve title="Fee comparison equity" xLabel="Holding period" yLabel="Equity (input units)"
+      points={points} formatValue={chartNumber}
+      comparison={{ primary: "Base fee", label: "Higher fee", values: higherEquity }} />
+  </section>;
 }
 
 function WalkForwardDetail({ strategy, benchmark, decisions }: {
@@ -602,7 +625,17 @@ function researchSummary(result: { [key: string]: Json }): Json | null {
     };
   }
   if (operation_id.startsWith("prediction.native_") && isRecord(metrics) && isRecord(mean_baseline) && isRecord(split)) {
+    const selection = operation_id === "prediction.native_ridge_selection" && isRecord(result.selection)
+      ? result.selection : null;
     return {
+      ...(selection && {
+        selected_penalty: selection.selected_alpha, initial_fit_rows: selection.fit_rows,
+        validation_rows: selection.validation_rows, refit_rows: selection.refit_rows,
+        validation_scores: Array.isArray(selection.candidates) ? selection.candidates.filter(isRecord).map(candidate => ({
+          penalty: candidate.alpha, "Validation RMSE": candidate.validation_rmse,
+          selected: candidate.alpha === selection.selected_alpha,
+        })) : null,
+      }),
       training_rows: split.train_rows,
       test_rows: split.test_rows,
       test_errors: [
@@ -660,6 +693,24 @@ function researchSummary(result: { [key: string]: Json }): Json | null {
         fees: values.total_fees,
       })),
       trading_fee_bps: isRecord(result.inputs) ? result.inputs.transaction_cost_bps : null,
+    };
+  }
+  if (operation_id === "quant.replay_fee_comparison" && isRecord(result.inputs) && isRecord(metrics)
+      && isRecord(metrics.base) && isRecord(metrics.higher) && isRecord(metrics.higher_minus_base)) {
+    const scenarios = [
+      ["Base fee", result.inputs.base_transaction_cost_bps, metrics.base],
+      ["Higher fee", result.inputs.higher_transaction_cost_bps, metrics.higher],
+    ] as const;
+    const gap = metrics.higher_minus_base.cumulative_net_return;
+    return {
+      fee_scenarios: scenarios.map(([scenario, fee, values]) => ({
+        scenario, fee_bps: fee, final_equity: values.final_equity, total_fees: values.total_fees,
+        net_return: typeof values.cumulative_net_return === "number" ? percent.format(values.cumulative_net_return) : null,
+        max_drawdown: typeof values.max_drawdown === "number" ? percent.format(values.max_drawdown) : null,
+      })),
+      higher_fee_net_return_difference: typeof gap === "number" ? `${formatScalar(100 * gap)} pp` : null,
+      higher_fee_equity_difference: metrics.higher_minus_base.final_equity,
+      additional_fees_paid: metrics.higher_minus_base.total_fees,
     };
   }
   if ((operation_id === "quant.replay" || operation_id === "quant.rolling_risk") && isRecord(metrics)) return metrics;

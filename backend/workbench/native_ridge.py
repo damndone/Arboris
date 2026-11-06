@@ -162,19 +162,28 @@ def nominal_training_rows(rows: int, fraction: float) -> int:
     return train_rows
 
 
-def _split(frame: pd.DataFrame, time_col: str | None, fraction: float):
+def _time_order(frame: pd.DataFrame, time_col: str):
+    keys, label = _time_keys(frame[time_col])
+    positions = np.argsort(keys, kind="stable")
+    return positions, keys[positions], label
+
+
+def _keep_time_ties(ordered: np.ndarray, cutoff: int) -> int:
+    cutoff = int(np.searchsorted(ordered, ordered[cutoff], side="left"))
+    if cutoff < 2:
+        raise ValueError("RIDGE_SPLIT_TOO_SMALL: keeping equal times together leaves fewer than two training rows")
+    return cutoff
+
+
+def _split(frame: pd.DataFrame, time_col: str | None, fraction: float, *, time_order=None):
     rows = len(frame)
     train_rows = nominal_training_rows(rows, fraction)
     positions = train_last = test_first = None
     if time_col is not None:
-        keys, label = _time_keys(frame[time_col])
-        positions = np.argsort(keys, kind="stable")
-        ordered = keys[positions]
+        positions, ordered, label = _time_order(frame, time_col) if time_order is None else time_order
         # Move the cutoff to the start of the first test time. The requested
         # holdout count is a minimum when several rows share the boundary time.
-        train_rows = int(np.searchsorted(ordered, ordered[train_rows], side="left"))
-        if train_rows < 2:
-            raise ValueError("RIDGE_SPLIT_TOO_SMALL: keeping equal times together leaves fewer than two training rows")
+        train_rows = _keep_time_ties(ordered, train_rows)
         train_last = label(positions[train_rows - 1])
         test_first = label(positions[train_rows])
     return positions, {
@@ -364,6 +373,11 @@ def run_ridge(frame: pd.DataFrame, *, outcome: str, predictors: list[str], alpha
 
     values = _sample_values(frame, names, outcome, positions, checkpoint)
     native, receipt = _loaded()
+    return _ridge_from_sample(native, receipt, values, names, outcome, split, penalty, checkpoint)
+
+
+def _ridge_from_sample(native, receipt, values, names, outcome, split, penalty, checkpoint):
+    rows, columns, train_rows = len(values), len(names), split["train_rows"]
     target = values[:, -1]
     with _binary64_arithmetic():
         scaled = _scale(values[:train_rows, :-1], values[train_rows:, :-1], include_varying=True)

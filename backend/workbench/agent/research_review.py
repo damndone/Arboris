@@ -96,6 +96,36 @@ def _correlation_summary(result, summary):
     return summary, complete
 
 
+def _valid_ridge_selection(result):
+    selection, split = result.get('selection'), result.get('split')
+    if not isinstance(selection, dict) or not isinstance(split, dict):
+        return False
+    if selection.get('criterion') != 'validation_rmse' or selection.get('tie_break') != 'largest_alpha':
+        return False
+    fit, validation, refit = (selection.get(key) for key in ('fit_rows', 'validation_rows', 'refit_rows'))
+    holdout = split.get('test_rows')
+    if not all(type(count) is int and count > 0 for count in (fit, validation, refit, holdout)):
+        return False
+    if fit < 2 or fit + validation != refit or refit != split.get('train_rows') or refit + holdout != result.get('n_rows'):
+        return False
+    candidates = selection.get('candidates')
+    if not isinstance(candidates, list) or not 2 <= len(candidates) <= 16 or '_omitted_item_count' in selection:
+        return False
+    scores = {}
+    for row in candidates:
+        if not isinstance(row, dict):
+            return False
+        penalty, rmse = row.get('alpha'), row.get('validation_rmse')
+        if (type(penalty) not in (int, float) or not 0 < penalty < math.inf or penalty in scores
+                or type(rmse) not in (int, float) or not 0 <= rmse < math.inf):
+            return False
+        scores[penalty] = rmse
+    best = min(scores, key=lambda penalty: (scores[penalty], -penalty))
+    selected, fitted, loss = selection.get('selected_alpha'), result.get('alpha'), selection.get('selected_validation_rmse')
+    return (all(type(value) in (int, float) for value in (selected, fitted, loss))
+            and best == selected == fitted and scores[best] == loss)
+
+
 def _computed_summary(payload):
     """Only explicitly supported aggregate lists may cross the review boundary."""
     result = payload.get('result', {})
@@ -136,7 +166,8 @@ def _computed_summary(payload):
                 if valid_coefficients:
                     public['coefficients'] = coefficients
             complete = (valid_coefficients and required <= public.keys() and type(public['n_rows']) is int and public['n_rows'] > 0
-                        and public.get('coefficient_count', 0) == len(public.get('coefficients', {})))
+                        and public.get('coefficient_count', 0) == len(public.get('coefficients', {}))
+                        and (operation_id != 'prediction.native_ridge_selection' or _valid_ridge_selection(public)))
             return {'source': _summary(payload.get('source')), 'result': public}, complete
         # Its tests are a list, omitted by _summary; no list form is supported here yet.
         return _summary(payload), False
