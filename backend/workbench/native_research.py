@@ -84,6 +84,10 @@ def validate_native_research_size(operation_id: str, spec: Mapping[str, Any], ro
 
         validate_vecm_size(rows, len(spec["column_bindings"]["series_columns"]),
                            options.get("difference_lags", 1), options.get("holdout_periods", 0))
+    elif operation_id == "time_series.johansen_rank":
+        from .native_johansen import validate_johansen_size
+
+        validate_johansen_size(rows, len(spec["column_bindings"]["series_columns"]), options.get("difference_lags", 1))
     elif operation_id == "time_series.varma11_fixed_ma":
         from .native_varma import validate_varma11_size
 
@@ -101,6 +105,10 @@ def validate_native_research_size(operation_id: str, spec: Mapping[str, Any], ro
         from .native_time_series_ets import validate_holt_winters_size
 
         validate_holt_winters_size(rows, options["season_period"], options.get("holdout_periods", 0))
+    elif operation_id == "time_series.holt_winters_fit_joint":
+        from .native_time_series_ets import validate_holt_winters_joint_size
+
+        validate_holt_winters_joint_size(rows, options["season_period"], options.get("holdout_periods", 0))
     elif operation_id in {"time_series.ets_trend", "time_series.ets_trend_estimate"}:
         from .native_ets_trend import validate_ets_trend_size
 
@@ -126,7 +134,7 @@ def validate_native_research_size(operation_id: str, spec: Mapping[str, Any], ro
 
         columns = len(spec["column_bindings"]["predictors"])
         holdout = options.get("holdout_fraction", declaration.options["holdout_fraction"]["default"])
-        if operation_id == "prediction.native_random_forest_regression":
+        if operation_id in {"prediction.native_random_forest_regression", "prediction.native_random_forest_classification"}:
             from .native_random_forest import validate_random_forest_size
 
             names = ("n_trees", "max_depth", "min_samples_leaf", "max_features", "seed")
@@ -189,6 +197,8 @@ def compute_native_research(frame, request):
             "lag_one_pacf": correlogram["pacf"][1],
             "at_max_lag": {"lag": correlogram["lags"][-1], "acf": correlogram["acf"][-1], "pacf": correlogram["pacf"][-1]},
         }
+    elif operation_id == "time_series.johansen_rank":
+        local = {"sample": result.pop("sample")}
     elif operation_id in _MULTIVARIATE_FORECASTS:
         local = result.pop("local")
         forecast = result.pop("forecast")
@@ -274,6 +284,8 @@ def native_result_caption(result: dict[str, Any]) -> str:
         return f"{result['method'].upper()} statistic {result['statistic']:.4g} · fixed lag {result['policy']['lag']} · {result['n_effective']:,} effective rows"
     if operation_id == "time_series.correlogram":
         return f"{result['policy']['outcome']} · {result['n_observations']:,} observed · {result['policy']['max_lag']} lags"
+    if operation_id == "time_series.johansen_rank":
+        return f"{len(result['ranks'])} rank hypotheses · {result['n_effective']:,} effective periods"
     if operation_id == "time_series.native_var":
         return f"{len(result['policy']['series_columns'])} series · lag {result['policy']['lag_order']} · {result['forecast']['steps']} forecast periods"
     if operation_id == "time_series.native_vecm":
@@ -282,7 +294,7 @@ def native_result_caption(result: dict[str, Any]) -> str:
         return f"2 series · fixed MA {result['policy']['ma_coefficient']:.4g} · {result['forecast']['steps']} forecast periods"
     if operation_id.startswith("time_series."):
         return f"{result['policy']['outcome']} · {result['fit']['n_observed']:,} observed · {result['forecast']['steps']} forecast periods"
-    if operation_id in {"prediction.native_logistic", "prediction.native_cart"}:
+    if operation_id in {"prediction.native_logistic", "prediction.native_cart", "prediction.native_random_forest_classification"}:
         return f"{result['outcome']} · {result['split']['test_rows']:,} test rows · log loss {result['metrics']['log_loss']:.4g}"
     if operation_id.startswith("prediction."):
         return f"{result['outcome']} · {result['split']['test_rows']:,} test rows · RMSE {result['metrics']['rmse']:.4g}"

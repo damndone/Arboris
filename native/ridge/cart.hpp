@@ -82,6 +82,15 @@ struct Split {
     double threshold = 0.0;
 };
 
+struct AllFeatures {
+    std::size_t operator()(std::size_t columns, std::size_t* selected) const {
+        for (std::size_t i = 0; i < columns; ++i) {
+            selected[i] = i;
+        }
+        return columns;
+    }
+};
+
 struct Trainer {
     const char* design;
     const char* labels;
@@ -93,9 +102,13 @@ struct Trainer {
     std::vector<Entry> ordered;
     std::vector<Node> nodes;
 
-    Status find_split(std::size_t first, Counts parent, Split& best) {
+    template <class Features>
+    Status find_split(std::size_t first, Counts parent, Split& best, Features& features) {
         const auto count = parent.rows;
-        for (std::size_t column = 0; column < columns; ++column) {
+        std::size_t selected[max_columns];
+        const auto candidates = features(columns, selected);
+        for (std::size_t candidate = 0; candidate < candidates; ++candidate) {
+            const auto column = selected[candidate];
             for (std::size_t i = 0; i < count; ++i) {
                 if (i % 4096 == 0 && !checkpoint.poll()) {
                     return Status::interrupted;
@@ -130,7 +143,8 @@ struct Trainer {
         return Status::ok;
     }
 
-    Status grow(std::size_t first, Counts counts, std::size_t level) {
+    template <class Features>
+    Status grow(std::size_t first, Counts counts, std::size_t level, Features& features) {
         if (!checkpoint.poll()) {
             return Status::interrupted;
         }
@@ -142,7 +156,7 @@ struct Trainer {
             return Status::ok;
         }
         Split split;
-        const Status found = find_split(first, counts, split);
+        const Status found = find_split(first, counts, split, features);
         if (found != Status::ok || !split.cost.denominator) {
             return found;
         }
@@ -154,13 +168,13 @@ struct Trainer {
             return Status::numerical;
         }
         const std::size_t left_id = nodes.size();
-        const Status grown_left = grow(first, split.left, level + 1);
+        const Status grown_left = grow(first, split.left, level + 1, features);
         if (grown_left != Status::ok) {
             return grown_left;
         }
         const std::size_t right_id = nodes.size();
         const Status grown_right = grow(first + split.left.rows,
-                                        {counts.rows - split.left.rows, counts.positive - split.left.positive}, level + 1);
+                                        {counts.rows - split.left.rows, counts.positive - split.left.positive}, level + 1, features);
         if (grown_right != Status::ok) {
             return grown_right;
         }
@@ -173,13 +187,13 @@ struct Trainer {
         return Status::ok;
     }
 
-    Status run(std::size_t count) {
+    Status prepare(std::size_t count, std::size_t& positive) {
         const Status checked = finite_design(design, count * columns, checkpoint);
         if (checked != Status::ok) {
             return checked;
         }
         rows.resize(count);
-        std::size_t positive = 0;
+        positive = 0;
         for (std::size_t i = 0; i < count; ++i) {
             if (i % 4096 == 0 && !checkpoint.poll()) {
                 return Status::interrupted;
@@ -196,11 +210,36 @@ struct Trainer {
         }
         ordered.resize(count);
         nodes.reserve(std::min(2 * (count / minimum_leaf) - 1, (std::size_t{1} << (depth_limit + 1)) - 1));
-        const auto status = grow(0, {count, positive}, 0);
+        return Status::ok;
+    }
+
+    template <class Draw, class Features>
+    Status run_sample(Draw draw, Features& features) {
+        std::size_t positive = 0;
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            if (i % 4096 == 0 && !checkpoint.poll()) {
+                return Status::interrupted;
+            }
+            rows[i] = draw(i);
+            positive += at(labels, rows[i]) == 1.0;
+        }
+        nodes.clear();
+        const auto status = grow(0, {rows.size(), positive}, 0, features);
         if (status != Status::ok) {
             return status;
         }
         return checkpoint.poll() ? Status::ok : Status::interrupted;
+    }
+
+    Status run(std::size_t count) {
+        std::size_t positives = 0;
+        const auto status = prepare(count, positives);
+        if (status != Status::ok) {
+            return status;
+        }
+        AllFeatures features;
+        const auto grown = grow(0, {count, positives}, 0, features);
+        return grown == Status::ok && !checkpoint.poll() ? Status::interrupted : grown;
     }
 };
 
@@ -268,15 +307,31 @@ struct Tree {
         return delta && node_gain == split_gain(counts, cost, delta) ? Status::ok : Status::invalid_tree;
     }
 
-    Status score(const char* design, std::vector<double>& output) const {
+    Status validate(bool allow_pure = false) const {
         std::size_t end = 0;
         Counts root{};
         const auto checked = visit(0, 0, end, root);
         if (checked != Status::ok) {
             return checked;
         }
-        if (end != nodes || root.positive == 0 || root.positive == root.rows) {
-            return Status::invalid_tree;
+        const bool both_classes = root.positive > 0 && root.positive < root.rows;
+        return end == nodes && (allow_pure || both_classes) ? Status::ok : Status::invalid_tree;
+    }
+
+    double predict_row(const char* design, std::size_t row) const {
+        std::size_t node = 0;
+        while (field(node, feature) != -1.0) {
+            const auto column = static_cast<std::size_t>(field(node, feature));
+            const auto direction = at(design, row * columns + column) <= field(node, threshold) ? left : right;
+            node = static_cast<std::size_t>(field(node, direction));
+        }
+        return field(node, probability);
+    }
+
+    Status score(const char* design, std::vector<double>& output) const {
+        const auto valid = validate();
+        if (valid != Status::ok) {
+            return valid;
         }
         const auto finite = finite_design(design, output.size() * columns, checkpoint);
         if (finite != Status::ok) {
@@ -286,13 +341,7 @@ struct Tree {
             if (row % 512 == 0 && !checkpoint.poll()) {
                 return Status::interrupted;
             }
-            std::size_t node = 0;
-            while (field(node, feature) != -1.0) {
-                const auto column = static_cast<std::size_t>(field(node, feature));
-                const auto direction = at(design, row * columns + column) <= field(node, threshold) ? left : right;
-                node = static_cast<std::size_t>(field(node, direction));
-            }
-            output[row] = field(node, probability);
+            output[row] = predict_row(design, row);
         }
         return checkpoint.poll() ? Status::ok : Status::interrupted;
     }

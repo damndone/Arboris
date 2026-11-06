@@ -329,6 +329,10 @@ function LocalDetail({ value, result }: { value: { [key: string]: Json }; result
       {() => <CovarianceTable value={value.objective_covariance as Record<string, Json>} />}
     </DeferredDetails>}
     {isRecord(value.cutoff) && <Value value={value.cutoff} depth={0} />}
+    {isRecord(value.sample) && <section>
+      <h4>Fitted sample</h4>
+      <Value value={value.sample} depth={0} />
+    </section>}
     {isRecord(value.tail_window) && <section>
       <h4>Completed replay window</h4>
       <Value value={{ first_period: value.tail_window.first_period, as_of_period: value.tail_window.as_of_period,
@@ -338,7 +342,8 @@ function LocalDetail({ value, result }: { value: { [key: string]: Json }; result
       ? <DeferredDetails title={prediction_basis.kind === "regression" ? "Tree splits and leaf means" : "Tree splits and leaf probabilities"}>
           {() => <PredictionTree value={prediction_basis} />}
         </DeferredDetails>
-      : isRecord(prediction_basis) && prediction_basis.kind === "random_forest_regression"
+      : isRecord(prediction_basis) && (prediction_basis.kind === "random_forest_regression"
+        || prediction_basis.kind === "random_forest_classification")
       ? <DeferredDetails title="Inspect individual trees">
           {() => <ForestDetail value={prediction_basis} />}
         </DeferredDetails>
@@ -378,7 +383,8 @@ function ForestDetail({ value }: { value: Record<string, Json> }) {
         {trees.map((_, position) => <option key={position} value={position}>Tree {position + 1}</option>)}
       </select>
     </label>
-    <PredictionTree value={{ kind: "regression", predictor_order: value.predictor_order, nodes: trees[index].nodes }} />
+    <PredictionTree value={{ kind: value.kind === "random_forest_regression" ? "regression" : "classification",
+      predictor_order: value.predictor_order, nodes: trees[index].nodes }} />
   </>;
 }
 
@@ -480,6 +486,23 @@ function researchSummary(result: { [key: string]: Json }): Json | null {
       holdout_errors: isRecord(holdout) ? holdout.metrics : null,
     };
   }
+  if (operation_id === "time_series.johansen_rank" && isRecord(policy)) {
+    const { ranks, canonical_eigenvalues, trace_statistics, max_eigenvalue_statistics } = result;
+    if (!numberArray(ranks) || !numberArray(canonical_eigenvalues) || !numberArray(trace_statistics)
+        || !numberArray(max_eigenvalue_statistics)
+        || [canonical_eigenvalues, trace_statistics, max_eigenvalue_statistics].some(values => values.length !== ranks.length)) {
+      return null;
+    }
+    return {
+      level_series: policy.series_columns, lagged_differences: policy.difference_lags, fitted_periods: result.n_effective,
+      deterministic_term: "Constant restricted to the cointegrating space",
+      rank_hypotheses: ranks.map((rank, index) => ({
+        rank, canonical_eigenvalue: canonical_eigenvalues[index], trace_statistic: trace_statistics[index],
+        "Maximum-eigenvalue statistic": max_eigenvalue_statistics[index],
+      })),
+      interpretation: "The trace statistic tests rank at most r; the maximum-eigenvalue statistic compares rank r with r + 1. Critical values and rank selection are outside this result.",
+    };
+  }
   if (operation_id === "time_series.varma11_fixed_ma" && isRecord(fit) && isRecord(forecast) && isRecord(policy)) {
     return {
       fixed_diagonal_ma: policy.ma_coefficient, fitted_periods: fit.n_effective, forecast_periods: forecast.steps,
@@ -503,7 +526,8 @@ function researchSummary(result: { [key: string]: Json }): Json | null {
       holdout_errors: isRecord(holdout) ? holdout.metrics : null,
     };
   }
-  if (operation_id.startsWith("time_series.holt_winters_") && isRecord(fit) && isRecord(forecast) && isRecord(policy)
+  if (["time_series.holt_winters_additive", "time_series.holt_winters_fit_alpha"].includes(operation_id)
+      && isRecord(fit) && isRecord(forecast) && isRecord(policy)
       && isRecord(result.estimation) && isRecord(result.parameters)) {
     const { alpha, beta, gamma } = result.parameters;
     const estimated = result.estimation.method === "training_prefix_alpha_grid";
@@ -561,6 +585,22 @@ function researchSummary(result: { [key: string]: Json }): Json | null {
       holdout_errors: isRecord(holdout) ? holdout.metrics : null,
     };
   }
+  if (operation_id === "time_series.holt_winters_fit_joint" && isRecord(result.parameters)
+      && isRecord(fit) && isRecord(forecast) && isRecord(policy)) {
+    const { alpha, beta, gamma } = result.parameters;
+    const errors = isRecord(holdout) && isRecord(holdout.metrics) ? holdout.metrics : null;
+    return {
+      model: "Jointly fitted additive Holt-Winters",
+      "Level smoothing (alpha)": alpha, "Trend smoothing (beta)": beta, "Seasonal smoothing (gamma)": gamma,
+      season_length: policy.season_period, observed_periods: fit.n_observed, forecast_periods: forecast.steps,
+      predictive_interval_level: typeof policy.confidence_level === "number" ? percent.format(policy.confidence_level) : null,
+      holdout_training_periods: isRecord(holdout) ? holdout.training_steps : null,
+      holdout_errors: errors ? [
+        { forecast: "Joint fit", RMSE: errors.rmse, MAE: errors.mae },
+        { forecast: "Seasonal naive", RMSE: errors.naive_rmse, MAE: errors.naive_mae },
+      ] : null,
+    };
+  }
   if (operation_id.startsWith("prediction.native_") && isRecord(metrics) && isRecord(mean_baseline) && isRecord(split)) {
     return {
       training_rows: split.train_rows,
@@ -573,7 +613,7 @@ function researchSummary(result: { [key: string]: Json }): Json | null {
       ...(isRecord(result.model_structure) ? { tree: result.model_structure } : {}),
     };
   }
-  if ((operation_id === "prediction.native_logistic" || operation_id === "prediction.native_cart")
+  if (["prediction.native_logistic", "prediction.native_cart", "prediction.native_random_forest_classification"].includes(operation_id)
       && isRecord(metrics) && isRecord(result.prevalence_baseline) && isRecord(split)) {
     const { probability, ...baseline } = result.prevalence_baseline;
     return {

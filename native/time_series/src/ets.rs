@@ -24,11 +24,34 @@ struct Smoothing {
     gamma: f64,
 }
 
+impl Smoothing {
+    fn gains(self) -> [f64; 3] {
+        [
+            self.alpha,
+            self.alpha * self.beta,
+            (1.0 - self.alpha) * self.gamma,
+        ]
+    }
+}
+
 #[derive(Clone)]
 struct State {
     level: f64,
     trend: f64,
     seasonal: Vec<f64>,
+}
+
+impl State {
+    fn step(&mut self, phase: usize, observed: f64, gains: [f64; 3]) -> (f64, f64) {
+        let projection = self.level + self.trend;
+        let seasonal = &mut self.seasonal[phase];
+        let prediction = projection + *seasonal;
+        let error = observed - prediction;
+        self.level = projection + gains[0] * error;
+        self.trend += gains[1] * error;
+        *seasonal += gains[2] * error;
+        (prediction, error)
+    }
 }
 
 struct Fit {
@@ -117,8 +140,7 @@ fn fit(
     let first_trace = warmup.max(values.len().saturating_sub(MAX_TRACE_ROWS));
     let mut trace = Vec::with_capacity(TRACE_WIDTH * (values.len() - first_trace));
     let mut state = initial.clone();
-    let trend_gain = smoothing.alpha * smoothing.beta;
-    let seasonal_gain = (1.0 - smoothing.alpha) * smoothing.gamma;
+    let gains = smoothing.gains();
     let mut sse = 0.0;
     let mut residual_mean = 0.0;
     let mut residual_m2 = 0.0;
@@ -127,14 +149,10 @@ fn fit(
         if scored % CHECK_EVERY == 0 {
             checkpoint(check)?;
         }
-        let seasonal = &mut state.seasonal[index % period];
-        let projection = state.level + state.trend;
-        let prediction = projection + *seasonal;
-        let error = observed - prediction;
+        let phase = index % period;
+        let (prediction, error) = state.step(phase, observed, gains);
+        let seasonal = state.seasonal[phase];
         let squared_error = error * error;
-        state.level = projection + smoothing.alpha * error;
-        state.trend += trend_gain * error;
-        *seasonal += seasonal_gain * error;
         sse += squared_error;
         let delta = error - residual_mean;
         residual_mean += delta / (scored + 1) as f64;
@@ -144,7 +162,7 @@ fn fit(
                 prediction,
                 state.level,
                 state.trend,
-                *seasonal,
+                seasonal,
                 sse,
                 residual_m2,
             ]
@@ -154,7 +172,7 @@ fn fit(
             return Err(Failure::Fit(index));
         }
         if index >= first_trace {
-            trace.extend([prediction, error, state.level, state.trend, *seasonal]);
+            trace.extend([prediction, error, state.level, state.trend, seasonal]);
         }
     }
     let residual_variance = residual_m2 / (values.len() - warmup - 1) as f64;
@@ -427,3 +445,5 @@ pub unsafe extern "C" fn arboris_holt_winters_fit_alpha(
     let result = fit_alpha(values, period, holdout, beta, gamma, check);
     unsafe { publish_result(result, output, output_len, error_index) }
 }
+
+mod joint;

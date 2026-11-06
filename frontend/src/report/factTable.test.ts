@@ -434,6 +434,19 @@ describe("buildPostEstimationFacts", () => {
     expect(facts.some(fact => fact.field.includes("prediction_basis"))).toBe(false);
   });
 
+  it("cites each computed Johansen hypothesis and keeps the rank criterion uncalibrated", () => {
+    const johansen = nativeResult("time_series.johansen_rank", "rank-diagnostic", {
+      n_effective: 78, policy: { difference_lags: 1 }, trace_statistics: [45.4, 16.9, 5.9],
+      max_eigenvalue_statistics: [28.5, 11, 5.9],
+    });
+    const facts = buildPostEstimationFacts([johansen]);
+    expect(facts.find(fact => fact.field.endsWith("trace_statistics:2"))).toMatchObject({
+      value: 5.9, artifact_ids: [johansen.artifact_id],
+      qualifiers: { evidence_scope: "statistics_only", rank_criterion: "uncalibrated" },
+    });
+    expect(facts.some(fact => fact.field.endsWith("trace_statistics:3"))).toBe(false);
+  });
+
   it("cites each forecast series and an asset name containing a separator without changing its lookup", () => {
     const varResult = nativeResult("time_series.native_var", "var", {
       fit: { n_effective: 100 }, forecast: { steps: 4, last_by_series: {

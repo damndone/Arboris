@@ -45,7 +45,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `test.rank_correlations` | Spearman and Kendall rank correlation, for monotonic association that is not linear. |
 | `test.t_tests` | Welch two-sample t-test of a numeric outcome across a binary group. Two paired measurements are test.evidence with options.paired_columns. |
 
-## Statistical packs (92)
+## Statistical packs (94)
 
 | Id | What it does |
 |---|---|
@@ -120,7 +120,9 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `time_series.granger` | Time series method (typed adapter). |
 | `time_series.holt_winters_additive` | Forecast a regular seasonal series with additive Holt-Winters at supplied smoothing parameters. |
 | `time_series.holt_winters_fit_alpha` | Select additive Holt-Winters level smoothing on the training prefix, then score the untouched holdout. |
+| `time_series.holt_winters_fit_joint` | Jointly fit the level, trend and seasonal smoothing coefficients for an additive seasonal forecast. |
 | `time_series.irf` | Time series method (typed adapter). |
+| `time_series.johansen_rank` | Compute Johansen trace and maximum-eigenvalue statistics for each candidate rank. |
 | `time_series.kpss` | Time series method (typed adapter). |
 | `time_series.local_level` | Filter a regular series and forecast with a Rust local-level Gaussian model. |
 | `time_series.local_level_fit` | Estimate the common noise scale of a local-level Gaussian model in Rust at a declared Q/R ratio. |
@@ -142,7 +144,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `time_series.vecm` | Time series method (typed adapter). |
 | `treatment_effects.estimate` | Treatment effects method (typed adapter). |
 
-## Prediction models (9)
+## Prediction models (10)
 
 | Id | What it does |
 |---|---|
@@ -150,6 +152,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `prediction.native_cart_regression` | Fit a C++ squared-error CART tree and score its held-out predictions against the training mean. |
 | `prediction.native_elastic_net` | Fit C++ Elastic Net with a certified first-order convergence check and a reserved test suffix. |
 | `prediction.native_logistic` | Fit native L2-penalized binary probabilities and evaluate them against the training prevalence. |
+| `prediction.native_random_forest_classification` | Fit a seeded C++ binary classification forest and evaluate held-out probabilities. |
 | `prediction.native_random_forest_regression` | Fit a seeded C++ regression forest and compare held-out predictions with the training mean. |
 | `prediction.native_ridge` | Fit C++ Ridge with an unpenalized intercept and evaluate a reserved suffix against a mean baseline. |
 | `prediction.prediction_lasso` | L1-regularized linear prediction. Execute the bounded out-of-sample prediction protocol. |

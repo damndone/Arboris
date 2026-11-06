@@ -16,6 +16,8 @@ from .native_time_series import (
 
 _TRACE_COLUMNS = ('one_step_mean', 'innovation', 'level', 'trend', 'seasonal')
 _ALPHA_GRID_COUNT = 20
+_JOINT_SUMMARY_WIDTH = 8
+MAX_JOINT_HOLT_WINTERS_ROWS = 2_000
 
 
 def validate_holt_winters_size(rows: int, season_period: int, holdout_periods: int) -> None:
@@ -48,12 +50,18 @@ def _native_fit(library, data, period, future, beta, gamma, critical, *, alpha=N
             6: ('TIME_SERIES_HOLT_WINTERS_UNIDENTIFIED', 'all training alpha candidates have the same error'),
         }.get(status, ('TIME_SERIES_NATIVE_EXECUTION_ERROR', 'native Holt-Winters did not produce a verified result'))
         raise TimeSeriesPackError(code, message)
+    return _decode_fit(output, prefix, data.time, rows, period, future, critical)
+
+
+def _decode_fit(output, prefix, time, rows, period, future, critical):
+    horizon = len(future)
+    trace_count = min(MAX_TRACE_ROWS, rows - 2 * period)
     initial_level, initial_trend, final_level, final_trend, sse, variance = map(float, output[prefix:prefix + 6])
     season_start = prefix + 6
     trace_start = season_start + 2 * period
     tail_start = len(output) - 2 * horizon
     trace = dict(zip(_TRACE_COLUMNS, output[trace_start:tail_start].reshape(trace_count, -1).T.tolist(), strict=True))
-    trace['time'] = [_time_label(value) for value in data.time[rows - trace_count:rows]]
+    trace['time'] = [_time_label(value) for value in time[rows - trace_count:rows]]
     trace['total_rows'] = rows - 2 * period
     trace['initial_seasonal'] = output[season_start:season_start + period].tolist()
     trace['final_seasonal'] = output[season_start + period:trace_start].tolist()
@@ -90,9 +98,7 @@ def _run(frame, time_col, outcome, period, alpha, beta, gamma, horizon, holdout_
         raise TimeSeriesPackError('TIME_SERIES_INVALID_OPTION', 'require 0 <= beta and gamma <= 1')
     level, critical = _prediction_level(confidence_level)
     data = _prepare_series(time, observations, horizon, holdout_periods)
-    if not data.observed.all():
-        missing = int(np.argmin(data.observed))
-        raise TimeSeriesPackError('TIME_SERIES_NON_FINITE_VALUE', f'Holt-Winters requires complete outcomes; invalid row {missing}')
+    _require_complete(data)
     library, engine = _loaded()
     holdout = None
     estimation = {'method': 'fixed_smoothing_parameters'}
@@ -117,4 +123,93 @@ def _run(frame, time_col, outcome, period, alpha, beta, gamma, horizon, holdout_
                    'confidence_level': level, 'forecast_interval': 'gaussian_plugin',
                    'missing': 'reject', 'holdout_method': 'training_prefix_fit_fixed_origin',
                    'holdout_baseline': 'last_observed_training_seasonal_phase'},
+    }
+
+
+def _require_complete(data):
+    if not data.observed.all():
+        missing = int(np.argmin(data.observed))
+        raise TimeSeriesPackError('TIME_SERIES_NON_FINITE_VALUE', f'Holt-Winters requires complete outcomes; invalid row {missing}')
+
+
+def validate_holt_winters_joint_size(rows: int, season_period: int, holdout_periods: int) -> None:
+    _option_periods(season_period, 'season_period', 2, 24)
+    _option_periods(holdout_periods, 'holdout_periods', 0, MAX_HOLDOUT_PERIODS)
+    if rows > MAX_JOINT_HOLT_WINTERS_ROWS:
+        raise TimeSeriesPackError('TIME_SERIES_SIZE_LIMIT', f'joint Holt-Winters supports at most {MAX_JOINT_HOLT_WINTERS_ROWS} time rows')
+    minimum = 2 * season_period + max(24, 2 * season_period)
+    if rows - holdout_periods < minimum:
+        raise TimeSeriesPackError('TIME_SERIES_TOO_FEW_OBSERVATIONS', f'joint Holt-Winters requires at least {minimum} training rows')
+
+
+def _joint_fit(library, values, time, period, future, critical):
+    rows, horizon = len(values), len(future)
+    trace_count = min(MAX_TRACE_ROWS, rows - 2 * period)
+    output = np.empty(_JOINT_SUMMARY_WIDTH + 6 + 2 * period + trace_count * len(_TRACE_COLUMNS) + 2 * horizon, dtype=np.float64)
+    error_index = _SIZE()
+    with _native_checkpoint() as poll:
+        status = library.arboris_holt_winters_fit_joint(
+            values.ctypes.data_as(_DOUBLE), rows, period, horizon,
+            output.ctypes.data_as(_DOUBLE), output.size, ctypes.byref(error_index), poll,
+        )
+    if status:
+        code, message = {
+            2: ('TIME_SERIES_NUMERIC_FAILURE', 'joint Holt-Winters state update exceeded its numerical range'),
+            3: ('TIME_SERIES_NON_FINITE_VALUE', f'Holt-Winters requires complete outcomes at row {error_index.value}'),
+            4: ('TIME_SERIES_NUMERIC_FAILURE', f'Holt-Winters forecast failed at horizon {error_index.value}'),
+            6: ('TIME_SERIES_HOLT_WINTERS_UNIDENTIFIED', 'the search did not verify a stable interior joint fit'),
+            7: ('TIME_SERIES_HOLT_WINTERS_BOUNDARY', 'the best joint fit could not be separated from a smoothing boundary'),
+            8: ('TIME_SERIES_SIZE_LIMIT', 'joint Holt-Winters exceeded its native work or row limit'),
+        }.get(status, ('TIME_SERIES_NATIVE_EXECUTION_ERROR', 'native joint Holt-Winters did not produce a verified result'))
+        raise TimeSeriesPackError(code, message)
+    receipt, fit, forecast = _decode_fit(output, _JOINT_SUMMARY_WIDTH, time, rows, period, future, critical)
+    alpha, beta, gamma, evaluations, gradient, curvature, boundary_gap, agreeing = map(float, receipt)
+    fit['n_effective'] = rows - 2 * period
+    estimation = {
+        'method': 'joint_conditional_training_sse', 'training_steps': rows, 'scored_steps': fit['n_effective'],
+        'objective_evaluations': int(evaluations), 'gradient_max_abs': gradient,
+        'minimum_profile_curvature': curvature, 'boundary_log_sse_gap': boundary_gap,
+        'agreeing_search_starts': int(agreeing),
+    }
+    return {'alpha': alpha, 'beta': beta, 'gamma': gamma}, fit, forecast, estimation
+
+
+def run_holt_winters_fit_joint(
+    frame: pd.DataFrame, *, time_col: str, outcome: str, season_period: int,
+    forecast_periods: int = 1, holdout_periods: int = 0, confidence_level: float = 0.95,
+) -> dict[str, Any]:
+    time, observations = _series_columns(frame, time_col, outcome, lambda rows: validate_holt_winters_joint_size(
+        rows, season_period, holdout_periods))
+    _option_periods(forecast_periods, 'forecast_periods', 1, MAX_FORECAST_PERIODS)
+    level, critical = _prediction_level(confidence_level)
+    data = _prepare_series(time, observations, forecast_periods, holdout_periods)
+    _require_complete(data)
+    library, engine = _loaded()
+    holdout = None
+    if holdout_periods:
+        start = data.train_size
+        targets = [_time_label(t) for t in data.time[start:]]
+        training_parameters, training_fit, predicted, training_estimation = _joint_fit(
+            library, data.values[:start], data.time, season_period, targets, critical,
+        )
+        count, metrics = _holdout_metrics(data.values, data.observed, start, predicted, seasonal_period=season_period)
+        training_fit.pop('trace')
+        holdout = {
+            'status': 'completed', 'training_steps': start, 'training_observed': training_fit['n_observed'],
+            'n_observed': count, 'n_missing': 0, 'origin_time': _time_label(data.time[start - 1]),
+            'training_parameters': training_parameters, 'training_fit': training_fit,
+            'training_estimation': training_estimation, 'forecast': predicted, 'metrics': metrics,
+        }
+    parameters, fit, forecast, estimation = _joint_fit(library, data.values, data.time, season_period, data.future, critical)
+    return {
+        'schema_version': 1, 'model': 'holt_winters_additive', 'engine': engine,
+        'parameters': parameters, 'fit': fit, 'forecast': forecast, 'holdout': holdout, 'estimation': estimation,
+        'policy': {
+            'time_col': time_col, 'outcome': outcome, 'cadence': data.cadence, 'season_period': season_period,
+            'confidence_level': level, 'initialization': 'two_complete_cycles',
+            'smoothing_parameterization': 'traditional_holt_winters_weights',
+            'variance_estimation': 'centered_training_innovation_sample_variance',
+            'forecast_interval': 'gaussian_conditional_on_fitted_parameters', 'missing': 'reject',
+            'holdout_method': 'training_prefix_fit_fixed_origin', 'holdout_baseline': 'last_observed_training_seasonal_phase',
+        },
     }

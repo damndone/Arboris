@@ -5,6 +5,9 @@ use super::{INVALID_INPUT, NUMERIC_FAILURE};
 #[path = "var_diagnostics.rs"]
 mod diagnostics;
 
+#[path = "johansen.rs"]
+mod johansen;
+
 #[path = "vecm.rs"]
 mod vecm;
 

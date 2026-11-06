@@ -105,6 +105,17 @@ _PREDICTOR_BINDINGS = {
     "time_col": _column("Time (optional)"),
 }
 _HOLDOUT_FRACTION = {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, "default": 0.2}
+_FOREST_OPTIONS = {
+    "n_trees": {"type": "integer", "minimum": 1, "maximum": 32, "default": 16, "title": "Number of trees"},
+    "max_depth": {"type": "integer", "minimum": 1, "maximum": 10, "default": 4, "title": "Maximum tree depth"},
+    "min_samples_leaf": {"type": "integer", "minimum": 1, "maximum": 100_000, "default": 2,
+                         "title": "Minimum training rows per leaf"},
+    "max_features": {"type": "integer", "minimum": 0, "maximum": 64, "default": 0,
+                     "title": "Predictors per split (0 uses square root)"},
+    "seed": {"type": "integer", "minimum": 0, "maximum": 4_294_967_295, "default": 0,
+             "title": "Reproducible seed"},
+    "holdout_fraction": _HOLDOUT_FRACTION,
+}
 _PREDICTION_ASSUMPTIONS = (
     "The training prefix supplies all scaling and fit parameters. The test suffix supplies evaluation only.",
     "Specify time to evaluate a chronological split. An omitted time column uses the persisted row order.",
@@ -248,6 +259,19 @@ NATIVE_RESEARCH_OPERATIONS = {
             "Forecasts are in levels with marginal Gaussian intervals conditional on the fit. Holdout forecasts use a fixed training origin.",
         ),
     ),
+    "time_series.johansen_rank": NativeResearchOperation(
+        kind="pack", label="Johansen rank diagnostics (Rust)", module="time_series", adapter="johansen",
+        runner="run_johansen_rank",
+        bindings={"time_col": _column("Time"), "series_columns": _columns("Observed level series", 4, minimum=3)},
+        options={"difference_lags": {"type": "integer", "minimum": 1, "maximum": 4, "default": 1,
+                                    "title": "Lagged differences"}},
+        summary="Compute Johansen trace and maximum-eigenvalue statistics for each candidate rank.",
+        assumptions=(
+            "Three or four complete level series on a regular grid; constant restricted to the cointegrating space.",
+            "The levels VAR order is one greater than the selected number of lagged differences.",
+            "The result contains uncalibrated statistics. It supplies no critical values, p-values or selected rank.",
+        ),
+    ),
     "time_series.varma11_fixed_ma": NativeResearchOperation(
         kind="pack", label="VARMA(1,1) with fixed MA (Rust)", module="time_series", adapter="varma",
         runner="run_varma11_fixed_ma",
@@ -319,6 +343,19 @@ NATIVE_RESEARCH_OPERATIONS = {
         assumptions=(*_HOLT_WINTERS_ASSUMPTIONS,
                      "Alpha minimizes training SSE over 0.05 through 1.00 in increments of 0.05; beta and gamma are fixed.",
                      "Future forecasts update states with the observed suffix at the selected alpha, without retuning it."),
+    ),
+    "time_series.holt_winters_fit_joint": NativeResearchOperation(
+        kind="pack", label="Holt-Winters joint fit (Rust)", module="time_series", adapter="time_series_ets",
+        runner="run_holt_winters_fit_joint", bindings=_TIME_BINDINGS,
+        summary="Jointly fit the level, trend and seasonal smoothing coefficients for an additive seasonal forecast.",
+        options={"season_period": {"type": "integer", "minimum": 2, "maximum": 24, "title": "Season length"},
+                 **_FORECAST_OPTIONS},
+        assumptions=(
+            "Complete regular observations. The first two cycles initialize the level, trend and seasonality.",
+            "The fit jointly minimizes training one-step squared errors. Unidentified or boundary fits are refused.",
+            "Gaussian prediction intervals condition on the fitted state and smoothing parameters.",
+            "An optional holdout is forecast from a separate training-prefix fit and compared with the seasonal baseline.",
+        ),
     ),
     "time_series.ets_trend": NativeResearchOperation(
         kind="pack", label="Additive ETS trend (Rust)", module="time_series", adapter="ets_trend", runner="run_ets_trend",
@@ -522,21 +559,24 @@ NATIVE_RESEARCH_OPERATIONS = {
         bindings={**_PREDICTOR_BINDINGS, "outcome": _column("Numeric outcome"), "predictors": _columns("Predictors", 64)},
         optional_bindings=("time_col",),
         summary="Fit a seeded C++ regression forest and compare held-out predictions with the training mean.",
-        options={
-            "n_trees": {"type": "integer", "minimum": 1, "maximum": 32, "default": 16, "title": "Number of trees"},
-            "max_depth": {"type": "integer", "minimum": 1, "maximum": 10, "default": 4, "title": "Maximum tree depth"},
-            "min_samples_leaf": {"type": "integer", "minimum": 1, "maximum": 100_000, "default": 2,
-                                 "title": "Minimum training rows per leaf"},
-            "max_features": {"type": "integer", "minimum": 0, "maximum": 64, "default": 0,
-                             "title": "Predictors per split (0 uses square root)"},
-            "seed": {"type": "integer", "minimum": 0, "maximum": 4_294_967_295, "default": 0,
-                     "title": "Reproducible seed"},
-            "holdout_fraction": _HOLDOUT_FRACTION,
-        },
+        options=_FOREST_OPTIONS,
         assumptions=(*_PREDICTION_ASSUMPTIONS,
                      "Each tree uses a training bootstrap and independent predictor subsets at its splits.",
                      "Predictions average the training leaf means across trees. The comparison baseline uses the original training mean.",
                      "The held-out errors describe the reserved sample; intervals and out-of-bag metrics are outside this operation."),
+    ),
+    "prediction.native_random_forest_classification": NativeResearchOperation(
+        kind="prediction_model", label="Random forest classification with holdout", module="ridge",
+        adapter="random_forest_classification", runner="run_random_forest_classification",
+        bindings={**_PREDICTOR_BINDINGS, "outcome": _column("Binary outcome (0 or 1)"),
+                  "predictors": _columns("Predictors", 64)},
+        optional_bindings=("time_col",),
+        summary="Fit a seeded C++ binary classification forest and evaluate held-out probabilities.",
+        options=_FOREST_OPTIONS,
+        assumptions=(*_PREDICTION_ASSUMPTIONS,
+                     "Numeric labels are 0 or 1, and the training prefix must contain both classes.",
+                     "Trees use training bootstraps and predictor subsets per split. The forest averages smoothed leaf probabilities.",
+                     "Holdout scores use the training prevalence as a baseline. ROC AUC requires both holdout classes."),
     ),
     "quant.rolling_risk": NativeResearchOperation(
         kind="pack", label="Rolling asset risk", module="quant_replay", runner="run_rolling_risk",

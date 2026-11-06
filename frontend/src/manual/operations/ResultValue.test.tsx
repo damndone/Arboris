@@ -42,6 +42,49 @@ it("loads and switches individual saved regression trees on demand", () => {
   expect(screen.queryByRole("cell", { name: "4.125" })).toBeNull();
 });
 
+it("compares held-out probabilities and inspects a saved classification tree", () => {
+  render(<ResultValue value={{
+    result: { operation_id: "prediction.native_random_forest_classification", metrics: { log_loss: 0.53 },
+      prevalence_baseline: { probability: 0.5, log_loss: 0.69 },
+      split: { train_rows: 8, test_rows: 4 }, model_structure: { tree_count: 2 } },
+    local_detail: { prediction_basis: { kind: "random_forest_classification", predictor_order: ["x"],
+      trees: [0.125, 0.875].map(probability => ({
+        nodes: [{ node_id: 0, feature_index: -1, training_rows: 8, probability }],
+      })) } },
+  }} />);
+  expect(screen.getByText("Training-prevalence baseline")).toBeVisible();
+  const details = screen.getByText("Inspect individual trees").parentElement as HTMLDetailsElement;
+  details.open = true;
+  fireEvent(details, new Event("toggle"));
+  fireEvent.change(screen.getByRole("combobox", { name: "Saved tree" }), { target: { value: "1" } });
+  expect(screen.getByRole("columnheader", { name: "Smoothed probability" })).toBeVisible();
+  expect(screen.getByRole("cell", { name: "0.875" })).toBeVisible();
+});
+
+it("shows Johansen hypotheses by rank with the interpretation boundary", () => {
+  render(<ResultValue value={{
+    result: { operation_id: "time_series.johansen_rank", n_effective: 78,
+      ranks: [0, 1, 2], canonical_eigenvalues: [0.4, 0.2, 0.1],
+      trace_statistics: [45.4, 16.9, 5.9], max_eigenvalue_statistics: [28.5, 11, 5.9],
+      policy: { series_columns: ["a", "b", "c"], difference_lags: 1 } },
+  }} />);
+  expect(screen.getByRole("columnheader", { name: "Trace statistic" })).toBeVisible();
+  expect(screen.getByRole("cell", { name: "45.4" })).toBeVisible();
+  expect(screen.getByText(/Critical values and rank selection/)).toBeVisible();
+});
+
+it("shows jointly fitted smoothing and the held-out comparison", () => {
+  render(<ResultValue value={{
+    result: { operation_id: "time_series.holt_winters_fit_joint", parameters: { alpha: 0.25, beta: 0.12, gamma: 0.42 },
+      fit: { n_observed: 160 }, forecast: { steps: 2 }, estimation: { method: "joint_conditional_training_sse" },
+      policy: { season_period: 4, confidence_level: 0.99 },
+      holdout: { training_steps: 152, metrics: { rmse: 1.2, mae: 1.0, naive_rmse: 2.3, naive_mae: 2.0 } } },
+  }} />);
+  expect(screen.getByText("Jointly fitted additive Holt-Winters")).toBeVisible();
+  expect(screen.getByText("Seasonal smoothing (gamma)")).toBeVisible();
+  expect(screen.getByRole("cell", { name: "Seasonal naive" })).toBeVisible();
+});
+
 it("puts the result before its provenance and tabulates rows with one level of nesting", () => {
   const saved = {
     schema_version: "v1",

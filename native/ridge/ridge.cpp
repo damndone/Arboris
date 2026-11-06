@@ -247,6 +247,7 @@ PyObject* fit(PyObject*, PyObject* args) {
 #include "cart.hpp"
 #include "cart_regression.hpp"
 #include "random_forest.hpp"
+#include "random_forest_classification.hpp"
 
 PyMethodDef methods[] = {
     {"fit", fit, METH_VARARGS, "Fit dense Ridge and return native binary64 slopes followed by the intercept."},
@@ -258,6 +259,8 @@ PyMethodDef methods[] = {
     {"predict_cart_regression", cart_regression::predict, METH_VARARGS, "Score a validated CART regression tree."},
     {"fit_random_forest_regression", random_forest::fit, METH_VARARGS, "Fit a bounded bootstrap regression forest."},
     {"predict_random_forest_regression", random_forest::predict, METH_VARARGS, "Score a validated regression forest."},
+    {"fit_random_forest_classification", random_forest_classification::fit, METH_VARARGS, "Fit a bounded bootstrap binary forest."},
+    {"predict_random_forest_classification", random_forest_classification::predict, METH_VARARGS, "Score binary probabilities with a validated forest."},
     {nullptr, nullptr, 0, nullptr},
 };
 PyModuleDef module_def = {PyModuleDef_HEAD_INIT, "_ridge", nullptr, -1, methods,

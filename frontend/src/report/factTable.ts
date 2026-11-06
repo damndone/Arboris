@@ -129,8 +129,9 @@ function artifactPayload(value: unknown): Record<string, unknown> {
 function valueAt(root: Record<string, unknown>, path: string[]): unknown {
   let value: unknown = root;
   for (const key of path) {
-    if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-    value = (value as Record<string, unknown>)[key];
+    if (!value || typeof value !== "object") return undefined;
+    value = Array.isArray(value) ? (/^(0|[1-9]\d*)$/.test(key) ? value[Number(key)] : undefined)
+      : (value as Record<string, unknown>)[key];
   }
   return value;
 }
@@ -217,6 +218,11 @@ const NATIVE_REPORT_FIELDS = new Map<string, {
       ["mean_baseline:rmse", "Training-mean baseline RMSE"], ["split:test_rows", "Holdout rows"],
       ["model_structure:tree_count", "Trees"], ["options:max_features", "Predictors per split"], ["options:seed", "Seed"]],
   }],
+  ["prediction.native_random_forest_classification", {
+    label: "Random forest classification", qualifiers: HELD_OUT_QUALIFIERS,
+    fields: [...CLASSIFICATION_REPORT_FIELDS, ["model_structure:tree_count", "Trees"],
+      ["options:max_features", "Predictors per split"], ["options:seed", "Seed"]],
+  }],
   ["time_series.correlogram", {
     label: "Correlogram", qualifiers: { scope: "descriptive" },
     fields: [
@@ -230,6 +236,14 @@ const NATIVE_REPORT_FIELDS = new Map<string, {
     label: "Fixed-lag stationarity statistic", qualifiers: { evidence_scope: "statistic_only" },
     fields: [["statistic", "Diagnostic statistic"], ["null_hypothesis", "Null hypothesis"],
       ["method", "Diagnostic method"], ["n_effective", "Effective observations"], ["policy:lag", "Fixed lag"]],
+  }],
+  ["time_series.johansen_rank", {
+    label: "Johansen rank diagnostics", qualifiers: { evidence_scope: "statistics_only", rank_criterion: "uncalibrated" },
+    fields: [["n_effective", "Fitted periods"], ["policy:difference_lags", "Lagged differences"],
+      ...[0, 1, 2, 3].flatMap(rank => [
+        [`trace_statistics:${rank}`, `Trace statistic for rank at most ${rank}`] as const,
+        [`max_eigenvalue_statistics:${rank}`, `Maximum-eigenvalue statistic for rank ${rank}`] as const,
+      ])],
   }],
   ["time_series.native_arima", {
     label: "ARIMA forecast", fields: LOCAL_LEVEL_REPORT_FIELDS, qualifiers: { interval: "conditional_prediction" },
@@ -293,6 +307,12 @@ const NATIVE_REPORT_FIELDS = new Map<string, {
   ["time_series.holt_winters_fit_alpha", {
     label: "Holt-Winters with holdout", qualifiers: { interval: "conditional_prediction" },
     fields: [...LOCAL_LEVEL_REPORT_FIELDS, ["parameters:alpha", "Training-selected alpha"], ["estimation:training_steps", "Training periods"]],
+  }],
+  ["time_series.holt_winters_fit_joint", {
+    label: "Joint additive Holt-Winters", qualifiers: { interval: "conditional_prediction", smoothing: "jointly_estimated" },
+    fields: [...LOCAL_LEVEL_REPORT_FIELDS, ["parameters:alpha", "Level smoothing (alpha)"],
+      ["parameters:beta", "Trend smoothing (beta)"], ["parameters:gamma", "Seasonal smoothing (gamma)"],
+      ["holdout:metrics:naive_rmse", "Seasonal naive holdout RMSE"], ["holdout:training_steps", "Holdout training periods"]],
   }],
   ["time_series.ets_trend", {
     label: "Additive ETS trend", qualifiers: { interval: "conditional_prediction", smoothing: "fixed" },

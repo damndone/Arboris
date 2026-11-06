@@ -49,7 +49,9 @@ Every executed step is recorded in `workbench/analysis_ledger.jsonl` under one c
 | `time_series.figarch_fixed` | `model` |
 | `time_series.holt_winters_additive` | `model` |
 | `time_series.holt_winters_fit_alpha` | `model` |
+| `time_series.holt_winters_fit_joint` | `model` |
 | `time_series.irf` | `model` |
+| `time_series.johansen_rank` | `descriptive` |
 | `time_series.local_level` | `model` |
 | `time_series.local_level_fit` | `model` |
 | `time_series.markov_switching` | `model` |

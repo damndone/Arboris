@@ -25,6 +25,7 @@ def bind_time_series_symbols(library):
         'arboris_sarima_fit': [DOUBLE, *([SIZE] * 8), _INT, SIZE, *_FIT_OUTPUTS],
         'arboris_arimax_fit': [DOUBLE, SIZE, DOUBLE, SIZE, DOUBLE, SIZE, *([SIZE] * 4), _INT, SIZE, *_FIT_OUTPUTS],
         'arboris_sarimax_fit': [DOUBLE, SIZE, DOUBLE, SIZE, DOUBLE, SIZE, *([SIZE] * 8), _INT, SIZE, *_FIT_OUTPUTS],
+        'arboris_holt_winters_fit_joint': [DOUBLE, SIZE, SIZE, SIZE, DOUBLE, SIZE, _INDEX, CHECKPOINT],
         'arboris_holt_winters_additive': [
             DOUBLE, SIZE, SIZE, SIZE, *([_SCALAR] * 3), DOUBLE, SIZE, _INDEX, CHECKPOINT,
         ],
@@ -43,6 +44,7 @@ def bind_time_series_symbols(library):
             DOUBLE, SIZE, SIZE, SIZE, _INT, SIZE, SIZE, ctypes.c_uint32, DOUBLE, SIZE, _INDEX, CHECKPOINT,
         ],
         'arboris_var_irf': [DOUBLE, SIZE, SIZE, SIZE, _INT, SIZE, _SCALAR, DOUBLE, SIZE, _INDEX, CHECKPOINT],
+        'arboris_johansen_rank': [DOUBLE, SIZE, SIZE, SIZE, SIZE, DOUBLE, SIZE, _INDEX, CHECKPOINT],
         'arboris_vecm_rank1': [DOUBLE, SIZE, SIZE, SIZE, SIZE, SIZE, DOUBLE, SIZE, _INDEX, CHECKPOINT],
         'arboris_egarch_fit': [DOUBLE, SIZE, SIZE, SIZE, DOUBLE, SIZE, DOUBLE, SIZE, _INDEX, CHECKPOINT],
         'arboris_markov_switching_fit': [DOUBLE, SIZE, SIZE, SIZE, *_FIT_OUTPUTS],

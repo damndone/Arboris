@@ -796,6 +796,16 @@ Fit native L2-penalized binary probabilities and evaluate them against the train
 | `column_bindings` | yes | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
+## `prediction.native_random_forest_classification`
+
+Fit a seeded C++ binary classification forest and evaluate held-out probabilities.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
 ## `prediction.native_random_forest_regression`
 
 Fit a seeded C++ regression forest and compare held-out predictions with the training mean.
@@ -1333,6 +1343,16 @@ Select additive Holt-Winters level smoothing on the training prefix, then score 
 | `column_bindings` | yes | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
+## `time_series.holt_winters_fit_joint`
+
+Jointly fit the level, trend and seasonal smoothing coefficients for an additive seasonal forecast.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
 ## `time_series.irf`
 
 Time series method (typed adapter).
@@ -1342,6 +1362,16 @@ Time series method (typed adapter).
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method; each is checked against the method's contract. |
+
+## `time_series.johansen_rank`
+
+Compute Johansen trace and maximum-eigenvalue statistics for each candidate rank.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `time_series.kpss`
 

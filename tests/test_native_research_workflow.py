@@ -53,6 +53,9 @@ CASES = {
         {"time_col": "t", "series_columns": ["a", "b"]},
         {"difference_lags": 2, "forecast_periods": 5, "holdout_periods": 7},
     ),
+    "time_series.johansen_rank": (
+        {"time_col": "t", "series_columns": ["a", "b", "c"]}, {"difference_lags": 1},
+    ),
     "time_series.varma11_fixed_ma": (
         {"time_col": "t", "series_columns": ["a", "b"]},
         {"ma_coefficient": 0.4, "forecast_periods": 5, "holdout_periods": 7, "irf_periods": 5},
@@ -72,6 +75,10 @@ CASES = {
     "time_series.holt_winters_fit_alpha": (
         {"time_col": "t", "outcome": "y"},
         {"season_period": 3, "beta": 0.2, "gamma": 0.15, "forecast_periods": 4, "holdout_periods": 3},
+    ),
+    "time_series.holt_winters_fit_joint": (
+        {"time_col": "t", "outcome": "y"},
+        {"season_period": 4, "forecast_periods": 2, "holdout_periods": 8, "confidence_level": 0.99},
     ),
     "time_series.ets_trend": (
         {"time_col": "t", "outcome": "y"},
@@ -131,6 +138,10 @@ CASES = {
         {"outcome": "y", "predictors": ["x", "z"], "time_col": "t"},
         {"n_trees": 5, "max_depth": 3, "min_samples_leaf": 2, "max_features": 1, "seed": 731, "holdout_fraction": 0.2},
     ),
+    "prediction.native_random_forest_classification": (
+        {"outcome": "binary", "predictors": ["x", "z"], "time_col": "t"},
+        {"n_trees": 9, "max_depth": 3, "min_samples_leaf": 2, "max_features": 1, "seed": 731, "holdout_fraction": 1 / 3},
+    ),
     "quant.replay": (
         {"signal_time_col": "signal", "execution_time_col": "start", "end_time_col": "end",
          "return_columns": ["ret"], "weight_columns": ["weight"]},
@@ -167,11 +178,13 @@ CASES = {
     ("time_series.native_sarimax", "time_series"),
     ("time_series.native_var", "time_series"),
     ("time_series.native_vecm", "time_series"),
+    ("time_series.johansen_rank", "time_series"),
     ("time_series.varma11_fixed_ma", "time_series"),
     ("time_series.markov_switching", "time_series"),
     ("time_series.native_arfima", "time_series"),
     ("time_series.holt_winters_additive", "time_series"),
     ("time_series.holt_winters_fit_alpha", "time_series"),
+    ("time_series.holt_winters_fit_joint", "time_series"),
     ("time_series.ets_trend", "time_series"),
     ("time_series.ets_trend_estimate", "time_series"),
     ("time_series.native_volatility", "time_series"),
@@ -186,14 +199,15 @@ CASES = {
     ("prediction.native_cart", "ridge"),
     ("prediction.native_cart_regression", "ridge"),
     ("prediction.native_random_forest_regression", "ridge"),
+    ("prediction.native_random_forest_classification", "ridge"),
     ("quant.replay", "quant_replay"),
     ("quant.replay_tail_risk", "quant_replay"),
     ("quant.rolling_risk", "quant_replay"),
     ("quant.min_variance", "quant_replay"),
     ("quant.min_variance_walk_forward", "quant_replay"),
-], ids=["correlogram", "stationarity", "arima", "arima_residual", "sarima", "arimax", "sarimax", "var", "vecm", "varma", "markov", "arfima",
-        "holt_winters", "holt_winters_fit", "ets_trend", "estimated_ets", "volatility", "egarch", "igarch", "figarch",
-        "local_level", "local_level_fit", "ridge", "elastic_net", "logistic", "cart", "cart_regression", "random_forest",
+], ids=["correlogram", "stationarity", "arima", "arima_residual", "sarima", "arimax", "sarimax", "var", "vecm", "johansen", "varma", "markov", "arfima",
+        "holt_winters", "holt_winters_fit", "holt_winters_joint", "ets_trend", "estimated_ets", "volatility", "egarch", "igarch", "figarch",
+        "local_level", "local_level_fit", "ridge", "elastic_net", "logistic", "cart", "cart_regression", "random_forest", "classification_forest",
         "quant_replay", "tail_risk", "rolling_risk", "minimum_variance", "walk_forward"])
 def native_case(request):
     operation_id, module = request.param
@@ -222,9 +236,19 @@ def native_case(request):
             "t": range(10), "x": [0, 1, 2, 3, 4, 5, 6, 7, 1.5, 6.5], "z": [0, 1] * 5,
             "y": [0, 0, 1, 1, 8, 8, 9, 9, 3, 7],
         })
+    elif operation_id == "prediction.native_random_forest_classification":
+        frame = pd.DataFrame({
+            "t": range(12), "x": [*range(8), 0.5, 2.5, 4.5, 6.5], "z": [0, 1] * 6,
+            "binary": [0, 0, 1, 1, 1, 1, 0, 0, 0, 1, 1, 0],
+        })
     elif operation_id == "time_series.native_sarima":
         values = [10., 20., 30., 40., 12., 17., 31., 38., 13., 20., 32., 39., 14.]
         frame = pd.DataFrame({"t": range(len(values)), "y": values})
+    elif operation_id == "time_series.holt_winters_fit_joint":
+        from tests.test_native_holt_winters_joint import portable_simulation
+
+        values = portable_simulation()
+        frame = pd.DataFrame({"t": np.arange(1, len(values) + 1), "y": values})
     elif operation_id.startswith("time_series.holt_winters_"):
         frame["y"] += 0.15 * np.sin(0.7 * frame["t"])
     elif operation_id in {"time_series.native_arimax", "time_series.native_sarimax", "time_series.native_var"}:
@@ -236,6 +260,9 @@ def native_case(request):
 
         values = fixture(547)
         frame = pd.DataFrame({"t": np.arange(len(values)), "a": values[:, 0], "b": values[:, 1]})
+    elif operation_id == "time_series.johansen_rank":
+        levels = np.random.default_rng(382).normal(size=(80, 3)).cumsum(axis=0)
+        frame = pd.DataFrame(levels, columns=["a", "b", "c"]).assign(t=np.arange(80))
     elif operation_id == "time_series.varma11_fixed_ma":
         from tests.varma11_fixed_ma_reference import fixture
 
@@ -528,6 +555,23 @@ def test_manual_confirmation_publishes_an_exact_download_and_agent_readable_line
         assert saved["local_detail"]["holdout_forecast"]["time"] == [9, 10, 11]
         assert len(saved["local_detail"]["alpha_grid_sse"]) == 20
         assert saved["result"]["parameters"]["alpha"] == (np.argmin(saved["local_detail"]["alpha_grid_sse"]) + 1) / 20
+    if operation_id == "time_series.holt_winters_fit_joint":
+        result = saved["result"]
+        assert result["policy"]["confidence_level"] == 0.99
+        assert set(result["parameters"]) == {"alpha", "beta", "gamma"}
+        assert result["estimation"]["training_steps"] == 160
+        assert result["holdout"]["training_steps"] == 152
+        assert result["holdout"]["training_parameters"] != result["parameters"]
+        assert "trace" not in result["fit"] and "trace" not in result["holdout"]["training_fit"]
+        assert saved["local_detail"]["holdout_forecast"]["time"] == list(range(153, 161))
+    if operation_id == "time_series.johansen_rank":
+        result = saved["result"]
+        assert result["ranks"] == [0, 1, 2]
+        assert result["n_effective"] == 78
+        assert result["rank_criterion"] == "uncalibrated"
+        assert "p_value" not in result and "selected_rank" not in result
+        assert result["trace_statistics"][0] == pytest.approx(sum(result["max_eigenvalue_statistics"]))
+        assert saved["local_detail"]["sample"] == {"start_time": "2", "end_time": "79"}
     if operation_id == "time_series.ets_trend":
         assert saved["result"]["model_name"] == "ETS(A,Ad,N)"
         assert saved["result"]["policy"]["smoothing_parameters"] == "fixed_innovations_coefficients"
@@ -591,6 +635,15 @@ def test_manual_confirmation_publishes_an_exact_download_and_agent_readable_line
         assert result["metrics"]["mse"] == pytest.approx(0.3044444444444439, abs=1e-14)
         assert result["mean_baseline"]["mse"] == pytest.approx(4.25, abs=1e-14)
         assert "trees" not in result
+    if operation_id == "prediction.native_random_forest_classification":
+        result = saved["result"]
+        basis = saved["local_detail"]["prediction_basis"]
+        assert basis["kind"] == "random_forest_classification"
+        assert len(basis["trees"]) == result["model_structure"]["tree_count"] == 9
+        assert result["split"]["train_rows"] == 8 and result["split"]["test_rows"] == 4
+        assert result["metrics"]["log_loss"] == pytest.approx(0.5305614831166794, abs=1e-14)
+        assert result["prevalence_baseline"]["log_loss"] == pytest.approx(0.6931471805599453, abs=1e-14)
+        assert "trees" not in result
     if operation_id == "quant.replay_tail_risk":
         assert saved["local_detail"]["tail_window"]["as_of_end_time"] == "9"
         assert saved["result"]["inputs"]["end_period"] == 9
@@ -635,6 +688,13 @@ def test_manual_confirmation_publishes_an_exact_download_and_agent_readable_line
     assert [item["artifact_id"] for item in evidence] == [artifact_id]
     assert evidence[0]["result"]["operation_id"] == operation_id
     assert "local_detail" not in json.dumps(evidence)
+    if operation_id in {"time_series.johansen_rank", "time_series.holt_winters_fit_joint",
+                        "prediction.native_random_forest_classification"}:
+        from workbench.agent.research_review import _computed_summary
+
+        review, complete = _computed_summary(saved)
+        assert complete, review
+        assert "local_detail" not in json.dumps(review)
 
     artifact_path = run / graph.nodes[node_id].payload_ref
     index_path = run / "artifacts_index.json"
@@ -765,6 +825,15 @@ def test_offline_agent_executes_the_same_native_operation_and_only_receives_aggr
     assert result["result"]["n_rows"] == len(frame)
     if operation_id == "time_series.correlogram":
         assert result["result"]["metrics"]["at_max_lag"]["lag"] == spec["options"]["max_lag"]
+    if operation_id == "time_series.johansen_rank":
+        assert result["result"]["rank_criterion"] == "uncalibrated"
+        assert len(result["result"]["max_eigenvalue_statistics"]) == 3
+        assert "sample" not in result["result"]
+    if operation_id == "time_series.holt_winters_fit_joint":
+        assert set(result["result"]["parameters"]) == {"alpha", "beta", "gamma"}
+        assert "trace" not in result["result"]["fit"]
+    if operation_id == "prediction.native_random_forest_classification":
+        assert result["result"]["metrics"]["log_loss"] == pytest.approx(0.5305614831166794)
     assert "local_detail" not in json.dumps(record.outputs)
     assert "prediction_basis" not in json.dumps(record.outputs)
     assert all("local_detail" not in json.dumps(request.messages) for request in requests)

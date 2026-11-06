@@ -47,14 +47,7 @@ struct CenteredScale {
     }
 };
 
-struct AllFeatures {
-    std::size_t operator()(std::size_t columns, std::size_t* selected) const {
-        for (std::size_t i = 0; i < columns; ++i) {
-            selected[i] = i;
-        }
-        return columns;
-    }
-};
+using cart::AllFeatures;
 
 struct Moments {
     double mean;

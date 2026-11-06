@@ -102,6 +102,23 @@ Status average(std::size_t size, Value at_index, double& result, Checkpoint* che
     return scale.raw_mean(total.value(), size, result) ? Status::ok : Status::numerical;
 }
 
+bool read_specification(const char* packed, std::size_t columns, Specification& spec) {
+    const auto in = [&](std::size_t index, std::size_t low, std::size_t high) {
+        return cart::integer_in(at(packed, index), low, high);
+    };
+    if (!in(0, 1, max_trees) || !in(1, 2, cart::max_rows) || !in(2, 1, cart::max_depth)
+        || !in(3, 1, static_cast<std::size_t>(at(packed, 1))) || !in(4, 1, columns)
+        || !in(5, 0, max_seed) || !in(6, columns, columns)) {
+        return false;
+    }
+    spec = {
+        static_cast<std::size_t>(at(packed, 0)), static_cast<std::size_t>(at(packed, 1)),
+        static_cast<std::size_t>(at(packed, 2)), static_cast<std::size_t>(at(packed, 3)),
+        static_cast<std::size_t>(at(packed, 4)), static_cast<std::uint32_t>(at(packed, 5)),
+    };
+    return within_budget(spec, columns);
+}
+
 struct TreeSlice {
     const char* table;
     std::size_t size;
@@ -117,27 +134,18 @@ struct Forest {
             || length > header_width + max_trees + node_budget * cart_regression::stride) {
             return Status::invalid_tree;
         }
-        const auto in = [&](std::size_t index, std::size_t low, std::size_t high) {
-            return cart::integer_in(at(packed, index), low, high);
-        };
-        if (!in(0, 1, max_trees) || !in(1, 2, cart::max_rows) || !in(2, 1, cart::max_depth)
-            || !in(3, 1, static_cast<std::size_t>(at(packed, 1))) || !in(4, 1, columns) || !in(5, 0, max_seed)
-            || !in(6, columns, columns) || !std::isfinite(at(packed, 7))) {
+        Specification spec{};
+        if (!read_specification(packed, columns, spec) || !std::isfinite(at(packed, 7))) {
             return Status::invalid_tree;
         }
-        const Specification spec{
-            static_cast<std::size_t>(at(packed, 0)), static_cast<std::size_t>(at(packed, 1)),
-            static_cast<std::size_t>(at(packed, 2)), static_cast<std::size_t>(at(packed, 3)),
-            static_cast<std::size_t>(at(packed, 4)), static_cast<std::uint32_t>(at(packed, 5)),
-        };
         size = spec.trees;
         std::size_t offset = header_width + size;
-        if (offset > length || !within_budget(spec, columns)) {
+        if (offset > length) {
             return Status::invalid_tree;
         }
         std::size_t total_nodes = 0;
         for (std::size_t i = 0; i < size; ++i) {
-            if (!in(header_width + i, 1, per_tree_nodes(spec))) {
+            if (!cart::integer_in(at(packed, header_width + i), 1, per_tree_nodes(spec))) {
                 return Status::invalid_tree;
             }
             const auto nodes = static_cast<std::size_t>(at(packed, header_width + i));
@@ -201,16 +209,24 @@ PyObject* raise_failure(Status status) {
     return nullptr;
 }
 
-PyObject* fit(PyObject*, PyObject* args) {
+struct TrainingArguments {
+    const char* design;
+    const char* outcome;
+    PyObject* callback;
+    Specification spec;
+    std::size_t columns;
+};
+
+bool training_arguments(PyObject* args, const char* signature, const char* prefix, TrainingArguments& result) {
     PyObject* design;
     PyObject* outcome;
     PyObject* seed_arg;
     PyObject* callback = Py_None;
     Py_ssize_t rows, columns, trees, depth, minimum_leaf, features;
-    if (!PyArg_ParseTuple(args, "O!O!nnnnnnO|O:fit_random_forest_regression",
+    if (!PyArg_ParseTuple(args, signature,
                           &PyBytes_Type, &design, &PyBytes_Type, &outcome, &rows, &columns, &trees, &depth,
                           &minimum_leaf, &features, &seed_arg, &callback)) {
-        return nullptr;
+        return false;
     }
     const auto seed = PyLong_CheckExact(seed_arg) ? PyLong_AsUnsignedLongLong(seed_arg) : UINT64_MAX;
     bool boolean_option = false;
@@ -220,8 +236,8 @@ PyObject* fit(PyObject*, PyObject* args) {
     if (rows < 2 || columns < 1 || trees < 1 || depth < 1 || minimum_leaf < 1 || minimum_leaf > rows
         || features < 1 || features > columns || boolean_option || seed > max_seed || PyErr_Occurred()) {
         PyErr_Clear();
-        PyErr_SetString(PyExc_ValueError, "RANDOM_FOREST_INVALID_OPTIONS: shape, seed, or forest options are invalid");
-        return nullptr;
+        PyErr_Format(PyExc_ValueError, "%s_INVALID_OPTIONS: shape, seed, or forest options are invalid", prefix);
+        return false;
     }
     const Specification spec{
         static_cast<std::size_t>(trees), static_cast<std::size_t>(rows), static_cast<std::size_t>(depth),
@@ -229,21 +245,32 @@ PyObject* fit(PyObject*, PyObject* args) {
     };
     const auto width = static_cast<std::size_t>(columns);
     if (!within_budget(spec, width)) {
-        PyErr_SetString(PyExc_ValueError, "RANDOM_FOREST_WORK_LIMIT: the requested forest exceeds the native work budget");
-        return nullptr;
+        PyErr_Format(PyExc_ValueError, "%s_WORK_LIMIT: the requested forest exceeds the native work budget", prefix);
+        return false;
     }
     if (PyBytes_GET_SIZE(design) != static_cast<Py_ssize_t>(spec.rows * width * sizeof(double))
         || PyBytes_GET_SIZE(outcome) != static_cast<Py_ssize_t>(spec.rows * sizeof(double))) {
-        PyErr_SetString(PyExc_ValueError, "RANDOM_FOREST_INVALID_DATA: buffers do not match the declared training shape");
-        return nullptr;
+        PyErr_Format(PyExc_ValueError, "%s_INVALID_DATA: buffers do not match the declared training shape", prefix);
+        return false;
     }
     if (callback != Py_None && !PyCallable_Check(callback)) {
         PyErr_SetString(PyExc_TypeError, "Random forest checkpoint must be callable");
+        return false;
+    }
+    result = {PyBytes_AS_STRING(design), PyBytes_AS_STRING(outcome), callback, spec, width};
+    return true;
+}
+
+PyObject* fit(PyObject*, PyObject* args) {
+    TrainingArguments input{};
+    if (!training_arguments(args, "O!O!nnnnnnO|O:fit_random_forest_regression", "RANDOM_FOREST", input)) {
         return nullptr;
     }
+    const auto spec = input.spec;
+    const auto width = input.columns;
     try {
-        const char* x = PyBytes_AS_STRING(design);
-        const char* y = PyBytes_AS_STRING(outcome);
+        const char* x = input.design;
+        const char* y = input.outcome;
         std::vector<Node> nodes;
         nodes.reserve(std::min(node_budget, spec.trees * per_tree_nodes(spec)));
         std::array<double, max_trees> sizes{};
@@ -251,7 +278,7 @@ PyObject* fit(PyObject*, PyObject* args) {
         bool limit = false;
         double baseline = 0.0;
         {
-            Checkpoint checkpoint(callback);
+            Checkpoint checkpoint(input.callback);
             cart_regression::Trainer trainer{x, y, width, spec.depth, spec.minimum_leaf, checkpoint, {}, {}, {}, {}, {}};
             status = trainer.prepare(spec.rows);
             if (status == Status::ok) {
@@ -302,48 +329,64 @@ PyObject* fit(PyObject*, PyObject* args) {
     }
 }
 
-PyObject* predict(PyObject*, PyObject* args) {
+struct ScoringArguments {
+    const char* design;
+    const char* packed;
+    std::size_t rows;
+    std::size_t columns;
+    std::size_t bytes;
+    PyObject* callback;
+};
+
+bool scoring_arguments(PyObject* args, const char* signature, const char* prefix, ScoringArguments& result) {
     PyObject* design;
     PyObject* packed;
     PyObject* callback = Py_None;
     Py_ssize_t rows, columns;
-    if (!PyArg_ParseTuple(args, "O!nnO!|O:predict_random_forest_regression", &PyBytes_Type, &design, &rows, &columns,
+    if (!PyArg_ParseTuple(args, signature, &PyBytes_Type, &design, &rows, &columns,
                           &PyBytes_Type, &packed, &callback)) {
-        return nullptr;
+        return false;
     }
     if (rows < 1 || columns < 1) {
-        PyErr_SetString(PyExc_ValueError, "RANDOM_FOREST_INVALID_DATA: prediction shape must be positive");
-        return nullptr;
+        PyErr_Format(PyExc_ValueError, "%s_INVALID_DATA: prediction shape must be positive", prefix);
+        return false;
     }
     const auto count = static_cast<std::size_t>(rows), width = static_cast<std::size_t>(columns);
     if (!cart::valid_shape(count, width, 0)) {
-        PyErr_SetString(PyExc_ValueError, "RANDOM_FOREST_WORK_LIMIT: prediction exceeds the native shape limit");
-        return nullptr;
+        PyErr_Format(PyExc_ValueError, "%s_WORK_LIMIT: prediction exceeds the native shape limit", prefix);
+        return false;
     }
     if (PyBytes_GET_SIZE(design) != static_cast<Py_ssize_t>(count * width * sizeof(double))) {
-        PyErr_SetString(PyExc_ValueError, "RANDOM_FOREST_INVALID_DATA: prediction buffer does not match its declared shape");
-        return nullptr;
+        PyErr_Format(PyExc_ValueError, "%s_INVALID_DATA: prediction buffer does not match its declared shape", prefix);
+        return false;
     }
     if (callback != Py_None && !PyCallable_Check(callback)) {
         PyErr_SetString(PyExc_TypeError, "Random forest checkpoint must be callable");
+        return false;
+    }
+    result = {PyBytes_AS_STRING(design), PyBytes_AS_STRING(packed), count, width,
+              static_cast<std::size_t>(PyBytes_GET_SIZE(packed)), callback};
+    return true;
+}
+
+PyObject* predict(PyObject*, PyObject* args) {
+    ScoringArguments input{};
+    if (!scoring_arguments(args, "O!nnO!|O:predict_random_forest_regression", "RANDOM_FOREST", input)) {
         return nullptr;
     }
     try {
-        const char* x = PyBytes_AS_STRING(design);
-        const char* forest_bytes = PyBytes_AS_STRING(packed);
-        const auto size = static_cast<std::size_t>(PyBytes_GET_SIZE(packed));
-        std::vector<double> output(count);
+        std::vector<double> output(input.rows);
         Status status;
         {
-            Checkpoint checkpoint(callback);
+            Checkpoint checkpoint(input.callback);
             Forest forest{};
-            status = forest.read(forest_bytes, size, width, checkpoint);
+            status = forest.read(input.packed, input.bytes, input.columns, checkpoint);
             if (status == Status::ok) {
-                status = forest.score(x, width, output, checkpoint);
+                status = forest.score(input.design, input.columns, output, checkpoint);
             }
         }
         if (status == Status::ok) {
-            return PyBytes_FromStringAndSize(reinterpret_cast<const char*>(output.data()), rows * sizeof(double));
+            return PyBytes_FromStringAndSize(reinterpret_cast<const char*>(output.data()), input.rows * sizeof(double));
         }
         return raise_failure(status);
     } catch (const std::bad_alloc&) {

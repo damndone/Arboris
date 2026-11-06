@@ -107,13 +107,17 @@ def _computed_summary(payload):
             from .context_tools_support.summaries_public import _public_operation_artifact_result
 
             public, _ = _public_operation_artifact_result('workflow_capability_result', payload)
-            tree = operation_id in {'prediction.native_cart', 'prediction.native_cart_regression',
-                                    'prediction.native_random_forest_regression'}
+            classification_tree = operation_id in {'prediction.native_cart', 'prediction.native_random_forest_classification'}
+            tree = classification_tree or operation_id in {'prediction.native_cart_regression',
+                                                            'prediction.native_random_forest_regression'}
             required = {'operation_id', 'n_rows', 'assumptions'} | (
                 {'metrics', 'n_observations', 'engine', 'policy'} if operation_id == 'time_series.correlogram'
                 else {'method', 'statistic', 'statistic_name', 'null_hypothesis', 'evidence_scope', 'scientific_validity',
                       'n_effective', 'engine', 'policy'} if operation_id == 'time_series.stationarity_statistic'
-                else {'metrics', 'native_build', 'split', 'prevalence_baseline', 'model_structure'} if operation_id == 'prediction.native_cart'
+                else {'ranks', 'canonical_eigenvalues', 'trace_statistics', 'max_eigenvalue_statistics',
+                      'rank_criterion', 'evidence_scope', 'scientific_validity', 'n_effective', 'engine', 'policy'}
+                if operation_id == 'time_series.johansen_rank'
+                else {'metrics', 'native_build', 'split', 'prevalence_baseline', 'model_structure'} if classification_tree
                 else {'metrics', 'native_build', 'split', 'mean_baseline', 'model_structure'} if tree
                 else {'metrics', 'native_build', 'split', 'prevalence_baseline'} if operation_id == 'prediction.native_logistic'
                 else {'fit', 'forecast', 'engine'} if operation_id.startswith('time_series.')
