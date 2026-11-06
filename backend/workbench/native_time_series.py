@@ -28,6 +28,7 @@ MAX_HOLDOUT_PERIODS = 200
 MAX_TRACE_ROWS = 512
 MAX_CORRELOGRAM_LAG = 200
 MAX_ARIMA_ROWS = 20_000
+MAX_ARIMA_WHITENESS_LAG = 12
 MAX_SARIMA_ROWS = 2_000
 _MAX_SAFE_INTEGER = 2**53 - 1
 _MODULE = Path(__file__).resolve().parents[2] / 'native/time_series'
@@ -549,7 +550,32 @@ def _interval_forecast(forecasts, future, critical, model):
             'observation_variance': variances.tolist(), 'lower': lower.tolist(), 'upper': upper.tolist()}
 
 
-def _arima_fit(library, values, order, trend, future, critical, seasonal_order=None, regressors=None):
+def _arima_whiteness(output):
+    status, n, lag, fit_df, df, statistic = map(float, output)
+    reason = {
+        0: None,
+        1: 'TIME_SERIES_ARIMA_WHITENESS_GAPS',
+        2: 'TIME_SERIES_ARIMA_WHITENESS_NONPOSITIVE_DF',
+        3: 'TIME_SERIES_ARIMA_WHITENESS_INSUFFICIENT_INNOVATIONS',
+        4: 'TIME_SERIES_ARIMA_WHITENESS_CONSTANT_INNOVATIONS',
+    }.get(status, 'TIME_SERIES_ARIMA_WHITENESS_NUMERIC_FAILURE')
+    probability = None
+    if reason is None:
+        from scipy.stats import chi2
+        probability = float(chi2.sf(statistic, df))
+        if not math.isfinite(probability):
+            reason = 'TIME_SERIES_ARIMA_WHITENESS_NUMERIC_FAILURE'
+    return {
+        'method': 'ljung_box_demeaned_common_n', 'scope': 'full_fit_standardized_one_step_innovations',
+        'reference_distribution': 'asymptotic_chi_square', 'n_effective': int(n),
+        'lag': int(lag), 'fit_df': int(fit_df), 'df': int(df) if df > 0 else None,
+        'status': 'computed' if reason is None else 'unavailable', 'reason_code': reason,
+        'statistic': statistic if reason is None else None, 'p_value': probability if reason is None else None,
+    }
+
+
+def _arima_fit(library, values, order, trend, future, critical, seasonal_order=None, regressors=None,
+               whiteness_lag=None):
     p, d, q = order
     seasonal_ar, _, seasonal_ma, _ = seasonal_order or (0, 0, 0, 0)
     model = 'SARIMA' if seasonal_order is not None else 'ARIMA'
@@ -562,14 +588,24 @@ def _arima_fit(library, values, order, trend, future, critical, seasonal_order=N
     fit = np.empty(coefficient_end + len(names), dtype=np.float64)
     forecasts = np.empty((len(future), 2), dtype=np.float64)
     residuals = np.empty(26, dtype=np.float64)
+    whiteness = None
+    lag_args, diagnostic_args = (), ()
+    symbol = f'arboris_{model.lower()}_fit'
+    if whiteness_lag is not None:
+        if model != 'ARIMA':
+            raise TimeSeriesPackError('TIME_SERIES_INVALID_OPTION', 'whiteness_lag requires ordinary ARIMA')
+        symbol = 'arboris_arima_fit_with_whiteness'
+        whiteness = np.empty(6, dtype=np.float64)
+        lag_args = (whiteness_lag,)
+        diagnostic_args = (whiteness.ctypes.data_as(_DOUBLE), whiteness.size)
     error_index = _SIZE()
     with _native_checkpoint() as poll:
-        estimate = getattr(library, f'arboris_{model.lower()}_fit')
+        estimate = getattr(library, symbol)
         status = estimate(
             values.ctypes.data_as(_DOUBLE), values.size, *design_args, p, d, q, *(seasonal_order or ()),
-            _ARIMA_TRENDS[trend], len(future),
+            _ARIMA_TRENDS[trend], len(future), *lag_args,
             fit.ctypes.data_as(_DOUBLE), fit.size, forecasts.ctypes.data_as(_DOUBLE), forecasts.size,
-            residuals.ctypes.data_as(_DOUBLE), residuals.size, ctypes.byref(error_index), poll,
+            residuals.ctypes.data_as(_DOUBLE), residuals.size, *diagnostic_args, ctypes.byref(error_index), poll,
         )
     if status:
         if status in (9, 10):
@@ -606,6 +642,8 @@ def _arima_fit(library, values, order, trend, future, critical, seasonal_order=N
                                      'correlation': float(correlation) if np.isfinite(correlation) else None}
                                     for lag, (correlation, pairs) in enumerate(residuals[2:].reshape(-1, 2), 1)],
     }
+    if whiteness is not None:
+        diagnostics['whiteness'] = _arima_whiteness(whiteness)
     return parameters, {
         'n_observed': int(observed), 'n_effective': int(effective), 'n_missing': values.size - int(observed),
         'optimizer_iterations': int(iterations), 'innovation_variance': variance, 'log_likelihood': likelihood,
@@ -620,6 +658,16 @@ def run_arima(frame: pd.DataFrame, *, time_col: str, outcome: str, ar_order: int
                       deterministic, forecast_periods, holdout_periods, confidence_level, None)
 
 
+def run_arima_with_whiteness(
+    frame: pd.DataFrame, *, time_col: str, outcome: str, whiteness_lag: int,
+    ar_order: int = 1, differences: int = 0, ma_order: int = 0, deterministic: str = 'none',
+    forecast_periods: int = 1, holdout_periods: int = 0, confidence_level: float = 0.95,
+) -> dict[str, Any]:
+    _option_periods(whiteness_lag, 'whiteness_lag', 1, MAX_ARIMA_WHITENESS_LAG)
+    return _run_arima(frame, time_col, outcome, (ar_order, differences, ma_order),
+                      deterministic, forecast_periods, holdout_periods, confidence_level, None, whiteness_lag)
+
+
 def run_sarima(
     frame: pd.DataFrame, *, time_col: str, outcome: str, seasonal_period: int, ar_order: int = 1,
     differences: int = 0, ma_order: int = 0, seasonal_ar_order: int = 0, seasonal_differences: int = 1,
@@ -631,7 +679,7 @@ def run_sarima(
 
 
 def _run_arima(frame, time_col, outcome, order, deterministic, forecast_periods, holdout_periods, confidence_level,
-               seasonal_order):
+               seasonal_order, whiteness_lag=None):
     validate = validate_sarima_size if seasonal_order is not None else validate_arima_size
     time, observations = _series_columns(frame, time_col, outcome, lambda rows: validate(
         rows, *order, *(seasonal_order or ()), deterministic, holdout_periods))
@@ -649,11 +697,14 @@ def _run_arima(frame, time_col, outcome, order, deterministic, forecast_periods,
         holdout = {'status': 'completed' if count else 'no_observed_holdout', 'training_steps': start,
                    'training_observed': training_fit['n_observed'], 'origin_time': _time_label(data.time[start - 1]),
                    'n_observed': count, 'n_missing': holdout_periods - count, 'forecast': predicted, 'metrics': metrics}
-    parameters, fit, forecast = _arima_fit(library, data.values, order, deterministic, data.future, critical, seasonal_order)
+    parameters, fit, forecast = _arima_fit(library, data.values, order, deterministic, data.future, critical,
+                                            seasonal_order, whiteness_lag=whiteness_lag)
     policy = {'time_col': time_col, 'outcome': outcome, 'cadence': data.cadence, 'order': list(order),
               'deterministic': deterministic, 'confidence_level': level, 'estimation': 'gaussian_innovations_ml',
               'missing': 'skip_measurement_keep_time', 'forecast_interval': 'gaussian_plugin',
               'holdout_method': 'training_prefix_fit_fixed_origin'}
+    if whiteness_lag is not None:
+        policy['whiteness_lag'] = whiteness_lag
     if seasonal_order is not None:
         policy.update(seasonal_order=list(seasonal_order), holdout_baseline='last_observed_training_seasonal_phase')
     return {

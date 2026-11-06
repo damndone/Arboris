@@ -88,6 +88,11 @@ def _open(path: Path):
         _SIZE, _SIZE, _SIZE, _I64, _SIZE, _DOUBLE, _SIZE, _DOUBLE, _SIZE, ctypes.POINTER(_SIZE), _CHECKPOINT,
     ]
     library.arboris_quant_min_variance.restype = ctypes.c_int32
+    library.arboris_quant_walk_forward.argtypes = [
+        _SIZE, _SIZE, _SIZE, _SIZE, _SIZE, _I64, _SIZE, _DOUBLE, _SIZE,
+        ctypes.c_double, ctypes.c_double, _DOUBLE, _SIZE, ctypes.POINTER(_SIZE), _CHECKPOINT,
+    ]
+    library.arboris_quant_walk_forward.restype = ctypes.c_int32
     return library
 
 

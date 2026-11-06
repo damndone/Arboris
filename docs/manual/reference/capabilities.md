@@ -45,7 +45,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `test.rank_correlations` | Spearman and Kendall rank correlation, for monotonic association that is not linear. |
 | `test.t_tests` | Welch two-sample t-test of a numeric outcome across a binary group. Two paired measurements are test.evidence with options.paired_columns. |
 
-## Statistical packs (90)
+## Statistical packs (92)
 
 | Id | What it does |
 |---|---|
@@ -90,6 +90,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `power_analysis.sensitivity_grid` | Power analysis method (typed adapter). |
 | `power_analysis.solve` | Power analysis method (typed adapter). |
 | `quant.min_variance` | Estimate historical long-only weights using a completed trailing covariance window and an explicit shrinkage choice. |
+| `quant.min_variance_walk_forward` | Evaluate a fixed rolling minimum-variance policy and an equal-weight benchmark with the same fees. |
 | `quant.replay` | Replay a simulated long-only allocation in Rust with explicit signal timing and trading costs. |
 | `quant.replay_tail_risk` | Measure realized historical VaR and expected shortfall from fee-inclusive simulated returns. |
 | `quant.rolling_risk` | Calculate native rolling volatility and latest-window covariance from aligned dated returns. |
@@ -110,6 +111,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `time_series.acf` | Time series method (typed adapter). |
 | `time_series.adf` | Time series method (typed adapter). |
 | `time_series.arima` | Time series method (typed adapter). |
+| `time_series.arima_residual_check` | Fit nonseasonal ARIMA with an explicit Ljung–Box check on the full fit's standardized innovations. |
 | `time_series.cointegration` | Time series method (typed adapter). |
 | `time_series.correlogram` | Inspect native sample autocorrelation and partial autocorrelation before choosing lag orders. |
 | `time_series.ets_trend` | Forecast additive errors and trend with optional damping at supplied smoothing coefficients. |

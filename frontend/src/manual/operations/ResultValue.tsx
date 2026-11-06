@@ -289,6 +289,8 @@ function LocalDetail({ value, result }: { value: { [key: string]: Json }; result
         fees: row.fees, net_return: row.net_return, drawdown: row.drawdown,
       }))} />
     </section>}
+    {isRecord(value.strategy_series) && isRecord(value.benchmark_series) && isRecord(value.decisions)
+      && <WalkForwardDetail strategy={value.strategy_series} benchmark={value.benchmark_series} decisions={value.decisions} />}
     {numberArray(risk) && <section>
       <h4>Rolling volatility</h4>
       {riskPoints.length > 0 && <ResearchCurve title="Highest asset volatility in each displayed window" xLabel="Observation order"
@@ -361,6 +363,37 @@ function PredictionTree({ value }: { value: Record<string, Json> }) {
   })} />;
 }
 
+function WalkForwardDetail({ strategy, benchmark, decisions }: {
+  strategy: Record<string, Json>; benchmark: Record<string, Json>; decisions: Record<string, Json>;
+}) {
+  if (!Array.isArray(strategy.rows) || !Array.isArray(benchmark.rows) || !Array.isArray(decisions.rows)) return null;
+  const rows = strategy.rows.filter(isRecord);
+  const equal = benchmark.rows.filter(isRecord);
+  const dates = decisions.rows.filter(isRecord);
+  const equity = rows.map((row) => row.ending_equity);
+  const benchmarkEquity = equal.map((row) => row.ending_equity);
+  if (rows.length !== equal.length || rows.length !== dates.length || !numberArray(equity) || !numberArray(benchmarkEquity)
+      || rows.some((row, index) => row.end_time !== equal[index].end_time || row.end_time !== dates[index].end_time)) return null;
+  const points = rows.map((row, index) => ({
+    position: index, time: chartTime(row.end_time), value: equity[index],
+    details: [
+      ["Training cutoff", chartTime(dates[index].as_of_time)],
+      ["Execution", chartTime(dates[index].execution_time)],
+      ["Minimum-variance fees", formatScalar(row.fees)],
+      ["Equal-weight fees", formatScalar(equal[index].fees)],
+    ] as const,
+  }));
+  return <section>
+    <h4>Simulated portfolio comparison</h4>
+    <ResearchCurve title="Walk-forward equity" xLabel="Evaluation period" yLabel="Equity (input units)"
+      points={points} formatValue={chartNumber}
+      comparison={{ primary: "Minimum variance", label: "Equal weights", values: benchmarkEquity }} />
+    <DeferredDetails title="Saved allocation decisions">
+      {() => <Value value={{ equal_weight_target: decisions.benchmark_target, decisions: dates }} depth={0} />}
+    </DeferredDetails>
+  </section>;
+}
+
 function CovarianceTable({ value, columnLabel = "Asset" }: { value: { [key: string]: Json }; columnLabel?: string }) {
   const { columns, matrix } = value;
   if (!Array.isArray(columns) || !Array.isArray(matrix)) return null;
@@ -393,7 +426,8 @@ function researchSummary(result: { [key: string]: Json }): Json | null {
       ...(isRecord(result.adf_regression) ? result.adf_regression : {}),
     };
   }
-  if (["time_series.native_arima", "time_series.native_sarima", "time_series.native_arimax", "time_series.native_sarimax"].includes(operation_id)
+  if (["time_series.native_arima", "time_series.arima_residual_check", "time_series.native_sarima",
+       "time_series.native_arimax", "time_series.native_sarimax"].includes(operation_id)
       && isRecord(fit) && isRecord(forecast) && isRecord(policy)) {
     return {
       order: policy.order,
@@ -403,6 +437,8 @@ function researchSummary(result: { [key: string]: Json }): Json | null {
       forecast_periods: forecast.steps,
       AIC: fit.aic,
       BIC: fit.bic,
+      ...(isRecord(fit.diagnostics) && isRecord(fit.diagnostics.whiteness)
+        ? { "Ljung–Box residual check": fit.diagnostics.whiteness } : {}),
       ...(policy.future_regressors ? { predictor_scenario: "Forecast uses the supplied future values on the selected time grid." } : {}),
       interval_basis: "Gaussian prediction intervals condition on the fit and exclude parameter uncertainty.",
       holdout_errors: isRecord(holdout) ? holdout.metrics : null,
@@ -550,6 +586,21 @@ function researchSummary(result: { [key: string]: Json }): Json | null {
       allocation: Object.entries(result.allocation).map(([asset, weight]) => ({
         asset, weight: typeof weight === "number" ? percent.format(weight) : null,
       })),
+    };
+  }
+  if (operation_id === "quant.min_variance_walk_forward" && isRecord(metrics)
+      && isRecord(metrics.strategy) && isRecord(metrics.benchmark)) {
+    const portfolios = [["Minimum variance", metrics.strategy], ["Equal weights", metrics.benchmark]] as const;
+    return {
+      evaluated_portfolios: portfolios.map(([portfolio, values]) => ({
+        portfolio,
+        net_return: typeof values.cumulative_net_return === "number" ? `${formatScalar(100 * values.cumulative_net_return)}%` : null,
+        max_drawdown: typeof values.max_drawdown === "number" ? `${formatScalar(100 * values.max_drawdown)}%` : null,
+        per_period_volatility: typeof values.realized_net_return_volatility === "number"
+          ? `${formatScalar(100 * values.realized_net_return_volatility)}%` : null,
+        fees: values.total_fees,
+      })),
+      trading_fee_bps: isRecord(result.inputs) ? result.inputs.transaction_cost_bps : null,
     };
   }
   if ((operation_id === "quant.replay" || operation_id === "quant.rolling_risk") && isRecord(metrics)) return metrics;

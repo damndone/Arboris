@@ -18,6 +18,10 @@ def bind_time_series_symbols(library):
         'arboris_correlogram': [DOUBLE, SIZE, SIZE, DOUBLE, SIZE, _INDEX, CHECKPOINT],
         'arboris_stationarity_constant_fixed': [DOUBLE, SIZE, ctypes.c_uint32, SIZE, DOUBLE, SIZE, _INDEX, CHECKPOINT],
         'arboris_arima_fit': [DOUBLE, *([SIZE] * 4), _INT, SIZE, *_FIT_OUTPUTS],
+        'arboris_arima_fit_with_whiteness': [
+            DOUBLE, *([SIZE] * 4), _INT, SIZE, SIZE, DOUBLE, SIZE, DOUBLE, SIZE,
+            DOUBLE, SIZE, DOUBLE, SIZE, _INDEX, CHECKPOINT,
+        ],
         'arboris_sarima_fit': [DOUBLE, *([SIZE] * 8), _INT, SIZE, *_FIT_OUTPUTS],
         'arboris_arimax_fit': [DOUBLE, SIZE, DOUBLE, SIZE, DOUBLE, SIZE, *([SIZE] * 4), _INT, SIZE, *_FIT_OUTPUTS],
         'arboris_sarimax_fit': [DOUBLE, SIZE, DOUBLE, SIZE, DOUBLE, SIZE, *([SIZE] * 8), _INT, SIZE, *_FIT_OUTPUTS],

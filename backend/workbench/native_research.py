@@ -55,7 +55,7 @@ def validate_native_research_size(operation_id: str, spec: Mapping[str, Any], ro
         from .native_stationarity import validate_stationarity_size
 
         validate_stationarity_size(rows, options["method"], options["lag"])
-    elif operation_id == "time_series.native_arima":
+    elif operation_id in {"time_series.native_arima", "time_series.arima_residual_check"}:
         from .native_time_series import validate_arima_size
 
         names = ("ar_order", "differences", "ma_order", "deterministic", "holdout_periods")
@@ -156,6 +156,10 @@ def validate_native_research_size(operation_id: str, spec: Mapping[str, Any], ro
         from .native_portfolio import validate_min_variance_window
 
         validate_min_variance_window(rows, options["window"], options.get("end_period", 0))
+    elif operation_id == "quant.min_variance_walk_forward":
+        from .native_walk_forward import validate_walk_forward_size
+
+        validate_walk_forward_size(rows, options["window"], options.get("first_period", 0), options.get("end_period", 0))
 
 
 def compute_native_research(frame, request):
@@ -198,7 +202,7 @@ def compute_native_research(frame, request):
         variance_only = operation_id in _VARIANCE_FORECASTS
         forecast_key = "variance_forecast" if variance_only else "forecast"
         local = {forecast_key: forecast}
-        if operation_id in {"time_series.native_arima", "time_series.native_sarima",
+        if operation_id in {"time_series.native_arima", "time_series.native_sarima", "time_series.arima_residual_check",
                             "time_series.native_arimax", "time_series.native_sarimax"}:
             diagnostics = fit["diagnostics"]
             local["innovation_lag_correlations"] = diagnostics["paired_lag_correlations"]
@@ -206,6 +210,7 @@ def compute_native_research(frame, request):
                 "standardized_innovation_mean": diagnostics["standardized_innovation_mean"],
                 "standardized_innovation_rms": diagnostics["standardized_innovation_rms"],
                 "lag_one": local["innovation_lag_correlations"][0],
+                **({"whiteness": diagnostics["whiteness"]} if "whiteness" in diagnostics else {}),
             }
         elif "trace" in fit:
             local["trace"] = fit.pop("trace")
@@ -245,6 +250,7 @@ def compute_native_research(frame, request):
             "quant.replay": ("series",),
             "quant.replay_tail_risk": ("tail_window",),
             "quant.min_variance": ("sample_covariance", "objective_covariance", "cutoff"),
+            "quant.min_variance_walk_forward": ("strategy_series", "benchmark_series", "decisions"),
         }[operation_id]
         local = {key: result[key] for key in local_fields}
         result = {**{key: value for key, value in result.items() if key not in (*local_fields, "assumptions")},
@@ -277,4 +283,8 @@ def native_result_caption(result: dict[str, Any]) -> str:
         return f"{result['metrics']['window']:,} periods · VaR {result['metrics']['value_at_risk']:.2%} · ES {result['metrics']['expected_shortfall']:.2%}"
     if operation_id == "quant.min_variance":
         return f"{result['inputs']['asset_count']} assets · {result['inputs']['window']} periods · variance {result['metrics']['sample_variance']:.4g}"
+    if operation_id == "quant.min_variance_walk_forward":
+        periods = result["inputs"]["end_period"] - result["inputs"]["first_period"] + 1
+        difference = result["metrics"]["cumulative_net_return_difference"]
+        return f"{result['inputs']['asset_count']} assets · {periods} evaluated periods · net return difference {100 * difference:+.2f} pp"
     return f"{result['inputs']['asset_count']} assets · {result['metrics']['complete_windows']:,} complete risk windows"

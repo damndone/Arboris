@@ -271,7 +271,7 @@ fn fit_seasonal(
     let factors = Factors::new(&point, order);
     let system = factors.system(order);
     let fit = finish_fit(
-        &sample, &system, factors.ar, factors.ma, iterations, horizon,
+        &sample, &system, factors.ar, factors.ma, iterations, horizon, None,
     )?;
     Ok(SeasonalFit {
         fit,

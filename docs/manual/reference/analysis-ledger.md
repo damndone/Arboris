@@ -25,6 +25,7 @@ Every executed step is recorded in `workbench/analysis_ledger.jsonl` under one c
 | `network.centrality` | `descriptive` |
 | `nonparametric.robust_summary` | `descriptive` |
 | `quant.min_variance` | `descriptive` |
+| `quant.min_variance_walk_forward` | `descriptive` |
 | `quant.replay` | `descriptive` |
 | `quant.replay_tail_risk` | `descriptive` |
 | `quant.rolling_risk` | `descriptive` |
@@ -41,6 +42,7 @@ Every executed step is recorded in `workbench/analysis_ledger.jsonl` under one c
 | `synthetic_control.fit` | `model` |
 | `time_series.acf` | `descriptive` |
 | `time_series.arima` | `model` |
+| `time_series.arima_residual_check` | `model` |
 | `time_series.correlogram` | `descriptive` |
 | `time_series.ets_trend` | `model` |
 | `time_series.ets_trend_estimate` | `model` |

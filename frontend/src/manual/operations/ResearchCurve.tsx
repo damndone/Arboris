@@ -18,6 +18,7 @@ type ResearchCurveProps = {
   formatValue: (value: number) => string;
   bandLabel?: string;
   stem?: boolean;
+  comparison?: { primary: string; label: string; values: readonly number[] };
 };
 
 const HEIGHT = 190;
@@ -87,7 +88,7 @@ function xTicks(rows: readonly { time: string; x: number }[], plotWidth: number)
   return ticks;
 }
 
-export function ResearchCurve({ title, xLabel, yLabel, points, formatValue, bandLabel, stem = false }: ResearchCurveProps) {
+export function ResearchCurve({ title, xLabel, yLabel, points, formatValue, bandLabel, stem = false, comparison }: ResearchCurveProps) {
   const plot = useRef<HTMLDivElement>(null);
   const hintId = useId();
   const tooltipId = useId();
@@ -111,11 +112,14 @@ export function ResearchCurve({ title, xLabel, yLabel, points, formatValue, band
 
   if (!hasData) return null;
   const intervals = data.map(boundedInterval);
+  const compared = comparison && data.length === points.length && comparison.values.length === data.length
+    && comparison.values.every(Number.isFinite) ? comparison : undefined;
+  const primaryLabel = compared?.primary ?? yLabel;
   let min = stem ? 0 : Infinity;
   let max = stem ? 0 : -Infinity;
   data.forEach((point, index) => {
-    min = Math.min(min, point.value, intervals[index]?.[0] ?? point.value);
-    max = Math.max(max, point.value, intervals[index]?.[1] ?? point.value);
+    min = Math.min(min, point.value, intervals[index]?.[0] ?? point.value, compared?.values[index] ?? point.value);
+    max = Math.max(max, point.value, intervals[index]?.[1] ?? point.value, compared?.values[index] ?? point.value);
   });
   const yScale = scale(min, max);
   const y = (value: number) => BOTTOM - (BOTTOM - TOP) * yScale.unit(value);
@@ -127,6 +131,7 @@ export function ResearchCurve({ title, xLabel, yLabel, points, formatValue, band
   const xScale = scale(data[0].position, data[data.length - 1].position);
   const rows = data.map((point, index) => ({
     ...point, x: left + (right - left) * xScale.unit(point.position), y: y(point.value), interval: intervals[index],
+    comparedValue: compared?.values[index],
   }));
   const timeTicks = xTicks(rows, right - left);
   const bandGroups: { x: number; interval: readonly [number, number] }[][] = [];
@@ -178,8 +183,12 @@ export function ResearchCurve({ title, xLabel, yLabel, points, formatValue, band
       <figcaption className="research-curve__caption">
         <span>{title}</span>
         {bandGroups.length > 0 && <span className="research-curve__legend">{intervalLabel}</span>}
+        {compared && <>
+          <span className="research-curve__legend research-curve__legend--primary">{compared.primary}</span>
+          <span className="research-curve__legend research-curve__legend--comparison">{compared.label}</span>
+        </>}
       </figcaption>
-      <div className="research-curve__plot" ref={plot} data-compact={width < 220 || undefined}>
+      <div className="research-curve__plot" ref={plot} data-compact={width < 220 || undefined} data-comparison={Boolean(compared) || undefined}>
         <svg viewBox={`0 0 ${width} ${HEIGHT}`} preserveAspectRatio="none" role="img" aria-label={title} tabIndex={0}
           aria-describedby={active ? `${hintId} ${tooltipId}` : hintId}
           onPointerMove={selectPointer} onPointerDown={selectPointer}
@@ -214,16 +223,23 @@ export function ResearchCurve({ title, xLabel, yLabel, points, formatValue, band
           </> : rows.length === 1
             ? <circle className="research-curve__point" cx={rows[0].x} cy={rows[0].y} r={3.5} />
             : <polyline className="research-curve__line" points={rows.map((row) => `${row.x},${row.y}`).join(" ")} />}
+          {compared && (rows.length === 1
+            ? <circle className="research-curve__comparison-point" cx={rows[0].x} cy={y(compared.values[0])} r={3.5} />
+            : <polyline className="research-curve__line research-curve__line--comparison"
+                points={rows.map((row, index) => `${row.x},${y(compared.values[index])}`).join(" ")} />)}
           {active && <g className="research-curve__cursor" aria-hidden="true">
             <path d={`M${active.x},${TOP} V${BOTTOM} M${left},${active.y} H${right}`} />
             <circle cx={active.x} cy={active.y} r={4} />
+            {active.comparedValue !== undefined
+              && <circle className="research-curve__comparison-point" cx={active.x} cy={y(active.comparedValue)} r={4} />}
           </g>}
         </svg>
         {active && <div className="research-curve__tooltip" id={tooltipId} role="tooltip" aria-label={`${title} details`}
           data-side={active.x > (left + right) / 2 ? "start" : "end"}>
           <strong>{active.time}</strong>
           <dl>
-            <div><dt>{yLabel}</dt><dd>{String(active.value)}</dd></div>
+            <div><dt>{primaryLabel}</dt><dd>{String(active.value)}</dd></div>
+            {compared && <div><dt>{compared.label}</dt><dd>{String(active.comparedValue)}</dd></div>}
             {active.interval && <div className="research-curve__interval">
               <dt>{intervalLabel}</dt>
               <dd><span>{String(active.interval[0])}</span>{" "}<span>to {String(active.interval[1])}</span></dd>
@@ -234,7 +250,9 @@ export function ResearchCurve({ title, xLabel, yLabel, points, formatValue, band
       </div>
       <span id={hintId} className="research-curve__sr">Use Left and Right arrow keys to inspect points, Home and End to jump, or Escape to dismiss.</span>
       <span className="research-curve__sr" aria-live="polite">
-        {selection?.keyboard && active ? `${active.time}. ${yLabel}: ${String(active.value)}.` : ""}
+        {selection?.keyboard && active ? `${active.time}. ${primaryLabel}: ${String(active.value)}.${
+          compared ? ` ${compared.label}: ${String(active.comparedValue)}.` : ""
+        }` : ""}
       </span>
     </figure>
   );

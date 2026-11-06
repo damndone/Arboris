@@ -10,6 +10,9 @@ mod regression;
 #[path = "arima/seasonal.rs"]
 mod seasonal;
 
+#[path = "arima/whiteness.rs"]
+mod whiteness;
+
 #[cfg(test)]
 #[path = "arima/tests.rs"]
 mod tests;
@@ -640,12 +643,23 @@ fn residual_summary<const N: usize>(
     system: &StateSpace<N>,
     deterministic: f64,
     deviation: f64,
+    mut whiteness: Option<&mut whiteness::Summary>,
 ) -> Result<[f64; RESIDUAL_LENGTH], Failure> {
     let mut summary = ResidualSummary::new();
     sample.filter(system, |time, level, design, _| {
         let current = (-deterministic).mul_add(design, level) / deviation;
         summary.add(time, current);
+        if let Some(diagnostic) = whiteness.as_deref_mut() {
+            diagnostic.add(current);
+        }
     })?;
+    if let Some(diagnostic) = whiteness {
+        diagnostic.finish(
+            &summary.pairs,
+            sample.effective(),
+            sample.observed != sample.values.len(),
+        );
+    }
     summary.finish(sample.effective())
 }
 
@@ -682,6 +696,17 @@ fn fit_arima(
     horizon: usize,
     check: CancellationCheck,
 ) -> Result<Fit, Failure> {
+    fit_arima_with_whiteness(values, [p, d, q], trend, horizon, check, None)
+}
+
+fn fit_arima_with_whiteness(
+    values: &[f64],
+    [p, d, q]: [usize; 3],
+    trend: Trend,
+    horizon: usize,
+    check: CancellationCheck,
+    whiteness: Option<&mut whiteness::Summary>,
+) -> Result<Fit, Failure> {
     if !supported(p, d, q, trend) || values.len() > MAX_OBSERVATIONS {
         return Err(Failure::Unsupported);
     }
@@ -691,7 +716,7 @@ fn fit_arima(
     let sample = Sample::new(values, p + q, d, trend, check)?;
     let (ar, ma, iterations) = optimizer::fit(&sample, p, q)?;
     let system = StateSpace::<MAX_STATE>::new(&ar[..p], &ma[..q], d);
-    finish_fit(&sample, &system, ar, ma, iterations, horizon)
+    finish_fit(&sample, &system, ar, ma, iterations, horizon, whiteness)
 }
 
 fn finish_fit<const N: usize>(
@@ -701,6 +726,7 @@ fn finish_fit<const N: usize>(
     ma: Coefficients,
     iterations: usize,
     horizon: usize,
+    whiteness: Option<&mut whiteness::Summary>,
 ) -> Result<Fit, Failure> {
     let Likelihood {
         mut state,
@@ -708,7 +734,7 @@ fn finish_fit<const N: usize>(
         deterministic,
         log_determinant,
     } = sample.likelihood(system)?;
-    let residuals = residual_summary(sample, system, deterministic, variance.sqrt())?;
+    let residuals = residual_summary(sample, system, deterministic, variance.sqrt(), whiteness)?;
     let deviation = sample.scale * variance.sqrt();
     let variance = deviation * deviation;
     if !variance.is_normal() {

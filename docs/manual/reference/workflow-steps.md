@@ -846,6 +846,16 @@ Estimate historical long-only weights using a completed trailing covariance wind
 | `column_bindings` | yes | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
+## `quant.min_variance_walk_forward`
+
+Evaluate a fixed rolling minimum-variance policy and an equal-weight benchmark with the same fees.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
 ## `quant.replay`
 
 Replay a simulated long-only allocation in Rust with explicit signal timing and trading costs.
@@ -1222,6 +1232,16 @@ Time series method (typed adapter).
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method; each is checked against the method's contract. |
+
+## `time_series.arima_residual_check`
+
+Fit nonseasonal ARIMA with an explicit Ljung–Box check on the full fit's standardized innovations.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `time_series.cointegration`
 

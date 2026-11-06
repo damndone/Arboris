@@ -30,3 +30,18 @@ it("preserves long time identities and exact values when inspecting irregularly 
   fireEvent.keyDown(chart, { key: "Escape" });
   expect(screen.queryByRole("tooltip")).toBeNull();
 });
+
+it("draws portfolio and benchmark on one scale and inspects the same saved period", () => {
+  render(<ResearchCurve title="Walk-forward equity" xLabel="Evaluation period" yLabel="Equity"
+    points={[{ position: 4, time: "2020-01-04", value: 102 }, { position: 5, time: "2020-01-05", value: 110 }]}
+    comparison={{ primary: "Minimum variance", label: "Equal weights", values: [80, 91] }}
+    formatValue={String} />);
+  const chart = screen.getByRole("img", { name: "Walk-forward equity" });
+  expect(within(chart).getByText("80")).toBeVisible();
+  expect(chart.querySelectorAll("polyline")).toHaveLength(2);
+  fireEvent.keyDown(chart, { key: "End" });
+  const details = screen.getByRole("tooltip", { name: "Walk-forward equity details" });
+  expect(details).toHaveTextContent("2020-01-05");
+  expect(details).toHaveTextContent("Minimum variance110");
+  expect(details).toHaveTextContent("Equal weights91");
+});

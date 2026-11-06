@@ -228,6 +228,15 @@ const NATIVE_REPORT_FIELDS = new Map<string, {
   ["time_series.native_arima", {
     label: "ARIMA forecast", fields: LOCAL_LEVEL_REPORT_FIELDS, qualifiers: { interval: "conditional_prediction" },
   }],
+  ["time_series.arima_residual_check", {
+    label: "ARIMA with Ljung–Box", qualifiers: { interval: "conditional_prediction", residual_reference: "asymptotic_chi_square" },
+    fields: [...LOCAL_LEVEL_REPORT_FIELDS, ["fit:diagnostics:whiteness:status", "Residual check status"],
+      ["fit:diagnostics:whiteness:reason_code", "Residual check limitation"],
+      ["fit:diagnostics:whiteness:n_effective", "Effective innovations"],
+      ["fit:diagnostics:whiteness:fit_df", "Fitted AR and MA terms"],
+      ["fit:diagnostics:whiteness:lag", "Ljung–Box lag"], ["fit:diagnostics:whiteness:statistic", "Ljung–Box statistic"],
+      ["fit:diagnostics:whiteness:df", "Ljung–Box degrees of freedom"], ["fit:diagnostics:whiteness:p_value", "Ljung–Box p-value"]],
+  }],
   ["time_series.native_sarima", {
     label: "Seasonal ARIMA forecast", fields: LOCAL_LEVEL_REPORT_FIELDS, qualifiers: { interval: "conditional_prediction" },
   }],
@@ -347,6 +356,20 @@ const NATIVE_REPORT_FIELDS = new Map<string, {
       ["metrics:confidence_bps", "Confidence level (basis points)"],
       ["metrics:window", "Trailing window (periods)"],
       ["inputs:end_period", "Last completed period"],
+    ],
+  }],
+  ["quant.min_variance_walk_forward", {
+    label: "Walk-forward portfolio", qualifiers: { scope: "offline_simulation", benchmark: "equal_weights" },
+    fields: [
+      ["metrics:strategy:cumulative_net_return", "Minimum-variance net return"],
+      ["metrics:benchmark:cumulative_net_return", "Equal-weight net return"],
+      ["metrics:cumulative_net_return_difference", "Net return difference (fraction)"],
+      ["metrics:strategy:max_drawdown", "Minimum-variance maximum drawdown"],
+      ["metrics:benchmark:max_drawdown", "Equal-weight maximum drawdown"],
+      ["metrics:strategy:total_fees", "Minimum-variance fees"],
+      ["metrics:benchmark:total_fees", "Equal-weight fees"],
+      ["inputs:transaction_cost_bps", "Trading fee (basis points)"],
+      ["inputs:window", "Training window periods"],
     ],
   }],
   ["quant.rolling_risk", {

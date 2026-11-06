@@ -6,6 +6,7 @@ use std::slice;
 mod min_variance;
 mod risk;
 mod tail;
+mod walk_forward;
 
 const MAX_PERIODS: usize = 10_000;
 const MAX_ASSETS: usize = 32;
@@ -76,60 +77,72 @@ fn funded_fraction(
     low + (high - low) * 0.5
 }
 
-fn replay(
-    times: &[i64],
-    returns: &[f64],
-    targets: &[f64],
-    width: usize,
-    fee_rate: f64,
-    initial_equity: f64,
-    output: &mut [f64],
-) -> Result<(), (i32, usize)> {
-    let mut starting = initial_equity;
-    let mut holdings = vec![0.0; width];
-    let mut prior_weights = vec![0.0; width];
-    let mut cash = initial_equity;
-    let mut previous_end = None;
-    for (row, (((time, r), weights), values)) in times
-        .chunks_exact(TIME_COLUMNS)
-        .zip(returns.chunks_exact(width))
-        .zip(targets.chunks_exact(width))
-        .zip(output.chunks_exact_mut(OUTPUT_COLUMNS))
-        .enumerate()
-    {
-        let error = |status| (status, row);
+fn residual_cash_weight(weights: &[f64]) -> f64 {
+    sum([1.0]
+        .into_iter()
+        .chain(weights.iter().map(|weight| -weight)))
+}
+
+struct ReplayState {
+    starting: f64,
+    holdings: Vec<f64>,
+    prior_weights: Vec<f64>,
+    cash: f64,
+    previous_end: Option<i64>,
+}
+
+impl ReplayState {
+    fn new(width: usize, initial_equity: f64) -> Self {
+        Self {
+            starting: initial_equity,
+            holdings: vec![0.0; width],
+            prior_weights: vec![0.0; width],
+            cash: initial_equity,
+            previous_end: None,
+        }
+    }
+
+    fn step(
+        &mut self,
+        time: &[i64],
+        r: &[f64],
+        weights: &[f64],
+        fee_rate: f64,
+        values: &mut [f64],
+    ) -> Result<(), i32> {
+        let starting = self.starting;
+        let holdings = &mut self.holdings;
+        let prior_weights = &mut self.prior_weights;
         let (signal, start, end) = (time[0], time[1], time[2]);
-        if start >= end || previous_end.is_some_and(|previous| start != previous) {
-            return Err(error(TIME_ORDER));
+        if start >= end || self.previous_end.is_some_and(|previous| start != previous) {
+            return Err(TIME_ORDER);
         }
         if signal >= start {
-            return Err(error(LOOKAHEAD));
+            return Err(LOOKAHEAD);
         }
         if starting <= 0.0 {
-            return Err(error(NONPOSITIVE_EQUITY));
+            return Err(NONPOSITIVE_EQUITY);
         }
         if !r.iter().all(|value| value.is_finite() && *value >= -1.0) {
-            return Err(error(RETURN));
+            return Err(RETURN);
         }
         if !weights.iter().all(|weight| (0.0..=1.0).contains(weight)) {
-            return Err(error(WEIGHT));
+            return Err(WEIGHT);
         }
         // Sum the residual directly, so an overweight portfolio is visible
         // even if the risky weights would round to a total of one.
-        let cash_weight = sum([1.0]
-            .into_iter()
-            .chain(weights.iter().map(|weight| -weight)));
+        let cash_weight = residual_cash_weight(weights);
         if cash_weight < 0.0 {
-            return Err(error(WEIGHT));
+            return Err(WEIGHT);
         }
 
-        for (prior, holding) in prior_weights.iter_mut().zip(&holdings) {
+        for (prior, holding) in prior_weights.iter_mut().zip(holdings.iter()) {
             *prior = holding / starting;
         }
         let post = funded_fraction(
-            &prior_weights,
+            prior_weights,
             weights,
-            cash / starting,
+            self.cash / starting,
             cash_weight,
             fee_rate,
         ) * starting;
@@ -139,7 +152,7 @@ fn replay(
             .map(|(prior, target)| (post * target - prior).abs()));
         let fees = fee_rate * notional;
         if post <= 0.0 || !notional.is_finite() || !reconciles(starting - fees, post, starting) {
-            return Err(error(NUMERICAL));
+            return Err(NUMERICAL);
         }
         let holding_pnl = sum(weights
             .iter()
@@ -148,8 +161,8 @@ fn replay(
         for ((holding, weight), ret) in holdings.iter_mut().zip(weights).zip(r) {
             *holding = (post * weight) * (1.0 + ret);
         }
-        cash = post * cash_weight;
-        let ending = sum(holdings.iter().copied().chain([cash]));
+        self.cash = post * cash_weight;
+        let ending = sum(holdings.iter().copied().chain([self.cash]));
         let net_pnl = holding_pnl - fees;
         let net_return = if ending == 0.0 {
             -1.0
@@ -160,7 +173,7 @@ fn replay(
             || net_return < -1.0
             || !reconciles(ending - starting, net_pnl, ending.max(starting))
         {
-            return Err(error(NUMERICAL));
+            return Err(NUMERICAL);
         }
         // ABI 1: starting, post-trade, ending, gross exposure, fees, notional,
         // holding P&L, net P&L, net return. Net exposure equals gross for long-only.
@@ -175,8 +188,32 @@ fn replay(
             net_pnl,
             net_return,
         ]);
-        starting = ending;
-        previous_end = Some(end);
+        self.starting = ending;
+        self.previous_end = Some(end);
+        Ok(())
+    }
+}
+
+fn replay(
+    times: &[i64],
+    returns: &[f64],
+    targets: &[f64],
+    width: usize,
+    fee_rate: f64,
+    initial_equity: f64,
+    output: &mut [f64],
+) -> Result<(), (i32, usize)> {
+    let mut state = ReplayState::new(width, initial_equity);
+    for (row, (((time, r), weights), values)) in times
+        .chunks_exact(TIME_COLUMNS)
+        .zip(returns.chunks_exact(width))
+        .zip(targets.chunks_exact(width))
+        .zip(output.chunks_exact_mut(OUTPUT_COLUMNS))
+        .enumerate()
+    {
+        state
+            .step(time, r, weights, fee_rate, values)
+            .map_err(|status| (status, row))?;
     }
     Ok(())
 }

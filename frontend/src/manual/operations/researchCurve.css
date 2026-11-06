@@ -37,6 +37,18 @@
   opacity: 0.25;
 }
 
+.research-curve__legend--primary::before {
+  height: 2px;
+  opacity: 1;
+}
+
+.research-curve__legend--comparison::before {
+  height: 0;
+  border-block-start: 2px dashed var(--label-secondary);
+  background: none;
+  opacity: 1;
+}
+
 .research-curve__plot {
   position: relative;
   min-width: 0;
@@ -69,11 +81,14 @@
 .research-curve__band { fill: var(--tint); fill-opacity: 0.18; }
 .research-curve__single-band { stroke: var(--tint); stroke-width: 4; stroke-opacity: 0.35; }
 .research-curve__line { fill: none; stroke: var(--tint); stroke-width: 2; stroke-linejoin: round; }
+.research-curve__line--comparison { stroke: var(--label-secondary); stroke-dasharray: 5 4; }
 .research-curve__point { fill: var(--tint); }
 
 .research-curve__cursor { pointer-events: none; }
 .research-curve__cursor path { fill: none; stroke: var(--label-tertiary); stroke-dasharray: 3 3; }
 .research-curve__cursor circle { fill: var(--tint); stroke: var(--bg-card); stroke-width: 1.5; }
+.research-curve__comparison-point,
+.research-curve__cursor .research-curve__comparison-point { fill: var(--label-secondary); }
 
 .research-curve__tooltip {
   position: absolute;
@@ -99,8 +114,17 @@
   inset-inline-end: auto;
 }
 
+.research-curve__plot[data-comparison] .research-curve__tooltip {
+  width: min(300px, calc(100% - var(--space-2) - var(--space-2)));
+}
+
 .research-curve__tooltip dl { margin: var(--space-1) 0 0; }
-.research-curve__tooltip dl > div { display: flex; justify-content: space-between; gap: var(--space-2); }
+.research-curve__tooltip dl > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 var(--space-2);
+}
 .research-curve__tooltip dt {
   min-width: 0;
   color: var(--label-secondary);
@@ -112,28 +136,21 @@
 .research-curve__tooltip dd {
   min-width: 0;
   margin: 0;
+  margin-inline-start: auto;
   font-size: inherit;
   font-weight: 400;
   text-align: right;
 }
 
 .research-curve__tooltip dl > .research-curve__interval { display: block; }
-.research-curve__tooltip .research-curve__interval dd { text-align: start; }
+.research-curve__tooltip .research-curve__interval dd { margin-inline-start: 0; text-align: start; }
 .research-curve__interval dd span { display: inline-block; max-width: 100%; }
 
-.research-curve__plot[data-compact] .research-curve__tooltip {
+.research-curve__plot[data-compact] .research-curve__tooltip,
+.research-curve__plot[data-comparison][data-compact] .research-curve__tooltip {
   position: static;
   width: 100%;
   margin-top: var(--space-1);
-}
-
-.research-curve__plot[data-compact] .research-curve__tooltip dl > div {
-  flex-wrap: wrap;
-  row-gap: 0;
-}
-
-.research-curve__plot[data-compact] .research-curve__tooltip dd {
-  margin-inline-start: auto;
 }
 
 .research-curve__sr {

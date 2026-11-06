@@ -3,26 +3,27 @@ use std::slice;
 
 use super::risk::latest_covariance;
 use super::{
-    sum, INVALID_ARGUMENT, MAX_ASSETS, MAX_RISK_WINDOW, NUMERICAL, PANIC, RETURN, TIME_ORDER,
+    residual_cash_weight, sum, INVALID_ARGUMENT, MAX_ASSETS, MAX_RISK_WINDOW, NUMERICAL, PANIC,
+    RETURN, TIME_ORDER,
 };
 
-const BPS: usize = 10_000;
-const SUMMARY: usize = 10;
+pub(super) const BPS: usize = 10_000;
+pub(super) const SUMMARY: usize = 10;
 const DEGENERATE: i32 = 9;
 const NONCONVERGENCE: i32 = 10;
-const CANCELLED: i32 = 11;
+pub(super) const CANCELLED: i32 = 11;
 const RANK_RTOL: f64 = 1e-10;
 const EIGEN_TOL: f64 = 1e-15;
 const KKT_TOL: f64 = 1e-9;
 const PRIMAL_TOL: f64 = 1e-12;
 const MAX_EIGEN_SWEEPS: usize = 64;
 const MAX_ITERATIONS: usize = 1024;
-const NO_ROW: usize = usize::MAX;
+pub(super) const NO_ROW: usize = usize::MAX;
 
-type Check = Option<extern "C" fn() -> i32>;
+pub(super) type Check = Option<extern "C" fn() -> i32>;
 type Vector = [f64; MAX_ASSETS];
 
-fn checkpoint(check: Check) -> Result<(), i32> {
+pub(super) fn checkpoint(check: Check) -> Result<(), i32> {
     if check.is_some_and(|poll| poll() != 0) {
         return Err(CANCELLED);
     }
@@ -253,6 +254,126 @@ fn active_set(
     Err(NONCONVERGENCE)
 }
 
+#[derive(Default)]
+pub(super) struct Funding {
+    pub(super) cash: f64,
+    pub(super) adjustment: f64,
+}
+
+fn exact_overweight(weights: &[f64]) -> bool {
+    // Error-free partials keep the sign when ordinary compensation cancels.
+    let mut partials = [0.0_f64; MAX_ASSETS + 1];
+    let mut used = 0;
+    for mut term in [1.0]
+        .into_iter()
+        .chain(weights.iter().map(|weight| -weight))
+    {
+        let mut kept = 0;
+        for index in 0..used {
+            let mut prior = partials[index];
+            if term.abs() < prior.abs() {
+                std::mem::swap(&mut term, &mut prior);
+            }
+            let rounded = term + prior;
+            let residual = prior - (rounded - term);
+            if residual != 0.0 {
+                partials[kept] = residual;
+                kept += 1;
+            }
+            term = rounded;
+        }
+        if term != 0.0 {
+            partials[kept] = term;
+            kept += 1;
+        }
+        used = kept;
+    }
+    partials[..used].last().is_some_and(|value| *value < 0.0)
+}
+
+pub(super) fn fund_weights(weights: &mut [f64]) -> Result<Funding, i32> {
+    if !weights.iter().all(|weight| (0.0..=1.0).contains(weight)) {
+        return Err(NONCONVERGENCE);
+    }
+    let residual = residual_cash_weight(weights);
+    if residual.abs() > PRIMAL_TOL {
+        return Err(NONCONVERGENCE);
+    }
+    if residual == 0.0 && !exact_overweight(weights) {
+        return Ok(Funding::default());
+    }
+    let mut largest = 0;
+    for i in 1..weights.len() {
+        if weights[i] > weights[largest] {
+            largest = i;
+        }
+    }
+    let original = weights[largest];
+    let remaining = sum([1.0].into_iter().chain(
+        weights
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != largest)
+            .map(|(_, weight)| -weight),
+    ));
+    if !(0.0..=1.0).contains(&remaining) || remaining == 0.0 {
+        return Err(NONCONVERGENCE);
+    }
+    weights[largest] = remaining;
+    if residual_cash_weight(weights) < 0.0 || exact_overweight(weights) {
+        weights[largest] = f64::from_bits(remaining.to_bits() - 1);
+    }
+    let cash = residual_cash_weight(weights);
+    let adjustment = (weights[largest] - original).abs();
+    if !(0.0..=f64::EPSILON).contains(&cash) || exact_overweight(weights) || adjustment > PRIMAL_TOL
+    {
+        return Err(NONCONVERGENCE);
+    }
+    Ok(Funding { cash, adjustment })
+}
+
+fn certify_funded(
+    solution: &mut Solution,
+    covariance: &[f64],
+    width: usize,
+) -> Result<Funding, i32> {
+    let funding = fund_weights(&mut solution.weights[..width])?;
+    let gradient = gradient(covariance, width, &solution.weights);
+    let objective = sum(solution.weights[..width]
+        .iter()
+        .zip(gradient)
+        .map(|(w, g)| w * g));
+    if !objective.is_finite() || objective <= 0.0 {
+        return Err(NONCONVERGENCE);
+    }
+    let kkt = solution.weights[..width]
+        .iter()
+        .zip(gradient)
+        .map(|(w, g)| {
+            let reduced = g - objective;
+            if *w > 0.0 {
+                reduced.abs()
+            } else {
+                (-reduced).max(0.0)
+            }
+        })
+        .fold(0.0, f64::max);
+    if kkt > KKT_TOL {
+        return Err(NONCONVERGENCE);
+    }
+    solution.kkt = kkt;
+    solution.objective = objective;
+    solution.sum_error = funding.cash;
+    Ok(funding)
+}
+
+pub(super) struct WindowFit {
+    pub(super) funding: Funding,
+    pub(super) sample_rank: usize,
+    pub(super) objective_variance: f64,
+    pub(super) kkt: f64,
+}
+
 fn allocation(
     times: &[i64],
     returns: &[f64],
@@ -273,10 +394,23 @@ fn allocation(
             return Err((RETURN, row));
         }
     }
+    solve_window(returns, width, shrinkage_bps, output, false, check).map(|_| ())
+}
+
+pub(super) fn solve_window(
+    returns: &[f64],
+    width: usize,
+    shrinkage_bps: usize,
+    output: &mut [f64],
+    fund_for_replay: bool,
+    check: Check,
+) -> Result<WindowFit, (i32, usize)> {
+    let global = |code| (code, NO_ROW);
     let (weights, matrices) = output.split_at_mut(width);
     let (raw, rest) = matrices.split_at_mut(width * width);
     let (target, evidence) = rest.split_at_mut(width * width);
-    latest_covariance(returns, width, times.len(), raw).ok_or((NUMERICAL, times.len() - 1))?;
+    let window = returns.len() / width;
+    latest_covariance(returns, width, window, raw).ok_or((NUMERICAL, window - 1))?;
     checkpoint(check).map_err(global)?;
     let scale = (0..width)
         .map(|i| raw[i * width + i])
@@ -312,7 +446,12 @@ fn allocation(
     if effective.rank != width {
         return Err(global(DEGENERATE));
     }
-    let solution = active_set(&q, width, MAX_ITERATIONS, check).map_err(global)?;
+    let mut solution = active_set(&q, width, MAX_ITERATIONS, check).map_err(global)?;
+    let funding = if fund_for_replay {
+        certify_funded(&mut solution, &q, width).map_err(global)?
+    } else {
+        Funding::default()
+    };
     let raw_variance_scaled =
         sum(raw
             .chunks_exact(width)
@@ -345,10 +484,16 @@ fn allocation(
         solution.kkt,
         solution.sum_error,
     ]);
-    checkpoint(check).map_err(global)
+    checkpoint(check).map_err(global)?;
+    Ok(WindowFit {
+        funding,
+        sample_rank: raw_spectrum.rank,
+        objective_variance,
+        kkt: solution.kkt,
+    })
 }
 
-fn region<T>(pointer: *const T, length: usize) -> Option<(usize, usize)> {
+pub(super) fn region<T>(pointer: *const T, length: usize) -> Option<(usize, usize)> {
     if pointer.is_null() || !pointer.is_aligned() {
         return None;
     }
@@ -434,5 +579,42 @@ mod tests {
             active_set(&[1.0, 2.0, 2.0, 5.0], 2, 1, None),
             Err(NONCONVERGENCE)
         ));
+    }
+
+    #[test]
+    fn funding_rejects_material_deviation_and_nonoptimal_adjusted_weights() {
+        let mut invalid = [0.2, 0.3];
+        assert!(matches!(fund_weights(&mut invalid), Err(NONCONVERGENCE)));
+        let mut rounded = [0.1; 10];
+        let funding = fund_weights(&mut rounded).unwrap();
+        assert!(funding.cash >= 0.0 && funding.cash <= f64::EPSILON);
+        assert!(funding.adjustment > 0.0);
+        assert_eq!(rounded[1..], [0.1; 9]);
+
+        let mut weights = [0.0; MAX_ASSETS];
+        weights[..2].fill(0.5);
+        let mut solution = Solution {
+            weights,
+            objective: 0.0,
+            iterations: 1,
+            kkt: 0.0,
+            sum_error: 0.0,
+        };
+        assert!(matches!(
+            certify_funded(&mut solution, &[1.0, 0.0, 0.0, 0.25], 2),
+            Err(NONCONVERGENCE)
+        ));
+    }
+
+    #[test]
+    fn funding_detects_an_overweight_hidden_by_legacy_cash_roundoff() {
+        let sliver = 2.0_f64.powi(-54);
+        let tiny = 2.0_f64.powi(-900);
+        let mut weights = [sliver, tiny, 0.25, 0.25, 0.25, 0.25 - sliver];
+        assert_eq!(residual_cash_weight(&weights), 0.0);
+        let proof = fund_weights(&mut weights).unwrap();
+        assert_eq!(weights[2], f64::from_bits(0.25_f64.to_bits() - 1));
+        assert_eq!(weights[1], tiny);
+        assert!(proof.cash > 0.0 && proof.adjustment > 0.0);
     }
 }

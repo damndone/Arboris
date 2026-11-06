@@ -29,6 +29,10 @@ CASES = {
         {"time_col": "t", "outcome": "y"},
         {"ar_order": 0, "differences": 1, "forecast_periods": 4, "holdout_periods": 3},
     ),
+    "time_series.arima_residual_check": (
+        {"time_col": "time", "outcome": "y"},
+        {"ar_order": 1, "ma_order": 1, "whiteness_lag": 6, "forecast_periods": 4},
+    ),
     "time_series.native_sarima": (
         {"time_col": "t", "outcome": "y"},
         {"ar_order": 0, "seasonal_differences": 1, "seasonal_period": 4, "forecast_periods": 5, "holdout_periods": 3},
@@ -142,6 +146,10 @@ CASES = {
         {"time_col": "t", "return_columns": ["ret", "ret2"]},
         {"window": 5, "end_period": 9, "shrinkage_bps": 600},
     ),
+    "quant.min_variance_walk_forward": (
+        {"time_col": "t", "return_columns": ["ret", "ret2"]},
+        {"window": 4, "end_period": 10, "shrinkage_bps": 1000, "transaction_cost_bps": 10},
+    ),
 }
 
 
@@ -149,6 +157,7 @@ CASES = {
     ("time_series.correlogram", "time_series"),
     ("time_series.stationarity_statistic", "time_series"),
     ("time_series.native_arima", "time_series"),
+    ("time_series.arima_residual_check", "time_series"),
     ("time_series.native_sarima", "time_series"),
     ("time_series.native_arimax", "time_series"),
     ("time_series.native_sarimax", "time_series"),
@@ -176,10 +185,11 @@ CASES = {
     ("quant.replay_tail_risk", "quant_replay"),
     ("quant.rolling_risk", "quant_replay"),
     ("quant.min_variance", "quant_replay"),
-], ids=["correlogram", "stationarity", "arima", "sarima", "arimax", "sarimax", "var", "vecm", "varma", "markov", "arfima",
+    ("quant.min_variance_walk_forward", "quant_replay"),
+], ids=["correlogram", "stationarity", "arima", "arima_residual", "sarima", "arimax", "sarimax", "var", "vecm", "varma", "markov", "arfima",
         "holt_winters", "holt_winters_fit", "ets_trend", "estimated_ets", "volatility", "egarch", "igarch", "figarch",
         "local_level", "local_level_fit", "ridge", "elastic_net", "logistic", "cart", "cart_regression",
-        "quant_replay", "tail_risk", "rolling_risk", "minimum_variance"])
+        "quant_replay", "tail_risk", "rolling_risk", "minimum_variance", "walk_forward"])
 def native_case(request):
     operation_id, module = request.param
     native = Path(__file__).resolve().parents[1] / "native" / module
@@ -195,6 +205,8 @@ def native_case(request):
     if operation_id == "time_series.stationarity_statistic":
         values = np.random.default_rng(5408).standard_normal(40)
         frame = pd.DataFrame({"t": range(len(values)), "y": values})
+    elif operation_id == "time_series.arima_residual_check":
+        frame = pd.read_csv(Path(__file__).with_name("fixtures") / "arima_whiteness_r_case.csv", float_precision="round_trip")
     elif operation_id == "time_series.ets_trend_estimate":
         from tests.native_ets_reference import trend_fixture
 
@@ -466,6 +478,12 @@ def test_manual_confirmation_publishes_an_exact_download_and_agent_readable_line
         assert holdout["training_steps"] == 10
         assert holdout["metrics"]["naive_mae"] == 1
         assert holdout["metrics"]["mae"] == pytest.approx(1)
+    if operation_id == "time_series.arima_residual_check":
+        check = saved["result"]["fit"]["diagnostics"]["whiteness"]
+        assert check["status"] == "computed" and check["n_effective"] == 90
+        assert check["fit_df"] == 2 and check["df"] == 4
+        assert check["statistic"] == pytest.approx(2.04190896498115, abs=1e-10)
+        assert check["p_value"] == pytest.approx(0.728050717298245, abs=1e-10)
     if operation_id in {"time_series.native_arimax", "time_series.native_sarimax"}:
         assert saved["result"]["policy"]["future_regressors"] == "supplied_in_aligned_suffix"
         assert saved["result"]["fit"]["n_observed"] == 100
@@ -562,6 +580,19 @@ def test_manual_confirmation_publishes_an_exact_download_and_agent_readable_line
         assert sum(saved["result"]["allocation"].values()) == pytest.approx(1)
         assert saved["local_detail"]["cutoff"]["last_period"] == 9
         assert saved["result"]["metrics"]["normalized_kkt_residual"] <= 1e-9
+    if operation_id == "quant.min_variance_walk_forward":
+        local = saved["local_detail"]
+        decisions = local["decisions"]["rows"]
+        assert [row["period"] for row in decisions] == [6, 7, 8, 9, 10]
+        assert decisions[0]["last_training_period"] == 4
+        assert [row["end_time"] for row in local["strategy_series"]["rows"]] == [
+            row["end_time"] for row in local["benchmark_series"]["rows"]
+        ]
+        assert "strategy_series" not in saved["result"] and "decisions" not in saved["result"]
+        metrics = saved["result"]["metrics"]
+        assert metrics["cumulative_net_return_difference"] == (
+            metrics["strategy"]["cumulative_net_return"] - metrics["benchmark"]["cumulative_net_return"]
+        )
     assert "rows" not in json.dumps(saved["result"].get("series", {}))
     assert "train_last_time" not in saved["result"].get("split", {})
     assert "origin_time" not in (saved["result"].get("holdout") or {})

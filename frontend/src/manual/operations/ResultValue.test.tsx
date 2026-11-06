@@ -113,6 +113,29 @@ it("shows the requested prediction level without rounding it to 100%", () => {
   expect(screen.getByText("99.99999% prediction interval")).toBeVisible();
 });
 
+it("compares walk-forward portfolios on the same end dates and exposes the stored decision cutoff", () => {
+  const strategy = [
+    { end_time: "2020-02-04", ending_equity: 108, fees: 0.3 },
+    { end_time: "2020-02-05", ending_equity: 110, fees: 0.1 },
+  ];
+  render(<ResultValue value={{
+    result: { operation_id: "quant.min_variance_walk_forward", inputs: { transaction_cost_bps: 10 },
+      metrics: { strategy: { cumulative_net_return: 0.1 }, benchmark: { cumulative_net_return: 0.08 } } },
+    local_detail: { strategy_series: { rows: strategy },
+      benchmark_series: { rows: strategy.map((row) => ({ ...row, ending_equity: row.ending_equity - 2 })) },
+      decisions: { rows: strategy.map((row, i) => ({ end_time: row.end_time, as_of_time: `2020-02-0${i + 2}`,
+        execution_time: `2020-02-0${i + 3}` })) } },
+  }} />);
+  expect(screen.getByRole("row", { name: /Equal weights.*8%/ })).toBeVisible();
+  const chart = screen.getByRole("img", { name: "Walk-forward equity" });
+  fireEvent.keyDown(chart, { key: "End" });
+  const details = screen.getByRole("tooltip", { name: "Walk-forward equity details" });
+  expect(details).toHaveTextContent("2020-02-05");
+  expect(details).toHaveTextContent("Training cutoff2020-02-03");
+  expect(details).toHaveTextContent("Execution2020-02-04");
+  expect(details).toHaveTextContent("Equal weights108");
+});
+
 it("distinguishes the fitted forecast from the supplied FIGARCH coefficients and local lag weights", () => {
   render(<ResultValue value={{
     result: { operation_id: "time_series.figarch_fixed", parameters: { d: 0.35 },

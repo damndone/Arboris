@@ -89,14 +89,37 @@ def definition_addition(old, new):
     return all(incoming.get(key) == value for key, value in existing.items())
 
 
-def _approved(project_root, plan):
+def _approval_basis(project_root, plan):
     from ..analysis_ledger import read
     from .plans import Plan
     if plan.status not in {'approved', 'completed'} or plan.approved_version is None:
-        return False
-    entries = [row for row in read(project_root) if row.get('event_type') == 'criteria_fixed'
+        return None, ()
+    ledger = read(project_root)
+    entries = [row for row in ledger if row.get('event_type') == 'criteria_fixed'
         and row.get('plan_id') == plan.plan_id and row.get('plan_version') == plan.approved_version]
-    return len(entries) == 1 and basis(Plan.from_dict(entries[0]['plan_snapshot'])) == basis(plan)
+    approved = len(entries) == 1 and basis(Plan.from_dict(entries[0]['plan_snapshot'])) == basis(plan)
+    return entries[0] if approved else None, ledger
+
+
+def _require_native_forecast_preapproval(record, approval, ledger):
+    if (approval is None or approval.get('session_id') != record.agent_session_id
+            or approval.get('actor') != 'user' or approval.get('authorized_by') != 'user'):
+        raise ValueError('approved_requirement_basis_unverified')
+    frozen = record.execution.get('research_specification')
+    if not isinstance(frozen, dict):
+        raise ValueError('native_forecast_preapproval_unverified')
+    event_id = frozen.get('specification_event_id')
+    matches = [(index, row) for index, row in enumerate(ledger) if row.get('event_id') == event_id] if event_id else []
+    expected = {'event_type': 'specification_status', 'source': 'operation.before_effect', 'actor': 'system',
+                'status': 'completed', 'authorized_by': 'user',
+                'session_id': record.agent_session_id, 'plan_id': approval['plan_id'],
+                'plan_version': approval['plan_version'], 'criteria_event_id': approval['event_id'],
+                'proposal_id': record.proposal_id, 'proposal_fingerprint': record.proposal_fingerprint,
+                'proposal_revision': record.proposal_revision, 'research_specification': frozen}
+    if (frozen.get('criteria_event_id') != approval['event_id'] or len(matches) != 1
+            or matches[0][0] <= ledger.index(approval)
+            or any(matches[0][1].get(key) != value for key, value in expected.items())):
+        raise ValueError('native_forecast_preapproval_unverified')
 
 
 def _validated_record(project_root, record_id):
@@ -522,6 +545,98 @@ def _report_output(products, record, state, refs, source, selected_evidence):
     return verified
 
 
+def _arima_intervals(path, periods, critical):
+    import numpy as np
+    from ..native_time_series import _interval_forecast
+
+    fields = ('time', 'mean', 'observation_variance', 'lower', 'upper')
+    if (not isinstance(path, dict) or path.get('steps') != list(range(1, periods + 1))
+            or any(not isinstance(path.get(key), list) or len(path[key]) != periods for key in fields)
+            or any(type(value) not in (int, float) for key in fields[1:] for value in path[key])):
+        return False
+    try:
+        values = np.column_stack((path['mean'], path['observation_variance'])).astype(np.float64)
+        return path == _interval_forecast(values, path['time'], critical, 'ARIMA')
+    except (OverflowError, ValueError, TypeError):
+        return False
+
+
+def _native_arima_output(products, definition, record, state, refs, source, definitions):
+    from ..native_research import native_result_operation
+    from ..native_time_series import _prediction_level
+    from .workflow_capability_adapters import get_workflow_capability_adapter
+    from .workflow_runtime_parts.postestimation import _workflow_request_fingerprint
+
+    step_id = definition['operation']['step_id']
+    step, _ = _upstream(record, step_id, definitions)
+    operation = step['operation_id']
+    if len(refs) != 1 or not _published(record, state, refs[0]):
+        raise ValueError('native_forecast_producer_unverified')
+    ref = refs[0]
+    artifact = products.load(ref)
+    if (artifact is None or artifact.artifact_type != 'workflow_capability_result'
+            or native_result_operation(ref['artifact_id']) != operation or not _source(products, source, ref)):
+        raise ValueError('native_forecast_source_unverified')
+    input_source = _step_source(products, record, step, source, definitions)
+    expected_source = {**input_source, 'workflow_id': record.execution['workflow_id'], 'workflow_step_id': step_id,
+                       'workflow_step_fingerprint': state['fingerprint'], 'operation_id': operation}
+    envelope = artifact.payload or {}
+    if (envelope.get('schema_version') != 'workbench.workflow.capability/v1' or envelope.get('source') != expected_source
+            or state.get('result_fingerprint') != state['fingerprint']):
+        raise ValueError('native_forecast_source_unverified')
+
+    spec = step['spec']
+    if not {'forecast_periods', 'holdout_periods', 'confidence_level'} <= spec['options'].keys():
+        raise ValueError('native_forecast_options_must_be_explicit')
+    adapter = get_workflow_capability_adapter('native_research')
+    request = adapter.validate_request(operation, {'operation_id': operation, **{
+        key: spec[key] for key in ('input_mode', 'column_bindings', 'options')}})
+    if envelope.get('request') != request or envelope.get('request_fingerprint') != _workflow_request_fingerprint(request):
+        raise ValueError('native_forecast_request_unverified')
+
+    options = request['options']
+    periods, holdout_periods = options['forecast_periods'], options['holdout_periods']
+    level, critical = _prediction_level(options['confidence_level'])
+    result, local = envelope.get('result'), envelope.get('local_detail')
+    if not isinstance(result, dict) or not isinstance(local, dict):
+        raise ValueError('native_forecast_output_unverified')
+    policy, forecast = result.get('policy'), result.get('forecast')
+    rows = result.get('n_rows')
+    expected_policy = {**request['column_bindings'], 'deterministic': options['deterministic'],
+                       'order': [options[key] for key in ('ar_order', 'differences', 'ma_order')]}
+    if (result.get('operation_id') != operation or result.get('model') != 'arima' or type(rows) is not int
+            or rows != state['row_counts'].get('n_rows') or not isinstance(policy, dict)
+            or any(policy.get(key) != value for key, value in expected_policy.items())):
+        raise ValueError('native_forecast_output_unverified')
+    if not isinstance(forecast, dict) or type(forecast.get('steps')) is not int or forecast['steps'] != periods:
+        raise ValueError('native_forecast_horizon_unverified')
+    if (policy.get('confidence_level') != level or policy.get('forecast_interval') != 'gaussian_plugin'
+            or not _arima_intervals(local.get('forecast'), periods, critical)):
+        raise ValueError('native_forecast_interval_unverified')
+    for name, index in (('first', 0), ('last', -1)):
+        if forecast.get(name) != {key: local['forecast'][key][index] for key in ('mean', 'lower', 'upper')}:
+            raise ValueError('native_forecast_interval_unverified')
+
+    holdout = result.get('holdout')
+    if holdout_periods:
+        if (not isinstance(holdout, dict) or holdout.get('status') != 'completed'
+                or policy.get('holdout_method') != 'training_prefix_fit_fixed_origin'):
+            raise ValueError('native_forecast_holdout_unverified')
+        observed, missing = holdout.get('n_observed'), holdout.get('n_missing')
+        metrics = holdout.get('metrics')
+        if (type(observed) is not int or observed <= 0 or type(missing) is not int or missing < 0
+                or observed + missing != holdout_periods or holdout.get('training_steps') != rows - holdout_periods
+                or not isinstance(metrics, dict)
+                or any(type(metrics.get(key)) not in (int, float) or not 0 <= metrics[key] < math.inf
+                       for key in ('mae', 'rmse', 'interval_coverage'))
+                or metrics['interval_coverage'] > 1
+                or not _arima_intervals(local.get('holdout_forecast'), holdout_periods, critical)):
+            raise ValueError('native_forecast_holdout_unverified')
+    elif holdout is not None or 'holdout_forecast' in local:
+        raise ValueError('native_forecast_holdout_unverified')
+    return [{**ref, 'sha256': artifact.sha256}]
+
+
 def verify(project_root, plan, products, selected_evidence=None):
     """Return small verification metadata; never write records or replay an effect."""
     from pathlib import Path
@@ -542,7 +657,8 @@ def verify(project_root, plan, products, selected_evidence=None):
         return result
     proofs = (plan.completion_evidence or {}).get('requirements', [])
     proof_valid = Draft202012Validator(PROOFS_SCHEMA).is_valid(proofs)
-    approved = _approved(project_root, plan)
+    approval, ledger = _approval_basis(project_root, plan)
+    approved = approval is not None
     source = plan.completion['source']
     covered = {sha256_canonical(slot) for item in definitions for slot in item['covers']}
     result['unbound_slots'] = [slot for slot in required if sha256_canonical(slot) not in covered]
@@ -555,7 +671,8 @@ def verify(project_root, plan, products, selected_evidence=None):
             if plan.status == 'needs_approval':
                 raise ValueError('approved_requirement_basis_unverified')
             operation_id = definition['operation']['operation_id']
-            if operation_id not in {'model.genesis', 'model.joint_f_test', 'report.compose', 'data.subset', 'iv.ar_confidence'}:
+            if operation_id not in {'model.genesis', 'model.joint_f_test', 'report.compose', 'data.subset', 'iv.ar_confidence',
+                                    'time_series.native_arima'}:
                 raise ValueError('typed_artifact_verifier_not_available: ' + operation_id)
             spec = definition['operation']['spec']
             matches = [p for p in proofs if p['requirement_id'] == definition['id']] if proof_valid else []
@@ -566,6 +683,8 @@ def verify(project_root, plan, products, selected_evidence=None):
             if (proof['workflow_step_id'] != definition['operation']['step_id']
                     or step['operation_id'] != operation_id or step['spec'] != spec):
                 raise ValueError('executed_scientific_spec_changed')
+            if operation_id == 'time_series.native_arima':
+                _require_native_forecast_preapproval(record, approval, ledger)
             if not approved and not _human_confirmation(record):
                 raise ValueError('human_request_confirmation_or_approved_basis_required')
             if operation_id == 'report.compose':
@@ -579,6 +698,9 @@ def verify(project_root, plan, products, selected_evidence=None):
                 if proof['artifacts'] != [{k: binding[k] for k in ('run_id', 'artifact_id')}]:
                     raise ValueError('produced_dataset_proof_unverified')
                 row['verified_artifacts'] = [{k: binding[k] for k in ('run_id', 'artifact_id', 'sha256')}]
+            elif operation_id == 'time_series.native_arima':
+                row['verified_artifacts'] = _native_arima_output(products, definition, record, state, proof['artifacts'],
+                    source, definitions_by_step)
             else:
                 reader = _model_output if operation_id == 'model.genesis' else _joint_f_output
                 row['verified_artifacts'] = reader(products, definition, record, state, proof['artifacts'], source, definitions_by_step)
