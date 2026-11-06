@@ -17,6 +17,33 @@ from workbench import statistical_tests as producer
 FIXTURE = Path(__file__).parent / "fixtures/statistical_group_preparation_a133fbdf.json"
 
 
+def test_whole_column_constancy_is_reused_without_reusing_a_gapped_sample(monkeypatch):
+    frame = pd.DataFrame({
+        "a": [1., 1., 1., 1., 3., 4.],
+        "b": [1., 3., 2., 6., 4., 5.],
+        "c": [4., 5., 2., 3., 1., 6.],
+        "gapped": [1., 2., 4., 3., np.nan, np.nan],
+    })
+    names = list(frame)
+    with monkeypatch.context() as reference_path:
+        reference_path.setattr(producer, "_prepare_correlation_pair",
+                               lambda frame, left, right, **_: pairs._prepare_correlation_pair(frame, left, right))
+        reference = producer._build_core_results(frame, names, [], [], [])
+    original = pairs._non_null_unique
+    scans = []
+
+    def count(sample):
+        scans.append((sample.name, len(sample)))
+        return original(sample)
+
+    monkeypatch.setattr(pairs, "_non_null_unique", count)
+    candidate = producer._build_core_results(frame, names, [], [], [])
+    assert json.dumps(candidate, sort_keys=True) == json.dumps(reference, sort_keys=True)
+    assert [name for name, length in scans if length == len(frame)] == ["a", "b", "c"]
+    comparison = next(row for row in candidate["correlations"]["results"] if row["variables"] == ["a", "gapped"])
+    assert comparison["nobs"] == 4 and comparison["warnings"] == ["CORRELATION_CONSTANT_INPUT"]
+
+
 def automatic_cases():
     y = [1.25, 3.5, 2., 4.25, 5., 2.75, 6.5, 3.25, 7., 4.5, 8.25, 5.75]
     return {

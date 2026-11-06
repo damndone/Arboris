@@ -1233,6 +1233,26 @@ Inspect native sample autocorrelation and partial autocorrelation before choosin
 | `column_bindings` | yes | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
+## `time_series.ets_trend`
+
+Forecast additive errors and trend with optional damping at supplied smoothing coefficients.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
+## `time_series.figarch_fixed`
+
+Filter fractional conditional variance and forecast with supplied coefficients and a finite lag window.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
 ## `time_series.granger`
 
 Time series method (typed adapter).
@@ -1313,6 +1333,16 @@ Estimate two Gaussian mean regimes with a shared variance and forecast their mix
 | `column_bindings` | yes | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
+## `time_series.native_arfima`
+
+Fit or fix fractional differencing in an exact finite-sample Gaussian model.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
 ## `time_series.native_arima`
 
 Fit a nonseasonal Gaussian AR, MA, ARMA or ARIMA and check forecasts against an optional held-out suffix.
@@ -1336,6 +1366,16 @@ Estimate regression with nonseasonal ARIMA errors and predict under supplied fut
 ## `time_series.native_egarch`
 
 Fit asymmetric Gaussian log variance with a single future conditional variance forecast.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
+## `time_series.native_igarch`
+
+Fit an integrated Gaussian variance model and report finite-horizon conditional variances.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1412,6 +1452,16 @@ Time series method (typed adapter).
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method; each is checked against the method's contract. |
+
+## `time_series.varma11_fixed_ma`
+
+Estimate the bivariate AR matrix with a supplied shared diagonal MA coefficient.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `time_series.vecm`
 

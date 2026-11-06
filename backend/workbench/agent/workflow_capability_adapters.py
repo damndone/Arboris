@@ -940,7 +940,7 @@ def _validate_native_research(operation_id: str, request: Mapping[str, Any]) -> 
         field = ".".join(map(str, error.absolute_path))
         raise WorkflowCapabilityAdapterError(f"{operation_id} {field}: {error.message}")
     for name, value in normalized["options"].items():
-        if declaration.options[name]["type"] == "integer" and type(value) is not int:
+        if declaration.options[name].get("type") == "integer" and type(value) is not int:
             raise WorkflowCapabilityAdapterError(f"{operation_id} options.{name} must be an integer")
     bindings = normalized["column_bindings"]
     if operation_id.startswith("prediction."):

@@ -236,6 +236,16 @@ const NATIVE_REPORT_FIELDS = new Map<string, {
       ["forecast:steps", "Forecast periods"], ["fit:normalized_series", "Normalized level series"],
     ],
   }],
+  ["time_series.varma11_fixed_ma", {
+    label: "VARMA with fixed diagonal MA", qualifiers: { interval: "conditional_marginal_prediction", ma: "fixed" },
+    fields: [["policy:ma_coefficient", "Fixed diagonal MA"], ["fit:conditional_log_likelihood", "Conditional log likelihood"],
+      ["fit:n_effective", "Fitted periods"], ["forecast:steps", "Forecast periods"]],
+  }],
+  ["time_series.native_arfima", {
+    label: "ARFIMA(0,d,0)", qualifiers: { interval: "conditional_prediction" },
+    fields: [...LOCAL_LEVEL_REPORT_FIELDS, ["policy:fractional_difference", "Fractional difference (d)"],
+      ["policy:difference_mode", "Fractional difference mode"], ["fit:marginal_variance", "Marginal variance"]],
+  }],
   ["time_series.markov_switching", {
     label: "Markov switching mean", qualifiers: { interval: "conditional_mixture_prediction" },
     fields: [...LOCAL_LEVEL_REPORT_FIELDS,
@@ -251,6 +261,11 @@ const NATIVE_REPORT_FIELDS = new Map<string, {
   ["time_series.holt_winters_fit_alpha", {
     label: "Holt-Winters with holdout", qualifiers: { interval: "conditional_prediction" },
     fields: [...LOCAL_LEVEL_REPORT_FIELDS, ["parameters:alpha", "Training-selected alpha"], ["estimation:training_steps", "Training periods"]],
+  }],
+  ["time_series.ets_trend", {
+    label: "Additive ETS trend", qualifiers: { interval: "conditional_prediction", smoothing: "fixed" },
+    fields: [...LOCAL_LEVEL_REPORT_FIELDS, ["model_name", "ETS specification"], ["parameters:alpha", "Level smoothing"],
+      ["parameters:beta", "Trend smoothing"], ["parameters:phi", "Damping"]],
   }],
   ["time_series.native_volatility", {
     label: "Conditional variance forecast", qualifiers: { quantity: "conditional_variance", units: "squared_input" },
@@ -269,6 +284,22 @@ const NATIVE_REPORT_FIELDS = new Map<string, {
       ["forecast:last:variance", "Next conditional variance"], ["forecast:last:log_variance", "Next log variance"],
       ["parameters:gamma", "Signed innovation coefficient"], ["parameters:beta", "Log variance persistence"],
       ["holdout:metrics:mean_gaussian_loss", "Holdout mean Gaussian loss"],
+    ],
+  }],
+  ["time_series.native_igarch", {
+    label: "IGARCH conditional variance", qualifiers: { quantity: "conditional_variance", units: "squared_input" },
+    fields: [
+      ["forecast:last:variance", "Conditional variance at horizon"], ["forecast:steps", "Forecast periods"],
+      ["policy:persistence", "Integrated persistence"], ["parameters:omega", "Per-period variance increment"],
+      ["fit:long_run_variance_reason", "Long-run variance status"],
+    ],
+  }],
+  ["time_series.figarch_fixed", {
+    label: "FIGARCH conditional variance", qualifiers: { quantity: "conditional_variance", units: "squared_input", coefficients: "fixed" },
+    fields: [
+      ["forecast:last:variance", "Conditional variance at horizon"], ["forecast:steps", "Forecast periods"],
+      ["policy:truncation", "Retained lags"], ["fit:retained_weight_mass", "Retained weight mass"],
+      ["fit:omitted_weight_mass", "Omitted weight mass"], ["fit:long_run_variance_status", "Long-run variance status"],
     ],
   }],
   ["time_series.local_level", { label: "Local-level forecast", fields: LOCAL_LEVEL_REPORT_FIELDS }],
@@ -322,7 +353,7 @@ function nativeReportDefinition(entry: PostEstimationResult) {
   const definition = NATIVE_REPORT_FIELDS.get(entry.operation_id);
   if (!definition) return undefined;
   const extra: Array<NativeReportFields[number]> = [];
-  if (entry.operation_id === "time_series.native_var" || entry.operation_id === "time_series.native_vecm") {
+  if (["time_series.native_var", "time_series.native_vecm", "time_series.varma11_fixed_ma"].includes(entry.operation_id)) {
     for (let i = 0; i < 8; i += 1) {
       const base = ["forecast", "last_by_series", String(i)];
       const name = valueAt(entry.result, [...base, "series"]);

@@ -46,9 +46,17 @@ CASES = {
         {"time_col": "t", "series_columns": ["a", "b"]},
         {"difference_lags": 2, "forecast_periods": 5, "holdout_periods": 7},
     ),
+    "time_series.varma11_fixed_ma": (
+        {"time_col": "t", "series_columns": ["a", "b"]},
+        {"ma_coefficient": 0.4, "forecast_periods": 5, "holdout_periods": 7, "irf_periods": 5},
+    ),
     "time_series.markov_switching": (
         {"time_col": "t", "outcome": "y"},
         {"forecast_periods": 4, "holdout_periods": 8},
+    ),
+    "time_series.native_arfima": (
+        {"time_col": "t", "outcome": "y"},
+        {"difference": 0.25, "forecast_periods": 4, "holdout_periods": 3},
     ),
     "time_series.holt_winters_additive": (
         {"time_col": "t", "outcome": "y"},
@@ -58,12 +66,25 @@ CASES = {
         {"time_col": "t", "outcome": "y"},
         {"season_period": 3, "beta": 0.2, "gamma": 0.15, "forecast_periods": 4, "holdout_periods": 3},
     ),
+    "time_series.ets_trend": (
+        {"time_col": "t", "outcome": "y"},
+        {"alpha": 0.4, "beta": 0.12, "phi": 0.8, "forecast_periods": 4, "holdout_periods": 3},
+    ),
     "time_series.native_volatility": (
         {"time_col": "t", "outcome": "y"},
         {"family": "gjr_garch_1_1_1", "forecast_periods": 4, "holdout_periods": 20},
     ),
     "time_series.native_egarch": (
         {"time_col": "t", "outcome": "y"}, {"holdout_periods": 20},
+    ),
+    "time_series.native_igarch": (
+        {"time_col": "t", "outcome": "y"},
+        {"forecast_periods": 4, "holdout_periods": 20},
+    ),
+    "time_series.figarch_fixed": (
+        {"time_col": "t", "outcome": "y"},
+        {"omega": 0.15, "phi": 0.2, "d": 0.35, "beta": 0.4, "truncation": 64,
+         "forecast_periods": 4, "holdout_periods": 3},
     ),
     "time_series.local_level": (
         {"time_col": "t", "outcome": "y"},
@@ -121,11 +142,16 @@ CASES = {
     ("time_series.native_sarimax", "time_series"),
     ("time_series.native_var", "time_series"),
     ("time_series.native_vecm", "time_series"),
+    ("time_series.varma11_fixed_ma", "time_series"),
     ("time_series.markov_switching", "time_series"),
+    ("time_series.native_arfima", "time_series"),
     ("time_series.holt_winters_additive", "time_series"),
     ("time_series.holt_winters_fit_alpha", "time_series"),
+    ("time_series.ets_trend", "time_series"),
     ("time_series.native_volatility", "time_series"),
     ("time_series.native_egarch", "time_series"),
+    ("time_series.native_igarch", "time_series"),
+    ("time_series.figarch_fixed", "time_series"),
     ("time_series.local_level", "time_series"),
     ("time_series.local_level_fit", "time_series"),
     ("prediction.native_ridge", "ridge"),
@@ -136,7 +162,8 @@ CASES = {
     ("quant.replay_tail_risk", "quant_replay"),
     ("quant.rolling_risk", "quant_replay"),
     ("quant.min_variance", "quant_replay"),
-], ids=["correlogram", "arima", "sarima", "arimax", "sarimax", "var", "vecm", "markov", "holt_winters", "holt_winters_fit", "volatility", "egarch",
+], ids=["correlogram", "arima", "sarima", "arimax", "sarimax", "var", "vecm", "varma", "markov", "arfima",
+        "holt_winters", "holt_winters_fit", "ets_trend", "volatility", "egarch", "igarch", "figarch",
         "local_level", "local_level_fit", "ridge", "elastic_net", "logistic", "cart",
         "quant_replay", "tail_risk", "rolling_risk", "minimum_variance"])
 def native_case(request):
@@ -165,6 +192,11 @@ def native_case(request):
 
         values = fixture(547)
         frame = pd.DataFrame({"t": np.arange(len(values)), "a": values[:, 0], "b": values[:, 1]})
+    elif operation_id == "time_series.varma11_fixed_ma":
+        from tests.varma11_fixed_ma_reference import fixture
+
+        values = fixture(711, 0.4, True)
+        frame = pd.DataFrame({"t": np.arange(len(values)), "a": values[:, 0], "b": values[:, 1]})
     elif operation_id == "time_series.markov_switching":
         from tests.test_native_markov import regime_frame
 
@@ -173,6 +205,11 @@ def native_case(request):
         from tests.test_native_egarch import CASES as EGARCH_CASES, synthetic
 
         values = synthetic(EGARCH_CASES[0], rows=320)
+        frame = pd.DataFrame({"t": np.arange(len(values)), "y": values})
+    elif operation_id == "time_series.native_igarch":
+        from tests.test_native_igarch import synthetic
+
+        values = synthetic(rows=500)
         frame = pd.DataFrame({"t": np.arange(len(values)), "y": values})
     elif operation_id == "time_series.native_volatility":
         rng = np.random.default_rng(401)
@@ -411,6 +448,14 @@ def test_manual_confirmation_publishes_an_exact_download_and_agent_readable_line
         assert saved["result"]["policy"]["rank_policy"] == "fixed_rank_one"
         assert set(saved["local_detail"]["series_forecasts"]) == {"a", "b"}
         assert len(saved["local_detail"]["forecast_covariance"]) == 5
+    if operation_id == "time_series.varma11_fixed_ma":
+        assert saved["result"]["policy"]["ma_coefficient"] == 0.4
+        assert saved["local_detail"]["moving_average_matrix"]["matrix"] == [[0.4, 0.0], [0.0, 0.4]]
+        assert len(saved["local_detail"]["forecast_covariance"]) == 5
+    if operation_id == "time_series.native_arfima":
+        assert saved["result"]["parameters"]["order"] == [0, 0.25, 0]
+        assert saved["result"]["policy"]["difference_mode"] == "fixed"
+        assert saved["result"]["holdout"]["training_steps"] == 9
     if operation_id == "time_series.markov_switching":
         forecast = saved["result"]["forecast"]["first"]
         assert forecast["probability_low"] + forecast["probability_high"] == pytest.approx(1)
@@ -422,6 +467,12 @@ def test_manual_confirmation_publishes_an_exact_download_and_agent_readable_line
         assert saved["local_detail"]["holdout_forecast"]["time"] == [9, 10, 11]
         assert len(saved["local_detail"]["alpha_grid_sse"]) == 20
         assert saved["result"]["parameters"]["alpha"] == (np.argmin(saved["local_detail"]["alpha_grid_sse"]) + 1) / 20
+    if operation_id == "time_series.ets_trend":
+        assert saved["result"]["model_name"] == "ETS(A,Ad,N)"
+        assert saved["result"]["policy"]["smoothing_parameters"] == "fixed_innovations_coefficients"
+        assert saved["result"]["holdout"]["training_steps"] == 9
+        assert saved["local_detail"]["forecast"]["time"] == [12, 13, 14, 15]
+        assert all(value > 0 for value in saved["local_detail"]["forecast"]["observation_variance"])
     if operation_id == "time_series.native_volatility":
         assert saved["result"]["policy"]["family"] == "gjr_garch_1_1_1"
         assert saved["result"]["fit"]["n_observed"] == 780
@@ -431,6 +482,19 @@ def test_manual_confirmation_publishes_an_exact_download_and_agent_readable_line
         last = saved["result"]["forecast"]["last"]
         assert saved["result"]["forecast"]["steps"] == 1
         assert last["variance"] == pytest.approx(np.exp(last["log_variance"]))
+    if operation_id == "time_series.native_igarch":
+        assert saved["result"]["fit"]["long_run_variance"] is None
+        assert saved["result"]["policy"]["persistence"] == 1
+        forecast = saved["local_detail"]["variance_forecast"]["variance"]
+        assert np.diff(forecast) == pytest.approx([saved["result"]["parameters"]["omega"]] * 3)
+    if operation_id == "time_series.figarch_fixed":
+        assert saved["result"]["policy"]["estimation"] == "fixed_parameters"
+        fit = saved["result"]["fit"]
+        assert fit["n_observed"] == 9 and fit["long_run_variance"] is None
+        assert fit["retained_weight_mass"] + fit["omitted_weight_mass"] == 1
+        assert "lag_weights" not in saved["result"]
+        assert len(saved["local_detail"]["lag_weights"]["values"]) == 64
+        assert len(saved["local_detail"]["holdout_variance"]["variance"]) == 3
     if operation_id == "prediction.native_logistic":
         assert saved["result"]["split"]["test_rows"] == 3
         assert 0 < saved["result"]["prevalence_baseline"]["probability"] < 1

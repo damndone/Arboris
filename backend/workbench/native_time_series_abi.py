@@ -26,6 +26,7 @@ def bind_time_series_symbols(library):
         'arboris_holt_winters_fit_alpha': [
             DOUBLE, SIZE, SIZE, SIZE, *([_SCALAR] * 2), DOUBLE, SIZE, _INDEX, CHECKPOINT,
         ],
+        'arboris_ets_trend_fit': [DOUBLE, SIZE, _SCALAR, _SCALAR, _SCALAR, SIZE, DOUBLE, SIZE, DOUBLE, SIZE, _INDEX, CHECKPOINT],
         'arboris_volatility_fit': [DOUBLE, SIZE, SIZE, SIZE, SIZE, DOUBLE, SIZE, DOUBLE, SIZE, _INDEX, CHECKPOINT],
         'arboris_var_fit': _VAR_FIT,
         'arboris_var_fit_with_evidence': _VAR_FIT,
@@ -36,6 +37,12 @@ def bind_time_series_symbols(library):
         'arboris_vecm_rank1': [DOUBLE, SIZE, SIZE, SIZE, SIZE, SIZE, DOUBLE, SIZE, _INDEX, CHECKPOINT],
         'arboris_egarch_fit': [DOUBLE, SIZE, SIZE, SIZE, DOUBLE, SIZE, DOUBLE, SIZE, _INDEX, CHECKPOINT],
         'arboris_markov_switching_fit': [DOUBLE, SIZE, SIZE, SIZE, *_FIT_OUTPUTS],
+        'arboris_arfima_fit': [DOUBLE, SIZE, SIZE, _INT, _SCALAR, _INT, DOUBLE, SIZE, DOUBLE, SIZE, _INDEX, CHECKPOINT],
+        'arboris_igarch_fit': [DOUBLE, SIZE, SIZE, SIZE, DOUBLE, SIZE, DOUBLE, SIZE, _INDEX, CHECKPOINT],
+        'arboris_figarch_filter': [DOUBLE, *([SIZE] * 4), *([_SCALAR] * 4), *_FIT_OUTPUTS],
+        'arboris_varma11_fixed_ma': [
+            DOUBLE, SIZE, SIZE, SIZE, _INT, _SCALAR, SIZE, SIZE, _SCALAR, DOUBLE, SIZE, _INDEX, CHECKPOINT,
+        ],
     }
     for name, arguments in signatures.items():
         function = getattr(library, name)

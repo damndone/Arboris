@@ -4,10 +4,14 @@
 use std::mem::MaybeUninit;
 use std::slice;
 
+mod arfima;
 mod arima;
 mod correlogram;
 mod egarch;
 mod ets;
+mod ets_trend;
+mod figarch;
+mod igarch;
 mod markov;
 mod scale_fit;
 mod var;

@@ -245,6 +245,14 @@ function LocalDetail({ value, result }: { value: { [key: string]: Json }; result
       </>}
     </DeferredDetails>}
     {value.variance_forecast && <VarianceForecast value={value.variance_forecast} title="Conditional variance forecast" />}
+    {isRecord(value.lag_weights) && <DeferredDetails title="Retained fractional lag weights">
+      {() => {
+        const weights = value.lag_weights;
+        if (!isRecord(weights) || !numberArray(weights.values) || typeof weights.first_lag !== "number") return null;
+        const firstLag = weights.first_lag;
+        return <Table rows={weights.values.map((weight, index) => ({ lag: firstLag + index, weight }))} />;
+      }}
+    </DeferredDetails>}
     {value.holdout_variance && <DeferredDetails title="Holdout variance">
       {() => <>
         {holdout_origin_time != null && <p>Training cutoff {formatScalar(holdout_origin_time)}</p>}
@@ -298,6 +306,9 @@ function LocalDetail({ value, result }: { value: { [key: string]: Json }; result
     </DeferredDetails>}
     {isRecord(value.coefficient_table) && <DeferredDetails title="Lag coefficients by equation">
       {() => <Value value={value.coefficient_table} depth={0} />}
+    </DeferredDetails>}
+    {isRecord(value.moving_average_matrix) && <DeferredDetails title="Fixed moving-average matrix">
+      {() => <CovarianceTable value={value.moving_average_matrix as Record<string, Json>} columnLabel="Series" />}
     </DeferredDetails>}
     {isRecord(value.short_run_coefficients) && <DeferredDetails title="Error-correction coefficients">
       {() => <Value value={{ cointegrating_relation: value.cointegrating_relation,
@@ -399,6 +410,20 @@ function researchSummary(result: { [key: string]: Json }): Json | null {
       holdout_errors: isRecord(holdout) ? holdout.metrics : null,
     };
   }
+  if (operation_id === "time_series.varma11_fixed_ma" && isRecord(fit) && isRecord(forecast) && isRecord(policy)) {
+    return {
+      fixed_diagonal_ma: policy.ma_coefficient, fitted_periods: fit.n_effective, forecast_periods: forecast.steps,
+      conditional_log_likelihood: fit.conditional_log_likelihood,
+      holdout_errors: isRecord(holdout) ? holdout.metrics : null,
+    };
+  }
+  if (operation_id === "time_series.native_arfima" && isRecord(fit) && isRecord(forecast) && isRecord(policy)) {
+    return {
+      fractional_difference: policy.fractional_difference, difference_mode: policy.difference_mode,
+      observed_periods: fit.n_observed, marginal_variance: fit.marginal_variance,
+      forecast_periods: forecast.steps, holdout_errors: isRecord(holdout) ? holdout.metrics : null,
+    };
+  }
   if (operation_id === "time_series.markov_switching" && isRecord(fit) && isRecord(forecast)) {
     return {
       lower_regime_mean: fit.mean_low, higher_regime_mean: fit.mean_high,
@@ -422,7 +447,24 @@ function researchSummary(result: { [key: string]: Json }): Json | null {
       holdout_errors: isRecord(holdout) ? holdout.metrics : null,
     };
   }
-  if ((operation_id === "time_series.native_volatility" || operation_id === "time_series.native_egarch")
+  if (operation_id === "time_series.ets_trend" && isRecord(fit) && isRecord(forecast) && isRecord(result.parameters)) {
+    return {
+      model: result.model_name, alpha: result.parameters.alpha, beta: result.parameters.beta,
+      damping: result.parameters.phi, initial_level: fit.initial_level, initial_slope: fit.initial_slope,
+      observed_periods: fit.n_observed, forecast_periods: forecast.steps,
+      holdout_errors: isRecord(holdout) ? holdout.metrics : null,
+    };
+  }
+  if (operation_id === "time_series.figarch_fixed" && isRecord(fit) && isRecord(forecast) && isRecord(policy)) {
+    return {
+      model: "FIGARCH with fixed coefficients", coefficients: result.parameters,
+      training_periods: fit.n_observed, forecast_periods: forecast.steps, retained_lags: policy.truncation,
+      retained_weight_mass: fit.retained_weight_mass, omitted_weight_mass: fit.omitted_weight_mass,
+      long_run_variance: "Undefined for the infinite-lag model",
+      holdout_errors: isRecord(holdout) ? holdout.metrics : null,
+    };
+  }
+  if (["time_series.native_volatility", "time_series.native_egarch", "time_series.native_igarch"].includes(operation_id)
       && isRecord(fit) && isRecord(forecast) && isRecord(policy)) {
     return {
       model: policy.family,
@@ -430,6 +472,7 @@ function researchSummary(result: { [key: string]: Json }): Json | null {
       forecast_periods: forecast.steps,
       ...(operation_id === "time_series.native_egarch" && isRecord(result.parameters)
         ? { log_variance_persistence: result.parameters.beta } : { persistence: fit.persistence }),
+      ...(operation_id === "time_series.native_igarch" ? { long_run_variance: "Undefined at persistence one" } : {}),
       active_bounds: fit.active_bounds,
       holdout_errors: isRecord(holdout) ? holdout.metrics : null,
     };

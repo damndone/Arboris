@@ -80,13 +80,19 @@ class _PreparedGroups:
 
 
 def _prepare_correlation_pair(
-    frame: pd.DataFrame, left: str, right: str,
+    frame: pd.DataFrame, left: str, right: str, *, complete_constancy: dict[str, bool] | None = None,
 ) -> tuple[pd.DataFrame, bool]:
     pair = _pairwise(frame, [left, right])
-    constant = len(pair) >= 3 and (
-        _non_null_unique(pair[left]) < 2 or _non_null_unique(pair[right]) < 2
-    )
-    return pair, constant
+    if len(pair) < 3:
+        return pair, False
+    if complete_constancy is None or len(pair) != len(frame):
+        return pair, _non_null_unique(pair[left]) < 2 or _non_null_unique(pair[right]) < 2
+    for column in (left, right):
+        if column not in complete_constancy:
+            complete_constancy[column] = _non_null_unique(pair[column]) < 2
+        if complete_constancy[column]:
+            return pair, True
+    return pair, False
 
 
 def _pearson(

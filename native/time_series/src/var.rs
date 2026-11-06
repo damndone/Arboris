@@ -8,6 +8,9 @@ mod diagnostics;
 #[path = "vecm.rs"]
 mod vecm;
 
+#[path = "varma.rs"]
+mod varma;
+
 const MAX_ROWS: usize = 20_000;
 const MAX_SERIES: usize = 8;
 const MAX_LAG: usize = 8;
@@ -18,6 +21,7 @@ const RANK_DEFICIENT: i32 = 4;
 const CANCELLED: i32 = 5;
 const FORECAST_FAILURE: i32 = 6;
 const RESPONSE_LIMIT: i32 = 7;
+const INNOVATION_COVARIANCE_FAILURE: i32 = 8;
 
 type CancellationCheck = Option<extern "C" fn() -> i32>;
 
@@ -67,6 +71,7 @@ enum Failure {
     Numeric,
     Forecast(usize),
     ResponseLimit(usize),
+    InnovationCovariance,
     Cancelled,
 }
 
@@ -629,6 +634,7 @@ unsafe fn publish_result(
             unsafe { error_index.write(step) };
             RESPONSE_LIMIT
         }
+        Err(Failure::InnovationCovariance) => INNOVATION_COVARIANCE_FAILURE,
         Err(Failure::Cancelled) => CANCELLED,
     }
 }

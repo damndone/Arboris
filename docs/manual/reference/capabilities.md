@@ -45,7 +45,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `test.rank_correlations` | Spearman and Kendall rank correlation, for monotonic association that is not linear. |
 | `test.t_tests` | Welch two-sample t-test of a numeric outcome across a binary group. Two paired measurements are test.evidence with options.paired_columns. |
 
-## Statistical packs (83)
+## Statistical packs (88)
 
 | Id | What it does |
 |---|---|
@@ -112,6 +112,8 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `time_series.arima` | Time series method (typed adapter). |
 | `time_series.cointegration` | Time series method (typed adapter). |
 | `time_series.correlogram` | Inspect native sample autocorrelation and partial autocorrelation before choosing lag orders. |
+| `time_series.ets_trend` | Forecast additive errors and trend with optional damping at supplied smoothing coefficients. |
+| `time_series.figarch_fixed` | Filter fractional conditional variance and forecast with supplied coefficients and a finite lag window. |
 | `time_series.granger` | Time series method (typed adapter). |
 | `time_series.holt_winters_additive` | Forecast a regular seasonal series with additive Holt-Winters at supplied smoothing parameters. |
 | `time_series.holt_winters_fit_alpha` | Select additive Holt-Winters level smoothing on the training prefix, then score the untouched holdout. |
@@ -120,9 +122,11 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `time_series.local_level` | Filter a regular series and forecast with a Rust local-level Gaussian model. |
 | `time_series.local_level_fit` | Estimate the common noise scale of a local-level Gaussian model in Rust at a declared Q/R ratio. |
 | `time_series.markov_switching` | Estimate two Gaussian mean regimes with a shared variance and forecast their mixture distribution. |
+| `time_series.native_arfima` | Fit or fix fractional differencing in an exact finite-sample Gaussian model. |
 | `time_series.native_arima` | Fit a nonseasonal Gaussian AR, MA, ARMA or ARIMA and check forecasts against an optional held-out suffix. |
 | `time_series.native_arimax` | Estimate regression with nonseasonal ARIMA errors and predict under supplied future predictors. |
 | `time_series.native_egarch` | Fit asymmetric Gaussian log variance with a single future conditional variance forecast. |
+| `time_series.native_igarch` | Fit an integrated Gaussian variance model and report finite-horizon conditional variances. |
 | `time_series.native_sarima` | Fit a Gaussian multiplicative seasonal ARIMA with residual checks and an optional fixed-origin holdout. |
 | `time_series.native_sarimax` | Estimate regression with seasonal ARIMA errors and predict under supplied future predictors. |
 | `time_series.native_var` | Fit a joint VAR, predict each series and optionally inspect Granger tests or reduced-form innovation responses. |
@@ -130,6 +134,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `time_series.native_volatility` | Fit ARCH(1), GARCH(1,1), or GJR-GARCH(1,1,1) and forecast conditional innovation variance. |
 | `time_series.pacf` | Time series method (typed adapter). |
 | `time_series.var` | Time series method (typed adapter). |
+| `time_series.varma11_fixed_ma` | Estimate the bivariate AR matrix with a supplied shared diagonal MA coefficient. |
 | `time_series.vecm` | Time series method (typed adapter). |
 | `treatment_effects.estimate` | Treatment effects method (typed adapter). |
 

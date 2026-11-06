@@ -349,10 +349,11 @@ def _resolved(row, check_cancel):
 
 def _build_core_rows(results, frame, numeric, categorical, binary, multi, check_cancel, kendall_pool):
     rank_cache: dict[str, Any] = {}
+    complete_constancy: dict[str, bool] = {}
     for left, right in combinations(numeric, 2):
         if check_cancel is not None:
             check_cancel()
-        prepared = _prepare_correlation_pair(frame, left, right)
+        prepared = _prepare_correlation_pair(frame, left, right, complete_constancy=complete_constancy)
         row = _pearson(frame, left, right, prepared=prepared)
         if row is not None:
             results["correlations"]["results"].append(row)

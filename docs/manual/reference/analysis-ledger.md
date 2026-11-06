@@ -42,15 +42,19 @@ Every executed step is recorded in `workbench/analysis_ledger.jsonl` under one c
 | `time_series.acf` | `descriptive` |
 | `time_series.arima` | `model` |
 | `time_series.correlogram` | `descriptive` |
+| `time_series.ets_trend` | `model` |
+| `time_series.figarch_fixed` | `model` |
 | `time_series.holt_winters_additive` | `model` |
 | `time_series.holt_winters_fit_alpha` | `model` |
 | `time_series.irf` | `model` |
 | `time_series.local_level` | `model` |
 | `time_series.local_level_fit` | `model` |
 | `time_series.markov_switching` | `model` |
+| `time_series.native_arfima` | `model` |
 | `time_series.native_arima` | `model` |
 | `time_series.native_arimax` | `model` |
 | `time_series.native_egarch` | `model` |
+| `time_series.native_igarch` | `model` |
 | `time_series.native_sarima` | `model` |
 | `time_series.native_sarimax` | `model` |
 | `time_series.native_var` | `model` |
@@ -58,6 +62,7 @@ Every executed step is recorded in `workbench/analysis_ledger.jsonl` under one c
 | `time_series.native_volatility` | `model` |
 | `time_series.pacf` | `descriptive` |
 | `time_series.var` | `model` |
+| `time_series.varma11_fixed_ma` | `model` |
 | `time_series.vecm` | `model` |
 | `treatment_effects.estimate` | `model` |
 

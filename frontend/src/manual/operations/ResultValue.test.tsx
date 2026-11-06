@@ -113,6 +113,24 @@ it("shows the requested prediction level without rounding it to 100%", () => {
   expect(screen.getByText("99.99999% prediction interval")).toBeVisible();
 });
 
+it("distinguishes the fitted forecast from the supplied FIGARCH coefficients and local lag weights", () => {
+  render(<ResultValue value={{
+    result: { operation_id: "time_series.figarch_fixed", parameters: { d: 0.35 },
+      policy: { truncation: 32 }, fit: { n_observed: 64, retained_weight_mass: 0.8, omitted_weight_mass: 0.2 },
+      forecast: { steps: 2 } },
+    local_detail: { variance_forecast: { time: [65, 66], variance: [0.8, 1.1] },
+      lag_weights: { first_lag: 1, values: [0.1, 0.075] } },
+  }} />);
+  expect(screen.getByText("FIGARCH with fixed coefficients")).toBeVisible();
+  expect(screen.getByText("Undefined for the infinite-lag model")).toBeVisible();
+  const details = screen.getByText("Retained fractional lag weights").parentElement as HTMLDetailsElement;
+  expect(screen.queryByRole("columnheader", { name: "Weight" })).toBeNull();
+  details.open = true;
+  fireEvent(details, new Event("toggle"));
+  expect(screen.getByRole("columnheader", { name: "Weight" })).toBeVisible();
+  expect(screen.getByRole("cell", { name: "0.075" })).toBeVisible();
+});
+
 it("shows conditional variance in squared input units with the exact date and no mean interval", () => {
   render(<ResultValue value={{
     result: {
