@@ -191,7 +191,7 @@ PRESENTATION: Mapping[str, Presentation] = {
     "prediction.native_cart": P("predict", "Classification tree · C++", "Compare held-out probabilities with training prevalence and inspect the learned splits."),
     "prediction.native_cart_regression": P("predict", "Regression tree · C++", "Inspect squared-error splits and compare held-out predictions with the training mean."),
     "prediction.native_random_forest_regression": P("predict", "Random forest regression · C++", "Compare seeded tree-ensemble predictions with the training mean."),
-    "prediction.native_random_forest_classification": P("predict", "Random forest classification · C++", "Compare seeded binary probabilities with the training prevalence."),
+    "prediction.native_random_forest_classification": P("predict", "Random forest classifier · C++", "Compare seeded binary probabilities with the training prevalence."),
     "quant.replay": P("quant", "Portfolio replay · Rust", "Replay portfolio weights with trading costs and explicit signal times."),
     "quant.replay_fee_comparison": P("quant", "Portfolio fee comparison · Rust", "Replay the same target weights at two trading fee levels and compare net paths."),
     "quant.replay_tail_risk": P("quant", "Portfolio tail risk · Rust", "Compute VaR and expected shortfall from simulated net returns through a completed period."),

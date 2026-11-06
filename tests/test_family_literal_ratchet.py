@@ -28,6 +28,8 @@ FAMILY_OWNED = (
     "contracts/model/",
     "orchestrator/_model_types.py",
     "engine/registry.py",
+    # Declares the native research operations; "arch_1" there is the ARCH(1) variance option.
+    "native_research_declarations.py",
 )
 
 # A model id ("ols_1"), or a branch on a family name.

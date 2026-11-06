@@ -79,7 +79,7 @@ def test_tool_builder_uses_injected_handlers_and_preserves_descriptors():
 
     registry = module.build_chain_tool_registry(
         context_tools=[ToolDefinition("inspect", "v1", {"type": "object"}, "none", inspect)],
-        proposal_tool_schema=lambda: {"type": "object"},
+        proposal_tool_schema=lambda: {"type": "object", "properties": {}, "oneOf": [{"type": "object", "properties": {}}]},
         update_plan=propose,
         run_operation=propose,
         plan_analysis=propose,
