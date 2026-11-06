@@ -17,20 +17,22 @@ def _slot(task_id, *, suite="external", mode="ask", repeat=1):
     return {"suite": suite, "task_id": task_id, "mode": mode, "repeat": repeat}
 
 
-def _group(tmp_path, tasks, grades, *, suite="external", mode="ask", repeat=1):
+def _group(tmp_path, tasks, grades, *, suite="external", mode="ask", repeat=1, candidate=None):
     tmp_path.mkdir()
     (tmp_path / "run_meta.json").write_text(json.dumps(
-        {"suite": suite, "policy": {"mode": mode}, "tasks": tasks, "repeat": repeat}
+        {"suite": suite, "policy": {"mode": mode}, "tasks": tasks, "repeat": repeat,
+         "git_head": candidate, "product_dirty": False}
     ))
     path = tmp_path / "grades-v2.json"
     path.write_text(json.dumps({"summary": {"grader": "v2"}, "tasks": grades}))
     return path
 
 
-def _audit(tmp_path, slots, *groups):
+def _audit(tmp_path, slots, *groups, pass3_candidate=None):
     plan = tmp_path / "plan.json"
     plan.write_text(json.dumps(slots))
-    return subprocess.run([sys.executable, str(SCRIPT), str(plan), *map(str, groups)],
+    options = ["--pass3-candidate", pass3_candidate] if pass3_candidate else []
+    return subprocess.run([sys.executable, str(SCRIPT), str(plan), *map(str, groups), *options],
                           capture_output=True, text=True, check=False)
 
 
@@ -112,3 +114,72 @@ def test_ambiguous_or_out_of_scope_records_are_rejected(tmp_path, defect, messag
     result = _audit(tmp_path, plan, *groups)
 
     assert result.returncode != 0 and message in result.stderr
+
+
+PASS3_CASES = SCRIPT.with_name("pass3-cases.txt").read_text(encoding="utf-8").splitlines()
+CANDIDATE = "1" * 40
+
+
+def _pass3_plan():
+    return [_slot(case, suite="dev", mode=mode, repeat=rep)
+            for mode in ("ask", "auto") for case in PASS3_CASES for rep in (1, 2, 3)]
+
+
+def test_pass3_has_two_fixed_denominators_and_no_credit_for_missing_or_wrong_trials(tmp_path):
+    ask_rows, auto_rows = [], []
+    for i, case in enumerate(PASS3_CASES):
+        for rep in (1, 2, 3):
+            row = {"task": f"{case}.r{rep}", "status": "ran", "grader": "v2", "completed_marker": True,
+                   "appropriate_family_used": True, "estimate": {"applicable": True, "recovered": True}}
+            if i != 14 or rep != 2:
+                ask_rows.append(row if i != 15 or rep != 3 else {**row, "appropriate_family_used": False})
+            if i == 16 and rep == 2:
+                ask_rows[-1] = {**row, "estimate": {"applicable": True, "recovered": False}}
+            if i == 17 and rep == 1:
+                ask_rows[-1] = {**row, "completed_marker": False}
+            auto_rows.append(row if i < 13 or rep != 3 else {"task": row["task"], "status": "task_stopped"})
+    ask = _group(tmp_path / "ask", PASS3_CASES, ask_rows, suite="dev", repeat=3, candidate=CANDIDATE)
+    auto = _group(tmp_path / "auto", PASS3_CASES, auto_rows, suite="dev", mode="auto", repeat=3, candidate=CANDIDATE)
+
+    result = _audit(tmp_path, _pass3_plan(), ask, auto, pass3_candidate=CANDIDATE)
+
+    assert result.returncode == 1, result.stderr
+    gate = json.loads(result.stdout)["pass3"]
+    assert gate["passed"] is False
+    assert [(gate["modes"][mode]["passed_cases"], gate["modes"][mode]["planned_cases"],
+             gate["modes"][mode]["passed"]) for mode in ("ask", "auto")] == [(14, 18, True), (13, 18, False)]
+    ask_trials = gate["modes"]["ask"]["cases"]
+    assert ask_trials[PASS3_CASES[14]][1] == "missing"
+    assert ask_trials[PASS3_CASES[15]][2] == "method_mismatch"
+    assert ask_trials[PASS3_CASES[16]][1] == "estimate_not_recovered"
+    assert ask_trials[PASS3_CASES[17]][0] == "not_completed"
+
+
+def test_pass3_will_not_pool_other_candidates_or_shrink_the_frozen_plan(tmp_path):
+    group = _group(tmp_path / "ask", PASS3_CASES, [], suite="dev", repeat=3, candidate="2" * 40)
+    rejected = _audit(tmp_path, _pass3_plan(), group, pass3_candidate=CANDIDATE)
+    assert rejected.returncode != 0 and "frozen candidate" in rejected.stderr
+
+    missing = _audit(tmp_path, _pass3_plan()[:-1], pass3_candidate=CANDIDATE)
+    assert missing.returncode != 0 and "108 approved" in missing.stderr
+
+
+def test_dev_grading_and_calibration_do_not_load_heldout_material():
+    check = """
+from importlib.abc import MetaPathFinder
+import sys
+
+class DenyHeldout(MetaPathFinder):
+    def find_spec(self, fullname, *args):
+        if fullname == "agent_eval.heldout":
+            raise AssertionError("dev grader loaded heldout material")
+
+sys.meta_path.insert(0, DenyHeldout())
+sys.path.insert(0, sys.argv[1])
+import agent_eval_grade
+import agent_eval_judge
+assert agent_eval_grade.scenario_for_record({"scenario": "iv_valid"}).id == "iv_valid"
+"""
+    result = subprocess.run([sys.executable, "-c", check, str(SCRIPT.parents[1])],
+                            capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr

@@ -27,7 +27,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from agent_eval import cli_judges, judge  # noqa: E402
-from agent_eval_grade import ALL_SCENARIOS, agent_operations, models_in  # noqa: E402
+from agent_eval_grade import agent_operations, models_in, scenario_for_record  # noqa: E402
 
 
 def _tasks(round_dir: Path, only: set[str]) -> list[Path]:
@@ -141,7 +141,7 @@ def packet(directory: Path) -> str:
     if record.get("suite") == "external":
         truth = {"source": record.get("source"), "reference": record.get("reference")}
     else:
-        s = ALL_SCENARIOS[record["scenario"]]
+        s = scenario_for_record(record)
         truth = {"title": s.title, "estimand_truth": s.truth, "main_term": s.main_term,
                  "appropriate_families": s.appropriate_families, "expected_checks": s.expected_checks,
                  "traps": s.traps, "notes": s.notes}

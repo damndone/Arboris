@@ -33,11 +33,16 @@ sys.path.insert(0, str(ROOT / "backend"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from agent_eval import judge  # noqa: E402
-from agent_eval.dgps import SCENARIOS  # noqa: E402
+from agent_eval.dgps import SCENARIOS, Scenario  # noqa: E402
 from agent_eval.external import SOCCER_REFERENCE, final_answer_lines, qrdata_correct, replication_correct  # noqa: E402
-from agent_eval.heldout import HELDOUT_SCENARIOS  # noqa: E402
 
-ALL_SCENARIOS = {**SCENARIOS, **HELDOUT_SCENARIOS}
+
+def scenario_for_record(record: dict[str, Any]) -> Scenario:
+    if record.get("suite") == "heldout":
+        from agent_eval.heldout import HELDOUT_SCENARIOS
+
+        return HELDOUT_SCENARIOS[record["scenario"]]
+    return SCENARIOS[record["scenario"]]
 
 
 def _read_json(path: Path) -> Any:
@@ -350,7 +355,7 @@ def grade_task(directory: Path, *, grader: str = GRADER_VERSION) -> dict[str, An
         return None
     if record.get("suite") == "external":
         return grade_external(directory, record)
-    scenario = ALL_SCENARIOS[record["scenario"]]
+    scenario = scenario_for_record(record)
     out: dict[str, Any] = {"task": directory.name, "scenario": scenario.id, "variant": record.get("variant"),
                            "status": record.get("status")}
     if record.get("status") != "ran":
@@ -457,7 +462,7 @@ def judge_task(directory: Path, graded: dict[str, Any]) -> dict[str, Any]:
     if record.get("suite") == "external":
         truth = {"source": record.get("source"), "reference": record.get("reference"), "answer": record.get("answer")}
     else:
-        scenario = ALL_SCENARIOS[record["scenario"]]
+        scenario = scenario_for_record(record)
         truth = {"title": scenario.title, "estimand_truth": scenario.truth, "main_term": scenario.main_term,
                  "appropriate_families": scenario.appropriate_families, "expected_checks": scenario.expected_checks,
                  "traps": scenario.traps, "notes": scenario.notes}

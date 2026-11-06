@@ -33,10 +33,15 @@ def _source(suite, task_id):
     return task_id.partition(".")[0] if suite == "external" else None
 
 
-def _read_grades(plan, groups):
+def _read_grades(plan, groups, pass3_candidate):
     declared = set()
     seen = {}
     for meta, grades in groups:
+        if pass3_candidate is not None and (
+            meta.get("git_head") != pass3_candidate or meta.get("product_dirty") is not False
+            or grades.get("summary", {}).get("grader") != "v2"
+        ):
+            raise ValueError("pass3 grades must use the frozen candidate, clean product tree and grader v2")
         suite, mode, repeat = meta["suite"], meta["policy"]["mode"], meta["repeat"]
         tasks = meta["tasks"]
         if not isinstance(tasks, list) or not tasks:
@@ -75,11 +80,45 @@ def _read_grades(plan, groups):
                 outcome = "ran_unscored"
             else:
                 outcome = "correct" if correct else "incorrect"
-            seen[key] = status, outcome
+            seen[key] = row, outcome
     return seen
 
 
-def audit_coverage(plan, groups):
+def _pass3_trial(grade):
+    if grade is None:
+        return "missing"
+    row, outcome = grade
+    if outcome == "interrupted":
+        return outcome
+    if row.get("grader") != "v2":
+        raise ValueError("pass3 development rows must use grader v2")
+    if row.get("completed_marker") is not True:
+        return "not_completed"
+    if row.get("appropriate_family_used") is not True:
+        return "method_mismatch"
+    estimate = row.get("estimate") or {}
+    if estimate.get("applicable") is not True or estimate.get("recovered") is not True:
+        return "estimate_not_recovered"
+    return "passed"
+
+
+def _pass3_summary(plan, grades):
+    cases = Path(__file__).with_name("pass3-cases.txt").read_text(encoding="utf-8").splitlines()
+    modes = ("ask", "auto")
+    required = {("dev", case, mode, rep) for case in cases for mode in modes for rep in (1, 2, 3)}
+    if len(required) != 108 or not required <= plan:
+        raise ValueError("the plan must include all 108 approved pass3 slots")
+    summaries = {}
+    for mode in modes:
+        trials = {case: [_pass3_trial(grades.get(("dev", case, mode, rep))) for rep in (1, 2, 3)]
+                  for case in cases}
+        passed = sum(all(trial == "passed" for trial in results) for results in trials.values())
+        summaries[mode] = {"planned_cases": len(cases), "passed_cases": passed,
+                           "required_cases": 14, "passed": passed >= 14, "cases": trials}
+    return {"passed": all(item["passed"] for item in summaries.values()), "modes": summaries}
+
+
+def audit_coverage(plan, groups, *, pass3_candidate=None):
     """Join the planned slots to (run_meta, grade document) pairs."""
     if not isinstance(plan, list) or not plan:
         raise ValueError("plan must be a nonempty list of explicit slots")
@@ -87,13 +126,15 @@ def audit_coverage(plan, groups):
     expected = set(slots)
     if len(expected) != len(slots):
         raise ValueError("duplicate planned slot")
-    grades = _read_grades(expected, groups)
+    if pass3_candidate is not None and not re.fullmatch(r"[0-9a-f]{40}", pass3_candidate):
+        raise ValueError("pass3 requires the full frozen candidate commit SHA")
+    grades = _read_grades(expected, groups, pass3_candidate)
     rows = []
     counts = defaultdict(Counter)
     for key in slots:
         suite, task_id, mode, repeat = key
-        status, outcome = grades.get(key, (None, "missing"))
-        rows.append({**dict(zip(_FIELDS, key)), "grade_status": status, "outcome": outcome})
+        row, outcome = grades.get(key, ({}, "missing"))
+        rows.append({**dict(zip(_FIELDS, key)), "grade_status": row.get("status"), "outcome": outcome})
         counts[(suite, mode, repeat, _source(suite, task_id))][outcome] += 1
     summaries = []
     for (suite, mode, repeat, source), outcomes in sorted(counts.items()):
@@ -106,26 +147,31 @@ def audit_coverage(plan, groups):
             "conditional_accuracy": correct / scored if scored else None,
             "planned_accuracy": correct / total if scored or source in ("qrdata", "replication") else None,
         })
-    return {"groups": summaries, "slots": rows}
+    result = {"groups": summaries, "slots": rows}
+    if pass3_candidate is not None:
+        result["pass3"] = _pass3_summary(expected, grades)
+    return result
 
 
 def _read(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("plan", type=Path)
     parser.add_argument("grades", type=Path, nargs="*")
+    parser.add_argument("--pass3-candidate", help="score the approved Ask/Auto stability gate for this frozen commit")
     args = parser.parse_args()
     try:
         result = audit_coverage(_read(args.plan), [
             (_read(path.with_name("run_meta.json")), _read(path)) for path in args.grades
-        ])
+        ], pass3_candidate=args.pass3_candidate)
     except (KeyError, OSError, TypeError, ValueError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, indent=2))
+    return int("pass3" in result and not result["pass3"]["passed"])
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

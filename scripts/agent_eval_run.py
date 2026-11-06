@@ -35,7 +35,6 @@ from fastapi.testclient import TestClient  # noqa: E402
 from agent_eval.recorder import provider_tape  # noqa: E402
 from agent_eval.runner import Policy, run_conversation  # noqa: E402
 from agent_eval.external import ExternalTask, blade_tasks, qrdata_fresh, qrdata_subset, replication_tasks  # noqa: E402
-from agent_eval.heldout import heldout_tasks  # noqa: E402
 from agent_eval.tasks import dev_tasks  # noqa: E402
 from agent_eval.budget import BudgetStop, FreeRouteGuard, NvidiaFreeEndpointGuard, RoundBudget, TaskStop  # noqa: E402
 from perf_evidence import MIN_FREE_BYTES  # noqa: E402
@@ -96,12 +95,16 @@ def main() -> int:
     parser.add_argument("--max-nudges", type=int, default=8)
     parser.add_argument("--max-wall-s", type=float, default=1800)
     parser.add_argument("--label", default="", help="round label, e.g. baseline-v190")
-    parser.add_argument("--mode", choices=("legacy", "ask", "auto"), default="legacy",
+    parser.add_argument("--mode", choices=("legacy", "ask", "auto"),
                         help="legacy = v1.9.0 flow; ask / auto = v1.9.1 execution modes")
     parser.add_argument("--transport", choices=("headless", "http"), default="headless",
                         help="headless = candidate CLI entry; http = explicit legacy HTTP reproduction")
     parser.add_argument("--suite", choices=("dev", "heldout", "external"), default="dev",
-                        help="heldout is run once, at the final evaluation only")
+                        help="heldout requires a one-use seal and a separately authorized M5 live gate")
+    parser.add_argument("--heldout-approval-receipt", type=Path,
+                        help="the explicit human approval receipt for the exact frozen held-out scope")
+    parser.add_argument("--check-heldout-admission", action="store_true",
+                        help="describe or verify the held-out seal without opening cases or consuming it")
     parser.add_argument("--round-budget-cny", type=str, help="shared CNY stop; maximum authorized for this batch is 5")
     parser.add_argument("--budget-ledger", type=Path, help="same ledger for both modes, never reset between tasks")
     parser.add_argument("--free-route-ledger", type=Path,
@@ -134,6 +137,30 @@ def main() -> int:
                         help="replay the answered model replies taped in this earlier round folder, task by task: "
                              "the current code judges the same calls, with no provider request")
     args = parser.parse_args()
+    if args.suite == "heldout":
+        from agent_eval import heldout_admission
+
+        if (args.tasks or args.repeat != 1 or args.mode is not None or args.transport != "headless"
+                or args.replay_round is not None or args.allow_low_space_this_round):
+            parser.error("heldout requires the fixed 21-task allocation, one headless exposure per task, and a fresh run root")
+        if args.heldout_approval_receipt is None and not args.check_heldout_admission:
+            parser.error("heldout requires --heldout-approval-receipt and separate M5 live provider and cost authorization")
+        try:
+            if args.heldout_approval_receipt is None:
+                plan = heldout_admission.describe(ROOT, args.out)
+                status = "approval_required"
+            else:
+                plan = heldout_admission.verify(args.heldout_approval_receipt, repository_root=ROOT, run_root=args.out)
+                status = "seal_verified"
+        except heldout_admission.HeldoutAdmissionError as exc:
+            parser.error(str(exc))
+        if args.check_heldout_admission:
+            print(json.dumps({**plan, "status": status, "live_gate": "separate_m5_authorization_not_wired"}, ensure_ascii=False, indent=2))
+            return 0
+        parser.error("heldout seal verified; separate M5 live provider and cost authorization is still required before launch")
+    if args.heldout_approval_receipt is not None or args.check_heldout_admission:
+        parser.error("heldout admission options require --suite heldout")
+    args.mode = args.mode or "legacy"
     _hold_machine_awake()
     if sum(item is not None for item in (args.round_budget_cny, args.free_route_ledger, args.nvidia_free_ledger)) > 1:
         parser.error("choose one CNY budget, Magpie free route, or NVIDIA free endpoint guard")
@@ -221,7 +248,7 @@ def main() -> int:
             print(f"free-route guard already stopped ({budget.state['reason']}); no provider call", flush=True)
             return 86
     selected = {item for item in args.tasks.split(",") if item}
-    suite = {"dev": dev_tasks, "heldout": heldout_tasks,
+    suite = {"dev": dev_tasks,
              "external": lambda: [*qrdata_subset(), *blade_tasks(), *replication_tasks(),
                                   *(qrdata_fresh() if selected else [])]}[args.suite]()
     tasks = [task for task in suite if not selected or task.id in selected]
