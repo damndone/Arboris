@@ -142,7 +142,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `time_series.vecm` | Time series method (typed adapter). |
 | `treatment_effects.estimate` | Treatment effects method (typed adapter). |
 
-## Prediction models (8)
+## Prediction models (9)
 
 | Id | What it does |
 |---|---|
@@ -150,6 +150,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `prediction.native_cart_regression` | Fit a C++ squared-error CART tree and score its held-out predictions against the training mean. |
 | `prediction.native_elastic_net` | Fit C++ Elastic Net with a certified first-order convergence check and a reserved test suffix. |
 | `prediction.native_logistic` | Fit native L2-penalized binary probabilities and evaluate them against the training prevalence. |
+| `prediction.native_random_forest_regression` | Fit a seeded C++ regression forest and compare held-out predictions with the training mean. |
 | `prediction.native_ridge` | Fit C++ Ridge with an unpenalized intercept and evaluate a reserved suffix against a mean baseline. |
 | `prediction.prediction_lasso` | L1-regularized linear prediction. Execute the bounded out-of-sample prediction protocol. |
 | `prediction.prediction_random_forest` | Tree-ensemble prediction. Execute the bounded out-of-sample prediction protocol. |

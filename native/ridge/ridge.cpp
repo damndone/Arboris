@@ -3,6 +3,8 @@
 #include <Python.h>
 
 #include <algorithm>
+#include <array>
+#include <cstdint>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -244,6 +246,7 @@ PyObject* fit(PyObject*, PyObject* args) {
 #include "logistic.hpp"
 #include "cart.hpp"
 #include "cart_regression.hpp"
+#include "random_forest.hpp"
 
 PyMethodDef methods[] = {
     {"fit", fit, METH_VARARGS, "Fit dense Ridge and return native binary64 slopes followed by the intercept."},
@@ -253,6 +256,8 @@ PyMethodDef methods[] = {
     {"predict_cart", cart::predict, METH_VARARGS, "Score probabilities with a validated CART node table."},
     {"fit_cart_regression", cart_regression::fit, METH_VARARGS, "Fit squared-error CART and return its preorder node table."},
     {"predict_cart_regression", cart_regression::predict, METH_VARARGS, "Score a validated CART regression tree."},
+    {"fit_random_forest_regression", random_forest::fit, METH_VARARGS, "Fit a bounded bootstrap regression forest."},
+    {"predict_random_forest_regression", random_forest::predict, METH_VARARGS, "Score a validated regression forest."},
     {nullptr, nullptr, 0, nullptr},
 };
 PyModuleDef module_def = {PyModuleDef_HEAD_INIT, "_ridge", nullptr, -1, methods,

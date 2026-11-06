@@ -23,6 +23,25 @@ it("formats scalars for reading", () => {
   expect(formatScalar(0.1234567891)).toBe("0.123457");
 });
 
+it("loads and switches individual saved regression trees on demand", () => {
+  render(<ResultValue value={{
+    result: { operation_id: "prediction.native_random_forest_regression", metrics: { rmse: 0.5 },
+      mean_baseline: { rmse: 3 }, split: { train_rows: 8, test_rows: 2 }, model_structure: { tree_count: 2 } },
+    local_detail: { prediction_basis: { kind: "random_forest_regression", predictor_order: ["x"],
+      trees: [4.125, 7.875].map((training_mean, tree_id) => ({
+        tree_id, nodes: [{ node_id: 0, feature_index: -1, training_rows: 8, training_mean, training_mse: 0 }],
+      })) } },
+  }} />);
+  expect(screen.queryByRole("combobox", { name: "Saved tree" })).toBeNull();
+  const details = screen.getByText("Inspect individual trees").parentElement as HTMLDetailsElement;
+  details.open = true;
+  fireEvent(details, new Event("toggle"));
+  expect(screen.getByRole("cell", { name: "4.125" })).toBeVisible();
+  fireEvent.change(screen.getByRole("combobox", { name: "Saved tree" }), { target: { value: "1" } });
+  expect(screen.getByRole("cell", { name: "7.875" })).toBeVisible();
+  expect(screen.queryByRole("cell", { name: "4.125" })).toBeNull();
+});
+
 it("puts the result before its provenance and tabulates rows with one level of nesting", () => {
   const saved = {
     schema_version: "v1",

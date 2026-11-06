@@ -127,6 +127,10 @@ CASES = {
         {"outcome": "y", "predictors": ["x"], "time_col": "t"},
         {"max_depth": 2, "min_samples_leaf": 2, "holdout_fraction": 0.25},
     ),
+    "prediction.native_random_forest_regression": (
+        {"outcome": "y", "predictors": ["x", "z"], "time_col": "t"},
+        {"n_trees": 5, "max_depth": 3, "min_samples_leaf": 2, "max_features": 1, "seed": 731, "holdout_fraction": 0.2},
+    ),
     "quant.replay": (
         {"signal_time_col": "signal", "execution_time_col": "start", "end_time_col": "end",
          "return_columns": ["ret"], "weight_columns": ["weight"]},
@@ -181,6 +185,7 @@ CASES = {
     ("prediction.native_logistic", "ridge"),
     ("prediction.native_cart", "ridge"),
     ("prediction.native_cart_regression", "ridge"),
+    ("prediction.native_random_forest_regression", "ridge"),
     ("quant.replay", "quant_replay"),
     ("quant.replay_tail_risk", "quant_replay"),
     ("quant.rolling_risk", "quant_replay"),
@@ -188,7 +193,7 @@ CASES = {
     ("quant.min_variance_walk_forward", "quant_replay"),
 ], ids=["correlogram", "stationarity", "arima", "arima_residual", "sarima", "arimax", "sarimax", "var", "vecm", "varma", "markov", "arfima",
         "holt_winters", "holt_winters_fit", "ets_trend", "estimated_ets", "volatility", "egarch", "igarch", "figarch",
-        "local_level", "local_level_fit", "ridge", "elastic_net", "logistic", "cart", "cart_regression",
+        "local_level", "local_level_fit", "ridge", "elastic_net", "logistic", "cart", "cart_regression", "random_forest",
         "quant_replay", "tail_risk", "rolling_risk", "minimum_variance", "walk_forward"])
 def native_case(request):
     operation_id, module = request.param
@@ -212,6 +217,11 @@ def native_case(request):
 
         observed = trend_fixture()
         frame = pd.DataFrame({"t": range(len(observed)), "y": observed})
+    elif operation_id == "prediction.native_random_forest_regression":
+        frame = pd.DataFrame({
+            "t": range(10), "x": [0, 1, 2, 3, 4, 5, 6, 7, 1.5, 6.5], "z": [0, 1] * 5,
+            "y": [0, 0, 1, 1, 8, 8, 9, 9, 3, 7],
+        })
     elif operation_id == "time_series.native_sarima":
         values = [10., 20., 30., 40., 12., 17., 31., 38., 13., 20., 32., 39., 14.]
         frame = pd.DataFrame({"t": range(len(values)), "y": values})
@@ -571,6 +581,16 @@ def test_manual_confirmation_publishes_an_exact_download_and_agent_readable_line
         assert result["metrics"]["mse"] == pytest.approx(result["metrics"]["rmse"] ** 2)
         assert result["mean_baseline"]["prediction"] == pytest.approx(frame["y"].iloc[:9].mean())
         assert "coefficients" not in result
+    if operation_id == "prediction.native_random_forest_regression":
+        result = saved["result"]
+        basis = saved["local_detail"]["prediction_basis"]
+        assert basis["kind"] == "random_forest_regression"
+        assert len(basis["trees"]) == result["model_structure"]["tree_count"] == 5
+        assert result["split"]["train_rows"] == 8 and result["split"]["test_rows"] == 2
+        assert result["options"]["seed"] == 731 and result["options"]["max_features"] == 1
+        assert result["metrics"]["mse"] == pytest.approx(0.3044444444444439, abs=1e-14)
+        assert result["mean_baseline"]["mse"] == pytest.approx(4.25, abs=1e-14)
+        assert "trees" not in result
     if operation_id == "quant.replay_tail_risk":
         assert saved["local_detail"]["tail_window"]["as_of_end_time"] == "9"
         assert saved["result"]["inputs"]["end_period"] == 9

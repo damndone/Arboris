@@ -12,6 +12,50 @@ struct Node {
 static_assert(sizeof(Node) == stride * sizeof(double));
 constexpr double epsilon = std::numeric_limits<double>::epsilon();
 
+struct CenteredScale {
+    int exponent;
+    double anchor;
+    double span;
+
+    CenteredScale(double lower, double upper) {
+        std::frexp(std::max(std::abs(lower), std::abs(upper)), &exponent);
+        const double lo = std::scalbn(lower, -exponent), hi = std::scalbn(upper, -exponent);
+        const bool close = (lo > 0.0 && lo >= 0.5 * hi) || (hi < 0.0 && hi <= 0.5 * lo);
+        anchor = close ? lo : 0.0;
+        span = hi - lo;
+    }
+
+    bool difference(double value, double& result) const {
+        const double scaled = std::scalbn(value, -exponent);
+        if (value != 0.0 && std::abs(scaled) < std::numeric_limits<double>::min()
+            && std::scalbn(scaled, exponent) != value) {
+            return false;
+        }
+        result = scaled - anchor;
+        return true;
+    }
+
+    bool raw_mean(double total, std::size_t size, double& result) const {
+        if (anchor == 0.0) {
+            int total_exponent;
+            const double total_fraction = std::frexp(total, &total_exponent);
+            result = std::scalbn(total_fraction / static_cast<double>(size), exponent + total_exponent);
+        } else {
+            result = std::scalbn(anchor + total / static_cast<double>(size), exponent);
+        }
+        return std::isfinite(result) && (result != 0.0 || (anchor == 0.0 && total == 0.0));
+    }
+};
+
+struct AllFeatures {
+    std::size_t operator()(std::size_t columns, std::size_t* selected) const {
+        for (std::size_t i = 0; i < columns; ++i) {
+            selected[i] = i;
+        }
+        return columns;
+    }
+};
+
 struct Moments {
     double mean;
     double mse;
@@ -53,37 +97,22 @@ struct Trainer {
             result = {lower == 0.0 ? 0.0 : lower, 0.0, 0.0, 0};
             return Status::ok;
         }
-        int exponent;
-        std::frexp(std::max(std::abs(lower), std::abs(upper)), &exponent);
-        const double lo = std::scalbn(lower, -exponent), hi = std::scalbn(upper, -exponent);
-        const bool close = (lo > 0.0 && lo >= 0.5 * hi) || (hi < 0.0 && hi <= 0.5 * lo);
-        const double anchor = close ? lo : 0.0;
+        const CenteredScale scale(lower, upper);
         Sum total;
         for (std::size_t i = 0; i < size; ++i) {
             if (i % 4096 == 0 && !checkpoint.poll()) {
                 return Status::interrupted;
             }
             const auto row = rows[first + i];
-            const double value = at(target, row);
-            const double scaled = std::scalbn(value, -exponent);
-            if (value != 0.0 && std::abs(scaled) < std::numeric_limits<double>::min()
-                && std::scalbn(scaled, exponent) != value) {
+            if (!scale.difference(at(target, row), centered[row])) {
                 return Status::numerical;
             }
-            centered[row] = scaled - anchor;
             total.add(centered[row]);
         }
         const double total_value = total.value();
         const double centered_mean = total_value / static_cast<double>(size);
         double raw_mean;
-        if (anchor == 0.0) {
-            int total_exponent;
-            const double total_fraction = std::frexp(total_value, &total_exponent);
-            raw_mean = std::scalbn(total_fraction / static_cast<double>(size), exponent + total_exponent);
-        } else {
-            raw_mean = std::scalbn(anchor + centered_mean, exponent);
-        }
-        if (!std::isfinite(raw_mean) || (raw_mean == 0.0 && (anchor != 0.0 || total_value != 0.0))) {
+        if (!scale.raw_mean(total_value, size, raw_mean)) {
             return Status::numerical;
         }
         Sum residual_squares;
@@ -94,16 +123,20 @@ struct Trainer {
             const double residual = centered[rows[first + i]] - centered_mean;
             residual_squares.add(residual * residual);
         }
-        const double raw_mse = std::scalbn(residual_squares.value() / static_cast<double>(size), 2 * exponent);
+        const double raw_mse = std::scalbn(residual_squares.value() / static_cast<double>(size), 2 * scale.exponent);
         if (!std::isfinite(raw_mse) || raw_mse <= 0.0) {
             return Status::numerical;
         }
-        result = {raw_mean == 0.0 ? 0.0 : raw_mean, raw_mse, 16.0 * epsilon * (hi - lo), exponent};
+        result = {raw_mean == 0.0 ? 0.0 : raw_mean, raw_mse, 16.0 * epsilon * scale.span, scale.exponent};
         return Status::ok;
     }
 
-    Status find_split(std::size_t first, std::size_t size, double resolution, Split& best) {
-        for (std::size_t column = 0; column < columns; ++column) {
+    template <class Features>
+    Status find_split(std::size_t first, std::size_t size, double resolution, Split& best, Features& features) {
+        std::size_t selected[cart::max_columns];
+        const std::size_t candidates = features(columns, selected);
+        for (std::size_t candidate = 0; candidate < candidates; ++candidate) {
+            const std::size_t column = selected[candidate];
             for (std::size_t i = 0; i < size; ++i) {
                 if (i % 4096 == 0 && !checkpoint.poll()) {
                     return Status::interrupted;
@@ -144,7 +177,8 @@ struct Trainer {
         return Status::ok;
     }
 
-    Status grow(std::size_t first, std::size_t size, std::size_t level) {
+    template <class Features>
+    Status grow(std::size_t first, std::size_t size, std::size_t level, Features& features) {
         if (!checkpoint.poll()) {
             return Status::interrupted;
         }
@@ -160,7 +194,7 @@ struct Trainer {
             return Status::ok;
         }
         Split best;
-        const auto found = find_split(first, size, moments.resolution, best);
+        const auto found = find_split(first, size, moments.resolution, best, features);
         if (found != Status::ok || best.left_count == 0) {
             return found;
         }
@@ -176,12 +210,12 @@ struct Trainer {
             return Status::numerical;
         }
         const auto left_node = nodes.size();
-        const auto left_status = grow(first, best.left_count, level + 1);
+        const auto left_status = grow(first, best.left_count, level + 1, features);
         if (left_status != Status::ok) {
             return left_status;
         }
         const auto right_node = nodes.size();
-        const auto right_status = grow(first + best.left_count, size - best.left_count, level + 1);
+        const auto right_status = grow(first + best.left_count, size - best.left_count, level + 1, features);
         if (right_status != Status::ok) {
             return right_status;
         }
@@ -194,7 +228,7 @@ struct Trainer {
         return Status::ok;
     }
 
-    Status run(std::size_t size) {
+    Status prepare(std::size_t size) {
         const auto finite = cart::finite_design(design, size * columns, checkpoint);
         if (finite != Status::ok) {
             return finite;
@@ -207,14 +241,34 @@ struct Trainer {
             if (!std::isfinite(at(target, row))) {
                 return Status::invalid_data;
             }
-            rows[row] = row;
         }
         centered.resize(size);
         ordered.resize(size);
         suffix.resize(size);
         nodes.reserve(std::min(2 * (size / minimum_leaf) - 1, (std::size_t{1} << (depth_limit + 1)) - 1));
-        const auto grown = grow(0, size, 0);
+        return Status::ok;
+    }
+
+    template <class Draw, class Features>
+    Status run_sample(Draw draw, Features& features) {
+        for (std::size_t row = 0; row < rows.size(); ++row) {
+            if (row % 4096 == 0 && !checkpoint.poll()) {
+                return Status::interrupted;
+            }
+            rows[row] = draw(row);
+        }
+        nodes.clear();
+        const auto grown = grow(0, rows.size(), 0, features);
         return grown == Status::ok && !checkpoint.poll() ? Status::interrupted : grown;
+    }
+
+    Status run(std::size_t size) {
+        const auto prepared = prepare(size);
+        if (prepared != Status::ok) {
+            return prepared;
+        }
+        AllFeatures features;
+        return run_sample([](std::size_t row) { return row; }, features);
     }
 };
 
@@ -290,15 +344,30 @@ struct Tree {
         return Status::ok;
     }
 
-    Status score(const char* design, std::vector<double>& output) const {
+    Status validate() const {
         std::size_t end;
         Receipt root{};
         const auto visited = visit(0, 0, end, root);
         if (visited != Status::ok) {
             return visited;
         }
-        if (end != nodes || root.rows < 2) {
-            return Status::invalid_tree;
+        return end == nodes && root.rows >= 2 ? Status::ok : Status::invalid_tree;
+    }
+
+    double predict_row(const char* design, std::size_t row) const {
+        std::size_t node = 0;
+        while (field(node, feature) != -1.0) {
+            const auto column = static_cast<std::size_t>(field(node, feature));
+            const auto direction = at(design, row * columns + column) <= field(node, threshold) ? left : right;
+            node = static_cast<std::size_t>(field(node, direction));
+        }
+        return field(node, mean);
+    }
+
+    Status score(const char* design, std::vector<double>& output) const {
+        const auto validated = validate();
+        if (validated != Status::ok) {
+            return validated;
         }
         const auto finite = cart::finite_design(design, output.size() * columns, checkpoint);
         if (finite != Status::ok) {
@@ -308,13 +377,7 @@ struct Tree {
             if (row % 512 == 0 && !checkpoint.poll()) {
                 return Status::interrupted;
             }
-            std::size_t node = 0;
-            while (field(node, feature) != -1.0) {
-                const auto column = static_cast<std::size_t>(field(node, feature));
-                const auto direction = at(design, row * columns + column) <= field(node, threshold) ? left : right;
-                node = static_cast<std::size_t>(field(node, direction));
-            }
-            output[row] = field(node, mean);
+            output[row] = predict_row(design, row);
         }
         return checkpoint.poll() ? Status::ok : Status::interrupted;
     }

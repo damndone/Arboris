@@ -211,6 +211,12 @@ const NATIVE_REPORT_FIELDS = new Map<string, {
       ["model_structure:root_predictor", "Root split predictor"],
     ],
   }],
+  ["prediction.native_random_forest_regression", {
+    label: "Random forest regression", qualifiers: HELD_OUT_QUALIFIERS,
+    fields: [["metrics:mse", "Holdout MSE"], ["metrics:rmse", "Holdout RMSE"], ["metrics:mae", "Holdout MAE"],
+      ["mean_baseline:rmse", "Training-mean baseline RMSE"], ["split:test_rows", "Holdout rows"],
+      ["model_structure:tree_count", "Trees"], ["options:max_features", "Predictors per split"], ["options:seed", "Seed"]],
+  }],
   ["time_series.correlogram", {
     label: "Correlogram", qualifiers: { scope: "descriptive" },
     fields: [

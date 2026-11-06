@@ -126,6 +126,15 @@ def validate_native_research_size(operation_id: str, spec: Mapping[str, Any], ro
 
         columns = len(spec["column_bindings"]["predictors"])
         holdout = options.get("holdout_fraction", declaration.options["holdout_fraction"]["default"])
+        if operation_id == "prediction.native_random_forest_regression":
+            from .native_random_forest import validate_random_forest_size
+
+            names = ("n_trees", "max_depth", "min_samples_leaf", "max_features", "seed")
+            validate_random_forest_size(
+                rows, columns, training_rows=nominal_training_rows(rows, holdout),
+                **{name: options.get(name, declaration.options[name]["default"]) for name in names},
+            )
+            return
         if operation_id in {"prediction.native_cart", "prediction.native_cart_regression"}:
             from .native_cart import validate_cart_size
 

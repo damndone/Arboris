@@ -338,6 +338,10 @@ function LocalDetail({ value, result }: { value: { [key: string]: Json }; result
       ? <DeferredDetails title={prediction_basis.kind === "regression" ? "Tree splits and leaf means" : "Tree splits and leaf probabilities"}>
           {() => <PredictionTree value={prediction_basis} />}
         </DeferredDetails>
+      : isRecord(prediction_basis) && prediction_basis.kind === "random_forest_regression"
+      ? <DeferredDetails title="Inspect individual trees">
+          {() => <ForestDetail value={prediction_basis} />}
+        </DeferredDetails>
       : prediction_basis && <DeferredDetails title="Reproduce predictions">
       {() => <Value value={{ split_times: split_times ?? null, prediction_basis }} depth={0} />}
     </DeferredDetails>}
@@ -361,6 +365,21 @@ function PredictionTree({ value }: { value: Record<string, Json> }) {
         : { smoothed_probability: node.probability }),
     };
   })} />;
+}
+
+function ForestDetail({ value }: { value: Record<string, Json> }) {
+  const [selected, setSelected] = useState(0);
+  const trees = Array.isArray(value.trees) ? value.trees.filter(isRecord) : [];
+  if (!trees.length) return null;
+  const index = Math.min(selected, trees.length - 1);
+  return <>
+    <label>Saved tree
+      <select aria-label="Saved tree" value={index} onChange={event => setSelected(Number(event.target.value))}>
+        {trees.map((_, position) => <option key={position} value={position}>Tree {position + 1}</option>)}
+      </select>
+    </label>
+    <PredictionTree value={{ kind: "regression", predictor_order: value.predictor_order, nodes: trees[index].nodes }} />
+  </>;
 }
 
 function WalkForwardDetail({ strategy, benchmark, decisions }: {

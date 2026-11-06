@@ -796,6 +796,16 @@ Fit native L2-penalized binary probabilities and evaluate them against the train
 | `column_bindings` | yes | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
+## `prediction.native_random_forest_regression`
+
+Fit a seeded C++ regression forest and compare held-out predictions with the training mean.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
 ## `prediction.native_ridge`
 
 Fit C++ Ridge with an unpenalized intercept and evaluate a reserved suffix against a mean baseline.
