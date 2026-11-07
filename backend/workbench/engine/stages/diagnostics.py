@@ -250,6 +250,7 @@ class DiagnosticsStage:
                 fitted=fitted,
                 nobs=result.get("nobs") if isinstance(result.get("nobs"), int) else None,
                 inputs=model_input_ids,
+                facts={"outcome_type": ctx.artifacts.get("_data_detected_y_type")},
             )
             # The report's VIF table shows the check library's design-level
             # GVIF, so it cannot disagree with the issue raised from it.
