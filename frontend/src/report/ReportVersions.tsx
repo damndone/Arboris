@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { artifactDownloadUrl, fetchRunArtifacts } from "../api";
-import { reportHistory, saveReport, type Report } from "../manual/manualApi";
+import { reportExportUrl, reportHistory, saveReport, type Report } from "../manual/manualApi";
 import { ReportReadingView } from "../manual/ReportEvidence";
 import { agentTurnActive } from "../workbench/agent/AgentRunControls";
 import { useAgentSurfaceOptional } from "../workbench/agent/AgentSurfaceContext";
@@ -83,6 +83,9 @@ export function SavedVersionBody({ version, projectRoot, runId }: { version: Exc
     return (
       <div data-testid="report-body" className="report-review-panel__body">
         <h3>{version.record.title}</h3>
+        <a href={reportExportUrl(projectRoot, runId, version.record.id, "html")} download>
+          Download report HTML
+        </a>
         <ReportReadingView text={version.record.text} facts={version.record.facts} />
       </div>
     );
