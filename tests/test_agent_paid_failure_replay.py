@@ -221,3 +221,162 @@ def test_recorded_family_failures_recover_via_real_common_tools_without_nudges(n
             assert adapter.catalogs and adapter.catalogs[-1]['playbook_status'] == 'requirements_met'
             assert 'report' in adapter.catalogs[-1]['bound_by_workbench']
             assert plan.completion == contract
+
+
+@pytest.mark.parametrize('extra_denies', [[], [{'class': 'derive', 'operation_id': 'model.rerun'}],
+                                         [{'class': 'high', 'operation_id': 'model.genesis'}]])
+def test_recorded_logit_denial_is_not_a_review_card_and_refit_stays_permissioned(
+        tmp_path, monkeypatch, runner, extra_denies):
+    from agent_eval.tasks import dev_tasks
+    from workbench.agent.operations import OperationRecordStore
+    from workbench.agent.proposals import ProposalStore
+    from workbench.artifacts import read_json
+
+    task = next(task for task in dev_tasks() if task.id == 'binary_logit.goal')
+    csv = tmp_path/'input.csv'
+    csv.write_text(task.scenario.frame(task.seed).to_csv(index=False))
+    assert sha256_file(csv) == '9182f13186ee575b26f95147f9858354784a13d035bd06a621d3eb78c0c42ebd'
+    root = create_project(tmp_path, 'permission-replay').root
+    seed = run_workflow(root, [csv], mode='auto', model_type='ols', y='owns_home', x=['income_k'],
+                        covariance='unadjusted')['run_id']
+    state = root/'workbench'
+    state.mkdir(exist_ok=True)
+    (state/'agent-permissions.json').write_text(json.dumps({
+        'deny': [{'class': 'high'}, {'class': 'external'}, *extra_denies],
+    }))
+    records = OperationRecordStore(state)
+    proposals = ProposalStore(state)
+    from workbench.agent.context_tools import NodeOperationContextProvider, InspectNodeContextRequest
+
+    provider = NodeOperationContextProvider(root)
+    outputs = []
+
+    def operation(run_id, node_ref, operation_id, changes, context=None):
+        if context is None:
+            context = provider.inspect_node_context(InspectNodeContextRequest(
+                request_id='replay', owner_run_id=run_id, op_node_id=node_ref, active_head_run_id=seed))
+        target = {'run_id': run_id, 'node_ref': node_ref}
+        if operation_id == 'model.rerun':
+            target.update({key: context[key] for key in ['node_hash', 'forest_node_key']})
+        return 'run_operation', {
+            'operation_id': operation_id, 'operation_version': 'v1', 'target': target,
+            'preconditions': {key: context[key] for key in ['context_version', 'context_fingerprint',
+                                                           'active_head_run_id', 'owner_resolution']},
+            'changes': changes, 'evidence_refs': ['recorded-binary-goal'],
+            'expected_effect': ['Estimate a probability effect'], 'risks': []}
+
+    fit = {'step_id': 'fit', 'operation_id': 'model.genesis', 'spec': {'model_family': 'logit',
+        'branches': [{'branch_id': 'main', 'outcome': 'owns_home', 'predictors': ['income_k']},
+                     {'branch_id': 'controls', 'outcome': 'owns_home', 'predictors': ['income_k', 'age', 'urban']}]}}
+    margins = {'step_id': 'ame', 'operation_id': 'postestimation.margins',
+               'spec': {'model_ref': 'step:fit:main', 'variables': ['income_k'], 'at': 'average'}}
+
+    class Replay:
+        config = _config()
+        phase = 'blocked_workflow'
+
+        async def stream(self, request):
+            receipts = {message['name']: json.loads(message['content']).get('output')
+                        for message in request.messages if message.get('role') == 'tool'}
+            last_operation = receipts.get('run_operation') or {}
+            intent = None
+            if request.tools and self.phase == 'blocked_workflow':
+                self.phase = 'recover'
+                intent = operation(seed, 'stage:cleaned', 'operation.multi_step',
+                                   {'steps': [fit, {**margins, 'depends_on': ['fit']}]})
+            elif request.tools and self.phase == 'recover':
+                outputs.append(last_operation)
+                self.phase = 'refit'
+                hint = last_operation.get('recovery')
+                if hint:
+                    intent = hint['inspection_tool'], {'operation_id': hint['operation_id'],
+                        'owner_run_id': hint['source_run_id'], 'op_node_id': 'model:ols_1', 'active_head_run_id': seed}
+            elif request.tools and self.phase == 'refit' and receipts.get('inspect_operation_contract'):
+                self.phase = 'margins'
+                contract = receipts['inspect_operation_contract']
+                assert any(field['key'] == 'model_type' for field in contract['contract']['editable_schema'])
+                intent = operation(contract['owner_run_id'], contract['op_node_id'],
+                                   'model.rerun', {'model_type': 'logit'}, context=contract)
+            elif request.tools and self.phase == 'margins':
+                import re
+                content = '\n'.join(message.get('content', '') for message in request.messages)
+                match = re.search(r'It produced run ([\w-]+), a new version in the lineage', content)
+                assert match, 'continuation must identify the fitted run in the execution receipt'
+                child = match[1]
+                self.phase = 'finish'
+                intent = operation(child, 'stage:cleaned', 'operation.multi_step', {'steps': [{
+                    **margins, 'spec': {**margins['spec'], 'model_ref': 'model:logit_1', 'model_run_id': child}}]})
+            if intent:
+                tool, args = intent
+                yield ModelStreamEvent.tool_call_delta(request.request_id, {
+                    'tool_call_id': f'replay-{request.request_id}', 'tool_id': tool, 'arguments': args})
+                yield ModelStreamEvent.done(request.request_id, 'tool_calls')
+            else:
+                yield ModelStreamEvent.text_delta(request.request_id, 'Only results from verified operations will be reported.')
+                yield ModelStreamEvent.done(request.request_id)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('offline replay attempted a network connection')
+    monkeypatch.setattr(socket.socket, 'connect', forbidden)
+    monkeypatch.setattr(socket.socket, 'connect_ex', forbidden)
+
+    adapter = Replay()
+    with headless_runtime_scope(adapter_factory=lambda config: adapter, config=_config()):
+        with TestClient(app, base_url='http://127.0.0.1') as client:
+            params = {'project_root': str(root)}
+            response = client.post('/agent/sessions', params=params, json={'role': 'chain',
+                'chain_id': f'run:{seed}', 'run_id': seed, 'context_packet': {},
+                'focus': {'kind': 'node', 'id': 'model:ols_1', 'run_id': seed, 'label': 'OLS seed'}})
+            assert response.status_code == 200, response.text
+            session = response.json()['session_id']
+            def turn(question):
+                return runner._turn(client, root, session, question, 'proposal_only', 'ask', transport='headless')
+
+            first = turn(task.prompt)
+            assert outputs and outputs[-1]['denied'] is True, first
+            denied = outputs[-1]
+            assert denied['blocked_operations'] == ['model.genesis']
+            assert all(item.operation_id == 'model.rerun' for item in proposals.latest_revisions_for_session(session))
+            ready_events = [event for event in first['raw_events'] if event['event_type'] == 'proposal_ready']
+            pending = runner._pending_proposals(client, root, session)
+            assert records.list_records() == []
+            if extra_denies:
+                assert 'recovery' not in denied and not pending and not ready_events
+                assert not any(event['event_type'] == 'needs_confirmation' for event in first['raw_events'])
+                return
+
+            assert denied['recovery']['operation_id'] == 'model.rerun'
+            assert len(pending) == len(ready_events) == 1, first
+            [refit] = pending
+            assert ready_events[0]['payload']['proposal_id'] == refit['proposal_id']
+            assert refit['operation_id'] == 'model.rerun' and records.list_records() == []
+            confirmation = runner._confirm(client, root, session, seed, refit)
+            assert confirmation['status'] == 'completed', confirmation
+            [refit_record] = records.list_records()
+            child = refit_record.outputs['target_run_id']
+            assert child != seed
+            fit_result = read_json(root/'runs'/child/'model_results'/'logit_1.json')
+            assert fit_result['model_type'] == 'logit'
+            assert fit_result['coefficients']['income_k']['estimate'] == pytest.approx(0.061634351275445476, rel=1e-8)
+            assert 'logit_1' not in {p.stem for p in (root/'runs'/seed/'model_results').glob('*.json')}
+
+            continued = turn(None)
+            pending = runner._pending_proposals(client, root, session)
+            assert len(pending) == 1, continued
+            [ame] = pending
+            assert ame['target']['run_id'] == child
+            result = runner._confirm(client, root, session, seed, ame)
+            assert result['status'] == 'completed', result
+            executed = records.list_records()
+            assert not any(record.proposal_id != ame['proposal_id'] and record.operation_id == 'operation.multi_step'
+                           for record in executed)
+            [effect_record] = [record for record in executed if record.operation_id == 'postestimation.margins']
+            assert effect_record.status == 'completed'
+            [workflow_record] = [record for record in executed if record.proposal_id == ame['proposal_id']
+                                 and record.operation_id == 'operation.multi_step']
+            [published] = NodeOperationContextProvider(root).executed_workflow_results(workflow_record)
+            [artifact] = published['artifacts']
+            estimate = artifact['result']
+            assert estimate['model_run_id'] == child
+            [effect] = estimate['effects']
+            assert effect['estimate'] == pytest.approx(0.013060023589639735, rel=1e-8)

@@ -402,6 +402,7 @@ class OrchestrationTools:
                 from .operation_request_refs import _fail
                 raise _fail("canonical source or preconditions changed")
             metadata = context.metadata
+            allowed_operations = None
             if "allowed_operations" in metadata:
                 allowed_operations = {
                     str(item) for item in (metadata.get("allowed_operations") or [])
@@ -421,6 +422,9 @@ class OrchestrationTools:
             invocation = (ProposalInvocation(invocation_id=metadata["invocation_id"],
                 provider_step=metadata["provider_step"], tool_call_id=metadata["tool_call_id"])
                 if metadata.get("invocation_id") is not None else None)
+            denial = self._operation_policy_denial(arguments, allowed_operations=allowed_operations)
+            if denial is not None:
+                return denial
             if bound_proposal is not None:
                 return await self._run_bound_plan_proposal(bound_proposal, session_id, invocation)
             if plan_only:

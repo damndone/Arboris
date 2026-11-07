@@ -23,6 +23,8 @@ Choose a primary specification and a substantive sensitivity question before com
 
 Take the currently registered model and post-estimation steps from the step reference in the protocol, or from inspect_operation_contract for steps it does not cover, before constructing an operation. Candidate families include Poisson or negative-binomial for counts, and logit, probit or binomial GLM for binary outcomes, only when the current contract declares them for the requested design. This skill does not add new model or inference capabilities. Do not offer HC3 or unsupported cluster covariance as available methods. Do not silently substitute seed OLS, an unsupported link, or independent-row inference when the requested design or model is unavailable; explain the boundary and leave the requirement incomplete.
 
+If a verified model already binds the intended outcome, predictors and sample definition, inspect its model.rerun contract before requesting a new model specification. A supported family switch retains those bindings; a different adjustment set still needs its own permitted specification. After the refit completes, target its exact model and run for marginal effects. A project denial cannot be retried or confirmed; leave any part with no permitted route incomplete.
+
 For a complete analysis, retain these actual products:
 
 - An outcome-coding, independent-unit, sample and missingness account; for a rate question, the recorded exposure definition and handling.

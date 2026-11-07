@@ -152,4 +152,6 @@ def record_failure(repository, session_id, command_id, provider_step, call, payl
         'reason': reason, 'scope_sha256': scope_hash,
         'guidance': ('Stop automatic retries of this step. Report partial completion, the actual failure, and correction options; wait for the user.'
                      if attempts >= ATTEMPT_LIMIT else
+                     'A project denial cannot be retried. Continue only with a separately permitted operation or report the blocked work.'
+                     if output.get('denied') is True else
                      'Inspect the actual failure before one remaining corrective attempt. Preserve source and approval requirements; do not tune to obtain significance.')}

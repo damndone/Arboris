@@ -275,6 +275,22 @@ def test_exact_iv_plan_keeps_the_high_risk_confirmation_floor(fixture):
     assert fixture.orchestrator.operation_store.list_records() == []
 
 
+def test_policy_denial_leaves_bound_workflow_unpublished_after_policy_change(fixture):
+    from workbench.agent.permissions import PermissionClass, Rule, Rules
+
+    prepared = _prepare(fixture, _test_step(["a", "b"]))
+    assert prepared.ok, prepared
+    ref = prepared.output["proposal_ref"]
+    assert _plan(fixture, ref).ok
+    fixture.orchestrator.permission_rules = Rules(deny=(Rule(PermissionClass.ANALYZE, "test.proportions"),))
+
+    receipt = _execute_tool(fixture, "run_operation", {"proposal_ref": ref})
+    assert receipt.ok and receipt.output["denied"] is True
+    assert receipt.output["blocked_operations"] == ["test.proportions"]
+    assert fixture.orchestrator.proposal_store.latest_status(ref["proposal_id"]) == "plan_prepared"
+    assert fixture.orchestrator.operation_store.list_records() == []
+
+
 def test_exact_reference_edits_reopen_approval_but_titles_preserve_binding(fixture):
     first = _prepare(fixture, _test_step(["a", "b"]))
     second = _prepare(fixture, _test_step(["b", "a"]))

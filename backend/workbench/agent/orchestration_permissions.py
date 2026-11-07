@@ -40,6 +40,50 @@ class OrchestrationPermissions:
                                     within_budget=within_budget, scope=self.plan_scope)
 
 
+    def _operation_policy_denial(self, arguments, *, allowed_operations=None):
+        """Refuse a project-denied request before it becomes a review card."""
+        from . import permissions
+
+        rules = self.permission_rules or permissions.Rules()
+        if not rules.deny:
+            return None
+        definition = self.operation_registry.require(arguments["operation_id"], arguments.get("operation_version", "v1"))
+        request = permissions.request_for_operation(definition.operation_id, arguments["changes"],
+                                                    risk_level=definition.risk_level)
+        mode = permissions.Mode.AUTO if self.execution_mode == "auto" else permissions.Mode.ASK
+        decision = permissions.decide(mode, request, rules)
+        if decision.outcome != permissions.Outcome.DENY:
+            return None
+
+        blocked = list(dict.fromkeys(part.operation_id for part in request.components
+                                    if permissions.decide(mode, part, rules).outcome == permissions.Outcome.DENY))
+        denied = {
+            "executed": False, "denied": True, "reason": decision.reason,
+            "blocked_operations": blocked or [request.operation_id],
+            "guidance": "No proposal was created. Do not resubmit the denied operation or ask for approval.",
+        }
+        if (blocked == ["model.genesis"]
+                and not any(rule.operation_id and any(rule.matches(part)
+                            for part in (request, *request.components)) for rule in rules.deny)
+                and (allowed_operations is None or "model.rerun" in allowed_operations)):
+            rerun = self.operation_registry.require("model.rerun")
+            refit = permissions.request_for_operation(rerun.operation_id, {}, risk_level=rerun.risk_level)
+            if permissions.decide(mode, refit, rules).outcome != permissions.Outcome.DENY:
+                denied["recovery"] = {
+                    "inspection_tool": "inspect_operation_contract",
+                    "operation_id": "model.rerun",
+                    "source_run_id": arguments["target"]["run_id"],
+                    "guidance": (
+                        "Only consider a separate refit of a verified existing model on this exact dataset "
+                        "if its retained outcome, predictors, terms and sample definition match the intended "
+                        "specification. Check the contract; the refit has its own permission and approval. "
+                        "Run post-estimation only against the new fitted result. Leave any unmatched new "
+                        "specification blocked, and do not report it as completed."
+                    ),
+                }
+        return denied
+
+
     async def _run_or_await_confirmation(self, proposal: Any, *, session_id: str,
                                          checked_plan=None, bound_preflight_ready: bool = False) -> dict[str, Any]:
         """Run what the person's mode, rules and grants allow; leave the rest for them.
