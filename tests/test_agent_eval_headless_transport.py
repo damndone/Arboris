@@ -279,3 +279,41 @@ def test_the_requested_final_answer_ends_the_conversation_without_a_nudge(monkey
             return Created()
     result = runner.run_conversation(Client(), tmp_path, 'run', 'Q', runner.Policy(mode='ask', language='en', max_nudges=8))
     assert result['stop_reason'] == 'final_answer' and result['nudges'] == 0 and result['completed_marker'] is True
+
+
+@pytest.mark.parametrize('decline_status', [200, 409])
+def test_a_policy_denied_revision_is_declined_and_never_confirmed_twice(tmp_path, monkeypatch, runner, decline_status):
+    denied = {'proposal_id': 'denied', 'revision': 1, 'fingerprint': 'blocked', 'status': 'pending'}
+    revised = {**denied, 'revision': 2, 'fingerprint': 'revised'}
+    turns = iter(['Review required.', 'A revised proposal is ready.', 'ANALYSIS COMPLETE'])
+    monkeypatch.setattr(runner, '_turn', lambda *args, **kwargs: {'reply': next(turns)})
+    polls = iter([[denied], [denied, revised]])
+    monkeypatch.setattr(runner, '_pending_proposals', lambda *args: next(polls))
+    monkeypatch.setattr(runner, '_active_head', lambda *args: 'run')
+
+    attempts = []
+    declines = []
+
+    class Client:
+        def post(self, path, **kwargs):
+            if path == '/agent/sessions':
+                return Response({'session_id': 'session'})
+            if path.endswith('/decline'):
+                declines.append(kwargs['json'])
+                response = Response({})
+                response.status_code = decline_status
+                return response
+            attempts.append(kwargs['json']['revision'])
+            if kwargs['json']['revision'] == 1:
+                response = Response({'error': {'code': 'OPERATION_PERMISSION_DENIED'}})
+                response.status_code = 403
+                return response
+            return Response({'operation': {'status': 'completed'}})
+
+    result = runner.run_conversation(Client(), tmp_path, 'run', 'Inspect.', runner.Policy(mode='ask'))
+    assert attempts == [1, 2]
+    assert len(declines) == 1
+    assert (declines[0]['revision'], declines[0]['fingerprint']) == (1, 'blocked')
+    assert result['confirmations'][0]['status'] == 'http_403'
+    assert result['confirmations'][1]['status'] == 'completed'
+    assert result['completed_marker'] is True

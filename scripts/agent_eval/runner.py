@@ -3,8 +3,8 @@
 The simulated user is deterministic and never uses a model:
 
 * it sends the task's opening request;
-* whenever proposals are pending, it confirms every one of them and waits for
-  the operations to finish (each confirmation is one user action);
+* whenever proposals are pending, it confirms each eligible revision and waits
+  for the operations to finish (each confirmation is one user action);
 * otherwise, if the Agent has not said the analysis is complete, it sends a
   fixed nudge (one user action), up to ``max_nudges``;
 * it stops when the Agent writes the completion marker, when the nudge budget
@@ -84,7 +84,17 @@ def _confirm(client, root: Path, session_id: str, run_id: str, proposal: dict[st
     )
     body = response.json() if response.headers.get("content-type", "").startswith("application/json") else {}
     if response.status_code != 200:
-        return {"proposal_id": proposal["proposal_id"], "status": f"http_{response.status_code}", "error": body}
+        result = {"proposal_id": proposal["proposal_id"], "status": f"http_{response.status_code}", "error": body}
+        error = body.get("error") if isinstance(body, dict) else None
+        if response.status_code == 403 and isinstance(error, dict) and error.get("code") == "OPERATION_PERMISSION_DENIED":
+            declined = client.post(
+                f"/agent/sessions/{session_id}/proposals/{proposal['proposal_id']}/decline",
+                params={"project_root": str(root)},
+                json={"revision": proposal["revision"], "fingerprint": proposal["fingerprint"],
+                      "reason": "Project permissions deny this operation. Use an allowed alternative or report the blocked step."},
+            )
+            result.update(permission_denied=True, revision=proposal["revision"], decline_http_status=declined.status_code)
+        return result
     operation = body.get("operation") or {}
     record_id = operation.get("record_id")
     deadline = time.monotonic() + 600
@@ -199,6 +209,7 @@ def run_conversation(client, root: Path, run_id: str, prompt: str, policy: Polic
     turn = lambda text: _turn(client, root, session_id, text, policy.execution_policy, policy.mode, transport=policy.transport)  # noqa: E731
     turns: list[dict[str, Any]] = []
     confirmations: list[dict[str, Any]] = []
+    denied_revisions: set[tuple[str, int]] = set()
     plan_approvals = 0
     continuations = 0
     nudges = 0
@@ -215,11 +226,17 @@ def run_conversation(client, root: Path, run_id: str, prompt: str, policy: Polic
                 continuations += 1
                 turns.append(turn(None))
                 continue
-            pending = _pending_proposals(client, root, session_id)
+            pending = [proposal for proposal in _pending_proposals(client, root, session_id)
+                       if (proposal["proposal_id"], proposal["revision"]) not in denied_revisions]
             if pending:
+                attempted = []
                 head = _active_head(client, root, session_id, run_id)
                 for proposal in pending:
-                    confirmations.append(_confirm(client, root, session_id, head, proposal))
+                    result = _confirm(client, root, session_id, head, proposal)
+                    attempted.append(result)
+                    if result.get("permission_denied"):
+                        denied_revisions.add((proposal["proposal_id"], proposal["revision"]))
+                confirmations.extend(attempted)
                 if policy.mode in {"ask", "auto"}:
                     # v1.9.1: the Workbench resumes the Agent; the person says nothing.
                     continuations += 1
@@ -232,7 +249,8 @@ def run_conversation(client, root: Path, run_id: str, prompt: str, policy: Polic
                 if nudges >= policy.max_nudges:
                     break
                 nudges += 1
-                turns.append(turn(f"{confirmed_note}{nudge}"))
+                note = confirmed_note if any(not item.get("permission_denied") for item in attempted) else ""
+                turns.append(turn(f"{note}{nudge}"))
                 continue
             if final_answer_lines(turns[-1]["reply"]):
                 # The task asked for this line. On 80 graded tasks, later nudges changed one answer
