@@ -229,6 +229,43 @@ def test_inprocess_headless_retains_existing_provider_tape_without_network(tmp_p
     assert tape.mismatches == 1
 
 
+def test_formal_development_headless_records_the_pinned_nvidia_request(tmp_path, monkeypatch, runner):
+    import json
+    import httpx
+    from agent_eval import budget
+    from agent_eval.recorder import provider_tape
+    from workbench.http import agent_routes as routes
+    from workbench.llm.config import LLMConfig
+
+    config = LLMConfig(provider_id=budget.NVIDIA_PROVIDER_ID, base_url=budget.NVIDIA_BASE_URL,
+                       model=budget.NVIDIA_MODEL, api_key='offline-key', reasoning_efforts=('none', 'high'))
+    monkeypatch.setenv('WORKBENCH_REASONING_EFFORT', 'high')
+    monkeypatch.setattr(agent_route_runtime, 'load_llm_config', lambda: config)
+    received = []
+
+    def respond(request):
+        received.append((str(request.url), json.loads(request.content)))
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'},
+            text='data: {"choices":[{"delta":{"content":"Inspected."},"finish_reason":"stop"}]}\n\n'
+                 'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":3}}\n\n'
+                 'data: [DONE]\n\n')
+
+    monkeypatch.setattr(httpx, 'AsyncHTTPTransport', lambda **kwargs: httpx.MockTransport(respond))
+    project = tmp_path / 'project'
+    project.mkdir()
+    session = routes.create_agent_session(str(project), routes.AgentSessionCreateRequest(role='chain'))['session_id']
+    guard = budget.M5DevNvidiaGuard(tmp_path / 'budget.json', config=config, serial_path=tmp_path / 'serial.json')
+    tape = tmp_path / 'tape.jsonl'
+    with provider_tape(tape, budget=guard):
+        runner._turn(None, project, session, 'Inspect.', 'proposal_only', 'ask', transport='headless')
+    assert len(received) == guard.state['requests'] == guard.state['calls'] == 1
+    url, body = received[0]
+    assert url == budget.NVIDIA_BASE_URL + '/chat/completions'
+    assert (body['model'], body['reasoning_effort'], body['max_tokens']) == (budget.NVIDIA_MODEL, 'high', 32768)
+    assert guard.state['reservations'] == {}
+    assert json.loads(tape.read_text())['status'] == 200
+
+
 def test_the_requested_final_answer_ends_the_conversation_without_a_nudge(monkeypatch, runner, tmp_path):
     replies = ['FINAL ANSWER: 3']
     monkeypatch.setattr(runner, '_turn', lambda *args, **kwargs: {'reply': replies[-1], 'user': args[3] if len(args) > 3 else None})

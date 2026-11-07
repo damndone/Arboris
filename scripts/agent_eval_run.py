@@ -107,6 +107,10 @@ def main() -> int:
                         help="the explicit human approval receipt for the exact frozen held-out scope")
     parser.add_argument("--check-heldout-admission", action="store_true",
                         help="describe or verify the held-out seal without opening cases or consuming it")
+    parser.add_argument("--check-m5-dev-admission", action="store_true",
+                        help="describe the exact formal development cohort without loading a provider")
+    parser.add_argument("--m5-dev-approval-receipt", type=Path,
+                        help="explicit approval of the exact frozen formal development scope")
     parser.add_argument("--round-budget-cny", type=str, help="shared CNY stop; maximum authorized for this batch is 5")
     parser.add_argument("--budget-ledger", type=Path, help="same ledger for both modes, never reset between tasks")
     parser.add_argument("--free-route-ledger", type=Path,
@@ -139,6 +143,32 @@ def main() -> int:
                         help="replay the answered model replies taped in this earlier round folder, task by task: "
                              "the current code judges the same calls, with no provider request")
     args = parser.parse_args()
+    formal = None
+    if args.check_m5_dev_admission or args.m5_dev_approval_receipt is not None:
+        from agent_eval import m5_dev_admission as admission
+
+        if (args.suite != "dev" or args.tasks or args.mode or args.repeat != 1
+                or args.transport != "headless" or args.max_nudges != 8 or args.max_wall_s != 1800
+                or args.allow_low_space_this_round or args.replay_round is not None
+                or args.heldout_approval_receipt is not None or args.check_heldout_admission
+                or any(value for key, value in vars(args).items()
+                       if key.startswith("nvidia_") or key in ("round_budget_cny", "budget_ledger", "free_route_ledger"))):
+            parser.error("M5 development scope does not accept task, mode, transport, provider, or budget overrides")
+        out = args.out.resolve()
+        clean = not _git("status", "--porcelain", "--untracked-files=all")
+        try:
+            tasks = sorted(dev_tasks(), key=lambda task: task.id)
+            slots, stability_cases = admission.frozen_slots(tasks)
+            formal = admission.scope(_git("rev-parse", "HEAD"), out, slots)
+            free = shutil.disk_usage(ROOT).free
+            if args.check_m5_dev_admission:
+                print(json.dumps({**formal, "launch": False, "candidate_clean": clean, "free_bytes": free,
+                                  "run_root_unused": not os.path.lexists(out), "slots": slots}, indent=2))
+                return 0
+            approval = admission.verify_receipt(args.m5_dev_approval_receipt, formal, clean=clean, out=out,
+                                               free_bytes=min(free, shutil.disk_usage(out.parent).free))
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
     heldout = None
     if args.suite == "heldout":
         from agent_eval import heldout_admission
@@ -171,7 +201,7 @@ def main() -> int:
     elif args.heldout_approval_receipt is not None or args.check_heldout_admission:
         parser.error("heldout admission options require --suite heldout")
     args.mode = args.mode or "legacy"
-    if heldout is None:
+    if heldout is None and formal is None:
         _hold_machine_awake()
     if sum(item is not None for item in (args.round_budget_cny, args.free_route_ledger, args.nvidia_free_ledger)) > 1:
         parser.error("choose one CNY budget, Magpie free route, or NVIDIA free endpoint guard")
@@ -241,6 +271,21 @@ def main() -> int:
         finally:
             os.close(fd)
         budget = HeldoutProviderBudget(out / "budget.json", scope=heldout["live_scope"], config=config)
+    elif formal is not None:
+        from agent_eval.budget import M5DevNvidiaGuard
+
+        if _git("rev-parse", "HEAD") != formal["candidate_sha"] or _git("status", "--porcelain", "--untracked-files=all"):
+            parser.error("M5 candidate changed after receipt verification")
+        out.mkdir(mode=0o700, exist_ok=False)
+        args.nvidia_free_ledger = out / "budget.json"
+        args.nvidia_free_round = "m5-dev"
+        args.nvidia_shared_serial_ledger = out / "serial.json"
+        try:
+            budget = M5DevNvidiaGuard(args.nvidia_free_ledger, config=config, serial_path=args.nvidia_shared_serial_ledger)
+        except ValueError as exc:
+            parser.error(str(exc))
+        write_text_durable(out / "schedule.json", json.dumps({**formal, "slots": slots, "approval_ref": approval}) + "\n")
+        _hold_machine_awake()
     elif args.nvidia_free_ledger is not None:
         try:
             budget = NvidiaFreeEndpointGuard(args.nvidia_free_ledger, provider_id=config.provider_id,
@@ -290,7 +335,7 @@ def main() -> int:
         if len(tasks) != heldout["task_count"] or len(ids) != len(tasks) or any(
                 not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", task_id) for task_id in ids):
             raise RuntimeError("Invalid sealed held-out task inventory after claim; no task dispatched")
-    else:
+    elif formal is None:
         suite = {"dev": dev_tasks,
                  "external": lambda: [*qrdata_subset(), *blade_tasks(), *replication_tasks(),
                                       *(qrdata_fresh() if selected else [])]}[args.suite]()
@@ -327,7 +372,8 @@ def main() -> int:
         "free_route_ledger": str(args.free_route_ledger) if args.free_route_ledger is not None else None,
         "nvidia_free_endpoint": ({"ledger": str(args.nvidia_free_ledger), "round": args.nvidia_free_round,
             "request_limit": budget.request_limit, "minimum_start_interval_s": 2, "serial": True,
-            "billing_status": budget.state["billing_status"], "default_output_limit": "provider_default_unverified",
+            "billing_status": budget.state["billing_status"],
+            "default_output_limit": "forbidden" if formal is not None else "provider_default_unverified",
             "explicit_output_token_limit": 32768, "per_task_wall_s": args.max_wall_s,
             "overload_recovery_ledger": str(args.nvidia_overload_recovery_ledger) if args.nvidia_overload_recovery_ledger is not None else None,
             "recover_unanswered_read_errors": args.nvidia_recover_unanswered_read_error,
@@ -348,7 +394,8 @@ def main() -> int:
                 if args.nvidia_overload_recovery_ledger is not None else None),
             "fallback": "forbidden; actual request URL and model checked"} if args.nvidia_free_ledger is not None else None),
         "provider": {key: getattr(config, key, None) for key in ("provider_id", "base_url", "model", "data_location")},
-        "reasoning_effort": os.environ.get("WORKBENCH_REASONING_EFFORT") or "default(high)",
+        "reasoning_effort": formal["reasoning_effort"] if formal is not None else
+            os.environ.get("WORKBENCH_REASONING_EFFORT") or "default(high)",
         "low_space_exception": args.allow_low_space_this_round,
     }
     if heldout is not None:
@@ -368,24 +415,42 @@ def main() -> int:
                           "round_budget": str(budget.path), "reasoning_effort": heldout["live_scope"]["reasoning_effort"],
                           "approval_receipt_sha256": heldout["approval_receipt_sha256"]}
             write_text_durable(group / "run_meta.json", json.dumps(group_meta, indent=2) + "\n")
-    else:
+    elif formal is None:
         (out / "run_meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    dispatch = [(task, args.mode, args.repeat, out) for task in tasks]
+    if heldout is not None:
+        dispatch = [(task, slot["mode"], 1, out / slot["mode"])
+                    for task, slot in zip(tasks, slots, strict=True)]
+    if formal is not None:
+        dispatch = []
+        for mode in ("ask", "auto"):
+            for repeat in (1, 3):
+                group = out / f"{mode}-r{repeat}"
+                group_tasks = [task for task in tasks if (task.id in stability_cases) == (repeat == 3)]
+                (group / "tasks").mkdir(parents=True, exist_ok=False)
+                group_meta = {**meta, "repeat": repeat, "tasks": [task.id for task in group_tasks],
+                              "policy": {**meta["policy"], "mode": mode, "execution_mode_request": mode,
+                                         "denied_operation_classes": formal["denied_operation_classes"]},
+                              "plan_sha256": formal["plan_sha256"], "approval_ref": approval}
+                write_text_durable(group / "run_meta.json", json.dumps(group_meta, indent=2) + "\n")
+            dispatch.extend((task, mode, 3 if task.id in stability_cases else 1,
+                             out / (f"{mode}-r3" if task.id in stability_cases else f"{mode}-r1")) for task in tasks)
 
     # The local-request guard admits loopback host names only.
     # A server error is a result to record, not a harness crash.
     client = TestClient(app, base_url="http://127.0.0.1", raise_server_exceptions=False)
     provider_down = False
-    for ordinal, task in enumerate(tasks, start=1):
+    for ordinal, (task, mode, repeats, group) in enumerate(dispatch, start=1):
         if provider_down:
             break
-        if heldout is not None and budget.stopped:
-            print("heldout: durable budget stop; no new task started", flush=True)
+        if (heldout is not None or formal is not None) and budget.stopped:
+            print("durable budget stop; no new task started", flush=True)
             return 86
-        mode = slots[ordinal - 1]["mode"] if heldout is not None else args.mode
-        for rep in range(1, args.repeat + 1):
+        for rep in range(1, repeats + 1):
             # Each new task is a new measurement, not just each mode/process.
             free = shutil.disk_usage(ROOT).free
-            if heldout is not None:
+            if heldout is not None or formal is not None:
                 free = min(free, shutil.disk_usage(out).free)
             if free < MIN_FREE_BYTES and not args.allow_low_space_this_round:
                 if budget is not None:
@@ -393,18 +458,20 @@ def main() -> int:
                 print(f"storage stop: {free / 1e9:.3f} GB free; no new task started", flush=True)
                 return 86
             name = f"{task.id}.r{rep}"
-            directory = (out / mode if heldout is not None else out) / "tasks" / name
-            if heldout is None and (directory / "record.json").exists():
+            directory = group / "tasks" / name
+            if heldout is None and formal is None and (directory / "record.json").exists():
                 print(f"skip {name} (done)", flush=True)
                 continue
-            directory.mkdir(parents=True, exist_ok=heldout is None)
+            directory.mkdir(parents=True, exist_ok=heldout is None and formal is None)
             started = time.monotonic()
             queue_wait_before = getattr(budget, "serial_queue_wait_s", 0.0)
             external = isinstance(task, ExternalTask)
             record = {"task_id": task.id, "repeat": rep, "language": task.language, "prompt": task.prompt,
                       "transport": args.transport}
-            if heldout is not None:
-                record.update(mode=mode, ordinal=ordinal)
+            if heldout is not None or formal is not None:
+                record.update(mode=mode)
+                if heldout is not None:
+                    record["ordinal"] = ordinal
             if external:
                 record.update({"suite": "external", "source": task.source, "answer": task.answer,
                                "question_type": task.question_type, "reference": task.reference})
@@ -412,7 +479,7 @@ def main() -> int:
                 record.update({"suite": args.suite, "scenario": task.scenario.id, "variant": task.variant, "seed": task.seed})
             try:
                 project = create_project(directory, "project")
-                if heldout is not None:
+                if heldout is not None or formal is not None:
                     permission_file = project.root / "workbench/agent-permissions.json"
                     permission_file.parent.mkdir(parents=True, exist_ok=True)
                     with permission_file.open("x", encoding="utf-8") as stream:
@@ -488,10 +555,10 @@ def main() -> int:
                 record["status"] = "harness_error"
                 record["error"] = f"{type(exc).__name__}: {exc}"
                 record["traceback"] = traceback.format_exc()
-            if heldout is not None:
+            if heldout is not None or formal is not None:
                 billing = budget.state
                 if billing["reservations"] and not billing["stopped"]:
-                    reason = "held-out task ended with unsettled provider usage"
+                    reason = "formal task ended with unsettled provider usage"
                     budget.stop(reason)
                     billing.update(stopped=True, reason=reason)
                 if billing["stopped"] and record["status"] != "round_budget_stopped":
@@ -501,14 +568,14 @@ def main() -> int:
                 record["queue_wait_s"] = round(budget.serial_queue_wait_s - queue_wait_before, 3)
                 record["queue_wait_counts_toward_task_wall"] = True
             encoded = json.dumps(record, ensure_ascii=False, indent=1)
-            if heldout is not None:
+            if heldout is not None or formal is not None:
                 write_text_durable(directory / "record.json", encoded)
             else:
                 (directory / "record.json").write_text(encoded, encoding="utf-8")
             if record["status"] == "round_budget_stopped":
                 print(f"{name}: round stopped; no further tasks or provider requests", flush=True)
                 return 86
-            if heldout is not None and record["status"] in ("harness_error", "task_stopped"):
+            if (heldout is not None or formal is not None) and record["status"] in ("harness_error", "task_stopped"):
                 print(f"{name}: {record['status']}; inspect the first failed receipt; no further tasks", flush=True)
                 return 86
             conversation = record.get("conversation") or {}

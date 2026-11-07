@@ -274,6 +274,93 @@ def run_module():
     return module
 
 
+def test_formal_development_dry_admission_never_loads_provider(tmp_path, monkeypatch, capsys):
+    module = run_module()
+    monkeypatch.setattr(module, 'load_llm_config', lambda: pytest.fail('dry admission loaded credentials'))
+    monkeypatch.setattr(module, '_hold_machine_awake', lambda: pytest.fail('dry admission launched a worker'))
+    out = tmp_path / 'new-round'
+    monkeypatch.setattr(sys, 'argv', ['agent_eval_run.py', '--out', str(out), '--check-m5-dev-admission'])
+    assert module.main() == 0
+    scope = json.loads(capsys.readouterr().out)
+    assert scope['candidate_sha'] == module._git('rev-parse', 'HEAD')
+    assert scope['plan_sha256'] == '27110238a5ef0c02bcbf15ac9f020304e259489584ce405dc7b40e4ce7bd5222'
+    assert scope['slot_count'] == 198 and scope['max_requests'] == 11880
+    assert scope['launch'] is False and not out.exists()
+
+
+def test_formal_development_rejects_draft_before_loading_provider(tmp_path, monkeypatch, capsys):
+    module = run_module()
+    monkeypatch.setattr(module, 'load_llm_config', lambda: pytest.fail('draft reached provider'))
+    out, draft = tmp_path / 'round', tmp_path / 'draft.json'
+    draft.write_text('{"launch": false}')
+    monkeypatch.setattr(sys, 'argv', ['agent_eval_run.py', '--out', str(out),
+                                   '--m5-dev-approval-receipt', str(draft)])
+    with pytest.raises(SystemExit, match='2'):
+        module.main()
+    assert 'approval receipt' in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_formal_development_dispatches_all_slots_with_one_ledger(tmp_path, monkeypatch, capsys):
+    from agent_eval import m5_dev_admission as admission
+
+    module = run_module()
+    candidate = module._git('rev-parse', 'HEAD')
+    monkeypatch.setattr(module, '_git', lambda *args: candidate if args[:2] == ('rev-parse', 'HEAD') else '')
+    monkeypatch.setattr(module.shutil, 'disk_usage', lambda root: SimpleNamespace(free=admission.START_FREE_BYTES))
+    monkeypatch.setattr(module, '_hold_machine_awake', lambda: None)
+    monkeypatch.setattr(module, 'load_llm_config', lambda: SimpleNamespace(
+        provider_id=budget.NVIDIA_PROVIDER_ID, base_url=BASE, model=MODEL,
+        api_key='fake-key', data_location='remote', reasoning_effort='high', reasoning_efforts=('none', 'high'),
+        is_configured=lambda: True))
+    monkeypatch.setenv('WORKBENCH_REASONING_EFFORT', 'high')
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, '__init__',
+                        lambda *a, **kw: pytest.fail('formal dispatch test attempted network'))
+    monkeypatch.setattr(module, '_seed', lambda *a: 'fake-run')
+    monkeypatch.setattr(module, 'create_project', lambda path, name: SimpleNamespace(root=path / name))
+    observed = []
+
+    def run(client, root, run_id, prompt, policy, **kwargs):
+        observed.append((policy.mode, root.parent.name))
+        permissions = json.loads((root / 'workbench/agent-permissions.json').read_text())
+        assert permissions['deny'] == [{'class': 'external'}, {'class': 'high'}]
+        return {'completed_marker': False}
+
+    monkeypatch.setattr(module, 'run_conversation', run)
+    out, receipt = tmp_path / 'round', tmp_path / 'approval.json'
+    slots, _ = admission.frozen_slots(module.dev_tasks())
+    approved = {**admission.scope(candidate, out, slots), 'launch': True, 'approval_ref': 'synthetic test'}
+    receipt.write_text(json.dumps({**approved, 'max_requests': 11881}))
+    monkeypatch.setattr(sys, 'argv', ['agent_eval_run.py', '--out', str(out),
+                                   '--m5-dev-approval-receipt', str(receipt)])
+    with pytest.raises(SystemExit, match='2'):
+        module.main()
+    assert 'approval receipt' in capsys.readouterr().err and not out.exists()
+    receipt.write_text(json.dumps(approved))
+    assert module.main() == 0
+    assert observed == [(row['mode'], f"{row['task_id']}.r{row['repeat']}") for row in slots]
+    assert len(list(out.glob('*/tasks/*/record.json'))) == 198
+    ledger = json.loads((out / 'budget.json').read_text())
+    assert ledger['request_limit'] == 11880 and ledger['requests'] == 0
+    assert [json.loads(path.read_text())['repeat'] for path in sorted(out.glob('*/run_meta.json'))] == [1, 3, 1, 3]
+    with pytest.raises(SystemExit, match='2'):
+        module.main()
+    assert 'fresh output root' in capsys.readouterr().err
+
+
+def test_formal_development_rejects_unbounded_output_before_wire(tmp_path, monkeypatch):
+    from workbench.llm.config import LLMConfig
+
+    monkeypatch.setenv('WORKBENCH_REASONING_EFFORT', 'high')
+    config = LLMConfig(provider_id=budget.NVIDIA_PROVIDER_ID, base_url=BASE, model=MODEL, api_key='fake-key',
+                       reasoning_efforts=('none', 'high'))
+    guard = budget.M5DevNvidiaGuard(tmp_path / 'budget.json', config=config, serial_path=tmp_path / 'serial.json')
+    guard.check_client_config(config)
+    with pytest.raises(budget.BudgetStop, match='output policy'):
+        guard.reserve(json.dumps({'model': MODEL, 'reasoning_effort': 'high'}).encode())
+    assert guard.stopped and guard.state['requests'] == 0
+
+
 @pytest.mark.parametrize('request_limit', [None, 480])
 def test_cli_builds_nvidia_guard_before_task_setup_and_keeps_billing_unknown(tmp_path, monkeypatch, request_limit):
     module = run_module()
