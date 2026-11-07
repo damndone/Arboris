@@ -1,23 +1,17 @@
 #!/usr/bin/env python3
-"""Judge an evaluation round with the CLI judges, showing every step.
+"""Export structural judge evidence or inspect historical local judgments.
 
-Three steps, each separately runnable:
-
-  --export        write each task's judge packet (no model call) for review
-  --backend X     run judge X (codex | grok) on the exported packets; prints the
-                  task, prompt size, exact command line, time and scores as it goes
-  --agreement     compare the judges with each other and with the blind
-                  calibration scores (quadratic-weighted kappa, exact / within-1)
-
-    PYTHONPATH=backend .venv/bin/python scripts/agent_eval_judge.py local/agent-eval/baseline-v190 --export
-    PYTHONPATH=backend .venv/bin/python scripts/agent_eval_judge.py local/agent-eval/baseline-v190 --backend codex --limit 1
+  --export        write the minimized, unscored packet under judging-outbound
+  --export-owner  write restricted local evidence under judging-owner-local
+  --agreement     compare historical rubric scores under judging
+  --backend X     live CLI review (disabled pending separate scoped approval)
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import shlex
+import os
 import statistics
 import sys
 from pathlib import Path
@@ -126,7 +120,10 @@ def model_diagnostics(project: Path, seed_run_id: str) -> list[dict]:
 
 
 def packet(directory: Path) -> str:
+    """Historical owner packet format, containing private evidence."""
     record = json.loads((directory / "record.json").read_text(encoding="utf-8"))
+    if record.get("suite") == "heldout":
+        raise ValueError("held-out owner packet requires separate authorization")
     project = Path(record["project_root"])
     facts = {
         # The import model is part of the record the answer may cite; it is marked as such.
@@ -149,44 +146,67 @@ def packet(directory: Path) -> str:
     return judge.build_prompt(record, truth, facts, final)
 
 
-def export(round_dir: Path, tasks: list[Path]) -> None:
-    total = 0
+def _outbound_packet(directory: Path) -> judge.OutboundPacket:
+    return judge.outbound_packet(json.loads((directory / "record.json").read_text(encoding="utf-8")))
+
+
+def _slots(round_dir: Path) -> dict[str, str]:
+    directories = sorted(path for path in (round_dir / "tasks").iterdir() if path.is_dir())
+    return {path.name: f"case-{i:03d}" for i, path in enumerate(directories, 1)}
+
+
+def _target(round_dir: Path, area: str, label: str) -> Path:
+    target = round_dir.resolve() / area / label
+    if target.resolve() != target:
+        raise ValueError("judge output directory must not use symlinks")
+    return target
+
+
+def export(round_dir: Path, tasks: list[Path], *, owner: bool = False) -> bool:
+    exported, refused = 0, 0
+    area = "judging-owner-local" if owner else "judging-outbound"
+    slots = {} if owner else _slots(round_dir)
     for directory in tasks:
-        target = round_dir / "judging" / directory.name
-        target.mkdir(parents=True, exist_ok=True)
-        text = packet(directory)
-        (target / "packet.txt").write_text(text, encoding="utf-8")
-        total += len(text)
-        print(f"exported {directory.name}: {len(text):,} chars")
-    print(f"{len(tasks)} packets, {total:,} chars in {round_dir / 'judging'}")
+        label = directory.name if owner else slots[directory.name]
+        try:
+            target = _target(round_dir, area, label)
+            path = target / ("owner-packet.txt" if owner else "packet.txt")
+            text = packet(directory) if owner else judge.outbound_prompt(_outbound_packet(directory))
+            target.mkdir(parents=True, mode=0o700, exist_ok=True)
+            try:
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError:
+                if path.is_symlink() or (not owner and path.read_text(encoding="utf-8") != text):
+                    raise ValueError("existing packet differs or is a symlink")
+                print(f"preserved existing {'owner' if owner else 'outbound'} packet for {label}")
+                continue
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(text)
+        except (ValueError, OSError):
+            refused += 1
+            print(f"refused {label}: unsupported {'owner' if owner else 'outbound'} evidence or output path")
+            continue
+        exported += 1
+    print(f"{exported} packets, {refused} refused in {area}" if tasks else "No eligible packets")
+    return refused == 0
 
 
 def run_backend(round_dir: Path, tasks: list[Path], backend: str, limit: int | None) -> None:
-    done = 0
-    for directory in tasks:
-        target = (round_dir / "judging" / directory.name).resolve()
-        result_file = target / f"{backend}.result.json"
-        if result_file.exists() and "scores" in json.loads(result_file.read_text(encoding="utf-8")):
-            print(f"[{backend}] {directory.name}: already judged, skipped")
-            continue
-        if limit is not None and done >= limit:
-            break
-        text = (target / "packet.txt").read_text(encoding="utf-8")
-        argv = cli_judges.command(backend, Path("<empty scratch dir>"), target / f"{backend}.prompt.txt",
-                                  target / "schema.json", target / f"{backend}.last_message.json")
-        print(f"\n[{backend}] {directory.name}: sending {len(text):,} chars")
-        print("  $ " + shlex.join(argv)[:600] + (" ..." if len(shlex.join(argv)) > 600 else ""), flush=True)
+    if backend not in {"codex", "grok"}:
+        raise ValueError("unknown judge backend")
+    slots = _slots(round_dir)
+    for directory in tasks[:limit]:
+        label = slots[directory.name]
+        target = _target(round_dir, "judging-review-local", label)
         try:
-            result = cli_judges.run(backend, text, target)
+            result = cli_judges.run(backend, _outbound_packet(directory), target)
+        except judge.OutboundJudgeBlocked:
+            raise
         except Exception as exc:  # recorded, the loop continues
-            result = {"error": f"{type(exc).__name__}: {exc}"}
-        result_file.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
-        if "scores" in result:
-            line = "  ".join(f"{k}={v['score']}" for k, v in result["scores"].items())
-            print(f"  -> {result['elapsed_s']} s  {line}", flush=True)
-        else:
-            print(f"  -> ERROR {result.get('error')}  (see {target})", flush=True)
-        done += 1
+            result = {"protocol": judge.OUTBOUND_PROTOCOL, "status": "unscored", "reason": type(exc).__name__}
+        target.mkdir(parents=True, exist_ok=True)
+        (target / f"{backend}.result.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
+        print(f"[{backend}] {label}: unscored ({result['reason']})", flush=True)
 
 
 def _qwk(a: list[int], b: list[int]) -> float | None:
@@ -236,19 +256,31 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("round_dir", type=Path)
     parser.add_argument("--export", action="store_true")
+    parser.add_argument("--export-owner", action="store_true", help="write restricted local-only owner packets")
     parser.add_argument("--backend", choices=("codex", "grok"))
     parser.add_argument("--agreement", action="store_true")
     parser.add_argument("--tasks", default="")
     parser.add_argument("--limit", type=int)
     args = parser.parse_args()
-    tasks = _tasks(args.round_dir, {t for t in args.tasks.split(",") if t})
+    if args.backend:
+        try:
+            judge.require_outbound_approval()
+        except judge.OutboundJudgeBlocked as exc:
+            parser.error(str(exc))
+    if args.limit is not None and args.limit < 0:
+        parser.error("--limit must be nonnegative")
+    tasks = _tasks(args.round_dir, {t for t in args.tasks.split(",") if t}) if (
+        args.export or args.export_owner or args.backend) else []
+    ok = True
     if args.export:
-        export(args.round_dir, tasks)
+        ok = export(args.round_dir, tasks)
+    if args.export_owner:
+        ok = export(args.round_dir, tasks, owner=True) and ok
     if args.backend:
         run_backend(args.round_dir, tasks, args.backend, args.limit)
     if args.agreement:
         agreement(args.round_dir)
-    return 0
+    return 0 if ok else 2
 
 
 if __name__ == "__main__":

@@ -10,10 +10,10 @@ Deterministic part (no model): reads each task's project from disk --
 * numbers shown to the person that no result supports (the product's own numeric check);
 * provider usage from the tape: calls, prompt/completion tokens, cache hits.
 
-Judged part (``--judge``): a model judge scores the five rubric dimensions
-(``agent_eval/judge.py``); its calls are recorded like the Agent's.
+Live outbound review (``--judge``) is disabled pending a separate scoped
+approval. The minimized packet does not support the historical rubric.
 
-    PYTHONPATH=backend .venv/bin/python scripts/agent_eval_grade.py local/agent-eval/baseline-v190 [--judge]
+    PYTHONPATH=backend .venv/bin/python scripts/agent_eval_grade.py local/agent-eval/baseline-v190
 """
 
 from __future__ import annotations
@@ -448,32 +448,18 @@ def grade_external(directory: Path, record: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def judge_task(directory: Path, graded: dict[str, Any]) -> dict[str, Any]:
-    from agent_eval.recorder import provider_tape
+def judge_task(directory: Path, _graded: dict[str, Any]) -> dict[str, Any]:
+    """Prepare the direct API boundary using only the outbound projection."""
+    packet = judge.outbound_packet(_read_json(directory / "record.json"))
+    messages = [{"role": "system", "content": judge.OUTBOUND_SYSTEM},
+                {"role": "user", "content": judge.outbound_prompt(packet)}]
+    judge.require_outbound_approval()
+
     from workbench.llm.client import chat_completion
     from workbench.llm.config import load_llm_config
 
-    record = _read_json(directory / "record.json")
-    project = Path(record["project_root"])
-    facts = {
-        "models": [m for m in models_in(project, record["seed_run_id"]) if not m["seed"]],
-        "operations_executed": [op for e in agent_operations(project) if e["status"] == "completed" for op in e["operations"]],
-        "failed_operations": graded.get("failed_operations"),
-    }
-    if record.get("suite") == "external":
-        truth = {"source": record.get("source"), "reference": record.get("reference"), "answer": record.get("answer")}
-    else:
-        scenario = scenario_for_record(record)
-        truth = {"title": scenario.title, "estimand_truth": scenario.truth, "main_term": scenario.main_term,
-                 "appropriate_families": scenario.appropriate_families, "expected_checks": scenario.expected_checks,
-                 "traps": scenario.traps, "notes": scenario.notes}
-    final = "\n\n---\n\n".join(t["reply"] for t in record["conversation"]["turns"][-3:])
-    prompt = judge.build_prompt(record, truth, facts, final)
-    config = load_llm_config()
-    with provider_tape(directory / "judge_tape.jsonl"):
-        response = chat_completion([{"role": "system", "content": judge.SYSTEM}, {"role": "user", "content": prompt}], config)
-    text = response.get("content") or response.get("text") or ""
-    return judge.parse(text)
+    response = chat_completion(messages, load_llm_config())
+    return judge.outbound_result(response.get("content") or response.get("text") or "")
 
 
 def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -532,24 +518,28 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("round_dir", type=Path)
-    parser.add_argument("--judge", action="store_true", help="also run the model judge (paid calls)")
+    parser.add_argument("--judge", action="store_true", help="live review (requires separate scoped approval)")
     parser.add_argument("--grader", choices=GRADER_VERSIONS, default=GRADER_VERSION,
                         help="v1 = frozen at eval-v1.9.1-frozen (writes grades.json); v2 writes grades-v2.json")
     args = parser.parse_args()
+    if args.judge:
+        try:
+            judge.require_outbound_approval()
+        except judge.OutboundJudgeBlocked as exc:
+            parser.error(str(exc))
     rows = []
     for directory in sorted((args.round_dir / "tasks").iterdir()):
         graded = grade_task(directory, grader=args.grader)
         if graded is None:
             continue
         if args.judge and graded.get("status") == "ran":
-            cached = _read_json(directory / "judge.json")
-            if cached is None:
-                try:
-                    cached = judge_task(directory, graded)
-                except Exception as exc:  # recorded per task
-                    cached = {"error": f"{type(exc).__name__}: {exc}"}
-                (directory / "judge.json").write_text(json.dumps(cached, ensure_ascii=False, indent=1), encoding="utf-8")
-            graded["judge"] = cached if "error" not in cached else None
+            try:
+                graded["outbound_review"] = judge_task(directory, graded)
+            except judge.OutboundJudgeBlocked as exc:
+                parser.error(str(exc))
+            except Exception as exc:  # record without importing the historical score cache
+                graded["outbound_review"] = {"protocol": judge.OUTBOUND_PROTOCOL, "status": "unscored",
+                                             "reason": type(exc).__name__}
         rows.append(graded)
     summary = summarize(rows)
     name = "grades.json" if args.grader == "v1" else f"grades-{args.grader}.json"

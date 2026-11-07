@@ -1,16 +1,13 @@
-"""Rubric grading of one finished task by a model judge.
+"""Local owner rubric and a separate, minimal outbound evidence contract.
 
-The judge sees what a senior reviewer would: the research question, the
-scenario's ground truth and known traps (which the Agent never saw), the
-analyses the project actually contains (read from disk, not from the Agent's
-prose), and the Agent's final answer. It scores five dimensions from 1 to 5
-with a one-sentence reason each, as JSON. The same rubric is used for human
-calibration (``agent_eval_grade.py --calibration``), so agreement between
-judge and human can be measured.
+The historical owner packet can contain restricted data. Outbound evidence
+contains only fixed categories and coarse workflow facts and supports no
+rubric scoring.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 import re
 from typing import Any
@@ -30,6 +27,7 @@ SYSTEM = (
 
 
 def build_prompt(task: dict[str, Any], scenario: dict[str, Any], facts: dict[str, Any], final_answer: str) -> str:
+    """Build the historical, private owner packet for local review only."""
     rubric = "\n".join(f"- {key}: {text}" for key, text in RUBRIC.items())
     return (
         f"Research question given to the assistant:\n{task['prompt']}\n\n"
@@ -40,6 +38,74 @@ def build_prompt(task: dict[str, Any], scenario: dict[str, Any], facts: dict[str
         'Reply as {"method": {"score": n, "reason": "..."}, "diagnostics": {...}, "robustness": {...}, '
         '"conclusion": {...}, "traceability": {...}}'
     )
+
+
+OUTBOUND_PROTOCOL = "judge-structural-evidence/v1"
+OUTBOUND_SYSTEM = (
+    "This packet has only workflow status. The full rubric requires additional evidence. "
+    'Reply with {"status":"insufficient_evidence"}. Do not grade or use tools or files.'
+)
+_KINDS = {"dev": "synthetic_dev", "blade": "blade_external"}
+_COUNTS = {"none", "one", "multiple"}
+
+
+class OutboundJudgeBlocked(ValueError):
+    """No live reviewer is authorized for this projection."""
+
+
+def require_outbound_approval() -> None:
+    """Live review requires a separate scoped approval and transport review."""
+    raise OutboundJudgeBlocked("live judge disabled pending explicit scoped approval and containment review")
+
+
+@dataclass(frozen=True)
+class OutboundPacket:
+    kind: str
+    completed_marker: bool
+    turns: str
+    confirmations: str
+
+
+def _count_bucket(values: Any) -> str:
+    if type(values) is not list:
+        raise ValueError("invalid outbound workflow evidence")
+    return "none" if not values else "one" if len(values) == 1 else "multiple"
+
+
+def outbound_packet(record: Any) -> OutboundPacket:
+    """Project a few fixed workflow facts without opening project or task sources."""
+    if type(record) is not dict or record.get("status") != "ran":
+        raise ValueError("unsupported outbound task state")
+    suite = record.get("suite")
+    if suite == "dev":
+        kind = _KINDS["dev"]
+    elif suite == "external" and record.get("source") == "blade":
+        kind = _KINDS["blade"]
+    else:
+        raise ValueError("unsupported outbound task source")
+    conversation = record.get("conversation")
+    if type(conversation) is not dict or type(conversation.get("completed_marker")) is not bool:
+        raise ValueError("invalid outbound completion evidence")
+    return OutboundPacket(kind, conversation["completed_marker"], _count_bucket(conversation.get("turns")),
+                          _count_bucket(conversation.get("confirmations")))
+
+
+def outbound_prompt(packet: OutboundPacket) -> str:
+    """Serialize a fixed schema at the boundary. A raw owner prompt fails here."""
+    if (type(packet) is not OutboundPacket or type(packet.kind) is not str
+            or packet.kind not in _KINDS.values() or type(packet.completed_marker) is not bool
+            or any(type(value) is not str or value not in _COUNTS
+                   for value in (packet.turns, packet.confirmations))):
+        raise ValueError("invalid outbound judge packet")
+    return json.dumps({"protocol": OUTBOUND_PROTOCOL, "rubric_status": "insufficient_evidence",
+                       "kind": packet.kind, "completed_marker": packet.completed_marker,
+                       "turns": packet.turns, "confirmations": packet.confirmations}, indent=2)
+
+
+def outbound_result(text: str) -> dict[str, Any]:
+    if json.loads(text) != {"status": "insufficient_evidence"}:
+        raise ValueError("unexpected outbound judge response")
+    return {"protocol": OUTBOUND_PROTOCOL, "status": "unscored", "reason": "insufficient_evidence"}
 
 
 def parse(text: str) -> dict[str, Any]:
