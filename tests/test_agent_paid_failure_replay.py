@@ -346,6 +346,9 @@ def test_recorded_logit_denial_is_not_a_review_card_and_refit_stays_permissioned
                 return
 
             assert denied['recovery']['operation_id'] == 'model.rerun'
+            # 7821c4c7 binary_logit.open.r3: the recovery names the model node the refit edits.
+            assert denied['recovery']['model_nodes'] == ['model:ols_1']
+            assert 'model:ols_1' in denied['recovery']['guidance']
             assert len(pending) == len(ready_events) == 1, first
             [refit] = pending
             assert ready_events[0]['payload']['proposal_id'] == refit['proposal_id']

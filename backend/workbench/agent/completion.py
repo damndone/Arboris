@@ -122,6 +122,22 @@ def _model(artifact):
     return value
 
 
+def _unserved_fit(products, bound):
+    """The newest source-bound fit whose family does not serve its outcome, with its check evidence.
+
+    binary_logit.open.r3 (7821c4c7): no outcome fit existed, the repair asked to "bind an eligible
+    primary" with no candidates, and the imported OLS that model.rerun could refit with Logit went unnamed."""
+    runs = sorted((path.name for path in products.runs.iterdir()
+                   if path.is_dir() and not path.name.startswith(('_', '.'))), reverse=True)[:DERIVE_RUN_LIMIT]
+    for run in runs:
+        for ref in completion_candidate_refs(products.runs / run):
+            artifact = products.load(ref)
+            model = products.model(ref, artifact) if artifact is not None else None
+            if model is not None and bound(ref) and (evidence := unserved(products, ref, model)) is not None:
+                return ref, model, evidence
+    return None
+
+
 def _different_estimation(main, alternate):
     left, right = main.get('point_estimation_fingerprint'), alternate.get('point_estimation_fingerprint')
     # Changed uncertainty alone is not a change to the fitted specification.
@@ -422,9 +438,12 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
         if len(matches) != 1:
             missing.append(f'{family}:model:{MODEL_NAMES[family]}')
             if suggest:
+                refit = _unserved_fit(products, bound) if family == OUTCOME_FAMILY and not matches else None
                 repairs.append({'family': family, 'reason': 'ambiguous_primary' if matches else 'no_eligible_primary',
                     'candidates': [ref for ref, _ in matches],
-                    'action': 'Bind exactly one eligible source-bound primary model. Use the fixed specification and research question, never significance, to choose; put other fitted specifications in sensitivity. Summary artifacts are not model results.'})
+                    **({'refit': {'operation_id': 'model.rerun', 'owner_run_id': refit[0]['run_id'],
+                                  'op_node_id': f"model:{refit[1]['model_id']}"}} if refit else {}),
+                    'action': not_served_step(refit[2]) if refit else 'Bind exactly one eligible source-bound primary model. Use the fixed specification and research question, never significance, to choose; put other fitted specifications in sensitivity. Summary artifacts are not model results.'})
         main_ref, main = matches[0] if len(matches) == 1 else (None, None)
         diagnostic_values = [value for ref, artifact in groups['diagnostics']
                              if artifact is not None and artifact.artifact_type in {'model_diagnostic', 'lmm_analysis_evidence', 'analysis_completion_evidence', 'p7_analysis', 'workflow_capability_result', 'model_result',

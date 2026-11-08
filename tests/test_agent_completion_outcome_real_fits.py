@@ -153,3 +153,24 @@ def test_missing_outcome_diagnostics_come_with_the_exact_reference(fits):
     assert DIAGNOSED in result["missing"]
     repair = next(step for step in result["repair_steps"] if step["reason"] == "fit_checks_not_bound")
     assert repair["diagnostics"] == [{"run_id": runs["logit"]["run_id"], "artifact_id": "checks_logit_1"}]
+
+
+def test_with_no_outcome_fit_the_repair_names_the_existing_model_to_refit(tmp_path):
+    # 7821c4c7 round, binary_logit.open.r3: model.genesis was denied, the gate's repair said "bind an eligible
+    # primary" with no candidates, and the Agent never refitted the imported OLS with Logit; it ran only tests.
+    rng = np.random.default_rng(20261109)
+    income = rng.normal(50, 15, 400)
+    owns = (rng.random(400) < 1 / (1 + np.exp(-(-3 + 0.06 * income)))).astype(int)
+    source = tmp_path / "binary.csv"
+    pd.DataFrame({"owns_home": owns, "income_k": income}).to_csv(source, index=False)
+    project = create_project(tmp_path, "unserved")
+    outcome = run_workflow(project.root, [source], mode="auto", model_type="ols", y="owns_home", x=["income_k"])
+    assert outcome["status"] == "completed", outcome
+    run_id = outcome["run_id"]
+    data = project.root / "runs" / run_id / "processed/cleaned_dataset.parquet"
+    contract = {"playbooks": [OUTCOME_FAMILY], "source": {"run_id": run_id, "artifact_id": "cleaned_dataset",
+                                                        "sha256": hashlib.sha256(data.read_bytes()).hexdigest()}}
+    result = completion.evaluate(project.root, contract, {}, suggest=True)
+    repair = next(step for step in result["repair_steps"] if step["reason"] == "no_eligible_primary")
+    assert repair["refit"] == {"operation_id": "model.rerun", "owner_run_id": run_id, "op_node_id": "model:ols_1"}
+    assert "model.rerun" in repair["action"] and "logit" in repair["action"]

@@ -85,16 +85,30 @@ class OrchestrationPermissions:
             rerun = self.operation_registry.require("model.rerun")
             refit = permissions.request_for_operation(rerun.operation_id, {}, risk_level=rerun.risk_level)
             if permissions.decide(mode, refit, rules).outcome != permissions.Outcome.DENY:
+                from ..services.rerun_service import editable_rerun_nodes
+                run_id = arguments["target"]["run_id"]
+                try:
+                    nodes = [node for node in editable_rerun_nodes(
+                        getattr(self.context_provider, "project_root", None), run_id) if node.startswith("model:")]
+                except Exception:
+                    nodes = []
+                # binary_logit.open.r3 (7821c4c7): told to refit only a model matching its intended
+                # specification (with added controls), the Agent never refitted the existing model
+                # with Logit, which answers the question, and ran only tests.
                 denied["recovery"] = {
                     "inspection_tool": "inspect_operation_contract",
                     "operation_id": "model.rerun",
-                    "source_run_id": arguments["target"]["run_id"],
+                    "source_run_id": run_id,
+                    **({"model_nodes": nodes} if nodes else {}),
                     "guidance": (
-                        "Only consider a separate refit of a verified existing model on this exact dataset "
-                        "if its retained outcome, predictors, terms and sample definition match the intended "
-                        "specification. Check the contract; the refit has its own permission and approval. "
-                        "Run post-estimation only against the new fitted result. Leave any unmatched new "
-                        "specification blocked, and do not report it as completed."
+                        "model.rerun refits a verified existing model on this exact dataset: it keeps that "
+                        "model's outcome, predictors, terms and sample, and may change its estimator "
+                        "(model_type) to a family declared for the outcome. Inspect its contract with "
+                        "op_node_id set to the existing model node"
+                        + (f" ({', '.join(nodes)})" if nodes else "") + ". If that refit answers the "
+                        "research question, propose it; it has its own permission and approval. Predictors "
+                        "or terms the existing model lacks stay blocked: state them as a limitation, never "
+                        "as completed. Run post-estimation only against the new fitted result."
                     ),
                 }
         return denied
