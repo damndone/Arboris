@@ -14,7 +14,7 @@ import time
 from dataclasses import asdict
 from uuid import uuid4
 
-from . import tool_receipts
+from . import tool_receipts, turn_clock
 from .session import EntryRef, SessionAppendPendingError, _payload_digest
 from .turn_store import TERMINAL, TurnStoreError
 
@@ -315,6 +315,7 @@ class TurnJournal:
         elapsed = max(self.record.wall_s_used, time.time() - self.started_at)
         self._active_since = time.monotonic() - elapsed
         core._turn_started_at = asyncio.get_running_loop().time() - elapsed
+        core._turn_excluded_at_start = turn_clock.excluded_s()
         for kind, queue in (("steer", core._steer_queue), ("follow_up", core._follow_up_queue)):
             queue.clear()
             queue.extend(self.repository.get_entry(EntryRef(self.session_id, q["entry_id"])).payload["text"]

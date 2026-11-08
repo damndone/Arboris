@@ -8,8 +8,9 @@ The simulated user is deterministic and never uses a model:
 * otherwise, if the Agent has not said the analysis is complete, it sends a
   fixed nudge (one user action), up to ``max_nudges``;
 * it stops when the Agent writes the completion marker, when the nudge budget
-  is spent, or at the task's wall-clock limit. The limit leaves out the waits the
-  harness inserts between provider requests to stay under a route's rate.
+  is spent, or at the task's wall-clock limit. That limit, and the Agent's own
+  per-turn budget, leave out the waits the harness inserts between provider
+  requests to stay under a route's rate.
 
 So "user actions" measures how much a person must do to get a complete
 analysis, which is what v1.9.1 sets out to reduce.
@@ -26,6 +27,7 @@ from typing import Any
 
 from agent_eval.external import final_answer_lines
 from agent_eval.nvidia_serial import pacing_wait_s
+from workbench.agent import turn_clock
 from workbench.jsonl_store import jsonl_lines
 
 COMPLETION_MARKERS = ("分析完成", "ANALYSIS COMPLETE")
@@ -219,6 +221,7 @@ def run_conversation(client, root: Path, run_id: str, prompt: str, policy: Polic
     nudges = 0
     completed = False
     stop_reason = "nudge_budget"
+    previous_clock = turn_clock.exclude_waits(pacing_wait_s)
     try:
         turns.append(turn(prompt))
         while time.monotonic() - started - paced() < policy.max_wall_s:
@@ -268,6 +271,7 @@ def run_conversation(client, root: Path, run_id: str, prompt: str, policy: Polic
         else:
             stop_reason = "wall_clock"
     finally:
+        turn_clock.exclude_waits(previous_clock)
         result = {
             "session_id": session_id,
             "transport": policy.transport,

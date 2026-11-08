@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from typing import Any
 from uuid import uuid4
 
-from .. import numeric_grounding
+from .. import numeric_grounding, turn_clock
 from ..model import ModelStreamEvent
 from ..phases import PhaseStep, RecordedProviderError
 from ..business_identity import identity_value
@@ -189,6 +189,7 @@ class CommandMixin:
         self._budget = budget
         self._steps_used = 0
         self._turn_started_at = asyncio.get_running_loop().time()
+        self._turn_excluded_at_start = turn_clock.excluded_s()
         self._standalone_phase = False
         self._phase_completed = False
         self._phase_result = None
@@ -351,25 +352,35 @@ class CommandMixin:
                 append_user=append_user,
                 tool_context=tool_context,
             )
-        remaining = max(0, self._budget.timeout_s - (asyncio.get_running_loop().time() - self._turn_started_at))
-        if remaining <= 0:
+        if self._turn_budget_elapsed() >= self._budget.timeout_s:
             self._mark_timeout()
             return self._persist_terminal_error("agent_timeout")
-        timeout_handle = asyncio.get_running_loop().call_later(
-            remaining,
-            self._mark_timeout,
-        )
+        loop = asyncio.get_running_loop()
+        handle = None
         try:
-            return await asyncio.wait_for(
-                self._run_commands(
-                    text,
-                    append_user=append_user,
-                    tool_context=tool_context,
-                ),
-                timeout=remaining,
-            )
-        except asyncio.TimeoutError:
+            async with asyncio.timeout(None) as scope:
+                def check() -> None:
+                    nonlocal handle
+                    left = self._budget.timeout_s - self._turn_budget_elapsed()
+                    if left <= 0:
+                        self._mark_timeout()
+                        scope.reschedule(loop.time())
+                    else:
+                        handle = loop.call_at(loop.time() + left, check)
+                check()
+                try:
+                    return await self._run_commands(
+                        text,
+                        append_user=append_user,
+                        tool_context=tool_context,
+                    )
+                finally:
+                    if handle is not None:
+                        handle.cancel()
+        except TimeoutError:
             self._mark_timeout()
             return self._persist_terminal_error("agent_timeout")
-        finally:
-            timeout_handle.cancel()
+
+    def _turn_budget_elapsed(self) -> float:
+        held = turn_clock.excluded_s() - getattr(self, "_turn_excluded_at_start", turn_clock.excluded_s())
+        return asyncio.get_running_loop().time() - self._turn_started_at - held

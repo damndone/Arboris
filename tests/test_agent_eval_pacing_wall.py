@@ -48,3 +48,15 @@ def test_the_pace_counts_each_wait_it_sleeps(tmp_path, monkeypatch):
     for _ in range(3):
         pace.wait_turn()
     assert round(nvidia_serial.pacing_wait_s() - before, 6) == 150.0
+
+
+def test_the_agent_turn_budget_reads_the_same_pacing_waits(runner, monkeypatch):  # noqa: F811
+    from workbench.agent import turn_clock
+
+    seen = []
+    monkeypatch.setattr(runner, "pacing_wait_s", lambda: 42.0)
+    monkeypatch.setattr(runner, "_turn", lambda *a, **k: seen.append(turn_clock.excluded_s()) or
+                        {"reply": "ANALYSIS COMPLETE", "status": "ok"})
+    monkeypatch.setattr(runner, "_session_entries", lambda *args: [])
+    runner.run_conversation(Client(), "root", "run", "Analyze", runner.Policy(mode="ask"))
+    assert seen == [42.0] and turn_clock.excluded_s() == 0.0
