@@ -35,6 +35,13 @@ MODEL_NAMES = {key: names[0] for key, names in PLAYBOOKS.items()}
 MODEL_NAMES.update(panel='panel', garch='arma_garch', **{OUTCOME_FAMILY: 'served_family'})
 
 
+#: (English, Chinese) name of each playbook in the person's partial-completion notes.
+PLAYBOOK_LABELS = {'ols': ('OLS', 'OLS'), 'survival': ('Cox survival', 'Cox 生存分析'), 'panel': ('Panel', '面板分析'),
+                   'did': ('DID', 'DID'), 'iv': ('IV', 'IV'), 'time_series': ('Time series', '时间序列'),
+                   'lmm': ('LMM', 'LMM'), 'garch': ('GARCH', 'GARCH'),
+                   OUTCOME_FAMILY: ('Outcome-family model', '结局适用模型')}
+
+
 def playbook_types(family):
     """Model types a playbook binds; outcome_family reads the registry's declarations."""
     if family == OUTCOME_FAMILY:
@@ -693,8 +700,7 @@ def _missing_label(code, language):
                   'report': 'A report with verified result sources is missing.'}
         if family in labels:
             return labels[family]
-        label = {'ols': 'OLS', 'survival': 'Cox survival', 'panel': 'Panel', 'did': 'DID',
-                 'iv': 'IV', 'time_series': 'Time series', 'lmm': 'LMM', 'garch': 'GARCH'}[family]
+        label = PLAYBOOK_LABELS.get(family, (family, family))[0]
         return label + ': ' + ('native diagnostic evidence has not been validated.' if 'native_profile' in requirement
                                else 'a source-bound primary fit is missing.' if requirement.startswith('model:')
                                else 'computed, model-bound diagnostics are missing.' if requirement.startswith('diagnostics:')
@@ -704,8 +710,7 @@ def _missing_label(code, language):
               'report': '缺少引用已核验结果的报告。'}
     if family in labels:
         return labels[family]
-    label = {'ols': 'OLS', 'survival': 'Cox 生存分析', 'panel': '面板分析', 'did': 'DID',
-             'iv': 'IV', 'time_series': '时间序列', 'lmm': 'LMM', 'garch': 'GARCH'}[family]
+    label = PLAYBOOK_LABELS.get(family, (family, family))[1]
     if 'native_profile' in requirement:
         return label + '：原生诊断证据的完成规则尚未校准。'
     if requirement.startswith('model:'):

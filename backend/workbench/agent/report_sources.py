@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .completion import _Products
+from .completion_outcome import CHECKS_ARTIFACT_TYPE
 from .workflow import WorkflowExecutionError
 
 _OMIT = {'residuals', 'rows', 'values', 'retained_positions', 'ordered_positions',
@@ -21,7 +22,7 @@ def collect_report_sources(root, target, refs):
                 if key not in _OMIT:
                     yield from scalars(item, path + '.' + str(key) if path else str(key), depth+1)
         elif isinstance(value, list) and path.rsplit('.', 1)[-1] in {
-                'components', 'defined_components', 'undefined_points', 'root_brackets'}:
+                'components', 'defined_components', 'undefined_points', 'root_brackets', 'checks', 'thresholds'}:
             # These are short set/endpoint metadata, never observation arrays.
             result['omitted_diagnostic_fields'] += max(0, len(value)-32)
             for i, item in enumerate(value[:32]):
@@ -43,7 +44,8 @@ def collect_report_sources(root, target, refs):
                 **model, 'model_label': f"{ref['role']} — {model['model_type']} ({ref['run_id']})"}))
         else:
             if artifact.artifact_type not in {'model_diagnostic', 'analysis_completion_evidence',
-                    'lmm_analysis_evidence', 'post_estimation', 'p7_analysis', 'workflow_capability_result'}:
+                    'lmm_analysis_evidence', 'post_estimation', 'p7_analysis', 'workflow_capability_result',
+                    CHECKS_ARTIFACT_TYPE}:
                 raise WorkflowExecutionError('A diagnostic report reference is not registered diagnostic evidence.')
             payload = artifact.payload or {}
             values = payload.get('diagnostics', payload.get('result', payload))

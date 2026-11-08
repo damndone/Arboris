@@ -86,3 +86,34 @@ def test_a_focused_question_bound_to_the_unserved_fit_is_partial(tmp_path):
 def test_the_next_step_names_the_serving_families_and_the_rerun_path():
     step = not_served_step(UNSERVED["evidence"])
     assert "glm, logit, probit" in step and "model.rerun" in step and OUTCOME_FAMILY in step
+
+
+def test_every_playbook_has_a_label_for_each_missing_requirement_in_both_languages():
+    # aeb81ade retest: the first partial notice for an outcome_family plan raised KeyError and ended the turn.
+    for family in completion.CONTRACT_SCHEMA["properties"]["playbooks"]["items"]["enum"]:
+        assert family in completion.PLAYBOOK_LABELS
+        for requirement in ("model:x", "diagnostics:computed_and_model_bound", "sensitivity:distinct_point_estimation"):
+            for language in ("en", "zh"):
+                assert completion._missing_label(f"{family}:{requirement}", language)
+
+
+def test_a_partial_notice_for_an_outcome_family_plan_is_written(tmp_path):
+    fits = _binary_project(tmp_path)
+    contract = {"playbooks": [OUTCOME_FAMILY], "source": fits["source"]}
+    result = completion.evaluate(tmp_path, contract, {"models": [fits["logit"]]})
+    assert result["status"] == "partial"
+    for language in ("en", "zh"):
+        assert completion.partial_notice(result, language)
+
+
+def test_the_report_accepts_the_fit_checks_the_gate_binds_as_diagnostics(tmp_path):
+    # aeb81ade retest: the gate's ready report.compose named checks_logit_1 and the report refused it.
+    from workbench.agent.report_sources import collect_report_sources
+    fits = _binary_project(tmp_path)
+    evidence, _ = completion.derive_evidence(
+        tmp_path, {"playbooks": [OUTCOME_FAMILY], "source": fits["source"]}, {"models": [fits["logit"]]})
+    refs = ([{**ref, "role": "primary"} for ref in evidence["models"]]
+            + [{**ref, "role": "diagnostic"} for ref in evidence["diagnostics"]])
+    assert {"run_id": "r", "artifact_id": "checks_logit_1", "role": "diagnostic"} in refs
+    collected = collect_report_sources(tmp_path, fits["source"], refs)
+    assert any(row["field"].endswith("status") and row["value"] == "holds" for row in collected["diagnostic_rows"])
