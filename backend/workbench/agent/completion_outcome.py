@@ -71,3 +71,25 @@ def not_served_step(evidence: Mapping[str, Any]) -> str:
             "model.rerun on the same model node with model_type set to one of them keeps its data, outcome and "
             "predictors (a change of estimator, not a new specification). Bind that fit as primary under the "
             f"{OUTCOME_FAMILY} playbook; the earlier fit may stay as a comparison.")
+
+
+def comparison_families(model_type: str | None) -> list[str]:
+    """Other outcome_family members declared for an outcome type the primary's family serves."""
+    from ..engine.registry import MODEL_REGISTRY
+
+    handler = MODEL_REGISTRY.get(model_type or "")
+    kinds = set(handler.serves_y_types) - {"continuous"} if handler else set()
+    return [name for name in outcome_family_types(()) if name != model_type
+            and kinds.intersection(MODEL_REGISTRY[name].serves_y_types)]
+
+
+def comparison_step(model_type: str | None) -> str:
+    """The outcome_family sensitivity repair. binary_logit.open.r1 (501cdda6): the generic step pointed at
+    prepared options that are new specifications (model.genesis), refused there, and the Agent concluded nothing remained."""
+    others = ", ".join(comparison_families(model_type)) or "another family declared for this outcome"
+    return ("No distinct comparison fit is bound. The direct comparison for this outcome is model.rerun on the primary's "
+            f"model node with model_type set to one of {others}: the same data, outcome and predictors under another "
+            "estimator is a distinct point estimation, and the Workbench binds it as sensitivity. A sensitivity_options "
+            "entry, where one is offered and permitted, is an alternative; never drop the variable the question is about. "
+            "Compose the report after it.")
+

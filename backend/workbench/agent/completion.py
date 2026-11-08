@@ -16,7 +16,7 @@ from .context_compiler import read_completion_artifact, read_completion_dataset_
 from .completion_sensitivity import INFLUENCE_DISCLOSURE, MAX_OPTIONS, SENSITIVITY_NEXT_STEP, influence_option, specification_options
 from .completion_profiles import NATIVE_COMPANIONS, companion_model, iv_ar_wrapper, native_diagnostics, native_findings, verified_iv_ar, with_iv_ar
 from .completion_targets import TARGET_SCHEMA, computed_result, matches_target, requested_targets
-from .completion_outcome import NOT_SERVED, OUTCOME_FAMILY, checks_hold, checks_ref, not_served_step, outcome_family_types, unserved
+from .completion_outcome import NOT_SERVED, OUTCOME_FAMILY, checks_hold, checks_ref, comparison_step, not_served_step, outcome_family_types, unserved
 from .plan_criteria import REQUIREMENTS_SCHEMA, PROOFS_SCHEMA
 
 VERSION = 'analysis-completion/v1'
@@ -114,6 +114,11 @@ def _model(artifact):
             or not any(isinstance(row, dict) and _number(row.get('estimate'))
                        and _number(row.get('std_error')) and row['std_error'] >= 0 for row in coefficients.values())):
         return None
+    if value.get('point_estimation_fingerprint') is None:
+        # Logit, probit and the other registry fits declare no fingerprint; their point
+        # estimates are the fit's own record of what it estimated (binary_logit.open.r1, 501cdda6).
+        value = {**value, 'point_estimation_fingerprint': sha256_canonical({'point_estimates': {
+            name: row['estimate'] for name, row in coefficients.items() if isinstance(row, dict) and _number(row.get('estimate'))}})}
     return value
 
 
@@ -466,7 +471,8 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
                 offered += specification_options(project_root, main_ref, main)
             sensitivity_options.extend(option for option in offered if option)
             if suggest:
-                repairs.append({'family': family, 'reason': 'no_distinct_sensitivity_fit', 'action': SENSITIVITY_NEXT_STEP})
+                action = comparison_step(main.get('model_type')) if family == OUTCOME_FAMILY else SENSITIVITY_NEXT_STEP
+                repairs.append({'family': family, 'reason': 'no_distinct_sensitivity_fit', 'action': action})
     report_ref = evidence.get('report')
     report = products.load(report_ref)
     json_report = report is not None and report.payload and report.payload.get('sections')
