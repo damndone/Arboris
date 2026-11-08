@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from .completion import _Products
 from .completion_outcome import CHECKS_ARTIFACT_TYPE
+from .completion_targets import computed_result
 from .workflow import WorkflowExecutionError
 
+MAX_EVIDENCE_ROWS = 128
 _OMIT = {'residuals', 'rows', 'values', 'retained_positions', 'ordered_positions',
          'innovations', 'conditional_series', 'root_isolation', 'polynomials'}
 
@@ -15,6 +17,7 @@ def collect_report_sources(root, target, refs):
     if source is None or source.artifact_type not in {'raw_data', 'processed_data', 'derived_data'}:
         raise WorkflowExecutionError('Report source is unavailable or changed.')
     result = {'references': [], 'models': [], 'diagnostic_rows': [], 'omitted_diagnostic_fields': 0}
+    evidence = []
 
     def scalars(value, path='', depth=0):
         if isinstance(value, dict) and depth < 7:
@@ -43,16 +46,32 @@ def collect_report_sources(root, target, refs):
             result['models'].append((f"{ref['run_id']}:{ref['artifact_id']}", {
                 **model, 'model_label': f"{ref['role']} — {model['model_type']} ({ref['run_id']})"}))
         else:
+            # A computed result the delivery gate binds (a descriptive exploration, a named test) must be
+            # reportable, or the gate's own compose_report can never run (binary_logit.open.r1, b25d3a1b).
             if artifact.artifact_type not in {'model_diagnostic', 'analysis_completion_evidence',
                     'lmm_analysis_evidence', 'post_estimation', 'p7_analysis', 'workflow_capability_result',
-                    CHECKS_ARTIFACT_TYPE}:
+                    CHECKS_ARTIFACT_TYPE} and not computed_result(products, ref, artifact):
                 raise WorkflowExecutionError('A diagnostic report reference is not registered diagnostic evidence.')
             payload = artifact.payload or {}
             values = payload.get('diagnostics', payload.get('result', payload))
-            for field, value in scalars(values):
-                if len(result['diagnostic_rows']) == 128:
-                    result['omitted_diagnostic_fields'] += 1
-                    continue
-                result['diagnostic_rows'].append({**identity, 'field': field,
-                    'value': value if not isinstance(value, str) else value[:2000]})
+            evidence.append([{**identity, 'field': field, 'value': value if not isinstance(value, str) else value[:2000]}
+                             for field, value in scalars(values)])
+    shares = _shares([len(rows) for rows in evidence], MAX_EVIDENCE_ROWS)
+    for rows, share in zip(evidence, shares):
+        result['diagnostic_rows'].extend(rows[:share])
+        result['omitted_diagnostic_fields'] += len(rows) - share
     return result
+
+
+def _shares(sizes, total):
+    """Each reference's row allowance: equal shares, a small reference's unused share passed on.
+
+    A first-come cap gave one exploration and the fit checks all 128 rows and left the marginal
+    effects, the question's answer, out of the report (binary_logit.open.r1, b25d3a1b)."""
+    shares, left, pending = [0] * len(sizes), total, sorted(range(len(sizes)), key=lambda i: sizes[i])
+    while pending:
+        level = left // len(pending)
+        index = pending.pop(0)
+        shares[index] = min(sizes[index], level)
+        left -= shares[index]
+    return shares

@@ -69,3 +69,48 @@ def test_the_repair_names_the_rerun_to_another_serving_family(fits):
     result = completion.evaluate(root, contract, {"models": [runs["logit"]]}, suggest=True, options=True)
     repair = next(step for step in result["repair_steps"] if step["reason"] == "no_distinct_sensitivity_fit")
     assert "model.rerun" in repair["action"] and "probit" in repair["action"] and "logit," not in repair["action"]
+
+
+def _execute(root, contract, workflow_id, steps):
+    from workbench.agent.workflow import WorkflowExecutor, compile_workflow
+    from workbench.agent.workflow_runtime import build_workflow_step_executor
+    draft = compile_workflow(workflow_id=workflow_id, target={**{k: contract["source"][k] for k in ("run_id", "artifact_id")},
+                                                              "node_ref": "stage:cleaned"},
+                             preconditions={"context_fingerprint": "fp"}, steps=steps,
+                             available_columns=["owns_home", "income_k", "age"])
+    state = WorkflowExecutor(root).execute(draft, build_workflow_step_executor(root, draft))
+    assert state.status == "completed", state
+    return state
+
+
+def test_the_gate_s_own_report_over_a_descriptive_result_runs_and_completes_the_analysis(fits):
+    # b25d3a1b round, binary_logit.open.r1: the gate bound the Agent's statistical.explore results and asked for
+    # a report covering them; report.compose refused them as diagnostics, so no report could ever satisfy it.
+    root, contract, runs = fits
+    state = _execute(root, contract, "wf-explore", [{"step_id": "describe", "operation_id": "statistical.explore",
+        "spec": {"operation": "summarize_detail", "selected_columns": ["owns_home", "income_k"]}, "depends_on": []}])
+    explored = [{"run_id": contract["source"]["run_id"], "artifact_id": name}
+                for name in state.steps["describe"].artifact_ids if name.startswith("statistical_exploration_")
+                and not name.endswith(("_html", "_pdf", "_xlsx")) and "transcript" not in name]
+    assert explored
+    given = {"models": [runs["logit"], runs["probit"]], "results": explored}
+    evidence, notes = completion.derive_evidence(root, contract, given)
+    spec = notes["compose_report"]["spec"]
+    assert any(ref["artifact_id"] == explored[0]["artifact_id"] for ref in spec["result_refs"])
+    from workbench.agent.report_sources import collect_report_sources
+    rows = collect_report_sources(root, contract["source"], spec["result_refs"])["diagnostic_rows"]
+    assert {ref["artifact_id"] for ref in spec["result_refs"] if ref["role"] == "diagnostic"} <= {
+        row["artifact_id"] for row in rows}
+    _execute(root, contract, "wf-report", [{"step_id": "report", "operation_id": "report.compose", "spec": spec,
+                                            "depends_on": []}])
+    evidence, notes = completion.derive_evidence(root, contract, given)
+    assert "report" in notes["bound_by_workbench"]
+    assert completion.evaluate(root, contract, evidence)["missing"] == []
+
+
+def test_a_large_reference_cannot_take_every_report_row():
+    # b25d3a1b binary_logit.open.r1: one exploration and the fit checks took all 128 rows; the margins got none.
+    from workbench.agent.report_sources import MAX_EVIDENCE_ROWS, _shares
+    shares = _shares([3, 57, 82, 15, 14], MAX_EVIDENCE_ROWS)
+    assert sum(shares) == MAX_EVIDENCE_ROWS and shares[0] == 3 and shares[3:] == [15, 14]
+    assert _shares([10, 20], MAX_EVIDENCE_ROWS) == [10, 20]
