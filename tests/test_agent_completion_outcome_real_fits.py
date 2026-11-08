@@ -114,3 +114,42 @@ def test_a_large_reference_cannot_take_every_report_row():
     shares = _shares([3, 57, 82, 15, 14], MAX_EVIDENCE_ROWS)
     assert sum(shares) == MAX_EVIDENCE_ROWS and shares[0] == 3 and shares[3:] == [15, 14]
     assert _shares([10, 20], MAX_EVIDENCE_ROWS) == [10, 20]
+
+
+DIAGNOSED = f"{OUTCOME_FAMILY}:diagnostics:computed_and_model_bound"
+
+
+def _model_diagnostic(root, ref):
+    from workbench.agent.completion import _Products
+    diagnostic = {"run_id": ref["run_id"], "artifact_id": f"diagnostics_{ref['artifact_id']}"}
+    assert _Products(root).load(diagnostic).artifact_type == "model_diagnostic"
+    return diagnostic
+
+
+def test_naming_the_fit_s_diagnostics_still_binds_its_check_record(fits):
+    # 428ee909 round, binary_logit.open.r1: the Agent named diagnostics_logit_1, which made the gate skip
+    # checks_logit_1, the record outcome_family reads; it reported the diagnostics missing for 30+ requests.
+    root, contract, runs = fits
+    given = {"models": [runs["logit"]], "sensitivity": [runs["probit"]],
+             "diagnostics": [_model_diagnostic(root, runs["logit"])]}
+    evidence, _ = completion.derive_evidence(root, contract, given)
+    assert {"run_id": runs["logit"]["run_id"], "artifact_id": "checks_logit_1"} in evidence["diagnostics"]
+    assert DIAGNOSED not in completion.evaluate(root, contract, evidence)["missing"]
+
+
+def test_the_catalog_shows_the_check_record_that_meets_the_requirement(fits):
+    root, contract, runs = fits
+    evidence = {"models": [runs["logit"]], "diagnostics": [_model_diagnostic(root, runs["logit"])]}
+    catalog = completion.evaluate(root, contract, evidence, suggest=True)["evidence_catalog"]
+    entry = next(m for m in catalog["models"] if m["ref"] == runs["logit"])
+    assert {"run_id": runs["logit"]["run_id"], "artifact_id": "checks_logit_1"} in entry["diagnostics"]
+    assert entry["diagnostics_meet_requirements"] is True
+
+
+def test_missing_outcome_diagnostics_come_with_the_exact_reference(fits):
+    root, contract, runs = fits
+    evidence = {"models": [runs["logit"]], "diagnostics": [_model_diagnostic(root, runs["logit"])]}
+    result = completion.evaluate(root, contract, evidence, suggest=True)
+    assert DIAGNOSED in result["missing"]
+    repair = next(step for step in result["repair_steps"] if step["reason"] == "fit_checks_not_bound")
+    assert repair["diagnostics"] == [{"run_id": runs["logit"]["run_id"], "artifact_id": "checks_logit_1"}]

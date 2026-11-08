@@ -445,6 +445,17 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
         if not _diagnostics(family, diagnostic_values):
             reason = 'computed_and_model_bound' if family in {'ols', 'lmm', 'survival', 'iv', 'panel', 'did', OUTCOME_FAMILY} else 'native_profile_unverified'
             missing.append(f'{family}:diagnostics:{reason}')
+            if suggest and family == OUTCOME_FAMILY and main_ref:
+                record = checks_ref(main_ref, main)
+                named = any({'run_id': r['run_id'], 'artifact_id': r['artifact_id']} == record for r, _ in groups['diagnostics'])
+                if products.load(record) is None or named:
+                    repairs.append({'family': family, 'reason': 'fit_checks_do_not_hold', 'diagnostics': [record],
+                        'action': f"The primary fit's check record {record['artifact_id']} is absent or reports a failing "
+                                  "check. Report that limitation to the user; do not refit or drop the check."})
+                else:
+                    repairs.append({'family': family, 'reason': 'fit_checks_not_bound', 'diagnostics': [record],
+                        'action': f"Bind {record['artifact_id']} of run {record['run_id']}, the primary fit's own check "
+                                  "record, in diagnostics: it is what this requirement reads."})
         missing.extend(native_findings(family, diagnostic_values))
         alternates = [model for ref, artifact in groups['sensitivity']
                       if (model := products.model(ref, artifact)) is not None and model.get('model_type') in names and bound(ref)]
@@ -534,6 +545,12 @@ def _evidence_catalog(products, source, contract, evidence, bound, groups):
                     and (value := products.diagnostic(dref, diagnostic)) and value.get('model_id') == model['model_id']
                     and (family != 'lmm' or diagnostic.artifact_type == 'lmm_analysis_evidence')]
                 if len(catalog['models']) < 8:
+                    if family == OUTCOME_FAMILY:
+                        # The record the family's requirement reads, listed first within the two shown.
+                        record = checks_ref(ref, model)
+                        if (checks := products.load(record)) is not None and bound(record) and (
+                                value := products.diagnostic(record, checks)) and value.get('model_id') == model['model_id']:
+                            diagnostics.insert(0, (record, value))
                     eligible = [dref for dref, _ in diagnostics]
                     values = [value for _, value in diagnostics]
                     if family == 'iv':
@@ -1005,6 +1022,10 @@ def derive_evidence(project_root, contract, evidence, *, _products=None, session
     for primary in primaries:
         model = next(model for ref, model in models if plain(ref) == primary)
         companion = {'run_id': primary['run_id'], 'artifact_id': model['model_id'] + '.completion'}
+        # outcome_family reads the fit's own check record; naming another diagnostic must not displace it
+        # (428ee909 round, binary_logit.open.r1: diagnostics_logit_1 named, checks_logit_1 never bound).
+        if OUTCOME_FAMILY in contract['playbooks'] and model.get('model_type') in playbook_types(OUTCOME_FAMILY):
+            own += [checks_ref(primary, model)] if products.load(checks_ref(primary, model)) is not None else []
         if (companion in given_diagnostics if model.get('model_type') in NATIVE_COMPANIONS
                 else any(ref['run_id'] == primary['run_id'] for ref in given_diagnostics)):
             continue
@@ -1013,8 +1034,6 @@ def derive_evidence(project_root, contract, evidence, *, _products=None, session
         else:
             own += [plain(ref) for ref in diagnostics if ref['run_id'] == primary['run_id']
                     and (products.diagnostic(ref, products.load(ref)) or {}).get('model_id') == model['model_id']]
-        if OUTCOME_FAMILY in contract['playbooks'] and model.get('model_type') in playbook_types(OUTCOME_FAMILY):
-            own += [checks_ref(primary, model)] if products.load(checks_ref(primary, model)) is not None else []
     # An IV primary's AR set: the gate accepts exactly one verified result for the
     # model, and re-running the same request is not a choice, so the newest is
     # used and any others are left out (paid fix3 round: two identical AR runs,
