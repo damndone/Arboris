@@ -8,7 +8,8 @@ The simulated user is deterministic and never uses a model:
 * otherwise, if the Agent has not said the analysis is complete, it sends a
   fixed nudge (one user action), up to ``max_nudges``;
 * it stops when the Agent writes the completion marker, when the nudge budget
-  is spent, or at the task's wall-clock limit.
+  is spent, or at the task's wall-clock limit. The limit leaves out the waits the
+  harness inserts between provider requests to stay under a route's rate.
 
 So "user actions" measures how much a person must do to get a complete
 analysis, which is what v1.9.1 sets out to reduce.
@@ -24,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_eval.external import final_answer_lines
+from agent_eval.nvidia_serial import pacing_wait_s
 from workbench.jsonl_store import jsonl_lines
 
 COMPLETION_MARKERS = ("分析完成", "ANALYSIS COMPLETE")
@@ -206,6 +208,8 @@ def run_conversation(client, root: Path, run_id: str, prompt: str, policy: Polic
     confirmed_note = CONFIRMED_ZH if policy.language == "zh" else CONFIRMED_EN
     started = time.monotonic()
     wall_started = time.time()
+    paced_before = pacing_wait_s()
+    paced = lambda: pacing_wait_s() - paced_before  # noqa: E731
     turn = lambda text: _turn(client, root, session_id, text, policy.execution_policy, policy.mode, transport=policy.transport)  # noqa: E731
     turns: list[dict[str, Any]] = []
     confirmations: list[dict[str, Any]] = []
@@ -217,7 +221,7 @@ def run_conversation(client, root: Path, run_id: str, prompt: str, policy: Polic
     stop_reason = "nudge_budget"
     try:
         turns.append(turn(prompt))
-        while time.monotonic() - started < policy.max_wall_s:
+        while time.monotonic() - started - paced() < policy.max_wall_s:
             if any(marker in turns[-1]["reply"] for marker in COMPLETION_MARKERS):
                 completed, stop_reason = True, "completion_marker"
                 break
@@ -279,6 +283,7 @@ def run_conversation(client, root: Path, run_id: str, prompt: str, policy: Polic
             "completed_marker": completed,
             "stop_reason": stop_reason,
             "wall_s": round(time.monotonic() - started, 1),
+            "pacing_wait_s": round(paced(), 1),
             # Wall time beyond the monotonic clock: the machine slept. A failure in such a
             # run is environment evidence first (IV Auto, 2026-10-31: 22 min asleep).
             "machine_asleep_s": round(max(0.0, (time.time() - wall_started) - (time.monotonic() - started)), 1),

@@ -2,12 +2,23 @@
 import asyncio
 import os
 from pathlib import Path
+import threading
 import time
 from uuid import uuid4
 
 from filelock import FileLock, Timeout
 
 from .budget import BudgetStop, NVIDIA_BASE_URL, NVIDIA_MODEL, NVIDIA_PROVIDER_ID, RoundBudget
+
+
+_paced_lock = threading.Lock()
+_paced_s = [0.0]
+
+
+def pacing_wait_s():
+    """Seconds this process has slept so far waiting for its next permitted NVIDIA start."""
+    with _paced_lock:
+        return _paced_s[0]
 
 
 class SharedStartPace:
@@ -39,7 +50,10 @@ class SharedStartPace:
                 if now >= allowed:
                     self.path.write_text(str(now + self.min_interval_s))
                     return
-            time.sleep(min(allowed - now, 5.0))
+            delay = min(allowed - now, 5.0)
+            with _paced_lock:
+                _paced_s[0] += delay
+            time.sleep(delay)
 
     def hold_after_429(self):
         with self.lock:
