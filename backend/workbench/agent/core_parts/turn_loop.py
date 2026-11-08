@@ -6,7 +6,7 @@ from contextlib import aclosing
 from typing import Any
 from uuid import uuid4
 
-from .. import numeric_grounding
+from .. import method_check, numeric_grounding
 from ..model import ModelRequest, ModelStreamEvent
 from ..phases import PhaseStep
 from ..turn_messages import detect_language, interrupted_reply_note, provider_failure_message
@@ -264,6 +264,12 @@ class TurnLoopMixin:
             content = publication(content, completion_result, detect_language(getattr(self, "_user_text", None)),
                                   final=(finish_reason == "stop" and not tool_calls) or finish_reason == "error",
                                   request_text=getattr(self, "_user_text", ""))
+        if (finish_reason == "stop" and not tool_calls and content.strip() and self._has_step_left()
+                and self._method_repairs_used(command_id) < method_check.MAX_REPAIRS):
+            unserved = method_check.finding(content, context.messages)
+            if unserved is not None:
+                return await self._withdraw_for_method(content, unserved, command_id=command_id,
+                                                       context=context, tool_context=tool_context)
         numeric_findings: tuple[numeric_grounding.Finding, ...] = ()
         numeric_check_failed = False
         if finish_reason == "stop" and not tool_calls and content.strip():

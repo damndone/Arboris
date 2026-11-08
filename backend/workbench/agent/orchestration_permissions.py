@@ -40,6 +40,22 @@ class OrchestrationPermissions:
                                     within_budget=within_budget, scope=self.plan_scope)
 
 
+    def operation_denied(self, operation_id: str) -> bool:
+        """Whether the project's rules refuse this operation itself; names a path, grants nothing."""
+        from . import permissions
+
+        rules = self.permission_rules or permissions.Rules()
+        if not rules.deny:
+            return False
+        try:
+            definition = self.operation_registry.require(operation_id, "v1")
+        except Exception:  # noqa: BLE001 - an unknown operation is simply not named
+            return False
+        request = permissions.request_for_operation(operation_id, {}, risk_level=definition.risk_level)
+        mode = permissions.Mode.AUTO if self.execution_mode == "auto" else permissions.Mode.ASK
+        return permissions.decide(mode, request, rules).outcome == permissions.Outcome.DENY
+
+
     def _operation_policy_denial(self, arguments, *, allowed_operations=None):
         """Refuse a project-denied request before it becomes a review card."""
         from . import permissions

@@ -272,6 +272,7 @@ async def _run_reserved_agent_turn(
                 "content": _execution_mode_notice(body.execution_mode, body.execution_policy),
             })
         orchestrator.permission_rules = permission_rules
+        agent.operation_denied = orchestrator.operation_denied
         orchestrator.session_grants = _session_grants(repository, session_id)
         if metadata["role"] == "main":
             orchestrator.register_main(session_id, agent)

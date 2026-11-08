@@ -7,6 +7,7 @@ from pathlib import Path
 from collections.abc import Mapping
 from typing import Any
 from ...artifacts import read_json
+from ...checks.fit_checks import OUTCOME_TYPE_SERVED
 from ..bounds import _bounded_label, _bounded_numeric_fields, _public_stat_number
 from ..family_evidence import bounded_model_family_evidence as _bounded_model_family_evidence
 from .summaries_facts import (
@@ -365,9 +366,20 @@ def _bounded_checks(run_root: Path, model_results: list[dict[str, Any]]) -> list
              **({"strength_certified": item["evidence"]["strength_certified"]}
                 if isinstance(item.get("evidence"), dict)
                 and type(item["evidence"].get("strength_certified")) is bool else {})}}
-            if item.get("check_id") == "iv.first_stage_strength" else {})}
+            if item.get("check_id") == "iv.first_stage_strength" else {}),
+         **({"evidence": _outcome_served_evidence(item.get("evidence"))}
+            if item.get("check_id") == OUTCOME_TYPE_SERVED.check_id else {})}
         for item in payload.get("checks", []) if isinstance(item, dict)
     ]
+
+
+def _outcome_served_evidence(evidence: Any) -> dict[str, Any]:
+    """What the method check and the Agent need to name the families that serve the outcome."""
+    evidence = evidence if isinstance(evidence, dict) else {}
+    names = lambda value: [str(item)[:40] for item in value[:12]] if isinstance(value, list) else []  # noqa: E731
+    return {"outcome_type": str(evidence.get("outcome_type") or "")[:40], "family": str(evidence.get("family") or "")[:40],
+            "families_serving_outcome_type": names(evidence.get("families_serving_outcome_type")),
+            "default_family_for_outcome_type": str(evidence.get("default_family_for_outcome_type") or "")[:40]}
 
 
 def _bounded_coefficient_row(row: dict[str, Any]) -> dict[str, Any]:

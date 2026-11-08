@@ -10,10 +10,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from .completion_outcome import NOT_SERVED, not_served_step
+
 #: What an operation result carries of the check: enough to act on, not the evidence catalog.
 DIGEST_FIELDS = ("status", "missing", "next_step", "repair_steps", "compose_report", "sensitivity_options", "primary_candidates",
                  "dropped_references", "disclosures", "verified_artifacts", "scientific_validity",
-                 "playbook_status", "criteria_verification")
+                 "playbook_status", "criteria_verification", "outcome_not_served")
 
 
 def review_plan_basis_sha256(*, question, criteria, completion):
@@ -69,6 +71,8 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None):
             'A genuinely missing analysis may be proposed as a scientifically justified supported specification '
             'through the original permissions and approval path; unavailable or unjustified work stays partial. '
             'Check saved is true before checking completion again. Keep unverified evidence partial.')
+    elif NOT_SERVED in result['missing'] and result.get('outcome_not_served'):
+        result['next_step'] = not_served_step(result['outcome_not_served'])
     elif result['status'] == 'requirements_met':
         # In the paid fix2 round (iv_weak, Auto) the Agent met every requirement and still
         # would not call the analysis complete, reading not_certified as unfinished.
@@ -95,9 +99,9 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None):
         result['compose_report'] = bound['compose_report']
         result['next_step'] = ('No report covers the bound results yet. Propose compose_report exactly as given '
                                '(run_operation, operation.multi_step with one report.compose step).')
-    if result['status'] == 'partial' and plan and (evidence or {}).get('models'):
+    if result['status'] == 'partial' and plan and ((evidence or {}).get('models') or NOT_SERVED in result['missing']):
         def repairable(code):
-            return (code.startswith('report:') or ':model:' in code or ':sensitivity:' in code
+            return (code.startswith('report:') or ':model:' in code or ':sensitivity:' in code or code == NOT_SERVED
                 or code.endswith(':diagnostics:computed_and_model_bound')
                 or code == 'iv:diagnostics:ar_unavailable')
         if all(repairable(code) for code in result['missing']):

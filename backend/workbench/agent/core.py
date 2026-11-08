@@ -63,6 +63,8 @@ class AgentCore(PhaseDriverMixin, CommandMixin, TurnLoopMixin, FinishMixin, Life
         self._active_command_id: str | None = None
         self._budget = AgentRunBudget()
         self._numeric_repairs_left = numeric_grounding.MAX_REPAIRS
+        #: Set by the turn route: whether the project's rules refuse an operation (guidance only).
+        self.operation_denied = None
         self._steps_used = 0
         self._active_turn_started = False
         self._active_request_id: str | None = None

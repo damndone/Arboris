@@ -365,11 +365,12 @@ class DatasetsMixin:
             op_node_id=request.op_node_id,
             active_head_run_id=request.active_head_run_id,
         )
+        dataset_node_id = _dataset_feeding(self.project_root, request.owner_run_id, request.op_node_id)
         try:
             context = resolve_data_column_cast_context(
                 self.project_root,
                 source_run_id=request.owner_run_id,
-                source_node_id=request.op_node_id,
+                source_node_id=dataset_node_id,
             )
         except DataColumnCastValidationError as exc:
             return {
@@ -382,6 +383,7 @@ class DatasetsMixin:
             "node": _bounded_node(node),
             "data_schema": {
                 "available": True,
+                **({"dataset_node_id": dataset_node_id} if dataset_node_id != request.op_node_id else {}),
                 "row_count": context["row_count"],
                 "columns": context["columns"],
                 "downstream_invalidation": context["downstream_invalidation"],
@@ -399,3 +401,21 @@ class DatasetsMixin:
             "omitted_sections": ["source_artifact_id", "raw_rows"],
         }
 
+
+
+def _dataset_feeding(project_root: Path, run_id: str, node_id: str) -> str:
+    """A model or other derived node reads its schema from the one dataset stage that feeds it.
+
+    The Agent asked the imported model node for its schema and was refused, then read
+    income_k's unit off its name (binary_logit retest, 2026-11-07).
+    """
+    try:
+        graph = GraphStore(Path(project_root) / "runs").read(run_id)
+    except (OSError, ValueError, KeyError):
+        return node_id
+    node = graph.nodes.get(node_id)
+    if node is None or node.kind == NodeKind.DATASET_STAGE:
+        return node_id
+    feeding = {edge.source_id for edge in graph.edges.values() if edge.target_id == node_id
+               and getattr(graph.nodes.get(edge.source_id), "kind", None) == NodeKind.DATASET_STAGE}
+    return feeding.pop() if len(feeding) == 1 else node_id

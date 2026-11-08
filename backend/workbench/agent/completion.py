@@ -16,6 +16,7 @@ from .context_compiler import read_completion_artifact, read_completion_dataset_
 from .completion_sensitivity import INFLUENCE_DISCLOSURE, MAX_OPTIONS, SENSITIVITY_NEXT_STEP, influence_option, specification_options
 from .completion_profiles import NATIVE_COMPANIONS, companion_model, iv_ar_wrapper, native_diagnostics, native_findings, verified_iv_ar, with_iv_ar
 from .completion_targets import TARGET_SCHEMA, computed_result, matches_target, requested_targets
+from .completion_outcome import NOT_SERVED, OUTCOME_FAMILY, checks_hold, checks_ref, not_served_step, outcome_family_types, unserved
 from .plan_criteria import REQUIREMENTS_SCHEMA, PROOFS_SCHEMA
 
 VERSION = 'analysis-completion/v1'
@@ -31,7 +32,14 @@ PLAYBOOKS = {
 }
 _DATA_TYPES = frozenset({'processed_data', 'raw_data', 'derived_data'})
 MODEL_NAMES = {key: names[0] for key, names in PLAYBOOKS.items()}
-MODEL_NAMES.update(panel='panel', garch='arma_garch')
+MODEL_NAMES.update(panel='panel', garch='arma_garch', **{OUTCOME_FAMILY: 'served_family'})
+
+
+def playbook_types(family):
+    """Model types a playbook binds; outcome_family reads the registry's declarations."""
+    if family == OUTCOME_FAMILY:
+        return outcome_family_types(name for names in PLAYBOOKS.values() for name in names)
+    return PLAYBOOKS[family]
 _REF = {'type': 'object', 'required': ['run_id', 'artifact_id'], 'properties': {
     'run_id': {'type': 'string', 'minLength': 1, 'maxLength': 200},
     'artifact_id': {'type': 'string', 'minLength': 1, 'maxLength': 200}}, 'additionalProperties': False}
@@ -40,7 +48,7 @@ CONTRACT_SCHEMA = {'type': 'object', 'required': ['playbooks', 'source'], 'prope
     'requirements': REQUIREMENTS_SCHEMA,
     'target': TARGET_SCHEMA,
     'playbooks': {'type': 'array', 'maxItems': 8, 'uniqueItems': True,
-                 'items': {'type': 'string', 'enum': list(PLAYBOOKS)}},
+                 'items': {'type': 'string', 'enum': [*PLAYBOOKS, OUTCOME_FAMILY]}},
     'source': {**_REF, 'required': ['run_id', 'artifact_id', 'sha256'], 'properties': {
         **_REF['properties'], 'sha256': {'type': 'string', 'pattern': '^[a-f0-9]{64}$'}}}}, 'additionalProperties': False,
     'if': {'required': ['scope'], 'properties': {'scope': {'const': 'question'}}},
@@ -113,6 +121,8 @@ def _diagnostics(family, values):
         return any(_test(v.get('breusch_pagan')) and _test(v.get('cooks_distance')) for v in values)
     if family == 'lmm':
         return any(v.get('status') == 'complete' and v.get('summary') and v.get('residual_definitions') for v in values)
+    if family == OUTCOME_FAMILY:
+        return checks_hold(values)
     if native_diagnostics(family, values):
         return True
     # Native time-series packets use distinct contracts, not these
@@ -351,6 +361,7 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
     repairs = []
     sensitivity_options = []
     disclosures = []
+    not_served = {}
 
     def bound(ref):
         return source is not None and any(a.sha256 == source.sha256 for a in products.ancestors(ref))
@@ -363,7 +374,12 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
         results = [(ref, products.load(ref)) for ref in evidence.get('results', [])]
         if not results or any(not bound(ref) or not computed_result(products, ref, artifact) for ref, artifact in results):
             missing.append('question:computed_source_bound_result')
-        result = {**_result(missing, products, target=target), 'scope': 'question'}
+        refused = [found for ref, artifact in results
+                   if (model := products.model(ref, artifact)) is not None and (found := unserved(products, ref, model))]
+        if refused:
+            missing.append(NOT_SERVED)
+        result = {**_result(missing, products, target=target), 'scope': 'question',
+                  **({'outcome_not_served': refused[0]} if refused else {})}
         if missing and (suggest or options):
             errors, corrections = _evidence_binding_errors(products, source, evidence)
             if errors:
@@ -383,9 +399,14 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
         return result
 
     for family in families:
-        names = PLAYBOOKS[family]
-        matches = [(ref, model) for ref, artifact in groups['models']
-                   if (model := products.model(ref, artifact)) is not None and model.get('model_type') in names and bound(ref)]
+        names = playbook_types(family)
+        candidates = [(ref, model) for ref, artifact in groups['models']
+                      if (model := products.model(ref, artifact)) is not None and model.get('model_type') in names and bound(ref)]
+        matches = [(ref, model) for ref, model in candidates if unserved(products, ref, model) is None]
+        if len(matches) < len(candidates) and NOT_SERVED not in missing:
+            missing.append(NOT_SERVED)
+            refused = next(unserved(products, ref, model) for ref, model in candidates if (ref, model) not in matches)
+            not_served.update(refused)
         if len(matches) != 1:
             missing.append(f'{family}:model:{MODEL_NAMES[family]}')
             if suggest:
@@ -394,7 +415,8 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
                     'action': 'Bind exactly one eligible source-bound primary model. Use the fixed specification and research question, never significance, to choose; put other fitted specifications in sensitivity. Summary artifacts are not model results.'})
         main_ref, main = matches[0] if len(matches) == 1 else (None, None)
         diagnostic_values = [value for ref, artifact in groups['diagnostics']
-                             if artifact is not None and artifact.artifact_type in {'model_diagnostic', 'lmm_analysis_evidence', 'analysis_completion_evidence', 'p7_analysis', 'workflow_capability_result', 'model_result'}
+                             if artifact is not None and artifact.artifact_type in {'model_diagnostic', 'lmm_analysis_evidence', 'analysis_completion_evidence', 'p7_analysis', 'workflow_capability_result', 'model_result',
+                                                                                     *(('model_checks',) if family == OUTCOME_FAMILY else ())}
                              and bound(ref) and main_ref and ref['run_id'] == main_ref['run_id']
                              and (value := products.diagnostic(ref, artifact)) and value.get('model_id') == main.get('model_id')
                              and (family != 'lmm' or artifact.artifact_type == 'lmm_analysis_evidence')
@@ -409,7 +431,7 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
                                   'spec': {'model_run_id': main_ref['run_id'], 'model_ref': main['model_id']}},
                     'action': 'Explicitly propose this fixed-model AR operation under the original permissions; do not change its specification or covariance. Include the resulting evidence in diagnostics and in a newly composed report.'})
         if not _diagnostics(family, diagnostic_values):
-            reason = 'computed_and_model_bound' if family in {'ols', 'lmm', 'survival', 'iv', 'panel', 'did'} else 'native_profile_unverified'
+            reason = 'computed_and_model_bound' if family in {'ols', 'lmm', 'survival', 'iv', 'panel', 'did', OUTCOME_FAMILY} else 'native_profile_unverified'
             missing.append(f'{family}:diagnostics:{reason}')
         missing.extend(native_findings(family, diagnostic_values))
         alternates = [model for ref, artifact in groups['sensitivity']
@@ -463,6 +485,8 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
         result['sensitivity_options'] = sensitivity_options[:MAX_OPTIONS]
     if disclosures:
         result['disclosures'] = disclosures
+    if not_served:
+        result['outcome_not_served'] = not_served
     return result
 
 
@@ -486,7 +510,7 @@ def _evidence_catalog(products, source, contract, evidence, bound, groups):
         model = products.model(ref, artifact)
         if model is not None:
             for family in contract['playbooks']:
-                if model.get('model_type') not in PLAYBOOKS[family]:
+                if model.get('model_type') not in playbook_types(family) or unserved(products, ref, model) is not None:
                     continue
                 diagnostics = [(dref, products.diagnostic(dref, diagnostic)) for dref, diagnostic in candidates
                     if dref['run_id'] == ref['run_id']
@@ -582,6 +606,9 @@ def _missing_label(code, language):
         'question:computed_source_bound_result': (
             'This answer is not yet tied to a result computed from this dataset.',
             '这个回答还没有对应到一个从这份数据算出来的结果。'),
+        NOT_SERVED: (
+            'The answer rests on a model family that is not declared for this outcome type; refit with one that is.',
+            '回答依据的模型族不适用于这种结局类型，需要换用适用的模型族重新拟合。'),
         'task_scope:full_analysis_required': (
             'The request requires a full analysis; a focused-question contract cannot satisfy it.',
             '用户要求完整分析，单项问题合同不能替代完整分析验收。'),
@@ -919,7 +946,8 @@ def derive_evidence(project_root, contract, evidence, *, _products=None, session
     notes['dropped'] += [{'models': ref} for ref in named if (ref['run_id'], ref['artifact_id']) not in eligible]
     primaries, alternates = [], []
     for family in contract['playbooks']:
-        family_models = [(ref, model) for ref, model in models if model.get('model_type') in PLAYBOOKS[family]]
+        family_models = [(ref, model) for ref, model in models if model.get('model_type') in playbook_types(family)
+                         and unserved(products, ref, model) is None]
         family_keys = {(ref['run_id'], ref['artifact_id']) for ref, _ in family_models}
         chosen = [ref for ref in named if (ref['run_id'], ref['artifact_id']) in family_keys]
         if chosen:
@@ -952,7 +980,7 @@ def derive_evidence(project_root, contract, evidence, *, _products=None, session
     alternates += given_alternates
     if not alternates:
         alternates = [plain(ref) for ref, model in models if (ref['run_id'], ref['artifact_id']) not in primary_keys
-                      and any(model.get('model_type') in PLAYBOOKS[f] for f in contract['playbooks'])]
+                      and any(model.get('model_type') in playbook_types(f) for f in contract['playbooks'])]
         if alternates:
             notes['bound_by_workbench'].append('sensitivity')
     result['sensitivity'] = list({(r['run_id'], r['artifact_id']): r for r in alternates}.values())[:24]
@@ -974,6 +1002,8 @@ def derive_evidence(project_root, contract, evidence, *, _products=None, session
         else:
             own += [plain(ref) for ref in diagnostics if ref['run_id'] == primary['run_id']
                     and (products.diagnostic(ref, products.load(ref)) or {}).get('model_id') == model['model_id']]
+        if OUTCOME_FAMILY in contract['playbooks'] and model.get('model_type') in playbook_types(OUTCOME_FAMILY):
+            own += [checks_ref(primary, model)] if products.load(checks_ref(primary, model)) is not None else []
     # An IV primary's AR set: the gate accepts exactly one verified result for the
     # model, and re-running the same request is not a choice, so the newest is
     # used and any others are left out (paid fix3 round: two identical AR runs,
