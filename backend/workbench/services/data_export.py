@@ -16,6 +16,9 @@ from __future__ import annotations
 
 import hashlib
 import re
+import shutil
+import tempfile
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -96,6 +99,9 @@ class ExportOptions:
 
 def _slug(node_id: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]+", "-", node_id).strip("-") or "dataset"
+
+
+_PUBLISH_LOCK = threading.Lock()
 
 
 def _registered(run_root: Path, artifact_id: str) -> bool:
@@ -192,26 +198,38 @@ def export_dataset(project_root: Path | str, run_id: str, node_id: str,
     run_root, context, frame, prepared = _prepare(project_root, run_id, node_id, options)
     directory = run_root / "exports" / "data"
     directory.mkdir(parents=True, exist_ok=True)
-    staging = directory / f".staging-{_slug(node_id)}.{_EXTENSIONS[options.format]}"
-    report = write_prepared(prepared, staging)
-    # Content and chosen name together: the same bytes under another name are
-    # another download.
-    with staging.open("rb") as handle:
-        content_digest = hashlib.file_digest(handle, "sha256")
-    content_digest.update((options.filename or "").encode("utf-8"))
-    digest = content_digest.hexdigest()[:16]
-    # A chosen file name keeps its name; the content hash names the folder,
-    # so two different exports can share a file name without colliding.
-    folder = directory / digest
-    folder.mkdir(exist_ok=True)
-    target = folder / _filename(node_id, options, digest)
-    staging.replace(target)
-    payload = _summary(run_id, node_id, context, frame, prepared, options)
-    write_json(folder / f"{target.name}.report.json", payload)
-
-    artifact_id = f"data_export_{options.format}_{digest}"
-    if not _registered(run_root, artifact_id):
-        register_artifact(run_root, artifact_id, target, "data_export", "export", [context["source_artifact_id"]])
+    # Each request writes in a folder of its own: two exports of one node at once
+    # once shared a staging file, and one published the other's columns
+    # (2026-11-06 risk review, finding 3).
+    staging_dir = Path(tempfile.mkdtemp(prefix=".staging-", dir=directory))
+    try:
+        staging = staging_dir / f"{_slug(node_id)}.{_EXTENSIONS[options.format]}"
+        report = write_prepared(prepared, staging)
+        # Content and chosen name together: the same bytes under another name are
+        # another download.
+        with staging.open("rb") as handle:
+            content_digest = hashlib.file_digest(handle, "sha256")
+        content_digest.update((options.filename or "").encode("utf-8"))
+        digest = content_digest.hexdigest()[:16]
+        # A chosen file name keeps its name; the content hash names the folder,
+        # so two different exports can share a file name without colliding.
+        folder = directory / digest
+        folder.mkdir(exist_ok=True)
+        target = folder / _filename(node_id, options, digest)
+        payload = _summary(run_id, node_id, context, frame, prepared, options)
+        report_path = staging_dir / f"{target.name}.report.json"
+        write_json(report_path, payload)
+        artifact_id = f"data_export_{options.format}_{digest}"
+        with _PUBLISH_LOCK:
+            # The digest names these exact bytes, so a concurrent identical export
+            # publishes the same file; registration happens once.
+            staging.replace(target)
+            report_path.replace(folder / report_path.name)
+            if not _registered(run_root, artifact_id):
+                register_artifact(run_root, artifact_id, target, "data_export", "export",
+                                  [context["source_artifact_id"]])
+    finally:
+        shutil.rmtree(staging_dir, ignore_errors=True)
     return {
         "artifact_id": artifact_id,
         "filename": target.name,
