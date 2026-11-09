@@ -7,6 +7,8 @@ resident follows system memory pressure. Every sample now also records
 ri_lifetime_max_phys_footprint, and the same rules are evaluated on it separately; the
 RSS verdict is unchanged.
 """
+from pathlib import Path
+import subprocess
 import sys
 
 import pytest
@@ -47,11 +49,18 @@ def test_the_footprint_verdict_fails_on_footprint_noise_growth_or_absence(lane, 
 
 @pytest.mark.skipif(sys.platform != 'darwin', reason='kernel footprint accounting is read on macOS only')
 def test_the_reader_returns_the_lifetime_peak_after_memory_is_freed():
-    before = memory_accounting()['footprint_bytes']
-    block = bytearray(256 * 1024 * 1024)
-    block[::16384] = b'1' * len(block[::16384])
-    peak = memory_accounting()['footprint_bytes']
-    del block
-    after = memory_accounting()
-    assert peak - before >= 250 * 1024 * 1024
-    assert after['footprint_bytes'] == peak and after['reusable_peak_bytes'] >= 0
+    # A fresh process: in a long test run the lifetime peak may already exceed this block.
+    probe = """
+from perf_footprint import memory_accounting
+before = memory_accounting()['footprint_bytes']
+block = bytearray(256 * 1024 * 1024)
+block[::16384] = b'1' * len(block[::16384])
+peak = memory_accounting()['footprint_bytes']
+del block
+after = memory_accounting()
+assert peak - before >= 250 * 1024 * 1024, (before, peak)
+assert after['footprint_bytes'] == peak and after['reusable_peak_bytes'] >= 0
+"""
+    scripts = Path(__file__).resolve().parents[1] / 'scripts'
+    done = subprocess.run([sys.executable, '-c', probe], cwd=scripts, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
