@@ -563,81 +563,41 @@ export function isStatisticalFile(name: string): boolean {
   return STATISTICAL_FILE_PATTERN.test(name);
 }
 
-type StatisticalUploadPreview = ResponseOf<"/uploads/preview", "post">;
+type UploadPreview = ResponseOf<"/uploads/preview", "post">;
 
-async function readStatisticalRows(
+async function readUploadPreview(
   projectRoot: string,
   file: File,
-): Promise<StatisticalUploadPreview> {
+  sheetName?: string,
+  transpose?: boolean,
+): Promise<UploadPreview> {
   const form = new FormData();
   form.append("project_root", projectRoot);
   form.append("file", file);
+  if (sheetName) form.append("sheet_name", sheetName);
+  if (transpose) form.append("transpose", "true");
   const response = await fetch(apiUrl("/uploads/preview"), { method: "POST", body: form });
-  return readResponse<StatisticalUploadPreview>(response);
+  return readResponse<UploadPreview>(response);
 }
 
+/** The server reads the file with the reader the run imports it with, and
+ * transposes it the same way; the browser parses nothing. */
 export async function previewFile(
   file: File,
   sheetName?: string,
   transpose?: boolean,
   projectRoot?: string,
 ): Promise<FilePreview> {
-  let rows: Record<string, unknown>[];
-  let sheetNames: string[] = [];
-  let selectedSheet = "";
-  let headerNames: string[];
-  let totalRows: number | null = null;
-  let declaredMissing: unknown = null;
-  if (isStatisticalFile(file.name)) {
-    if (!projectRoot) {
-      throw new Error("Previewing an SPSS or Stata file needs an open project.");
-    }
-    const statistical = await readStatisticalRows(projectRoot, file);
-    rows = statistical.rows;
-    headerNames = statistical.columns;
-    totalRows = statistical.total_rows;
-    declaredMissing = statistical.labels.user_missing_values;
-  } else {
-    const buffer =
-      typeof file.arrayBuffer === "function"
-        ? await file.arrayBuffer()
-        : await new Promise<ArrayBuffer>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(reader.result as ArrayBuffer);
-            reader.onerror = () => reject(reader.error ?? new Error("Failed to read file"));
-            reader.readAsArrayBuffer(file);
-          });
-    // Loaded on first use: the spreadsheet reader is the largest dependency
-    // in the app and only this preview needs it. Destructured so the bundler
-    // can drop the parts of the library this never calls (the writers).
-    const { read, utils } = await import("xlsx");
-    const workbook = read(buffer, { type: "array", cellDates: true });
-    sheetNames = workbook.SheetNames;
-    selectedSheet = sheetName ?? workbook.SheetNames[0];
-    const sheet = workbook.Sheets[selectedSheet];
-    rows = utils.sheet_to_json<Record<string, unknown>>(sheet, {
-      defval: null,
-      raw: true,
-    });
-    headerNames = (utils.sheet_to_json<string[]>(sheet, { header: 1 })[0] ?? []).map(String);
+  if (!projectRoot) {
+    throw new Error("Previewing a data file needs an open project.");
   }
-  if (transpose && rows.length > 0) {
-    const originalKeys = Object.keys(rows[0]);
-    const firstKey = originalKeys[0];
-    // Use first column values as new column headers
-    const newHeaders = rows.map(row => String(row[firstKey] ?? ""));
-    const transposed: Record<string, unknown>[] = [];
-    for (const key of originalKeys) {
-      const row: Record<string, unknown> = {};
-      // Original column header becomes the first cell value (unnamed column)
-      row[""] = key;
-      for (let i = 0; i < rows.length; i++) {
-        row[newHeaders[i]] = rows[i][key];
-      }
-      transposed.push(row);
-    }
-    rows = transposed;
-  }
+  const server = await readUploadPreview(projectRoot, file, sheetName, transpose);
+  const rows: Record<string, unknown>[] = server.rows;
+  const headerNames = server.columns;
+  const sheetNames = server.sheet_names ?? [];
+  const selectedSheet = server.selected_sheet ?? "";
+  const totalRows = server.total_rows;
+  const declaredMissing: unknown = server.labels.user_missing_values;
   const columnNames = rows.length > 0 ? Object.keys(rows[0]) : headerNames;
   const statisticsRows = withoutDeclaredMissing(rows, declaredMissing);
   const columns = columnNames.map((name) => columnStats(String(name), statisticsRows));

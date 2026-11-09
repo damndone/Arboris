@@ -2881,14 +2881,14 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Preview Statistical Upload
-         * @description Preview rows of an SPSS/Stata file the browser cannot parse itself.
+         * Preview Upload
+         * @description Preview the first rows of an upload as the run will import them.
          *
-         *     CSV and Excel are previewed client-side; this returns the same row shape
-         *     (first rows as JSON records, codes as stored) plus the file's labels and
-         *     total row count, so the form can suggest roles the same way.
+         *     CSV and Excel are read by the import's own reader in a child process the
+         *     server stops after a time limit; SPSS/Stata also return their labels. The
+         *     total row count is the whole file's.
          */
-        post: operations["preview_statistical_upload_uploads_preview_post"];
+        post: operations["preview_upload_uploads_preview_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4405,12 +4405,19 @@ export interface components {
             /** Y List */
             y_list: string;
         };
-        /** Body_preview_statistical_upload_uploads_preview_post */
-        Body_preview_statistical_upload_uploads_preview_post: {
+        /** Body_preview_upload_uploads_preview_post */
+        Body_preview_upload_uploads_preview_post: {
             /** File */
             file: string;
             /** Project Root */
             project_root: string;
+            /** Sheet Name */
+            sheet_name?: string | null;
+            /**
+             * Transpose
+             * @default false
+             */
+            transpose?: boolean;
         };
         /** Body_run_endpoint_runs_post */
         Body_run_endpoint_runs_post: {
@@ -11029,6 +11036,10 @@ export interface components {
             rows: {
                 [key: string]: unknown;
             }[];
+            /** Selected Sheet */
+            selected_sheet: string | null;
+            /** Sheet Names */
+            sheet_names: string[];
             /** Total Rows */
             total_rows: number;
         };
@@ -17041,7 +17052,7 @@ export interface operations {
             };
         };
     };
-    preview_statistical_upload_uploads_preview_post: {
+    preview_upload_uploads_preview_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -17050,7 +17061,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "multipart/form-data": components["schemas"]["Body_preview_statistical_upload_uploads_preview_post"];
+                "multipart/form-data": components["schemas"]["Body_preview_upload_uploads_preview_post"];
             };
         };
         responses: {
