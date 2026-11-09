@@ -175,8 +175,8 @@ RULES: tuple[Rule, ...] = (
          "21 more readers had the same split",
          jsonl_is_split_at_newlines_only),
     Rule("analysis-sample-row-set-derived",
-         "v1.9.1 native-io merge (2026-11-06): OLS results stopped storing analysis_sample.row_set (about 19 MB per "
-         "1M-row model); a direct reader would get nothing from a new result",
+         "v1.9.1 native-io merge (2026-11-06): development-build OLS results stored no analysis_sample.row_set "
+         "(restored 2026-11-09 for v1.9.0 bytes); a direct reader gets nothing from those results",
          analysis_sample_row_set_is_derived),
 )
 

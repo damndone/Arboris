@@ -409,9 +409,9 @@ def _frame_snapshot(frame: pd.DataFrame) -> dict[str, Any]:
 def analysis_sample_row_set(sample: Mapping[str, Any]) -> list[str]:
     """The sorted analysis rows of a stored OLS ``analysis_sample``.
 
-    Results written before v1.9.1 stored this list beside ``row_order``
-    (about 19 MB of JSON per 1,000,000-row model); later results store only
-    ``row_order``, and the set is ``sorted(row_order)`` either way.
+    Results store this list beside ``row_order``, byte-identical to v1.9.0.
+    Results from v1.9.1 development builds store only ``row_order``; the set
+    is ``sorted(row_order)`` either way.
     """
     stored = sample.get("row_set")
     return list(stored) if stored is not None else sorted(sample["row_order"])
@@ -496,8 +496,9 @@ def _attach_ols_result_contract(
     if dataset_snapshot is None:
         dataset_snapshot = _frame_snapshot(frame)
     dataset_fp = dataset_snapshot_fingerprint(dataset_snapshot)
+    row_set = sorted(analysis_ids)
     sample_fp = analysis_sample_fingerprint(
-        row_set=analysis_ids,
+        row_set=row_set,
         row_order=analysis_ids,
     )
     selected = frame.iloc[row_positions][[y, *x]]
@@ -647,8 +648,8 @@ def _attach_ols_result_contract(
             "intercept": intercept,
             "weights": weights,
             "missing_policy": missing_policy,
-            # One list: the row set is sorted(row_order); analysis_sample_row_set derives it.
             "analysis_sample": {
+                "row_set": row_set,
                 "row_order": analysis_ids,
                 "fingerprint": sample_fp,
             },

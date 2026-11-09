@@ -1,4 +1,8 @@
-"""OLS results store the analysis rows once; results saved before v1.9.1 keep both lists."""
+"""OLS results store both analysis-row lists as v1.9.0 did; single-list development results still read.
+
+2026-11-09: the v1.9.1 native-io merge stored row_order only, so the downloaded model JSON
+differed from v1.9.0 and the exact-bytes export gate failed. Results again store row_set.
+"""
 from __future__ import annotations
 
 import json
@@ -29,10 +33,11 @@ def _frame(index=None) -> pd.DataFrame:
     return frame
 
 
-def test_a_new_result_stores_the_row_order_only_with_the_fingerprint_of_both_lists():
+def test_a_new_result_stores_both_lists_in_the_v190_layout_with_their_fingerprint():
     for frame in (_frame(), _frame(index=[f"r{index:03d}" for index in range(40)][::-1])):
         sample = _fit(frame)["analysis_sample"]
-        assert "row_set" not in sample and len(sample["row_order"]) == 38
+        assert list(sample) == ["row_set", "row_order", "fingerprint"] and len(sample["row_order"]) == 38
+        assert sample["row_set"] == sorted(sample["row_order"])
         order = sample["row_order"]
         reference = sha256_canonical({"fingerprint_type": "analysis_sample_v1",
                                       "value": {"row_set": sorted(order), "row_order": order}})
@@ -45,11 +50,18 @@ def test_the_row_set_reads_the_same_from_old_and_new_results():
     assert analysis_sample_row_set({"row_order": order, "row_set": sorted(order)}) == sorted(order)
 
 
-def test_the_archive_tool_says_a_new_result_has_nothing_to_archive(tmp_path):
+def test_the_archive_tool_round_trips_a_new_result_and_refuses_a_single_list_one(tmp_path):
     result = _fit(_frame())
-    source = tmp_path / "ols_1.json"
+    source, archive, restored = (tmp_path / name for name in ("ols_1.json", "archive.json", "restored.json"))
     source.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
-    done = subprocess.run([sys.executable, str(SCRIPT), "pack", str(source), str(tmp_path / "out.json")],
-                          capture_output=True, text=True)
+
+    def run(*args):
+        return subprocess.run([sys.executable, str(SCRIPT), *map(str, args)], capture_output=True, text=True)
+
+    assert run("pack", source, archive).returncode == 0
+    assert run("restore", archive, restored).returncode == 0 and restored.read_bytes() == source.read_bytes()
+    del result["analysis_sample"]["row_set"]
+    source.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+    done = run("pack", source, tmp_path / "out.json")
     assert done.returncode != 0 and "nothing to archive" in done.stderr
     assert not (tmp_path / "out.json").exists()

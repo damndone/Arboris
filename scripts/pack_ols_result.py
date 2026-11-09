@@ -38,7 +38,7 @@ def pack(source: bytes) -> bytes:
     result = json.loads(source)
     sample = _analysis_sample(result)
     if "row_set" not in sample:
-        raise ValueError("this result already stores one copy of its row IDs (written by v1.9.1 or later); "
+        raise ValueError("this result already stores one copy of its row IDs (written by a v1.9.1 development build); "
                          "there is nothing to archive")
     if sample.get("row_set") != sorted(sample["row_order"]):
         raise ValueError("row_set must equal the sorted row_order, including duplicates")
