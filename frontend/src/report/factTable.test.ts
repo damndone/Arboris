@@ -663,3 +663,23 @@ describe("buildFamilyEvidenceFacts", () => {
     expect(manifest.map((entry) => entry.capability_id)).toEqual(["model.estimation"]);
   });
 });
+
+describe("figure facts from a summarized time trend", () => {
+  it("cites the summary of every row and never the row sample", () => {
+    const facts = buildFigureFacts([{
+      artifact_id: "time_trend",
+      chart_type: "time trend of numeric variables",
+      source: {
+        preview_truncated: false,
+        preview_json: JSON.stringify({
+          rows: { protocol_version: "figure-rows/v1", observations: { rows: [{ year: 2000, wage: 7654.321 }] } },
+          summary: { protocol_version: "figure-series-summary/v1",
+            observations: { series: { wage: { n: 36, mean: 12.5 } } } },
+        }),
+      },
+    }]);
+    expect(facts.map((fact) => fact.value)).toContain(12.5);
+    expect(facts.map((fact) => fact.value)).not.toContain(7654.321);
+    expect(facts.some((fact) => fact.field.includes(".rows."))).toBe(false);
+  });
+});

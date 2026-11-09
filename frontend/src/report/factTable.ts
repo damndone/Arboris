@@ -43,6 +43,7 @@ export interface FigureFactInput {
 }
 
 const MAX_FIGURE_FACTS = 80;
+const FIGURE_ROWS_PROTOCOL = "figure-rows/v1";
 const MAX_POST_ESTIMATION_FACTS = 80;
 
 /** Extract only bounded numeric leaves from the serve-time figure source. */
@@ -866,6 +867,9 @@ function collectNumericLeaves(
     return false;
   }
   if (value && typeof value === "object") {
+    // A chart's row sample is not a citable report fact: a report cites the summary
+    // of every row, and the sample reaches a provider only where rows may.
+    if ((value as { protocol_version?: unknown }).protocol_version === FIGURE_ROWS_PROTOCOL) return false;
     for (const [key, item] of Object.entries(value)) {
       if (collectNumericLeaves(item, `${path}.${key}`, leaves, limit)) {
         return true;

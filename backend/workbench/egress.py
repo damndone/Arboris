@@ -129,6 +129,8 @@ EVIDENCE_PROTOCOL_CLASSES: Mapping[str, str] = {
     "quality/v1": "aggregate",
     "time-index/v1": "aggregate",
     "sample/v1": "rows",
+    "figure-series-summary/v1": "aggregate",
+    "figure-rows/v1": "rows",
     "inspection-error/v1": "workbench_state",
 }
 
