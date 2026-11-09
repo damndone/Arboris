@@ -81,3 +81,59 @@ def test_deferred_figures_read_model_results_without_the_row_set(tmp_path, monke
     assert name == "ols_1" and "row_set" not in result["analysis_sample"]
     assert result["analysis_sample"]["row_order"] == ODD_IDS
     assert (run / "model_results" / "ols_1.json").read_bytes() == original
+
+
+@pytest.mark.parametrize("stored", ["both_lists", "single_list"])
+def test_a_reader_of_no_sample_row_gets_only_the_fingerprint(tmp_path, stored):
+    from workbench.artifacts import read_model_result_without_sample_rows
+
+    payload = _result(ODD_IDS)
+    if stored == "single_list":
+        del payload["analysis_sample"]["row_set"]
+    path = tmp_path / "ols_1.json"
+    write_json(path, payload)
+    expected = json.loads(path.read_text(encoding="utf-8"))
+    expected["analysis_sample"] = {"fingerprint": expected["analysis_sample"]["fingerprint"]}
+    assert read_model_result_without_sample_rows(path) == expected
+
+
+def test_the_report_survey_facts_are_unchanged_and_skip_the_rows(tmp_path, monkeypatch):
+    from workbench import report_view_model
+
+    run = tmp_path / "run"
+    (run / "model_results").mkdir(parents=True)
+    payload = _result(ODD_IDS)
+    payload["survey_design"] = {"variance_method": "linearization", "n_strata": 4, "n_psu": 38,
+                                "strata_column": "region", "psu_column": "school", "design_effect": 1.7,
+                                "effective_sample_size": 412.5}
+    write_json(run / "model_results" / "ols_1.json", payload)
+    whole = report_view_model.read_json
+    expected = None
+    monkeypatch.setattr(report_view_model, "read_model_result_without_sample_rows", whole)
+    expected = report_view_model._survey_design_facts(run)
+    monkeypatch.undo()
+    decoded = []
+    from workbench import artifacts
+    original = artifacts.read_model_result_without_sample_rows
+    monkeypatch.setattr(report_view_model, "read_model_result_without_sample_rows",
+                        lambda path: decoded.append(original(path)) or decoded[-1])
+    assert expected and report_view_model._survey_design_facts(run) == expected
+    assert decoded and "row_order" not in decoded[0]["analysis_sample"]
+
+
+def test_the_run_manifest_summaries_skip_the_sample_rows_and_say_the_same(tmp_path, monkeypatch):
+    from workbench.orchestrator import _manifest
+
+    run = tmp_path / "run"
+    (run / "model_results").mkdir(parents=True)
+    payload = {**_result(ODD_IDS), "contract_version": "ols_result_contract_v1", "model": "ols",
+               "model_type": "ols", "covariance": "HC1", "stable_result_ids": ["r1"]}
+    write_json(run / "model_results" / "ols_1.json", payload)
+    expected = (_manifest._primary_model_summary(run), _manifest._result_contract_summary(run))
+
+    def refuse(path):
+        raise AssertionError(f"decoded whole: {path}")
+
+    monkeypatch.setattr(_manifest, "read_json", refuse)
+    assert (_manifest._primary_model_summary(run), _manifest._result_contract_summary(run)) == expected
+    assert expected[0]["model_id"] == "ols_1" and expected[1]["covariance"] == "HC1"
