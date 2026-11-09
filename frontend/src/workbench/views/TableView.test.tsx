@@ -855,6 +855,8 @@ describe("TableView", () => {
     expect(figureCtxMock).toHaveBeenCalledWith("/tmp/demo", "run-1", "coef_plot");
     const askArgs = figureAskMock.mock.calls[0];
     expect((askArgs[0] as { source: { kind: string } }).source.kind).toBe("model");
+    // The project's data-sharing policy governs the send (2026-11-06 risk review, finding 1).
+    expect(askArgs[3]).toBe("/tmp/demo");
   });
 
   it("logs the figure explanation so it appears in AI activity", async () => {

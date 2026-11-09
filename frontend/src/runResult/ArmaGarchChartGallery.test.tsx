@@ -168,6 +168,7 @@ describe("ArmaGarchChartGallery", () => {
         body: expect.stringContaining("workbench_figure_context_v1"),
       }),
     ));
+    expect(JSON.parse(fetchMock.mock.calls[fetchMock.mock.calls.length - 1][1].body).project_root).toBe("/proj");
     vi.unstubAllGlobals();
   });
 

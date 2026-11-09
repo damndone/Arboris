@@ -160,7 +160,7 @@ export function FigureAskAi({
         sendImage && visionAvailable
           ? await figureAsDataUrl(artifactDownloadUrl(projectRoot, runId, item.artifact_id))
           : undefined;
-      const response = await askAiAboutFigure(context, question, imageDataUrl);
+      const response = await askAiAboutFigure(context, question, imageDataUrl, projectRoot);
       setAnswer(response.text);
       setStatus("done");
       logFigureExchange({

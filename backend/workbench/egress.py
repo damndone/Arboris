@@ -157,6 +157,12 @@ _COLUMN_ENTRY_SAFE_KEYS = frozenset(
      "missing_rate", "missing_count", "unique_count", "n", "count", "role", "sensitivity"}
 )
 _COLUMN_ENTRY_NAME_KEYS = ("name", "column", "variable")
+# A result that names its column beside the column's values: a frequency entry
+# {variable, value}, a filter {column, operator, value}, a grouped result
+# {group_by, groups: [{value}]}, a by-group test {by_group: {column, groups:
+# [{key}]}, results: [{group}]}. "name" is not one: in a row record it is data.
+_ATTRIBUTION_KEYS = ("variable", "column", "group_by")
+_LEVEL_KEYS = frozenset({"value", "values", "level", "levels", "key", "group", "category", "empty_group_values"})
 
 
 def suggested_sensitivity(column: str) -> str:
@@ -444,6 +450,10 @@ class _Redactor:
                 kept["values_withheld"] = True
                 return kept
             return {key: self.walk(item) for key, item in value.items()}
+        attributed = self._attributed_column(value)
+        if attributed is not None:
+            self.redacted.add(attributed)
+            value = _without_levels(value)
         result: dict[str, Any] = {}
         for key, item in value.items():
             if key in self.protected:
@@ -454,6 +464,24 @@ class _Redactor:
             else:
                 result[self.term(key) if isinstance(key, str) else key] = self.walk(item)
         return result
+
+
+    def _attributed_column(self, value: Mapping[str, Any]) -> str | None:
+        by_group = value.get("by_group")
+        named = [value.get(key) for key in _ATTRIBUTION_KEYS]
+        if isinstance(by_group, Mapping):
+            named.append(by_group.get("column"))
+        return next((column for column in named if isinstance(column, str) and column in self.protected), None)
+
+
+def _without_levels(value: Any) -> Any:
+    """The structure with every level field withheld, at any depth."""
+
+    if isinstance(value, list):
+        return [_without_levels(item) for item in value]
+    if isinstance(value, Mapping):
+        return {key: WITHHELD if key in _LEVEL_KEYS else _without_levels(item) for key, item in value.items()}
+    return value
 
 
 # A categorical level, quoted (`C(Q('name'))[T.Alice]`, in either quote style,
@@ -491,6 +519,12 @@ class _Decision:
 
 _AUDIT_LOCK = threading.Lock()
 
+# A message may carry its server-built JSON context beside its prose instead of
+# inside it (``{"role": "system", "content": "...Context packet:\n",
+# "context_packet": {...}}``). The checkpoint filters the packet as structure,
+# then sends prose and packet as one content string; the key never leaves.
+CONTEXT_PACKET_KEY = "context_packet"
+
 
 def guard_outgoing_messages(
     messages: Sequence[Mapping[str, Any]],
@@ -507,7 +541,8 @@ def guard_outgoing_messages(
     locality = data_location
     allowed = policy.allowed_classes(provider_id=provider_id, locality=locality)
     tool_names = _tool_names_by_call_id(messages)
-    parsed = [_parse_json(message.get("content")) for message in messages]
+    parsed = [_expanded(message[CONTEXT_PACKET_KEY]) if message.get(CONTEXT_PACKET_KEY) is not None
+              else _expanded(_parse_json(message.get("content"))) for message in messages]
     observed: set[str] = set(policy.columns)
     for payload in parsed:
         _observed_columns(payload, observed)
@@ -537,7 +572,15 @@ def guard_outgoing_messages(
             # Server-built JSON in them (Workbench context, Notebook evidence)
             # is still filtered below.
             content_class = "conversation" if role in {"user", "assistant"} else "workbench_state"
-        outgoing["content"], columns, protocols = _filter(content, payload, protected, allowed)
+        packet = outgoing.pop(CONTEXT_PACKET_KEY, None)
+        if packet is not None:
+            prose, prose_columns, _ = _filter(content, None, protected, allowed)
+            packet_text, columns, protocols = _filter(
+                json.dumps(packet, ensure_ascii=False), payload, protected, allowed)
+            outgoing["content"] = (prose or "") + packet_text
+            columns = tuple(sorted({*prose_columns, *columns}))
+        else:
+            outgoing["content"], columns, protocols = _filter(content, payload, protected, allowed)
         reasoning = message.get("reasoning_content")
         if role == "assistant" and isinstance(reasoning, str):
             # The model's private reasoning goes back to the provider that wrote
@@ -563,6 +606,24 @@ def _parse_json(content: Any) -> Any:
         return json.loads(content)
     except json.JSONDecodeError:
         return None
+
+
+def _expanded(value: Any) -> Any:
+    """The payload with JSON text inside it decoded, so a value cannot hide in a string.
+
+    A chart's numeric source travels as ``preview_json``, a JSON document inside
+    the JSON packet; the redactor must see the columns in it.
+    """
+
+    if isinstance(value, list):
+        return [_expanded(item) for item in value]
+    if isinstance(value, Mapping):
+        return {key: _expanded(item) for key, item in value.items()}
+    if isinstance(value, str):
+        inner = _parse_json(value)
+        if isinstance(inner, (Mapping, list)):
+            return _expanded(inner)
+    return value
 
 
 def _withhold_evidence(value: Any, allowed: frozenset[str], withheld: set[str]) -> Any:

@@ -30,6 +30,7 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
 from ..api_errors import WorkbenchAPIError
+from ..egress import CONTEXT_PACKET_KEY
 from ..llm import (
     LLMNotConfiguredError,
     LLMUpstreamError,
@@ -935,10 +936,31 @@ class AskAIChatRequest(BaseModel):
     # PNG data URL after the user explicitly agreed to send it to the provider.
     # Absent by default: the standing policy is binaries-excluded.
     image_data_url: str | None = Field(default=None, max_length=MAX_IMAGE_DATA_URL_CHARS)
+    # The project whose data-sharing policy governs this send and records its audit.
+    project_root: str | None = Field(default=None, max_length=4096)
 
 
 @router.post("/llm/chat")
 def llm_chat(request: AskAIChatRequest) -> ChatReply:
+    if request.project_root is None:
+        return _llm_chat(request)
+    from pathlib import Path as FilePath
+
+    from ..egress import egress_project
+
+    root = FilePath(request.project_root).expanduser().resolve()
+    if not root.is_dir():
+        raise WorkbenchAPIError(
+            status_code=404,
+            code="PROJECT_NOT_FOUND",
+            message="Workbench project was not found.",
+            details={"project_root": str(root)},
+        )
+    with egress_project(root):
+        return _llm_chat(request)
+
+
+def _llm_chat(request: AskAIChatRequest) -> ChatReply:
     if request.mode not in (SUPPORTED_MODE, REPORT_MODE, FIGURE_MODE):
         raise WorkbenchAPIError(
             status_code=422,
@@ -969,7 +991,7 @@ def llm_chat(request: AskAIChatRequest) -> ChatReply:
     config = _timeout_for_mode(request.mode, config)
     _validate_image_optin(request, config)
     messages = [
-        {"role": "system", "content": _build_system_prompt(request)},
+        {"role": "system", "content": _build_system_prompt(request), CONTEXT_PACKET_KEY: request.packet},
         {"role": "user", "content": _build_user_content(request)},
     ]
     report_retry_budget = _ReportRetryBudget() if report_contract is not None else None
@@ -1328,9 +1350,9 @@ def _build_system_prompt(request: AskAIChatRequest) -> str:
             "Client-declared guardrails (all must hold):\n"
             + json.dumps(guardrails, ensure_ascii=False, sort_keys=True)
         )
-    sections.append(
-        "Context packet:\n" + json.dumps(request.packet, ensure_ascii=False)
-    )
+    # The packet itself travels beside this prose, so the egress checkpoint
+    # filters it as structure (CONTEXT_PACKET_KEY).
+    sections.append("Context packet:\n")
     return "\n\n".join(sections)
 
 

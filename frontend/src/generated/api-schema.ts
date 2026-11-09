@@ -4253,6 +4253,8 @@ export interface components {
             packet: {
                 [key: string]: unknown;
             };
+            /** Project Root */
+            project_root?: string | null;
             /** Question */
             question: string;
             /** Response Guardrails */

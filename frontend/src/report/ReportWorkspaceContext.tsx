@@ -718,6 +718,7 @@ export function ReportWorkspaceProvider({
         requiredCapabilities,
         capabilityManifest,
         excludedFactIds: evidence.excludedFactIds,
+        projectRoot: projectRootRef.current,
       });
       const baseRecord: ReportRecord = {
         id: makeRecordId(),
