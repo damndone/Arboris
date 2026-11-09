@@ -33,7 +33,7 @@ DRIVER = Path(__file__).resolve()
 ROOT = DRIVER.parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 
-from perf_1m import (AB_ORDER, baseline_noise, baseline_source_state, build_identity,
+from perf_1m import (AB_ORDER, MEMORY_METRICS, baseline_noise, baseline_source_state, build_identity,
                      family_kwargs, noise_accepted, product_sources, registered_source,
                      source_identity, validate_family_manifest)
 from perf_evidence import (BASELINE, MIN_FREE_BYTES, append_record, archive_verified,
@@ -183,6 +183,8 @@ def worker(active, manifest):
     result['ru_maxrss'] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     result['ru_maxrss_unit'] = 'bytes' if platform.system() == 'Darwin' else 'KiB'
     result['rss_bytes'] = result['ru_maxrss'] * (1 if result['ru_maxrss_unit'] == 'bytes' else 1024)
+    from perf_footprint import memory_accounting
+    result.update(memory_accounting())
     registered_source(payload)
     durable_json(active / 'metrics.json', result)
     return int(result['status'] != 'completed')
@@ -262,11 +264,12 @@ def preserve_failed(active, out, label, result):
     return archive_info
 
 
-def evaluate(calibration, pairs):
+def evaluate(calibration, pairs, memory='rss'):
+    metrics = tuple(MEMORY_METRICS[memory] if key == 'rss_bytes' else key for key in METRICS)
     lanes = {'calibration': calibration, 'baseline': pairs['A'], 'candidate': pairs['B']}
-    noise = {name: baseline_noise(records, metrics=METRICS) for name, records in lanes.items()}
+    noise = {name: baseline_noise(records, metrics=metrics) for name, records in lanes.items()}
     resources = {}
-    for key in METRICS:
+    for key in metrics:
         baseline = median(row[key] for row in pairs['A'])
         candidate = median(row[key] for row in pairs['B'])
         resources[key] = {'baseline_median': baseline, 'candidate_median': candidate, 'ratio': candidate / baseline}
@@ -278,7 +281,8 @@ def evaluate(calibration, pairs):
     failed = [f'noise:{lane}' for lane, values in noise.items() if not noise_accepted(values)]
     failed.extend(f'resource:{key}' for key, values in resources.items() if values['ratio'] > RATIO_LIMIT)
     failed.extend(f'content:{key}' for key, agrees in equal.items() if not agrees)
-    return {'noise': noise, 'medians': resources, 'content_agreement': equal, 'failed': failed}
+    return {'noise': noise, 'medians': resources, 'content_agreement': equal, 'failed': failed,
+            'memory_metric': memory}
 
 
 def revision(repo):
@@ -397,6 +401,7 @@ def driver(out, baseline):
             print(f'{label}: export {result["export_seconds"]:.4f}s; RSS {result["rss_bytes"]:,} bytes', flush=True)
 
         report.update(evaluate(report['calibration'], report['pairs']))
+        report['footprint_memory'] = evaluate(report['calibration'], report['pairs'], memory='footprint')
         report['status'] = 'failed' if report['failed'] else 'passed'
     except (Exception, KeyboardInterrupt, SystemExit) as error:
         report.update(status='failed', error=f'{type(error).__name__}: {error}')

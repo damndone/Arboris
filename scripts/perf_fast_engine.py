@@ -26,7 +26,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from perf_1m import baseline_noise, product_sources, source_digest, source_identity, validate_family_manifest  # noqa: E402
+from perf_1m import MEMORY_METRICS, baseline_noise, product_sources, source_digest, source_identity, validate_family_manifest  # noqa: E402
 from perf_evidence import MIN_FREE_BYTES, finalize_active, require_space, retain_worker_logs  # noqa: E402
 from perf_host import HOST_MAX_GAP_SECONDS, other_heavy_runs, monitored_worker, wait_until_idle  # noqa: E402
 from workbench.estimation_engine import (  # noqa: E402
@@ -309,9 +309,10 @@ def inference_numbers(signature, *, stable_reference=False):
     return out
 
 
-def resource_values(run):
-    return {**{m: run.get(m) for m in RESOURCE_METRICS},
-            **{f"delivery_{m}": run.get("requested_delivery", {}).get(m) for m in RESOURCE_METRICS}}
+def resource_values(run, memory="rss"):
+    resource = ("seconds", MEMORY_METRICS[memory], "run_bytes")
+    return {**{m: run.get(m) for m in resource},
+            **{f"delivery_{m}": run.get("requested_delivery", {}).get(m) for m in resource}}
 
 
 def has_verified_host(run):
@@ -323,7 +324,7 @@ def has_verified_host(run):
             and monitor.get("overlap") == [] and monitor.get("errors") == [])
 
 
-def evaluate_report(report):
+def evaluate_report(report, memory="rss"):
     failures, numerical = [], []
     calibration, pairs = report.get("calibration", []), report.get("pairs", [])
     complete_pairs = sum(set(pair) == {"reference", "fast"} for pair in pairs)
@@ -414,9 +415,10 @@ def evaluate_report(report):
     noise = {}
     noise_lanes = {"calibration": calibration, "reference_pairs": lanes["reference"],
                    "all_reference": calibration + lanes["reference"], "fast": lanes["fast"]}
+    comparison = tuple(resource_values({}, memory))
     for lane, runs in noise_lanes.items():
-        if len(runs) >= 5 and all(finite(resource_values(r)[m], positive=True) for r in runs for m in COMPARISON_METRICS):
-            noise[lane] = baseline_noise([resource_values(r) for r in runs], metrics=COMPARISON_METRICS)
+        if len(runs) >= 5 and all(finite(resource_values(r, memory)[m], positive=True) for r in runs for m in comparison):
+            noise[lane] = baseline_noise([resource_values(r, memory) for r in runs], metrics=comparison)
             if any(not finite(v) or v >= .05 for v in noise[lane].values()):
                 failures.append(f"{lane}: noise_not_below_5_percent")
         else:
@@ -425,10 +427,10 @@ def evaluate_report(report):
     medians, ratios = {}, {}
     for engine in ("reference", "fast"):
         runs = lanes[engine]
-        if runs and all(finite(resource_values(r)[m], positive=True) for r in runs for m in COMPARISON_METRICS):
-            medians[engine] = {m: statistics.median(resource_values(r)[m] for r in runs) for m in COMPARISON_METRICS}
+        if runs and all(finite(resource_values(r, memory)[m], positive=True) for r in runs for m in comparison):
+            medians[engine] = {m: statistics.median(resource_values(r, memory)[m] for r in runs) for m in comparison}
     if len(medians) == 2:
-        ratios = {m: medians["fast"][m] / medians["reference"][m] for m in COMPARISON_METRICS}
+        ratios = {m: medians["fast"][m] / medians["reference"][m] for m in comparison}
         failures.extend(f"{m}: resource_ratio_above_1.05" for m, v in ratios.items() if v > RESOURCE_RATIO_LIMIT)
     else:
         failures.append("resource_medians_unavailable")
@@ -441,7 +443,7 @@ def evaluate_report(report):
                           "standard_errors": "relative only",
                           "covariance": "original bound plus difference / sqrt(diag_i * diag_j) <= relative",
                           "probability": "positive tails relative and log; reference survival tail from declared distribution"},
-            "resource_ratio_limit": RESOURCE_RATIO_LIMIT,
+            "resource_ratio_limit": RESOURCE_RATIO_LIMIT, "memory_metric": memory,
             "reference_bit_preservation": "separate v1.9.0 comparison required"}
 
 
@@ -515,6 +517,7 @@ def main() -> int:
                 pair[engine] = run
                 save_observation(run)
         report["summary"] = evaluate_report(report)
+        report["footprint_memory"] = evaluate_report(report, memory="footprint")
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError, SystemExit) as exc:
         report["summary"] = {"passed": False, "failures": [f"measurement_aborted: {type(exc).__name__}: {exc}"]}
     save()

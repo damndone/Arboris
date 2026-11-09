@@ -438,9 +438,11 @@ def requested_figure_delivery(run, *, started, requested, analysis_ready=None):
     if not planned and analysis_ready is not None:
         ready = dict(analysis_ready)
     else:
+        from perf_footprint import memory_accounting
         rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         ready = {'seconds': time.perf_counter() - started,
                  'rss_bytes': rss if platform.system() == 'Darwin' else rss * 1024,
+                 **memory_accounting(),
                  'run_bytes': sum(p.stat().st_size for p in run.rglob('*') if p.is_file())}
     rendered = run / 'figures/rendered.json'
     rendering = json.loads(rendered.read_text()) if rendered.exists() else {}
@@ -490,6 +492,8 @@ def family_run(case, out, *, manifest, trace_memory=False, allow_low_space=False
     outcome = run_workflow(project.root, [source], mode='auto', **kwargs)
     elapsed = time.perf_counter()-started
     rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    from perf_footprint import memory_accounting
+    accounting = memory_accounting()
     traced_peak = None
     if trace_memory:
         traced_peak = tracemalloc.get_traced_memory()[1]
@@ -500,7 +504,7 @@ def family_run(case, out, *, manifest, trace_memory=False, allow_low_space=False
     packet = json.loads(packet_path.read_text()) if packet_path.exists() else {}
     analysis_bytes = sum(p.stat().st_size for p in run.rglob('*') if p.is_file())
     analysis_ready = {'seconds': elapsed, 'rss_bytes': rss if platform.system() == 'Darwin' else rss*1024,
-                      'run_bytes': analysis_bytes}
+                      **accounting, 'run_bytes': analysis_bytes}
     delivery = requested_figure_delivery(run, started=started, requested=request_figures,
                                         analysis_ready=analysis_ready)
     def bits(value):
@@ -533,7 +537,7 @@ def family_run(case, out, *, manifest, trace_memory=False, allow_low_space=False
               'time_acceptance_eligible': not trace_memory,
               'tracemalloc_peak_bytes': traced_peak,
               'ru_maxrss': rss, 'rss_bytes': rss if platform.system() == 'Darwin' else rss*1024,
-              'run_bytes': analysis_bytes,
+              **accounting, 'run_bytes': analysis_bytes,
               'analysis_ready': analysis_ready,
               'requested_delivery': delivery,
               'numeric_signature': signature, 'numeric_signature_error': signature_error, 'run_root': str(run)}
@@ -550,6 +554,14 @@ def family_run(case, out, *, manifest, trace_memory=False, allow_low_space=False
 
 RESOURCE_METRICS = ('seconds', 'rss_bytes', 'run_bytes')
 COMPARISON_METRICS = RESOURCE_METRICS + tuple('delivery_'+key for key in RESOURCE_METRICS)
+# rss: ru_maxrss, the gate's metric. footprint: kernel peak phys_footprint (perf_footprint.py),
+# evaluated beside it in the same samples so the two verdicts can be compared.
+MEMORY_METRICS = {'rss': 'rss_bytes', 'footprint': 'footprint_bytes'}
+
+
+def resource_metrics(memory='rss'):
+    resource = ('seconds', MEMORY_METRICS[memory], 'run_bytes')
+    return resource + tuple('delivery_'+key for key in resource)
 AB_ORDER = ['A1', 'B1', 'B2', 'A2', 'A3', 'B3', 'B4', 'A4', 'A5', 'B5']
 
 
@@ -612,7 +624,7 @@ def noise_accepted(noise):
     return bool(noise) and all(math.isfinite(v) and 0 <= v < .05 for v in noise.values())
 
 
-def evaluate_ab_case(case, calibration, records, *, trace_memory=False):
+def evaluate_ab_case(case, calibration, records, *, trace_memory=False, memory='rss'):
     """Fixed acceptance rules; invalid/missing observations cannot enter a median."""
     import math
     import statistics
@@ -620,7 +632,8 @@ def evaluate_ab_case(case, calibration, records, *, trace_memory=False):
     groups = {'calibration': calibration, 'baseline_pairs': records['A'],
               'all_baseline': calibration+records['A'], 'candidate': records['B']}
     rows = calibration+records['A']+records['B']
-    keys = COMPARISON_METRICS+(('tracemalloc_peak_bytes',) if trace_memory else ())
+    comparison = resource_metrics(memory)
+    keys = comparison+(('tracemalloc_peak_bytes',) if trace_memory else ())
     def positive(value):
         return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0
     def finite(value):
@@ -645,8 +658,8 @@ def evaluate_ab_case(case, calibration, records, *, trace_memory=False):
     for row in rows:
         delivery = row.get('requested_delivery')
         delivery = delivery if isinstance(delivery, dict) else {}
-        row_metrics = {**{k: row.get(k) for k in RESOURCE_METRICS},
-                       **{'delivery_'+k: delivery.get(k) for k in RESOURCE_METRICS},
+        row_metrics = {**{k: (delivery.get(k[len('delivery_'):]) if k.startswith('delivery_') else row.get(k))
+                          for k in comparison},
                        'tracemalloc_peak_bytes': row.get('tracemalloc_peak_bytes')}
         row['_comparison_metrics'] = row_metrics
         if any(not positive(row_metrics[k]) for k in keys):
@@ -706,7 +719,7 @@ def evaluate_ab_case(case, calibration, records, *, trace_memory=False):
     if 'invalid_resource_metrics' not in misses and all(len(runs) >= 5 for runs in groups.values()):
         for name, runs in groups.items():
             noise[name] = baseline_noise([r['_comparison_metrics'] for r in runs], metrics=keys)
-            # Traced seconds remain diagnostic; RSS is mandatory in both modes.
+            # Traced seconds remain diagnostic; memory is mandatory in both modes.
             accepted = {k: v for k, v in noise[name].items() if not (trace_memory and k.endswith('seconds'))}
             if not noise_accepted(accepted):
                 misses.append('measurement_noise:'+name)
@@ -723,7 +736,7 @@ def evaluate_ab_case(case, calibration, records, *, trace_memory=False):
     return {'failed': sorted(set(misses)), 'noise': noise, 'medians': medians, 'budgets': budgets,
             'ratios': {key: medians['B'][key]/medians['A'][key] for key in keys} if medians else {},
             'absolute_seconds_cap': None if trace_memory else {'ols': OLS_SECONDS_CAP, 'panel': 12.2, 'iv': 15.1}.get(case),
-            'memory_metric': 'rss_and_tracemalloc' if trace_memory else 'rss'}
+            'memory_metric': f'{memory}_and_tracemalloc' if trace_memory else memory}
 
 
 def idle_processes(out):
@@ -891,6 +904,8 @@ def ab_main(argv):
             records[label[0]].append(run(label))
             save()
         case_report.update(evaluate_ab_case(case, calibration, records, trace_memory=args.trace_memory))
+        if not args.trace_memory:
+            case_report['footprint_memory'] = evaluate_ab_case(case, calibration, records, memory='footprint')
         if args.trace_memory and any(values.get('rss_bytes', 0) >= .05 for values in case_report['noise'].values()):
             if any(Path(path).suffix in {'.so', '.dylib', '.dll'} for inventory in sources.values() for path in inventory):
                 case_report['failed'].append('native_workspace_unaccounted')
