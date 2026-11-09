@@ -14,6 +14,7 @@ import pandas as pd
 import statsmodels.formula.api as smf
 from .normalize import normalize_statsmodels_result
 from .optional_deps import require_optional_dependency
+from .iv_overid import prime_wooldridge_overid
 from .panel_design import formula_free_columns, panel_ols_model
 from .ols_contract import _linearmodels_term, _normalize_linearmodels_result
 
@@ -286,6 +287,8 @@ def run_iv_2sls(
         fitted = iv_module.IV2SLS.from_formula(formula, data=data).fit(
             cov_type=covariance
         )
+    if str(fitted.cov_type) in {"robust", "heteroskedastic"}:
+        prime_wooldridge_overid(fitted)  # the robust checks and diagnostics read it; same bits, less memory
     result = _normalize_linearmodels_result(fitted, model_id, "iv_2sls", warnings=[listwise] if listwise else None)
     if selection is not None:
         result["engine_selection"] = selection.to_dict()
