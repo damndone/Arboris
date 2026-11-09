@@ -12,7 +12,7 @@ import json
 import logging
 from pathlib import Path
 
-from .artifacts import read_json, write_json
+from .artifacts import read_json, read_model_result_without_row_set, write_json
 
 FIGURE_PLAN = "figures/plan.json"
 _PLAN_SCHEMA = "workbench.figures.plan/v1"
@@ -62,7 +62,7 @@ def ensure_figures(run_root: Path | str) -> None:
             plan = read_json(run_root / FIGURE_PLAN)
             paths = _artifact_paths(run_root)
             frame = pd.read_parquet(paths["cleaned_dataset"])
-            model_results = [(name, read_json(paths[name])) for name in plan["model_result_ids"]]
+            model_results = [(name, read_model_result_without_row_set(paths[name])) for name in plan["model_result_ids"]]
             figures = create_figures(frame, run_root, model_results=model_results, **plan["options"])
             write_json(run_root / _DRAWN, {"schema": _PLAN_SCHEMA, "figures": sorted(figures)})
         except Exception as exc:  # A figure that cannot be drawn must not make the run unreadable.

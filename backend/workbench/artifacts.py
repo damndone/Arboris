@@ -85,6 +85,32 @@ def read_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+_ROW_SET_OPEN = '\n  "analysis_sample": {\n    "row_set": ['
+_ROW_SET_CLOSE = "\n    ]"
+_ROW_ORDER_NEXT = ',\n    "row_order": '
+
+
+def read_model_result_without_row_set(path: Path) -> Any:
+    """A stored model result, decoded without its ``analysis_sample.row_set`` list.
+
+    Results keep that list for v1.9.0 byte identity, but readers derive it from
+    ``row_order`` (``ols_contract.analysis_sample_row_set``); decoding it costs about
+    60 MiB of string objects per 1,000,000 rows. In the writer's indent-2 layout a raw
+    newline only occurs between tokens, so the opening line is the top-level key and the
+    first four-space ``]`` line closes the list. Any other layout is decoded whole.
+    """
+    text = path.read_text(encoding="utf-8")
+    start = text.find(_ROW_SET_OPEN)
+    if start < 0 or text.startswith("]", start + len(_ROW_SET_OPEN)):
+        return json.loads(text)
+    close = text.find(_ROW_SET_CLOSE, start + len(_ROW_SET_OPEN))
+    after = close + len(_ROW_SET_CLOSE)
+    if close < 0 or not text.startswith(_ROW_ORDER_NEXT, after):
+        return json.loads(text)
+    return json.loads(text[:start] + '\n  "analysis_sample": {\n    "row_order": '
+                      + text[after + len(_ROW_ORDER_NEXT):])
+
+
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
