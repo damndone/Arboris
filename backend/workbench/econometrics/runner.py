@@ -22,6 +22,7 @@ import statsmodels.formula.api as smf
 from .collinearity import dependent_columns, unidentified_columns, whole_terms
 from .normalize import _json_safe_float, _public_term, normalize_statsmodels_result
 from .optional_deps import require_optional_dependency
+from .panel_design import panel_ols_model
 from .ols_contract import (
     _linearmodels_term,
     _normalize_linearmodels_result,
@@ -339,17 +340,16 @@ def run_did(
         data = _panel_estimation_rows(data, [y, "_did_D", *x], cluster_source)
     data = data.set_index([entity, time])
 
-    terms = ["1", "_did_D", *[_linearmodels_term(c) for c in x],
-             "EntityEffects", "TimeEffects"]
-    formula = f"{_linearmodels_term(y)} ~ {' + '.join(terms)}"
+    model = panel_ols_model(panel_module, data, y=y, regressors=["_did_D", *x],
+                            entity_effects=True, time_effects=True)
     if covariance == "clustered":
-        fitted = panel_module.PanelOLS.from_formula(formula, data=data).fit(cov_type="unadjusted")
+        fitted = model.fit(cov_type="unadjusted")
         fitted = _cluster_panel_fit(
             fitted, data, y=y, regressors=["_did_D", *x], entity_effects=True, time_effects=True,
             cluster_source=cluster_source,
         )
     else:
-        fitted = panel_module.PanelOLS.from_formula(formula, data=data).fit(cov_type=covariance)
+        fitted = model.fit(cov_type=covariance)
     return _normalize_linearmodels_result(
         fitted, model_id, "did", y_column=y, covariance=covariance, entity_col=entity, time_col=time,
         inference=getattr(fitted, "inference", None), warnings=_panel_covariance_warnings(covariance),
@@ -395,11 +395,9 @@ def run_event_study(
     if covariance == "clustered":
         data = _panel_estimation_rows(data, [y, *dummy_terms, *x], cluster_source)
     data = data.set_index([entity, time])
-    terms = ["1", *dummy_terms, *[_linearmodels_term(c) for c in x],
-             "EntityEffects", "TimeEffects"]
-    formula = f"{_linearmodels_term(y)} ~ {' + '.join(terms)}"
     try:
-        fitted = panel_module.PanelOLS.from_formula(formula, data=data).fit(
+        fitted = panel_ols_model(panel_module, data, y=y, regressors=[*dummy_terms, *x],
+                                 entity_effects=True, time_effects=True).fit(
             cov_type="unadjusted" if covariance == "clustered" else covariance
         )
         if covariance == "clustered":

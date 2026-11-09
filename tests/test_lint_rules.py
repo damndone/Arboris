@@ -61,3 +61,14 @@ def test_a_direct_row_set_read_is_flagged_outside_the_derivation(tmp_path):
     found = list(lint_rules.analysis_sample_row_set_is_derived(root))
     assert [(violation.path, violation.line) for violation in found] == [
         ("backend/workbench/reader.py", 1), ("backend/workbench/reader.py", 2)]
+
+
+def test_a_linearmodels_formula_call_is_flagged_outside_its_fallbacks(tmp_path):
+    root = _fake_root(tmp_path, "")
+    (root / "backend/workbench/econometrics").mkdir(parents=True, exist_ok=True)
+    module = root / "backend/workbench/econometrics/panel_iv.py"
+    module.write_text("def run_iv_2sls():\n    return iv.IV2SLS.from_formula(f, data=d)\n"
+                      "def other():\n    return panel.PanelOLS.from_formula(f, data=d)\n"
+                      "def manova():\n    return MANOVA.from_formula(f, data=d)\n")
+    [violation] = lint_rules.linearmodels_fits_skip_formulaic_when_they_can(root)
+    assert (violation.path, violation.line) == ("backend/workbench/econometrics/panel_iv.py", 4)

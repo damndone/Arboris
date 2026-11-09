@@ -159,6 +159,42 @@ def analysis_sample_row_set_is_derived(root: Path) -> Iterator[Violation]:
                                     "written since v1.9.1 store only row_order")
 
 
+# Where a formula-free model is tried first and the formula is the fallback.
+_FORMULA_FALLBACKS = frozenset({("backend/workbench/econometrics/panel_design.py", "panel_ols_model"),
+                                ("backend/workbench/econometrics/panel_iv.py", "run_iv_2sls")})
+
+
+def _linearmodels_formula_calls(tree: ast.AST) -> Iterator[tuple[ast.Call, str | None]]:
+    enclosing: list[str] = []
+
+    def visit(node: ast.AST) -> Iterator[tuple[ast.Call, str | None]]:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            enclosing.append(node.name)
+            for child in ast.iter_child_nodes(node):
+                yield from visit(child)
+            enclosing.pop()
+            return
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "from_formula"
+                and isinstance(node.func.value, (ast.Attribute, ast.Name))
+                and getattr(node.func.value, "attr", getattr(node.func.value, "id", "")) in {"PanelOLS", "IV2SLS"}):
+            yield node, enclosing[-1] if enclosing else None
+        for child in ast.iter_child_nodes(node):
+            yield from visit(child)
+
+    yield from visit(tree)
+
+
+def linearmodels_fits_skip_formulaic_when_they_can(root: Path) -> Iterator[Violation]:
+    for path in sorted((root / "backend/workbench/econometrics").rglob("*.py")):
+        relative = _relative(path, root)
+        for call, function in _linearmodels_formula_calls(ast.parse(path.read_text(encoding="utf-8"))):
+            if (relative, function) not in _FORMULA_FALLBACKS:
+                yield Violation("linearmodels-formula-fallback-only", relative, call.lineno,
+                                "build PanelOLS through panel_design.panel_ols_model and IV2SLS through the "
+                                "formula-free branch of run_iv_2sls; formulaic leaves a copy of the data in "
+                                "reference cycles")
+
+
 RULES: tuple[Rule, ...] = (
     Rule("ols-fit-through-omission",
          "QRData 355 (6af0a0da round): a constant column was reported as an effect of 0.00 with standard error 0",
@@ -178,6 +214,10 @@ RULES: tuple[Rule, ...] = (
          "v1.9.1 native-io merge (2026-11-06): development-build OLS results stored no analysis_sample.row_set "
          "(restored 2026-11-09 for v1.9.0 bytes); a direct reader gets nothing from those results",
          analysis_sample_row_set_is_derived),
+    Rule("linearmodels-formula-fallback-only",
+         "v1.9.1 footprint gate (2026-11-09): every PanelOLS/IV2SLS formula fit left formulaic's copy of the "
+         "data in reference cycles (about 300 MiB for the 1M-row DID event study)",
+         linearmodels_fits_skip_formulaic_when_they_can),
 )
 
 

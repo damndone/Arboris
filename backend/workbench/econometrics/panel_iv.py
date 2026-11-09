@@ -14,6 +14,7 @@ import pandas as pd
 import statsmodels.formula.api as smf
 from .normalize import normalize_statsmodels_result
 from .optional_deps import require_optional_dependency
+from .panel_design import formula_free_columns, panel_ols_model
 from .ols_contract import _linearmodels_term, _normalize_linearmodels_result
 
 
@@ -172,14 +173,10 @@ def run_panel_ols(
     index_cols.append(time)
     data = data.set_index(index_cols, drop=False)
 
-    terms = ["1", *[_linearmodels_term(column) for column in x]]
-    if index_cols[0] != "_panel_entity":
-        terms.append("EntityEffects")
-    if time_effects:
-        terms.append("TimeEffects")
-    formula = f"{_linearmodels_term(y)} ~ {' + '.join(terms)}"
+    model = panel_ols_model(panel_module, data, y=y, regressors=list(x),
+                            entity_effects=index_cols[0] != "_panel_entity", time_effects=time_effects)
     if covariance == "clustered":
-        fitted = panel_module.PanelOLS.from_formula(formula, data=data).fit(cov_type="unadjusted")
+        fitted = model.fit(cov_type="unadjusted")
         fitted = _cluster_panel_fit(
             fitted, data, y=y, regressors=list(x),
             entity_effects=index_cols[0] != "_panel_entity",
@@ -187,7 +184,7 @@ def run_panel_ols(
             cluster_source=cluster_source,
         )
     else:
-        fitted = panel_module.PanelOLS.from_formula(formula, data=data).fit(cov_type=covariance)
+        fitted = model.fit(cov_type=covariance)
     return (
         _normalize_linearmodels_result(
             fitted,
@@ -222,7 +219,9 @@ def _listwise_note(data: pd.DataFrame, columns: list[str]) -> str | None:
 def _iv_2sls_without_incomplete_rows(iv_module, data, y, exog, endog, instruments):
     """The formula interface refuses a missing outcome, endogenous or instrument value while it
     drops a missing exogenous one; the model built from the same columns drops every incomplete
-    row the same way and keeps the row positions over the whole frame."""
+    row the same way and keeps the row positions over the whole frame. Without gaps, for
+    formula-free columns it is the formula's model byte for byte, minus formulaic's copy of the
+    data left in reference cycles (tests/test_panel_design.py)."""
     exogenous = pd.concat([pd.Series(1.0, index=data.index, name="Intercept"), data[list(exog)]], axis=1)
     return iv_module.IV2SLS(data[y], exogenous, data[list(endog)], data[list(instruments)])
 
@@ -279,6 +278,10 @@ def run_iv_2sls(
     )
     if gaps and _all_numeric(data, [y, *exog, *endog, *instruments]):
         fitted = _iv_2sls_without_incomplete_rows(iv_module, data, y, exog, endog, instruments).fit(cov_type=covariance)
+    elif formula_free_columns(data, [y, *exog, *endog, *instruments]):
+        model = _iv_2sls_without_incomplete_rows(iv_module, data, y, exog, endog, instruments)
+        model.formula = formula
+        fitted = model.fit(cov_type=covariance)
     else:
         fitted = iv_module.IV2SLS.from_formula(formula, data=data).fit(
             cov_type=covariance
