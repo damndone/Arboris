@@ -302,3 +302,18 @@ def test_done_without_receipts_can_be_corrected_without_rerunning_an_operation(t
     assert corrected.ok and corrected.output["saved"]
     assert corrected.output["plan"]["steps"][0]["status"] == "pending"
     assert not corrected.output["plan"]["steps"][0].get("completed_operation_ids")
+
+
+def test_rerun_contract_says_which_target_families_take_model_options(context_tools):
+    # d6895419 round, binary_logit.open.r3: refitting an OLS node as logit, the Agent put covariance at the top
+    # of changes, then in model_options; logit declares none, and the contract showed only OLS's vocabulary.
+    registry, _ = context_tools
+    contract = _inspect(registry)
+    requirements = contract["family_switch_requirements"]
+    assert requirements["logit"]["takes_model_options"] is False
+    assert requirements["probit"]["takes_model_options"] is False
+    assert requirements["ols"]["takes_model_options"] is True
+    assert contract["option_vocabulary_family"] == contract["op_type"]
+    guidance = contract["family_switch_guidance"]
+    assert "takes_model_options" in guidance and "omit model_options" in guidance
+    assert "never combined with model_type" in contract["analysis_loop_guidance"]

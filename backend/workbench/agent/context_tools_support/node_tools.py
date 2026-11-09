@@ -214,6 +214,7 @@ class NodeToolsMixin:
                 }
                 if request.operation_id == "model.rerun":
                     contract_payload.update(_rerun_contract_view(contract.editable_schema, operation))
+                    contract_payload["option_vocabulary_family"] = contract.op_type
                 # A pack whose whole option surface is a single `model_options` JSON
                 # control tells the Agent nothing about what may go inside it. Where
                 # the pack publishes a vocabulary, attach it so a proposal can be
@@ -674,6 +675,7 @@ class NodeToolsMixin:
 def _rerun_contract_view(editable_schema: list[dict[str, Any]], operation) -> dict[str, Any]:
     """Project manual controls onto the actual Agent patch, without changing either executor."""
     from ...engine.capabilities import build_capabilities
+    from ...model_options import ModelOptionsError, _resolve_model_options_handler
 
     branches = operation.proposal_schema["properties"]["changes"]["oneOf"]
     writable = set(branches[0]["properties"])
@@ -683,16 +685,21 @@ def _rerun_contract_view(editable_schema: list[dict[str, Any]], operation) -> di
         if entry["key"] == "auto":
             continue
         required = [field["key"] for field in entry.get("params", ()) if field.get("required")]
+        try:
+            takes_options = getattr(_resolve_model_options_handler(entry["key"]), "validate_model_options", None) is not None
+        except ModelOptionsError:
+            takes_options = False
         requirements[entry["key"]] = {
             "required_fields": required,
             "not_writable_fields": [field for field in required if field not in writable],
+            "takes_model_options": takes_options,
         }
     return {
         "editable_schema": [field for field in editable_schema if field["key"] in writable],
         "analysis_loop_editable_schema": [field for field in editable_schema if field["key"] in legacy],
         "analysis_loop_guidance": (
-            "The legacy covariance/entity_col patch is only for the server-bound Analysis Loop. "
-            "For normal OLS reruns use the model_options vocabulary."
+            "The legacy covariance/entity_col patch is only for the server-bound Analysis Loop and is "
+            "never combined with model_type or any other model.rerun field. For normal OLS reruns use the model_options vocabulary."
         ),
         "family_switch_requirements": requirements,
         "family_switch_guidance": (
@@ -702,7 +709,9 @@ def _rerun_contract_view(editable_schema: list[dict[str, Any]], operation) -> di
             "To set new bindings outside this patch, inspect_operation_contract with "
             "operation_id=operation.multi_step and step_operation_ids=[model.genesis], "
             "then put the new specification in changes.steps[].spec. "
-            "Do not put family binding fields into model_options."
+            "Do not put family binding fields into model_options. option_vocabulary describes the source "
+            "family (option_vocabulary_family); a target family whose takes_model_options is false accepts "
+            "none, so omit model_options when switching to it."
         ),
     }
 
