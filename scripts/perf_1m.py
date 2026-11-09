@@ -554,9 +554,10 @@ def family_run(case, out, *, manifest, trace_memory=False, allow_low_space=False
 
 RESOURCE_METRICS = ('seconds', 'rss_bytes', 'run_bytes')
 COMPARISON_METRICS = RESOURCE_METRICS + tuple('delivery_'+key for key in RESOURCE_METRICS)
-# rss: ru_maxrss, the gate's metric. footprint: kernel peak phys_footprint (perf_footprint.py),
-# evaluated beside it in the same samples so the two verdicts can be compared.
+# footprint: kernel peak phys_footprint (perf_footprint.py), the gate's memory metric since the
+# user's 2026-11-09 decision. rss: ru_maxrss, recorded and evaluated beside it as a reference.
 MEMORY_METRICS = {'rss': 'rss_bytes', 'footprint': 'footprint_bytes'}
+GATE_MEMORY, REFERENCE_MEMORY = 'footprint', 'rss'
 
 
 def resource_metrics(memory='rss'):
@@ -624,7 +625,7 @@ def noise_accepted(noise):
     return bool(noise) and all(math.isfinite(v) and 0 <= v < .05 for v in noise.values())
 
 
-def evaluate_ab_case(case, calibration, records, *, trace_memory=False, memory='rss'):
+def evaluate_ab_case(case, calibration, records, *, trace_memory=False, memory=GATE_MEMORY):
     """Fixed acceptance rules; invalid/missing observations cannot enter a median."""
     import math
     import statistics
@@ -903,10 +904,11 @@ def ab_main(argv):
         for label in AB_ORDER:
             records[label[0]].append(run(label))
             save()
-        case_report.update(evaluate_ab_case(case, calibration, records, trace_memory=args.trace_memory))
-        if not args.trace_memory:
-            case_report['footprint_memory'] = evaluate_ab_case(case, calibration, records, memory='footprint')
-        if args.trace_memory and any(values.get('rss_bytes', 0) >= .05 for values in case_report['noise'].values()):
+        case_report.update(evaluate_ab_case(case, calibration, records, trace_memory=args.trace_memory,
+                                            memory=GATE_MEMORY))
+        case_report['reference_memory'] = evaluate_ab_case(case, calibration, records, memory=REFERENCE_MEMORY)
+        gate_key = MEMORY_METRICS[GATE_MEMORY]
+        if args.trace_memory and any(values.get(gate_key, 0) >= .05 for values in case_report['noise'].values()):
             if any(Path(path).suffix in {'.so', '.dylib', '.dll'} for inventory in sources.values() for path in inventory):
                 case_report['failed'].append('native_workspace_unaccounted')
                 case_report['memory_metric'] = 'unaccepted_native_workspace'

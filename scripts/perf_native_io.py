@@ -33,7 +33,7 @@ DRIVER = Path(__file__).resolve()
 ROOT = DRIVER.parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 
-from perf_1m import (AB_ORDER, MEMORY_METRICS, baseline_noise, baseline_source_state, build_identity,
+from perf_1m import (AB_ORDER, GATE_MEMORY, MEMORY_METRICS, REFERENCE_MEMORY, baseline_noise, baseline_source_state, build_identity,
                      family_kwargs, noise_accepted, product_sources, registered_source,
                      source_identity, validate_family_manifest)
 from perf_evidence import (BASELINE, MIN_FREE_BYTES, append_record, archive_verified,
@@ -264,7 +264,7 @@ def preserve_failed(active, out, label, result):
     return archive_info
 
 
-def evaluate(calibration, pairs, memory='rss'):
+def evaluate(calibration, pairs, memory=GATE_MEMORY):
     metrics = tuple(MEMORY_METRICS[memory] if key == 'rss_bytes' else key for key in METRICS)
     lanes = {'calibration': calibration, 'baseline': pairs['A'], 'candidate': pairs['B']}
     noise = {name: baseline_noise(records, metrics=metrics) for name, records in lanes.items()}
@@ -400,8 +400,8 @@ def driver(out, baseline):
             save()
             print(f'{label}: export {result["export_seconds"]:.4f}s; RSS {result["rss_bytes"]:,} bytes', flush=True)
 
-        report.update(evaluate(report['calibration'], report['pairs']))
-        report['footprint_memory'] = evaluate(report['calibration'], report['pairs'], memory='footprint')
+        report.update(evaluate(report['calibration'], report['pairs'], memory=GATE_MEMORY))
+        report['reference_memory'] = evaluate(report['calibration'], report['pairs'], memory=REFERENCE_MEMORY)
         report['status'] = 'failed' if report['failed'] else 'passed'
     except (Exception, KeyboardInterrupt, SystemExit) as error:
         report.update(status='failed', error=f'{type(error).__name__}: {error}')

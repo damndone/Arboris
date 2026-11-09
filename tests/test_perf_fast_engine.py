@@ -56,7 +56,7 @@ def report():
     identity = {'sources': {'backend/a.py': 'a' * 64}, 'native_build': build}
     def run(label, engine):
         return {'label': label, 'estimation_engine': engine, 'status': 'completed', 'returncode': 0,
-                'seconds': 10. if engine == 'reference' else 5., 'rss_bytes': 100., 'run_bytes': 100.,
+                'seconds': 10. if engine == 'reference' else 5., 'rss_bytes': 100., 'footprint_bytes': 90., 'run_bytes': 100.,
                 'acceptance_signature': signature(), 'disk_free_bytes_before': 6_000_000_000,
                 'host_monitor': {'samples': 3, 'overlap': [], 'errors': [], 'max_gap_seconds': .1,
                                  'covers_worker': True, 'raw_evidence_verified': True}, 'source_identity_before': identity,
@@ -66,7 +66,7 @@ def report():
                 'runtime_engine_selection': {'requested': 'fast', 'used': 'arboris-engine',
                                              'build': dict(build)} if engine == 'fast' else None,
                 'requested_delivery': {'status': 'completed', 'seconds': 12. if engine == 'reference' else 7.,
-                                       'rss_bytes': 120., 'run_bytes': 150., 'figure_count': 1,
+                                       'rss_bytes': 120., 'footprint_bytes': 110., 'run_bytes': 150., 'figure_count': 1,
                                        'figure_artifact_ids': ['figure_residual'],
                                        'requirements': 'same requested figures'}}
     return {'source_identity': identity, 'input_sha256': 'c' * 64, 'input_manifest_sha256': 'd' * 64,
@@ -125,7 +125,7 @@ def test_missing_fields_and_zero_resources_do_not_silently_pass(perf):
         elif change == 'missing_signature':
             del run['acceptance_signature']
         else:
-            run[{'zero_time': 'seconds', 'zero_rss': 'rss_bytes', 'zero_disk': 'run_bytes'}[change]] = 0
+            run[{'zero_time': 'seconds', 'zero_rss': 'footprint_bytes', 'zero_disk': 'run_bytes'}[change]] = 0
         assert not evaluate(perf, evidence)['passed'], change
 
 
@@ -137,7 +137,7 @@ def test_each_engine_repeats_its_own_bits_including_calibrations(perf, lane, ind
     assert not evaluate(perf, evidence)['passed']
 
 
-@pytest.mark.parametrize('metric', ['seconds', 'rss_bytes', 'run_bytes'])
+@pytest.mark.parametrize('metric', ['seconds', 'footprint_bytes', 'run_bytes'])
 def test_resource_regression_fails_and_each_lane_noise_is_gated(perf, metric):
     evidence = report()
     for pair in evidence['pairs']:
@@ -419,7 +419,7 @@ def test_worker_signature_reads_persisted_covariance_diagnostics_and_sample(perf
     assert perf.decoded(result)['coefficient_inference']['x']['statistic'] == 0.
 
 
-@pytest.mark.parametrize('metric', ['seconds', 'rss_bytes', 'run_bytes'])
+@pytest.mark.parametrize('metric', ['seconds', 'footprint_bytes', 'run_bytes'])
 def test_requested_delivery_has_its_own_resource_budget(perf, metric):
     evidence = report()
     for pair in evidence['pairs']:

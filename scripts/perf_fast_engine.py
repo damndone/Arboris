@@ -26,7 +26,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from perf_1m import MEMORY_METRICS, baseline_noise, product_sources, source_digest, source_identity, validate_family_manifest  # noqa: E402
+from perf_1m import GATE_MEMORY, MEMORY_METRICS, REFERENCE_MEMORY, baseline_noise, product_sources, source_digest, source_identity, validate_family_manifest  # noqa: E402
 from perf_evidence import MIN_FREE_BYTES, finalize_active, require_space, retain_worker_logs  # noqa: E402
 from perf_host import HOST_MAX_GAP_SECONDS, other_heavy_runs, monitored_worker, wait_until_idle  # noqa: E402
 from workbench.estimation_engine import (  # noqa: E402
@@ -324,7 +324,7 @@ def has_verified_host(run):
             and monitor.get("overlap") == [] and monitor.get("errors") == [])
 
 
-def evaluate_report(report, memory="rss"):
+def evaluate_report(report, memory=GATE_MEMORY):
     failures, numerical = [], []
     calibration, pairs = report.get("calibration", []), report.get("pairs", [])
     complete_pairs = sum(set(pair) == {"reference", "fast"} for pair in pairs)
@@ -516,8 +516,8 @@ def main() -> int:
                     report["pairs"].append(pair)
                 pair[engine] = run
                 save_observation(run)
-        report["summary"] = evaluate_report(report)
-        report["footprint_memory"] = evaluate_report(report, memory="footprint")
+        report["summary"] = evaluate_report(report, memory=GATE_MEMORY)
+        report["reference_memory"] = evaluate_report(report, memory=REFERENCE_MEMORY)
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError, SystemExit) as exc:
         report["summary"] = {"passed": False, "failures": [f"measurement_aborted: {type(exc).__name__}: {exc}"]}
     save()

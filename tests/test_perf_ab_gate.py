@@ -27,10 +27,10 @@ def observations():
     signature['statistical_tests'] = statistical_payloads()
     def row(lane, label):
         return {'label': label, 'status': 'completed', 'returncode': 0, 'host_monitor': {'valid': True},
-                'seconds': 5. if lane == 'A' else 4., 'rss_bytes': 100., 'run_bytes': 100.,
+                'seconds': 5. if lane == 'A' else 4., 'rss_bytes': 100., 'footprint_bytes': 90., 'run_bytes': 100.,
                 'numeric_signature': copy.deepcopy(signature), 'tracemalloc_peak_bytes': 20.,
                 'requested_delivery': {'status': 'completed', 'seconds': 6. if lane == 'A' else 5.,
-                                       'rss_bytes': 110., 'run_bytes': 120., 'figure_count': 1,
+                                       'rss_bytes': 110., 'footprint_bytes': 95., 'run_bytes': 120., 'figure_count': 1,
                                        'figure_artifact_ids': ['figure']}}
     return [row('A', f'A0_{i}') for i in range(5)], {key: [row(key, f'{key}{i}') for i in range(5)] for key in 'AB'}
 
@@ -40,11 +40,11 @@ def test_complete_report_checks_every_lane_and_delivery_clock(lane):
     result = lane.evaluate_ab_case('ols', calibration, records)
     assert result['failed'] == []
     assert set(result['noise']) == {'calibration', 'baseline_pairs', 'all_baseline', 'candidate'}
-    assert set(result['medians']['A']) == {'seconds', 'rss_bytes', 'run_bytes', 'delivery_seconds', 'delivery_rss_bytes', 'delivery_run_bytes'}
+    assert set(result['medians']['A']) == {'seconds', 'footprint_bytes', 'run_bytes', 'delivery_seconds', 'delivery_footprint_bytes', 'delivery_run_bytes'}
     assert result['absolute_seconds_cap'] == 8.
 
 
-@pytest.mark.parametrize('metric', ['seconds', 'rss_bytes', 'run_bytes', 'delivery_seconds', 'delivery_rss_bytes', 'delivery_run_bytes'])
+@pytest.mark.parametrize('metric', ['seconds', 'footprint_bytes', 'run_bytes', 'delivery_seconds', 'delivery_footprint_bytes', 'delivery_run_bytes'])
 def test_candidate_noise_is_a_failure_for_each_metric(lane, metric):
     calibration, records = observations()
     if metric.startswith('delivery_'):
@@ -57,7 +57,7 @@ def test_candidate_noise_is_a_failure_for_each_metric(lane, metric):
 @pytest.mark.parametrize('value', [0, -1, None, float('nan'), float('inf')])
 def test_invalid_metrics_never_produce_an_accepted_median(lane, value):
     calibration, records = observations()
-    records['B'][0]['rss_bytes'] = value
+    records['B'][0]['footprint_bytes'] = value
     assert lane.evaluate_ab_case('ols', calibration, records)['failed']
 
 
@@ -76,7 +76,7 @@ def test_incomplete_signature_and_hidden_nan_are_not_repeated_agreement(lane):
 
 def test_tracing_never_replaces_unstable_resident_memory(lane):
     calibration, records = observations()
-    records['B'][0]['rss_bytes'] = 300.
+    records['B'][0]['footprint_bytes'] = 300.
     assert lane.evaluate_ab_case('ols', calibration, records, trace_memory=True)['failed']
 
 
@@ -379,8 +379,8 @@ def test_baseline_git_state_is_refrozen_after_worker(ab_protocol, monkeypatch):
 def test_both_readiness_clocks_and_resource_ratios_are_explicit(lane):
     calibration, records = observations()
     result = lane.evaluate_ab_case('ols', calibration, records)
-    assert result['ratios'] == {'seconds':.8, 'rss_bytes':1., 'run_bytes':1.,
-                                'delivery_seconds':5./6., 'delivery_rss_bytes':1., 'delivery_run_bytes':1.}
+    assert result['ratios'] == {'seconds':.8, 'footprint_bytes':1., 'run_bytes':1.,
+                                'delivery_seconds':5./6., 'delivery_footprint_bytes':1., 'delivery_run_bytes':1.}
 
 
 STAT_FILES = ('anova.json', 'chi_square.json', 'correlations.json', 'evidence.json',

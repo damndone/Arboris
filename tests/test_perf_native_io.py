@@ -22,13 +22,13 @@ def export_gate():
         (None, []),
         ("json", ["content:json"]),
         ("dta", ["content:dta"]),
-        ("rss", ["resource:rss_bytes"]),
+        ("footprint", ["resource:footprint_bytes"]),
         ("noise", ["noise:calibration"]),
     ],
 )
 def test_export_gate_evaluates_every_sample(export_gate, change, expected):
     sample = dict.fromkeys(
-        ("seconds", "export_seconds", "json_seconds", "csv_seconds", "dta_seconds", "rss_bytes", "run_bytes"),
+        ("seconds", "export_seconds", "json_seconds", "csv_seconds", "dta_seconds", "rss_bytes", "footprint_bytes", "run_bytes"),
         100,
     )
     sample.update(
@@ -44,9 +44,9 @@ def test_export_gate_evaluates_every_sample(export_gate, change, expected):
         candidate[4]["downloads"]["json"]["sha256"] = "different scientific result"
     elif change == "dta":
         baseline[0]["downloads"]["dta"]["without_header_timestamp_sha256"] = "different data"
-    elif change == "rss":
+    elif change == "footprint":
         for row in candidate:
-            row["rss_bytes"] = 106
+            row["footprint_bytes"] = 106
     elif change == "noise":
         calibration[0]["dta_seconds"] = 200
 

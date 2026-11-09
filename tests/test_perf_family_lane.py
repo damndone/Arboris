@@ -271,7 +271,7 @@ def _exercise_trace_lane(lane, tmp_path, monkeypatch, candidate_seconds, expecte
         (run/'model_results').mkdir(parents=True)
         (run/'model_results/panel_ols_1.json').write_text('{"coefficients":{"x":{"estimate":1.0,"std_error":0.5}}}')
         rss = 1000 if rss_jump and len(calls) == 6 else 100
-        metrics = dict(status='completed', seconds=candidate_seconds if candidate else baseline_seconds, rss_bytes=rss, ru_maxrss=rss,
+        metrics = dict(status='completed', seconds=candidate_seconds if candidate else baseline_seconds, rss_bytes=rss, footprint_bytes=rss, ru_maxrss=rss,
                        run_bytes=1, tracemalloc_peak_bytes=10, input_sha256=manifest['sha256'],
                        run_root=str(run), numeric_signature={'nobs':40, 'coefficients':{'x':{'estimate':{'binary64':'0x1p0'}, 'std_error':{'binary64':'0x1p-1'}, 'p_value':.05, 'ci_lower':.1, 'ci_upper':1.9}},
                            'inference_kernel':{'param_names':['x'], 'params':[1.], 'vcov':[[.25]], 'vcov_param_names':['x'],
@@ -280,7 +280,7 @@ def _exercise_trace_lane(lane, tmp_path, monkeypatch, candidate_seconds, expecte
                            'estimation_sample_fingerprint':None, 'weights':'none', 'interfaces':['coef_vcov'], 'unavailable':{}},
                            'statistical_tests':{name:{'results':[{'statistic':1., 'p_value':.1}]} for name in lane.STATISTICAL_FILES}},
                        requested_delivery={'status':'completed', 'seconds':candidate_seconds if candidate else baseline_seconds,
-                                           'rss_bytes':rss, 'run_bytes':1, 'figure_count':1, 'figure_artifact_ids':['figure']})
+                                           'rss_bytes':rss, 'footprint_bytes':rss, 'run_bytes':1, 'figure_count':1, 'figure_artifact_ids':['figure']})
         (destination / 'metrics.json').write_text(json.dumps(metrics))
         return 0, 'worker stdout', '', {'valid': True}
     monkeypatch.setattr(lane, 'monitored_worker', worker)
@@ -306,7 +306,7 @@ def _exercise_trace_lane(lane, tmp_path, monkeypatch, candidate_seconds, expecte
         assert 'native_workspace_unaccounted' in report['cases'][case]['failed']
         assert report['cases'][case]['memory_metric'] == 'unaccepted_native_workspace'
         assert report['cases'][case]['medians']['B']['tracemalloc_peak_bytes'] == 10
-    keys = {'rss_bytes', 'run_bytes', 'delivery_rss_bytes', 'delivery_run_bytes'}
+    keys = {'footprint_bytes', 'run_bytes', 'delivery_footprint_bytes', 'delivery_run_bytes'}
     keys.update({'tracemalloc_peak_bytes'} if traced else {'seconds', 'delivery_seconds'})
     assert set(report['cases'][case]['budgets']) == keys
     if case == 'ols' and not traced:
