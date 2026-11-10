@@ -493,6 +493,16 @@ class OrchestrationTools:
                     root = getattr(self.context_provider, "project_root", self.repository.root.parent)
                     given = completion["source"]
                     receipt = source_receipt(root, {"run_id": given["run_id"], "artifact_id": given["artifact_id"]})
+                    if receipt is None and str(given["artifact_id"]).startswith("stage:"):
+                        # A dataset node names its registered payload exactly (the graph owns the
+                        # reference); "stage:cleaned" was refused and resent twice on 2026-11-08.
+                        from ..data_operations.casts import dataset_node_artifact_id
+                        resolved = dataset_node_artifact_id(root, given["run_id"], given["artifact_id"])
+                        receipt = source_receipt(root, {"run_id": given["run_id"], "artifact_id": resolved}) if resolved else None
+                        if receipt is not None:
+                            from .tools import tool_note
+                            tool_note(f"completion.source named the dataset node {given['artifact_id']}; it is bound "
+                                      f"to that node's registered dataset artifact_id {resolved}.")
                     if receipt is None:
                         raise plan_module.PlanError(
                             f"completion source {given['run_id']}/{given['artifact_id']} is not a registered dataset; "

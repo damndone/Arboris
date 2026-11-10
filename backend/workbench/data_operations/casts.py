@@ -104,6 +104,49 @@ def resolve_data_column_cast_context(
     return context
 
 
+def _node_artifact(records: list[dict[str, Any]], node: Any, node_id: str) -> dict[str, Any]:
+    """The registered artifact a dataset node's payload is: by its payload path, or the one raw snapshot."""
+
+    if node.payload_ref:
+        try:
+            return next(item for item in records if item.get("path") == node.payload_ref)
+        except StopIteration as exc:
+            raise DataColumnCastValidationError("source node artifact was not found") from exc
+    if node_id in {"stage:raw", "stage:source"}:
+        raw_artifacts = [
+            item
+            for item in records
+            if item.get("artifact_type") == "raw_data"
+            and str(item.get("path") or "").startswith("raw_snapshot/")
+        ]
+        if len(raw_artifacts) != 1:
+            raise DataColumnCastValidationError(
+                "raw source node does not resolve to exactly one raw artifact"
+            )
+        return raw_artifacts[0]
+    raise DataColumnCastValidationError("source dataset node has no materialized artifact")
+
+
+def dataset_node_artifact_id(project_root: Path | str, run_id: str, node_id: str) -> str | None:
+    """The artifact id of a dataset node's registered payload, without reading the data; None if none."""
+
+    runs_root = Path(project_root).expanduser().resolve() / "runs"
+    run_root = (runs_root / run_id).resolve()
+    if not run_root.is_relative_to(runs_root) or not run_root.is_dir():
+        return None
+    from ..graph_store import GraphStore
+
+    try:
+        node = GraphStore(runs_root).read(run_id).nodes[node_id]
+        if node.kind != NodeKind.DATASET_STAGE:
+            return None
+        artifact = _node_artifact(read_json(run_root / "artifacts_index.json").get("artifacts", []), node, node_id)
+    except (KeyError, OSError, ValueError, DataColumnCastValidationError):
+        return None
+    artifact_id = artifact.get("artifact_id")
+    return artifact_id if isinstance(artifact_id, str) and artifact_id else None
+
+
 def _resolve_data_column_cast_source(
     project_root: Path | str,
     *,
@@ -138,28 +181,7 @@ def _resolve_data_column_cast_source(
     if node.kind != NodeKind.DATASET_STAGE:
         raise DataColumnCastValidationError("source node must be a dataset_stage node")
     index = read_json(run_root / "artifacts_index.json")
-    records = index.get("artifacts", [])
-    if node.payload_ref:
-        try:
-            artifact = next(
-                item for item in records if item.get("path") == node.payload_ref
-            )
-        except StopIteration as exc:
-            raise DataColumnCastValidationError("source node artifact was not found") from exc
-    elif source_node_id in {"stage:raw", "stage:source"}:
-        raw_artifacts = [
-            item
-            for item in records
-            if item.get("artifact_type") == "raw_data"
-            and str(item.get("path") or "").startswith("raw_snapshot/")
-        ]
-        if len(raw_artifacts) != 1:
-            raise DataColumnCastValidationError(
-                "raw source node does not resolve to exactly one raw artifact"
-            )
-        artifact = raw_artifacts[0]
-    else:
-        raise DataColumnCastValidationError("source dataset node has no materialized artifact")
+    artifact = _node_artifact(index.get("artifacts", []), node, source_node_id)
 
     relative = artifact.get("path")
     if not isinstance(relative, str) or not relative:
