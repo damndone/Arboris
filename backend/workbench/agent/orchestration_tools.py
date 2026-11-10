@@ -506,8 +506,15 @@ class OrchestrationTools:
                     arguments = {**arguments, "completion": completion}
                 known_operations = self.known_plan_operations()
                 def revise(previous):
-                    steps = plan_module.parse_steps(arguments.get("steps"), known_operations,
-                        previous_steps=previous.steps if previous else ())
+                    if "steps" not in arguments and previous is not None:
+                        # Omitted steps are kept, as an omitted question or criteria are: an update
+                        # that sent only its completion was refused and resent whole (2026-11-08).
+                        steps = previous.steps
+                    elif "steps" not in arguments:
+                        raise plan_module.PlanError("steps are required for a new plan")
+                    else:
+                        steps = plan_module.parse_steps(arguments.get("steps"), known_operations,
+                            previous_steps=previous.steps if previous else ())
                     if 'completion_evidence' in arguments:
                         effective_completion = completion if completion is not None else previous.completion if previous else None
                         root = getattr(self.context_provider, 'project_root', self.repository.root.parent)

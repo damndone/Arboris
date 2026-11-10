@@ -32,9 +32,8 @@ def _run_schema(operation_schema):
 
 _UPDATE_PLAN_SCHEMA: dict[str, Any] = {
     "type": "object",
-    # The question is required for a first plan (the server refuses a plan
-    # without one); later updates may leave question and criteria out to keep them.
-    "required": ["steps"],
+    # A first plan needs its question and steps (the server refuses one without them);
+    # later updates may leave question, criteria and steps out to keep them.
     "properties": {
         "question": {"type": "string"},
         "completion": AGENT_CONTRACT_SCHEMA,
