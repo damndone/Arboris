@@ -63,3 +63,29 @@ def test_the_declared_builtin_parameters_are_the_factory_s(model_type):
     assert type(scaler).__name__ == declared["scaler"] and type(estimator).__name__ == declared["estimator"]
     params = estimator.get_params()
     assert all(params[key] == value for key, value in declared.items() if key not in {"estimator", "scaler"})
+
+
+def _ridge_factory(alpha):
+    from sklearn.linear_model import Ridge
+
+    def factory():
+        return Ridge(alpha=alpha)
+    return factory
+
+
+def test_one_caller_factory_name_with_other_parameters_is_another_identity(tmp_path):
+    pytest.importorskip("sklearn")
+    weak = _identity(_run(tmp_path, "weak", estimator_factory=_ridge_factory(0.1)))
+    strong = _identity(_run(tmp_path, "strong", estimator_factory=_ridge_factory(100.0)))
+    again = _identity(_run(tmp_path, "again", estimator_factory=_ridge_factory(0.1)))
+    assert weak[0] != strong[0] and weak == again
+
+
+def test_an_estimator_without_get_params_is_identified_by_its_state():
+    class Shrink:
+        def __init__(self, factor):
+            self.factor = factor
+
+    identity = prediction._built_estimator_identity
+    assert identity(Shrink(0.5)) == identity(Shrink(0.5)) != identity(Shrink(0.9))
+    assert identity(Shrink(object())) != identity(Shrink(object()))  # an address in the state: never reused

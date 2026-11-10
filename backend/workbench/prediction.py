@@ -468,9 +468,7 @@ def _prediction_specification(*, y: str, x: list[str], model_type: str, random_s
         estimator = {"source": "v186_builtin", "model_type": model_type,
                      "parameters": _V186_ESTIMATOR_PARAMETERS.get(model_type), "random_seed": random_seed}
     else:
-        estimator = {"source": "caller_factory",
-                     "factory": f"{getattr(estimator_factory, '__module__', '')}."
-                                f"{getattr(estimator_factory, '__qualname__', type(estimator_factory).__qualname__)}"}
+        estimator = {"source": "caller_factory", **_built_estimator_identity(estimator_factory())}
     return {
         "target": y,
         "features": list(x),
@@ -479,6 +477,22 @@ def _prediction_specification(*, y: str, x: list[str], model_type: str, random_s
                        "max_missing_rate": imputation_max_missing_rate},
         "control_seed": random_seed,
     }
+
+
+def _built_estimator_identity(estimator: Any) -> dict[str, Any]:
+    """Type and every parameter of a caller's estimator; one factory name can build many models.
+
+    Without ``get_params`` the instance's attributes stand in (its repr if it has none). A value
+    whose repr holds a memory address never matches again, so that model is recomputed, not reused.
+    """
+    kind = f"{type(estimator).__module__}.{type(estimator).__qualname__}"
+    get_params = getattr(estimator, "get_params", None)
+    if get_params is None:
+        state = getattr(estimator, "__dict__", None)
+        if state is None:
+            return {"type": kind, "repr": repr(estimator)}
+        return {"type": kind, "state": {name: repr(value) for name, value in sorted(state.items())}}
+    return {"type": kind, "parameters": {name: repr(value) for name, value in sorted(get_params(deep=True).items())}}
 
 
 def _make_v186_estimator_factory(model_type: str, random_seed: int) -> Callable[[], Any]:
