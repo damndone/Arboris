@@ -102,6 +102,9 @@ def outcome_extras(project_root: Path, session_id: str, record: Any) -> dict[str
     from .delivery import delivery_check, delivery_digest
 
     extras: dict[str, Any] = {}
+    head = _conversation_head(project_root, getattr(record, "chain_id", None))
+    if head:
+        extras["conversation_head_run_id"] = head
     if record.status == "completed":
         try:
             results = NodeOperationContextProvider(project_root).executed_workflow_results(record)
@@ -142,6 +145,28 @@ def outcome_extras(project_root: Path, session_id: str, record: Any) -> dict[str
     return extras
 
 
+def _conversation_head(project_root: Path, chain_id: str | None) -> str | None:
+    if not chain_id:
+        return None
+    from .chains import ChainStore
+    try:
+        head = ChainStore(Path(project_root) / "workbench", create=False).get(chain_id).get("active_head_run_id")
+    except (KeyError, OSError, ValueError):
+        return None
+    return head if isinstance(head, str) and head else None
+
+
+def _using_the_refit(run_id: str, head: str, nodes: list[str]) -> str:
+    """The exact fields that use a refit's model. In the 2026-11-08 NVIDIA positions the Agent
+    moved the target and head to the produced run, left out model_run_id, or wrote model_ref as an
+    object: three refused proposals before one ran."""
+    named = " or ".join(f"\"{node}\"" for node in nodes[:4])
+    return (f"The conversation's head stays run {head}. In later proposals keep target.run_id and "
+            f"preconditions.active_head_run_id at {head}; to use this run's model in a step, set its spec "
+            f"model_ref to the model node ({named}, a string) and model_run_id to \"{run_id}\". "
+            f"To read it, pass {run_id} in run_ids.")
+
+
 def outcome_text(facts: Mapping[str, Any]) -> str:
     """The message the Agent reads on its next turn."""
 
@@ -161,6 +186,9 @@ def outcome_text(facts: Mapping[str, Any]) -> str:
         return "\n".join(lines)
     if run_id:
         lines.append(f"It produced run {run_id}, a new version in the lineage; the run the conversation started from is unchanged.")
+        head = facts.get("conversation_head_run_id")
+        if head and head != run_id and facts.get("model_nodes"):
+            lines.append(_using_the_refit(run_id, head, list(facts["model_nodes"])))
         for node, info in (facts.get("model_nodes") or {}).items():
             covariance = info.get("covariance")
             estimator = info.get("covariance_estimator")

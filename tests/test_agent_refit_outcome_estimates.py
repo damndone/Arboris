@@ -49,3 +49,26 @@ def test_a_run_without_a_model_gets_no_estimates(tmp_path):
     root = tmp_path / "project"
     (root / "runs" / "run-a").mkdir(parents=True)
     assert "model_estimates" not in operation_outcome.outcome_extras(root, "s", _record())
+
+
+def test_the_refit_message_names_the_head_and_the_fields_that_use_the_new_model(tmp_path):
+    from workbench.agent.chains import ChainStore
+
+    root = tmp_path / "project"
+    _write_project_run(root)
+    ChainStore(root / "workbench").create_root(chain_id="chain-a", run_family_id="family",
+                                               active_head_run_id="run-head", agent_session_id="s")
+    record = _record()
+    record.chain_id = "chain-a"
+    text = operation_outcome.outcome_text({**operation_outcome.outcome(root, RECORD),
+                                           **operation_outcome.outcome_extras(root, "s", record)})
+    assert "The conversation's head stays run run-head" in text
+    assert 'model_ref to the model node ("model:ols_1", a string) and model_run_id to "run-a"' in text
+
+
+def test_without_a_known_head_nothing_is_guessed(tmp_path):
+    root = tmp_path / "project"
+    _write_project_run(root)
+    text = operation_outcome.outcome_text({**operation_outcome.outcome(root, RECORD),
+                                           **operation_outcome.outcome_extras(root, "s", _record())})
+    assert "head stays" not in text
