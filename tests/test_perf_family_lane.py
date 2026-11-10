@@ -7,6 +7,14 @@ from types import SimpleNamespace
 import pytest
 
 
+def _stub_evidence(module, monkeypatch, end_tree='tree-0'):
+    """Fixture repositories are not Git checkouts; the evidence key has its own tests
+    (tests/test_evidence_identity.py). ``end_tree`` is the candidate tree after the run."""
+    monkeypatch.setattr(module, 'evidence_key', lambda repo, **kwargs: {
+        'scope': kwargs['scope'], 'thresholds': kwargs.get('thresholds'), 'source_tree': {'sha256': 'tree-0'}})
+    monkeypatch.setattr(module, 'source_tree', lambda repo, *args: {'sha256': end_tree})
+
+
 @pytest.fixture
 def lane(monkeypatch):
     import shutil
@@ -17,6 +25,7 @@ def lane(monkeypatch):
     spec = importlib.util.spec_from_file_location('perf_lane', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    _stub_evidence(module, monkeypatch)
     return module
 
 
@@ -214,7 +223,8 @@ def test_trace_memory_noise_does_not_claim_native_rss_is_stable(lane):
 
 
 def _exercise_trace_lane(lane, tmp_path, monkeypatch, candidate_seconds, expected_exit,
-                         baseline_seconds, traced, rss_jump, case, comparison, native_lane=None):
+                         baseline_seconds, traced, rss_jump, case, comparison, native_lane=None,
+                         end_tree='tree-0'):
     import shutil
     import subprocess
     # Protocol unit test: mock the machine resource boundary along with the
@@ -284,6 +294,7 @@ def _exercise_trace_lane(lane, tmp_path, monkeypatch, candidate_seconds, expecte
         (destination / 'metrics.json').write_text(json.dumps(metrics))
         return 0, 'worker stdout', '', {'valid': True}
     monkeypatch.setattr(lane, 'monitored_worker', worker)
+    _stub_evidence(lane, monkeypatch, end_tree)
     out = tmp_path / 'measured'
     command = ['--ab', '--baseline-repo', str(baseline), '--out', str(out),
                '--inputs', str(tmp_path/'inputs'), '--cases', case]
@@ -294,6 +305,7 @@ def _exercise_trace_lane(lane, tmp_path, monkeypatch, candidate_seconds, expecte
     # Traced time is diagnostic; only the uninstrumented lane certifies time.
     unaccounted = bool(native_lane and traced and rss_jump)
     expected = int(rss_jump) if traced else (1 if rss_jump or case == 'ols' else expected_exit)
+    expected = 1 if end_tree != 'tree-0' else expected
     assert lane.ab_main(command) == expected
     assert calls == ['A']*5+list('ABBAABBAAB')
     assert not (out/'active').exists()
@@ -407,3 +419,14 @@ def test_default_worker_does_not_replace_product_io_or_stage_functions(lane, tmp
         return {'status':'completed','run_id':'r1'}
     monkeypatch.setattr(lane, 'run_workflow', workflow)
     assert lane.family_run('panel', tmp_path/'active', manifest=manifest) == 0
+
+
+def test_a_candidate_tree_changed_during_the_ab_run_fails_it(lane, tmp_path, monkeypatch):
+    """2026-11-06 risk review, finding 11: the verdict is bound to the tree that was measured."""
+    _exercise_trace_lane(lane, tmp_path, monkeypatch, 10.0, 0, 10.0, False, False, 'panel', 'v190',
+                         end_tree='tree-edited')
+    report = json.loads((tmp_path / 'measured' / 'ab-results.json').read_text())
+    assert 'evidence:source_tree_changed_during_run' in report['failed']
+    assert report['thresholds']['version'] == 2 and report['thresholds']['memory_metric'] == 'footprint'
+    assert set(report['evidence_key']) == {'baseline', 'candidate'}
+    assert report['evidence_key']['candidate']['thresholds'] == report['thresholds']

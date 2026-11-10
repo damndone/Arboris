@@ -33,7 +33,8 @@ DRIVER = Path(__file__).resolve()
 ROOT = DRIVER.parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 
-from perf_1m import (AB_ORDER, GATE_MEMORY, MEMORY_METRICS, REFERENCE_MEMORY, baseline_noise, baseline_source_state, build_identity,
+from evidence_identity import evidence_key, source_tree
+from perf_1m import (AB_ORDER, GATE_MEMORY, MEMORY_METRICS, REFERENCE_MEMORY, THRESHOLDS, baseline_noise, baseline_source_state, build_identity,
                      family_kwargs, noise_accepted, product_sources, registered_source,
                      source_identity, validate_family_manifest)
 from perf_evidence import (BASELINE, MIN_FREE_BYTES, append_record, archive_verified,
@@ -47,6 +48,9 @@ FORMATS = ('json', 'csv', 'dta')
 METRICS = ('seconds', 'export_seconds', 'json_seconds', 'csv_seconds', 'dta_seconds', 'rss_bytes', 'run_bytes')
 RATIO_LIMIT = 1.05
 TIMEOUT_SECONDS = 120
+# The shared A/B rules plus this driver's own; part of the evidence key.
+NATIVE_IO_THRESHOLDS = {**THRESHOLDS, 'driver': 'perf_native_io', 'resource_ratio_limit': RATIO_LIMIT,
+                        'worker_timeout_seconds': TIMEOUT_SECONDS}
 ACTIVE_SPACE_RESERVE = 1_000_000_000
 DOWNLOAD_ARTIFACT_TYPE = {'json': 'model_result', 'csv': 'data_export', 'dta': 'data_export'}
 DTA_WRITER_REFERENCE = 'https://github.com/WizardMac/ReadStat/blob/master/src/stata/readstat_dta_write.c'
@@ -338,7 +342,11 @@ def driver(out, baseline):
                       model_json_policy='exact response SHA-256 across all samples, including scientific fields',
                       csv_policy='exact response SHA-256 equal to the registered input CSV',
                       dta_policy='only the 17-byte ReadStat release-118 header write timestamp is masked; all other bytes exact',
-                      dta_writer_reference=DTA_WRITER_REFERENCE)
+                      dta_writer_reference=DTA_WRITER_REFERENCE, thresholds=NATIVE_IO_THRESHOLDS,
+                      evidence_key={lane: evidence_key(repo, python=sys.executable, scope=f'perf:native-io:{lane}',
+                                                       inputs={'manifest_sha256': manifest_sha, 'source_sha256': payload['sha256']},
+                                                       thresholds=NATIVE_IO_THRESHOLDS)
+                                    for lane, repo in repos.items()})
         save()
 
         def check_frozen():
@@ -402,6 +410,8 @@ def driver(out, baseline):
 
         report.update(evaluate(report['calibration'], report['pairs'], memory=GATE_MEMORY))
         report['reference_memory'] = evaluate(report['calibration'], report['pairs'], memory=REFERENCE_MEMORY)
+        if source_tree(ROOT)['sha256'] != report['evidence_key']['B']['source_tree']['sha256']:
+            report['failed'].append('evidence:source_tree_changed_during_run')
         report['status'] = 'failed' if report['failed'] else 'passed'
     except (Exception, KeyboardInterrupt, SystemExit) as error:
         report.update(status='failed', error=f'{type(error).__name__}: {error}')

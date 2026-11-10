@@ -421,7 +421,10 @@ stage_number=0
 finish_gate() {
   local status=$?
   trap - EXIT
-  python3 "$METRICS_HELPER" finish "$GATE_ARTIFACT_DIR" "$status" || status=1
+  # The evidence key reads the test interpreter's environment; a gate that never
+  # resolved one (docs-only quick mode) records its identity as incomplete.
+  resolve_pytest_python >/dev/null 2>&1 || true
+  python3 "$METRICS_HELPER" finish "$GATE_ARTIFACT_DIR" "$status" "${PYTHON:-}" || status=1
   printf '\nGate logs and timings: %s\n' "$GATE_ARTIFACT_DIR"
   exit "$status"
 }

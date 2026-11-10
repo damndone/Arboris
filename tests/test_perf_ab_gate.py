@@ -9,10 +9,13 @@ import pytest
 
 
 @pytest.fixture
-def lane():
+def lane(monkeypatch):
     spec = importlib.util.spec_from_file_location('perf_ab_gate', Path(__file__).parents[1] / 'scripts/perf_1m.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    # Fixture repositories are not Git checkouts; the evidence key has its own tests.
+    monkeypatch.setattr(module, 'evidence_key', lambda repo, **kwargs: {'source_tree': {'sha256': 'tree'}})
+    monkeypatch.setattr(module, 'source_tree', lambda repo, *args: {'sha256': 'tree'})
     return module
 
 

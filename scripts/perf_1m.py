@@ -24,6 +24,8 @@ import pandas as pd
 
 sys.path.insert(0, str(Path.cwd() / "backend"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from evidence_identity import evidence_key, source_tree  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from perf_evidence import MIN_FREE_BYTES, finalize_active, require_space, retain_worker_logs  # noqa: E402
 from perf_host import monitored_worker, require_idle  # noqa: E402
@@ -558,6 +560,10 @@ COMPARISON_METRICS = RESOURCE_METRICS + tuple('delivery_'+key for key in RESOURC
 # user's 2026-11-09 decision. rss: ru_maxrss, recorded and evaluated beside it as a reference.
 MEMORY_METRICS = {'rss': 'rss_bytes', 'footprint': 'footprint_bytes'}
 GATE_MEMORY, REFERENCE_MEMORY = 'footprint', 'rss'
+# Bump the version whenever a rule below changes; it is part of every A/B evidence key.
+# 1: ru_maxrss gate. 2: footprint gate, RSS reference (2026-11-09).
+THRESHOLDS = {'version': 2, 'memory_metric': GATE_MEMORY, 'reference_memory_metric': REFERENCE_MEMORY,
+              'resource_ratio_limit': 1.05, 'noise_limit': .05, 'calibration_runs': 5, 'pairs': 5}
 
 
 def resource_metrics(memory='rss'):
@@ -812,7 +818,12 @@ def ab_main(argv):
               'numeric_comparison_scope':'exact primary coefficient/SE/p/CI/fit, complete small persisted kernel and all published statistical_tests JSON fields; seven required packets, advanced evidence mandatory for ols/wide or when registered; only reviewed rank computation engine/reason text omitted; all 15 workers',
               'retention':'one_active_tree; durable_verified_JSONL_then_removal; one_archive_per_case_release',
               'minimum_free_bytes':MIN_FREE_BYTES, 'allow_low_space_this_run':args.allow_low_space_this_run,
-              'source_sha256':sources, 'native_build':builds, 'shared_source_sha256':shared_sources, 'cases':{}}
+              'source_sha256':sources, 'native_build':builds, 'shared_source_sha256':shared_sources, 'cases':{},
+              'thresholds': THRESHOLDS,
+              'evidence_key': {name: evidence_key(repo, python=sys.executable, scope=f'perf:1m-ab:{name}',
+                                                  test_selection={'cases': args.cases, 'trace_memory': args.trace_memory},
+                                                  thresholds=THRESHOLDS)
+                               for name, repo in repos.items()}}
     failed = []
     driver = Path(__file__).resolve()
     ledger = out/'measurements.jsonl'
@@ -914,6 +925,10 @@ def ab_main(argv):
                 case_report['memory_metric'] = 'unaccepted_native_workspace'
         save()
         failed.extend(f'{case}:{key}' for key in case_report['failed'])
+    if source_tree(candidate)['sha256'] != report['evidence_key']['candidate']['source_tree']['sha256']:
+        failed.append('evidence:source_tree_changed_during_run')
+    report['failed'] = failed
+    save()
     print(comparison_kind+': '+(('DEFAULT PATH MEMORY CHECKS PASS; traced time is diagnostic' if args.trace_memory else 'DEFAULT PATH CHECKS PASS') if not failed else 'FAIL '+', '.join(failed)),flush=True)
     return int(bool(failed))
 

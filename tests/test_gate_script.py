@@ -73,7 +73,8 @@ def _run_gate(
     (worktree / "scripts").mkdir(parents=True)
     (worktree / "frontend").mkdir()
     shutil.copy2(GATE_SCRIPT, worktree / "scripts" / "gate.sh")
-    shutil.copy2(GATE_SCRIPT.with_name("gate_metrics.py"), worktree / "scripts" / "gate_metrics.py")
+    for helper_name in ("gate_metrics.py", "evidence_identity.py"):
+        shutil.copy2(GATE_SCRIPT.with_name(helper_name), worktree / "scripts" / helper_name)
     helper = GATE_SCRIPT.with_name("gate_lock.py")
     if helper.exists():
         # Patch only this isolated fixture copy, never the production entrypoint.
