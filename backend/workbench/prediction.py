@@ -152,6 +152,11 @@ def run_prediction_model_v186(
         sample_spec,
         model_type=model_type,
         model_id=model_id,
+        specification=_prediction_specification(
+            y=y, x=x, model_type=model_type, random_seed=random_seed, estimator_factory=estimator_factory,
+            imputation_method=imputation_method, imputation_max_iter=imputation_max_iter,
+            imputation_max_missing_rate=imputation_max_missing_rate,
+        ),
     )
     identity_cache = PredictionIdentityCache(_prediction_project_root(run_root))
     cache_status = identity_cache.status(prediction_identity)
@@ -443,6 +448,36 @@ def _record_prediction_graph(
             "cas_ref": {"node_hash": result_hash, "artifact": f"evaluation_results/{model_id}.json"},
             "sample_spec_hash": sample_spec_identity,
         },
+    }
+
+
+#: The fixed parameters _make_v186_estimator_factory gives each built-in model type.
+_V186_ESTIMATOR_PARAMETERS = {
+    "prediction_lasso": {"estimator": "Lasso", "alpha": 1.0, "max_iter": 5000, "scaler": "StandardScaler"},
+    "prediction_ridge": {"estimator": "Ridge", "alpha": 1.0, "scaler": "StandardScaler"},
+    "prediction_random_forest": {"estimator": "RandomForestRegressor", "n_estimators": 100, "n_jobs": 1,
+                                 "scaler": "StandardScaler"},
+}
+
+
+def _prediction_specification(*, y: str, x: list[str], model_type: str, random_seed: int,
+                              estimator_factory: Callable[[], Any] | None, imputation_method: str | None,
+                              imputation_max_iter: int, imputation_max_missing_rate: float) -> dict[str, Any]:
+    """Everything besides data, sampling and split that changes what a prediction run computes."""
+    if estimator_factory is None:
+        estimator = {"source": "v186_builtin", "model_type": model_type,
+                     "parameters": _V186_ESTIMATOR_PARAMETERS.get(model_type), "random_seed": random_seed}
+    else:
+        estimator = {"source": "caller_factory",
+                     "factory": f"{getattr(estimator_factory, '__module__', '')}."
+                                f"{getattr(estimator_factory, '__qualname__', type(estimator_factory).__qualname__)}"}
+    return {
+        "target": y,
+        "features": list(x),
+        "estimator": estimator,
+        "imputation": {"method": imputation_method, "max_iter": imputation_max_iter,
+                       "max_missing_rate": imputation_max_missing_rate},
+        "control_seed": random_seed,
     }
 
 

@@ -1,0 +1,65 @@
+"""Any prediction setting that changes the computation changes the prediction identity.
+
+2026-11-06 risk review, finding 8: identity v1 held sample/split, model_type and model_id but not
+the target, the ordered features or the estimator settings. Three runs on one data set and split -
+features swapped, target swapped - gave different predictions under one prediction and run identity,
+the later two reporting prediction_hit=True.
+"""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from workbench import prediction
+from workbench.artifacts import initialize_artifact_index
+from workbench.prediction import run_prediction_model_v186
+
+
+def _frame() -> pd.DataFrame:
+    rng = np.random.default_rng(4)
+    frame = pd.DataFrame({"x": rng.normal(size=60), "z": rng.normal(size=60)})
+    frame["y"] = 2 * frame["x"] + rng.normal(size=60)
+    frame["y2"] = frame["z"] - frame["x"]
+    return frame
+
+
+def _run(tmp_path, name, **overrides):
+    options = dict(y="y", x=["x"], model_type="prediction_ridge", model_id="ridge-1", final_holdout_fraction=0.25,
+                   cv_folds=3, shuffle=False, random_seed=11, data_structure="iid")
+    options.update(overrides)
+    run_root = tmp_path / "project" / "runs" / name
+    run_root.mkdir(parents=True)
+    initialize_artifact_index(run_root)
+    return run_prediction_model_v186(_frame(), run_root, **options)
+
+
+def _identity(result) -> tuple[str, str]:
+    return result["prediction_identity_hash"], result["run_identity_hash"]
+
+
+@pytest.mark.parametrize("change", [
+    {"x": ["z"]}, {"y": "y2"}, {"x": ["x", "z"]}, {"x": ["z", "x"]}, {"model_type": "prediction_lasso"},
+    {"random_seed": 12}, {"imputation_method": "mice"},
+])
+def test_a_computational_change_changes_both_identities(tmp_path, change):
+    pytest.importorskip("sklearn")
+    base = _identity(_run(tmp_path, "base"))
+    changed = _identity(_run(tmp_path, "changed", **change))
+    assert changed[0] != base[0] and changed[1] != base[1]
+
+
+def test_the_same_specification_keeps_its_identity(tmp_path):
+    pytest.importorskip("sklearn")
+    assert _identity(_run(tmp_path, "a")) == _identity(_run(tmp_path, "b"))
+
+
+@pytest.mark.parametrize("model_type", sorted(prediction._V186_ESTIMATOR_PARAMETERS))
+def test_the_declared_builtin_parameters_are_the_factory_s(model_type):
+    pytest.importorskip("sklearn")
+    pipeline = prediction._make_v186_estimator_factory(model_type, 11)()
+    scaler, estimator = pipeline.steps[0][1], pipeline.steps[-1][1]
+    declared = prediction._V186_ESTIMATOR_PARAMETERS[model_type]
+    assert type(scaler).__name__ == declared["scaler"] and type(estimator).__name__ == declared["estimator"]
+    params = estimator.get_params()
+    assert all(params[key] == value for key, value in declared.items() if key not in {"estimator", "scaler"})
