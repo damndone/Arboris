@@ -29,13 +29,18 @@ struct Decref {
 using Owned = std::unique_ptr<PyObject, Decref>;
 
 // Text of a double, cached by bit pattern: data columns repeat values heavily.
+// The table is allocated on the first value, sized for the rows it can see, so a wide
+// table's non-float columns cost nothing (2026-11-06 risk review, finding 5: 4096 slots
+// per column made 1000 boolean columns take about 100 MB more than the reference writer).
 template <typename Format>
 class TextCache {
   public:
-    TextCache() : keys_(1 << 12), spans_(1 << 12), used_(1 << 12, 0) {}
+    TextCache() = default;
+    explicit TextCache(size_t rows) : rows_(rows) {}
 
     // Appends Format(value) to out; false (with a Python error set) on failure.
     bool append(double value, std::string& out) {
+        if (keys_.empty()) allocate();
         uint64_t bits;
         std::memcpy(&bits, &value, sizeof bits);
         size_t slot = mix(bits) & (keys_.size() - 1);
@@ -61,6 +66,15 @@ class TextCache {
 
   private:
     static constexpr size_t kLimit = 1 << 20;
+    static constexpr size_t kInitial = 1 << 12;
+    void allocate() {
+        size_t size = 16;
+        while (size < kInitial && (rows_ == 0 || size < 2 * rows_)) size <<= 1;
+        keys_.assign(size, 0);
+        spans_.assign(size, {});
+        used_.assign(size, 0);
+    }
+    size_t rows_ = 0;  // 0: unknown, start at kInitial
     static uint64_t mix(uint64_t x) {
         x ^= x >> 33;
         x *= 0xff51afd7ed558ccdULL;
@@ -719,7 +733,7 @@ PyObject* csv_rows(PyObject*, PyObject* args) {
         if (!text_argument(terminator_object, terminator)) return nullptr;
         Columns columns;
         if (!read_columns(specs, rows, columns, "fiubo")) return nullptr;
-        std::vector<ReprCache> reprs(columns.items.size());
+        std::vector<ReprCache> reprs(columns.items.size(), ReprCache(static_cast<size_t>(stop - start)));
         std::string out;
         std::string field;
         out.reserve(static_cast<size_t>(stop - start) * (columns.items.size() * 8 + terminator.size()));

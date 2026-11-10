@@ -34,6 +34,9 @@ from . import native_io
 _CSV_FORMAT = {"na_rep": "", "float_format": None, "date_format": None, "quoting": csv.QUOTE_MINIMAL, "decimal": "."}
 _PANDAS_CHUNK_CELLS = 100_000  # pandas.io.formats.csvs._DEFAULT_CHUNKSIZE_CELLS
 _DTA_CHUNK_ROWS = 65_536
+#: Rows per written .dta chunk also stay under this many bytes: 1,000 double columns at
+#: 65,536 rows were about 500 MiB per chunk (2026-11-06 risk review, finding 5).
+_DTA_CHUNK_BYTES = 64 * 2**20
 _DTA_RELEASES = {13: b"117", 14: b"118", 15: b"119"}
 _DTA_OPTIONS = frozenset({"version", "column_labels", "variable_value_labels"})
 _DTA_DOUBLE, _DTA_LONG = 65526, 65528
@@ -271,8 +274,9 @@ def write_dta(frame: pd.DataFrame, path: Path, options: dict[str, Any], pyreadst
     try:
         with path.open("wb") as stream:
             stream.write(header)
-            for start in range(0, rows, _DTA_CHUNK_ROWS):
-                stop = min(start + _DTA_CHUNK_ROWS, rows)
+            chunk = max(1, min(_DTA_CHUNK_ROWS, _DTA_CHUNK_BYTES // max(1, row_width)))
+            for start in range(0, rows, chunk):
+                stop = min(start + chunk, rows)
                 specs = [column.rows(start, stop) for column in columns]
                 stream.write(loaded.dta_rows(specs, 0, stop - start, stop - start))
             stream.write(raw[layout.data_end:])
