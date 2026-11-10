@@ -139,6 +139,9 @@ def main() -> int:
                         help="explicit task-only failure for partial-output SSE EOF without finish/DONE/usage; never retry")
     parser.add_argument("--allow-low-space-this-round", action="store_true",
                         help="explicit user-authorized storage exception; never releases financial stops")
+    parser.add_argument("--project-deny-policy", action="store_true",
+                        help="write the M5 project rule (deny external and high) into each project, as the M5 dev "
+                             "rounds' own run.py did; needed to replay those rounds faithfully")
     parser.add_argument("--replay-round", type=Path,
                         help="replay the answered model replies taped in this earlier round folder, task by task: "
                              "the current code judges the same calls, with no provider request")
@@ -479,7 +482,7 @@ def main() -> int:
                 record.update({"suite": args.suite, "scenario": task.scenario.id, "variant": task.variant, "seed": task.seed})
             try:
                 project = create_project(directory, "project")
-                if heldout is not None or formal is not None:
+                if heldout is not None or formal is not None or args.project_deny_policy:
                     permission_file = project.root / "workbench/agent-permissions.json"
                     permission_file.parent.mkdir(parents=True, exist_ok=True)
                     with permission_file.open("x", encoding="utf-8") as stream:
