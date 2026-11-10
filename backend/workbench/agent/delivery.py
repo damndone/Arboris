@@ -24,12 +24,16 @@ def review_plan_basis_sha256(*, question, criteria, completion):
     return sha256_canonical({'question': question, 'criteria': list(criteria), 'completion': completion})
 
 
-def delivery_check(project_root, plan, *, suggest=False, session_id=None):
-    return delivery_state(project_root, plan, suggest=suggest, session_id=session_id)[0]
+def delivery_check(project_root, plan, *, suggest=False, session_id=None, requirements=None):
+    return delivery_state(project_root, plan, suggest=suggest, session_id=session_id, requirements=requirements)[0]
 
 
-def delivery_state(project_root, plan, *, suggest=False, session_id=None):
-    """The check and its selected references share one bounded product cache."""
+def delivery_state(project_root, plan, *, suggest=False, session_id=None, requirements=None):
+    """The check and its selected references share one bounded product cache.
+
+    ``requirements`` are the server-bound task requirements when no plan is saved yet; a
+    saved plan carries its own.
+    """
     from .completion import _Products, derive_evidence, evaluate
     from .task_requirements import enforce
     from .plan_criteria import verify
@@ -64,13 +68,7 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None):
     ar_repair = next((step for step in result.get('repair_steps', [])
                       if step.get('reason') == 'ar_not_requested'), None)
     if 'completion_contract:select_playbooks_and_source' in result['missing']:
-        result['next_step'] = ('No completion contract was saved. Call update_plan with completion: select scope '
-            'and playbooks from the user request, and bind the registered dataset source. '
-            'When adding steps, omit status or use pending; only stored execution receipts can mark them done. '
-            'For work already executed, bind its verified completion_evidence; do not repeat it merely to create plan history. '
-            'A genuinely missing analysis may be proposed as a scientifically justified supported specification '
-            'through the original permissions and approval path; unavailable or unjustified work stays partial. '
-            'Check saved is true before checking completion again. Keep unverified evidence partial.')
+        result['next_step'] = _NO_CONTRACT_STEP
     elif NOT_SERVED in result['missing'] and result.get('outcome_not_served'):
         result['next_step'] = not_served_step(result['outcome_not_served'])
     elif result['status'] == 'requirements_met':
@@ -108,11 +106,43 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None):
             result['recovery_action'] = 'inspect_and_repair'
             from ..canonical import sha256_canonical
             result['recovery_question_sha256'] = sha256_canonical(plan.question)
+    bound_requirements = plan.task_requirements if plan is not None else requirements
+    if _full_analysis_without_contract(result, bound_requirements):
+        # The person asked for a full analysis (server-bound requirements) and no contract is
+        # saved, with or without a plan: unfinished work with an executable next step, not a
+        # quiet answer. Nine Ask nudges in the 2026-11-10 NVIDIA positions waited on this alone.
+        # The recovery answers only the request that asked for the full analysis (or an
+        # explicit request to finish it), never a later focused question.
+        from ..canonical import sha256_canonical
+        result['recovery_action'] = 'inspect_and_repair'
+        result['recovery_question_sha256'] = (sha256_canonical(plan.question) if plan is not None
+                                              else bound_requirements['sources'][-1]['sha256'])
     if checked['status'] == 'partial':
         criteria_guidance = ('A plan marked needs_approval still requires approval; otherwise an executed result '
             'contradicts an approved definition (see criteria_verification): revise the plan visibly rather than refit.')
         result['next_step'] = ((result['next_step'] + ' ') if result.get('next_step') else '') + criteria_guidance
     return result, evidence
+
+
+_NO_CONTRACT_STEP = ('No completion contract was saved. Call update_plan with completion: select scope '
+    'and playbooks from the user request, and bind the registered dataset source. '
+    'When adding steps, omit status or use pending; only stored execution receipts can mark them done. '
+    'For work already executed, bind its verified completion_evidence; do not repeat it merely to create plan history. '
+    'A genuinely missing analysis may be proposed as a scientifically justified supported specification '
+    'through the original permissions and approval path; unavailable or unjustified work stays partial. '
+    'Check saved is true before checking completion again. Keep unverified evidence partial.')
+
+#: Items that can accompany a missing contract: the requested estimands it would bind.
+_CONTRACT_GAP = frozenset({'completion_contract:select_playbooks_and_source', 'target:requested_estimand_unbound'})
+
+
+def _full_analysis_without_contract(result, requirements) -> bool:
+    requirements = requirements or {}
+    return (result['status'] == 'partial'
+            and 'completion_contract:select_playbooks_and_source' in result['missing']
+            and set(result['missing']) <= _CONTRACT_GAP
+            and requirements.get('status') == 'verified' and requirements.get('scope') == 'analysis'
+            and bool(requirements.get('sources')) and 'sha256' in requirements['sources'][-1])
 
 
 def delivery_digest(check: dict[str, Any] | None) -> dict[str, Any] | None:

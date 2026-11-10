@@ -672,7 +672,11 @@ class WorkbenchOrchestrator(OrchestrationWorkflows, OrchestrationProposals, Orch
         from .delivery import delivery_check
 
         project_root = getattr(self.context_provider, "project_root", self.repository.root.parent)
-        return delivery_check(project_root, self._bound_plan(session_id), suggest=suggest, session_id=session_id)
+        plan = self._bound_plan(session_id)
+        # Before any plan is saved the request still binds its requirements; a full-analysis
+        # request answered without a contract resumes rather than waiting for a nudge.
+        requirements = self._bind_task_requirements(session_id, None) if plan is None else None
+        return delivery_check(project_root, plan, suggest=suggest, session_id=session_id, requirements=requirements)
 
     def _bind_task_requirements(self, session_id, plan):
         from .task_requirements import RequirementBinder
