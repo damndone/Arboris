@@ -124,9 +124,13 @@ class AgentEventStream:
         hold no file lock, may see another writer's line half written, and leave it.
         """
 
-        size = path.stat().st_size if path.exists() else 0
+        stat = path.stat() if path.exists() else None
+        size, inode = (stat.st_size, stat.st_ino) if stat else (0, None)
         cached = self._tails.get(path)
+        if cached is not None and cached.inode not in (None, inode):
+            cached = None  # deleted and written again elsewhere (run deletion): index it afresh
         if cached is not None and cached.size == size:
+            cached.inode = inode
             return cached
         if cached is None or cached.size > size:
             cached = _Tail()
@@ -163,6 +167,7 @@ class AgentEventStream:
             with path.open("ab") as handle:
                 handle.write(b"\n")
             cached.size = size + 1
+        cached.inode = inode
         self._tails[path] = cached
         return cached
 
@@ -228,4 +233,5 @@ class _Tail:
     seqs: list[int] = field(default_factory=list)
     offsets: list[int] = field(default_factory=list)
     ordered: bool = True
+    inode: int | None = None
 

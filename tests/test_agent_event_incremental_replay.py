@@ -67,3 +67,14 @@ def test_a_fresh_reader_sees_the_same_events_as_the_writer(tmp_path):
     reader = AgentEventStream(tmp_path)
     assert [event.event_id for event in reader.replay("s", after_seq=10)] == \
         [event.event_id for event in writer.replay("s", after_seq=10)]
+
+
+def test_a_log_deleted_and_rewritten_by_another_stream_is_indexed_again(tmp_path):
+    reader = _stream(tmp_path, 5)
+    assert [event.payload["i"] for event in reader.replay("s")] == [0, 1, 2, 3, 4]
+    other = AgentEventStream(tmp_path)  # e.g. run deletion, in another instance or process
+    other.delete("s")
+    for index in range(10, 16):  # the same line lengths, one line longer
+        other.emit("s", "token", {"i": index})
+    assert [event.payload["i"] for event in reader.replay("s")] == [10, 11, 12, 13, 14, 15]
+    assert [event.payload["i"] for event in reader.replay("s", after_seq=5)] == [15]
