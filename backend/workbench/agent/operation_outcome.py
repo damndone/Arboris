@@ -109,6 +109,18 @@ def outcome_extras(project_root: Path, session_id: str, record: Any) -> dict[str
             results = []
         if results:
             extras["results"] = results
+        else:
+            # A confirmed refit is no workflow, so its estimates came with no result: every refit in
+            # the 2026-11-08 NVIDIA positions was followed by an inspect_project_model_coefficients
+            # call the outcome message itself asked for. Hand them over, as workflows do.
+            run_id = produced_run(record.to_dict()) if hasattr(record, "to_dict") else None
+            if run_id and model_nodes(project_root, run_id):
+                try:
+                    estimates = NodeOperationContextProvider(project_root).produced_model_estimates(run_id)
+                except Exception:  # the run stays readable with inspect_project_model_coefficients
+                    estimates = None
+                if estimates and estimates.get("models"):
+                    extras["model_estimates"] = estimates
     operation_ids = ([str(step.get("operation_id", "")) for step in (record.changes or {}).get("steps") or ()
                       if isinstance(step, dict)] if record.operation_id == "operation.multi_step"
                      else [str(record.operation_id)])
@@ -159,7 +171,16 @@ def outcome_text(facts: Mapping[str, Any]) -> str:
                 f"- The same {node} already existed in run(s) {', '.join(runs)} (identical inputs, so identical results); "
                 "the lineage shows them as one node. Say so: the result is not new."
             )
-        if not facts.get("results"):
+        estimates = facts.get("model_estimates")
+        shown = json.dumps(estimates, ensure_ascii=False) if estimates else ""
+        if not facts.get("results") and estimates and len(shown) <= ESTIMATES_CHARS:
+            lines.append(
+                f"Its model_estimates, below, are what inspect_project_model_coefficients returns for run {run_id}: "
+                "report them. Call inspect_project_model_coefficients only to compare with another run or for "
+                "runs_not_shown or terms_not_shown. Do not say you could not execute it: confirming executed it."
+            )
+            lines.append("model_estimates: " + shown)
+        elif not facts.get("results"):
             lines.append(
                 f"Read the new results with inspect_project_model_coefficients using run_ids [{run_id}] "
                 "(add the original run to compare), and report them. Do not say you could not execute it: confirming executed it."
@@ -187,6 +208,9 @@ def outcome_text(facts: Mapping[str, Any]) -> str:
     lines.extend(delivery_lines(facts.get("delivery")))
     return "\n".join(lines)
 
+
+#: Room for a confirmed refit's estimates; larger ones are named for a separate read, never cut.
+ESTIMATES_CHARS = 6_000
 
 #: Room for an executed workflow's step results in the outcome message. Whole steps are kept;
 #: the steps that do not fit are named with their artifact ids so they stay readable. Cutting

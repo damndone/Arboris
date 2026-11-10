@@ -402,6 +402,11 @@ class WorkflowResultsMixin:
             results.append(entry)
         return results
 
+    def produced_model_estimates(self, run_id: str) -> dict[str, Any]:
+        """A confirmed refit's estimates in the inspect_project_model_coefficients view."""
+
+        return self._branch_estimates([{"run_id": run_id}])
+
     def _branch_estimates(self, model_branches: list[dict[str, str]]) -> dict[str, Any]:
         """Every term of the first fitted branches, in the inspect_project_model_coefficients view.
 
