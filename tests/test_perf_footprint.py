@@ -58,7 +58,10 @@ peak = memory_accounting()['footprint_bytes']
 del block
 after = memory_accounting()
 assert peak - before >= 250 * 1024 * 1024, (before, peak)
-assert after['footprint_bytes'] == peak and after['reusable_peak_bytes'] >= 0 and after['compressed_peak_bytes'] >= 0
+# The read of `peak` is followed by a few small allocations while the block is still alive,
+# so the lifetime maximum may grow by a page after it (0 or 16 KiB in 12 runs, 2026-11-10).
+assert peak <= after['footprint_bytes'] <= peak + 1024 * 1024, (peak, after)
+assert after['reusable_peak_bytes'] >= 0 and after['compressed_peak_bytes'] >= 0
 """
     scripts = Path(__file__).resolve().parents[1] / 'scripts'
     done = subprocess.run([sys.executable, '-c', probe], cwd=scripts, capture_output=True, text=True)
