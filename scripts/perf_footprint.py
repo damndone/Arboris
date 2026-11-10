@@ -20,6 +20,7 @@ _LIFETIME_MAX_PHYS_FOOTPRINT = 28  # index after ri_uuid, SDK sys/resource.h
 _TASK_VM_INFO = 22
 _TASK_VM_INFO_REV1_COUNT = 38
 _REUSABLE_PEAK = 9  # index of reusable_peak after virtual_size, region_count, page_size
+_COMPRESSED_PEAK = 14  # compressed_peak: pages the kernel compressed, counted in the footprint
 
 
 class _RUsageV4(C.Structure):
@@ -33,9 +34,13 @@ class _VMInfoRev1(C.Structure):
 
 
 def memory_accounting() -> dict[str, int | None]:
-    """Kernel peak footprint and peak reusable bytes of this process; None off macOS."""
+    """Kernel peak footprint, peak reusable and peak compressed bytes of this process; None off macOS.
+
+    A footprint outlier with compressed pages is the kernel compressing under host memory
+    pressure (2026-11-10: 391-427 MiB in every outlier, 0-26 in normal runs, equal malloc use).
+    """
     if sys.platform != "darwin":
-        return {"footprint_bytes": None, "reusable_peak_bytes": None}
+        return {"footprint_bytes": None, "reusable_peak_bytes": None, "compressed_peak_bytes": None}
     assert C.sizeof(_RUsageV4) == 296 and C.sizeof(_VMInfoRev1) == 152
     usage = _RUsageV4()
     libproc = C.CDLL("/usr/lib/libproc.dylib", use_errno=True)
@@ -50,4 +55,5 @@ def memory_accounting() -> dict[str, int | None]:
             or count.value < _TASK_VM_INFO_REV1_COUNT:
         raise OSError("task_info TASK_VM_INFO rev1 failed")
     return {"footprint_bytes": int(usage.values[_LIFETIME_MAX_PHYS_FOOTPRINT]),
-            "reusable_peak_bytes": int(info.values[_REUSABLE_PEAK])}
+            "reusable_peak_bytes": int(info.values[_REUSABLE_PEAK]),
+            "compressed_peak_bytes": int(info.values[_COMPRESSED_PEAK])}

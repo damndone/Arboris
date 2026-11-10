@@ -58,7 +58,7 @@ peak = memory_accounting()['footprint_bytes']
 del block
 after = memory_accounting()
 assert peak - before >= 250 * 1024 * 1024, (before, peak)
-assert after['footprint_bytes'] == peak and after['reusable_peak_bytes'] >= 0
+assert after['footprint_bytes'] == peak and after['reusable_peak_bytes'] >= 0 and after['compressed_peak_bytes'] >= 0
 """
     scripts = Path(__file__).resolve().parents[1] / 'scripts'
     done = subprocess.run([sys.executable, '-c', probe], cwd=scripts, capture_output=True, text=True)
