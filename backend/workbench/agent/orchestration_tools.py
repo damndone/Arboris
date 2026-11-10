@@ -481,6 +481,7 @@ class OrchestrationTools:
         async def update_plan(arguments: dict[str, Any], context) -> dict[str, Any]:
             from . import plans as plan_module
             from .completion import source_receipt, validate_completion_evidence, CompletionEvidenceError
+            from .completion_targets import contract_targets
             from .task_requirements import enforce
             from dataclasses import replace
 
@@ -512,19 +513,21 @@ class OrchestrationTools:
                         root = getattr(self.context_provider, 'project_root', self.repository.root.parent)
                         validate_completion_evidence(root, effective_completion, arguments['completion_evidence'])
                     requirements = self._bind_task_requirements(session_id, previous)
-                    target = (completion or {}).get('target')
-                    if (target and requirements['status'] == 'verified'
-                            and target['estimand'] not in requirements['estimands']
-                            and not (previous and previous.completion and previous.completion.get('target') == target)):
-                        # A target is the person's requirement, not the Agent's choice: IV Auto
-                        # (2026-10-31) volunteered ATE on an IV question, which no producer can
-                        # certify, and spent all eight nudges on a requirement nobody had asked for.
-                        raise plan_module.PlanError(
-                            f"completion.target {target['estimand']} was not requested by the person. Remove target and "
-                            "state in your answer which quantity the method identifies under which assumptions.")
+                    previous_targets = contract_targets(previous.completion) if previous and previous.completion else []
+                    for target in contract_targets(completion):
+                        if (requirements['status'] == 'verified' and target['estimand'] not in requirements['estimands']
+                                and target not in previous_targets):
+                            # A target is the person's requirement, not the Agent's choice: IV Auto
+                            # (2026-10-31) volunteered ATE on an IV question, which no producer can
+                            # certify, and spent all eight nudges on a requirement nobody had asked for.
+                            raise plan_module.PlanError(
+                                f"completion target {target['estimand']} was not requested by the person. Remove it and "
+                                "state in your answer which quantity the method identifies under which assumptions.")
                     if completion is not None and requirements['status'] == 'verified':
+                        named = contract_targets(completion)
                         requested = enforce({'scope': completion.get('scope', 'analysis'),
-                            'target': completion.get('target'), 'status': 'requirements_met', 'missing': []}, requirements)
+                            **({'targets': named} if len(named) > 1 else {'target': named[0]} if named else {}),
+                            'status': 'requirements_met', 'missing': []}, requirements)
                         if requested['missing']:
                             raise plan_module.PlanError('Completion contract conflicts with the user request: '
                                 + ', '.join(requested['missing']) + '. Keep the server-bound task requirements; only a human plan revision can narrow them.')

@@ -9,7 +9,7 @@ from copy import deepcopy
 import re
 
 from ..canonical import sha256_canonical
-from .completion_targets import requested_targets
+from .completion_targets import requested_targets, target_estimands
 from .session import EntryRef
 
 VERSION = 'agent.task-requirements/v1'
@@ -114,7 +114,7 @@ def enforce(result, requirements):
         if requirements['scope'] == 'analysis' and result.get('scope') == 'question':
             missing.append('task_scope:full_analysis_required')
         requested = set(requirements['estimands'])
-        if requested and requested != {(result.get('target') or {}).get('estimand')}:
+        if requested and requested != target_estimands(result):
             missing.append('target:requested_estimand_unbound')
     return {**result, 'status': 'partial' if missing else result['status'],
             'missing': list(dict.fromkeys(missing)),

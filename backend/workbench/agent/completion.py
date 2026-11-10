@@ -15,7 +15,8 @@ from ..canonical import sha256_canonical
 from .context_compiler import read_completion_artifact, read_completion_dataset_source, read_arima_completion_product, read_garch_completion_product, completion_candidate_refs, registered_model_completion_ref
 from .completion_sensitivity import INFLUENCE_DISCLOSURE, MAX_OPTIONS, SENSITIVITY_NEXT_STEP, influence_option, specification_options
 from .completion_profiles import NATIVE_COMPANIONS, companion_model, iv_ar_wrapper, native_diagnostics, native_findings, verified_iv_ar, with_iv_ar
-from .completion_targets import TARGET_SCHEMA, computed_result, matches_target, requested_targets
+from .completion_targets import (TARGET_SCHEMA, TARGETS_SCHEMA, computed_result, contract_targets, matches_target,
+                                 requested_targets, target_estimands)
 from .completion_outcome import NOT_SERVED, OUTCOME_FAMILY, checks_hold, checks_ref, comparison_step, not_served_step, outcome_family_types, unserved
 from .plan_criteria import REQUIREMENTS_SCHEMA, PROOFS_SCHEMA
 
@@ -54,10 +55,12 @@ CONTRACT_SCHEMA = {'type': 'object', 'required': ['playbooks', 'source'], 'prope
     'scope': {'type': 'string', 'enum': ['analysis', 'question']},
     'requirements': REQUIREMENTS_SCHEMA,
     'target': TARGET_SCHEMA,
+    'targets': TARGETS_SCHEMA,
     'playbooks': {'type': 'array', 'maxItems': 8, 'uniqueItems': True,
                  'items': {'type': 'string', 'enum': [*PLAYBOOKS, OUTCOME_FAMILY]}},
     'source': {**_REF, 'required': ['run_id', 'artifact_id', 'sha256'], 'properties': {
         **_REF['properties'], 'sha256': {'type': 'string', 'pattern': '^[a-f0-9]{64}$'}}}}, 'additionalProperties': False,
+    'not': {'required': ['target', 'targets']},
     'if': {'required': ['scope'], 'properties': {'scope': {'const': 'question'}}},
     'then': {'properties': {'playbooks': {'maxItems': 0}}},
     'else': {'properties': {'playbooks': {'minItems': 1}}}}
@@ -394,9 +397,11 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
     def bound(ref):
         return source is not None and any(a.sha256 == source.sha256 for a in products.ancestors(ref))
 
-    target = contract.get('target')
-    if target and not any(bound(ref) and matches_target(target, products.load(ref), contract['source']['sha256'])
-                          for ref in evidence.get('results', [])):
+    targets = contract_targets(contract)
+    unbound = [target for target in targets
+               if not any(bound(ref) and matches_target(target, products.load(ref), contract['source']['sha256'])
+                          for ref in evidence.get('results', []))]
+    if unbound:
         missing.append('target:computed_estimand_not_bound')
     if contract.get('scope') == 'question':
         results = [(ref, products.load(ref)) for ref in evidence.get('results', [])]
@@ -406,7 +411,7 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
                    if (model := products.model(ref, artifact)) is not None and (found := unserved(products, ref, model))]
         if refused:
             missing.append(NOT_SERVED)
-        result = {**_result(missing, products, target=target), 'scope': 'question',
+        result = {**_result(missing, products, targets=targets, unbound=unbound), 'scope': 'question',
                   **({'outcome_not_served': refused[0]} if refused else {})}
         if missing and (suggest or options):
             errors, corrections = _evidence_binding_errors(products, source, evidence)
@@ -423,7 +428,7 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
                 # The repair catalog has verified real products too. Expose
                 # their exact references while retaining the original missing
                 # state; discovering a replacement never accepts the alias.
-                result.update(_result(missing, products, target=target))
+                result.update(_result(missing, products, targets=targets, unbound=unbound))
         return result
 
     for family in families:
@@ -519,7 +524,7 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
             repairs.append({'reason': 'report_does_not_cover_selected_evidence',
                 'action': 'Compose a report using the exact selected primary, diagnostics, sensitivity and AR references. An earlier report cannot cover evidence produced after it; do not relabel or reuse it as complete.'})
     catalog = _evidence_catalog(products, source, contract, evidence, bound, groups) if suggest else None
-    result = _result(missing, products, target=target)
+    result = _result(missing, products, targets=targets, unbound=unbound)
     if suggest:
         result['evidence_catalog'] = catalog
     if suggest or repairs:
@@ -596,10 +601,13 @@ def _evidence_catalog(products, source, contract, evidence, bound, groups):
     return catalog
 
 
-def _result(missing, products, *, target=None):
+def _result(missing, products, *, targets=(), unbound=()):
     verified = [{'run_id': run, 'artifact_id': key, 'sha256': value.sha256}
                 for (run, key), value in products.cache.items() if value is not None]
-    return {**({'target': target} if target else {}), 'version': VERSION, 'status': 'partial' if missing else 'requirements_met',
+    named = ({'target': targets[0]} if len(targets) == 1 else {'targets': list(targets)} if targets else {})
+    if unbound and len(targets) > 1:
+        named['unbound_targets'] = list(unbound)
+    return {**named, 'version': VERSION, 'status': 'partial' if missing else 'requirements_met',
             'missing': missing, 'scientific_validity': 'not_certified', 'verified_artifacts': verified[:8],
             'verified_artifact_count': len(verified), 'omitted_verified_artifacts': max(0, len(verified) - 8),
             'verified_lineage': list(products.verified_lineage.values())[:8],
@@ -623,7 +631,7 @@ _FULL_REQUEST = re.compile(r'完整分析|全部分析|全面分析|(?:full|comp
 
 def enforce_request_scope(result, request_text):
     requested = requested_targets(request_text)
-    if requested and requested != {(result.get('target') or {}).get('estimand')}:
+    if requested and requested != target_estimands(result):
         result = {**result, 'status': 'partial',
                   'missing': list(dict.fromkeys([*result['missing'], 'target:requested_estimand_unbound']))}
     if result.get('scope') == 'question' and _FULL_REQUEST.search(request_text or ''):

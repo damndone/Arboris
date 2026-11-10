@@ -8,6 +8,22 @@ TARGET_SCHEMA = {'type': 'object', 'required': ['estimand', 'outcome', 'treatmen
                    'treatment': {'type': 'string', 'minLength': 1, 'maxLength': 200}},
     'additionalProperties': False}
 
+#: Several requested quantities at once ("estimate ATT and ATE and compare them"); each needs its
+#: own bound result. A single ``target`` stays valid and means a list of one.
+TARGETS_SCHEMA = {'type': 'array', 'minItems': 2, 'maxItems': 6, 'uniqueItems': True, 'items': TARGET_SCHEMA,
+                  'description': 'Every requested quantity, when the person asked for more than one.'}
+
+
+def contract_targets(contract):
+    """The targets a completion contract or result names: ``targets``, else ``[target]``."""
+    contract = contract or {}
+    return list(contract.get('targets') or ([contract['target']] if contract.get('target') else []))
+
+
+def target_estimands(contract):
+    return {target['estimand'] for target in contract_targets(contract)}
+
+
 REQUESTED_TARGET = re.compile(r'\b(ATT|ATC|ATE)\b|对已处理者的平均处理效应|对未处理者的平均处理效应', re.I)
 
 
