@@ -105,7 +105,7 @@ def average_ranks(matrix, *, check_cancel=None):
     return np.frombuffer(raw,dtype=np.float64).reshape(matrix.shape,order='F')
 
 
-def _pair_ranks(matrix,keys,cache,check_cancel):
+def _pair_ranks(a,b,keys,cache,check_cancel):
     """average_ranks(matrix), reusing columns ranked with another partner.
 
     The kernel ranks each column on its own, and an admitted integer column promotes exactly, so
@@ -113,13 +113,14 @@ def _pair_ranks(matrix,keys,cache,check_cancel):
     Fortran layout average_ranks returns, which np.corrcoef then reduces in the same order.
     """
     if keys is None or cache is None:
-        return average_ranks(matrix,check_cancel=check_cancel)
+        return average_ranks(np.column_stack((a,b)),check_cancel=check_cancel)
     missing = [index for index,key in enumerate(keys) if key not in cache]
     if missing:
+        matrix = np.column_stack((a,b))
         fresh = average_ranks(matrix[:,missing],check_cancel=check_cancel)
         for position,index in enumerate(missing):
             cache[keys[index]] = fresh[:,position]
-    ranks = np.empty(matrix.shape,order='F')
+    ranks = np.empty((len(a),2),order='F')
     for index,key in enumerate(keys):
         ranks[:,index] = cache[key]
     return ranks
@@ -178,12 +179,8 @@ def evaluate_spearman(a,b,*,alternative='two-sided',check_cancel=None,rank_keys=
     reason = _admission_reason(a,b)
     if reason is None and alternative not in ('less','greater','two-sided'):
         reason = 'public-options'
-    matrix = None
-    if reason is None:
-        # Public SciPy first stacks the pair; preserve its dtype promotion.
-        matrix = np.column_stack((a,b))
-        if np.any(np.all(matrix == matrix[0,:],axis=0)):
-            reason = 'constant-input'
+    if reason is None and (np.all(a == a[0]) or np.all(b == b[0])):
+        reason = 'constant-input'
     if reason is None and _load_native() is None:
         reason = 'extension-not-built'
     if reason is not None:
@@ -193,11 +190,11 @@ def evaluate_spearman(a,b,*,alternative='two-sided',check_cancel=None,rank_keys=
         if check_cancel is not None:
             check_cancel()
         return _record(reference.statistic,reference.pvalue,'scipy-public',reason)
-    ranks = _pair_ranks(matrix,rank_keys,rank_cache,check_cancel)
+    ranks = _pair_ranks(a,b,rank_keys,rank_cache,check_cancel)
     if check_cancel is not None:
         check_cancel()
     correlation = np.corrcoef(ranks,rowvar=0)
-    dof = matrix.shape[0]-2
+    dof = len(a)-2
     with np.errstate(divide='ignore'):
         t = correlation*np.sqrt((dof/((correlation+1.0)*(1.0-correlation))).clip(0))
     if alternative == 'less':

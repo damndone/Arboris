@@ -362,6 +362,7 @@ def _build_core_rows(results, frame, numeric, categorical, binary, multi, check_
         results["rank_correlations"]["results"].extend(rank_rows)
         del prepared
 
+    del rank_cache
     for outcome in numeric:
         for group in binary:
             if outcome == group:
