@@ -881,12 +881,15 @@ class ToolDefinition:
     #: Optional deterministic correction of the arguments before validation;
     #: it reports what it changed through tool_note.
     normalize: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+    #: The declaration sent to the model when it is shorter than the validated one. Arguments are
+    #: always validated against ``input_schema``; this only decides what rides in every request.
+    model_schema: dict[str, Any] | None = None
 
     def descriptor(self) -> dict[str, Any]:
         descriptor: dict[str, Any] = {
             "tool_id": self.tool_id,
             "version": self.version,
-            "input_schema": self.input_schema,
+            "input_schema": self.model_schema if self.model_schema is not None else self.input_schema,
             "side_effect": self.side_effect,
             "scope_requirements": list(self.scope_requirements),
             "max_output_budget": self.max_output_budget,
@@ -908,6 +911,8 @@ class ToolRegistry:
         if definition.tool_id in self._definitions:
             raise ValueError(f"tool already registered: {definition.tool_id}")
         _check_tool_schema(definition.input_schema)
+        if definition.model_schema is not None:
+            _check_tool_schema(definition.model_schema)
         self._definitions[definition.tool_id] = definition
 
     def descriptors(self) -> list[dict[str, Any]]:

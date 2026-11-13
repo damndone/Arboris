@@ -30,6 +30,26 @@ def _run_schema(operation_schema):
     return schema
 
 
+def _model_run_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """The run_operation declaration the model sees: only the operations it can call.
+
+    The envelope's operation_id enum names the operations enabled for natural language; the
+    declaration also carried a full branch for every other typed operation (seven data.* ones on
+    2026-11-13), which no call could select: half of the 38 KB sent with every request.
+    Arguments are still validated against the complete declaration.
+    """
+
+    allowed = schema.get("properties", {}).get("operation_id", {}).get("enum")
+    if not isinstance(allowed, list):
+        return schema
+
+    def callable_branch(branch):
+        operation = branch.get("properties", {}).get("operation_id", {}).get("const")
+        return operation is None or operation in allowed
+
+    return {**schema, "oneOf": [branch for branch in schema["oneOf"] if callable_branch(branch)]}
+
+
 _UPDATE_PLAN_SCHEMA: dict[str, Any] = {
     "type": "object",
     # A first plan needs its question and steps (the server refuses one without them);
@@ -120,7 +140,8 @@ def build_chain_tool_registry(
     )
 
     registry.register(ToolDefinition(
-        tool_id="run_operation", version="v1", input_schema=_run_schema(proposal_tool_schema()), max_output_budget=24_000,
+        tool_id="run_operation", version="v1", input_schema=(run_schema := _run_schema(proposal_tool_schema())),
+        model_schema=_model_run_schema(run_schema), max_output_budget=24_000,
         side_effect="proposal", scope_requirements=("chain",), handler=run_operation, normalize=normalize_target,
         description=(
             "Run one typed operation under the current permissions, or return its reviewable proposal. "
