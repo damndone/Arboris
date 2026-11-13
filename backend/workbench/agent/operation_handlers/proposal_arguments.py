@@ -273,6 +273,12 @@ def _precheck_model_options(
                  model_type=model_type if isinstance(model_type, str) and model_type else None)
     except ContractError as exc:
         code = getattr(exc, "code", "MODEL_OPTIONS_REJECTED")
+        if code == "MODEL_OPTIONS_UNSUPPORTED":
+            raise ToolVisibleError(
+                "MODEL_OPTIONS_UNSUPPORTED: this family accepts no model_options. For common inputs use the exact "
+                "editable_schema fields. Disclose unsupported settings or choose a supported alternative under "
+                "the same permissions."
+            ) from exc
         hint = (
             " The source run chose its model automatically: also set changes.model_type to the "
             "executed family (for example \"ols\") as a plain string."

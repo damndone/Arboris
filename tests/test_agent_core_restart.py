@@ -171,6 +171,38 @@ def test_cancel_intent_survives_restart_without_another_provider_request(tmp_pat
     asyncio.run(scenario())
 
 
+def test_cancelled_provider_eof_is_not_completed_and_keeps_unconsumed_steering(tmp_path):
+    """The browser pause adapter closes at abort instead of emitting another event."""
+    async def scenario():
+        started = asyncio.Event()
+
+        class UntilCancelled:
+            async def stream(self, request):
+                yield ModelStreamEvent.text_delta(request.request_id, "The approved plan is ready.")
+                started.set()
+                await request.abort_event.wait()
+                return
+
+        core, store, repo = setup(tmp_path, UntilCancelled())
+        running = asyncio.create_task(core.prompt("Run the approved analysis.",
+                                                budget={"max_steps": 4, "timeout_s": 30}))
+        await started.wait()
+        await core.steer("Keep the original outcome.")
+        turn_id = core.turn_journal.record.turn_id
+        await core.abort()
+        await running
+
+        turn = store.get(turn_id)
+        assert turn.status == "cancelled" and turn.cancel_requested is True
+        assert turn.steps_used == 1
+        assert len(turn.queue) == 1 and turn.queue[0]["consumed"] is False
+        final = [entry for entry in repo.get_branch("session-a")
+                 if entry.entry_type == "message" and entry.payload.get("role") == "assistant"][-1]
+        assert final.payload["stop_reason"] == "aborted"
+        assert any(event.event_type == "aborted" for event in core.events.replay("session-a"))
+    asyncio.run(scenario())
+
+
 def _exit_after_receipt(root):
     root = Path(root)
     async def scenario():

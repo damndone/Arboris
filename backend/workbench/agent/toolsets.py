@@ -86,6 +86,21 @@ _UPDATE_PLAN_SCHEMA: dict[str, Any] = {
 }
 
 
+def plan_tool_view(plan: dict[str, Any]) -> dict[str, Any]:
+    """Keep editable steps copyable without losing their server-owned audit evidence.
+
+    The NVIDIA open.r3 recording copied returned steps into update_plan and was
+    refused for added_after_results/permission_class. Input validation remains
+    strict; this output view separates those fields from the writable steps.
+    """
+    writable = _UPDATE_PLAN_SCHEMA["properties"]["steps"]["items"]["properties"]
+    return {**plan,
+            "steps": [{key: value for key, value in step.items() if key in writable}
+                      for step in plan["steps"]],
+            "step_state": {step["step_id"]: {key: value for key, value in step.items() if key not in writable}
+                           for step in plan["steps"]}}
+
+
 def _question_scope_has_no_playbooks(arguments: dict[str, Any]) -> dict[str, Any]:
     """A question-scope plan may only have an empty playbook list, so leaving it out says the same (24 refusals)."""
     from .tools import tool_note

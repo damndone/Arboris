@@ -9,7 +9,7 @@ from .operation_requests import OperationRequest
 from .operations import RERUN_OPERATIONS, is_rerun_operation
 from .proposals import ProposalConfirmationError, ProposalInvocation, ProposalRevision
 from .tools import ToolRegistry, ToolVisibleError
-from .toolsets import build_chain_tool_registry
+from .toolsets import build_chain_tool_registry, plan_tool_view
 from .operations import normalize_operation_target
 from .operation_handlers.proposal_arguments import _canonicalize_data_columns_cast_arguments, _canonicalize_workflow_arguments, _precheck_model_options, _clustered_analysis_loop_intent
 
@@ -616,7 +616,8 @@ class OrchestrationTools:
             return {
                 "saved": True,
                 **({"preflight": preflight} if preflight is not None else {}),
-                "plan": plan.to_dict(),
+                "plan": plan_tool_view(plan.to_dict()),
+                "update_hint": "For step updates, send plan.steps; plan.step_state is read-only audit evidence.",
                 **({"approval_reopened": (
                     "The approved plan's question, criteria, budget or allowed kinds changed, so it needs the "
                     "person's approval again, and the change is recorded. Question and criteria are fixed "

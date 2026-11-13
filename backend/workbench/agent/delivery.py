@@ -120,6 +120,22 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
         result['recovery_action'] = 'inspect_and_repair'
         result['recovery_question_sha256'] = (sha256_canonical(plan.question) if plan is not None
                                               else bound_requirements['sources'][-1]['sha256'])
+        if plan is None and (latest := _latest_user_request(project_root, session_id, bound_requirements)):
+            from .task_requirements import FULL_ANALYSIS
+
+            # Same-scope requirements retain their first source. A later explicit full
+            # request owns this repair; a later coefficient question must not resume it.
+            if FULL_ANALYSIS.search(latest[1].payload['content']):
+                result['recovery_question_sha256'] = latest[0]['sha256']
+    elif question := _computed_question_request(result, bound_requirements, products, project_root, session_id):
+        # A focused answer computed for this user command still needs its source/result binding.
+        # Repair that omission, not the scope: a plain explanation with no executed result stays quiet.
+        result['recovery_action'] = 'inspect_and_repair'
+        result['recovery_scope'] = 'question'
+        result['recovery_question_sha256'] = question['sha256']
+        result['next_step'] = (_NO_CONTRACT_STEP + ' For this focused question use scope: "question", '
+            'playbooks: [], and bind the existing source-bound computed result. Do not add a full analysis, '
+            'diagnostics or a report just to repair this binding.')
     if checked['status'] == 'partial':
         criteria_guidance = ('A plan marked needs_approval still requires approval; otherwise an executed result '
             'contradicts an approved definition (see criteria_verification): revise the plan visibly rather than refit.')
@@ -146,6 +162,89 @@ def _full_analysis_without_contract(result, requirements) -> bool:
             and set(result['missing']) <= _CONTRACT_GAP
             and requirements.get('status') == 'verified' and requirements.get('scope') == 'analysis'
             and bool(requirements.get('sources')) and 'sha256' in requirements['sources'][-1])
+
+
+def _computed_question_request(result, requirements, products, project_root, session_id):
+    requirements = requirements or {}
+    if (not session_id or requirements.get('scope') != 'question'
+            or not _full_analysis_without_contract(result, {**requirements, 'scope': 'analysis'})):
+        return None
+    from .completion import _DATA_TYPES, _session_result_refs, computed_result
+
+    # Requirement sources only grow when scope/estimands change. The latest substantive
+    # message and operations' server-owned command IDs identify this question instead.
+    latest = _latest_user_request(project_root, session_id, requirements)
+    if latest is None:
+        return None
+    question, entry, repository = latest
+    commands = _question_command_ids(repository, session_id, requirements, entry)
+    if not commands:
+        return None
+    refs = _session_result_refs(project_root, session_id, command_ids=commands)
+    if any(computed_result(products, ref, products.load(ref))
+           and any(item.artifact_type in _DATA_TYPES for item in products.ancestors(ref)) for ref in refs[:24]):
+        return question
+    return None
+
+
+def _latest_user_request(project_root, session_id, requirements):
+    from pathlib import Path
+    from ..canonical import sha256_canonical
+    from .session import EntryRef, JsonlSessionRepository
+
+    question = requirements.get('latest_request') or {}
+    if not session_id or question.get('kind') != 'user_message' or question.get('session_id') != session_id:
+        return None
+    try:
+        repository = JsonlSessionRepository(Path(project_root) / 'workbench', create=False)
+        entry = repository.get_entry(EntryRef(session_id, question['entry_id']))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    command = entry.payload.get('command_id')
+    if (entry.entry_type != 'message' or entry.payload.get('role') != 'user'
+            or not isinstance(command, str) or not command
+            or not isinstance(entry.payload.get('content'), str)
+            or sha256_canonical(entry.payload['content']) != question.get('sha256')):
+        return None
+    return question, entry, repository
+
+
+def _question_command_ids(repository, session_id, requirements, question):
+    """Include durable confirmation continuations on this request's branch, not old turns."""
+    from .session import _payload_digest
+
+    cursor = requirements.get('cursor') or {}
+    if cursor.get('session_id') != session_id or not isinstance(cursor.get('entry_id'), str):
+        return set()
+    try:
+        branch = repository.get_branch(session_id, leaf_entry_id=cursor['entry_id'],
+                                       payload_entry_types=frozenset({'turn_input'}))
+    except (OSError, ValueError, KeyError, TypeError):
+        return set()
+    positions = [i for i, entry in enumerate(branch)
+                 if entry.session_id == session_id and entry.entry_id == question.entry_id]
+    if len(positions) != 1:
+        return set()
+    position = positions[0]
+    command = question.payload['command_id']
+    commands = {command}
+    # A queued substantive question can share a command with earlier work. Its old
+    # results do not prove work for the new request; only later continuations qualify.
+    if any((entry.idempotency or {}).get('key') == command
+           and (entry.idempotency or {}).get('stage') == 'initial_user' for entry in branch[:position]):
+        commands.clear()
+    for entry in branch[position + 1:]:
+        if entry.entry_type != 'turn_input':
+            continue
+        payload = entry.payload
+        if payload.get('continuation') is not True or payload.get('text') is not None:
+            break
+        current = payload.get('command_id')
+        if (entry.session_id == session_id and isinstance(current, str) and current
+                and entry.idempotency == {'key': current, 'stage': 'turn_input',
+                    'payload_sha256': _payload_digest('turn_input', payload)}):
+            commands.add(current)
+    return commands
 
 
 def delivery_digest(check: dict[str, Any] | None) -> dict[str, Any] | None:

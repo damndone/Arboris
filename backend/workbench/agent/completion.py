@@ -880,7 +880,7 @@ _DIAGNOSTIC_TYPES = frozenset({'model_diagnostic', 'lmm_analysis_evidence', 'ana
 DERIVE_RUN_LIMIT = 12
 
 
-def _session_result_refs(project_root, session_id):
+def _session_result_refs(project_root, session_id, *, command_ids=None):
     """What this conversation's completed operations produced, newest first; every ref is still verified."""
     from .operation_records import OperationRecordStore
     store = OperationRecordStore(Path(project_root) / 'workbench', create=False)
@@ -890,7 +890,8 @@ def _session_result_refs(project_root, session_id):
             record = store.get(path.stem)
         except (OSError, ValueError, KeyError, TypeError):  # An unreadable record proves nothing.
             continue
-        if record.agent_session_id == session_id and record.status == 'completed':
+        if (record.agent_session_id == session_id and record.status == 'completed'
+                and (command_ids is None or record.command_id in command_ids)):
             rows.append(record)
     refs = {}
     for record in sorted(rows, key=lambda item: item.created_at, reverse=True):

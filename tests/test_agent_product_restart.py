@@ -18,6 +18,9 @@ from workbench.agent.turn_store import TurnStore
 from workbench.cli_agent import resume_headless, run_headless
 
 
+PROMPT = "Calculate 2 + 3, then 5 - 2; analyze and save the report."
+
+
 class ProductAnalysis:
     def __init__(self):
         self.calls = 0
@@ -57,7 +60,7 @@ def _killed_product(root):
         with patch.object(JsonlSessionRepository, "append_once", exit_on_third_receipt), headless_runtime_scope(
             adapter_factory=lambda config: ProductAnalysis(), config=_config(),
         ):
-            await run_headless(root, "Calculate 2 + 3, then 5 - 2; analyze and save the report.",
+            await run_headless(root, PROMPT,
                                session_id="chain-session", on_event=lambda event: None)
     asyncio.run(run())
 
@@ -95,6 +98,22 @@ def test_product_step_three_process_death_does_not_repeat_analysis_or_report(tmp
         class FinalAnswer:
             async def stream(self, request):
                 requests.append(request)
+                if len(requests) == 2:
+                    recovery = [m for m in request.messages if m.get("name") == "workbench_completion_recovery"]
+                    assert len(recovery) == 1 and len(recovery[0]["content"]) <= 6000
+                    assert "completion_contract:select_playbooks_and_source" in recovery[0]["content"]
+                    # The restored operation already saved every result. Repair
+                    # its missing contract without proposing any execution.
+                    yield ModelStreamEvent.tool_call_delta(request.request_id, {
+                        "tool_call_id": "bind-saved-analysis", "tool_id": "update_plan", "arguments": {
+                            "question": PROMPT,
+                            "steps": [{"step_id": "analysis", "title": "Analyze and report",
+                                       "operation_ids": ["statistical.explore", "test.t_tests", "report.compose"]}],
+                            "completion": {"scope": "question", "playbooks": [],
+                                           "source": {"run_id": "run_source", "artifact_id": "source_data"}},
+                        }})
+                    yield ModelStreamEvent.done(request.request_id, "tool_calls")
+                    return
                 yield ModelStreamEvent.text_delta(request.request_id, "The analysis and report are saved.")
                 yield ModelStreamEvent.done(request.request_id)
         async def resume():
@@ -102,9 +121,18 @@ def test_product_step_three_process_death_does_not_repeat_analysis_or_report(tmp
                 return await resume_headless(root, "chain-session", interrupted.turn_id, on_event=lambda event: None)
         result = asyncio.run(resume())
         assert result["status"] == "idle"
-        assert len(requests) == 1 and requests[0].messages[-1]["role"] == "tool"
+        assert len(requests) == 3 and requests[0].messages[-1]["role"] == "tool"
+        assert requests[0].messages[-1]["name"] == "run_operation"
+        assert requests[-1].messages[-1]["name"] == "update_plan"
+        entries = JsonlSessionRepository(root / "workbench", create=False).get_branch("chain-session")
+        checks = [e.payload["completion_check"] for e in entries if e.payload.get("completion_check")]
+        assert [check["status"] for check in checks] == ["partial", "requirements_met"]
+        assert checks[0]["missing"] == ["completion_contract:select_playbooks_and_source"]
+        repairs = [e.payload for e in entries if e.payload.get("message_type") == "completion_recovery"]
+        assert len(repairs) == 1 and repairs[0]["attempt"] == 1 and repairs[0]["limit"] == 2
+        assert repairs[0]["command_id"] == interrupted.command_id
         final = TurnStore(root).get(interrupted.turn_id)
-        assert final.command_id == interrupted.command_id and final.steps_used == 4 and final.status == "completed"
+        assert final.command_id == interrupted.command_id and final.steps_used == 6 and final.status == "completed"
         assert _hashes(root / "runs") == run_before
         assert _hashes(operations) == records_before
         assert (root / "workbench" / "analysis_ledger.jsonl").read_bytes() == ledger_before

@@ -16,6 +16,7 @@ from tests.test_agent_routes import _config
 from tests.test_read_only_analysis import FINGERPRINT, _Fixture, _explore, _t_test
 from workbench import cli_agent
 from workbench.agent.model import ModelStreamEvent
+from workbench.agent.session import JsonlSessionRepository
 from workbench.agent.turn_store import TurnStore
 from workbench.cli import app
 
@@ -29,18 +30,30 @@ class ScriptedAnalysis:
     def __init__(self, with_plan: bool):
         self.with_plan = with_plan
         self.calls = 0
+        self.tool_ids = []
+        self.contract_requested = False
 
     async def stream(self, request):
         self.calls += 1
-        if self.with_plan and self.calls == 1:
+        recovery = [m for m in request.messages if m.get("name") == "workbench_completion_recovery"]
+        if (self.with_plan and self.calls == 1) or (recovery and not self.contract_requested):
+            if recovery:
+                assert len(recovery) == 1 and len(recovery[0]["content"]) <= 6000
+                assert "completion_contract:select_playbooks_and_source" in recovery[0]["content"]
+            self.contract_requested = bool(recovery)
             call = {
-                "tool_call_id": "analysis-plan", "tool_id": "update_plan",
+                "tool_call_id": "bind-analysis" if recovery else "analysis-plan", "tool_id": "update_plan",
                 "arguments": {
                     "question": PROMPT, "criteria": ["Analysis and report saved."],
                     "steps": [{"step_id": "analysis", "title": "Analyze and report",
                                "operation_ids": ["statistical.explore", "test.t_tests", "report.compose"]}],
                 },
             }
+            if recovery:
+                call["arguments"]["completion"] = {
+                    "scope": "question", "playbooks": [],
+                    "source": {"run_id": "run_source", "artifact_id": "source_data"},
+                }
         elif self.calls == (2 if self.with_plan else 1):
             call = {
                 "tool_call_id": "analysis", "tool_id": "run_operation",
@@ -62,6 +75,7 @@ class ScriptedAnalysis:
             yield ModelStreamEvent.text_delta(request.request_id, "The analysis and report are saved.")
             yield ModelStreamEvent.done(request.request_id)
             return
+        self.tool_ids.append(call["tool_id"])
         yield ModelStreamEvent.tool_call_delta(request.request_id, call)
         yield ModelStreamEvent.done(request.request_id, "tool_calls")
 
@@ -129,6 +143,15 @@ def _receipt(result) -> dict:
     return receipt
 
 
+def _assert_completion(root: Path) -> None:
+    entries = JsonlSessionRepository(root / "workbench", create=False).get_branch("chain-session")
+    checks = [entry.payload["completion_check"] for entry in entries if entry.payload.get("completion_check")]
+    assert [check["status"] for check in checks] == ["partial", "requirements_met"]
+    assert checks[0]["missing"] == ["completion_contract:select_playbooks_and_source"]
+    repairs = [entry.payload for entry in entries if entry.payload.get("message_type") == "completion_recovery"]
+    assert len(repairs) == 1 and repairs[0]["attempt"] == 1 and repairs[0]["limit"] == 2
+
+
 @pytest.mark.parametrize("with_plan", [False, True], ids=["analysis", "plan-and-analysis"])
 def test_cli_records_and_strictly_replays_actual_analysis_and_reports(tmp_path, monkeypatch, with_plan):
     fixture = _Fixture(tmp_path)
@@ -153,7 +176,12 @@ def test_cli_records_and_strictly_replays_actual_analysis_and_reports(tmp_path, 
     runner = CliRunner()
     with _guarded_cli(monkeypatch, scripted):
         recorded = _receipt(runner.invoke(app, [*command, "--record-journal", str(journal)]))
-    assert scripted.calls == (3 if with_plan else 2)
+    # Preserve both original initial-plan variants. Each binds its existing
+    # computation after one actual delivery-gate correction, without rerunning.
+    assert scripted.calls == (5 if with_plan else 4)
+    assert scripted.tool_ids == (["update_plan", "run_operation", "update_plan"] if with_plan
+                                 else ["run_operation", "update_plan"])
+    _assert_completion(root)
     expected = _analysis_results(root)
     manifest = json.loads((journal / "runtime.json").read_text())
     assert manifest["complete"] is True and manifest["fixture_sha256"] == fixture_hash
@@ -168,6 +196,8 @@ def test_cli_records_and_strictly_replays_actual_analysis_and_reports(tmp_path, 
     with _guarded_cli(monkeypatch):
         replayed = _receipt(runner.invoke(app, [*command, "--replay-journal", str(journal)]))
     assert _analysis_results(root) == expected
+    _assert_completion(root)
     assert replayed["assistant"]["content"] == recorded["assistant"]["content"]
     assert replayed["plan"] == recorded["plan"]
-    assert (replayed["plan"] is not None) is with_plan
+    assert replayed["plan"]["completion"]["scope"] == "question"
+    assert replayed["plan"]["completion"]["playbooks"] == []

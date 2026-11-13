@@ -7,6 +7,7 @@ whole plan, one model request for nothing. A first plan still needs its steps.
 from __future__ import annotations
 
 import asyncio
+import copy
 
 from jsonschema import Draft202012Validator
 
@@ -44,3 +45,43 @@ def test_a_first_plan_without_steps_is_refused(tmp_path):
     runtime.repository.append("chain-session", "message", {"role": "user", "content": QUESTION})
     result = _update(runtime, {"question": QUESTION})
     assert result.output.get("saved") is False and "steps" in result.output["error"]
+
+
+def test_returned_steps_can_be_updated_without_copying_server_audit_fields(tmp_path):
+    """The NVIDIA open.r3 trace copied the returned steps and spent a request on their audit keys."""
+    runtime = _Fixture(tmp_path / "project")
+    runtime.repository.append("chain-session", "message", {"role": "user", "content": QUESTION})
+    first = _update(runtime, {"question": QUESTION, "criteria": ["Fixed before results"], "steps": STEPS})
+    returned = first.output["plan"]
+    saved = runtime.orchestrator.plan_store.current("chain-session").to_dict()
+    allowed = _UPDATE_PLAN_SCHEMA["properties"]["steps"]["items"]["properties"]
+
+    assert all(set(step) <= set(allowed) for step in returned["steps"])
+    restored = {key: value for key, value in returned.items() if key != "step_state"}
+    restored["steps"] = [{**step, **returned["step_state"][step["step_id"]]} for step in returned["steps"]]
+    assert restored == saved
+    assert returned["step_state"]["explore"]["permission_class"] == "analyze"
+    assert returned["step_state"]["explore"]["added_after_results"] is False
+
+    writable = copy.deepcopy(returned["steps"])
+    writable[0]["status"] = "running"
+    later = _update(runtime, {"steps": writable})
+    assert later.ok and later.output["saved"] is True, later
+    current = runtime.orchestrator.plan_store.current("chain-session")
+    assert current.steps[0].status == "running"
+    assert current.steps[0].added_after_results is False
+    assert current.steps[0].completed_operation_ids == ()
+
+
+def test_returned_audit_evidence_still_cannot_be_submitted_as_plan_input(tmp_path):
+    runtime = _Fixture(tmp_path / "project")
+    runtime.repository.append("chain-session", "message", {"role": "user", "content": QUESTION})
+    first = _update(runtime, {"question": QUESTION, "steps": STEPS})
+    saved = runtime.orchestrator.plan_store.current("chain-session").to_dict()
+    returned = first.output["plan"]
+    invalid = [{**step, **returned["step_state"][step["step_id"]]} for step in returned["steps"]]
+
+    refused = _update(runtime, {"steps": invalid})
+
+    assert not refused.ok and refused.error == "invalid_tool_arguments"
+    assert runtime.orchestrator.plan_store.current("chain-session").to_dict() == saved

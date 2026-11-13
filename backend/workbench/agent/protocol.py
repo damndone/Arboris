@@ -14,7 +14,7 @@ CHAIN_AGENT_PROTOCOL = """Arboris Agent workflow protocol (agent/v1, selected-ch
 - Read-only inspection tools are the evidence source for this turn. Call several in one reply when none needs another's result (for example the data schema and the contract of a step you already know you will use): they run together and their results come back in the order you asked.
 - For an OLS conventional-to-clustered Analysis Loop, call run_operation with model.rerun, the exact source run/node and active head, and covariance/entity_col changes. When the user supplies a result_id, include target.result_id. The server resolves source facts and binds the PlanDiff before applying the common permissions; never drop an explicit result selector.
 - When the user asks for a multi-step statistical workflow over the selected Raw data node (for example: grouped descriptive statistics, missing-value checks, a correlation matrix, percentile-derived group comparisons, scatter plots, and one or more regressions), use operation.multi_step@v1 as a SINGLE proposal when the request needs a new dataset workflow. When an existing model already binds the exact intended data, outcome, predictors, terms and sample definition, prefer its model.rerun contract for a supported change of estimator. An import seed can supply these bindings, not a reason to retain its estimator.
-- Compose that workflow yourself in changes.steps. Each step is {step_id, operation_id, spec, depends_on}. Field names are exact and unknown fields are rejected. The index below lists every step the registry has; where a step's fields have a closed shape its line gives them (Fields: ...), and the step reference after it gives the full specifications of the most-used steps. Write those steps from the index or the reference without inspecting them. For a step whose line shows only Required, get its fields from inspect_operation_contract on operation.multi_step with step_operation_ids naming the steps you will use.
+- Compose that workflow yourself in changes.steps. Each step is {step_id, operation_id, spec, depends_on}. Field names are exact and unknown fields are rejected. The index below lists every step the registry has; where a step's fields have a closed shape its line gives them (Fields: ...), and the step reference after it gives the full specifications of the most-used steps. Write those steps from the index or the reference without inspecting them. For a step whose line shows only Required and has no Step reference, get its fields from inspect_operation_contract on operation.multi_step with step_operation_ids naming the steps you will use.
 {step_vocabulary}
 - A composed workflow runs over the dataset, not over one graph node. Once you have the data schema and the operation contract you have everything a plan needs: inspecting further nodes adds nothing and spends the budget that writing the plan requires. Do not walk the graph node by node.
 - Use the columns and grouping values the DATA actually has, taken from inspection — never invented and never copied from an example. depends_on must name the step that produced the evidence a later step relies on; a percentile threshold must depend on the summarize_detail step that produced it.
@@ -111,8 +111,9 @@ def step_vocabulary_lines() -> str:
         "object with exactly those keys; every field without ? is required, input_mode included. A Fields line is "
         "that step's contract: write the step from it without inspect_operation_contract, unless you use an optional "
         "field shown by name alone (name?), whose nested shape the contract gives. A step shown with Required "
-        "instead of Fields: read its contract first with inspect_operation_contract(step_operation_ids=[...]), "
-        "naming in that one call every such step you are about to write; do not guess its field names."
+        "but absent from the Step reference: read its contract first with inspect_operation_contract(step_operation_ids=[...]), "
+        "naming in that one call every such step you are about to write; do not guess its field names. "
+        "Steps in the Step reference already have their full contract below; do not inspect them again."
     )
     grid = ", ".join(str(item) for item in vocabulary["reported_percentiles"])
     lines.append(
@@ -132,11 +133,14 @@ def step_vocabulary_lines() -> str:
         + ", ".join(source["produced_by"])
         + "."
     )
-    lines.append(
-        "      Only these steps may declare a source: "
-        + ", ".join(source["declarable_by"])
-        + "."
-    )
+    declarable = set(source["declarable_by"])
+    indexed = set(vocabulary["step_operations"])
+    positive = "      Only these steps may declare a source: " + ", ".join(source["declarable_by"]) + "."
+    complement = "      Every step in the index may declare a source EXCEPT: " + ", ".join(sorted(indexed - declarable)) + "."
+    # The complete index is already above: its ten exceptions replace 143 repeated ids,
+    # with the exact same capability set. Fall back if a future vocabulary is not closed.
+    lines.append(complement if declarable <= indexed and indexed - declarable and len(complement) < len(positive)
+                 else positive)
     lines.append(f"      {source['semantics']}")
     lines.append(
         "  - Step reference (exact specifications, identical to inspect_operation_contract with these "

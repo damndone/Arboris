@@ -38,9 +38,21 @@ def test_other_steps_name_their_required_fields_and_no_signature():
 
 def test_the_agent_is_told_how_to_write_a_step_without_a_signature():
     text = step_vocabulary_lines()
-    assert "A step shown with Required instead of Fields: read its contract first" in text
+    assert "A step shown with Required but absent from the Step reference: read its contract first" in text
     assert "inspect_operation_contract(step_operation_ids=[...])" in text
+    assert "Steps in the Step reference already have their full contract below; do not inspect them again" in text
 
 
 def test_the_vocabulary_stays_within_its_size():
     assert len(step_vocabulary_lines()) < 56_000  # was 67,880 with every signature inline
+
+
+def test_source_capability_list_is_exactly_recoverable_from_the_index_and_exceptions():
+    vocabulary = workflow_step_vocabulary()
+    text = step_vocabulary_lines()
+    prefix = "      Every step in the index may declare a source EXCEPT: "
+    line = next(line for line in text.splitlines() if line.startswith(prefix))
+    excluded = set(line[len(prefix):].removesuffix(".").split(", "))
+    assert set(_lines()) - excluded == set(vocabulary["source"]["declarable_by"])
+    assert excluded <= set(_lines())
+    assert len(line) < 500  # old positive list repeated 143 step ids, 3,382 characters

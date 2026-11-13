@@ -317,3 +317,29 @@ def test_rerun_contract_says_which_target_families_take_model_options(context_to
     guidance = contract["family_switch_guidance"]
     assert "takes_model_options" in guidance and "omit model_options" in guidance
     assert "never combined with model_type" in contract["analysis_loop_guidance"]
+
+
+@pytest.mark.parametrize("family", ["logit", "probit"])
+@pytest.mark.parametrize("options", [{"covariance": "robust"}, {"predictors": ["income", "age"]}])
+def test_unsupported_model_options_feedback_does_not_suggest_another_invalid_patch(tmp_path, family, options):
+    from tests.test_agent_context_tools import _load_provider_type, _write_project_run
+    from workbench.agent.operation_handlers.proposal_arguments import _precheck_model_options
+    from workbench.agent.tools import ToolVisibleError, MAX_VALIDATION_MESSAGE_CHARS
+
+    project = tmp_path / "project"
+    _write_project_run(project)
+    provider = _load_provider_type()(project)
+    changes = {"model_type": family, "model_options": options}
+    original = copy.deepcopy(changes)
+
+    with pytest.raises(ToolVisibleError) as failure:
+        _precheck_model_options(owner_run_id="run-a", changes=changes, context_provider=provider)
+
+    message = str(failure.value)
+    assert "MODEL_OPTIONS_UNSUPPORTED" in message
+    assert "editable_schema" in message  # misplaced common inputs can use their actual declared fields
+    assert "top-level fields" not in message
+    assert "unsupported settings" in message
+    assert "then propose again" not in message
+    assert len(message) <= MAX_VALIDATION_MESSAGE_CHARS
+    assert changes == original

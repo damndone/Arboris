@@ -190,6 +190,12 @@ class TurnLoopMixin:
             error = type(exc).__name__
             phase_error = exc
 
+        # A provider may close immediately when abort_event is set, with no next
+        # event for the loop's cancellation check. EOF must not turn that stop into
+        # a completed command or consume the steering still queued on it.
+        if self._abort_requested:
+            finish_reason, error = "aborted", None
+
         if active_phase is not None:
             return await self._consume_phase(active_phase, phase_events, phase_error, tool_context=tool_context)
 
