@@ -97,7 +97,10 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
         result['compose_report'] = bound['compose_report']
         result['next_step'] = ('No report covers the bound results yet. Propose compose_report exactly as given '
                                '(run_operation, operation.multi_step with one report.compose step).')
-    if result['status'] == 'partial' and plan and ((evidence or {}).get('models') or NOT_SERVED in result['missing']):
+    # Eligible but unchosen primary fits count too: binding one is the gate's own next step, and
+    # requiring a bound model first left that state without a recovery (open.r3, 2026-11-10).
+    if result['status'] == 'partial' and plan and ((evidence or {}).get('models') or NOT_SERVED in result['missing']
+                                                   or bound['primary_candidates']):
         def repairable(code):
             return (code.startswith('report:') or ':model:' in code or ':sensitivity:' in code or code == NOT_SERVED
                 or code.endswith(':diagnostics:computed_and_model_bound')
