@@ -343,9 +343,13 @@ class CompactionResult:
     attempts: int = 1
 
 
-async def _complete(adapter: ModelAdapter, messages: list[dict[str, Any]], model_config: Mapping[str, Any]) -> str:
+async def _complete(adapter: ModelAdapter, messages: list[dict[str, Any]], model_config: Mapping[str, Any],
+                    check_request_budget=None) -> str:
     chunks: list[str] = []
-    request = ModelRequest(messages=messages, tools=[], model_config=dict(model_config))
+    request = ModelRequest(messages=messages, tools=[], model_config=dict(model_config),
+                           check_request_budget=check_request_budget)
+    if check_request_budget is not None:
+        check_request_budget()
     async for event in adapter.stream(request):
         if event.type == "text_delta":
             chunks.append(event.delta)
@@ -378,13 +382,14 @@ async def write_summary(
     *,
     standing: Sequence[Mapping[str, Any]] = (),
     focus: str | None = None,
+    check_request_budget=None,
 ) -> CompactionResult:
     """Ask the model for the summary and check its numbers; one rewrite."""
 
     config = summary_model_config(adapter)
     messages = summary_request(plan, focus=focus)
     evidence = evidence_for(plan, standing)
-    summary = await _complete(adapter, messages, config)
+    summary = await _complete(adapter, messages, config, check_request_budget)
     findings = _unsupported(summary, evidence)
     if not findings:
         return CompactionResult(summary, True)
@@ -399,7 +404,7 @@ async def write_summary(
             ),
         },
     ]
-    summary = await _complete(adapter, retry, config)
+    summary = await _complete(adapter, retry, config, check_request_budget)
     findings = _unsupported(summary, evidence)
     return CompactionResult(summary, not findings, findings, attempts=2)
 
@@ -427,6 +432,7 @@ async def compact(
     tokens_before: int,
     focus: str | None = None,
     model: str | None = None,
+    check_request_budget=None,
 ) -> SessionTreeEntry | None:
     """Summarize the older conversation and append a compaction entry.
 
@@ -437,7 +443,8 @@ async def compact(
     plan = plan_cut(branch, policy.keep_recent)
     if plan is None or not plan.summarize or plan.first_kept is None:
         return None
-    result = await write_summary(adapter, plan, standing=standing_messages(branch), focus=focus)
+    result = await write_summary(adapter, plan, standing=standing_messages(branch), focus=focus,
+                                 check_request_budget=check_request_budget)
     entry = repository.append(
         session_id,
         "compaction",

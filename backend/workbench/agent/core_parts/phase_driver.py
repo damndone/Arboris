@@ -43,11 +43,12 @@ class PhaseDriverMixin:
             self._core_phase = None
             self._end()
 
-    def _provider_events(self, request, *, timeout_s=None):
+    def _provider_events(self, request, *, timeout_s=None, provider_step=None):
         """Core owns the provider call; observations own no command or budget."""
         return observe_provider(
             lambda: self.adapter.stream(request), request=request, events=self.events,
-            session_id=self.session_id, command_id=self._active_command_id, provider_step=self._steps_used,
+            session_id=self.session_id, command_id=self._active_command_id,
+            provider_step=self._steps_used if provider_step is None else provider_step,
             phase_episode_id=self._core_phase.episode_id if self._core_phase is not None else None,
             model=self.model_name, timeout_s=timeout_s,
         )

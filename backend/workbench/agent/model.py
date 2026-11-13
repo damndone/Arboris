@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import asyncio
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 from urllib.parse import urlparse
 from uuid import uuid4
 
 from workbench.llm.client import (
+    LLMRequestBudgetExceeded,
     LLMToolCallArgumentsError,
     LLMUpstreamError,
     async_stream_chat_completion,
@@ -147,6 +148,9 @@ class ModelRequest:
     abort_event: Any | None = None
     #: The person's turn this request belongs to; bounds stall retries per turn.
     turn_key: str | None = None
+    #: Core-owned admission and first-send checkpoint, never part of the wire body.
+    check_request_budget: Callable[[], None] | None = field(default=None, repr=False, compare=False)
+    on_request_start: Callable[[], None] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -265,6 +269,8 @@ class ModelAdapter(Protocol):
 class OpenAICompatibleModelAdapter:
     """Adapt OpenAI-compatible public SSE to the normalized stream contract."""
 
+    defer_request_start = True
+
     # Seconds to wait before each retry of a request that failed before any
     # output (a dropped connection, a stream cut short, 429/5xx).
     retry_delays_s: tuple[float, ...] = (1.0, 3.0)
@@ -295,6 +301,12 @@ class OpenAICompatibleModelAdapter:
             self._stall_retries.pop(next(iter(self._stall_retries)))
         self._stall_retries[key] = used + 1
         return self.stall_retry_delays_s[used]
+
+    @property
+    def request_wait_s(self) -> float:
+        # An evaluation recovery wrapper may extend the adapter's aggregate idle
+        # window. Admission concerns one HTTP attempt's configured wait only.
+        return provider_stream_wait_s(self.config, default_s=self.idle_timeout_s)
 
     def reasoning_source(self) -> dict[str, Any]:
         """Which provider and model private reasoning belongs to; it is sent to no other."""
@@ -366,11 +378,16 @@ class OpenAICompatibleModelAdapter:
                                    if is_nvidia_ultra(self.config) else None)
             reasoning_parts: list[str] = []  # this attempt's only; a retry starts over
             try:
+                if request.check_request_budget is not None:
+                    request.check_request_budget()
                 request_config = (
                     {"model_config": request.model_config}
                     if request.model_config
                     else {}
                 )
+                if request.check_request_budget is not None or request.on_request_start is not None:
+                    request_config.update(check_request_budget=request.check_request_budget,
+                                          on_request_start=request.on_request_start)
                 stream = async_stream_chat_completion(
                     wire_messages,
                     self.config,
@@ -462,6 +479,8 @@ class OpenAICompatibleModelAdapter:
                 if stall_wait is not None:
                     continue
                 raise LLMUpstreamError("LLM provider ended the stream without a completion")
+            except LLMRequestBudgetExceeded:
+                raise
             except LLMToolCallArgumentsError:
                 # The provider completed a typed call, but the arguments are
                 # not executable JSON. Preserve the failed first turn and let

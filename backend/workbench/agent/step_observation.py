@@ -10,6 +10,8 @@ import asyncio
 import json
 from typing import Any
 
+from ..llm.client import LLMRequestBudgetExceeded
+
 MAX_USAGE_BYTES = 16_384
 
 
@@ -60,6 +62,11 @@ async def observe_provider(source_factory, *, request, events, session_id, comma
                 yield event
         if outcome == "interrupted":
             outcome = "eof"
+    except LLMRequestBudgetExceeded as exc:
+        outcome = "budget_yield" if exc.request_started else "not_sent"
+        if not exc.request_started:
+            usage_state = "not_requested"
+        raise
     except asyncio.CancelledError:
         outcome = "cancelled"
         raise

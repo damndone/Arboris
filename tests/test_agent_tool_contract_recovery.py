@@ -365,16 +365,24 @@ def test_period_lists_the_engine_would_refuse_are_refused_before_approval():
     validate_workflow_steps(fit(["2003Q1", "2003Q2"], ["2003Q3"]))
 
 
-def test_the_step_index_shows_closed_fields_from_the_published_contract():
-    """Refusal audit 2026-11-02: 13 of 29 refusals were guessed fields of steps whose line said only Required."""
+def test_closed_fields_remain_available_from_the_authoritative_contract_tool():
+    """Lazy discovery keeps the exact fields whose absence previously caused refusals."""
+    from workbench.agent.context_tools_support.node_tools import _step_vocabulary_view
     from workbench.agent.protocol import step_vocabulary_lines
+    from workbench.agent.workflow_contracts import workflow_step_vocabulary
     from workbench.agent.workflow_contract_parts.signature import published_step_signature
 
     index = step_vocabulary_lines()
-    for operation_id in ("test.t_tests", "treatment_effects.estimate", "statistical.derive_numeric", "time_series.granger"):
+    operations = ("test.t_tests", "treatment_effects.estimate", "statistical.derive_numeric", "time_series.granger")
+    vocabulary = workflow_step_vocabulary()
+    contracts = _step_vocabulary_view(vocabulary, operations)["step_operations"]
+    for operation_id in operations:
         line = next(item for item in index.splitlines() if item.startswith(f"  - {operation_id} -> "))
-        assert line.endswith(f"Fields: {published_step_signature(operation_id)}."), line
-    assert '"ATE"|"ATT"|"ATC"' in index and 'operator: "natural_log"|"multiply"' in index
+        assert " Fields: " not in line
+        assert contracts[operation_id]["required"] == vocabulary["step_operations"][operation_id]["required"]
+        assert contracts[operation_id]["fields"] and published_step_signature(operation_id)
+    assert '"ATE"|"ATT"|"ATC"' in published_step_signature("treatment_effects.estimate")
+    assert 'operator: "natural_log"|"multiply"' in published_step_signature("statistical.derive_numeric")
     assert "  - model.genesis -> " in index and "Fields:" not in next(
         item for item in index.splitlines() if item.startswith("  - model.genesis -> "))
 

@@ -10,7 +10,7 @@ from typing import Any
 from uuid import uuid4
 
 from .. import numeric_grounding, turn_clock
-from ..model import ModelStreamEvent
+from ..model import LLMRequestBudgetExceeded, ModelStreamEvent
 from ..phases import PhaseStep, RecordedProviderError
 from ..business_identity import identity_value
 from ..tools import ToolResult
@@ -122,6 +122,13 @@ class CommandMixin:
                     result = await self._run_with_budget(
                         resume_text, append_user=append_user,
                         tool_context=tool_context)
+                self._durable_response = result
+                journal.finish(self)
+                return result
+            except LLMRequestBudgetExceeded as exc:
+                # Received/applied phase receipts resume outside _run_with_budget.
+                # Their next request uses the same admission and durable stop.
+                result = self._persist_request_budget_stop(exc)
                 self._durable_response = result
                 journal.finish(self)
                 return result
@@ -380,6 +387,27 @@ class CommandMixin:
         except TimeoutError:
             self._mark_timeout()
             return self._persist_terminal_error("agent_timeout")
+        except LLMRequestBudgetExceeded as exc:
+            return self._persist_request_budget_stop(exc)
+
+    def _persist_request_budget_stop(self, error: LLMRequestBudgetExceeded) -> str:
+        if error.details["remaining_s"] <= 0:
+            self._mark_timeout()
+            return self._persist_terminal_error("agent_timeout")
+        return self._persist_terminal_error("provider_request_budget", request_budget=error.details)
+
+    def _provider_request_wait_s(self, provider_timeout_s=None) -> float:
+        wait_s = getattr(self.adapter, "request_wait_s", 0.0)
+        return min(wait_s, provider_timeout_s) if provider_timeout_s is not None else wait_s
+
+    def _check_provider_request_budget(self, wait_s: float) -> None:
+        """Read the existing Core clock; equality is admitted without a hidden margin."""
+        if self._budget.timeout_s is None or not wait_s:
+            return
+        remaining = self._budget.timeout_s - self._turn_budget_elapsed()
+        if remaining < wait_s:
+            raise LLMRequestBudgetExceeded(remaining_s=max(0.0, remaining), required_s=wait_s,
+                                           timeout_s=self._budget.timeout_s)
 
     def _turn_budget_elapsed(self) -> float:
         held = turn_clock.excluded_s() - getattr(self, "_turn_excluded_at_start", turn_clock.excluded_s())

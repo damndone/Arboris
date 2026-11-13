@@ -14,6 +14,7 @@ from ..compaction import (
     estimate_text_tokens,
 )
 from ..turn_messages import budget_exhausted_message, detect_language, provider_failure_message
+from ..model import LLMRequestBudgetExceeded
 
 
 class LifecycleMixin:
@@ -53,7 +54,10 @@ class LifecycleMixin:
                 tokens_before=tokens_before,
                 focus=focus,
                 model=self.model_name,
+                check_request_budget=lambda: self._check_provider_request_budget(self._provider_request_wait_s()),
             )
+        except LLMRequestBudgetExceeded:
+            raise
         except Exception as exc:  # A failed summary must not lose the turn.
             self.events.emit(
                 self.session_id,
@@ -97,10 +101,10 @@ class LifecycleMixin:
                       'before continuing from existing results.')
             return None, notice, failure
 
-    def _persist_terminal_error(self, error: str) -> str:
+    def _persist_terminal_error(self, error: str, *, request_budget=None) -> str:
         """Persist a budget stop as a complete, replayable assistant turn."""
 
-        if error in {"max_steps_exceeded", "repeated_tool_call_limit", "analysis_recovery_limit"}:
+        if error in {"max_steps_exceeded", "repeated_tool_call_limit", "analysis_recovery_limit", "provider_request_budget"}:
             self._final_status = "blocked"
         elif error == "agent_aborted":
             self._final_status = "cancelled"
@@ -145,6 +149,18 @@ class LifecycleMixin:
             if error == "agent_timeout"
             else ""
         )
+        if error == "provider_request_budget":
+            if detect_language(getattr(self, "_user_text", None)) == "zh":
+                content = ("已保存当前结果。本轮剩余时间不足以覆盖下一请求的配置等待额度，下一请求未发送。"
+                           "分析尚未完成；可从现有结果继续，原有审批和预算限制仍适用。")
+            else:
+                content = ("Current results are saved. The next request was not sent because this turn's remaining "
+                           "time is shorter than its configured provider wait. The analysis is unfinished; you can "
+                           "continue from the saved results with the existing approvals and budget limits.")
+            if request_budget["required_s"] >= request_budget["timeout_s"]:
+                content += (" 配置的等待额度无法装入当前整轮预算，继续前需调整现有配置。"
+                            if detect_language(getattr(self, "_user_text", None)) == "zh" else
+                            " The configured wait cannot fit this entire turn budget; adjust the existing configuration before continuing.")
         completion_result = None
         completion_failure = None
         if self.completion_check is not None and content:
@@ -160,6 +176,7 @@ class LifecycleMixin:
                 "content": content,
                 "stop_reason": "error",
                 "error": error,
+                **({"request_budget": request_budget} if request_budget is not None else {}),
                 **({"completion_check": completion_result} if completion_result is not None else {}),
                 **({"completion_check_error": completion_failure} if completion_failure is not None else {}),
                 **({"command_id": command_id} if self.turn_journal else {}),
@@ -176,7 +193,8 @@ class LifecycleMixin:
         self.events.emit(
             self.session_id,
             "error",
-            {"request_id": request_id, "error": error},
+            {"request_id": request_id, "error": error,
+             **({"request_budget": request_budget} if request_budget is not None else {})},
             command_id=command_id,
         )
         self.events.emit(

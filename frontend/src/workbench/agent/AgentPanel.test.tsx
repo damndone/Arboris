@@ -569,6 +569,24 @@ describe("AgentPanel", () => {
     expect(screen.getByTestId("agent-reasoning-u1")).toHaveTextContent("Ran an operation");
   });
 
+  it("explains a budget yield without claiming another request timed out or automatically continuing", () => {
+    const context = value({ sessionStatus: "blocked", continueTurn: vi.fn(), resumeTurn: vi.fn(), messages: [
+      agentMessageFixture({ entry_id: "u1", role: "user", content: "Inspect the saved analysis." }),
+      agentMessageFixture({ entry_id: "t1", role: "tool", name: "inspect_result_summary",
+        content: JSON.stringify({ ok: true, output: { summary: "The saved model is available." } }) }),
+      agentMessageFixture({ entry_id: "a1", role: "assistant", content: "Earlier results are saved.",
+        stop_reason: "error", error: "provider_request_budget" }),
+    ] });
+    render(<AgentSurfaceContext.Provider value={context}><AgentPanel runId="run-a" projectRoot="/proj" /></AgentSurfaceContext.Provider>);
+    const callout = screen.getByTestId("agent-turn-error");
+    expect(callout).toHaveTextContent("The next model request was not sent");
+    expect(callout).toHaveTextContent("Completed operations and results remain recorded");
+    expect(callout).not.toHaveTextContent(/timed out|time limit was reached|analysis complete/i);
+    expect(context.sendPrompt).not.toHaveBeenCalled();
+    expect(context.continueTurn).not.toHaveBeenCalled();
+    expect(context.resumeTurn).not.toHaveBeenCalled();
+  });
+
   it.each(["running", "working", "cancelling"])("does not describe an unconfirmed stop as terminal while the restored turn is %s", (sessionStatus) => {
     const error = "Could not confirm a stop. The server may still be running. Retry Stop.";
     render(<AgentSurfaceContext.Provider value={value({ isSubmitting: false, sessionStatus, error })}>

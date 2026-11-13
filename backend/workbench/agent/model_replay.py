@@ -45,7 +45,9 @@ class ReplayIncomplete(ReplayError):
 
 _HEADER = {"kind": "header", "schema": "workbench.model-replay", "version": 1}
 # What the provider receives; the turn key only bounds the adapter's own stall retries.
-_REQUEST_FIELDS = {field.name for field in fields(ModelRequest)} - {"request_id", "abort_event", "turn_key"}
+_REQUEST_FIELDS = {field.name for field in fields(ModelRequest)} - {
+    "request_id", "abort_event", "turn_key", "check_request_budget", "on_request_start",
+}
 _EVENT_FIELDS = {field.name for field in fields(ModelStreamEvent)}
 
 
@@ -216,6 +218,14 @@ class RecordingAdapter:
         self._journal = _Journal(root, name, create=True)
         self._turn = 0
         self._active = None
+
+    @property
+    def request_wait_s(self):
+        return getattr(self.adapter, "request_wait_s", 0.0)
+
+    @property
+    def defer_request_start(self):
+        return getattr(self.adapter, "defer_request_start", False)
 
     async def stream(self, request: ModelRequest) -> AsyncIterator[ModelStreamEvent]:
         if self._active is not None:

@@ -27,7 +27,13 @@ def _canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
 
-def _fixture(tmp_path, operations, mutate=None):
+def _published_protocol(registry):
+    return chain_agent_protocol(registry) + "\n" + "\n".join(
+        "      " + name + ": " + json.dumps(spec, ensure_ascii=False, separators=(",", ":"))
+        for name, spec in step_reference().items())
+
+
+def _fixture(tmp_path, operations, mutate=None, *, published=False):
     project = tmp_path / "project"
     _write_project_run(project)
     provider = _load_provider_type()(project)
@@ -44,8 +50,9 @@ def _fixture(tmp_path, operations, mutate=None):
         mutate(result)
     repo = JsonlSessionRepository(tmp_path / "workbench")
     repo.create_session("s", chain_id="chain-a", role="chain")
+    protocol = _published_protocol(registry) if published else chain_agent_protocol(registry)
     repo.append("s", "custom_message", {"message_type": "agent_protocol", "audience": "model",
-        "name": "workbench_agent_protocol", "content": chain_agent_protocol(registry)})
+        "name": "workbench_agent_protocol", "content": protocol})
     call = {"tool_call_id": "inspect-contract", "tool_id": "inspect_operation_contract", "arguments": arguments}
     repo.append("s", "message", {"role": "assistant", "content": "", "tool_calls": [call]})
     identity = {"session_id": "s", "command_id": "command", "provider_step": 1,
@@ -105,8 +112,8 @@ def _restore(result, tools):
 
 
 @pytest.mark.parametrize("operation_id", ["model.genesis", "report.compose"])
-def test_normal_request_reconstructs_both_actual_schema_consumers_without_rewriting_the_wal(tmp_path, operation_id):
-    repo, tools, original = _fixture(tmp_path, (operation_id, "iv.ar_confidence"))
+def test_legacy_published_request_reconstructs_both_schema_consumers_without_rewriting_the_wal(tmp_path, operation_id):
+    repo, tools, original = _fixture(tmp_path, (operation_id, "iv.ar_confidence"), published=True)
     baseline = ContextBuilder(repo).build("s")
     before = repo._session_path("s").read_bytes()
 
@@ -131,11 +138,11 @@ def test_unavailable_or_changed_declarations_and_unknown_or_error_payloads_stay_
         elif case == "error":
             result.update(ok=False, error="OperationContractUnavailableError", output=None)
 
-    repo, tools, original = _fixture(tmp_path, ("model.genesis",), mutate)
+    repo, tools, original = _fixture(tmp_path, ("model.genesis",), mutate, published=True)
     if case in {"missing_protocol", "changed_protocol"}:
         protocol = "No generated schema declarations."
         if case == "changed_protocol":
-            protocol = chain_agent_protocol(OperationRegistry())
+            protocol = _published_protocol(OperationRegistry())
             declared = step_reference()["model.genesis"]
             changed = {**declared, "summary": "Changed schema declaration"}
             protocol = protocol.replace(json.dumps(declared, ensure_ascii=False, separators=(",", ":")),
@@ -155,7 +162,7 @@ def test_unavailable_or_changed_declarations_and_unknown_or_error_payloads_stay_
 
 
 def test_fresh_reader_projection_is_deterministic_and_keeps_original_entries(tmp_path):
-    repo, tools, original = _fixture(tmp_path, ("model.genesis", "report.compose"))
+    repo, tools, original = _fixture(tmp_path, ("model.genesis", "report.compose"), published=True)
     source = ContextBuilder(repo).build("s")
     source_leaf = source.source_entry_ids[-1]
     request = _request(repo, tools)
@@ -171,3 +178,17 @@ def test_fresh_reader_projection_is_deterministic_and_keeps_original_entries(tmp
     assert first.fingerprint == hashlib.sha256(_canonical(first.messages)).hexdigest()
     assert repo._session_path("s").read_bytes() == before
     assert json.loads(_contract_message(rebuilt.messages)["content"]) == original
+
+
+def test_on_demand_protocol_keeps_all_four_requested_contracts_in_the_actual_request(tmp_path):
+    operations = ("statistical.explore", "model.genesis", "postestimation.margins", "report.compose")
+    repo, tools, original = _fixture(tmp_path, operations)
+    before = repo._session_path("s").read_bytes()
+
+    request = _request(repo, tools)
+
+    returned = json.loads(_contract_message(request.messages)["content"])
+    assert returned == original
+    assert set(returned["output"]["contract"]["step_vocabulary"]["step_operations"]) == set(operations)
+    assert "same_as_published" not in _contract_message(request.messages)["content"]
+    assert repo._session_path("s").read_bytes().startswith(before)

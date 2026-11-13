@@ -46,14 +46,17 @@ function compactCount(values: (number | null)[]): string | null {
 export function AgentUsagePanel({events, compact = false}: {events: AgentEvent[]; compact?: boolean}) {
   if (!events.length) return null;
   const rows = events.map(reported);
-  const cacheRows = rows.filter(row=>row.input !== null && row.hit !== null);
+  const sent = rows.filter(row=>row.event.payload.usage_state !== "not_requested");
+  const notSent = rows.length - sent.length;
+  const cacheRows = sent.filter(row=>row.input !== null && row.hit !== null);
   const cachedInput = cacheRows.reduce((sum,row)=>sum+row.input!,0);
   const cachedHit = cacheRows.reduce((sum,row)=>sum+row.hit!,0);
-  const cache = cachedInput ? `${(100*cachedHit/cachedInput).toFixed(1)}% cache${cacheRows.length < rows.length ? " (reported subset)" : ""}` : "Cache unavailable";
-  const full = `${rows.length} provider steps · ${subtotal(rows.map(row=>row.input),"input")} · ${subtotal(rows.map(row=>row.output),"output")} · ${cache} · Cost unverified`;
+  const cache = cachedInput ? `${(100*cachedHit/cachedInput).toFixed(1)}% cache${cacheRows.length < sent.length ? " (reported subset)" : ""}` : "Cache unavailable";
+  const full = `${sent.length} provider steps${notSent ? ` · ${notSent} not sent` : ""} · ${subtotal(sent.map(row=>row.input),"input")} · ${subtotal(sent.map(row=>row.output),"output")} · ${cache} · Cost unverified`;
   const glance = [
-    `${rows.length} ${rows.length === 1 ? "step" : "steps"}`,
-    ...[["in", rows.map(row=>row.input)], ["out", rows.map(row=>row.output)]].flatMap(([label, values]) => {
+    `${sent.length} ${sent.length === 1 ? "step" : "steps"}`,
+    ...(notSent ? [`${notSent} not sent`] : []),
+    ...[["in", sent.map(row=>row.input)], ["out", sent.map(row=>row.output)]].flatMap(([label, values]) => {
       const count = compactCount(values as (number | null)[]);
       return count ? [`${count} ${label}`] : [];
     }),
@@ -64,17 +67,20 @@ export function AgentUsagePanel({events, compact = false}: {events: AgentEvent[]
       ? <summary title={full}>{glance}</summary>
       : <summary>{full}</summary>}
     <div className="wb-agent-usage__body">
-    <p>Provider-reported snapshots for this session. Missing usage stays unknown. Retries may consume additional unreported tokens; these counts are not an invoice. Reasoning tokens are included in output, not added to it. Earlier branches retain their own call records after undo.</p>
+    <p>Provider-reported snapshots for this session. Missing usage stays unknown. Requests stopped before sending are listed separately and excluded from provider-step totals. Retries may consume additional unreported tokens; these counts are not an invoice. Reasoning tokens are included in output, not added to it. Earlier branches retain their own call records after undo.</p>
     <div className="wb-agent-usage__scroll"><table aria-label="Agent provider usage by step">
       <thead><tr><th>Command / step</th><th>Model</th><th>Elapsed</th><th>First content</th><th>Input</th><th>Output</th><th>Total</th><th>Cache hit</th><th>Cache miss</th><th>Reasoning</th><th>Retries</th><th>Outcome / source</th></tr></thead>
       <tbody>{rows.map(({event,raw,input,output,total,hit,miss,reasoning})=><tr key={event.event_id}>
         <td title={String(event.payload.request_id)}>{event.command_id?.slice(-8) ?? "Unknown"} / {String(event.payload.provider_step)}</td>
         <td>{String(event.payload.model ?? "Unknown")}</td>
         <td>{seconds(event.payload.elapsed_s)}</td><td>{seconds(event.payload.first_public_s)}</td>
-        <td>{input ?? "Unknown"}</td><td>{output ?? "Unknown"}</td><td>{total ?? "Unknown"}</td><td>{hit ?? "Unknown"}</td><td>{miss ?? "Unknown"}</td><td>{reasoning ?? "Unknown"}</td>
+        {event.payload.usage_state === "not_requested"
+          ? <td colSpan={6}>Not sent; no provider usage requested.</td>
+          : <><td>{input ?? "Unknown"}</td><td>{output ?? "Unknown"}</td><td>{total ?? "Unknown"}</td><td>{hit ?? "Unknown"}</td><td>{miss ?? "Unknown"}</td><td>{reasoning ?? "Unknown"}</td></>}
         <td>{count(event.payload.retries) ?? "Unknown"}</td><td>{String(event.payload.outcome)}<details><summary>Raw usage</summary>
           <p>Request: {String(event.payload.provider_request_id ?? "Unknown")} · event: {event.event_id}</p>
-          <pre>{event.payload.usage_state === "reported" ? JSON.stringify(raw, null, 2) : "Unavailable"}</pre>
+          <pre>{event.payload.usage_state === "reported" ? JSON.stringify(raw, null, 2)
+            : event.payload.usage_state === "not_requested" ? "Not sent; no provider usage requested." : "Unavailable"}</pre>
         </details></td>
       </tr>)}</tbody>
     </table></div>

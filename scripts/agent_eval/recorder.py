@@ -195,6 +195,8 @@ class _RecordingTransport(httpx.AsyncBaseTransport):
         body = request.content if isinstance(request.content, bytes) else await request.aread()
         digest = _body_hash(body)
         if self.tape.mode == "replay":
+            from workbench.llm.client import _start_agent_request
+            await _start_agent_request(request)
             if self.tape.request_log is not None:
                 self.tape.log_request(body)
             record = self.tape.take(digest)
@@ -206,6 +208,10 @@ class _RecordingTransport(httpx.AsyncBaseTransport):
             return httpx.Response(record["status"], headers={"content-type": record["content_type"]}, content=raw)
         if hasattr(self.budget, "wait_for_request_slot"):
             await self.budget.wait_for_request_slot()
+        # No reservation or interrupted-transport record exists for a refused
+        # request. Use the same Core check after pacing, including retry sends.
+        from workbench.llm.client import _start_agent_request
+        await _start_agent_request(request)
         started = time.time()
         assert self.inner is not None
         reservation = self.budget.reserve(body) if self.budget is not None else None
@@ -383,13 +389,17 @@ def provider_tape(path: Path, *, mode: str = "record", budget=None, answered_onl
     sync_original = llm_client._client_factory
     pinned = mode == "record" and hasattr(budget, "check_client_config")
 
+    async def defer_request_start(request):
+        request.extensions["workbench_transport_starts_request"] = True
+
     def factory(config):
         if pinned:
             budget.check_client_config(config)
         options = {"trust_env": False} if pinned else {}
         inner = None if mode == "replay" else httpx.AsyncHTTPTransport(**options)
         return httpx.AsyncClient(timeout=config.timeout_s,
-                                 transport=_RecordingTransport(tape, inner, budget=budget), **options)
+                                 transport=_RecordingTransport(tape, inner, budget=budget),
+                                 event_hooks={"request": [defer_request_start]}, **options)
 
     llm_client._async_client_factory = factory
     if pinned:

@@ -2475,7 +2475,7 @@ def test_ultra_length_client_adapter_and_actual_core_stop_after_one_request(tmp_
                 observed.append(event)
                 yield event
     adapter = ObservedAdapter(LLMConfig(base_url="https://integrate.api.nvidia.com/v1", api_key=API_KEY,
-        model="nvidia/nemotron-3-ultra-550b-a55b"))
+        model="nvidia/nemotron-3-ultra-550b-a55b", timeout_s=5))
     core, _store, repository = setup(tmp_path, adapter, runtime=Runtime(tmp_path))
     asyncio.run(core.prompt("Save the result.", budget={"max_steps": 3, "timeout_s": 30}))
     messages = [entry.payload for entry in repository.get_branch("session-a")

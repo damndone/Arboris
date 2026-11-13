@@ -7,7 +7,7 @@ from typing import Any
 from uuid import uuid4
 
 from .. import method_check, numeric_grounding
-from ..model import ModelRequest, ModelStreamEvent
+from ..model import LLMRequestBudgetExceeded, ModelRequest, ModelStreamEvent
 from ..phases import PhaseStep
 from ..turn_messages import detect_language, interrupted_reply_note, provider_failure_message
 
@@ -105,7 +105,29 @@ class TurnLoopMixin:
 
             context = project_published_contracts(context, self.tools)
             self._active_context_fingerprint = context.fingerprint
-        self._steps_used += 1
+        wait_s = self._provider_request_wait_s(phase_request.provider_timeout_s if phase_request is not None else None)
+        provider_step = self._steps_used + 1
+        request_started = False
+
+        def check_request_budget():
+            try:
+                self._check_provider_request_budget(wait_s)
+            except LLMRequestBudgetExceeded as exc:
+                exc.request_started = request_started
+                raise
+
+        check_request_budget()
+
+        def on_request_start():
+            nonlocal request_started
+            if not request_started:
+                self._steps_used += 1
+                if self.turn_journal:
+                    self.turn_journal.save(self, "provider", **({"request_budget": {
+                        "required_s": wait_s, "timeout_s": self._budget.timeout_s,
+                    }} if wait_s else {}))
+                request_started = True
+
         request = ModelRequest(
             request_id=uuid4().hex,
             messages=phase_request.messages if phase_request is not None else context.messages,
@@ -114,10 +136,14 @@ class TurnLoopMixin:
             model_config=phase_request.model_config if phase_request is not None else {},
             abort_event=self._new_abort_event(),
             turn_key=command_id,
+            check_request_budget=check_request_budget,
+            on_request_start=on_request_start,
         )
         self._active_request_id = request.request_id
-        if self.turn_journal:
-            self.turn_journal.save(self, "provider")
+        # Local/scripted adapters have no HTTP boundary. The actual HTTP adapter
+        # checkpoints only after pacing, immediately before reservation/send.
+        if not getattr(self.adapter, "defer_request_start", False):
+            on_request_start()
         self.events.emit(
             self.session_id,
             "message_start",
@@ -137,7 +163,8 @@ class TurnLoopMixin:
             self._phase_checkpoint(active_phase, "running")
         try:
             async with aclosing(self._provider_events(
-                request, timeout_s=phase_request.provider_timeout_s if phase_request is not None else None
+                request, timeout_s=phase_request.provider_timeout_s if phase_request is not None else None,
+                provider_step=provider_step,
             )) as stream:
                 async for event in stream:
                     if active_phase is not None:
@@ -185,6 +212,8 @@ class TurnLoopMixin:
                         finish_reason = "error"
                         error = event.error or "provider_error"
                         break
+        except LLMRequestBudgetExceeded:
+            raise
         except Exception as exc:  # Provider errors become durable turn state.
             finish_reason = "error"
             error = type(exc).__name__

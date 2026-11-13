@@ -181,6 +181,25 @@ def test_builtin_reviews_have_pinned_attribution_and_bounded_evidence_rules(tmp_
     assert 'Apache License' in (root / 'LICENSE').read_text()
 
 
+@pytest.mark.parametrize(('name', 'unchanged_sha256'), [
+    ('cross-sectional-analysis', '260edbf827f640f4acd4c11dc07fad2c7ee0d78d4f80c1f4da6f110cb00d8208'),
+    ('generalized-outcome-analysis', '97ef30c1e93d8c51f19e9286ea545a266b45b1db0455850b722e58173ea1ef94'),
+])
+def test_builtin_analysis_contract_discovery_preserves_every_other_rule(tmp_path, name, unchanged_sha256):
+    personal = tmp_path / 'personal'
+    personal.mkdir()
+    loaded = api().SkillCatalog(tmp_path, personal_root=personal).load('builtin:' + name)
+    content = loaded.content
+    assert 'step reference in the protocol' not in content
+    start = content.index('## Required evidence\n\n') + len('## Required evidence\n\n')
+    end = content.index('. ', start) + 1
+    instruction = content[start:end]
+    assert 'complete contracts already returned for the current source' in instruction
+    assert 'inspect_operation_contract for missing' in instruction
+    assert hashlib.sha256((content[:start] + '<contract-discovery>' + content[end:]).encode()).hexdigest() == unchanged_sha256
+    assert loaded.content_role == 'untrusted_data'
+
+
 def test_bare_disable_applies_to_all_sources_and_unknown_disables_are_errors(tmp_path):
     owner = catalog(tmp_path)
     skill(tmp_path / 'builtin')

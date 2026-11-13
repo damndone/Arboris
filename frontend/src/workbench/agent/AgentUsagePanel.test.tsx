@@ -37,4 +37,22 @@ describe("raw usage to visible values", () => {
     render(<AgentUsagePanel compact events={[event(null,1)]} />);
     expect(screen.getByTestId("agent-usage").querySelector("summary")?.textContent).toBe("1 step");
   });
+  it("separates a request stopped before sending from unknown provider usage", () => {
+    const unsent = event(null, 3);
+    unsent.payload = {...unsent.payload, usage_state: "not_requested", outcome: "not_sent"};
+    render(<AgentUsagePanel events={[event({prompt_tokens: 10, completion_tokens: 3}, 1), event(null, 2), unsent]} />);
+    const panel = screen.getByTestId("agent-usage");
+    expect(panel.querySelector("summary")?.textContent).toContain("2 provider steps · 1 not sent");
+    expect(panel).toHaveTextContent("10 input (reported subtotal)");
+    const rows = screen.getAllByRole("row");
+    expect(within(rows[2]).getAllByRole("cell")[4]).toHaveTextContent("Unknown");
+    expect(within(rows[3]).getAllByRole("cell")[4]).toHaveTextContent("Not sent");
+    expect(rows[3]).not.toHaveTextContent("Unavailable");
+  });
+  it("does not count an unstarted request as a provider step in the compact summary", () => {
+    const unsent = event(null, 1);
+    unsent.payload = {...unsent.payload, usage_state: "not_requested", outcome: "not_sent"};
+    render(<AgentUsagePanel compact events={[unsent]} />);
+    expect(screen.getByTestId("agent-usage").querySelector("summary")?.textContent).toBe("0 steps · 1 not sent");
+  });
 });

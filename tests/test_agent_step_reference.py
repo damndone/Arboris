@@ -1,10 +1,4 @@
-"""The most-used step specifications ride in the cached protocol (v1.9.1 speedup).
-
-In the 198 free-route sessions of 2026-10-22/23, 228 tool calls read operation
-contracts, most of them for the same four steps. The reference is generated from
-the registry through the contract tool's own view, so it cannot drift from what
-inspect_operation_contract returns or from what the validator accepts.
-"""
+"""Legacy references still match the authoritative tool; new prompts load them on demand."""
 import json
 
 from workbench.agent.context_tools_support.node_tools import _step_vocabulary_view
@@ -22,9 +16,10 @@ def _reference_lines(protocol):
     return found
 
 
-def test_the_protocol_reference_is_what_the_contract_tool_returns():
+def test_legacy_reference_is_authoritative_but_not_repeated_in_new_protocols():
     protocol = chain_agent_protocol(OperationRegistry())
-    rendered = _reference_lines(protocol)
+    assert _reference_lines(protocol) == {}
+    rendered = step_reference()
     assert set(rendered) == set(REFERENCE_STEP_IDS)
     tool = _step_vocabulary_view(workflow_step_vocabulary(), REFERENCE_STEP_IDS)["step_operations"]
     for operation_id, spec in rendered.items():
@@ -43,7 +38,23 @@ def test_every_reference_step_is_registered_and_carries_its_fields():
         assert set(spec.get("required", [])) <= set(spec["fields"])
 
 
-def test_the_protocol_tells_the_agent_not_to_reinspect_reference_steps():
+def test_the_protocol_directs_one_lookup_for_missing_contracts():
     protocol = chain_agent_protocol(OperationRegistry())
-    assert "Write those steps from the index or the reference without inspecting them" in protocol
-    assert "only for steps the reference does not cover" in protocol
+    assert "missing step specifications" in protocol
+    assert "step_operation_ids (up to 12) in one call" in protocol
+    assert "Write those steps from the index or the reference without inspecting them" not in protocol
+    assert "only for steps the reference does not cover" not in protocol
+
+
+def test_contract_lookup_description_matches_the_on_demand_protocol():
+    from workbench.agent.context_tools_support.tool_specs import chain_tool_specs
+
+    tool = chain_tool_specs(top_level_operation_ids=["operation.multi_step"])["inspect_operation_contract"]
+    steps = tool["input_schema"]["properties"]["step_operation_ids"]
+    assert steps["description"] == (
+        "operation.multi_step only: the step operations you will use. Their full "
+        "specifications are returned; without this you get a one-line index of every step.")
+    assert {key: value for key, value in steps.items() if key != "description"} == {
+        "type": "array", "items": {"type": "string"}, "maxItems": 12}
+    assert tool["side_effect"] == "none"
+    assert tool["scope_requirements"] == ("project", "chain")

@@ -30,6 +30,40 @@ _async_client_factory: Callable[[LLMConfig], httpx.AsyncClient] = (
 )
 
 
+class LLMRequestBudgetExceeded(RuntimeError):
+    """The Core cannot admit a new request within its existing turn budget."""
+
+    def __init__(self, *, remaining_s: float, required_s: float, timeout_s: float) -> None:
+        super().__init__("provider_request_budget")
+        self.details = {"remaining_s": remaining_s, "required_s": required_s, "timeout_s": timeout_s}
+        self.request_started = False
+
+
+async def _start_agent_request(request: httpx.Request) -> None:
+    """Check, then checkpoint an actual send; no budget or authority lives here.
+
+    The evaluation recorder invokes this after its queue, before reserving usage.
+    Ordinary HTTP clients invoke it as their final request hook before transport.
+    """
+    check = request.extensions.get("workbench_check_request_budget")
+    if check is not None:
+        check()
+    start = request.extensions.get("workbench_request_start")
+    if start is not None:
+        start()
+
+
+async def _agent_request_hook(request: httpx.Request) -> None:
+    if request.extensions.get("workbench_transport_starts_request"):
+        # The recorder owns a queue inside its transport. Only its post-queue
+        # boundary can checkpoint the send; this hook is a read-only precheck.
+        check = request.extensions.get("workbench_check_request_budget")
+        if check is not None:
+            check()
+    else:
+        await _start_agent_request(request)
+
+
 class LLMNotConfiguredError(Exception):
     """Raised when base_url/api_key/model are not all set."""
 
@@ -287,6 +321,8 @@ async def async_stream_chat_completion(
     *,
     tools: list[dict[str, Any]] | None = None,
     model_config: Mapping[str, Any] | None = None,
+    check_request_budget: Callable[[], None] | None = None,
+    on_request_start: Callable[[], None] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Yield normalized public Chat Completions SSE events.
 
@@ -315,6 +351,9 @@ async def async_stream_chat_completion(
     tail_lines = 0
     try:
         async with _async_client_factory(config) as client:
+            client.event_hooks["request"].append(_agent_request_hook)
+            if check_request_budget is not None:
+                check_request_budget()
             async with client.stream(
                 "POST",
                 f"{config.base_url.rstrip('/')}/chat/completions",
@@ -324,6 +363,10 @@ async def async_stream_chat_completion(
                 },
                 json=request_payload,
                 timeout=_stream_timeout(config),
+                extensions={
+                    "workbench_check_request_budget": check_request_budget,
+                    "workbench_request_start": on_request_start,
+                } if check_request_budget is not None or on_request_start is not None else None,
             ) as response:
                 if response.status_code < 200 or response.status_code >= 300:
                     body = await response.aread() if response.status_code in {400, 413, 422} else b""
