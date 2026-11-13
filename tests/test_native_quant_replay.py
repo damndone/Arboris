@@ -337,6 +337,33 @@ def test_bounded_preview_keeps_first_last_and_metrics_use_all_rows(verified_nati
     assert output["metrics"]["total_fees"] > sum(row["fees"] for row in series["rows"])
 
 
+def test_complete_ledger_keeps_integer_clock_precision_and_cancels_materialization():
+    from workbench.checks.ar_cancellation import cancellation_scope
+
+    rows = 513
+    output = np.tile(np.array([100., 99., 101., .75, 1., 10., 2., 1., .01]), (rows, 1))
+    end = np.arange(2**63 - rows, 2**63, dtype=np.int64)
+    times = np.column_stack((end - 2, end - 1, end))
+    ledger = replay._replay_ledger(output, times, "integer_tick")
+    assert tuple(ledger.columns) == replay.REPLAY_LEDGER_COLUMNS
+    assert ledger.end_time.iloc[-1] == str(2**63 - 1)
+    assert ledger.signal_time.iloc[0] == str(int(times[0, 0]))
+    assert ledger[list(replay._LEDGER_VALUES)].to_numpy().tobytes() == output.tobytes()
+    checks = []
+
+    class Stop(Exception):
+        pass
+
+    def cancel():
+        checks.append(True)
+        if len(checks) == 2:
+            raise Stop("ledger materialization cancelled")
+
+    with cancellation_scope(cancel), pytest.raises(Stop, match="materialization cancelled"):
+        replay._replay_ledger(output, times, "integer_tick")
+    assert len(checks) == 2
+
+
 @pytest.mark.parametrize("switch_asset", [False, True])
 def test_small_retained_equity_is_accurate_when_fee_rate_is_near_one(verified_native, switch_asset):
     frame = _frame(2)

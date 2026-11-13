@@ -26,7 +26,10 @@ export function isNativeResearchResult(node: GraphViewNode): boolean {
   return typeof id === "string" && id.startsWith(PREFIX);
 }
 
-function SavedResearchResult({ root, runId, artifactId }: { root: string; runId: string; artifactId: string }) {
+function SavedResearchResult({ root, runId, artifactId, ledger }: {
+  root: string; runId: string; artifactId: string;
+  ledger: { artifactId: string; rowCount: number } | { error: true } | null;
+}) {
   const [view, setView] = useState<{ value: unknown } | { error: string } | null>(null);
   const commands = useWorkspaceCommands();
   useEffect(() => {
@@ -46,17 +49,27 @@ function SavedResearchResult({ root, runId, artifactId }: { root: string; runId:
       <div className="op-outcome__actions">
         {commands && replay && <button type="button" className="op-link" onClick={() => commands.analyze("", replay)}>Rerun this analysis</button>}
         <a className="op-link" href={artifactUrl(root, runId, artifactId)} target="_blank" rel="noreferrer">Download result JSON</a>
+        {ledger && !("error" in ledger) && <a className="op-link" href={artifactUrl(root, runId, ledger.artifactId)} target="_blank" rel="noreferrer">
+          Download full ledger CSV · {ledger.rowCount} periods
+        </a>}
       </div>
+      {ledger && "error" in ledger && <p role="alert">Saved ledger reference is invalid.</p>}
       <ResultValue value={view.value} />
     </>}
   </section>;
 }
 
-export function NativeResearchResultSection() {
+export function NativeResearchResultSection({ node }: { node: GraphViewNode }) {
   const root = useProjectRootOptional();
   const resolved = useResolvedNodeOperationContext();
   if (!root || !resolved?.ok) return <p>Saved result owner could not be resolved.</p>;
   const { owner_run_id: runId, op_node_id: nodeId } = resolved.context.operation_target;
   const artifactId = nodeId.slice(PREFIX.length);
-  return <SavedResearchResult key={JSON.stringify([root, runId, artifactId])} root={root} runId={runId} artifactId={artifactId} />;
+  const annotations = object(node.raw)?.annotations;
+  const entry = Array.isArray(annotations) ? annotations.map(object).find(item => item?.type === "quant_replay_ledger") : null;
+  const ledger = entry ? (typeof entry.artifact_id === "string" && entry.artifact_id.startsWith("quant_replay_ledger_")
+    && typeof entry.sha256 === "string" && /^[0-9a-f]{64}$/.test(entry.sha256)
+    && typeof entry.row_count === "number" && Number.isInteger(entry.row_count) && entry.row_count >= 0
+    ? { artifactId: entry.artifact_id, rowCount: entry.row_count } : { error: true as const }) : null;
+  return <SavedResearchResult key={JSON.stringify([root, runId, artifactId])} root={root} runId={runId} artifactId={artifactId} ledger={ledger} />;
 }

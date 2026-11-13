@@ -100,6 +100,11 @@ class WorkflowCapabilityOperation:
                 raise WorkflowCapabilityRegistryError(
                     f"workflow capability {self.operation_id} payload dataset kind is inconsistent"
                 )
+        elif self.operation_id == "quant.replay":
+            # The complete ledger accompanies the original JSON result. It must not
+            # become an inferred source for existing depends_on consumers.
+            if execution.output_frame is None or execution.dataset_kind is not None:
+                raise WorkflowCapabilityRegistryError("quant.replay requires a local ledger, not a produced dataset")
         elif execution.output_frame is not None or execution.dataset_kind is not None:
             raise WorkflowCapabilityRegistryError(
                 f"workflow capability {self.operation_id} is not a dataset producer"

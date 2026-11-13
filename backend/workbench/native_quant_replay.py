@@ -30,6 +30,10 @@ _ISO_TIMESTAMP_LENGTH = 64
 _SUBNANOSECOND = re.compile(r"[.,][0-9]{10}")
 _START, _POST, _END, _EXPOSURE, _FEES, _NOTIONAL, _HOLDING, _PNL, _RETURN = range(9)
 _OUTPUT_COLUMNS = 9
+_LEDGER_VALUES = ("starting_equity", "post_trade_equity", "ending_equity", "gross_exposure", "fees",
+                  "traded_notional", "holding_pnl", "net_pnl", "net_return")
+REPLAY_LEDGER_COLUMNS = ("row", "signal_time", "execution_time", "end_time", *_LEDGER_VALUES,
+                         "net_exposure", "drawdown")
 _ACCOUNTING_RTOL = 128.0 * np.finfo(np.float64).eps
 _RISK_RTOL = 2e-12
 _DOUBLE = ctypes.POINTER(ctypes.c_double)
@@ -420,11 +424,36 @@ def run_replay(
         return_columns=return_columns, weight_columns=weight_columns, transaction_cost_bps=transaction_cost_bps,
         initial_equity=initial_equity,
     )
+    return _replay_result(receipt, output, times, inputs)
+
+
+def _replay_result(receipt, output, times, inputs) -> dict[str, Any]:
+    """The existing bounded JSON result, shared with the workflow's CSV delivery."""
     metrics, series = _summarize(output, times, inputs["time_format"])
     return {
         "contract_version": "quant_replay_v1", "engine": dict(receipt),
         "inputs": inputs, "assumptions": dict(_REPLAY_ASSUMPTIONS), "metrics": metrics, "series": series,
     }
+
+
+def _replay_ledger(output: np.ndarray, times: np.ndarray, clock: str) -> pd.DataFrame:
+    """Retain every verified native ledger row without another simulation or row JSON."""
+    from .checks.ar_cancellation import check_cancellation
+
+    data = {"row": np.arange(len(output), dtype=np.int64)}
+    for column, name in enumerate(("signal_time", "execution_time", "end_time")):
+        labels = []
+        for start in range(0, len(output), 256):
+            check_cancellation()
+            labels.extend(_time_label(int(value), clock) for value in times[start:start + 256, column])
+        data[name] = labels
+    data.update({name: output[:, column] for column, name in enumerate(_LEDGER_VALUES)})
+    data["net_exposure"] = output[:, _EXPOSURE]
+    end = output[:, _END]
+    peak = np.maximum.accumulate(np.concatenate(([output[0, _START]], end)))[1:]
+    data["drawdown"] = (peak - end) / peak
+    check_cancellation()
+    return pd.DataFrame(data, copy=False)
 
 
 def _tail_invalid(message: str) -> QuantReplayError:

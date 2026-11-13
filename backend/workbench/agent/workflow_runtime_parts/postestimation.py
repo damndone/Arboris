@@ -194,6 +194,39 @@ def _workflow_request_fingerprint(request: Mapping[str, Any]) -> str:
 
 
 
+def _persist_quant_replay_ledger(run_root, primary_id, frame, lineage, rows):
+    """Save the existing replay's local table beside its unchanged primary result."""
+    from ...checks.ar_cancellation import check_cancellation
+    from ...data_operations.frames import _write_frame_artifact
+    from ...native_quant_replay import REPLAY_LEDGER_COLUMNS, MAX_PERIODS
+
+    if (not isinstance(frame, pd.DataFrame) or not 1 <= len(frame) <= MAX_PERIODS
+            or len(frame) != rows or tuple(frame.columns) != REPLAY_LEDGER_COLUMNS):
+        raise WorkflowExecutionError("quant.replay returned an invalid complete ledger")
+    artifact_id = "quant_replay_ledger_" + primary_id.removeprefix("workflow_capability_quant_replay_")
+    path = run_root / "tables" / "quant_replay" / f"{artifact_id}.csv"
+    primary_path = run_root / "artifacts" / "workflow_capability" / f"{primary_id}.json"
+    records = _read_artifacts_index(run_root).get("artifacts", [])
+    for identity, expected_path, kind, inputs, required in (
+        (primary_id, primary_path, "workflow_capability_result", [str(lineage["artifact_id"])], True),
+        (artifact_id, path, "quant_replay_ledger", [str(lineage["artifact_id"]), primary_id], False),
+    ):
+        matches = [item for item in records if item.get("artifact_id") == identity]
+        if (len(matches) > 1 or required and not matches or matches and (
+                any(matches[0].get(key) != value for key, value in {
+                    "path": expected_path.relative_to(run_root).as_posix(), "artifact_type": kind,
+                    "step": "quant.replay", "inputs": inputs,
+                }.items()) or not expected_path.is_file() or matches[0].get("sha256") != sha256_file(expected_path))):
+            raise WorkflowExecutionError("quant.replay ledger source or artifact binding changed")
+    check_cancellation()
+    _write_frame_artifact(path, frame, "csv")
+    check_cancellation()
+    _ensure_runtime_artifact(run_root, artifact_id=artifact_id, path=path,
+        artifact_type="quant_replay_ledger", step="quant.replay", inputs=[str(lineage["artifact_id"]), primary_id])
+    return {"type": "quant_replay_ledger", "artifact_id": artifact_id,
+            "sha256": sha256_file(path), "row_count": len(frame)}
+
+
 def _publish_native_result_node(
     run_root: Path,
     lineage: Mapping[str, str],
@@ -202,6 +235,8 @@ def _publish_native_result_node(
     label: str,
     operation_id: str,
     caption: str,
+    *,
+    replay_ledger: Mapping[str, Any] | None = None,
 ) -> None:
     node_id = f"native-result:{artifact_id}"
     source_node = lineage["node_ref"]
@@ -221,9 +256,19 @@ def _publish_native_result_node(
         existing = graph.nodes.get(node_id)
         if existing is not None and (existing.payload_ref != relative or existing.parent_stage_id != source_node):
             raise WorkflowExecutionError("native result node identity changed")
+        if replay_ledger is not None and existing is not None and (
+                existing.node_hash != node_hash or existing.kind != NodeKind.OPERATION):
+            raise WorkflowExecutionError("native replay result node identity changed")
         if node_id not in index:
             write_json(index_path, {**index, node_id: entry})
         if existing is not None:
+            if replay_ledger is not None:
+                recorded = [item for item in existing.annotations if item.get("type") == "quant_replay_ledger"]
+                if recorded and recorded != [replay_ledger]:
+                    raise WorkflowExecutionError("native replay ledger binding changed")
+                if not recorded:
+                    return replace(graph, nodes={**graph.nodes,
+                        node_id: replace(existing, annotations=(*existing.annotations, dict(replay_ledger)))})
             return graph
         return replace(
             graph,
@@ -232,6 +277,7 @@ def _publish_native_result_node(
                 parent_stage_id=source_node, branch_id=node_id,
                 created_at=datetime.now(timezone.utc).isoformat(), payload_ref=relative,
                 node_hash=node_hash, summary=caption,
+                annotations=() if replay_ledger is None else (dict(replay_ledger),),
             )},
             edges={**graph.edges, edge_id: Edge(edge_id, source_node, node_id, operation_id)},
             branches={**graph.branches, node_id: BranchRef(node_id, source_node, (node_id,))},
@@ -263,7 +309,12 @@ def _persist_workflow_capability_result(
     operation_token = str(step.operation_id).replace(".", "_")
     request_fingerprint = _workflow_request_fingerprint(request)
     result_payload = dict(execution.payload)
-    if execution.output_frame is None:
+    replay_ledger = step.operation_id == "quant.replay"
+    if replay_ledger:
+        from ...checks.ar_cancellation import check_cancellation
+
+        check_cancellation()
+    if execution.output_frame is None or replay_ledger:
         # One artifact per workflow: the same step asked for again (a second
         # conversation, a repeated question) is a new run with its own record.
         workflow_token = hashlib.sha256(draft.workflow_id.encode("utf-8")).hexdigest()[:16]
@@ -318,11 +369,14 @@ def _persist_workflow_capability_result(
             )
         elif existing[0].get("path") != artifact_path.relative_to(run_root).as_posix():
             raise WorkflowExecutionError("workflow capability artifact identity is inconsistent")
+        ledger = (_persist_quant_replay_ledger(run_root, artifact_id, execution.output_frame,
+                  lineage, result_payload.get("n_rows")) if replay_ledger else None)
         native = NATIVE_RESEARCH_OPERATIONS.get(step.operation_id)
         if native is not None:
             _publish_native_result_node(
                 run_root, lineage, artifact_id, artifact_path, native.label, step.operation_id,
                 native_result_caption(result_payload),
+                replay_ledger=ledger,
             )
         row_counts = {
             key: int(result_payload[key])
@@ -330,7 +384,7 @@ def _persist_workflow_capability_result(
             if type(result_payload.get(key)) is int and result_payload[key] >= 0
         }
         return WorkflowStepResult(
-            artifact_ids=[artifact_id],
+            artifact_ids=[artifact_id, *([ledger["artifact_id"]] if ledger is not None else [])],
             row_counts=row_counts,
             result_fingerprint=str(step.fingerprint),
             payload={"result": result_payload, "record": envelope},

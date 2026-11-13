@@ -154,7 +154,10 @@ def _result(root: Path, proposal, request_id: str, record=None) -> dict[str, Any
                     item.get("artifact_id") in stored.artifact_ids
                     or f"{run_id}:{item.get('artifact_id')}" in stored.artifact_ids
                 )}
-                artifacts.extend({"run_id": run_id, "artifact_id": item} for item in sorted(owned))
+                ordered = sorted(owned)
+                if step["operation_id"] == "quant.replay":
+                    ordered.sort(key=lambda item: owned[item].get("artifact_type") == "quant_replay_ledger")
+                artifacts.extend({"run_id": run_id, "artifact_id": item} for item in ordered)
                 graph_path = run_root / "graph.json"
                 graph = read_json(graph_path) if graph_path.is_file() else {}
                 paths = {item.get("path") for item in owned.values()}

@@ -34,7 +34,7 @@ class WorkflowCapabilityAdapterError(ValueError):
 
 @dataclass(frozen=True)
 class WorkflowCapabilityExecution:
-    """The bounded result plus an optional dataset for the generic runtime."""
+    """The bounded result and optional frame; quant.replay uses a local companion table."""
 
     payload: dict[str, Any]
     output_frame: pd.DataFrame | None = None
@@ -968,6 +968,19 @@ def _validate_native_research(operation_id: str, request: Mapping[str, Any]) -> 
 def _execute_native_research(frame: pd.DataFrame, request: Mapping[str, Any]) -> WorkflowCapabilityExecution:
     if request["operation_id"] == "prediction.native_forest_apply":
         raise WorkflowCapabilityAdapterError("FOREST_APPLY_PROJECT_REQUIRED: use the shared project workflow executor")
+    if request["operation_id"] == "quant.replay":
+        from ..checks.ar_cancellation import check_cancellation
+        from ..native_quant_replay import _verified_replay, _replay_result, _replay_ledger
+
+        check_cancellation()
+        _, receipt, output, times, inputs = _verified_replay(frame, **request["column_bindings"], **request["options"])
+        raw = _replay_result(receipt, output, times, inputs)
+        local = {"series": raw.pop("series")}
+        policy = raw.pop("assumptions")
+        result = {**raw, "policy": policy, "operation_id": "quant.replay", "n_rows": len(frame),
+                  "assumptions": list(NATIVE_RESEARCH_OPERATIONS["quant.replay"].assumptions)}
+        ledger = _replay_ledger(output, times, inputs["time_format"])
+        return WorkflowCapabilityExecution(payload=_json_safe(result), local_detail=_json_safe(local), output_frame=ledger)
     result, local = compute_native_research(frame, request)
     return WorkflowCapabilityExecution(payload=_json_safe(result), local_detail=_json_safe(local))
 

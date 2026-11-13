@@ -935,3 +935,154 @@ def test_offline_agent_executes_the_same_native_operation_and_only_receives_aggr
     assert "local_detail" not in json.dumps(record.outputs)
     assert "prediction_basis" not in json.dumps(record.outputs)
     assert all("local_detail" not in json.dumps(request.messages) for request in requests)
+
+
+def test_quant_replay_saves_every_period_without_changing_primary_or_default_source(tmp_path, monkeypatch):
+    import math
+
+    from tests.test_native_quant_replay import _frame, OPTIONS
+    from workbench import native_quant_replay as replay
+    from workbench.agent.context_tools_support.summaries_public import _public_operation_artifact_result
+    from workbench.app import app
+    from workbench.artifacts import read_json
+    from workbench.graph_store import GraphStore
+    from workbench.native_research import compute_native_research
+
+    if not manifest_path(default_output(Path("native/quant_replay"))).exists():
+        pytest.skip("Explicit quant build required")
+    frame = _frame(replay.MAX_SERIES_POINTS + 13)
+    bindings = {name: OPTIONS[name] for name in CASES["quant.replay"][0]}
+    options = {name: OPTIONS[name] for name in ("transaction_cost_bps", "initial_equity")}
+    spec = {"input_mode": "frame", "column_bindings": bindings, "options": options}
+    expected, local = compute_native_research(frame, {"operation_id": "quant.replay", **spec})
+    assert local["series"]["truncated"] and len(local["series"]["rows"]) == 256
+    assert not workflow_capability_registry().require("quant.replay").produces_dataset
+    native_outputs = []
+    actual_call = replay._native_call
+
+    def capture(*args):
+        output = actual_call(*args)
+        native_outputs.append(output.copy())
+        return output
+
+    monkeypatch.setattr(replay, "_native_call", capture)
+    root, run_id, source_id = _source_project(tmp_path, frame)
+    params = {"project_root": str(root)}
+    client = TestClient(app, base_url="http://127.0.0.1")
+    body = {"mode": "preview", "request_id": "full-replay-ledger",
+            "target": {"kind": "dataset_node", "run_id": run_id, "node_id": "stage:source", "artifact_id": source_id},
+            "steps": [{"step_id": "replay", "operation_id": "quant.replay", "spec": spec},
+                      {"step_id": "summary", "operation_id": "statistical.explore", "depends_on": ["replay"],
+                       "spec": {"operation": "summarize", "selected_columns": ["return_a"]}}]}
+    response = client.post("/operations/run", params=params, json=body)
+    assert response.status_code == 200, response.text
+    preview = response.json()
+    assert "source" not in preview["steps"][1]["spec"]
+    confirm = {"mode": "confirm", **{key: preview[key] for key in ("request_id", "preview_id", "fingerprint")}}
+    response = client.post("/operations/run", params=params, json=confirm)
+    assert response.status_code == 200 and response.json()["status"] == "completed", response.text
+    outcome = response.json()
+    refs = outcome["steps"][0]["artifact_refs"]
+    assert len(refs) == 2, "the complete Rust ledger must be saved beside the sampled JSON"
+    primary_id, ledger_id = [item["artifact_id"] for item in refs]
+    assert primary_id.startswith("workflow_capability_quant_replay_")
+    assert ledger_id.startswith("quant_replay_ledger_")
+    index = read_json(root / "runs" / run_id / "artifacts_index.json")["artifacts"]
+    records = {item["artifact_id"]: item for item in index}
+    primary = read_json(root / "runs" / run_id / records[primary_id]["path"])
+    assert primary["result"] == expected and primary["local_detail"] == local
+    assert records[ledger_id]["inputs"] == [source_id, primary_id]
+    assert records[ledger_id]["artifact_type"] == "quant_replay_ledger"
+    path = root / "runs" / run_id / records[ledger_id]["path"]
+    ledger = pd.read_csv(path, float_precision="round_trip")
+    assert len(ledger) == len(frame) and ledger["row"].tolist() == list(range(len(frame)))
+    columns = ["starting_equity", "post_trade_equity", "ending_equity", "gross_exposure", "fees",
+               "traded_notional", "holding_pnl", "net_pnl", "net_return"]
+    assert ledger[columns].to_numpy().tobytes() == native_outputs[0].tobytes()
+    assert math.fsum(ledger.fees) == expected["metrics"]["total_fees"]
+    assert ledger.ending_equity.iloc[-1] == expected["metrics"]["final_equity"]
+    assert ledger.drawdown.max() == expected["metrics"]["max_drawdown"]
+    assert math.fsum(row["fees"] for row in local["series"]["rows"]) < math.fsum(ledger.fees)
+    node = GraphStore(root / "runs").read(run_id).nodes["native-result:" + primary_id]
+    [annotation] = [item for item in node.annotations if item.get("type") == "quant_replay_ledger"]
+    assert annotation["artifact_id"] == ledger_id and annotation["sha256"] == sha256_file(path)
+    assert annotation["row_count"] == len(frame)
+    assert "produced_dataset" not in json.dumps(outcome)
+    download = client.get(f"/runs/{run_id}/artifacts/{ledger_id}", params=params)
+    assert download.status_code == 200 and download.content == path.read_bytes()
+    assert "attachment" in download.headers["content-disposition"]
+    assert _public_operation_artifact_result("quant_replay_ledger", {"rows": ledger.to_dict("records")})[0] is None
+    assert "starting_equity" not in json.dumps(outcome)
+    assert client.post("/operations/run", params=params, json=confirm).json() == outcome
+    assert len(native_outputs) == 1, "the companion table must reuse the one approved native execution"
+
+    # Neither registry metadata nor graph annotations may redirect the table's
+    # source or the original result on a recovery attempt.
+    from dataclasses import replace
+    from workbench.agent.workflow import WorkflowExecutionError
+    from workbench.agent.workflow_runtime_parts.postestimation import (
+        _persist_quant_replay_ledger, _publish_native_result_node,
+    )
+    from workbench.artifacts import write_json
+
+    run_root = root / "runs" / run_id
+    index_path = run_root / "artifacts_index.json"
+    original_index = read_json(index_path)
+    primary_path = run_root / records[primary_id]["path"]
+    protected_paths = [run_root / records[source_id]["path"], primary_path, path]
+    original_bytes = [file.read_bytes() for file in protected_paths]
+    for identity, field, value in [
+        (ledger_id, "inputs", [primary_id]), (ledger_id, "path", "tables/another.csv"),
+        (ledger_id, "sha256", "0" * 64), (primary_id, "inputs", ["another_source"]),
+        (primary_id, "sha256", "0" * 64),
+    ]:
+        changed = deepcopy(original_index)
+        next(item for item in changed["artifacts"] if item["artifact_id"] == identity)[field] = value
+        write_json(index_path, changed)
+        with pytest.raises(WorkflowExecutionError, match="binding changed"):
+            _persist_quant_replay_ledger(run_root, primary_id, ledger, primary["source"], len(frame))
+        assert [file.read_bytes() for file in protected_paths] == original_bytes
+    write_json(index_path, original_index)
+
+    store = GraphStore(root / "runs")
+    original_graph = store.read(run_id)
+    for change in ("source", "primary_hash", "ledger_ref"):
+        bad = (replace(node, parent_stage_id="stage:other") if change == "source" else
+               replace(node, node_hash="0" * 64) if change == "primary_hash" else
+               replace(node, annotations=({**annotation, "artifact_id": "another_ledger"},)))
+        store.write(replace(original_graph, nodes={**original_graph.nodes, node.id: bad}))
+        with pytest.raises(WorkflowExecutionError, match="identity changed|binding changed"):
+            _publish_native_result_node(run_root, primary["source"], primary_id, primary_path,
+                "Portfolio replay", "quant.replay", "unchanged", replay_ledger=annotation)
+        assert store.read(run_id).nodes[node.id] == bad
+        assert [file.read_bytes() for file in protected_paths] == original_bytes
+    store.write(original_graph)
+
+
+def test_quant_replay_bad_clock_does_not_publish_a_ledger(tmp_path):
+    from tests.test_native_quant_replay import _frame, OPTIONS
+    from workbench.app import app
+    from workbench.artifacts import read_json
+
+    if not manifest_path(default_output(Path("native/quant_replay"))).exists():
+        pytest.skip("Explicit quant build required")
+    frame = _frame()
+    frame["signal"] = frame["execute"]
+    root, run_id, source_id = _source_project(tmp_path, frame)
+    client = TestClient(app, base_url="http://127.0.0.1")
+    params = {"project_root": str(root)}
+    response = client.post("/operations/run", params=params, json={
+        "mode": "preview", "request_id": "bad-replay-clock",
+        "target": {"kind": "dataset_node", "run_id": run_id, "node_id": "stage:source", "artifact_id": source_id},
+        "steps": [{"step_id": "replay", "operation_id": "quant.replay", "spec": {
+            "input_mode": "frame", "column_bindings": {name: OPTIONS[name] for name in CASES["quant.replay"][0]},
+            "options": {name: OPTIONS[name] for name in ("transaction_cost_bps", "initial_equity")}}}],
+    })
+    assert response.status_code == 200, response.text
+    preview = response.json()
+    response = client.post("/operations/run", params=params, json={
+        "mode": "confirm", **{key: preview[key] for key in ("request_id", "preview_id", "fingerprint")}})
+    assert response.status_code == 200 and response.json()["status"] == "failed", response.text
+    index = read_json(root / "runs" / run_id / "artifacts_index.json")
+    assert all(item["artifact_type"] != "quant_replay_ledger" for item in index["artifacts"])
+    assert not list((root / "runs" / run_id).glob("tables/quant_replay/*.csv"))

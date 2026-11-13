@@ -83,16 +83,17 @@ export function OutcomeView({
                       Open result
                     </button>
                   ))}
-                  {step.artifact_refs.map((artifact) => (
-                    <span key={`${artifact.run_id}:${artifact.artifact_id}`}>
-                      <button type="button" className="op-link" aria-expanded={shown?.key === `${artifact.run_id}:${artifact.artifact_id}`} onClick={() => void show(artifact.run_id, artifact.artifact_id)}>
+                  {step.artifact_refs.map((artifact) => {
+                    const isLedger = step.operation_id === "quant.replay" && artifact.artifact_id.startsWith("quant_replay_ledger_");
+                    return <span key={`${artifact.run_id}:${artifact.artifact_id}`}>
+                      {!isLedger && <button type="button" className="op-link" aria-expanded={shown?.key === `${artifact.run_id}:${artifact.artifact_id}`} onClick={() => void show(artifact.run_id, artifact.artifact_id)}>
                         View saved result
-                      </button>
+                      </button>}
                       <a className="op-link" href={artifactUrl(projectRoot, artifact.run_id, artifact.artifact_id)} target="_blank" rel="noreferrer">
-                        Download
+                        {isLedger ? "Download full ledger CSV" : "Download"}
                       </a>
-                    </span>
-                  ))}
+                    </span>;
+                  })}
                 </span>
               </div>
               {step.error && <p role="alert">{step.error}</p>}
