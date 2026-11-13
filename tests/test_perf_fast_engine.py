@@ -404,6 +404,138 @@ def test_monitor_catches_overlap_between_endpoints_and_ps_failure(perf, tmp_path
     assert (tmp_path / 'host.jsonl').read_text().count('\n') >= 4
 
 
+@pytest.fixture
+def controlled_host(perf, tmp_path, monkeypatch):
+    import os
+    from types import SimpleNamespace
+    import perf_host
+
+    clock = SimpleNamespace(now=100., delays=dict(lock=0., scan=0., write=0., flush=0.),
+                            ps_error=None, ps_calls=[], writes=0, flushes=0)
+    monkeypatch.setattr(perf_host, 'time', SimpleNamespace(monotonic=lambda: clock.now))
+
+    def snapshot(command, **kwargs):
+        clock.ps_calls.append((command, kwargs))
+        clock.now += clock.delays['scan']
+        if clock.ps_error:
+            raise clock.ps_error
+        return f'{os.getpid()} {os.getppid()} python scripts/perf_fast_engine.py\n'
+
+    monkeypatch.setattr(perf_host.subprocess, 'check_output', snapshot)
+    monitor = perf_host.monitor_host(tmp_path / 'host.jsonl')
+
+    class ControlledLock:
+        def __enter__(self):
+            clock.now += clock.delays['lock']
+
+        def __exit__(self, *exc):
+            pass
+
+    class ControlledStream:
+        def __init__(self):
+            self.stream = monitor.evidence.open('x')
+
+        def write(self, value):
+            clock.writes += 1
+            clock.now += clock.delays['write']
+            return self.stream.write(value)
+
+        def flush(self):
+            clock.flushes += 1
+            clock.now += clock.delays['flush']
+            self.stream.flush()
+
+        def fileno(self):
+            return self.stream.fileno()
+
+        def close(self):
+            self.stream.close()
+
+    monitor.lock = ControlledLock()
+    monitor.stream = ControlledStream()
+    # Exercise real sample/exit without a background thread, worker or real ps.
+    monitor.thread = SimpleNamespace(join=lambda: None)
+    yield clock, monitor
+    monitor.stream.close()
+
+
+def test_monitor_reports_sample_phases_without_extra_log_writes(perf, controlled_host):
+    clock, monitor = controlled_host
+    clock.delays.update(lock=.05, scan=.1, write=.02, flush=.03)
+    monitor.sample()
+    monitor.started = clock.now
+    clock.now += .2
+    monitor.sample()
+    clock.now += .2
+    monitor.__exit__(None, None, None)
+
+    rows = [json.loads(line) for line in monitor.evidence.read_text().splitlines()]
+    assert [row['monotonic_seconds'] for row in rows] == pytest.approx([100.05, 100.45, 100.85])
+    assert [row['lock_wait_seconds'] for row in rows] == pytest.approx([.05] * 3)
+    assert [row['process_snapshot_seconds'] for row in rows] == pytest.approx([.1] * 3)
+    assert 'previous_sample_write' not in rows[0]
+    writes = [rows[1]['previous_sample_write'], rows[2]['previous_sample_write'],
+              monitor.summary['last_sample_write']]
+    for index, write in enumerate(writes):
+        assert write['sample_monotonic_seconds'] == rows[index]['monotonic_seconds']
+        assert write['started_monotonic_seconds'] == pytest.approx(100.15 + index * .4)
+        assert write['finished_monotonic_seconds'] == pytest.approx(100.2 + index * .4)
+    assert clock.writes == clock.flushes == len(rows) == 3
+    assert clock.ps_calls == [(['ps', '-Ao', 'pid=,ppid=,command='], dict(text=True, timeout=5))] * 3
+    assert monitor.summary['max_gap_seconds'] == pytest.approx(.4)
+    assert monitor.summary['valid'] is True
+    perf.verify_host_trace(monitor.summary, monitor.evidence)
+    assert perf.has_verified_host({'host_monitor': monitor.summary | {'raw_evidence_verified': True}})
+
+
+@pytest.mark.parametrize('phase', ['lock', 'scan', 'write', 'flush'])
+def test_monitor_phase_attribution_keeps_long_gap_invalid(perf, controlled_host, phase):
+    clock, monitor = controlled_host
+    monitor.sample()
+    monitor.started = clock.now
+    clock.now += .2
+    clock.delays[phase] = 3.0456
+    monitor.sample()
+    clock.delays[phase] = 0.
+    clock.now += .2
+    monitor.__exit__(None, None, None)
+
+    rows = [json.loads(line) for line in monitor.evidence.read_text().splitlines()]
+    assert rows[1]['lock_wait_seconds'] == pytest.approx(3.0456 if phase == 'lock' else 0.)
+    assert rows[1]['process_snapshot_seconds'] == pytest.approx(3.0456 if phase == 'scan' else 0.)
+    write = rows[2]['previous_sample_write']
+    assert write['sample_monotonic_seconds'] == rows[1]['monotonic_seconds']
+    assert write['finished_monotonic_seconds'] - write['started_monotonic_seconds'] == pytest.approx(
+        3.0456 if phase in ('write', 'flush') else 0.)
+    assert monitor.summary['max_gap_seconds'] == pytest.approx(3.2456)
+    assert monitor.summary['covers_worker'] is True
+    assert monitor.summary['overlap'] == monitor.summary['errors'] == []
+    assert monitor.summary['valid'] is False
+    perf.verify_host_trace(monitor.summary, monitor.evidence)
+    assert not perf.has_verified_host({'host_monitor': monitor.summary | {'raw_evidence_verified': True}})
+
+
+def test_monitor_times_failed_process_snapshot(controlled_host):
+    import subprocess
+
+    clock, monitor = controlled_host
+    monitor.sample()
+    monitor.started = clock.now
+    clock.ps_error = subprocess.TimeoutExpired('ps', 5)
+    clock.delays['scan'] = 5.
+    monitor.sample()
+    clock.ps_error = None
+    clock.delays['scan'] = 0.
+    monitor.__exit__(None, None, None)
+
+    rows = [json.loads(line) for line in monitor.evidence.read_text().splitlines()]
+    assert rows[1]['process_snapshot_seconds'] == 5.
+    assert rows[1]['error'].startswith('TimeoutExpired:')
+    assert monitor.summary['errors'] == [rows[1]['error']]
+    assert monitor.summary['max_gap_seconds'] == 5.
+    assert monitor.summary['valid'] is False
+
+
 def test_worker_signature_reads_persisted_covariance_diagnostics_and_sample(perf, tmp_path):
     import perf_1m
     evidence = signature()
