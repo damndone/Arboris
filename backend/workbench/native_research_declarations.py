@@ -19,6 +19,7 @@ class NativeResearchOperation:
     assumptions: tuple[str, ...]
     optional_bindings: tuple[str, ...] = ()
     adapter: str | None = None
+    dataset_kind: str | None = None
 
     def schema(self) -> dict[str, Any]:
         return deepcopy({
@@ -141,6 +142,23 @@ _REPLAY_ASSUMPTIONS = (
 
 
 NATIVE_RESEARCH_OPERATIONS = {
+    "prediction.native_forest_apply": NativeResearchOperation(
+        kind="prediction_model", label="Apply saved regression forest", module="ridge", adapter="prediction_apply",
+        runner="score_saved_forest", bindings={}, dataset_kind="derived_data",
+        summary="Apply a saved C++ regression forest to new data, preserving row order and adding a prediction column without refitting.",
+        options={
+            "model_run_id": {"type": "string", "minLength": 1, "maxLength": 256, "title": "Saved model run"},
+            "model_artifact_id": {"type": "string", "minLength": 1, "maxLength": 512, "title": "Saved model artifact"},
+            "model_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "title": "Saved model SHA256"},
+            "prediction_column": {"type": "string", "minLength": 1, "maxLength": 256,
+                                  "default": "prediction", "title": "New prediction column"},
+        },
+        assumptions=(
+            "The saved forest is used unchanged. New data must contain its numeric predictor columns under their original names.",
+            "Rows retain their input order. Outcomes are not required and predictions are not new holdout evaluation evidence.",
+            "Predictions are offline research outputs, not trading instructions or causal effects.",
+        ),
+    ),
     "time_series.stationarity_statistic": NativeResearchOperation(
         kind="pack", label="Fixed-lag stationarity statistic", module="time_series", adapter="stationarity",
         runner="run_stationarity_statistic",

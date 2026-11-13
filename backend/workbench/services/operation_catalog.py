@@ -171,6 +171,10 @@ def operation_catalog(
             "column_resolver": contract.column_extractor_key if contract is not None else None,
             "execution": execution, "availability": availability,
         }
+        if operation_id == "prediction.native_forest_apply":
+            from .native_prediction_apply import saved_forest_choices
+
+            entries[operation_id]["saved_models"] = saved_forest_choices(project_root) if project_root else []
     for operation_id, binding in dedicated.items():
         if operation_id in entries:
             continue

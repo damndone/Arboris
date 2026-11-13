@@ -27,7 +27,7 @@ beforeEach(() => {
     runDetailFixture({ run_id: "" }),
   ] });
 });
-test("keeps run status, ordering, active identity and the complete history link", async () => {
+test("shows the complete history and count without a link that returns to the same map", async () => {
   mount();
   const rows = await screen.findAllByTestId(/^ws-run-/);
   expect(rows.map(row => row.dataset.testid)).toEqual(["ws-run-new", "ws-run-old"]);
@@ -35,7 +35,8 @@ test("keeps run status, ordering, active identity and the complete history link"
   expect(rows[0]).toHaveTextContent("completed");
   expect(rows[1]).toHaveTextContent("wage on educ, age");
   expect(screen.getByText("new", { exact: true })).not.toBeVisible();
-  expect(screen.getByRole("link", { name: "View all runs" })).toHaveAttribute("href", "/runs?project_root=%2Fproj");
+  expect(screen.getByText("All 2 runs")).toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "View all runs" })).not.toBeInTheDocument();
 });
 test("switching runs preserves the view and project without a model call", async () => {
   mount();

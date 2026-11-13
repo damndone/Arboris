@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { PlanComparisonWorkspace } from "./PlanComparisonWorkspace";
 import { rootToSlug } from "../workbench/projectSlug";
 import type { NotebookReadyView } from "./contracts";
+import { parseNotebookExecutionResult } from "./contracts";
 import {
   canonicalEtsResult,
   canonicalOptionExecution,
@@ -46,6 +47,20 @@ function ready(overrides: Partial<NotebookReadyView["notebook"]> = {}): Notebook
 describe("PlanComparisonWorkspace — six states, none of them lying", () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("shows a completed capability's durable refs without claiming an unprojected output contract check", () => {
+    const result = parseNotebookExecutionResult({ option_id: "opt_custom", option_revision: 1,
+      run_id: "run_custom", execution_status: "succeeded", committed: true,
+      capability_execution: { dispatch_status: "completed", attempt_id: "attempt.custom", receipt_ref: "receipt.custom",
+        completion_ref: "a".repeat(64), artifact_validation_ref: "b".repeat(64), object_graph_ref: "c".repeat(64),
+        assessment_ref: "d".repeat(64), output_bundle_ref: "e".repeat(64), attestation_ref: "f".repeat(64) } });
+    render(<PlanComparisonWorkspace view={ready({ executionResults: { opt_custom: result } })} />);
+    expect(screen.getByTestId("notebook-surface")).toHaveAttribute("data-state", "success");
+    const summary = screen.getByTestId("notebook-execution-summary");
+    expect(summary).toHaveTextContent("capability dispatch completed");
+    expect(summary).toHaveTextContent("receipt.custom");
+    expect(summary).not.toHaveTextContent("output contract passed");
   });
 
   it("puts the current comparison first and retains earlier choices as collapsed history", () => {

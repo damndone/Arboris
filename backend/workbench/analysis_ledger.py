@@ -110,6 +110,7 @@ _EXACT: Mapping[str, str] = {
     "run.delete": "deletion",
     "run.submit": "model",
     "run.rerun": "model",
+    "notebook.note.save": "metadata_change",
 }
 _PREFIXES: tuple[tuple[str, str], ...] = (
     ("data.", "data_change"),

@@ -33,6 +33,7 @@ import {
   reviewDomainMemoryCandidate,
 } from "./domainMemoryApi";
 import { PlanComparisonWorkspace } from "./PlanComparisonWorkspace";
+import { NotebookNotes } from "./NotebookNotes";
 import { useAgentSurfaceOptional } from "../workbench/agent/AgentSurfaceContext";
 import { useWorkbenchOptional } from "../workbench/WorkbenchStateProvider";
 import { useForest } from "../workbench/ForestContext";
@@ -971,10 +972,13 @@ export function ComparePlansView({
     });
   }
 
-  async function selectOption(option: NotebookOptionRevision) {
+  async function selectOption(
+    option: NotebookOptionRevision,
+    mode: "materialize" | "confirm_and_execute" = "materialize",
+  ) {
     try {
-      if (option.lifecycle_status === "selected") {
-        showConfirmation(option);
+      if (option.lifecycle_status === "selected" || option.lifecycle_status === "materialized") {
+        showConfirmation(option, mode);
         return;
       }
       const response = await recordNotebookDecision(
@@ -988,7 +992,7 @@ export function ComparePlansView({
       );
       const selected = parseNotebookOptionRevision(response);
       updateWithOption(selected);
-      showConfirmation(selected);
+      showConfirmation(selected, mode);
     } catch (error: unknown) {
       setView({ status: "error", error: failurePacket(error) });
     }
@@ -1082,7 +1086,7 @@ export function ComparePlansView({
   }
 
   function confirmAndExecute(option: NotebookOptionRevision) {
-    showConfirmation(option, "confirm_and_execute");
+    void selectOption(option, "confirm_and_execute");
   }
 
   async function cancel(selection: PendingConfirmation) {
@@ -1099,6 +1103,7 @@ export function ComparePlansView({
   const [selectionAction, setSelectionAction] = useState<string | null>(null);
   const [selectionNotice, setSelectionNotice] = useState<string | null>(null);
   const [selectionAnchor, setSelectionAnchor] = useState<NotebookSelectionAnchor | null>(null);
+  const [noteSelection, setNoteSelection] = useState<NotebookSelection | null>(null);
 
   function handleTextSelection(
     selection: NotebookSelection,
@@ -1120,13 +1125,12 @@ export function ComparePlansView({
 
   function onSelectionAction(
     selection: NotebookSelection,
-    action: "ask" | "explain" | "follow_up" | "note" | "defer",
+    action: "ask" | "explain" | "follow_up" | "defer",
   ) {
     const prefixes = {
       ask: "Use this selected passage in my next analysis question:",
       explain: "Explain the selected passage and cite the source:",
       follow_up: "Answer this targeted follow-up about the selected passage:",
-      note: "Prepare a note from this selected passage:",
       defer: "Prepare a deferred analysis option from this selected passage:",
     } as const;
     const draft = `${prefixes[action]}\n\n"${selection.text}"\nSource: ${selection.source_ref}\n\n`;
@@ -1311,11 +1315,21 @@ export function ComparePlansView({
         onSelectionAsk={(selection) => onSelectionAction(selection, "ask")}
         onSelectionExplain={(selection) => onSelectionAction(selection, "explain")}
         onSelectionFollowUp={askInSideChat}
-        onSelectionSaveNote={(selection) => onSelectionAction(selection, "note")}
+        onSelectionSaveNote={(selection) => {
+          setNoteSelection(selection);
+          dismissSelectionSurface();
+        }}
         onSelectionDefer={(selection) => onSelectionAction(selection, "defer")}
         domainMemoryCandidates={domainMemoryCandidates}
         onDomainMemoryCandidateReview={reviewNotebookMemoryCandidate}
       />
+      {notebookId ? <NotebookNotes
+        key={`${projectRoot}:${notebookId}`}
+        projectRoot={projectRoot}
+        notebookId={notebookId}
+        selection={noteSelection?.source_ref.startsWith(`narrative:${notebookId}:`) ? noteSelection : null}
+        onDismiss={() => setNoteSelection(null)}
+      /> : null}
       {domainMemoryReviewBusy ? (
         <p data-testid="domain-memory-review-status" aria-live="polite">
           Saving memory review…

@@ -337,6 +337,11 @@ def _persist_workflow_capability_result(
         )
 
     output_frame = execution.output_frame
+    saved_prediction = step.operation_id == "prediction.native_forest_apply"
+    if saved_prediction:
+        from ...checks.ar_cancellation import check_cancellation
+
+        check_cancellation()
     if not isinstance(output_frame, pd.DataFrame) or output_frame.empty:
         raise WorkflowExecutionError(
             f"workflow capability {step.operation_id} declared a dataset but returned no non-empty frame"
@@ -358,7 +363,10 @@ def _persist_workflow_capability_result(
         except (AssertionError, OSError, ValueError) as exc:
             raise WorkflowExecutionError("workflow capability dataset path is occupied") from exc
     else:
-        write_text_durable(data_path, output_frame.to_csv(index=False))
+        csv_text = output_frame.to_csv(index=False)
+        if saved_prediction:
+            check_cancellation()
+        write_text_durable(data_path, csv_text)
     schema = {"dtypes": {str(column): str(output_frame[column].dtype) for column in output_frame.columns}}
     if schema_path.exists():
         try:
@@ -393,6 +401,15 @@ def _persist_workflow_capability_result(
         "result": result_payload,
         "data_sha256": data_sha256,
     }
+    model_source = result_payload.get("model_source") if step.operation_id == "prediction.native_forest_apply" else None
+    if saved_prediction:
+        check_cancellation()
+    inputs = [str(lineage["artifact_id"])]
+    if model_source is not None:
+        model_input = str(model_source["artifact_id"])
+        if model_source["run_id"] != run_id:
+            model_input = f"{model_source['run_id']}:{model_input}"
+        inputs.append(model_input)
     if metadata_path.exists() and read_json(metadata_path) != metadata:
         raise WorkflowExecutionError("workflow capability dataset metadata path is occupied")
     if not metadata_path.exists():
@@ -403,7 +420,7 @@ def _persist_workflow_capability_result(
         path=data_path,
         artifact_type=str(execution.artifact_type),
         step=str(step.operation_id),
-        inputs=[str(lineage["artifact_id"])],
+        inputs=inputs,
     )
     _ensure_runtime_artifact(
         run_root,
@@ -411,7 +428,7 @@ def _persist_workflow_capability_result(
         path=metadata_path,
         artifact_type="workflow_capability_metadata",
         step=str(step.operation_id),
-        inputs=[str(lineage["artifact_id"]), data_artifact_id],
+        inputs=[*inputs, data_artifact_id],
     )
     child_node_id = f"workflow-capability:{operation_token}:{token}"
     branch_id = f"workflow-capability:{token[:20]}"
@@ -419,6 +436,15 @@ def _persist_workflow_capability_result(
     def add_child(graph: Graph) -> Graph:
         if child_node_id in graph.nodes:
             return graph
+        model_annotations = () if model_source is None else ({"type": "prediction_model_source", **model_source},)
+        model_edges = {}
+        if model_source is not None and model_source["run_id"] == run_id:
+            model_node = model_source["node_id"]
+            if model_node not in graph.nodes:
+                raise WorkflowExecutionError("saved prediction model source node is missing")
+            edge_id = f"edge:model:{child_node_id}"
+            model_edges[edge_id] = Edge(edge_id, model_node, child_node_id, str(step.operation_id),
+                                        {"model_sha256": model_source["sha256"]})
         child = Node(
             id=child_node_id,
             kind=NodeKind.DATASET_STAGE,
@@ -436,7 +462,7 @@ def _persist_workflow_capability_result(
                 "workflow_step_id": str(step.step_id),
                 "dataset_kind": dataset_kind,
                 "metadata_path": metadata_rel,
-            },),
+            }, *model_annotations),
             stage=Stage.TRANSFORM,
         )
         return Graph(
@@ -445,6 +471,7 @@ def _persist_workflow_capability_result(
             nodes={**graph.nodes, child_node_id: child},
             edges={
                 **graph.edges,
+                **model_edges,
                 f"edge:{child_node_id}": Edge(
                     id=f"edge:{child_node_id}",
                     source_id=str(lineage["node_ref"]),

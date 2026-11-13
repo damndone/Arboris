@@ -20,6 +20,7 @@ from ..agent.workflow_contracts import notebook_workflow_capability_ids
 from ..agent.notebook import NotebookService
 from ..agent.notebook.evidence import DataEvidencePackV1
 from ..agent.notebook.errors import NotebookOptionError, OptionRevisionStale
+from ..agent.notebook.notes import list_notes, save_note
 from ..agent.model import CancellableOpenAICompatibleModelAdapter
 from ..agent.notebook.planning_agent import (
     NotebookNoEligibleCapability,
@@ -46,6 +47,7 @@ from .responses.notebook import (
     NotebookProjection,
     NotebookTrace,
     NotebookView,
+    NotebookNoteView,
     OptionConfirmed,
     OptionDecisionRecorded,
     OptionRevalidated,
@@ -64,6 +66,7 @@ from .notebook_route_models import (
     NotebookProjectionRequest,
     RunDatasetNotebookProjectionRequest,
     NotebookFocusRequest,
+    NotebookNoteRequest,
     ProposeOptionsRequest,
     RevalidateOptionRequest,
     ConfirmOptionRequest,
@@ -372,6 +375,43 @@ def get_notebook_endpoint(
         return service.get_notebook(notebook_id).to_dict()
     except NotebookOptionError as exc:
         raise _notebook_error(exc) from exc
+
+
+@router.get("/notebooks/{notebook_id}/notes")
+def list_notebook_notes_endpoint(
+    request: Request, project_root: str, notebook_id: str,
+) -> list[NotebookNoteView]:
+    _root, service = _service(request, project_root)
+    try:
+        return [note.to_dict() for note in list_notes(service.store, notebook_id)]
+    except NotebookOptionError as exc:
+        raise _notebook_error(exc) from exc
+    except (OSError, ValueError, KeyError) as exc:
+        raise _request_error(exc) from exc
+
+
+@router.post("/notebooks/{notebook_id}/notes")
+def save_notebook_note_endpoint(
+    request: Request, project_root: str, notebook_id: str, body: NotebookNoteRequest,
+) -> NotebookNoteView:
+    root, service = _service(request, project_root)
+    try:
+        note = save_note(service.store, notebook_id, **body.model_dump())
+        record_ui_action(
+            root, source="POST /notebooks/{notebook_id}/notes",
+            steps=["notebook.note.save"],
+            summary=f"notebook={notebook_id} note={note.note_id} source={note.source_ref}",
+        )
+        return note.to_dict()
+    except NotebookOptionError as exc:
+        raise _notebook_error(exc) from exc
+    except OSError as exc:
+        raise WorkbenchAPIError(
+            status_code=500, code="NOTEBOOK_NOTE_SAVE_FAILED",
+            message="The note could not be saved.", details={"reason": str(exc)},
+        ) from exc
+    except (ValueError, KeyError) as exc:
+        raise _request_error(exc) from exc
 
 
 @router.put("/notebooks/{notebook_id}/focus")

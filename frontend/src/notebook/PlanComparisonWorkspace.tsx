@@ -345,7 +345,9 @@ export function PlanComparisonWorkspace(props: PlanComparisonWorkspaceProps) {
     (result) =>
       result.committed &&
       result.execution_status === "succeeded" &&
-      result.artifact_validation.validation_status !== "failed",
+      (result.capability_execution
+        ? result.capability_execution.dispatch_status === "completed"
+        : Boolean(result.artifact_validation && result.artifact_validation.validation_status !== "failed")),
   );
   const showSuccess =
     !contractFailed && (notebook.result !== null || genericCommittedResults.length > 0);
@@ -722,7 +724,17 @@ export function PlanComparisonWorkspace(props: PlanComparisonWorkspaceProps) {
                   ? `${result.option_id} rev ${result.option_revision} · ${result.workflow_execution.branch_runs.length} model branches · no single active head`
                   : `${result.option_id} rev ${result.option_revision} · run ${result.run_id ?? "unassigned"}`}
               </p>
-              <p>{`execution ${result.execution_status} · output contract ${result.artifact_validation.validation_status}`}</p>
+              <p>{`execution ${result.execution_status}${result.artifact_validation ? ` · output contract ${result.artifact_validation.validation_status}` : ""}`}</p>
+              {result.capability_execution ? <>
+                <p>{`Committed ${result.committed ? "yes" : "no"} · capability dispatch ${result.capability_execution.dispatch_status}`}</p>
+                <details>
+                  <summary>Capability execution receipts</summary>
+                  <p>The server saved the completion references. Artifact validation details remain in the referenced receipt.</p>
+                  <dl>{Object.entries(result.capability_execution).filter(([key]) => key !== "dispatch_status").map(([key, value]) => (
+                    <div key={key}><dt>{key.replace(/_/g, " ")}</dt><dd><code>{value ?? "not recorded"}</code></dd></div>
+                  ))}</dl>
+                </details>
+              </> : null}
               {result.workflow_execution ? (
                 <>
                   <p>{`workflow ${result.workflow_execution.status} · ${result.workflow_execution.post_estimation_artifact_ids.length} analysis artifact${result.workflow_execution.post_estimation_artifact_ids.length === 1 ? "" : "s"}`}</p>
@@ -737,6 +749,7 @@ export function PlanComparisonWorkspace(props: PlanComparisonWorkspaceProps) {
                   ) : null}
                 </>
               ) : null}
+              {result.artifact_validation ? <>
               <p>{`Committed ${result.committed ? "yes" : "no"}. Checked: ${result.artifact_validation.checked_dimensions.join(
                 ", ",
               )}. Not checked: ${result.artifact_validation.not_evaluated_dimensions.join(
@@ -765,6 +778,7 @@ export function PlanComparisonWorkspace(props: PlanComparisonWorkspaceProps) {
                   ) : null}
                 </ul>
               ) : null}
+              </> : null}
             </article>
           ))}
         </section>

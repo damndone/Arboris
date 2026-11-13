@@ -1672,6 +1672,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/notebooks/{notebook_id}/notes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Notebook Notes Endpoint */
+        get: operations["list_notebook_notes_endpoint_notebooks__notebook_id__notes_get"];
+        put?: never;
+        /** Save Notebook Note Endpoint */
+        post: operations["save_notebook_note_endpoint_notebooks__notebook_id__notes_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/notebooks/{notebook_id}/options": {
         parameters: {
             query?: never;
@@ -8568,6 +8586,30 @@ export interface components {
             /** Interaction Mode */
             interaction_mode?: ("plan" | "action") | null;
         };
+        /** NotebookNoteRequest */
+        NotebookNoteRequest: {
+            /** Source Label */
+            source_label: string;
+            /** Source Ref */
+            source_ref: string;
+            /** Text */
+            text: string;
+        };
+        /** NotebookNoteView */
+        NotebookNoteView: {
+            /** Created At */
+            created_at: string;
+            /** Note Id */
+            note_id: string;
+            /** Notebook Id */
+            notebook_id: string;
+            /** Source Label */
+            source_label: string;
+            /** Source Ref */
+            source_ref: string;
+            /** Text */
+            text: string;
+        };
         /** NotebookOptions */
         NotebookOptions: {
             context: components["schemas"]["PlanningContextView"];
@@ -8825,6 +8867,8 @@ export interface components {
             output_schema_ref: string | null;
             /** Risk Level */
             risk_level: string;
+            /** Saved Models */
+            saved_models?: components["schemas"]["SavedNativePredictionModel"][];
             /** Spec Schema */
             spec_schema: {
                 [key: string]: unknown;
@@ -10801,6 +10845,21 @@ export interface components {
             key: string;
             /** Label */
             label: string;
+        };
+        /** SavedNativePredictionModel */
+        SavedNativePredictionModel: {
+            /** Artifact Id */
+            artifact_id: string;
+            /** Label */
+            label: string;
+            /** Node Id */
+            node_id: string;
+            /** Predictors */
+            predictors: string[];
+            /** Run Id */
+            run_id: string;
+            /** Sha256 */
+            sha256: string;
         };
         /** ScatterPlot */
         ScatterPlot: {
@@ -14616,6 +14675,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NotebookView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_notebook_notes_endpoint_notebooks__notebook_id__notes_get: {
+        parameters: {
+            query: {
+                project_root: string;
+            };
+            header?: never;
+            path: {
+                notebook_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotebookNoteView"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_notebook_note_endpoint_notebooks__notebook_id__notes_post: {
+        parameters: {
+            query: {
+                project_root: string;
+            };
+            header?: never;
+            path: {
+                notebook_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotebookNoteRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotebookNoteView"];
                 };
             };
             /** @description Validation Error */

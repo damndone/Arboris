@@ -190,7 +190,7 @@ def build_workflow_step_executor(
             }
             try:
                 normalized_request, execution = operation.execute_with_context(
-                    step_frame, request
+                    step_frame, request, project_root=root,
                 )
             except Exception as exc:
                 from ..econometrics.optional_deps import OptionalDependencyNotInstalled

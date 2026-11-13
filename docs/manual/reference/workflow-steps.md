@@ -786,6 +786,16 @@ Fit C++ Elastic Net with a certified first-order convergence check and a reserve
 | `column_bindings` | yes | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
+## `prediction.native_forest_apply`
+
+Apply a saved C++ regression forest to new data, preserving row order and adding a prediction column without refitting.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
 ## `prediction.native_logistic`
 
 Fit native L2-penalized binary probabilities and evaluate them against the training prevalence.

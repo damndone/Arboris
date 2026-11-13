@@ -20,6 +20,7 @@ from typing_extensions import TypedDict
 from ...agent.context_compiler import NotebookPlanningContextV1
 from ...agent.notebook.service import ExecutionOutcome
 from ...agent.notebook.store import Notebook, WorkflowSource
+from ...agent.notebook.notes import NotebookNote
 from ...capability_factory.notebook_bridge import NotebookExecutionDispatch
 from ...contracts.agent.notebook_option import (
     ArtifactContract,
@@ -62,6 +63,8 @@ NotebookView = view_of(
     record_type=Literal["notebook"],
     projection_source=Annotated[RunProjectionSource | DatasetProjectionSource, Field(discriminator="kind")] | None,
 )
+
+NotebookNoteView = view_of(NotebookNote, "NotebookNoteView")
 
 ArtifactContractView = view_of(
     ArtifactContract, "ArtifactContractView", checked_dimensions=list[str], not_evaluated_dimensions=list[str]

@@ -99,6 +99,10 @@ def _compile(root: Path, request: Mapping[str, Any], token: str):
         if step.operation_id in NATIVE_RESEARCH_OPERATIONS and "source" not in step.spec:
             try:
                 validate_native_research_size(step.operation_id, step.spec, len(frame))
+                if step.operation_id == "prediction.native_forest_apply":
+                    from .native_prediction_apply import preview_saved_forest
+
+                    preview_saved_forest(root, frame, step.spec["options"])
             except ValueError as exc:
                 raise OperationValidationError(f"{step.operation_id}: {exc}") from exc
     # Upload materialization is itself a mutation even for a read-only step.

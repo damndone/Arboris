@@ -47,7 +47,11 @@ def validate_native_research_size(operation_id: str, spec: Mapping[str, Any], ro
     """Check row bounds on a validated step before touching data values or the engine."""
     declaration = NATIVE_RESEARCH_OPERATIONS[operation_id]
     options = spec["options"]
-    if operation_id == "time_series.correlogram":
+    if operation_id == "prediction.native_forest_apply":
+        from .native_prediction_apply import validate_apply_size
+
+        validate_apply_size(rows)
+    elif operation_id == "time_series.correlogram":
         from .native_time_series import validate_correlogram_size
 
         validate_correlogram_size(rows, options.get("max_lag", declaration.options["max_lag"]["default"]))

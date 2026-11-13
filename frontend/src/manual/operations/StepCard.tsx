@@ -30,6 +30,9 @@ export function StepCard({
   const source = (step.spec.source as { from_step?: string } | undefined)?.from_step ?? "";
   const modelRef = String(step.spec.model_ref ?? "");
   const n = index + 1;
+  const options = step.spec.options as Record<string, unknown> | undefined;
+  const savedIndex = operation?.saved_models?.findIndex((model) => model.run_id === options?.model_run_id
+    && model.artifact_id === options?.model_artifact_id && model.sha256 === options?.model_sha256) ?? -1;
 
   return (
     <article className="op-step" aria-label={`Step ${n}: ${operation?.name ?? step.operation_id}`}>
@@ -46,7 +49,30 @@ export function StepCard({
         </button>
       </header>
       <div className="op-step__fields">
-        <SchemaField
+        {step.operation_id === "prediction.native_forest_apply" ? <>
+          <label className="manual-field">
+            Saved model
+            <select aria-label="Saved model" required value={savedIndex < 0 ? "" : String(savedIndex)}
+              onChange={(event) => {
+                const model = operation!.saved_models![Number(event.target.value)];
+                onChange({ ...step, spec: { ...step.spec, options: { ...options,
+                  model_run_id: model.run_id, model_artifact_id: model.artifact_id, model_sha256: model.sha256,
+                } } });
+              }}>
+              <option value="" disabled>Choose a saved regression forest…</option>
+              {operation?.saved_models?.map((model, index) => <option key={`${model.run_id}:${model.artifact_id}`} value={index}>
+                {model.label}
+              </option>)}
+            </select>
+          </label>
+          {!operation?.saved_models?.length && <p>No compatible saved regression forests are available in this project.</p>}
+          {savedIndex < 0 && Boolean(options?.model_run_id) && <p role="alert">The previously selected model is no longer available. Choose a saved model before previewing.</p>}
+          {savedIndex >= 0 && <p>Required columns: {operation!.saved_models![savedIndex].predictors.join(", ")}</p>}
+          <SchemaField label={`Step ${n}.options.prediction_column`} required
+            schema={(operation?.spec_schema as JsonSchema)?.properties?.options.properties?.prediction_column ?? { type: "string" }}
+            value={options?.prediction_column}
+            onChange={(prediction_column) => onChange({ ...step, spec: { ...step.spec, options: { ...options, prediction_column } } })} />
+        </> : <SchemaField
           key={step.step_id}
           label={`Step ${n}`}
           flat
@@ -54,7 +80,7 @@ export function StepCard({
           value={step.spec}
           onChange={(spec) => onChange({ ...step, spec: spec as Record<string, unknown> })}
           columns={columns}
-        />
+        />}
       </div>
       {index > 0 && (
         <details className="op-step__chain" open={!!source || modelRef.startsWith("step:")}>

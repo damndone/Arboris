@@ -65,7 +65,7 @@ class WorkflowCapabilityOperation:
     def validate_result(self, result: Mapping[str, Any]) -> None:
         self._adapter().validate_result(self.operation_id, result)
 
-    def execute_with_context(self, frame: Any, request: Mapping[str, Any]):
+    def execute_with_context(self, frame: Any, request: Mapping[str, Any], *, project_root=None):
         from .workflow_capability_adapters import (
             WorkflowCapabilityExecution,
             get_workflow_capability_adapter,
@@ -73,7 +73,14 @@ class WorkflowCapabilityOperation:
 
         adapter = get_workflow_capability_adapter(self.adapter_key)
         normalized = adapter.validate_request(self.operation_id, request)
-        execution = adapter.execute(frame, normalized)
+        if self.operation_id == "prediction.native_forest_apply":
+            from ..services.native_prediction_apply import execute_saved_forest
+
+            if project_root is None:
+                raise WorkflowCapabilityRegistryError("FOREST_APPLY_PROJECT_REQUIRED: use the shared project workflow executor")
+            execution = execute_saved_forest(project_root, frame, normalized)
+        else:
+            execution = adapter.execute(frame, normalized)
         if not isinstance(execution, WorkflowCapabilityExecution):
             raise WorkflowCapabilityRegistryError(
                 f"workflow capability {self.operation_id} adapter returned an invalid execution"
@@ -231,6 +238,8 @@ def _live_declarations() -> tuple[dict[str, Any], ...]:
         "kind": operation.kind,
         "summary": operation.summary,
         "adapter_key": "native_research",
+        "produces_dataset": operation.dataset_kind is not None,
+        "dataset_kind": operation.dataset_kind,
         "accepted_dataset_kinds": ("derived_data", "prepared_data"),
     } for operation_id, operation in NATIVE_RESEARCH_OPERATIONS.items())
     unique: dict[str, dict[str, Any]] = {}

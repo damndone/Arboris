@@ -47,6 +47,12 @@ class NotebookFocusRequest(_StrictModel):
     interaction_mode: Literal["plan", "action"] | None = None
 
 
+class NotebookNoteRequest(_StrictModel):
+    text: str
+    source_ref: str
+    source_label: str
+
+
 class ExpectedArtifactRequest(_StrictModel):
     artifact_id: str = Field(min_length=1, max_length=200)
     artifact_type: str = Field(min_length=1, max_length=200)

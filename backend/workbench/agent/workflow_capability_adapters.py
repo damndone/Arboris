@@ -943,7 +943,7 @@ def _validate_native_research(operation_id: str, request: Mapping[str, Any]) -> 
         if declaration.options[name].get("type") == "integer" and type(value) is not int:
             raise WorkflowCapabilityAdapterError(f"{operation_id} options.{name} must be an integer")
     bindings = normalized["column_bindings"]
-    if operation_id.startswith("prediction."):
+    if operation_id.startswith("prediction.") and operation_id != "prediction.native_forest_apply":
         if bindings["outcome"] in bindings["predictors"] or bindings["outcome"] == bindings.get("time_col"):
             raise WorkflowCapabilityAdapterError(f"{operation_id} outcome cannot be a predictor or time column")
     else:
@@ -966,6 +966,8 @@ def _validate_native_research(operation_id: str, request: Mapping[str, Any]) -> 
 
 
 def _execute_native_research(frame: pd.DataFrame, request: Mapping[str, Any]) -> WorkflowCapabilityExecution:
+    if request["operation_id"] == "prediction.native_forest_apply":
+        raise WorkflowCapabilityAdapterError("FOREST_APPLY_PROJECT_REQUIRED: use the shared project workflow executor")
     result, local = compute_native_research(frame, request)
     return WorkflowCapabilityExecution(payload=_json_safe(result), local_detail=_json_safe(local))
 
