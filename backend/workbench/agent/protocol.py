@@ -99,7 +99,8 @@ def step_vocabulary_lines() -> str:
 
     published = _step_vocabulary_view(vocabulary, list(vocabulary["step_operations"]))["step_operations"]
     for operation_id, entry in vocabulary["step_operations"].items():
-        signature = None if operation_id in REFERENCE_STEP_IDS else step_signature(published[operation_id])
+        signature = (step_signature(published[operation_id])
+                     if operation_id in INLINE_SIGNATURE_STEP_IDS and operation_id not in REFERENCE_STEP_IDS else None)
         if signature is not None:
             lines.append(f"  - {operation_id} -> {entry['summary']} Fields: {signature}.")
             continue
@@ -109,7 +110,9 @@ def step_vocabulary_lines() -> str:
         "  - In a Fields list, name? is optional, a|b lists the allowed values, [x] is a list and {...} an "
         "object with exactly those keys; every field without ? is required, input_mode included. A Fields line is "
         "that step's contract: write the step from it without inspect_operation_contract, unless you use an optional "
-        "field shown by name alone (name?), whose nested shape the contract gives."
+        "field shown by name alone (name?), whose nested shape the contract gives. A step shown with Required "
+        "instead of Fields: read its contract first with inspect_operation_contract(step_operation_ids=[...]), "
+        "naming in that one call every such step you are about to write; do not guess its field names."
     )
     grid = ", ".join(str(item) for item in vocabulary["reported_percentiles"])
     lines.append(
@@ -150,6 +153,25 @@ def step_vocabulary_lines() -> str:
     lines.append("  - model.genesis model_options by model_family: " + "; ".join(options) + ".")
     return "\n".join(lines)
 
+
+#: The steps whose field signature rides in every request. Chosen by measurement, like the
+#: reference steps below: in the 843 recorded tasks to 2026-11-11 (v1.9.0 baseline, QRData and M5 dev
+#: rounds; 3,360 step uses) these were written at least three times and cover 98.8% of the uses of
+#: steps that have a signature. The other 94 signatures were 30 KB of every request for steps
+#: written twice or never; those steps keep their name and summary and show "Required:", and the
+#: Agent reads their contract in one call before writing them. A new step starts on demand; add it
+#: here when the recorded rounds show it in regular use.
+INLINE_SIGNATURE_STEP_IDS = frozenset({
+    "data.aggregate", "data.feature_recipe", "data.lag", "data.recode", "data.reshape", "data.tsset",
+    "diagnostics.breusch_godfrey", "diagnostics.breusch_pagan", "diagnostics.influence", "diagnostics.reset",
+    "diagnostics.vif", "diagnostics.white", "imputation.mice", "iv.gmm", "iv.weak_instruments",
+    "matching.att", "matching.balance", "missingness.profile", "model.time_series.arma_garch",
+    "repeated_measures_anova.mixed_design", "roc.calibration", "roc.curve", "statistical.derive_numeric",
+    "survival.kaplan_meier", "survival.log_rank", "survival.rmst", "synthetic_control.fit", "test.chi_square",
+    "test.correlations", "test.evidence", "test.nonparametric", "test.proportions", "test.rank_correlations",
+    "test.t_tests", "time_series.acf", "time_series.adf", "time_series.cointegration", "time_series.granger",
+    "time_series.kpss", "time_series.pacf", "time_series.vecm", "treatment_effects.estimate",
+})
 
 #: The steps whose full specifications ride in the cached protocol. Chosen by
 #: measurement: in the 198 free-route sessions of 2026-10-22/23 these were the
