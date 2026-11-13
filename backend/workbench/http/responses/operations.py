@@ -35,6 +35,7 @@ class SavedNativePredictionModel(TypedDict):
     sha256: str
     label: str
     predictors: list[str]
+    model_type: Literal["native_random_forest_regression", "native_random_forest_classification"]
 
 
 class OperationCatalogEntry(TypedDict):

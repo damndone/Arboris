@@ -10852,6 +10852,11 @@ export interface components {
             artifact_id: string;
             /** Label */
             label: string;
+            /**
+             * Model Type
+             * @enum {string}
+             */
+            model_type: "native_random_forest_regression" | "native_random_forest_classification";
             /** Node Id */
             node_id: string;
             /** Predictors */

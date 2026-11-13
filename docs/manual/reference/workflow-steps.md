@@ -788,7 +788,7 @@ Fit C++ Elastic Net with a certified first-order convergence check and a reserve
 
 ## `prediction.native_forest_apply`
 
-Apply a saved C++ regression forest to new data, preserving row order and adding a prediction column without refitting.
+Apply a saved C++ regression or binary forest to new data without refitting. Classifiers add probability and 0/1 labels at probability >= 0.5.
 
 | Field | Required | Meaning |
 |---|---|---|

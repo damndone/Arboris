@@ -185,7 +185,7 @@ PRESENTATION: Mapping[str, Presentation] = {
     "prediction.prediction_lasso": P("predict", "Lasso prediction", "L1-penalized linear prediction, checked out of sample."),
     "prediction.prediction_ridge": P("predict", "Ridge prediction", "L2-penalized linear prediction, checked out of sample."),
     "prediction.native_ridge": P("predict", "Ridge with holdout · C++", "Fit on the training prefix and compare test errors with a training-mean baseline."),
-    "prediction.native_forest_apply": P("predict", "Predict with saved forest · C++", "Choose a saved regression forest and add its predictions to another dataset."),
+    "prediction.native_forest_apply": P("predict", "Predict with saved forest · C++", "Apply a saved regression or binary forest to new data; classifiers add probabilities and labels."),
     "prediction.native_ridge_selection": P("predict", "Ridge penalty selection · C++", "Choose a penalty on validation rows and score it on an untouched final holdout."),
     "prediction.native_elastic_net": P("predict", "Elastic Net with holdout · C++", "Combine L1 and L2 penalties and check predictions against a holdout."),
     "prediction.native_logistic": P("predict", "Logistic classification · C++", "Fit binary probabilities and compare holdout scores with training prevalence."),

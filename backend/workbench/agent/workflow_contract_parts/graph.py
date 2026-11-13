@@ -483,10 +483,15 @@ def validate_workflow_steps(
                 )
             result_visible = set(input_visible)
             if step["operation_id"] == "prediction.native_forest_apply":
-                prediction_column = step["spec"]["options"].get("prediction_column", "prediction")
-                if prediction_column in input_visible:
-                    raise OperationValidationError("FOREST_APPLY_INVALID_OUTPUT: choose a new prediction column name")
-                result_visible.add(prediction_column)
+                from ...native_prediction_apply import CLASSIFICATION_OPERATION, apply_output_columns
+                from ...native_research import native_result_operation
+
+                options = step["spec"]["options"]
+                columns = apply_output_columns(options, classification=(
+                    native_result_operation(options["model_artifact_id"]) == CLASSIFICATION_OPERATION))
+                if input_visible.intersection(columns):
+                    raise OperationValidationError("FOREST_APPLY_INVALID_OUTPUT: choose new output column names")
+                result_visible.update(columns)
             if step["operation_id"] == "statistical.derive_boolean":
                 result_visible.update(
                     str(recipe["output_name"]) for recipe in step["spec"]["recipes"]

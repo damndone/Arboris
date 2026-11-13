@@ -20,6 +20,7 @@ from workbench.services.operation_catalog import operation_catalog
 
 APPLY = "prediction.native_forest_apply"
 TRAIN = "prediction.native_random_forest_regression"
+CLASSIFY = "prediction.native_random_forest_classification"
 
 
 def test_saved_model_application_is_a_declared_dataset_producer():
@@ -29,6 +30,50 @@ def test_saved_model_application_is_a_declared_dataset_producer():
     assert APPLY in operations.operation_ids(), "saved model application is not registered"
     operation = operations.require(APPLY)
     assert operation.produces_dataset and operation.dataset_kind == "derived_data"
+
+
+def _compiled_apply(operation=TRAIN, **changes):
+    from workbench.agent.workflow import compile_workflow
+
+    return compile_workflow(workflow_id="saved-forest-contract",
+        target={"run_id": "new", "node_ref": "stage:source", "artifact_id": "source_data"},
+        preconditions={"context_fingerprint": "sha256:fixture"}, available_columns=["x", "z"],
+        steps=[{"step_id": "apply", "operation_id": APPLY, "spec": {
+            "input_mode": "frame", "column_bindings": {}, "options": {
+                "model_run_id": "train", "model_artifact_id": "workflow_capability_" + operation.replace(".", "_") + "_a_b",
+                "model_sha256": "a" * 64, **changes}}}])
+
+
+def test_regression_default_request_and_step_fingerprint_stay_unchanged():
+    from workbench.agent.workflow_capability_registry import workflow_capability_registry
+
+    step = _compiled_apply().steps[0]
+    assert step.spec["options"] == {
+        "model_run_id": "train", "model_artifact_id": "workflow_capability_prediction_native_random_forest_regression_a_b",
+        "model_sha256": "a" * 64,
+    }
+    normalized = workflow_capability_registry().require(APPLY).validate({
+        "operation_id": APPLY, **{key: step.spec[key] for key in ("input_mode", "column_bindings", "options")}})
+    assert normalized["options"] == {"prediction_column": "prediction", **step.spec["options"]}
+    # Captured through compile_workflow before classifier application was added.
+    assert step.fingerprint == "sha256:9ee59b4c290abb903cdfc874655d41646ea4d10e042723e439a5f4d0a04e7cdc"
+
+
+@pytest.mark.parametrize("override,expected", [({}, "probability"), ({"probability_column": "class_one"}, "class_one")])
+def test_classifier_default_and_explicit_probability_columns_are_normalized(override, expected):
+    from workbench.agent.workflow_capability_registry import workflow_capability_registry
+
+    step = _compiled_apply(CLASSIFY, **override).steps[0]
+    normalized = workflow_capability_registry().require(APPLY).validate({
+        "operation_id": APPLY, **{key: step.spec[key] for key in ("input_mode", "column_bindings", "options")}})
+    assert normalized["options"]["probability_column"] == expected
+
+
+def test_regression_rejects_classification_only_parameter_after_model_switch():
+    from workbench.contracts.common.errors import OperationValidationError
+
+    with pytest.raises(OperationValidationError, match="FOREST_APPLY_PROBABILITY_CLASSIFICATION_ONLY"):
+        _compiled_apply(probability_column="probability")
 
 
 def _request(run_id, request_id, operation, options, bindings=None):
@@ -52,22 +97,28 @@ def _confirm(client, root, body):
 
 
 @pytest.fixture
-def project(tmp_path, monkeypatch):
+def project(tmp_path, monkeypatch, request):
     from workbench.app import app
 
     if not native_ridge.library_directory().exists():
         pytest.skip("build with native/ridge/build.py")
     monkeypatch.setattr("workbench.agent.model.OpenAICompatibleModelAdapter.__init__",
                         lambda *a, **k: pytest.fail("manual operation contacted a model"))
-    data = frame()
+    training = getattr(request, "param", TRAIN)
+    if training == CLASSIFY:
+        from tests.test_native_random_forest_classification_adapter import frame as classification_frame
+
+        data = classification_frame()
+    else:
+        data = frame()
     root, run_id, _ = _source_project(tmp_path, data)
     client = TestClient(app, base_url="http://127.0.0.1")
-    _confirm(client, root, _request(run_id, "train", TRAIN, {
+    _confirm(client, root, _request(run_id, "train", training, {
         "n_trees": 5, "max_depth": 3, "min_samples_leaf": 2, "max_features": 1,
         "seed": 731, "holdout_fraction": .2,
     }, {"predictors": ["x", "z"], "outcome": "y", "time_col": "t"}))
     index = read_json(root / "runs" / run_id / "artifacts_index.json")
-    artifact = next(item for item in index["artifacts"] if item["step"] == TRAIN)
+    artifact = next(item for item in index["artifacts"] if item["step"] == training)
     options = {"model_run_id": run_id, "model_artifact_id": artifact["artifact_id"],
                "model_sha256": artifact["sha256"], "prediction_column": "forecast"}
     new_run = "run_new"
@@ -81,6 +132,80 @@ def project(tmp_path, monkeypatch):
     GraphStore(root / "runs").write(replace(graph, run_id=new_run,
         nodes={"stage:source": graph.nodes["stage:source"]}, edges={}))
     return client, root, new_run, options, new_data, artifact
+
+
+@pytest.mark.parametrize("project", [CLASSIFY], indirect=True)
+@pytest.mark.parametrize("probability_column", [None, "class_one"])
+def test_classification_apply_catalog_exports_labels_probabilities_and_binds_dependencies(project, probability_column):
+    from workbench.services.native_prediction_apply import load_saved_forest
+    from workbench.native_prediction_apply import score_saved_forest
+
+    client, root, run_id, options, new_data, model_artifact = project
+    options = {**options, **({"probability_column": probability_column} if probability_column else {})}
+    probability_name = probability_column or "probability"
+    catalog = operation_catalog(project_root=str(root))
+    item = next(item for item in catalog["operations"] if item["id"] == APPLY)
+    [saved] = item["saved_models"]
+    assert saved["model_type"] == "native_random_forest_classification"
+    assert saved["artifact_id"] == options["model_artifact_id"]
+    body = _request(run_id, "classification-apply", APPLY, options)
+    body["steps"].append({"step_id": "summary", "operation_id": "statistical.explore", "depends_on": ["apply"],
+        "spec": {"operation": "summarize", "selected_columns": ["forecast", probability_name],
+                 "source": {"from_step": "apply", "output": "produced_dataset"}}})
+    outcome = _confirm(client, root, body)
+    assert [step["status"] for step in outcome["steps"]] == ["completed", "completed"]
+    assert outcome["steps"][0]["spec"]["options"].get("probability_column") == probability_column
+    run = root / "runs" / run_id
+    index = read_json(run / "artifacts_index.json")["artifacts"]
+    [dataset] = [item for item in index if item["artifact_type"] == "derived_data"]
+    [metadata] = [item for item in index if item["artifact_type"] == "workflow_capability_metadata"]
+    path = run / dataset["path"]
+    output = pd.read_csv(path, float_precision="round_trip")
+    assert output.columns.tolist() == [*new_data.columns, "forecast", probability_name]
+    pd.testing.assert_frame_equal(output[new_data.columns], new_data)
+    _, forest, _ = load_saved_forest(root, options)
+    expected, _ = score_saved_forest(new_data, forest=forest, classification=True)
+    assert output[probability_name].to_numpy().tobytes() == expected.tobytes()
+    np.testing.assert_array_equal(output.forecast, (expected >= .5).astype(np.int64))
+    result = read_json(run / metadata["path"])["result"]
+    assert result["classification_threshold"] == .5 and result["probability_column"] == probability_name
+    assert result["policy"]["evaluation_metrics"] is False and "metrics" not in result
+    assert result["policy"]["refit"] is False
+    assert result["model_source"]["sha256"] == options["model_sha256"]
+    assert dataset["inputs"] == ["source_data", f"{options['model_run_id']}:{model_artifact['artifact_id']}"]
+    node_id = outcome["steps"][0]["node_refs"][0]["node_id"]
+    [annotation] = [item for item in GraphStore(root / "runs").read(run_id).nodes[node_id].annotations
+                    if item.get("type") == "prediction_model_source"]
+    assert annotation["sha256"] == options["model_sha256"]
+    download = client.get(f"/runs/{run_id}/artifacts/{dataset['artifact_id']}", params={"project_root": str(root)})
+    assert download.status_code == 200 and download.content == path.read_bytes()
+    assert "prediction_basis" not in json.dumps(outcome) and "trees" not in json.dumps(outcome)
+
+
+@pytest.mark.parametrize("project", [CLASSIFY], indirect=True)
+def test_classifier_label_threshold_is_inclusive_and_does_not_modify_new_inputs(project, monkeypatch):
+    from workbench.services import native_prediction_apply as service
+
+    _, root, _, options, new_data, _ = project
+    before = new_data.copy(deep=True)
+    monkeypatch.setattr(service, "score_saved_forest", lambda *a, **k: (np.array([.49, .5, .51]), {}))
+    execution = service.execute_saved_forest(root, new_data, {"options": options})
+    assert execution.output_frame.forecast.tolist() == [0, 1, 1]
+    assert execution.output_frame.probability.tolist() == [.49, .5, .51]
+    pd.testing.assert_frame_equal(new_data, before)
+
+
+@pytest.mark.parametrize("project", [CLASSIFY], indirect=True)
+@pytest.mark.parametrize("name", ["forecast", "x"])
+def test_classifier_rejects_probability_column_collision_before_confirmation(project, name):
+    client, root, run_id, options, _, _ = project
+    options = {**options, "probability_column": name}
+    before = set((root / "workbench" / "proposals").iterdir())
+    response = client.post("/operations/run", params={"project_root": str(root)},
+                           json=_request(run_id, "probability-collision", APPLY, options))
+    assert response.status_code == 422 and "FOREST_APPLY_INVALID_OUTPUT" in response.text
+    assert set((root / "workbench" / "proposals").iterdir()) == before
+    assert not (root / "runs" / run_id / "derived").exists()
 
 
 def test_manual_train_save_apply_reopen_and_csv_export(project):
@@ -160,6 +285,7 @@ def test_preview_rejects_invalid_saved_model_or_new_data_before_mutation(project
 
 
 @pytest.mark.parametrize("change", ["bytes", "graph", "node_index", "duplicate"])
+@pytest.mark.parametrize("project", [TRAIN, CLASSIFY], indirect=True)
 def test_confirmation_rechecks_saved_model_identity(project, change):
     client, root, run_id, options, _, artifact = project
     params = {"project_root": str(root)}
@@ -215,6 +341,7 @@ def test_scored_dataset_is_available_to_the_next_workflow_step(project):
     assert [step["status"] for step in outcome["steps"]] == ["completed", "completed"]
 
 
+@pytest.mark.parametrize("project", [TRAIN, CLASSIFY], indirect=True)
 def test_each_execution_parses_the_model_and_converts_each_batch_only_once(project, monkeypatch):
     from workbench import native_prediction_apply as kernel
     from workbench.services import native_prediction_apply as service
@@ -247,6 +374,7 @@ def test_each_execution_parses_the_model_and_converts_each_batch_only_once(proje
 
 
 @pytest.mark.parametrize("mode", ["ask", "auto"])
+@pytest.mark.parametrize("project", [TRAIN, CLASSIFY], indirect=True)
 def test_offline_agent_uses_the_same_saved_model_and_shared_permission_path(project, monkeypatch, mode):
     import socket
 
@@ -258,7 +386,7 @@ def test_offline_agent_uses_the_same_saved_model_and_shared_permission_path(proj
     from workbench.agent.runtime_adapter import headless_runtime_scope
     from workbench.app import app
 
-    _, root, run_id, options, _, _ = project
+    _, root, run_id, options, _, model_artifact = project
     _register_source_node_identity(root, run_id)
     context = NodeOperationContextProvider(root).inspect_node_context(InspectNodeContextRequest(
         request_id="score-source", owner_run_id=run_id, op_node_id="stage:source", active_head_run_id=run_id,
@@ -331,4 +459,7 @@ def test_offline_agent_uses_the_same_saved_model_and_shared_permission_path(proj
     assert all("prediction_basis" not in json.dumps(request.messages) for request in requests)
     index = read_json(root / "runs" / run_id / "artifacts_index.json")["artifacts"]
     [data] = [item for item in index if item["artifact_type"] == "derived_data"]
-    assert pd.read_csv(root / "runs" / run_id / data["path"]).columns.tolist() == ["z", "x", "label", "forecast"]
+    expected = ["z", "x", "label", "forecast"]
+    if model_artifact["step"] == CLASSIFY:
+        expected.append("probability")
+    assert pd.read_csv(root / "runs" / run_id / data["path"]).columns.tolist() == expected

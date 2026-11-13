@@ -33,6 +33,7 @@ export function StepCard({
   const options = step.spec.options as Record<string, unknown> | undefined;
   const savedIndex = operation?.saved_models?.findIndex((model) => model.run_id === options?.model_run_id
     && model.artifact_id === options?.model_artifact_id && model.sha256 === options?.model_sha256) ?? -1;
+  const classification = operation?.saved_models?.[savedIndex]?.model_type === "native_random_forest_classification";
 
   return (
     <article className="op-step" aria-label={`Step ${n}: ${operation?.name ?? step.operation_id}`}>
@@ -55,23 +56,32 @@ export function StepCard({
             <select aria-label="Saved model" required value={savedIndex < 0 ? "" : String(savedIndex)}
               onChange={(event) => {
                 const model = operation!.saved_models![Number(event.target.value)];
-                onChange({ ...step, spec: { ...step.spec, options: { ...options,
+                const { probability_column, ...regressionOptions } = options ?? {};
+                onChange({ ...step, spec: { ...step.spec, options: { ...regressionOptions,
+                  ...(model.model_type === "native_random_forest_classification" ? { probability_column: probability_column ?? "probability" } : {}),
                   model_run_id: model.run_id, model_artifact_id: model.artifact_id, model_sha256: model.sha256,
                 } } });
               }}>
-              <option value="" disabled>Choose a saved regression forest…</option>
+              <option value="" disabled>Choose a saved forest…</option>
               {operation?.saved_models?.map((model, index) => <option key={`${model.run_id}:${model.artifact_id}`} value={index}>
-                {model.label}
+                {model.model_type === "native_random_forest_classification" ? "Binary classification" : "Regression"} · {model.label}
               </option>)}
             </select>
           </label>
-          {!operation?.saved_models?.length && <p>No compatible saved regression forests are available in this project.</p>}
+          {!operation?.saved_models?.length && <p>No compatible saved forests are available in this project.</p>}
           {savedIndex < 0 && Boolean(options?.model_run_id) && <p role="alert">The previously selected model is no longer available. Choose a saved model before previewing.</p>}
           {savedIndex >= 0 && <p>Required columns: {operation!.saved_models![savedIndex].predictors.join(", ")}</p>}
           <SchemaField label={`Step ${n}.options.prediction_column`} required
             schema={(operation?.spec_schema as JsonSchema)?.properties?.options.properties?.prediction_column ?? { type: "string" }}
             value={options?.prediction_column}
             onChange={(prediction_column) => onChange({ ...step, spec: { ...step.spec, options: { ...options, prediction_column } } })} />
+          {classification && <>
+            <SchemaField label={`Step ${n}.options.probability_column`} required
+              schema={(operation?.spec_schema as JsonSchema)?.properties?.options.properties?.probability_column ?? { type: "string" }}
+              value={options?.probability_column ?? "probability"}
+              onChange={(probability_column) => onChange({ ...step, spec: { ...step.spec, options: { ...options, probability_column } } })} />
+            <p>The prediction column contains class 1 when its probability is at least 0.5, otherwise class 0. These are predictions, not measured accuracy on the new data.</p>
+          </>}
         </> : <SchemaField
           key={step.step_id}
           label={`Step ${n}`}

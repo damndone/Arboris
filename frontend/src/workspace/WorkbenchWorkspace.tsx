@@ -32,7 +32,7 @@ import { DeferredMap } from "./DeferredMap";
 import { StageHost } from "./StageHost";
 import { WorkspaceBottomPanel, type BottomTab } from "./WorkspaceBottomPanel";
 import { WorkspaceShell, type MapPresentation } from "./WorkspaceShell";
-import { OperationsPanel, type AnalysisReplay } from "../manual/OperationsPanel";
+import { OperationsPanel, type AnalysisReplay, type AnalysisTarget } from "../manual/OperationsPanel";
 import { TimelinePanel, timelineSummary, useTimeline } from "./TimelinePanel";
 import { WorkspaceTopbar } from "./WorkspaceTopbar";
 import { openDedicated } from "./dedicatedOperations";
@@ -101,17 +101,31 @@ export function WorkbenchWorkspace({
   const [analyzing, setAnalyzing] = useState(false);
   const [analysisSearch, setAnalysisSearch] = useState("");
   const [analysisReplay, setAnalysisReplay] = useState<AnalysisReplay>();
+  const [analysisTarget, setAnalysisTarget] = useState<AnalysisTarget | null>();
+  const forest = useForest();
+  const selectedNode = forest?.forest.nodes.find(node => node.nodeKey === state.selectedKey);
   const agentHandle = useRef<{ show(): void } | null>(null);
   const commands = useMemo<WorkspaceCommands>(() => ({
     analyze: (search = "", replay) => {
+      let target: AnalysisTarget | null | undefined;
+      if (!replay && state.selectedKey) {
+        const node = forest ? selectedNode : model.nodes.find(item => item.nodeKey === state.selectedKey);
+        const owner = node && (forest ? ownerRunOf(node as HeadSetNode, forest.forest, forest.activeRunId) : runId);
+        const nodeId = node && (forest ? (node as HeadSetNode).opNodeId : node.id);
+        target = node && owner && nodeId && !node.isDraft
+          ? node.kind === "dataset_stage" || node.kind === "dataset"
+            ? { kind: "dataset_node", run_id: owner, node_id: nodeId }
+            : node.kind === "model" ? { kind: "model_node", run_id: owner, node_id: nodeId } : null
+          : null;
+      }
       setAnalysisSearch(search);
       setAnalysisReplay(replay);
+      setAnalysisTarget(target);
+      setOperationError(null);
       setAnalyzing(true);
     },
     showAgent: () => agentHandle.current?.show(),
-  }), []);
-  const forest = useForest();
-  const selectedNode = forest?.forest.nodes.find(node => node.nodeKey === state.selectedKey);
+  }), [forest, model.nodes, runId, selectedNode, state.selectedKey]);
   const timelineRun = selectedNode && forest ? ownerRunOf(selectedNode, forest.forest, forest.activeRunId) : forest?.activeRunId;
   const timeline = useTimeline(projectRoot, timelineRun ?? runId);
   const navigate = useNavigate();
@@ -174,10 +188,11 @@ export function WorkbenchWorkspace({
     <>
       {operationError && <p role="alert">{operationError}</p>}
       <OperationsPanel
-        key={JSON.stringify([projectRoot, analysisReplay])}
+        key={JSON.stringify({ projectRoot, analysisReplay, analysisTarget })}
         projectRoot={projectRoot}
         runId={runId}
         initialSearch={analysisSearch}
+        initialTarget={analysisTarget}
         replay={analysisReplay}
         models={models}
         onClose={() => setAnalyzing(false)}

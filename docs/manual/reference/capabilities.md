@@ -152,7 +152,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `prediction.native_cart` | Fit a bounded C++ CART classifier and compare held-out probabilities with training prevalence. |
 | `prediction.native_cart_regression` | Fit a C++ squared-error CART tree and score its held-out predictions against the training mean. |
 | `prediction.native_elastic_net` | Fit C++ Elastic Net with a certified first-order convergence check and a reserved test suffix. |
-| `prediction.native_forest_apply` | Apply a saved C++ regression forest to new data, preserving row order and adding a prediction column without refitting. |
+| `prediction.native_forest_apply` | Apply a saved C++ regression or binary forest to new data without refitting. Classifiers add probability and 0/1 labels at probability >= 0.5. |
 | `prediction.native_logistic` | Fit native L2-penalized binary probabilities and evaluate them against the training prevalence. |
 | `prediction.native_random_forest_classification` | Fit a seeded C++ binary classification forest and evaluate held-out probabilities. |
 | `prediction.native_random_forest_regression` | Fit a seeded C++ regression forest and compare held-out predictions with the training mean. |

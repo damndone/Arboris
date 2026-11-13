@@ -958,10 +958,18 @@ def _validate_native_research(operation_id: str, request: Mapping[str, Any]) -> 
             raise WorkflowCapabilityAdapterError(f"{operation_id} column roles must be distinct")
     if operation_id in ("quant.replay", "quant.replay_tail_risk") and len(bindings["return_columns"]) != len(bindings["weight_columns"]):
         raise WorkflowCapabilityAdapterError(f"{operation_id} requires one return and one target weight per asset")
+    if operation_id == "prediction.native_forest_apply":
+        from ..native_prediction_apply import CLASSIFICATION_OPERATION, apply_output_columns
+        from ..native_research import native_result_operation
+
+        classification = native_result_operation(normalized["options"]["model_artifact_id"]) == CLASSIFICATION_OPERATION
+        apply_output_columns(normalized["options"], classification=classification)
     normalized["options"] = {
         **{name: field["default"] for name, field in declaration.options.items() if "default" in field},
         **normalized["options"],
     }
+    if operation_id == "prediction.native_forest_apply" and not classification:
+        normalized["options"].pop("probability_column")
     return normalized
 
 

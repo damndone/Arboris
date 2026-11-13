@@ -143,15 +143,17 @@ _REPLAY_ASSUMPTIONS = (
 
 NATIVE_RESEARCH_OPERATIONS = {
     "prediction.native_forest_apply": NativeResearchOperation(
-        kind="prediction_model", label="Apply saved regression forest", module="ridge", adapter="prediction_apply",
+        kind="prediction_model", label="Apply saved forest", module="ridge", adapter="prediction_apply",
         runner="score_saved_forest", bindings={}, dataset_kind="derived_data",
-        summary="Apply a saved C++ regression forest to new data, preserving row order and adding a prediction column without refitting.",
+        summary="Apply a saved C++ regression or binary forest to new data without refitting. Classifiers add probability and 0/1 labels at probability >= 0.5.",
         options={
             "model_run_id": {"type": "string", "minLength": 1, "maxLength": 256, "title": "Saved model run"},
             "model_artifact_id": {"type": "string", "minLength": 1, "maxLength": 512, "title": "Saved model artifact"},
             "model_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "title": "Saved model SHA256"},
             "prediction_column": {"type": "string", "minLength": 1, "maxLength": 256,
                                   "default": "prediction", "title": "New prediction column"},
+            "probability_column": {"type": "string", "minLength": 1, "maxLength": 256,
+                                   "default": "probability", "title": "New probability column (classification only)"},
         },
         assumptions=(
             "The saved forest is used unchanged. New data must contain its numeric predictor columns under their original names.",
