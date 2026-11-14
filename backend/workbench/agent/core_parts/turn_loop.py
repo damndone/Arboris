@@ -108,6 +108,7 @@ class TurnLoopMixin:
         wait_s = self._provider_request_wait_s(phase_request.provider_timeout_s if phase_request is not None else None)
         provider_step = self._steps_used + 1
         request_started = False
+        request_started_at = None
 
         def check_request_budget():
             try:
@@ -119,8 +120,9 @@ class TurnLoopMixin:
         check_request_budget()
 
         def on_request_start():
-            nonlocal request_started
+            nonlocal request_started, request_started_at
             if not request_started:
+                request_started_at = self._turn_budget_elapsed()
                 self._steps_used += 1
                 if self.turn_journal:
                     self.turn_journal.save(self, "provider", **({"request_budget": {
@@ -224,6 +226,8 @@ class TurnLoopMixin:
         # a completed command or consume the steering still queued on it.
         if self._abort_requested:
             finish_reason, error = "aborted", None
+        elif finish_reason != "error":
+            self._observe_completed_request(request_started_at)
 
         if active_phase is not None:
             return await self._consume_phase(active_phase, phase_events, phase_error, tool_context=tool_context)

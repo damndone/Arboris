@@ -366,7 +366,7 @@ def test_period_lists_the_engine_would_refuse_are_refused_before_approval():
 
 
 def test_closed_fields_remain_available_from_the_authoritative_contract_tool():
-    """Lazy discovery keeps the exact fields whose absence previously caused refusals."""
+    """The fields whose absence caused refusals ride in the index and match the contract tool."""
     from workbench.agent.context_tools_support.node_tools import _step_vocabulary_view
     from workbench.agent.protocol import step_vocabulary_lines
     from workbench.agent.workflow_contracts import workflow_step_vocabulary
@@ -378,7 +378,7 @@ def test_closed_fields_remain_available_from_the_authoritative_contract_tool():
     contracts = _step_vocabulary_view(vocabulary, operations)["step_operations"]
     for operation_id in operations:
         line = next(item for item in index.splitlines() if item.startswith(f"  - {operation_id} -> "))
-        assert " Fields: " not in line
+        assert line.endswith(f" Fields: {published_step_signature(operation_id)}.")
         assert contracts[operation_id]["required"] == vocabulary["step_operations"][operation_id]["required"]
         assert contracts[operation_id]["fields"] and published_step_signature(operation_id)
     assert '"ATE"|"ATT"|"ATC"' in published_step_signature("treatment_effects.estimate")

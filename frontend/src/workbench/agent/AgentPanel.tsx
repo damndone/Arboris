@@ -113,7 +113,7 @@ function terminalFailureMessage(
     return `The time limit was reached before the request finished. ${retained}`;
   }
   if (error === "provider_request_budget") {
-    return `The next model request was not sent because the remaining turn time is shorter than the provider's configured wait. ${retained}`;
+    return `The next model request was not sent because the remaining turn time is shorter than a request is expected to need. ${retained}`;
   }
   if (error === "analysis_recovery_limit") {
     return "The Agent stopped after reaching its recovery limit. Completed operations and results remain recorded. Inspect the failed step and resolve its recorded cause before continuing.";

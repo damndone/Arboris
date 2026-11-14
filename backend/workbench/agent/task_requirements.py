@@ -14,6 +14,10 @@ from .session import EntryRef
 
 VERSION = 'agent.task-requirements/v1'
 FULL_ANALYSIS = re.compile(r'完整分析|全部分析|全面分析|(?:full|complete|entire|end.to.end)\s+analysis', re.I)
+#: The person asked for the work to be finished or handed over, not only for an answer.
+FINISH_REQUEST = re.compile(
+    r'请完成|做完|做出来|完成(?:这|此|该|全部|分析|任务)'
+    r'|\b(?:finish|complete)\s+(?:this|the|it|all|everything)\b|\bget\s+(?:this|it)\s+done\b', re.I)
 CONTINUATION = re.compile(r'^(?:continue|resume|go on|proceed|ok|okay|yes|继续|接着|好的|确认)[.!。！\s]*$', re.I)
 
 

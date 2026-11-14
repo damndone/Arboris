@@ -49,7 +49,7 @@ class Runtime:
                           output={"saved_result": len(self.calls)})
 
 
-def assert_yield(core, store, repo, *, steps):
+def assert_yield(core, store, repo, *, steps, required_s=300.0):
     record = store.get(core.turn_journal.record.turn_id)
     assert record.steps_used == steps and record.budget["timeout_s"] == 600
     branch = repo.get_branch("session-a")
@@ -59,32 +59,38 @@ def assert_yield(core, store, repo, *, steps):
     final = messages[-1]
     assert final["error"] == "provider_request_budget"
     assert final["stop_reason"] == "error"
-    assert final["request_budget"]["required_s"] == 300.0
-    assert final["request_budget"]["remaining_s"] < 300.0
+    assert final["request_budget"]["required_s"] == pytest.approx(required_s, abs=0.5)
+    assert final["request_budget"]["configured_wait_s"] == 300.0
+    assert final["request_budget"]["remaining_s"] < final["request_budget"]["required_s"]
     assert final["request_budget"]["timeout_s"] == 600
     assert "not sent" in final["content"] and "continue" in final["content"].lower()
     assert "agent_timeout" not in final["content"]
     return record
 
 
-def test_declared_300_second_wait_yields_before_fourth_request_and_continue_reuses_results(tmp_path):
+def test_observed_requests_admit_the_fourth_that_fits_and_yield_before_the_fifth(tmp_path):
+    """The recorded turn: 209 s remained, the fourth request took 161 s and the declared wait is 300 s.
+
+    Admission by the declared wait stopped before a request that fit. The slowest request completed
+    in this turn (183 s) admits it and still refuses the fifth with 48 s left.
+    """
     async def scenario():
         adapter = TimedAdapter((183.381, 102.581, 104.681, 160.987))
         runtime = Runtime()
         core, store, repo = setup(tmp_path, adapter, runtime=runtime)
         adapter.core = core
         reply = await core.prompt("Inspect the saved results.", budget={"max_steps": 8, "timeout_s": 600})
-        assert len(adapter.requests) == 3, "the fourth request cannot fit its declared wait"
-        record = assert_yield(core, store, repo, steps=3)
-        assert len(runtime.calls) == 3 and reply
+        assert len(adapter.requests) == 4, "the fifth request cannot fit the slowest observed request"
+        record = assert_yield(core, store, repo, steps=4, required_s=183.381)
+        assert len(runtime.calls) == 4 and reply
         # A new explicit continuation owns a new unchanged budget; no tool is replayed.
         resumed = TimedAdapter()
         resumed.core = core
         core.adapter = resumed
         assert await core.continue_(budget={"max_steps": 8, "timeout_s": 600}) == "Continued from saved results."
-        assert len(runtime.calls) == 3 and len(resumed.requests) == 1
+        assert len(runtime.calls) == 4 and len(resumed.requests) == 1
         assert core.turn_journal.record.command_id != record.command_id
-        assert len([m for m in resumed.requests[0].messages if m["role"] == "tool"]) == 3
+        assert len([m for m in resumed.requests[0].messages if m["role"] == "tool"]) == 4
     asyncio.run(scenario())
 
 
@@ -456,4 +462,54 @@ def test_equal_remaining_window_is_admitted_but_send_rechecks_later_elapsed_time
                 core._check_provider_request_budget(300.0)
         finally:
             core._end()
+    asyncio.run(scenario())
+
+
+def test_the_observed_bound_never_exceeds_the_declared_wait_and_resets_each_turn(tmp_path):
+    from workbench.agent.core_parts.budget import AgentRunBudget
+    from workbench.llm.client import LLMRequestBudgetExceeded
+
+    async def scenario():
+        core, _, _ = setup(tmp_path, TimedAdapter())
+        core._begin(AgentRunBudget(timeout_s=600, max_steps=8))
+        try:
+            assert core._slowest_request_s == 0.0
+            core._turn_budget_elapsed = lambda: 560.0
+            with pytest.raises(LLMRequestBudgetExceeded) as nothing_observed:
+                core._check_provider_request_budget(300.0)
+            assert nothing_observed.value.details["required_s"] == 300.0
+            core._slowest_request_s = 40.0
+            core._check_provider_request_budget(300.0)
+            core._turn_budget_elapsed = lambda: 560.001
+            with pytest.raises(LLMRequestBudgetExceeded) as observed:
+                core._check_provider_request_budget(300.0)
+            assert observed.value.details["required_s"] == 40.0
+            assert observed.value.details["configured_wait_s"] == 300.0
+            core._slowest_request_s = 450.0  # a request slower than the declared wait cannot raise it
+            core._turn_budget_elapsed = lambda: 300.0
+            core._check_provider_request_budget(300.0)
+        finally:
+            core._end()
+        core._begin(AgentRunBudget(timeout_s=600, max_steps=8))
+        try:
+            assert core._slowest_request_s == 0.0
+        finally:
+            core._end()
+    asyncio.run(scenario())
+
+
+def test_a_failed_request_is_not_an_observation(tmp_path):
+    class Failing(TimedAdapter):
+        async def stream(self, request):
+            self.requests.append(request)
+            self.core._turn_started_at -= 50
+            raise RuntimeError("provider down")
+            yield  # an async generator, like every adapter stream
+
+    async def scenario():
+        adapter = Failing()
+        core, _, _ = setup(tmp_path, adapter)
+        adapter.core = core
+        await core.prompt("Answer.", budget={"max_steps": 2, "timeout_s": 600})
+        assert adapter.requests and core._slowest_request_s == 0.0
     asyncio.run(scenario())

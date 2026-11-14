@@ -1,11 +1,16 @@
-"""The complete operation index stays visible; field contracts load on demand."""
+"""The complete operation index stays visible; regularly used steps carry their fields, the rest load on demand.
+
+2026-11-14: with no contract in the prompt, 36 of 55 recorded focused questions needed a contract read
+before their first step; with the measured signatures and the statistical.explore reference, 5.
+"""
 from __future__ import annotations
 
 import copy
 import hashlib
 import re
 
-from workbench.agent.protocol import CHAIN_AGENT_PROTOCOL, MAIN_AGENT_PROTOCOL, step_vocabulary_lines
+from workbench.agent.protocol import (CHAIN_AGENT_PROTOCOL, INLINE_REFERENCE_STEP_IDS, INLINE_SIGNATURE_STEP_IDS,
+                                      MAIN_AGENT_PROTOCOL, step_vocabulary_lines)
 from workbench.agent.workflow_contracts import workflow_step_vocabulary
 
 STEP_LINE = re.compile(r"^  - ([a-z_]+(?:\.[a-z_0-9]+)+) -> ")
@@ -21,7 +26,7 @@ def _index_required(text):
     default_fields = default_line[len(prefix):].split(".", 1)[0]
     result = {}
     for line in text.splitlines():
-        if match := STEP_LINE.match(line):
+        if (match := STEP_LINE.match(line)) and " Fields: " not in line:
             fields = line.rsplit(" Required: ", 1)[1].removesuffix(".") if " Required: " in line else default_fields
             result[match.group(1)] = [] if fields == "none" else fields.split(", ")
     return result
@@ -35,20 +40,32 @@ def test_every_index_entry_uses_the_authoritative_summary_and_required_names():
     lines = _lines()
     vocabulary = workflow_step_vocabulary()["step_operations"]
     assert _index_required(step_vocabulary_lines()) == {
-        operation_id: spec["required"] for operation_id, spec in vocabulary.items()}
+        operation_id: spec["required"] for operation_id, spec in vocabulary.items()
+        if operation_id not in INLINE_SIGNATURE_STEP_IDS}
     for operation_id, spec in vocabulary.items():
-        summary = lines[operation_id].split(" -> ", 1)[1].rsplit(" Required: ", 1)[0]
+        summary = lines[operation_id].split(" -> ", 1)[1].rsplit(" Required: ", 1)[0].rsplit(" Fields: ", 1)[0]
         assert summary == spec["summary"]
-    assert sum(" Required: " in line for line in lines.values()) == 30
-    assert " Fields: " not in step_vocabulary_lines()
-    assert not any(re.match(r"^      [\w.]+: \{", line) for line in step_vocabulary_lines().splitlines())
+
+
+def test_only_the_measured_steps_carry_their_contract_inline():
+    from workbench.agent.workflow_contract_parts.signature import published_step_signature
+
+    lines = _lines()
+    assert INLINE_SIGNATURE_STEP_IDS <= set(lines)
+    assert {step for step, line in lines.items() if " Fields: " in line} == INLINE_SIGNATURE_STEP_IDS
+    for step in INLINE_SIGNATURE_STEP_IDS:
+        assert lines[step].endswith(f" Fields: {published_step_signature(step)}.")
+    referenced = [match.group(1) for line in step_vocabulary_lines().splitlines()
+                  if (match := re.match(r"^      ([\w.]+): \{", line))]
+    assert referenced == list(INLINE_REFERENCE_STEP_IDS) == ["statistical.explore"]
+    assert not INLINE_SIGNATURE_STEP_IDS & set(INLINE_REFERENCE_STEP_IDS)
 
 
 def test_index_shorthand_is_not_a_parameter_default_or_a_complete_contract():
     text = step_vocabulary_lines()
     assert "This is not a tool parameter default" in text
     assert "does not replace the complete contract lookup" in text
-    assert len(text.encode()) < 25_000
+    assert len(text.encode()) < 37_000  # 24,763 with nothing inline, 53,028 with four references
 
 
 def test_index_required_shorthand_follows_changed_declarations_and_empty_exceptions(monkeypatch):
@@ -63,7 +80,8 @@ def test_index_required_shorthand_follows_changed_declarations_and_empty_excepti
     monkeypatch.setattr(workflow_contracts, "workflow_step_vocabulary", lambda: vocabulary)
 
     assert _index_required(step_vocabulary_lines()) == {
-        operation_id: entry["required"] for operation_id, entry in entries.items()}
+        operation_id: entry["required"] for operation_id, entry in entries.items()
+        if operation_id not in INLINE_SIGNATURE_STEP_IDS}
 
 
 def test_the_agent_is_told_how_to_write_a_step_without_a_signature():
@@ -71,10 +89,11 @@ def test_the_agent_is_told_how_to_write_a_step_without_a_signature():
     assert "Required lists field names, not their complete contract" in text
     assert "inspect_operation_contract(step_operation_ids=[...])" in text
     assert "missing contracts in one call" in text
+    assert "A Fields line is that step's contract" in text
 
 
 def test_the_vocabulary_stays_within_its_size():
-    assert len(step_vocabulary_lines().encode()) < 34_000
+    assert len(step_vocabulary_lines().encode()) < 37_000
 
 
 def test_lazy_contract_discovery_keeps_all_other_policy_text_byte_identical():

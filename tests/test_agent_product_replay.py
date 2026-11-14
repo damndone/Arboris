@@ -21,7 +21,7 @@ from workbench.agent.turn_store import TurnStore
 from workbench.cli import app
 
 
-PROMPT = "Tabulate region, compare wage by group, and save the workflow report."
+PROMPT = "Tabulate region, compare wage by group, and save the workflow report. Please finish this task."
 
 
 class ScriptedAnalysis:

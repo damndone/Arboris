@@ -151,11 +151,11 @@ class LifecycleMixin:
         )
         if error == "provider_request_budget":
             if detect_language(getattr(self, "_user_text", None)) == "zh":
-                content = ("已保存当前结果。本轮剩余时间不足以覆盖下一请求的配置等待额度，下一请求未发送。"
+                content = ("已保存当前结果。本轮剩余时间不足以覆盖下一请求预计需要的时间，下一请求未发送。"
                            "分析尚未完成；可从现有结果继续，原有审批和预算限制仍适用。")
             else:
                 content = ("Current results are saved. The next request was not sent because this turn's remaining "
-                           "time is shorter than its configured provider wait. The analysis is unfinished; you can "
+                           "time is shorter than a request is expected to need. The analysis is unfinished; you can "
                            "continue from the saved results with the existing approvals and budget limits.")
             if request_budget["required_s"] >= request_budget["timeout_s"]:
                 content += (" 配置的等待额度无法装入当前整轮预算，继续前需调整现有配置。"

@@ -33,9 +33,11 @@ _async_client_factory: Callable[[LLMConfig], httpx.AsyncClient] = (
 class LLMRequestBudgetExceeded(RuntimeError):
     """The Core cannot admit a new request within its existing turn budget."""
 
-    def __init__(self, *, remaining_s: float, required_s: float, timeout_s: float) -> None:
+    def __init__(self, *, remaining_s: float, required_s: float, timeout_s: float,
+                 configured_wait_s: float | None = None) -> None:
         super().__init__("provider_request_budget")
-        self.details = {"remaining_s": remaining_s, "required_s": required_s, "timeout_s": timeout_s}
+        self.details = {"remaining_s": remaining_s, "required_s": required_s, "timeout_s": timeout_s,
+                        "configured_wait_s": required_s if configured_wait_s is None else configured_wait_s}
         self.request_started = False
 
 

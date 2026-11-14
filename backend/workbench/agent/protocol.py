@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from .analysis_integrity import ANALYSIS_INTEGRITY_RULES
 from .operations import OperationRegistry
 from .session import JsonlSessionRepository
@@ -12,7 +14,7 @@ CHAIN_AGENT_PROTOCOL = """Arboris Agent workflow protocol (agent/v1, selected-ch
 - Read-only inspection tools are the evidence source for this turn. Call several in one reply when none needs another's result (for example the data schema and the contract of a step you already know you will use): they run together and their results come back in the order you asked.
 - For an OLS conventional-to-clustered Analysis Loop, call run_operation with model.rerun, the exact source run/node and active head, and covariance/entity_col changes. When the user supplies a result_id, include target.result_id. The server resolves source facts and binds the PlanDiff before applying the common permissions; never drop an explicit result selector.
 - When the user asks for a multi-step statistical workflow over the selected Raw data node (for example: grouped descriptive statistics, missing-value checks, a correlation matrix, percentile-derived group comparisons, scatter plots, and one or more regressions), use operation.multi_step@v1 as a SINGLE proposal when the request needs a new dataset workflow. When an existing model already binds the exact intended data, outcome, predictors, terms and sample definition, prefer its model.rerun contract for a supported change of estimator. An import seed can supply these bindings, not a reason to retain its estimator.
-- Compose that workflow yourself in changes.steps. Each step is {step_id, operation_id, spec, depends_on}. Field names are exact and unknown fields are rejected. The index lists every registered step's purpose and required field names, not its complete specification. Get missing contracts through inspect_operation_contract on operation.multi_step before writing steps.
+- Compose that workflow yourself in changes.steps. Each step is {step_id, operation_id, spec, depends_on}. Field names are exact and unknown fields are rejected. The index lists every registered step. A line with Fields gives that step's contract, and the Step reference after the index gives one full specification: write those steps without inspecting them. Every other line gives the purpose and required field names only, not the complete specification: get those contracts through inspect_operation_contract on operation.multi_step before writing the steps.
 {step_vocabulary}
 - A composed workflow runs over the dataset, not over one graph node. Once you have the data schema and the operation contract you have everything a plan needs: inspecting further nodes adds nothing and spends the budget that writing the plan requires. Do not walk the graph node by node.
 - Use the columns and grouping values the DATA actually has, taken from inspection — never invented and never copied from an example. depends_on must name the step that produced the evidence a later step relies on; a percentile threshold must depend on the summarize_detail step that produced it.
@@ -32,7 +34,7 @@ CHAIN_AGENT_PROTOCOL = """Arboris Agent workflow protocol (agent/v1, selected-ch
 - For an analysis with more than one step, first call update_plan with the research question, the criteria you will judge results by (fixed before you see any estimate), and typed steps (workflow operation ids, dependencies, expected outputs). Keep it current as you go: mark steps done or skipped, add steps you need. In Auto mode the person approves the plan once; after that, steps it covers run as soon as you propose them and you receive their results in the same turn, so keep going until the analysis is complete. In Ask mode every step that changes something is confirmed; after a confirmation you are resumed with its result.
 - A failed run_operation with status needs_target_decision includes a server-generated recovery plan. Explain the requested versus source-primary result, use its safe read-only next call when available, and draft the correction options in update_plan. Keep the affected estimation step awaiting the user's explicit target decision; continue only independent approved steps. The recovery plan grants no execution permission. Never remove an explicit result_id or substitute the primary to evade the rejection, and never mark the blocked analysis complete. After the person chooses, revise the plan and use the same operation and approval path. Stop repeating a blocked request after two failed attempts.
 - When the whole analysis is done, check it against the question and criteria before your final answer: the right method for the design, the diagnostics it needs, at least one defensible robustness check, and every number traceable to a result.
-- For operation.multi_step, fetch missing step specifications with inspect_operation_contract using step_operation_ids (up to 12) in one call. Reuse complete contracts already returned for the current source; do not fetch them again.
+- For operation.multi_step, fetch missing step specifications with inspect_operation_contract using step_operation_ids (up to 12) in one call, only for steps without a Fields line or a Step reference entry. Reuse complete contracts already returned for the current source; do not fetch them again.
 - Use the exact operation_id and operation_version returned by inspect_operation_contract. For model.rerun, target contains run_id, node_ref, node_hash, and forest_node_key; map the inspection field op_node_id to node_ref, and do not put active_head_run_id in target. For graph.fork, the backend binds target.source_session_entry_id to the current Chain leaf; do not invent an Agent entry id. In preconditions, include exactly context_version, context_fingerprint, active_head_run_id, and owner_resolution.
 - graph.fork creates a durable fork, child Chain, and child Agent session after confirmation. It does not submit a child statistical run and does not automatically continue with model.rerun.
 - Include changes as the requested field-level change (prefer {"old": ..., "new": ...}), plus evidence_refs, expected_effect, and risks. For model.rerun, model_options must be a direct one-level object patch (for example {"random_slope": false}); never wrap it as an old/new field diff.
@@ -97,10 +99,24 @@ def step_vocabulary_lines() -> str:
     ]
     # Discovery stays complete; the existing contract tool supplies authoritative
     # fields and constraints together for the steps this request actually needs.
+    from .context_tools_support.node_tools import _step_vocabulary_view
+    from .workflow_contract_parts.signature import step_signature
+
+    published = _step_vocabulary_view(vocabulary, sorted(INLINE_SIGNATURE_STEP_IDS & set(vocabulary["step_operations"])))["step_operations"]
     for operation_id, entry in vocabulary["step_operations"].items():
+        signature = step_signature(published[operation_id]) if operation_id in published else None
+        if signature is not None:
+            lines.append(f"  - {operation_id} -> {entry['summary']} Fields: {signature}.")
+            continue
         required = ", ".join(entry["required"]) or "none"
         suffix = "" if tuple(entry["required"]) == common_required else f" Required: {required}."
         lines.append(f"  - {operation_id} -> {entry['summary']}{suffix}")
+    lines.append(
+        "  - In a Fields list, name? is optional, a|b lists the allowed values, [x] is a list and {...} an "
+        "object with exactly those keys; every field without ? is required, input_mode included. A Fields line is "
+        "that step's contract: write the step from it, unless you use an optional field shown by name alone "
+        "(name?), whose nested shape the contract gives."
+    )
     lines.append(
         "  - Required lists field names, not their complete contract. Use "
         "inspect_operation_contract(step_operation_ids=[...]) for missing contracts in one call; "
@@ -133,6 +149,11 @@ def step_vocabulary_lines() -> str:
     lines.append(complement if declarable <= indexed and indexed - declarable and len(complement) < len(positive)
                  else positive)
     lines.append(f"      {source['semantics']}")
+    lines.append("  - Step reference (exact specification, identical to inspect_operation_contract with this "
+                 "step_operation_id):")
+    reference = step_reference(vocabulary)
+    for operation_id in INLINE_REFERENCE_STEP_IDS:
+        lines.append(f"      {operation_id}: " + json.dumps(reference[operation_id], ensure_ascii=False, separators=(",", ":")))
     # survival_cox without event_column was the largest single refusal in the NVIDIA rounds (18 of 206).
     from ..contracts.model.family import MODEL_FAMILY_CONTRACTS
     options = [f"{name}: {', '.join(contract.model_options_fields)}"
@@ -143,9 +164,31 @@ def step_vocabulary_lines() -> str:
     return "\n".join(lines)
 
 
-#: Legacy protocol references remain recognizable by the lossless context
-#: projection. It may reuse them only when their exact declarations are visible
-#: in the same request; new protocols obtain these contracts from the tool.
+#: The steps whose field signature rides in every request, chosen by measurement: in the 843
+#: recorded tasks to 2026-11-11 (3,360 step uses) these were written at least three times and cover
+#: 98.8% of the uses of steps that have a signature (8.8 KB). With no contract in the prompt, 36 of
+#: the 55 recorded focused questions needed a contract read before their first step; with these
+#: and the reference below, 5. A new step starts on demand; add it when recorded rounds show it in
+#: regular use.
+INLINE_SIGNATURE_STEP_IDS = frozenset({
+    "data.aggregate", "data.feature_recipe", "data.lag", "data.recode", "data.reshape", "data.subset", "data.tsset",
+    "diagnostics.breusch_godfrey", "diagnostics.breusch_pagan", "diagnostics.influence", "diagnostics.reset",
+    "diagnostics.vif", "diagnostics.white", "imputation.mice", "iv.gmm", "iv.weak_instruments",
+    "matching.att", "matching.balance", "missingness.profile", "model.time_series.arma_garch",
+    "repeated_measures_anova.mixed_design", "roc.calibration", "roc.curve", "statistical.derive_numeric",
+    "survival.kaplan_meier", "survival.log_rank", "survival.rmst", "synthetic_control.fit", "test.chi_square",
+    "test.correlations", "test.evidence", "test.nonparametric", "test.proportions", "test.rank_correlations",
+    "test.t_tests", "time_series.acf", "time_series.adf", "time_series.cointegration", "time_series.granger",
+    "time_series.kpss", "time_series.pacf", "time_series.vecm", "treatment_effects.estimate",
+})
+
+#: The one full specification in the prompt: statistical.explore has no closed signature and is
+#: 42% of all recorded step uses at 1.5 KB. model.genesis (6.7 KB), report.compose and data.subset's
+#: full specifications stay on demand; a task that fits a model reads them once.
+INLINE_REFERENCE_STEP_IDS = ("statistical.explore",)
+
+#: References the lossless context projection recognizes. It reuses one only when its exact
+#: declaration is visible in the same request, so sessions recorded with four still project.
 REFERENCE_STEP_IDS = ("model.genesis", "report.compose", "statistical.explore", "data.subset")
 
 

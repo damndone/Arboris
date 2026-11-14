@@ -18,7 +18,7 @@ from workbench.agent.turn_store import TurnStore
 from workbench.cli_agent import resume_headless, run_headless
 
 
-PROMPT = "Calculate 2 + 3, then 5 - 2; analyze and save the report."
+PROMPT = "Calculate 2 + 3, then 5 - 2; analyze and save the report. Please finish this task."
 
 
 class ProductAnalysis:

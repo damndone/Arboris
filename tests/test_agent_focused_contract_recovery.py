@@ -74,6 +74,32 @@ def test_computed_focused_answer_gets_recovery_but_does_not_pass_without_its_con
     assert runtime.orchestrator.plan_store.current("chain-session") is None
 
 
+def test_a_plain_computed_question_stays_quiet(tmp_path):
+    """Replaying 55 recorded focused questions, 50 were resumed for a contract nobody asked for."""
+    runtime = _runtime(tmp_path)
+    _prompt(runtime, "Give me a table of the region frequencies and explain it.", compute=True)
+    checked = runtime.orchestrator._completion_check("chain-session")
+
+    assert checked["missing"] == ["completion_contract:select_playbooks_and_source"]
+    assert "recovery_action" not in checked and "recovery_scope" not in checked
+
+
+@pytest.mark.parametrize("text, asked", [
+    ("我要一张表和一段话说明收入每增加 1 万元，拥有住房的概率变化多少。请完成。", True),
+    ("请把支撑这句话的分析做完。", True),
+    ("Please finish this task.", True),
+    ("Complete the table for the memo.", True),
+    ("What is the correlation between wage and education?", False),
+    ("这个系数显著吗？", False),
+    ("Is the analysis complete?", False),
+    ("已经完成了吗？", False),
+])
+def test_finish_request_wording(text, asked):
+    from workbench.agent.task_requirements import FINISH_REQUEST
+
+    assert bool(FINISH_REQUEST.search(text)) is asked
+
+
 def test_results_from_another_session_do_not_turn_a_plain_question_into_a_plan(tmp_path):
     runtime = _runtime(tmp_path)
     _prompt(runtime, QUESTION, compute=True)

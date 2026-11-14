@@ -1,9 +1,9 @@
-"""Legacy references still match the authoritative tool; new prompts load them on demand."""
+"""References match the authoritative tool; the prompt carries the most used one, the rest load on demand."""
 import json
 
 from workbench.agent.context_tools_support.node_tools import _step_vocabulary_view
 from workbench.agent.operations import OperationRegistry
-from workbench.agent.protocol import REFERENCE_STEP_IDS, chain_agent_protocol, step_reference
+from workbench.agent.protocol import INLINE_REFERENCE_STEP_IDS, REFERENCE_STEP_IDS, chain_agent_protocol, step_reference
 from workbench.agent.workflow_contracts import workflow_step_vocabulary
 
 
@@ -16,10 +16,11 @@ def _reference_lines(protocol):
     return found
 
 
-def test_legacy_reference_is_authoritative_but_not_repeated_in_new_protocols():
+def test_reference_is_authoritative_and_the_protocol_carries_only_the_most_used_step():
     protocol = chain_agent_protocol(OperationRegistry())
-    assert _reference_lines(protocol) == {}
     rendered = step_reference()
+    assert _reference_lines(protocol) == {name: rendered[name] for name in INLINE_REFERENCE_STEP_IDS}
+    assert set(INLINE_REFERENCE_STEP_IDS) < set(REFERENCE_STEP_IDS)
     assert set(rendered) == set(REFERENCE_STEP_IDS)
     tool = _step_vocabulary_view(workflow_step_vocabulary(), REFERENCE_STEP_IDS)["step_operations"]
     for operation_id, spec in rendered.items():
@@ -42,8 +43,7 @@ def test_the_protocol_directs_one_lookup_for_missing_contracts():
     protocol = chain_agent_protocol(OperationRegistry())
     assert "missing step specifications" in protocol
     assert "step_operation_ids (up to 12) in one call" in protocol
-    assert "Write those steps from the index or the reference without inspecting them" not in protocol
-    assert "only for steps the reference does not cover" not in protocol
+    assert "only for steps without a Fields line or a Step reference entry" in protocol
 
 
 def test_contract_lookup_description_matches_the_on_demand_protocol():

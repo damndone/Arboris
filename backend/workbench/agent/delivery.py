@@ -128,8 +128,8 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
             if FULL_ANALYSIS.search(latest[1].payload['content']):
                 result['recovery_question_sha256'] = latest[0]['sha256']
     elif question := _computed_question_request(result, bound_requirements, products, project_root, session_id):
-        # A focused answer computed for this user command still needs its source/result binding.
-        # Repair that omission, not the scope: a plain explanation with no executed result stays quiet.
+        # The person asked for this focused work to be finished and it was computed: it still needs
+        # its source/result binding. Repair that omission, not the scope.
         result['recovery_action'] = 'inspect_and_repair'
         result['recovery_scope'] = 'question'
         result['recovery_question_sha256'] = question['sha256']
@@ -177,6 +177,12 @@ def _computed_question_request(result, requirements, products, project_root, ses
     if latest is None:
         return None
     question, entry, repository = latest
+    from .task_requirements import FINISH_REQUEST
+
+    # A plain question answered from a computed result stays quiet: replaying 55 recorded focused
+    # questions, 50 would have been resumed for a contract nobody asked for (two more requests each).
+    if not FINISH_REQUEST.search(entry.payload['content']):
+        return None
     commands = _question_command_ids(repository, session_id, requirements, entry)
     if not commands:
         return None

@@ -195,6 +195,7 @@ class CommandMixin:
             create=lambda: command_id if command_id is not None else uuid4().hex)
         self._budget = budget
         self._steps_used = 0
+        self._slowest_request_s = 0.0
         self._turn_started_at = asyncio.get_running_loop().time()
         self._turn_excluded_at_start = turn_clock.excluded_s()
         self._standalone_phase = False
@@ -401,13 +402,27 @@ class CommandMixin:
         return min(wait_s, provider_timeout_s) if provider_timeout_s is not None else wait_s
 
     def _check_provider_request_budget(self, wait_s: float) -> None:
-        """Read the existing Core clock; equality is admitted without a hidden margin."""
+        """Read the existing Core clock; equality is admitted without a hidden margin.
+
+        The configured wait is the longest a provider may queue, not what a request takes: on a
+        300 s wait it closed the second half of every 600 s turn. Once a request has completed in
+        this turn, the slowest one is the requirement. In the recorded turn of 183, 103 and 105 s
+        requests, the fourth (161 s) fits its 209 remaining seconds and the fifth does not. A turn
+        with nothing observed, a resumed one included, keeps the configured wait.
+        """
         if self._budget.timeout_s is None or not wait_s:
             return
+        observed = getattr(self, "_slowest_request_s", 0.0)
+        required = min(wait_s, observed) if observed > 0 else wait_s
         remaining = self._budget.timeout_s - self._turn_budget_elapsed()
-        if remaining < wait_s:
-            raise LLMRequestBudgetExceeded(remaining_s=max(0.0, remaining), required_s=wait_s,
-                                           timeout_s=self._budget.timeout_s)
+        if remaining < required:
+            raise LLMRequestBudgetExceeded(remaining_s=max(0.0, remaining), required_s=required,
+                                           timeout_s=self._budget.timeout_s, configured_wait_s=wait_s)
+
+    def _observe_completed_request(self, started_at: float | None) -> None:
+        if started_at is not None:
+            self._slowest_request_s = max(getattr(self, "_slowest_request_s", 0.0),
+                                          self._turn_budget_elapsed() - started_at)
 
     def _turn_budget_elapsed(self) -> float:
         held = turn_clock.excluded_s() - getattr(self, "_turn_excluded_at_start", turn_clock.excluded_s())
