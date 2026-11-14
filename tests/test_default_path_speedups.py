@@ -174,7 +174,8 @@ class _InlineExecutor:
 def _reference_mode(monkeypatch):
     monkeypatch.setattr(native_kernels, 'python_sum', lambda values: None)
     monkeypatch.setattr(native_math, '_pair_ranks',
-                        lambda matrix, keys, cache, check_cancel: native_math.average_ranks(matrix, check_cancel=check_cancel))
+                        lambda a, b, keys, cache, check_cancel: native_math.average_ranks(
+                            np.column_stack((a, b)), check_cancel=check_cancel))
     monkeypatch.setattr(statistical_tests, 'ThreadPoolExecutor', _InlineExecutor)
     monkeypatch.setattr(statistical_test_pairs, '_welch_input', lambda values: values.tolist())
 
