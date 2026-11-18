@@ -16,7 +16,7 @@ from .context_compiler import read_completion_artifact, read_completion_dataset_
 from .completion_sensitivity import INFLUENCE_DISCLOSURE, MAX_OPTIONS, SENSITIVITY_NEXT_STEP, influence_option, specification_options
 from .completion_profiles import NATIVE_COMPANIONS, companion_model, iv_ar_wrapper, native_diagnostics, native_findings, verified_iv_ar, with_iv_ar
 from .completion_targets import (TARGET_SCHEMA, TARGETS_SCHEMA, computed_result, contract_targets, matches_target,
-                                 requested_targets, target_estimands)
+                                 requested_outcomes, requested_targets, requested_targets_unbound)
 from .completion_outcome import NOT_SERVED, OUTCOME_FAMILY, checks_hold, checks_ref, comparison_step, not_served_step, outcome_family_types, unserved
 from .plan_criteria import REQUIREMENTS_SCHEMA, PROOFS_SCHEMA
 
@@ -630,8 +630,7 @@ _FULL_REQUEST = re.compile(r'完整分析|全部分析|全面分析|(?:full|comp
 
 
 def enforce_request_scope(result, request_text):
-    requested = requested_targets(request_text)
-    if requested and requested != target_estimands(result):
+    if requested_targets_unbound(result, requested_targets(request_text), requested_outcomes(request_text)):
         result = {**result, 'status': 'partial',
                   'missing': list(dict.fromkeys([*result['missing'], 'target:requested_estimand_unbound']))}
     if result.get('scope') == 'question' and _FULL_REQUEST.search(request_text or ''):

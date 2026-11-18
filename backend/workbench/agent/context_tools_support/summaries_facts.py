@@ -6,6 +6,7 @@ from pathlib import Path
 from collections.abc import Mapping
 from typing import Any
 from ...artifacts import read_json
+from ..context_compiler import read_context_run_manifest
 from ..bounds import _bounded_label, _bounded_labels, _public_positive_int, _public_stat_number
 from .identification import _identification_fields, _omitted_terms
 from .summaries_public_values import (
@@ -15,7 +16,7 @@ from .summaries_public_values import (
 
 def _read_manifest(run_root: Path) -> dict[str, Any]:
     try:
-        value = read_json(run_root / "run_manifest.json")
+        value = read_context_run_manifest(run_root)
     except (FileNotFoundError, OSError, ValueError):
         return {}
     return value if isinstance(value, dict) else {}

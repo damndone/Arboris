@@ -7,8 +7,8 @@ import math
 from pathlib import Path
 import re
 from typing import Any
-from ...artifacts import read_json, sha256_file
-from ..context_compiler import resolve_registered_artifact
+from ...artifacts import sha256_file
+from ..context_compiler import read_context_artifact_index, resolve_registered_artifact
 from .summaries_public_values import (
     _PUBLIC_RESULT_DENIED_KEYS,
     _PublicResultBudget,
@@ -45,7 +45,7 @@ def _resolve_verified_registered_artifact(
     if re.fullmatch(r"[0-9a-f]{64}", registered_sha256) is None:
         return None
     try:
-        index = read_json(run_root / "artifacts_index.json")
+        index = read_context_artifact_index(run_root)
     except (OSError, ValueError):
         return None
     entries = index.get("artifacts") if isinstance(index, dict) else None

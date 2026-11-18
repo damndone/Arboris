@@ -17,6 +17,7 @@ import {
 } from "../notebook/domainMemoryApi";
 import type { LlmProvider, LlmProvidersResponse } from "./llmTypes";
 import { llmModelFixture } from "../apiFixtures";
+import * as agentApi from "../workbench/agent/agentApi";
 
 vi.mock("./llmApi", () => ({
   activateLlmProvider: vi.fn(),
@@ -37,6 +38,12 @@ vi.mock("../notebook/domainMemoryApi", () => ({
   updateProjectMemorySetting: vi.fn(),
   issueArchiveMemoryConfirmation: vi.fn(),
   archiveMemoryLibraryEntries: vi.fn(),
+}));
+
+vi.mock("../workbench/agent/agentApi", async (importOriginal) => ({
+  ...await importOriginal<typeof agentApi>(),
+  getProjectAgentPermissions: vi.fn(),
+  saveProjectAgentPermissions: vi.fn(),
 }));
 
 const providers: LlmProvider[] = [
@@ -172,6 +179,57 @@ describe("LlmProviderManager", () => {
     expect(providersSection).toHaveAttribute("aria-pressed", "false");
     expect(memorySection).toHaveAttribute("aria-pressed", "true");
     expect(memorySection).toHaveStyle({ background: "var(--tint-fill)", color: "var(--on-tint)" });
+  });
+
+  it("edits the selected project's Agent permissions and saves all rule groups", async () => {
+    vi.mocked(agentApi.getProjectAgentPermissions)
+      .mockResolvedValueOnce({
+        revision: "revision-a",
+        rules: { allow: [{ class: "analyze" }], ask: [{ class: "high" }], deny: [] },
+      })
+      .mockResolvedValueOnce({ revision: "revision-c", rules: { allow: [], ask: [], deny: [] } });
+    vi.mocked(agentApi.saveProjectAgentPermissions).mockImplementation(async (_root, body) => ({
+      revision: "revision-b", rules: body.rules,
+    }));
+    const { rerender } = render(<LlmProviderManager onBack={vi.fn()} />);
+    expect(screen.queryByRole("button", { name: "Agent permissions" })).not.toBeInTheDocument();
+    rerender(<LlmProviderManager projectRoot="/project-a" onBack={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Agent permissions" }));
+    const addDeny = await screen.findByRole("button", { name: "Add deny rule" });
+    const save = screen.getByRole("button", { name: "Save rules" });
+    expect(save).toBeDisabled();
+    fireEvent.click(addDeny);
+    fireEvent.change(screen.getByLabelText("Deny rule 1 permission class"), { target: { value: "derive" } });
+    fireEvent.change(screen.getByLabelText("Deny rule 1 operation ID"), { target: { value: "model.genesis" } });
+    fireEvent.click(save);
+    expect(await screen.findByText("Rules saved.")).toBeVisible();
+    expect(agentApi.getProjectAgentPermissions).toHaveBeenCalledWith("/project-a");
+    expect(agentApi.saveProjectAgentPermissions).toHaveBeenCalledWith("/project-a", {
+      expected_revision: "revision-a",
+      rules: {
+        allow: [{ class: "analyze" }], ask: [{ class: "high" }],
+        deny: [{ class: "derive", operation_id: "model.genesis" }],
+      },
+    });
+    expect(save).toBeDisabled();
+    rerender(<LlmProviderManager projectRoot="/project-b" onBack={vi.fn()} />);
+    await screen.findByRole("button", { name: "Add deny rule" });
+    expect(agentApi.getProjectAgentPermissions).toHaveBeenLastCalledWith("/project-b");
+    expect(screen.queryByLabelText("Deny rule 1 operation ID")).not.toBeInTheDocument();
+  });
+
+  it("keeps unsaved permission changes visible when saving fails", async () => {
+    vi.mocked(agentApi.getProjectAgentPermissions).mockResolvedValue({
+      revision: "revision-a", rules: { allow: [], ask: [], deny: [{ class: "derive" }] },
+    });
+    vi.mocked(agentApi.saveProjectAgentPermissions).mockRejectedValue(new Error("The project rules changed."));
+    render(<LlmProviderManager projectRoot="/project-a" onBack={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Agent permissions" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove deny rule 1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save rules" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The project rules changed.");
+    expect(screen.queryByRole("button", { name: "Remove deny rule 1" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reload rules" })).toBeEnabled();
   });
 
   it("backs out and opens the editor for add and edit", async () => {

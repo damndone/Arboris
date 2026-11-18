@@ -2165,6 +2165,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/projects/agent-permissions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Project Agent Permissions */
+        get: operations["get_project_agent_permissions_projects_agent_permissions_get"];
+        /** Save Project Agent Permissions */
+        put: operations["save_project_agent_permissions_projects_agent_permissions_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects/egress": {
         parameters: {
             query?: never;
@@ -9353,6 +9371,11 @@ export interface components {
              */
             memory_authority: "server_owned";
         };
+        /**
+         * PermissionClass
+         * @enum {string}
+         */
+        PermissionClass: "read" | "analyze" | "derive" | "modify" | "external" | "high";
         /** PipelineDraft */
         PipelineDraft: {
             /** Created At */
@@ -9874,6 +9897,33 @@ export interface components {
              * @enum {string}
              */
             status: "pending_index" | "indexed";
+        };
+        /** ProjectAgentPermissionRule */
+        ProjectAgentPermissionRule: {
+            class: components["schemas"]["PermissionClass"];
+            /** Operation Id */
+            operation_id?: string;
+        };
+        /** ProjectAgentPermissionRules */
+        ProjectAgentPermissionRules: {
+            /** Allow */
+            allow: components["schemas"]["ProjectAgentPermissionRule"][];
+            /** Ask */
+            ask: components["schemas"]["ProjectAgentPermissionRule"][];
+            /** Deny */
+            deny: components["schemas"]["ProjectAgentPermissionRule"][];
+        };
+        /** ProjectAgentPermissionsUpdate */
+        ProjectAgentPermissionsUpdate: {
+            /** Expected Revision */
+            expected_revision: string;
+            rules: components["schemas"]["ProjectAgentPermissionRules"];
+        };
+        /** ProjectAgentPermissionsView */
+        ProjectAgentPermissionsView: {
+            /** Revision */
+            revision: string;
+            rules: components["schemas"]["ProjectAgentPermissionRules"];
         };
         /** ProjectCreated */
         ProjectCreated: {
@@ -15738,6 +15788,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ExtensionCatalogView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_project_agent_permissions_projects_agent_permissions_get: {
+        parameters: {
+            query: {
+                project_root: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectAgentPermissionsView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_project_agent_permissions_projects_agent_permissions_put: {
+        parameters: {
+            query: {
+                project_root: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectAgentPermissionsUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectAgentPermissionsView"];
                 };
             };
             /** @description Validation Error */

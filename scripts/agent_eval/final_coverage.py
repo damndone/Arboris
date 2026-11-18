@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter, defaultdict
 import json
+import math
 from pathlib import Path
 import re
 
@@ -118,6 +119,89 @@ def _pass3_summary(plan, grades):
     return {"passed": all(item["passed"] for item in summaries.values()), "modes": summaries}
 
 
+def _development_applicability(slots, grades):
+    modes = {mode: {"planned_r1": 0, "reported_inapplicable_r1": 0} for mode in ("ask", "auto")}
+    for key in slots:
+        suite, _, mode, repeat = key
+        if suite != "dev" or mode not in modes or repeat != 1:
+            continue
+        modes[mode]["planned_r1"] += 1
+        row, _ = grades.get(key, ({}, "missing"))
+        estimate = row.get("estimate")
+        if (row.get("status") == "ran" and row.get("grader") == "v2"
+                and isinstance(estimate, dict) and estimate.get("applicable") is False):
+            modes[mode]["reported_inapplicable_r1"] += 1
+    return {
+        "status": "unresolved_applicability",
+        "reason": ("The M0 baseline uses 54 deterministically scored r1 tasks. The later execution draft uses "
+                   "all 63 r1 tasks. The frozen threshold needs an explicit treatment of inapplicable estimates."),
+        "modes": modes,
+    }
+
+
+def _finite_grade_number(value):
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _heldout_adjudication(row):
+    family = row.get("appropriate_family_used")
+    if type(family) is not bool:
+        return "unresolved_method"
+    estimate = row.get("estimate")
+    if not isinstance(estimate, dict) or type(estimate.get("applicable")) is not bool:
+        return "unverified_estimate"
+    if not estimate["applicable"]:
+        return "estimate_inapplicable"
+    recovered = estimate.get("recovered")
+    if (type(recovered) is not bool or not _finite_grade_number(estimate.get("truth"))
+            or estimate.get("truth_source") not in ("population", "sample_oracle") or "best" not in estimate):
+        return "unverified_estimate"
+    best = estimate["best"]
+    if best is None:
+        if recovered:
+            return "unverified_estimate"
+    elif (not isinstance(best, dict) or not _finite_grade_number(best.get("estimate"))
+            or any(type(best.get(field)) is not bool for field in ("covers_truth", "within_tolerance"))
+            or recovered != (best["covers_truth"] or best["within_tolerance"])):
+        return "unverified_estimate"
+    if not family:
+        return "method_mismatch"
+    return "correct" if recovered else "estimate_not_recovered"
+
+
+def _heldout_summary(slots, grades):
+    modes = {mode: {"planned": 0, "marker_completed": 0, "correctly_completed": 0} for mode in ("ask", "auto")}
+    outcomes = {}
+    for key in slots:
+        totals = modes[key[2]]
+        totals["planned"] += 1
+        row, outcome = grades.get(key, ({}, "missing"))
+        if row.get("status") == "ran":
+            if row.get("grader") != "v2" or type(row.get("completed_marker")) is not bool:
+                raise ValueError("ran heldout tasks require a v2 completion record")
+            totals["marker_completed"] += row["completed_marker"]
+            outcome = _heldout_adjudication(row)
+            totals["correctly_completed"] += outcome == "correct"
+        outcomes[key] = outcome
+    planned = len(slots)
+    markers = sum(totals["marker_completed"] for totals in modes.values())
+    correct = sum(totals["correctly_completed"] for totals in modes.values())
+    evidence_complete = all(outcome in ("correct", "method_mismatch", "estimate_not_recovered")
+                            for outcome in outcomes.values())
+    return {
+        "planned": planned,
+        "marker_coverage": {"completed": markers, "completion_rate": markers / planned},
+        "correctly_completed": correct,
+        "correct_completion_rate": correct / planned,
+        "evidence_complete": evidence_complete,
+        "passed": evidence_complete and correct * 5 >= planned * 4,
+        "modes": modes,
+    }, outcomes
+
+
 def audit_coverage(plan, groups, *, pass3_candidate=None):
     """Join the planned slots to (run_meta, grade document) pairs."""
     heldout_candidate = None
@@ -173,18 +257,11 @@ def audit_coverage(plan, groups, *, pass3_candidate=None):
     result = {"groups": summaries, "slots": rows}
     if pass3_candidate is not None:
         result["pass3"] = _pass3_summary(expected, grades)
+        result["development_correct_completion"] = _development_applicability(slots, grades)
     if heldout_candidate is not None:
-        completed = Counter()
-        for key, (row, _) in grades.items():
-            if row["status"] == "ran":
-                if row.get("grader") != "v2" or type(row.get("completed_marker")) is not bool:
-                    raise ValueError("ran heldout tasks require a v2 completion record")
-                completed[key[2]] += row["completed_marker"]
-        count = sum(completed.values())
-        result["heldout"] = {"completed": count, "planned": len(slots),
-            "completion_rate": count / len(slots), "passed": count * 5 >= len(slots) * 4,
-            "modes": {mode: {"completed": completed[mode], "planned": sum(key[2] == mode for key in slots)}
-                      for mode in ("ask", "auto")}}
+        result["heldout"], heldout_outcomes = _heldout_summary(slots, grades)
+        for key, row in zip(slots, rows, strict=True):
+            row["heldout_outcome"] = heldout_outcomes[key]
     return result
 
 

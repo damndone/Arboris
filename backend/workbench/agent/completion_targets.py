@@ -25,11 +25,45 @@ def target_estimands(contract):
 
 
 REQUESTED_TARGET = re.compile(r'\b(ATT|ATC|ATE)\b|对已处理者的平均处理效应|对未处理者的平均处理效应', re.I)
+_COLUMN = r'(?:`[^`\r\n]{1,200}`|[A-Za-z_][A-Za-z0-9_]{0,199})'
+_TWO_OUTCOMES = re.compile(
+    rf'\b(?P<estimand>ATT|ATC|ATE)\s+for\s+(?:both\s+)?(?P<first>{_COLUMN})\s+and\s+'
+    rf'(?P<second>{_COLUMN})(?:\s+(?:using|with)\s+(?:the\s+)?treatment(?:\s+column)?\s+'
+    rf'(?P<treatment>{_COLUMN}))?(?=\s*(?:$|[!?;,]|\.(?:\s|$))|\s+and\s+(?:compare|report)\b)',
+    re.I,
+)
 
 
 def requested_targets(text):
     return {({'对已处理者的平均处理效应': 'ATT', '对未处理者的平均处理效应': 'ATC'}.get(m[0]) or m[0].upper())
             for m in REQUESTED_TARGET.finditer(text or '')}
+
+
+def requested_outcomes(text):
+    """Bind explicit pairs of outcome columns, preserving their original names."""
+    bindings = []
+    for match in _TWO_OUTCOMES.finditer(text or ''):
+        outcomes = [match[group].strip('`') for group in ('first', 'second')]
+        if outcomes[0] == outcomes[1]:
+            continue
+        treatment = match['treatment']
+        bindings.extend({'estimand': match['estimand'].upper(), 'outcome': outcome,
+                         'treatment': treatment.strip('`') if treatment is not None else None}
+                        for outcome in outcomes)
+    return bindings
+
+
+def requested_targets_unbound(contract, estimands, bindings):
+    if estimands and estimands != target_estimands(contract):
+        return True
+    if not bindings:
+        return False
+    declared = contract_targets(contract)
+    return any(not any(
+        target['estimand'] == request['estimand'] and target['outcome'] == request['outcome']
+        and (request['treatment'] is None or target['treatment'] == request['treatment'])
+        for target in declared
+    ) for request in bindings)
 
 
 def computed_result(products, ref, artifact):

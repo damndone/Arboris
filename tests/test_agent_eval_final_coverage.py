@@ -164,34 +164,116 @@ def test_pass3_will_not_pool_other_candidates_or_shrink_the_frozen_plan(tmp_path
     assert missing.returncode != 0 and "108 approved" in missing.stderr
 
 
-@pytest.mark.parametrize(("completed", "expected_exit"), [(16, 1), (17, 0)])
-def test_sealed_heldout_completion_uses_all_planned_slots(tmp_path, completed, expected_exit):
+def _heldout_schedule():
     from hashlib import sha256
 
     slots = [_slot(f"synthetic-{i}", suite="heldout", mode="auto" if i % 2 else "ask") for i in range(1, 22)]
     allocation = [{"ordinal": i, "mode": slot["mode"]} for i, slot in enumerate(slots, 1)]
-    schedule = {"schema": "agent-heldout-schedule/v1", "slots": slots, "candidate_sha": CANDIDATE,
-                "approval_receipt_sha256": "a" * 64, "allocation_sha256": sha256(
-                    json.dumps(allocation, sort_keys=True, separators=(",", ":")).encode()).hexdigest()}
+    return {"schema": "agent-heldout-schedule/v1", "slots": slots, "candidate_sha": CANDIDATE,
+            "approval_receipt_sha256": "a" * 64, "allocation_sha256": sha256(
+                json.dumps(allocation, sort_keys=True, separators=(",", ":")).encode()).hexdigest()}
+
+
+def _heldout_row(slot, *, family=True, recovered=True, marker=True):
+    return {"task": f"{slot['task_id']}.r1", "status": "ran", "grader": "v2", "completed_marker": marker,
+            "appropriate_family_used": family, "estimate": {"applicable": True, "recovered": recovered,
+                "truth": 2, "truth_source": "population", "best": {"estimate": 2 if recovered else 0,
+                    "covers_truth": False, "within_tolerance": recovered}}}
+
+
+def _heldout_groups(tmp_path, schedule, all_rows):
     groups = []
     for mode in ("ask", "auto"):
-        assigned = [slot["task_id"] for slot in slots if slot["mode"] == mode]
-        rows = [{"task": f"{slot['task_id']}.r1", "status": "ran", "grader": "v2", "completed_marker": True}
-                for slot in slots[:completed] if slot["mode"] == mode]
+        assigned = [slot["task_id"] for slot in schedule["slots"] if slot["mode"] == mode]
+        rows = [row for row in all_rows if row["task"].removesuffix(".r1") in assigned]
         group = _group(tmp_path / mode, assigned, rows, suite="heldout", mode=mode, candidate=CANDIDATE)
         meta_path = group.with_name("run_meta.json")
         meta_path.write_text(json.dumps({**json.loads(meta_path.read_text()), "approval_receipt_sha256": "a" * 64}))
         groups.append(group)
+    return groups
+
+
+@pytest.mark.parametrize(("correct", "marked", "expected_exit"), [(16, 21, 1), (17, 0, 0)])
+def test_sealed_heldout_completion_uses_all_planned_slots(tmp_path, correct, marked, expected_exit):
+    schedule = _heldout_schedule()
+    rows = [_heldout_row(slot, family=i < correct or i % 2 == 0,
+                         recovered=i < correct or i % 2 == 1, marker=i < marked)
+            for i, slot in enumerate(schedule["slots"])]
+    groups = _heldout_groups(tmp_path, schedule, rows)
     result = _audit(tmp_path, schedule, *groups)
     assert result.returncode == expected_exit, result.stderr
     score = json.loads(result.stdout)["heldout"]
-    assert score["completed"] == completed and score["planned"] == 21
+    assert score["marker_coverage"]["completed"] == marked and score["planned"] == 21
+    assert score["correctly_completed"] == correct and score["correct_completion_rate"] == correct / 21
+    assert score["evidence_complete"] is True
     assert score["modes"]["ask"]["planned"] == 10 and score["modes"]["auto"]["planned"] == 11
 
     meta_path = groups[0].with_name("run_meta.json")
     meta_path.write_text(json.dumps({**json.loads(meta_path.read_text()), "git_head": "2" * 40}))
     rejected = _audit(tmp_path, schedule, *groups)
     assert rejected.returncode == 2 and "frozen candidate" in rejected.stderr
+
+
+@pytest.mark.parametrize(("fault", "outcome"), [
+    ("missing_row", "missing"), ("interrupted", "interrupted"), ("missing_method", "unresolved_method"),
+    ("malformed_method", "unresolved_method"), ("not_applicable", "estimate_inapplicable"),
+    ("missing_truth", "unverified_estimate"), ("bad_truth", "unverified_estimate"),
+    ("missing_truth_source", "unverified_estimate"), ("bad_recovered", "unverified_estimate"),
+    ("unsupported_recovery", "unverified_estimate"),
+])
+def test_heldout_incomplete_adjudication_cannot_pass_with_otherwise_sufficient_correct_rows(tmp_path, fault, outcome):
+    schedule = _heldout_schedule()
+    rows = [_heldout_row(slot) for slot in schedule["slots"]]
+    row = rows[-1]
+    if fault == "missing_row":
+        rows.pop()
+    elif fault == "interrupted":
+        row["status"] = "round_budget_stopped"
+    elif fault == "missing_method":
+        row.pop("appropriate_family_used")
+    elif fault == "malformed_method":
+        row["appropriate_family_used"] = 1
+    else:
+        estimate = row["estimate"]
+        if fault == "not_applicable":
+            row["estimate"] = {"applicable": False, "truth_source": "population"}
+        elif fault == "missing_truth":
+            estimate.pop("truth")
+        elif fault == "bad_truth":
+            estimate["truth"] = float("nan")
+        elif fault == "missing_truth_source":
+            estimate.pop("truth_source")
+        elif fault == "bad_recovered":
+            estimate["recovered"] = "true"
+        elif fault == "unsupported_recovery":
+            estimate["best"]["within_tolerance"] = False
+    groups = _heldout_groups(tmp_path, schedule, rows)
+
+    result = _audit(tmp_path, schedule, *groups)
+
+    assert result.returncode == 1, result.stderr
+    report = json.loads(result.stdout)
+    score = report["heldout"]
+    assert score["correctly_completed"] == 20 and score["planned"] == 21
+    assert score["evidence_complete"] is False and score["passed"] is False
+    assert report["slots"][-1]["heldout_outcome"] == outcome
+
+
+def test_development_inapplicability_remains_unresolved_without_changing_the_plan(tmp_path):
+    slot = _slot("synthetic-inapplicable.open", suite="dev")
+    planned = [*_pass3_plan(), slot]
+    row = {"task": f"{slot['task_id']}.r1", "status": "ran", "grader": "v2", "completed_marker": True,
+           "appropriate_family_used": True, "estimate": {"applicable": False}}
+    group = _group(tmp_path / "ask", [slot["task_id"]], [row], suite="dev", candidate=CANDIDATE)
+
+    result = _audit(tmp_path, planned, group, pass3_candidate=CANDIDATE)
+
+    assert result.returncode == 1, result.stderr
+    score = json.loads(result.stdout)["development_correct_completion"]
+    assert score["status"] == "unresolved_applicability"
+    assert score["modes"]["ask"] == {"planned_r1": 19, "reported_inapplicable_r1": 1}
+    assert score["modes"]["auto"] == {"planned_r1": 18, "reported_inapplicable_r1": 0}
+    assert "54" in score["reason"] and "63" in score["reason"]
 
 
 def test_dev_grading_and_calibration_do_not_load_heldout_material():

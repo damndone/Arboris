@@ -265,6 +265,30 @@ def imports_respect_layer_boundaries(root: Path) -> Iterator[Violation]:
                                     f"{boundary.module} is not imported here: {boundary.message}")
 
 
+_CONTEXT_FILE_READERS = {
+    "artifacts_index.json": "read_context_artifact_index",
+    "data_profile.json": "read_context_data_profile",
+    "run_manifest.json": "read_context_run_manifest",
+}
+
+
+def agent_context_run_files_use_the_compiler(root: Path) -> Iterator[Violation]:
+    folder = root / "backend/workbench/agent/context_tools_support"
+    for path in sorted(folder.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+                continue
+            filename = Path(node.value).name
+            if (reader := _CONTEXT_FILE_READERS.get(filename)) is not None:
+                message = f"read {filename} through workbench.agent.context_compiler.{reader}"
+                if filename == "artifacts_index.json":
+                    message += "; use has_context_artifact_index to test index presence before a legacy fallback"
+                yield Violation(
+                    "agent-context-run-file-owner", _relative(path, root), node.lineno,
+                    message,
+                )
+
+
 def _scope_nodes(scope: ast.AST) -> Iterator[ast.AST]:
     for node in ast.iter_child_nodes(scope):
         yield node
@@ -423,6 +447,9 @@ RULES: tuple[Rule, ...] = (
     Rule("restricted-imports",
          "2026-11-17: cross-layer imports, one table entry per boundary (RESTRICTED_IMPORTS), each with its origin",
          imports_respect_layer_boundaries),
+    Rule("agent-context-run-file-owner",
+         "v1.9.1 C4 structural audit found context tools opening run indexes and data profiles directly",
+         agent_context_run_files_use_the_compiler),
     Rule("monkeypatch-stub-signature",
          "9516c643 changed native_math._pair_ranks(matrix, ...) to (a, b, ...); the stale statistics stub raised TypeError",
          monkeypatch_stub_signatures_match),

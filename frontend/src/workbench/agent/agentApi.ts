@@ -123,6 +123,23 @@ export function saveAgentInstructions(
   });
 }
 
+export function getProjectAgentPermissions(
+  projectRoot: string,
+): Promise<ResponseOf<"/projects/agent-permissions", "get">> {
+  return request(agentPath(projectRoot, "/projects/agent-permissions"));
+}
+
+export function saveProjectAgentPermissions(
+  projectRoot: string,
+  body: RequestOf<"/projects/agent-permissions", "put">,
+): Promise<ResponseOf<"/projects/agent-permissions", "put">> {
+  return request(agentPath(projectRoot, "/projects/agent-permissions"), {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
 /** The project template filled with this project's datasets and models. */
 export function draftAgentInstructions(projectRoot: string): Promise<ResponseOf<"/agent/instructions/draft", "get">> {
   return request(agentPath(projectRoot, "/agent/instructions/draft"));

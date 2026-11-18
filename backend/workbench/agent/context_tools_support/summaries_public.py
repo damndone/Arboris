@@ -6,8 +6,11 @@ from pathlib import Path
 from collections.abc import Mapping
 import re
 from typing import Any
-from ...artifacts import read_json
-from ..context_compiler import read_completion_artifact, resolve_registered_artifact
+from ..context_compiler import (
+    read_completion_artifact,
+    read_context_artifact_index,
+    resolve_registered_artifact,
+)
 from ..bounds import _bounded_label, _public_stat_number
 from .summaries_public_values import (
     _PublicResultBudget,
@@ -267,7 +270,7 @@ def _node_public_result_evidence(
     if not isinstance(source_artifact_id, str) or not source_artifact_id:
         return []
     try:
-        index = read_json(run_root / "artifacts_index.json")
+        index = read_context_artifact_index(run_root)
     except (FileNotFoundError, OSError, ValueError):
         return []
     entries = index.get("artifacts") if isinstance(index, dict) else None

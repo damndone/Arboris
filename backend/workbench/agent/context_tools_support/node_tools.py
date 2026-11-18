@@ -7,7 +7,12 @@ from typing import Any
 from ...artifacts import read_json
 from ...contracts.common.envelope import ContractError
 from ..chains import ChainHeadConflict, ChainStore
-from ..context_compiler import read_completion_artifact
+from ..context_compiler import (
+    has_context_artifact_index,
+    read_completion_artifact,
+    read_context_artifact_index,
+    read_context_run_manifest,
+)
 from ...diagnostic_preview import build_diagnostic_summary_preview
 from ...diagnostic_preview.artifact_manifest import build_artifact_manifest
 from ...graph_store import GraphStore, graph_to_json
@@ -113,14 +118,12 @@ class NodeToolsMixin:
 
     def _derives_from(self, run_id: str, head: str, *, limit: int = 20) -> bool:
         """Whether ``run_id`` is ``head`` or was derived from it (dataset_source chain)."""
-        import json
-
         current = run_id
         for _ in range(limit):
             if current == head:
                 return True
             try:
-                manifest = json.loads((self.project_root / "runs" / current / "run_manifest.json").read_text())
+                manifest = read_context_run_manifest(self.project_root / "runs" / current)
             except (OSError, ValueError):
                 return False
             current = ((manifest.get("dataset_source") or {}).get("source_run_id")) if isinstance(manifest, dict) else None
@@ -291,7 +294,7 @@ class NodeToolsMixin:
         except (FileNotFoundError, OSError, TypeError, ValueError):
             run_inputs = {}
         try:
-            manifest = read_json(run_root / "run_manifest.json")
+            manifest = read_context_run_manifest(run_root)
         except (FileNotFoundError, OSError, TypeError, ValueError):
             manifest = {}
         if not isinstance(manifest, dict):
@@ -346,14 +349,13 @@ class NodeToolsMixin:
         )
         run_root = self.project_root / "runs" / request.owner_run_id
         persisted = []
-        index_path = run_root / "artifacts_index.json"
-        registered = index_path.exists() or index_path.is_symlink()
+        registered = has_context_artifact_index(run_root)
         if registered:
             # The old reader scans every model_results JSON, including potentially
             # large diagnostic row arrays. Use the existing size/SHA-bound reader
             # for this selected model; failed verification is never a legacy read.
             try:
-                index = read_json(index_path)
+                index = read_context_artifact_index(run_root)
             except (OSError, ValueError) as exc:
                 raise ToolVisibleError("DIAGNOSTIC_INDEX_UNAVAILABLE: registered diagnostic index could not be read; no legacy fallback.") from exc
             if not isinstance(index, dict) or not isinstance(index.get("artifacts"), list):

@@ -96,6 +96,23 @@ def test_every_restricted_import_says_what_to_use_and_where_it_came_from():
         assert all(path.startswith(boundary.files) for path in boundary.allow)
 
 
+def test_context_tools_redirect_run_file_reads_to_the_compiler(tmp_path):
+    agent = tmp_path / "backend/workbench/agent"
+    tools = agent / "context_tools_support"
+    tools.mkdir(parents=True)
+    (agent / "context_compiler.py").write_text("path = root / 'artifacts_index.json'\n")
+    (tools / "reader.py").write_text(
+        "index = read_json(root / 'artifacts_index.json')\n"
+        "profile = read_json(root / 'staged/data_profile.json')\n"
+        "manifest = read_context_run_manifest(root)\n"
+    )
+
+    violations = list(lint_rules.agent_context_run_files_use_the_compiler(tmp_path))
+    assert [item.line for item in violations] == [1, 2]
+    assert "context_compiler.read_context_artifact_index" in violations[0].message
+    assert "context_compiler.read_context_data_profile" in violations[1].message
+
+
 def test_monkeypatch_stub_signature_catches_the_old_pair_ranks_stub(tmp_path):
     root = _fake_root(tmp_path, "")
     (root / "backend/workbench/native_math.py").write_text(

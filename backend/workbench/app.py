@@ -41,6 +41,7 @@ from .services.execution_profile import current_execution_profile
 from .http.agent_extension_routes import router as agent_extension_router
 from .http.agent_routes import router as agent_router
 from .http.agent_instructions_routes import router as agent_instructions_router
+from .http.agent_permission_settings_routes import router as agent_permission_settings_router
 from .http.agent_conversation_routes import router as agent_conversation_router
 from .http.drafts_routes import router as drafts_router
 from .http.data_operation_routes import router as data_operation_router
@@ -364,6 +365,7 @@ app.include_router(disclosure_router)
 app.include_router(agent_router)
 app.include_router(agent_extension_router)
 app.include_router(agent_instructions_router)
+app.include_router(agent_permission_settings_router)
 app.include_router(agent_conversation_router)
 app.include_router(notebook_router)
 app.include_router(rerun_router)

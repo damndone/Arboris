@@ -9,7 +9,7 @@ from copy import deepcopy
 import re
 
 from ..canonical import sha256_canonical
-from .completion_targets import requested_targets, target_estimands
+from .completion_targets import requested_outcomes, requested_targets, requested_targets_unbound
 from .session import EntryRef
 
 VERSION = 'agent.task-requirements/v1'
@@ -31,7 +31,7 @@ def asks_to_finish(text: str) -> bool:
 
 def _empty():
     return {'version': VERSION, 'status': 'unverified', 'scope': 'question',
-            'estimands': [], 'sources': [], 'cursor': None,
+            'estimands': [], 'target_bindings': [], 'sources': [], 'cursor': None,
             'request_chain_sha256': None, 'latest_request': None}
 
 
@@ -41,6 +41,13 @@ def _valid(value):
             and value.get('scope') in {'question', 'analysis'}
             and isinstance(value.get('estimands'), list)
             and set(value['estimands']) <= {'ATT', 'ATC', 'ATE'}
+            and isinstance(value.get('target_bindings', []), list)
+            and all(isinstance(target, dict) and target.keys() == {'estimand', 'outcome', 'treatment'}
+                    and target['estimand'] in value['estimands']
+                    and isinstance(target['outcome'], str) and 0 < len(target['outcome']) <= 200
+                    and (target['treatment'] is None or isinstance(target['treatment'], str)
+                         and 0 < len(target['treatment']) <= 200)
+                    for target in value.get('target_bindings', []))
             and isinstance(value.get('sources'), list) and len(value['sources']) <= 8
             and (value['status'] != 'verified' or (bool(value['sources'])
                  and isinstance(value.get('request_chain_sha256'), str)
@@ -50,7 +57,8 @@ def _valid(value):
 
 def signature(value):
     """Cursor-only advances do not create another persisted plan snapshot."""
-    return sha256_canonical({k: v for k, v in (value or {}).items() if k != 'cursor'})
+    return sha256_canonical({k: v for k, v in (value or {}).items()
+                             if k != 'cursor' and (k != 'target_bindings' or v)})
 
 
 def _leaf(repository, session_id):
@@ -70,6 +78,14 @@ class RequirementBinder:
         cached = self.cache.get(session_id)
         if cached and signature(cached) == signature(value):
             value = deepcopy(cached)
+        if 'target_bindings' not in value:
+            # Old user-only snapshots did not track when outcomes changed.
+            # Replay those causal requests once; keep human revisions authoritative.
+            if value['estimands'] and all(isinstance(source, dict) and source.get('kind') == 'user_message'
+                                          for source in value['sources']):
+                value = _empty()
+            else:
+                value['target_bindings'] = []
         head = _leaf(self.repository, session_id)
         current, pending, visited = head, [], set()
         stop = value.get('cursor')
@@ -92,16 +108,24 @@ class RequirementBinder:
                 continue
             scope = 'analysis' if FULL_ANALYSIS.search(text) else value['scope']
             estimands = sorted(set(value['estimands']) | requested_targets(text))
+            bindings = list(value['target_bindings'])
+            for target in requested_outcomes(text):
+                if target not in bindings:
+                    bindings.append(target)
             provenance = {'kind': 'user_message', 'session_id': entry.session_id,
                 'entry_id': entry.entry_id, 'sha256': sha256_canonical(text)}
             # A changed question can keep the same scope/estimand vocabulary.
             # Track all substantive user inputs without retaining their text.
             value['request_chain_sha256'] = sha256_canonical([value['request_chain_sha256'], provenance])
             value['latest_request'] = provenance
-            if value['status'] == 'verified' and scope == value['scope'] and estimands == value['estimands']:
+            if (value['status'] == 'verified' and scope == value['scope']
+                    and estimands == value['estimands'] and bindings == value['target_bindings']):
                 continue
-            value.update(status='verified', scope=scope, estimands=estimands)
-            value['sources'].append(provenance)
+            value.update(status='verified', scope=scope, estimands=estimands, target_bindings=bindings)
+            if len(value['sources']) == 8:
+                value['sources'][-1] = provenance
+            else:
+                value['sources'].append(provenance)
         value['cursor'] = head
         self.cache[session_id] = deepcopy(value)
         return value
@@ -114,6 +138,7 @@ def human_revision(repository, session_id, question, *, plan_id, version, change
     return {'version': VERSION, 'status': 'verified',
             'scope': 'analysis' if FULL_ANALYSIS.search(question) else 'question',
             'estimands': sorted(requested_targets(question)),
+            'target_bindings': requested_outcomes(question),
             'sources': [source], 'latest_request': source, 'request_chain_sha256': sha256_canonical(source),
             'cursor': _leaf(repository, session_id)}
 
@@ -125,8 +150,7 @@ def enforce(result, requirements):
     else:
         if requirements['scope'] == 'analysis' and result.get('scope') == 'question':
             missing.append('task_scope:full_analysis_required')
-        requested = set(requirements['estimands'])
-        if requested and requested != target_estimands(result):
+        if requested_targets_unbound(result, set(requirements['estimands']), requirements.get('target_bindings', [])):
             missing.append('target:requested_estimand_unbound')
     return {**result, 'status': 'partial' if missing else result['status'],
             'missing': list(dict.fromkeys(missing)),

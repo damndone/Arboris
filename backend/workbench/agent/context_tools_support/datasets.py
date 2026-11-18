@@ -4,7 +4,12 @@ from __future__ import annotations
 from pathlib import Path
 from collections.abc import Mapping
 from typing import Any
-from ...artifacts import read_json, sha256_file
+from ...artifacts import sha256_file
+from ..context_compiler import (
+    CONTEXT_DATA_PROFILE_REF,
+    read_context_artifact_index,
+    read_context_data_profile,
+)
 from ...graph_store import GraphStore
 from ...data_operations import _read_frame
 from ...graph_model import NodeKind
@@ -66,7 +71,7 @@ class DatasetsMixin:
             if not dataset_nodes:
                 continue
             try:
-                index_payload = read_json(run_root / "artifacts_index.json")
+                index_payload = read_context_artifact_index(run_root)
             except (OSError, ValueError) as exc:
                 for node in sorted(dataset_nodes, key=lambda item: item.id):
                     unavailable.append(
@@ -229,7 +234,7 @@ class DatasetsMixin:
 
         run_root = self._project_run_root(request.run_id)
         try:
-            profile = read_json(run_root / "staged" / "data_profile.json")
+            profile = read_context_data_profile(run_root)
         except (FileNotFoundError, OSError, ValueError) as exc:
             raise ToolVisibleError(
                 "PROJECT_DATASET_SCHEMA_UNAVAILABLE: no persisted dataset schema is "
@@ -280,7 +285,7 @@ class DatasetsMixin:
             "columns_omitted": max(len(columns) - len(public_columns), 0),
             "evidence_ref": {
                 "run_id": request.run_id,
-                "profile_ref": "staged/data_profile.json",
+                "profile_ref": CONTEXT_DATA_PROFILE_REF,
             },
             "omitted_sections": [
                 "raw_rows",
@@ -303,7 +308,7 @@ class DatasetsMixin:
 
         run_root = self._project_run_root(request.run_id)
         try:
-            profile = read_json(run_root / "staged" / "data_profile.json")
+            profile = read_context_data_profile(run_root)
         except (FileNotFoundError, OSError, ValueError) as exc:
             raise ToolVisibleError(
                 "PROJECT_NUMERIC_SUMMARY_UNAVAILABLE: no persisted numeric summary is "
@@ -336,7 +341,7 @@ class DatasetsMixin:
             "unavailable_columns": unavailable_columns,
             "evidence_ref": {
                 "run_id": request.run_id,
-                "profile_ref": "staged/data_profile.json",
+                "profile_ref": CONTEXT_DATA_PROFILE_REF,
             },
             "omitted_sections": ["raw_rows", "correlations"],
         }

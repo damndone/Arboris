@@ -40,6 +40,7 @@ from ..repository.run_repository import read_artifacts_index
 
 CONTEXT_PROFILE = "notebook-plan/v1"
 CONTEXT_SCHEMA_VERSION = "notebook-planning-context.v1"
+CONTEXT_DATA_PROFILE_REF = "staged/data_profile.json"
 
 # Fields that describe *this compilation event* rather than its content. They
 # must never enter the canonical hash: including them would make every
@@ -380,6 +381,27 @@ def read_workflow_artifact_index(run_root: Path) -> dict[str, Any]:
     """Read a server-selected run's index for execution with registry validation."""
 
     return read_artifacts_index(run_root)
+
+
+def read_context_artifact_index(run_root: Path) -> Any:
+    """Read the unprojected index so each context tool can report malformed evidence."""
+
+    return read_json(run_root / "artifacts_index.json")
+
+
+def has_context_artifact_index(run_root: Path) -> bool:
+    """Distinguish an absent legacy index from an unreadable registered one."""
+
+    path = run_root / "artifacts_index.json"
+    return path.exists() or path.is_symlink()
+
+
+def read_context_data_profile(run_root: Path) -> Any:
+    return read_json(run_root / CONTEXT_DATA_PROFILE_REF)
+
+
+def read_context_run_manifest(run_root: Path) -> Any:
+    return read_json(run_root / "run_manifest.json")
 
 
 def registered_artifact_records(run_root: Path) -> list[dict[str, Any]]:

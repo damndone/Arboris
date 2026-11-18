@@ -3,12 +3,16 @@
 from __future__ import annotations
 import math
 from typing import Any
-from ...artifacts import read_json
 from ...lineage.run_inputs import read_run_inputs
 from ...services.results_service import read_model_results
 from ...analysis_loop.time_series_compare import read_time_series_artifacts as _read_time_series_artifacts
 from ..tools import ToolVisibleError
-from ..context_compiler import model_evidence_ref
+from ..context_compiler import (
+    CONTEXT_DATA_PROFILE_REF,
+    model_evidence_ref,
+    read_context_artifact_index,
+    read_context_data_profile,
+)
 from ..bounds import _public_stat_number
 from .coefficients import (
     _lmm_published_results,
@@ -87,7 +91,7 @@ class ModelToolsMixin:
             artifact_id = item["artifact_id"]
             run_root = self._project_run_root(run_id)
             try:
-                index = read_json(run_root / "artifacts_index.json")
+                index = read_context_artifact_index(run_root)
                 records = index.get("artifacts") if isinstance(index, dict) else None
                 record = next(
                     (
@@ -213,7 +217,7 @@ class ModelToolsMixin:
                     f"model in {run_id!r} must contain the requested focal and interaction terms."
                 )
             try:
-                profile = read_json(run_root / "staged" / "data_profile.json")
+                profile = read_context_data_profile(run_root)
             except (FileNotFoundError, OSError, ValueError) as exc:
                 raise ToolVisibleError(
                     "PROJECT_INTERACTION_EFFECT_UNAVAILABLE: the moderator mean is not persisted."
@@ -252,7 +256,7 @@ class ModelToolsMixin:
                     "moderator_mean": moderator_mean,
                     "marginal_effect": marginal_effect,
                     "evidence_ref": {**model_evidence_ref(run_root, result, run_id=run_id),
-                                     "profile_ref": "staged/data_profile.json"},
+                                     "profile_ref": CONTEXT_DATA_PROFILE_REF},
                 }
             )
         return {
