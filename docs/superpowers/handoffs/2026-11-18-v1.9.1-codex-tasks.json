@@ -229,5 +229,10 @@
    ]
   }
  ],
- "progress": {}
+ "progress": {
+  "C1": {
+   "status": "blocked",
+   "blocked_reason": "backend-full: 404 failures under inherited C.UTF-8 locale; same-candidate host-gate with en_US.UTF-8 passed (14,085 backend tests)."
+  }
+ }
 }
