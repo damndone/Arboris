@@ -19,7 +19,7 @@ _PROPOSAL_REF_SCHEMA = {"type": "object", "required": ["proposal_id", "revision"
 
 def _run_schema(operation_schema):
     schema = wire_schema(operation_schema)
-    prepare = {"const": True}
+    prepare = {"type": "boolean", "const": True}
     schema["properties"].update(prepare_only=prepare, proposal_ref=_PROPOSAL_REF_SCHEMA)
     for branch in schema["oneOf"]:
         properties = branch["properties"]
@@ -132,6 +132,15 @@ def build_chain_tool_registry(
     for definition in context_tools:
         registry.register(definition)
 
+    def normalize_operation(arguments: dict[str, Any]) -> dict[str, Any]:
+        prepare = arguments.get("prepare_only")
+        if (arguments.get("operation_id") == "operation.multi_step"
+                and isinstance(prepare, str) and prepare.lower() == "true"):
+            # Treat the observed wire spelling as preparation only. A false
+            # or ambiguous value must never turn preparation into execution.
+            arguments = {**arguments, "prepare_only": True}
+        return normalize_target(arguments) if normalize_target is not None else arguments
+
     registry.register(
         ToolDefinition(
             tool_id="update_plan",
@@ -157,7 +166,7 @@ def build_chain_tool_registry(
     registry.register(ToolDefinition(
         tool_id="run_operation", version="v1", input_schema=(run_schema := _run_schema(proposal_tool_schema())),
         model_schema=_model_run_schema(run_schema), max_output_budget=24_000,
-        side_effect="proposal", scope_requirements=("chain",), handler=run_operation, normalize=normalize_target,
+        side_effect="proposal", scope_requirements=("chain",), handler=run_operation, normalize=normalize_operation,
         description=(
             "Run one typed operation under the current permissions, or return its reviewable proposal. "
             "Required top-level fields: operation_id, target, preconditions, changes, evidence_refs, "

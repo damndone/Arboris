@@ -77,6 +77,20 @@ def fixture(tmp_path, monkeypatch):
     return fixture
 
 
+@pytest.mark.parametrize("wire_value", ["True", "true", True, False, "false"])
+def test_workflow_prepare_only_interprets_true_without_running_operations(fixture, wire_value):
+    result = _execute_tool(fixture, "run_operation", {
+        **_arguments(fixture, [_test_step(["a", "b"])]), "prepare_only": wire_value,
+    })
+    if wire_value in (True, "True", "true"):
+        assert result.ok and result.output["prepared"] and result.output["proposal_ref"]
+        assert not result.output.get("requires_confirmation")
+    else:
+        assert not result.ok and result.error == "invalid_tool_arguments"
+    assert fixture.orchestrator.operation_store.list_records() == []
+    assert analysis_ledger.read(fixture.project_root) == []
+
+
 @pytest.mark.parametrize("mode", ["ask", "auto"])
 def test_plan_preflight_reads_exact_proposal_and_checks_group_values(fixture, mode):
     fixture.orchestrator.execution_mode = mode
