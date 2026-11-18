@@ -231,8 +231,11 @@
  ],
  "progress": {
   "C1": {
-   "status": "blocked",
-   "blocked_reason": "backend-full: 404 failures under inherited C.UTF-8 locale; same-candidate host-gate with en_US.UTF-8 passed (14,085 backend tests)."
+   "status": "done",
+   "notes": "On fc5a72e6 under en_US.UTF-8, all eight logs passed. Standalone and host backend 14,097; host golden 23 and frontend 2,322. Original failure evidence archived byte-for-byte.",
+   "commits": [
+    "fc5a72e6"
+   ]
   },
   "C2": {
    "status": "blocked",
