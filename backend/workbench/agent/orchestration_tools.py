@@ -498,7 +498,7 @@ class OrchestrationTools:
             from . import plans as plan_module
             from .completion import source_receipt, validate_completion_evidence, CompletionEvidenceError
             from .completion_targets import contract_targets
-            from .plan_preflight import PROJECT_OPERATION_DENIED, check_plan
+            from .plan_preflight import PROJECT_OPERATION_DENIED, WORKFLOW_STEP_OPERATIONS_REQUIRED, check_plan
             from .task_requirements import enforce
             from dataclasses import replace
 
@@ -606,6 +606,13 @@ class OrchestrationTools:
                         checks = [(step["step_id"], check) for step in report["steps"] for check in step["checks"]
                                   if check["status"] == "blocked"]
                         if self.execution_mode == "auto":
+                            if any(check["code"] == WORKFLOW_STEP_OPERATIONS_REQUIRED for _, check in checks):
+                                raise plan_module.PlanError(
+                                    "operation.multi_step wraps a workflow. Fill operation_ids with the actual "
+                                    "workflow step operation IDs from changes.steps. To bind exact parameters, "
+                                    "copy operation_ids and proposal_ref from run_operation with prepare_only. "
+                                    "Project rules apply to each step."
+                                )
                             denied = [check["operation_id"] for _, check in checks
                                       if check["code"] == PROJECT_OPERATION_DENIED]
                             if denied:

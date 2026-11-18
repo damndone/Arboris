@@ -259,8 +259,12 @@ def _fit_did(ctx, env):
     ctx.artifacts["_did_normalized"] = norm
     covariance, cluster = _panel_covariance_request(ctx)
     ctx.artifacts["_panel_covariance"] = (covariance, cluster)
+    # The derived binary indicator enters the fitted design as float64.
+    # Use that dtype for the fit so a numeric DID can avoid formula materialization.
+    fit_frame = norm.frame.copy(deep=False)
+    fit_frame["_did_D"] = norm.frame["_did_D"].astype("float64")
     primary, fitted = _orch().run_did(
-        norm.frame,
+        fit_frame,
         y=norm.y,
         x=ctx.artifacts["_normalized_x"],
         entity=norm.entity,

@@ -69,7 +69,8 @@ _UPDATE_PLAN_SCHEMA: dict[str, Any] = {
                 "properties": {
                     "step_id": {"type": "string"},
                     "title": {"type": "string"},
-                    "operation_ids": {"type": "array", "items": {"type": "string"}},
+                    "operation_ids": {"type": "array", "items": {"type": "string"},
+                        "description": "For a composed workflow, list the operation IDs inside changes.steps."},
                     "depends_on": {"type": "array", "items": {"type": "string"}},
                     "expected_outputs": {"type": "array", "items": {"type": "string"}},
                     "proposal_ref": {"oneOf": [_PROPOSAL_REF_SCHEMA, {"type": "null"}]},

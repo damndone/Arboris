@@ -29,6 +29,7 @@ _SOURCE_READS = 4
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _CONTEXT_FIELDS = ("context_version", "context_fingerprint", "active_head_run_id", "owner_resolution")
 PROJECT_OPERATION_DENIED = "PROJECT_OPERATION_DENIED"
+WORKFLOW_STEP_OPERATIONS_REQUIRED = "WORKFLOW_STEP_OPERATIONS_REQUIRED"
 
 
 @dataclass(frozen=True)
@@ -256,10 +257,15 @@ def _project_deny_checks(registry, rules, step: PlanStep, proposal: ProposalRevi
 def check_step(root: Path, repository, session_id: str, step: PlanStep, *, registry, cache,
                rules: permissions.Rules | None = None) -> dict[str, Any]:
     checks, source = [], None
-    if step.status in {"done", "skipped"}:
+    if step.status in {"done", "skipped", "failed"}:
         checks.append(_check("L0", "deferred", "STEP_CLOSED", "This step is already recorded as closed."))
     elif step.proposal_ref is None:
-        checks.append(_check("L0", "deferred", "REQUEST_UNBOUND", "No exact operation proposal is bound to this step."))
+        if "operation.multi_step" in step.operation_ids:
+            checks.append(_check("L0", "blocked", WORKFLOW_STEP_OPERATIONS_REQUIRED,
+                                 "Ask the Agent to revise this plan with the actual workflow step operation IDs "
+                                 "for operation.multi_step.", operation_id="operation.multi_step"))
+        else:
+            checks.append(_check("L0", "deferred", "REQUEST_UNBOUND", "No exact operation proposal is bound to this step."))
         checks.extend(_project_deny_checks(registry, rules, step))
     else:
         try:

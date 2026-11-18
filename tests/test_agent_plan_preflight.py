@@ -395,12 +395,49 @@ def test_plan_approval_rechecks_current_project_denial(fixture, binding, operati
     assert criteria["event_type"] == "criteria_fixed" and criteria["plan_version"] == revised_version
 
 
-def test_unbound_workflow_wrapper_defers_classification_until_bound(fixture):
-    fixture.orchestrator.execution_mode = "auto"
-    (fixture.repository.root / "agent-permissions.json").write_text(json.dumps({"deny": [{"class": "modify"}]}))
-    result = _plan(fixture, operations=("operation.multi_step",))
-    assert result.ok and result.output["saved"] and result.output["requires_confirmation"], result
+@pytest.mark.parametrize("operations", [("operation.multi_step",), ("operation.multi_step", "statistical.explore")])
+def test_bare_workflow_draft_stays_editable_but_cannot_be_approved(fixture, operations):
+    fixture.orchestrator.execution_mode = "ask"
+    result = _plan(fixture, operations=operations)
+    assert result.ok and result.output["saved"], result
+    params = {"project_root": str(fixture.project_root)}
     with TestClient(app) as client:
-        response = client.get(PLAN + "/preflight", params={"project_root": str(fixture.project_root)})
-    assert response.status_code == 200, response.text
-    assert response.json()["status"] == "deferred" and response.json()["can_approve"]
+        inspected = client.get(PLAN + "/preflight", params=params)
+        assert inspected.status_code == 200, inspected.text
+        assert not inspected.json()["can_approve"], inspected.text
+        [reason] = [check for step in inspected.json()["steps"] for check in step["checks"]
+                    if check["status"] == "blocked"]
+        assert reason["code"] == "WORKFLOW_STEP_OPERATIONS_REQUIRED"
+        assert "Ask the Agent to revise this plan" in reason["message"]
+
+        refused = client.post(PLAN + "/approve", params=params, json={"version": 1})
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["error"]["code"] == "AGENT_PLAN_PREFLIGHT_BLOCKED"
+        assert analysis_ledger.read(fixture.project_root) == []
+        assert fixture.orchestrator.plan_store.current(SESSION).status == "draft"
+
+        draft = client.patch(PLAN, params=params, json={"version": 1, "steps": [{
+            "step_id": "compare", "title": "Describe the groups", "operation_ids": ["statistical.explore"],
+        }]})
+        assert draft.status_code == 200, draft.text
+        revised_version = draft.json()["plan"]["version"]
+        approved = client.post(PLAN + "/approve", params=params, json={"version": revised_version})
+        assert approved.status_code == 200, approved.text
+    [criteria] = analysis_ledger.read(fixture.project_root)
+    assert criteria["event_type"] == "criteria_fixed" and criteria["plan_version"] == revised_version
+
+
+def test_closed_legacy_workflow_step_does_not_block_new_operations(fixture):
+    fixture.orchestrator.execution_mode = "ask"
+    draft = _execute_tool(fixture, "update_plan", {
+        "question": "Describe groups after a failed workflow",
+        "steps": [
+            {"step_id": "old", "title": "Previous fit", "operation_ids": ["operation.multi_step"], "status": "failed"},
+            {"step_id": "new", "title": "Describe groups", "operation_ids": ["statistical.explore"]},
+        ],
+    })
+    assert draft.ok and draft.output["saved"], draft
+    with TestClient(app) as client:
+        approved = client.post(PLAN + "/approve", params={"project_root": str(fixture.project_root)}, json={"version": 1})
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["plan"]["steps"][0]["status"] == "failed"
