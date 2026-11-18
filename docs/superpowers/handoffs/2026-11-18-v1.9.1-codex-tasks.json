@@ -235,8 +235,8 @@
    "blocked_reason": "backend-full: 404 failures under inherited C.UTF-8 locale; same-candidate host-gate with en_US.UTF-8 passed (14,085 backend tests)."
   },
   "C2": {
-   "status": "in_progress",
-   "notes": "Frozen 548 current private import occurrences. Verifying the committed rules and replay guard.",
+   "status": "blocked",
+   "notes": "10 rules, 0 violations; 25 rule tests passed; 548 private import occurrences frozen. C1 report and C2 baseline remain intact.",
    "test_changes": [
     {
      "path": "tests/test_config_and_domain.py",
@@ -254,7 +254,11 @@
      "path": "tests/test_workflow_capability_runtime.py",
      "reason": "Match the keyword-only native_operation parameter while preserving the overflow scenario."
     }
-   ]
+   ],
+   "commits": [
+    "6df96437"
+   ],
+   "blocked_reason": "backend-full: test_repo_evidence_budget.py::test_this_version_is_within_budget; 37,270 bytes over the 8 MiB cap. 14,093 other tests passed."
   }
  }
 }
