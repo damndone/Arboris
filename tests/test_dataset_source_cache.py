@@ -6,6 +6,7 @@ CSV cost four full decodes, and the page cache kept up to eight whole tables reg
 """
 from __future__ import annotations
 
+import json
 import os
 
 import pandas as pd
@@ -30,9 +31,9 @@ def decodes(monkeypatch):
     calls = []
     original = casts._read_frame
 
-    def counted(path):
+    def counted(path, *args, **kwargs):
         calls.append(path)
-        return original(path)
+        return original(path, *args, **kwargs)
 
     monkeypatch.setattr(casts, "_read_frame", counted)
     return calls
@@ -61,6 +62,46 @@ def test_a_changed_source_is_refused_even_with_size_and_mtime_restored(project):
     os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
     with pytest.raises(DataColumnCastValidationError, match="fingerprint changed"):
         dataset_view.dataset_page(root, run_id, "stage:source", offset=0, limit=5)
+
+
+@pytest.mark.parametrize("replace", [True, False], ids=["replacement", "in-place"])
+def test_source_change_during_decode_never_publishes_a_frame(project, monkeypatch, replace):
+    root, run_id = project
+    path = _source_file(root, run_id)
+    original = path.read_bytes()
+    changed = original.replace(b"100", b"999", 1)
+    source_cache.clear()
+    read_frame = casts._read_frame
+
+    def change_then_read(source_path, *args, **kwargs):
+        if replace:
+            replacement = path.with_suffix(".replacement")
+            replacement.write_bytes(changed)
+            replacement.replace(path)
+        else:
+            path.write_bytes(changed)
+        return read_frame(source_path, *args, **kwargs)
+
+    with monkeypatch.context() as during_decode:
+        during_decode.setattr(casts, "_read_frame", change_then_read)
+        with pytest.raises(DataColumnCastValidationError, match="fingerprint changed"):
+            dataset_view.dataset_page(root, run_id, "stage:source", offset=0, limit=5)
+    assert source_cache.cached_bytes() == 0
+
+    with pytest.raises(DataColumnCastValidationError, match="fingerprint changed"):
+        dataset_view.dataset_page(root, run_id, "stage:source", offset=0, limit=5)
+    path.write_bytes(original)
+    page = dataset_view.dataset_page(root, run_id, "stage:source", offset=0, limit=5)
+    assert page["rows"][0]["b"] == 100
+
+
+def test_cached_paging_reloads_a_changed_dtype_sidecar(project):
+    root, run_id = project
+    path = _source_file(root, run_id)
+    assert dataset_view.dataset_page(root, run_id, "stage:source")["rows"][0]["b"] == 100
+
+    path.with_suffix(".schema.json").write_text(json.dumps({"dtypes": {"b": "string"}}))
+    assert dataset_view.dataset_page(root, run_id, "stage:source")["rows"][0]["b"] == "100"
 
 
 def test_a_caller_changing_its_frame_leaves_the_cached_frame_alone(project):

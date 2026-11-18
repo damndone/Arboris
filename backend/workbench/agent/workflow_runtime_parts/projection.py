@@ -9,7 +9,7 @@ from typing import Any, Mapping
 from ...api_errors import WorkbenchAPIError
 from ...artifacts import read_json, sha256_file
 from ...native_research import NATIVE_RESEARCH_OPERATIONS, native_result_operation, read_native_result_bytes
-from ...repository.run_repository import _read_artifacts_index
+from ..context_compiler import read_workflow_artifact_index
 from ..workflow import WorkflowExecutionError, WorkflowStepResult
 from .constants import MAX_PROJECTED_POST_ESTIMATION_RESULTS, POST_ESTIMATION_ARTIFACT_TYPES
 
@@ -33,7 +33,7 @@ def _read_post_estimation_artifact_records(run_dir: Path) -> list[Any]:
     """Read the registry shape needed by the post-estimation projection."""
 
     try:
-        index = _read_artifacts_index(run_dir)
+        index = read_workflow_artifact_index(run_dir)
     except (
         AttributeError,
         FileNotFoundError,
@@ -332,7 +332,7 @@ def _result_from_artifact_ids(
     chain yields nothing.
     """
 
-    index = _read_artifacts_index(run_root)
+    index = read_workflow_artifact_index(run_root)
     wanted = set(artifact_ids)
     for item in index.get("artifacts", []):
         if item.get("artifact_id") not in wanted:

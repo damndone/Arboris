@@ -14,7 +14,7 @@ from ...data_operations import (
     preview_feature_recipe,
 )
 from ...predictive_research.contracts import FeatureRecipeV1
-from ...repository.run_repository import _read_artifacts_index
+from ..context_compiler import read_workflow_artifact_index
 from ...statistical_exploration import ExplorationSpec, execute_exploration
 from ..workflow import WorkflowDraft, WorkflowExecutionError, WorkflowStepResult
 from .artifacts import _ensure_runtime_artifact
@@ -414,7 +414,7 @@ def _execute_prediction_step(
             step.spec.get("imputation_max_missing_rate", 0.4)
         ),
     )
-    records = _read_artifacts_index(run_root).get("artifacts", [])
+    records = read_workflow_artifact_index(run_root).get("artifacts", [])
     artifact_ids = [
         str(item["artifact_id"])
         for item in records
@@ -518,7 +518,7 @@ def _execute_time_series_recipe(
         )
         artifact_ids = [artifact_id]
     else:
-        records = _read_artifacts_index(run_root).get("artifacts", [])
+        records = read_workflow_artifact_index(run_root).get("artifacts", [])
         artifact_ids = [
             str(item["artifact_id"])
             for item in records

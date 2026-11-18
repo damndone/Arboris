@@ -311,12 +311,9 @@ def test_post_estimation_projection_refuses_to_silently_truncate(
         {"artifact_id": "first", "artifact_type": "post_estimation"},
         {"artifact_id": "second", "artifact_type": "post_estimation"},
     ]
-    (tmp_path / "runs" / "source").mkdir(parents=True)
-    monkeypatch.setattr(
-        projection,
-        "_read_artifacts_index",
-        lambda _run_dir: {"artifacts": records},
-    )
+    run_dir = tmp_path / "runs" / "source"
+    run_dir.mkdir(parents=True)
+    (run_dir / "artifacts_index.json").write_text(json.dumps({"artifacts": records}), encoding="utf-8")
     monkeypatch.setattr(
         projection,
         "_read_post_estimation_entry",

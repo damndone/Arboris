@@ -26,11 +26,16 @@ test("the source tree has no lint errors or warnings", async () => {
 describe("generated/api-schema stays behind src/apiTypes.ts", () => {
   test.each([
     ["static type import", "src/report/A.tsx", 'import type { components } from "../generated/api-schema";\n'],
+    ["static .js import", "src/report/A.tsx", 'import type { components } from "../generated/api-schema.js";\n'],
+    ["static .ts import", "src/report/A.tsx", 'import type { components } from "../generated/api-schema.ts";\n'],
     ["value import", "src/report/B.ts", 'import { paths } from "../generated/api-schema";\n'],
     ["re-export", "src/report/C.ts", 'export type { paths } from "../generated/api-schema";\n'],
     ["star re-export", "src/report/D.ts", 'export * from "../generated/api-schema";\n'],
     ["dynamic import", "src/report/E.ts", 'export const load = () => import("../generated/api-schema");\n'],
+    ["dynamic template import", "src/report/E.ts", 'export const load = () => import(`../generated/api-schema`);\n'],
+    ["dynamic template .js import", "src/report/E.ts", 'export const load = () => import(`../generated/api-schema.js`);\n'],
     ["type query", "src/report/F.ts", 'export type P = import("../generated/api-schema").paths;\n'],
+    ["type query with .js extension", "src/report/F.ts", 'export type P = import("../generated/api-schema.js").paths;\n'],
   ])("a %s is flagged and the message says what to use", async (_form, filePath, text) => {
     const messages = await lint(filePath, text);
     expect(messages).toHaveLength(1);
@@ -41,6 +46,8 @@ describe("generated/api-schema stays behind src/apiTypes.ts", () => {
     expect(await lint("src/apiTypes.ts", 'import type { components } from "./generated/api-schema";\n')).toEqual([]);
     expect(await lint("src/report/A.test.ts", 'import type { components } from "../generated/api-schema";\n')).toEqual([]);
     expect(await lint("src/report/A.ts", 'export const load = () => import("../generated/api-schema-v2");\n')).toEqual([]);
+    expect(await lint("src/report/A.ts", 'export const load = () => import(`../generated/api-schema-v2.js`);\n')).toEqual([]);
+    expect(await lint("src/report/A.ts", 'import type { Schema } from "../apiTypes.js";\n')).toEqual([]);
   });
 
   test("an inline disable comment does not waive a boundary", async () => {

@@ -36,6 +36,7 @@ from ..lineage.node_write_validation import (
     NodeWriteOperationRequestV1,
     compute_context_fingerprint,
 )
+from ..repository.run_repository import read_artifacts_index
 
 CONTEXT_PROFILE = "notebook-plan/v1"
 CONTEXT_SCHEMA_VERSION = "notebook-planning-context.v1"
@@ -373,6 +374,12 @@ def _read_json(path: Path) -> Any:
         return read_json(path)
     except (FileNotFoundError, OSError, ValueError):
         return None
+
+
+def read_workflow_artifact_index(run_root: Path) -> dict[str, Any]:
+    """Read a server-selected run's index for execution with registry validation."""
+
+    return read_artifacts_index(run_root)
 
 
 def registered_artifact_records(run_root: Path) -> list[dict[str, Any]]:

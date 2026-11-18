@@ -16,7 +16,7 @@ from ...graph_model import BranchRef, Edge, Graph, Node, NodeKind, Stage, Trust
 from ...graph_store import GraphStore
 from ...model_terms import polynomial_column_name
 from ...native_research import NATIVE_RESEARCH_OPERATIONS, native_result_caption
-from ...repository.run_repository import _read_artifacts_index
+from ..context_compiler import read_workflow_artifact_index
 from ..workflow import WorkflowDraft, WorkflowExecutionError, WorkflowStepResult
 from ..workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
 from .artifacts import _ensure_runtime_artifact
@@ -82,7 +82,7 @@ def _persist_model_post_estimation_result(
             raise WorkflowExecutionError("post-estimation artifact path is occupied")
     else:
         write_json(artifact_path, payload)
-    index = _read_artifacts_index(run_root)
+    index = read_workflow_artifact_index(run_root)
     existing = [
         item for item in index.get("artifacts", []) if item.get("artifact_id") == artifact_id
     ]
@@ -150,7 +150,7 @@ def _persist_p7_pack_result(
             raise WorkflowExecutionError("P7 analysis artifact path is occupied")
     else:
         write_json(artifact_path, payload)
-    index = _read_artifacts_index(run_root)
+    index = read_workflow_artifact_index(run_root)
     existing = [
         item for item in index.get("artifacts", []) if item.get("artifact_id") == artifact_id
     ]
@@ -206,7 +206,7 @@ def _persist_quant_replay_ledger(run_root, primary_id, frame, lineage, rows):
     artifact_id = "quant_replay_ledger_" + primary_id.removeprefix("workflow_capability_quant_replay_")
     path = run_root / "tables" / "quant_replay" / f"{artifact_id}.csv"
     primary_path = run_root / "artifacts" / "workflow_capability" / f"{primary_id}.json"
-    records = _read_artifacts_index(run_root).get("artifacts", [])
+    records = read_workflow_artifact_index(run_root).get("artifacts", [])
     for identity, expected_path, kind, inputs, required in (
         (primary_id, primary_path, "workflow_capability_result", [str(lineage["artifact_id"])], True),
         (artifact_id, path, "quant_replay_ledger", [str(lineage["artifact_id"]), primary_id], False),
@@ -354,7 +354,7 @@ def _persist_workflow_capability_result(
                 raise WorkflowExecutionError("workflow capability artifact path is occupied")
         else:
             write_json(artifact_path, artifact_payload)
-        index = _read_artifacts_index(run_root)
+        index = read_workflow_artifact_index(run_root)
         existing = [item for item in index.get("artifacts", []) if item.get("artifact_id") == artifact_id]
         if len(existing) > 1:
             raise WorkflowExecutionError("workflow capability artifact identity is duplicated")

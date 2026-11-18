@@ -81,6 +81,79 @@ def test_one_caller_factory_name_with_other_parameters_is_another_identity(tmp_p
     assert weak[0] != strong[0] and weak == again
 
 
+class _ScaleEstimator:
+    def __init__(self, weights, strategy=None):
+        self.weights = weights
+        self.strategy = strategy
+
+    def get_params(self, *, deep):
+        return {"weights": self.weights, "strategy": self.strategy}
+
+    def fit(self, features, target):
+        return self
+
+    def predict(self, features):
+        return features.iloc[:, 0] * self.weights[len(self.weights) // 2]
+
+
+def test_array_parameters_bind_values_omitted_from_the_display(tmp_path):
+    weights = np.ones(4096)
+    changed = weights.copy()
+    changed[2048] = 4
+    with np.printoptions(threshold=1000):
+        assert repr(weights) == repr(changed)
+
+    base = _run(tmp_path, "base", estimator_factory=lambda: _ScaleEstimator(weights))
+    modified = _run(tmp_path, "changed", estimator_factory=lambda: _ScaleEstimator(changed))
+    repeated = _run(tmp_path, "repeated", estimator_factory=lambda: _ScaleEstimator(weights.copy()))
+
+    assert _identity(modified) != _identity(base) == _identity(repeated)
+    assert modified["cache"]["prediction_hit"] is False
+    assert repeated["cache"]["prediction_hit"] is True
+
+
+def test_factory_with_varying_fit_parameters_has_no_reusable_prediction_identity(tmp_path):
+    def run(name):
+        instances = []
+
+        class Estimator(_ScaleEstimator):
+            def fit(self, features, target):
+                self.fitted = True
+                return super().fit(features, target)
+
+        def build():
+            # Change only a late control fit. The initial model and all early
+            # fits agree, so inspecting one sample would miss the difference.
+            estimator = Estimator(np.array([4.0 if len(instances) == 11 else 1.0]))
+            instances.append(estimator)
+            return estimator
+
+        return _run(tmp_path, name, estimator_factory=build), instances
+
+    first, first_instances = run("first")
+    second, second_instances = run("second")
+    assert first["prediction_identity_hash"] != second["prediction_identity_hash"]
+    assert second["cache"]["transformation_hit"] is True
+    assert second["cache"]["prediction_hit"] is False
+    for instances in (first_instances, second_instances):
+        assert len(instances) == 12 and all(item.fitted for item in instances)
+
+
+def test_opaque_parameters_have_no_reusable_prediction_identity(tmp_path):
+    class OpaqueStrategy:
+        def __repr__(self):
+            return "OpaqueStrategy()"
+
+    def build():
+        return _ScaleEstimator(np.ones(2), strategy=OpaqueStrategy())
+
+    first = _run(tmp_path, "first", estimator_factory=build)
+    second = _run(tmp_path, "second", estimator_factory=build)
+    assert _identity(first) != _identity(second)
+    assert second["cache"]["transformation_hit"] is True
+    assert second["cache"]["prediction_hit"] is False
+
+
 def test_an_estimator_without_get_params_is_identified_by_its_state():
     class Shrink:
         def __init__(self, factor):
@@ -88,4 +161,4 @@ def test_an_estimator_without_get_params_is_identified_by_its_state():
 
     identity = prediction._built_estimator_identity
     assert identity(Shrink(0.5)) == identity(Shrink(0.5)) != identity(Shrink(0.9))
-    assert identity(Shrink(object())) != identity(Shrink(object()))  # an address in the state: never reused
+    assert identity(Shrink(object())) is None

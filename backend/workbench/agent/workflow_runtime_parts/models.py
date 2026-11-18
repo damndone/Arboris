@@ -23,7 +23,7 @@ from ...model_terms import (
     expand_branch_terms,
     polynomial_column_name,
 )
-from ...repository.run_repository import _read_artifacts_index
+from ..context_compiler import read_workflow_artifact_index
 from ...statistical_exploration import (
     ExplorationSpec,
     STATA_QUANTILE_METHOD,
@@ -282,7 +282,7 @@ def _execute_model_genesis_branches(
             from ...figure_plans import ensure_figures
 
             ensure_figures(run_root)
-        run_artifacts = _read_artifacts_index(run_root).get("artifacts", [])
+        run_artifacts = read_workflow_artifact_index(run_root).get("artifacts", [])
         ids = [str(item["artifact_id"]) for item in run_artifacts if item.get("artifact_id")]
         by_group = branch_spec.get("by_group")
         # A by-group run writes one result per group (ols_1_g01, ...) and the

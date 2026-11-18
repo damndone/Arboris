@@ -3,7 +3,7 @@
 from __future__ import annotations
 from pathlib import Path
 from ...artifacts import register_artifact, sha256_file
-from ...repository.run_repository import _read_artifacts_index
+from ..context_compiler import read_workflow_artifact_index
 from ..workflow import WorkflowExecutionError
 
 
@@ -16,7 +16,7 @@ def _ensure_runtime_artifact(
     step: str,
     inputs: list[str],
 ) -> None:
-    index = _read_artifacts_index(run_root)
+    index = read_workflow_artifact_index(run_root)
     matching = [item for item in index.get("artifacts", []) if item.get("artifact_id") == artifact_id]
     digest = sha256_file(path)
     if matching:

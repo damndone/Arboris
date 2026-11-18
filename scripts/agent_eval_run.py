@@ -39,6 +39,7 @@ from agent_eval.runner import Policy, run_conversation  # noqa: E402
 from agent_eval.external import ExternalTask, blade_tasks, qrdata_fresh, qrdata_subset, replication_tasks  # noqa: E402
 from agent_eval.tasks import dev_tasks  # noqa: E402
 from agent_eval.budget import BudgetStop, FreeRouteGuard, HeldoutProviderBudget, NvidiaFreeEndpointGuard, RoundBudget, TaskStop  # noqa: E402
+from agent_eval.budget import PinnedNvidiaEvaluationGuard  # noqa: E402
 from perf_evidence import MIN_FREE_BYTES  # noqa: E402
 from workbench.app import app  # noqa: E402
 from workbench.artifacts import write_text_durable  # noqa: E402
@@ -241,6 +242,7 @@ def main() -> int:
         except (ValueError, OSError) as exc:
             parser.error(str(exc))
     heldout = None
+    nvidia_heldout = False
     if args.suite == "heldout":
         from agent_eval import heldout_admission
 
@@ -269,6 +271,7 @@ def main() -> int:
                        if key.startswith("nvidia_") or key in ("round_budget_cny", "budget_ledger", "free_route_ledger"))):
             parser.error("heldout requires the receipt's provider and budget policy without overrides")
         heldout = plan
+        nvidia_heldout = plan.get("live_approval_schema") == heldout_admission.NVIDIA_LIVE_APPROVAL_SCHEMA
     elif args.heldout_approval_receipt is not None or args.check_heldout_admission:
         parser.error("heldout admission options require --suite heldout")
     args.mode = args.mode or "legacy"
@@ -317,7 +320,12 @@ def main() -> int:
     config = load_llm_config()
     out = args.out.resolve()
     if heldout is not None:
-        if not HeldoutProviderBudget.config_matches(config, heldout["live_scope"]):
+        if nvidia_heldout:
+            try:
+                PinnedNvidiaEvaluationGuard.verify_config(config)
+            except ValueError as exc:
+                parser.error(str(exc))
+        elif not HeldoutProviderBudget.config_matches(config, heldout["live_scope"]):
             parser.error("active provider does not match the held-out live receipt")
         if str(out) != heldout["run_root"]:
             parser.error("held-out output path changed after verification")
@@ -341,7 +349,11 @@ def main() -> int:
             os.fsync(fd)
         finally:
             os.close(fd)
-        budget = HeldoutProviderBudget(out / "budget.json", scope=heldout["live_scope"], config=config)
+        if nvidia_heldout:
+            budget = PinnedNvidiaEvaluationGuard(out / "budget.json", config=config, serial_path=out / "serial.json",
+                round_kind="m5-heldout", request_limit=heldout["live_scope"]["max_requests"])
+        else:
+            budget = HeldoutProviderBudget(out / "budget.json", scope=heldout["live_scope"], config=config)
     elif formal is not None:
         from agent_eval.budget import M5DevNvidiaGuard
 
@@ -485,6 +497,8 @@ def main() -> int:
                                      "denied_operation_classes": ["external", "high"]},
                           "round_budget": str(budget.path), "reasoning_effort": heldout["live_scope"]["reasoning_effort"],
                           "approval_receipt_sha256": heldout["approval_receipt_sha256"]}
+            if nvidia_heldout:
+                group_meta.update(heldout_live_scope=heldout["live_scope"], billing_status=budget.state["billing_status"])
             write_text_durable(group / "run_meta.json", json.dumps(group_meta, indent=2) + "\n")
     elif formal is None:
         (out / "run_meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")

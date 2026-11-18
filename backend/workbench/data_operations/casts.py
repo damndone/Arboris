@@ -23,8 +23,8 @@ from ..graph_model import BranchRef, Edge, Graph, Node, NodeKind, Stage, Trust
 from ..predictive_research.contracts import FeatureRecipeV1
 from ..predictive_research.feature_recipe import apply_feature_recipe
 from .specs import DataColumnCastEffect, DataColumnCastItemResult, DataColumnCastPreview, DataColumnCastSpecV1, DataColumnCastValidationError, DataColumnsCastEffect, DataColumnsCastPreview, DataColumnsCastSpecV1
-from .frames import _convert_strict, _read_frame, _schema_fingerprint, _write_frame_artifact
-from .source_cache import cached_frame, verified_sha256
+from .frames import _convert_strict, _read_frame, _schema_fingerprint, _schema_sidecar_path, _write_frame_artifact
+from .source_cache import load_verified_frame
 from .graph import _commit_batch_graph_child, _commit_graph_child, _ensure_node_index_entry, _ensure_registered_artifact, _graph_store_for, _resolve_source
 
 
@@ -194,11 +194,17 @@ def _resolve_data_column_cast_source(
     if not source_path.is_file():
         raise DataColumnCastValidationError("source artifact file is missing")
     expected_sha = artifact.get("sha256")
-    actual_sha = verified_sha256(source_path) if cached else sha256_file(source_path)
-    if expected_sha and expected_sha != actual_sha:
-        raise DataColumnCastValidationError("source artifact fingerprint changed")
+    if cached:
+        actual_sha, frame = load_verified_frame(
+            source_path, _schema_sidecar_path(source_path), expected_sha,
+            lambda stream: _read_frame(source_path, stream=stream),
+        )
+    else:
+        actual_sha = sha256_file(source_path)
+        if expected_sha and expected_sha != actual_sha:
+            raise DataColumnCastValidationError("source artifact fingerprint changed")
+        frame = _read_frame(source_path)
 
-    frame = cached_frame(source_path, actual_sha, _read_frame) if cached else _read_frame(source_path)
     return {
         "operation_id": "data.column.cast",
         "operation_version": "v1",

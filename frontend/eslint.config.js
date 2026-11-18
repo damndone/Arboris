@@ -10,13 +10,13 @@ export const RESTRICTED_IMPORTS = [
     files: ["src/**/*.{ts,tsx}"],
     ignores: ["src/apiTypes.ts", "src/**/*.test.{ts,tsx}"],
     patterns: [{
-      group: ["**/generated/api-schema"],
+      group: ["**/generated/api-schema", "**/generated/api-schema.js", "**/generated/api-schema.ts"],
       message: "Import Schema / ResponseOf from src/apiTypes.ts (or a named alias exported there); only apiTypes.ts reads the generated OpenAPI schema.",
     }],
   },
 ];
 
-/** The same glob as an esquery regex, for the two forms no-restricted-imports does not see. */
+/** The same glob as an esquery regex, for the forms no-restricted-imports does not see. */
 function specifierRegex(glob) {
   const body = glob.split("**/").map((part) => part.replace(/[.+?^${}()|[\]\\/]/g, "\\$&").replace(/\*/g, "[^/]*"));
   return `/(^|\\/)${body.filter(Boolean).join("(.*\\/)?")}$/`;
@@ -27,7 +27,8 @@ function boundaryRules(patterns) {
     const regex = specifierRegex(glob);
     return [
       { selector: `ImportExpression[source.value=${regex}]`, message },
-      { selector: `TSImportType[argument.literal.value=${regex}]`, message },
+      { selector: `ImportExpression[source.expressions.length=0][source.quasis.0.value.cooked=${regex}]`, message },
+      { selector: `TSImportType[source.value=${regex}]`, message },
     ];
   }));
   return {

@@ -551,8 +551,10 @@ class NvidiaFreeEndpointGuard(FreeRouteGuard):
                  recover_complete_http_429_errors=False, shared_retry_limit=None):
         if (provider_id, base_url, model) != (NVIDIA_PROVIDER_ID, NVIDIA_BASE_URL, NVIDIA_MODEL):
             raise ValueError("NVIDIA evaluation requires the exact authorized provider, base URL and Ultra model")
-        if round_kind not in {"dev8", "qrdata40", "m5-dev"}:
+        if round_kind not in {"dev8", "qrdata40", "m5-dev", "m5-heldout"}:
             raise ValueError("Unknown NVIDIA evaluation round")
+        if round_kind == "m5-heldout" and request_limit is None:
+            raise ValueError("NVIDIA held-out evaluation requires an explicit request limit")
         if request_limit is not None and (type(request_limit) is not int or request_limit <= 0):
             raise ValueError("NVIDIA request limit must be a positive integer")
         if shared_retry_limit is not None:
@@ -930,49 +932,68 @@ class NvidiaFreeEndpointGuard(FreeRouteGuard):
         raise BudgetStop("NVIDIA storage floor cannot be bypassed for this round")
 
 
-class M5DevNvidiaGuard(NvidiaFreeEndpointGuard):
-    def __init__(self, path, *, config, serial_path):
-        from .m5_dev_admission import MAX_REQUESTS
+class PinnedNvidiaEvaluationGuard(NvidiaFreeEndpointGuard):
+    def __init__(self, path, *, config, serial_path, round_kind, request_limit):
+        self.verify_config(config)
+        if serial_path is None:
+            raise ValueError("M5 NVIDIA evaluation requires a serial request ledger")
+        self.api_key = config.api_key
+        super().__init__(path, provider_id=config.provider_id, base_url=config.base_url, model=config.model,
+                         round_kind=round_kind, request_limit=request_limit, shared_serial_ledger=serial_path)
+
+    @staticmethod
+    def verify_config(config):
+        from workbench.llm.client import LLMUpstreamError, agent_reasoning_effort
 
         if ACCEPT_UNKNOWN_USAGE:
-            raise ValueError("M5 development requires stopping on unknown usage")
-        self.api_key = config.api_key
-        self._verify_config(config)
-        super().__init__(path, provider_id=config.provider_id, base_url=config.base_url, model=config.model,
-                         round_kind="m5-dev", request_limit=MAX_REQUESTS, shared_serial_ledger=serial_path)
-
-    def _verify_config(self, config):
-        from workbench.llm.client import agent_reasoning_effort
-
+            raise ValueError("M5 NVIDIA evaluation requires stopping on unknown usage")
+        try:
+            effort = agent_reasoning_effort(config)
+        except LLMUpstreamError as exc:
+            raise ValueError("Invalid M5 NVIDIA provider reasoning configuration") from exc
         if ((config.provider_id, config.base_url, config.model, config.data_location)
                 != (NVIDIA_PROVIDER_ID, NVIDIA_BASE_URL, NVIDIA_MODEL, "remote")
-                or not self.api_key or config.api_key != self.api_key
-                or "high" not in (config.reasoning_efforts or ()) or agent_reasoning_effort(config) != "high"):
-            raise ValueError("M5 development requires the pinned remote NVIDIA Ultra provider and high reasoning")
+                or not config.api_key.strip() or "high" not in (config.reasoning_efforts or ()) or effort != "high"):
+            raise ValueError("M5 NVIDIA evaluation requires the pinned remote NVIDIA Ultra provider and high reasoning")
 
     def check_client_config(self, config):
         try:
-            self._verify_config(config)
+            self.verify_config(config)
+            if config.api_key != self.api_key:
+                raise ValueError("M5 NVIDIA provider credential changed")
         except ValueError as exc:
             self.stop(str(exc))
             raise BudgetStop(str(exc)) from exc
 
     def reject_sync_client(self, config):
-        self.stop("M5 development requires the recorded async provider path")
+        self.stop("M5 NVIDIA evaluation requires the recorded async provider path")
         raise BudgetStop(self.state["reason"])
 
     def check_request(self, request):
         super().check_request(request)
         if request.method != "POST" or request.headers.get("authorization") != f"Bearer {self.api_key}":
-            self.stop("M5 development provider method or credential changed")
+            self.stop("M5 NVIDIA provider method or credential changed")
             raise BudgetStop(self.state["reason"])
 
     def reserve(self, body):
-        request = json.loads(body)
+        try:
+            request = json.loads(body)
+        except (ValueError, TypeError, RecursionError):
+            request = None
+        if not isinstance(request, dict):
+            self.stop("M5 NVIDIA provider request is not a JSON object")
+            raise BudgetStop(self.state["reason"])
         effort, limit = request.get("reasoning_effort"), request.get("max_tokens")
         # The product bounds its auxiliary model calls separately.
-        if ("thinking" in request or type(limit) is not int
+        if ("thinking" in request or "max_completion_tokens" in request or type(limit) is not int
                 or not (effort == "high" and 0 < limit <= 32768 or effort == "none" and limit == 8192)):
-            self.stop("M5 development provider request differs from the frozen reasoning or output policy")
+            self.stop("M5 NVIDIA provider request differs from the frozen reasoning or output policy")
             raise BudgetStop(self.state["reason"])
         return super().reserve(body)
+
+
+class M5DevNvidiaGuard(PinnedNvidiaEvaluationGuard):
+    def __init__(self, path, *, config, serial_path):
+        from .m5_dev_admission import MAX_REQUESTS
+
+        super().__init__(path, config=config, serial_path=serial_path, round_kind="m5-dev", request_limit=MAX_REQUESTS)

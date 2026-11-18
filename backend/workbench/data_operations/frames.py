@@ -8,7 +8,7 @@ import math
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal, Mapping
+from typing import Any, BinaryIO, Literal, Mapping
 import pandas as pd
 from ..artifacts import (
     register_artifact,
@@ -18,7 +18,7 @@ from ..artifacts import (
     write_json,
     write_text_durable,
 )
-from ..tabular_io import STATISTICAL_FORMATS, read_table
+from ..tabular_io import TABULAR_SUFFIXES, read_table
 from ..graph_model import BranchRef, Edge, Graph, Node, NodeKind, Stage, Trust
 from ..predictive_research.contracts import FeatureRecipeV1
 from ..predictive_research.feature_recipe import apply_feature_recipe
@@ -38,7 +38,7 @@ def read_column_names(path: Path) -> list[str] | None:
     return None
 
 
-def _read_frame(path: Path) -> pd.DataFrame:
+def _read_frame(path: Path, *, stream: BinaryIO | None = None) -> pd.DataFrame:
     """Read a tabular artifact, restoring exact dtypes from a schema sidecar.
 
     CSV and Excel both lose pandas dtypes on read (a string column of digits
@@ -50,21 +50,13 @@ def _read_frame(path: Path) -> pd.DataFrame:
     """
 
     suffix = path.suffix.lower()
-    if suffix == ".csv":
-        frame = pd.read_csv(path)
-    elif suffix in {".parquet", ".pq"}:
-        frame = pd.read_parquet(path)
-    elif suffix in {".xlsx", ".xls"}:
-        frame = pd.read_excel(path)
-    elif suffix in STATISTICAL_FORMATS:
-        # A raw SPSS/Stata snapshot: codes stay raw values here, exactly as
-        # the run's source stage receives them before declared missing codes
-        # are applied.
-        frame = read_table(path)
-    else:
+    if suffix not in TABULAR_SUFFIXES:
         raise DataColumnCastValidationError(
             f"unsupported tabular artifact format: {path.suffix or '<none>'}"
         )
+    # The source view passes its already-open, verified file. The path still
+    # supplies the format and locates the separate schema sidecar.
+    frame = read_table(stream if stream is not None else path, suffix=suffix)
     return _apply_schema_sidecar(path, frame)
 
 

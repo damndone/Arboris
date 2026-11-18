@@ -74,10 +74,16 @@ def test_computed_focused_answer_gets_recovery_but_does_not_pass_without_its_con
     assert runtime.orchestrator.plan_store.current("chain-session") is None
 
 
-def test_a_plain_computed_question_stays_quiet(tmp_path):
+@pytest.mark.parametrize("question", [
+    "Give me a table of the region frequencies and explain it.",
+    "Do not finish this analysis yet. What do the frequencies show?",
+    "不要做完这项分析。频数说明了什么？",
+    'What does "finish this task" mean in the analysis plan?',
+])
+def test_a_plain_computed_question_stays_quiet(tmp_path, question):
     """Replaying 55 recorded focused questions, 50 were resumed for a contract nobody asked for."""
     runtime = _runtime(tmp_path)
-    _prompt(runtime, "Give me a table of the region frequencies and explain it.", compute=True)
+    _prompt(runtime, question, compute=True)
     checked = runtime.orchestrator._completion_check("chain-session")
 
     assert checked["missing"] == ["completion_contract:select_playbooks_and_source"]
@@ -95,9 +101,9 @@ def test_a_plain_computed_question_stays_quiet(tmp_path):
     ("已经完成了吗？", False),
 ])
 def test_finish_request_wording(text, asked):
-    from workbench.agent.task_requirements import FINISH_REQUEST
+    from workbench.agent.task_requirements import asks_to_finish
 
-    assert bool(FINISH_REQUEST.search(text)) is asked
+    assert asks_to_finish(text) is asked
 
 
 def test_results_from_another_session_do_not_turn_a_plain_question_into_a_plan(tmp_path):

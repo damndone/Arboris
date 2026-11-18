@@ -18,7 +18,15 @@ FULL_ANALYSIS = re.compile(r'完整分析|全部分析|全面分析|(?:full|comp
 FINISH_REQUEST = re.compile(
     r'请完成|做完|做出来|完成(?:这|此|该|全部|分析|任务)'
     r'|\b(?:finish|complete)\s+(?:this|the|it|all|everything)\b|\bget\s+(?:this|it)\s+done\b', re.I)
+_QUOTED_TEXT = re.compile(r'"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’|「[^」\n]*」|『[^』\n]*』|`[^`\n]*`')
+_NEGATED_FINISH = re.compile(r"(?:\b(?:do\s+not|don['’]t|never|not)|不要|不用|无需|不必|不需要|别)\s*$", re.I)
 CONTINUATION = re.compile(r'^(?:continue|resume|go on|proceed|ok|okay|yes|继续|接着|好的|确认)[.!。！\s]*$', re.I)
+
+
+def asks_to_finish(text: str) -> bool:
+    """Recognize an explicit completion request outside quotations."""
+    request = _QUOTED_TEXT.sub(" ", text)
+    return any(not _NEGATED_FINISH.search(request[:match.start()]) for match in FINISH_REQUEST.finditer(request))
 
 
 def _empty():

@@ -19,6 +19,7 @@ SCENARIOS, VARIANTS = 7, 3
 TASK_COUNT = SCENARIOS * VARIANTS
 APPROVAL_SCHEMA = "agent-heldout-approval/v1"
 LIVE_APPROVAL_SCHEMA = "agent-heldout-live-approval/v2"
+NVIDIA_LIVE_APPROVAL_SCHEMA = "agent-heldout-nvidia-live-approval/v3"
 DIRECT_BASES = ("https://api.deepseek.com", "https://api.deepseek.com/v1")
 DIRECT_MODEL = "deepseek-flash"
 MAX_NUDGES, MAX_WALL_S = 8, 1800
@@ -106,6 +107,22 @@ def _unique_fields(pairs):
     return result
 
 
+def nvidia_live_scope(max_requests: int) -> dict:
+    """Describe the exact free-route policy, without authorizing or claiming it."""
+    from .budget import NVIDIA_BASE_URL, NVIDIA_MODEL, NVIDIA_PROVIDER_ID
+
+    if type(max_requests) is not int or not 1 <= max_requests <= 999999:
+        raise HeldoutAdmissionError("Invalid NVIDIA held-out request limit.")
+    return {
+        "provider_id": NVIDIA_PROVIDER_ID, "base_url": NVIDIA_BASE_URL, "model": NVIDIA_MODEL,
+        "reasoning_effort": "high", "max_output_tokens": 32768, "max_requests": max_requests,
+        "min_start_interval_s": 2, "max_http_inflight": 1, "paid_budget": 0,
+        "authorized_data": "heldout fixtures and their generated artifacts",
+        "denied_operation_classes": ["external", "high"], "unknown_usage_policy": "stop",
+        "recovery": "no additional harness retries",
+    }
+
+
 def _receipt(path: Path) -> tuple[dict, str]:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -119,8 +136,12 @@ def _receipt(path: Path) -> tuple[dict, str]:
     except (OSError, UnicodeError, json.JSONDecodeError, RecursionError) as exc:
         raise HeldoutAdmissionError("The held-out approval receipt could not be read as JSON.") from exc
     schema = value.get("schema") if type(value) is dict else None
-    expected = _APPROVAL_FIELDS | {"live_scope"} if schema == LIVE_APPROVAL_SCHEMA else _APPROVAL_FIELDS
-    if (schema not in (APPROVAL_SCHEMA, LIVE_APPROVAL_SCHEMA) or set(value) != expected
+    expected = _APPROVAL_FIELDS
+    if schema in (LIVE_APPROVAL_SCHEMA, NVIDIA_LIVE_APPROVAL_SCHEMA):
+        expected = expected | {"live_scope"}
+    if schema == NVIDIA_LIVE_APPROVAL_SCHEMA:
+        expected = expected | {"launch"}
+    if (schema not in (APPROVAL_SCHEMA, LIVE_APPROVAL_SCHEMA, NVIDIA_LIVE_APPROVAL_SCHEMA) or set(value) != expected
             or type(value["task_count"]) is not int or not isinstance(value["approval_ref"], str)
             or not 0 < len(value["approval_ref"].strip()) <= 500):
         raise HeldoutAdmissionError("The held-out approval receipt has invalid fields or lacks an approval reference.")
@@ -139,6 +160,16 @@ def _receipt(path: Path) -> tuple[dict, str]:
                 or not isinstance(scope["cap_cny"], str) or not re.fullmatch(r"[0-9]{1,6}(\.[0-9]{1,2})?", scope["cap_cny"])
                 or Decimal(scope["cap_cny"]) < CONTEXT_LIMIT * CNY_MISS + OUTPUT_LIMIT * CNY_OUTPUT):
             raise HeldoutAdmissionError("Invalid held-out live provider scope, tariff, request limit or CNY cap.")
+    if schema == NVIDIA_LIVE_APPROVAL_SCHEMA:
+        scope = value["live_scope"]
+        if value["launch"] is not True or type(scope) is not dict:
+            raise HeldoutAdmissionError("The NVIDIA held-out receipt must explicitly authorize the exact launch.")
+        try:
+            matches_scope = _json_bytes(scope) == _json_bytes(nvidia_live_scope(scope.get("max_requests")))
+        except (ValueError, RecursionError) as exc:
+            raise HeldoutAdmissionError("Invalid NVIDIA held-out provider or request policy.") from exc
+        if not matches_scope:
+            raise HeldoutAdmissionError("Invalid NVIDIA held-out provider or request policy.")
     return value, hashlib.sha256(raw).hexdigest()
 
 
@@ -154,8 +185,10 @@ def verify(receipt: Path, *, repository_root: Path, run_root: Path) -> dict:
     if mismatches:
         raise HeldoutAdmissionError("The held-out receipt differs from the frozen scope for " + ", ".join(mismatches) + ".")
     result = {**plan, "approval_ref": approval["approval_ref"], "approval_receipt_sha256": receipt_sha}
-    if approval["schema"] == LIVE_APPROVAL_SCHEMA:
+    if approval["schema"] in (LIVE_APPROVAL_SCHEMA, NVIDIA_LIVE_APPROVAL_SCHEMA):
         result["live_scope"] = approval["live_scope"]
+    if approval["schema"] == NVIDIA_LIVE_APPROVAL_SCHEMA:
+        result["live_approval_schema"] = NVIDIA_LIVE_APPROVAL_SCHEMA
     return result
 
 
@@ -174,6 +207,8 @@ def consume(receipt: Path, *, repository_root: Path, run_root: Path, expected_re
               **{key: plan[key] for key in (*_SCOPE_FIELDS, "approval_ref", "approval_receipt_sha256")}}
     if "live_scope" in plan:
         record["live_scope"] = plan["live_scope"]
+    if "live_approval_schema" in plan:
+        record["live_approval_schema"] = plan["live_approval_schema"]
     directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
         with ExitStack() as opened:

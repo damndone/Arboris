@@ -72,8 +72,6 @@ from ..trace import TraceWriter
 from ..workflow import compile_workflow, execute_workflow
 from .execution_results import (
     ExecutionOutcome,
-    _TYPED_WORKFLOW_ERROR_CODE,
-    _bounded_workflow_error_code,
     artifact_validation_scope,
     contract_artifact_projection,
     workflow_execution_receipt,
