@@ -273,6 +273,13 @@
     "29f6016c"
    ],
    "notes": "Six verdicts; 61 existing backend guard tests and 9 frontend ratchet tests passed."
+  },
+  "C5": {
+   "status": "done",
+   "commits": [
+    "119c94fa"
+   ],
+   "notes": "Missing, extra and wrong-type fields return the existing 422 Notebook error without exposing note content. Required log passed; expanded notes suite 14 passed."
   }
  }
 }
