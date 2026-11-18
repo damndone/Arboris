@@ -1,14 +1,20 @@
 """A real plan stop is terminal before explicit approval and continuation."""
 import asyncio
+import json
 
 from fastapi.testclient import TestClient
 
+from tests.test_agent_plan_preflight import _arguments
 from tests.test_agent_routes import _config
-from tests.test_read_only_analysis import _Fixture
+from tests.test_data_column_cast import _register_source_node_identity
+from tests.test_read_only_analysis import _Fixture, _explore
+from workbench import analysis_ledger
 from workbench.agent.model import ModelStreamEvent
+from workbench.agent.protocol import ensure_standing_message
 from workbench.agent.runtime_adapter import headless_runtime_scope
 from workbench.agent.turn_store import TurnStore
 from workbench.app import app
+from workbench.cli_agent import continue_headless, run_headless
 
 
 def test_normal_auto_plan_stop_leaves_no_active_turn_and_can_continue_after_approval(tmp_path):
@@ -46,3 +52,79 @@ def test_normal_auto_plan_stop_leaves_no_active_turn_and_can_continue_after_appr
             assert continued.status_code == 200, continued.text
             assert len(requests) == 2
             assert TurnStore(fixture.project_root).list_active() == []
+
+
+def test_auto_redirects_a_premature_workflow_to_one_plan_approval(tmp_path):
+    fixture = _Fixture(tmp_path)
+    _register_source_node_identity(fixture.project_root, fixture.run_id)
+    session_id = "chain-session"
+    mode = {"mode": "auto", "execution_policy": "auto_read_only"}
+    question = "Describe the distribution by region and explain how to check it."
+    operation = _arguments(fixture, [_explore("distribution", "region")])
+    fixture.repository.update_metadata(session_id, execution_mode="auto", execution_policy="auto_read_only")
+    ensure_standing_message(fixture.repository, session_id, name="workbench_agent_protocol",
+                            content="Old Auto instructions.", message_type="agent_protocol")
+
+    requests = []
+
+    class RecoverToPlan:
+        async def stream(self, request):
+            requests.append(request)
+            if len(requests) in {1, 3}:
+                yield ModelStreamEvent.tool_call_delta(request.request_id, {
+                    "tool_call_id": f"workflow-{len(requests)}", "tool_id": "run_operation", "arguments": operation,
+                })
+            elif len(requests) == 2:
+                yield ModelStreamEvent.tool_call_delta(request.request_id, {
+                    "tool_call_id": "plan", "tool_id": "update_plan", "arguments": {
+                        "question": question, "criteria": ["Use recorded counts."],
+                        "steps": [{"step_id": "distribution", "title": "Tabulate regions",
+                                   "operation_ids": ["statistical.explore"]}],
+                    },
+                })
+            else:
+                assert len(requests) == 4
+                executed = json.loads(request.messages[-1]["content"])["output"]
+                assert executed["executed"] and executed["operation"]["status"] == "completed"
+                yield ModelStreamEvent.text_delta(request.request_id, "The regional tabulation is complete.")
+                yield ModelStreamEvent.done(request.request_id)
+                return
+            yield ModelStreamEvent.done(request.request_id, "tool_calls")
+
+    with headless_runtime_scope(adapter_factory=lambda _: RecoverToPlan(), config=_config()):
+        first = asyncio.run(run_headless(fixture.project_root, question, session_id=session_id,
+                                         on_event=lambda _: None, **mode))
+        assert first["status"] == "awaiting_plan_approval", first
+        assert len(requests) == 2 and first["plan"]["status"] == "draft"
+        assert first["pending_proposals"] == []
+        assert fixture.orchestrator.operation_store.list_records() == []
+        assert analysis_ledger.read(fixture.project_root) == []
+        assert TurnStore(fixture.project_root).list_active() == []
+
+        [protocol] = [message["content"] for message in requests[0].messages
+                      if message.get("name") == "workbench_agent_protocol"]
+        assert "Old Auto instructions." not in protocol
+        assert "before submitting a workflow for execution" in protocol
+        feedback = json.loads(requests[1].messages[-1]["content"])["output"]
+        assert feedback["plan_required"] and not feedback["executed"]
+        assert "update_plan" in feedback["guidance"] and "prepare_only" in feedback["guidance"]
+
+        params = {"project_root": str(fixture.project_root)}
+        with TestClient(app, base_url="http://127.0.0.1") as client:
+            approval = client.post(f"/agent/sessions/{session_id}/plan/approve", params=params,
+                                   json={"version": first["plan"]["version"]})
+        assert approval.status_code == 200, approval.text
+        assert len(requests) == 2
+
+        continued = asyncio.run(continue_headless(fixture.project_root, session_id,
+                                                   on_event=lambda _: None, **mode))
+        assert continued["pending_proposals"] == []
+        assert continued["plan"]["steps"][0]["status"] == "done"
+        records = fixture.orchestrator.operation_store.list_records()
+        assert len(records) == 2
+        assert {(record.operation_id, record.status) for record in records} == {
+            ("operation.multi_step", "completed"), ("statistical.explore", "completed"),
+        }
+        criteria = [event for event in analysis_ledger.read(fixture.project_root)
+                    if event.get("event_type") == "criteria_fixed"]
+        assert len(criteria) == 1

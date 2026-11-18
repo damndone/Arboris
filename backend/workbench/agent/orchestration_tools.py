@@ -13,6 +13,18 @@ from .toolsets import build_chain_tool_registry, plan_tool_view
 from .operations import normalize_operation_target
 from .operation_handlers.proposal_arguments import _canonicalize_data_columns_cast_arguments, _canonicalize_workflow_arguments, _precheck_model_options, _clustered_analysis_loop_intent
 
+_AUTO_WORKFLOW_PLAN_REQUIRED = {
+    "executed": False,
+    "plan_required": True,
+    "guidance": (
+        "Auto within plan needs an approved plan before a workflow can run. "
+        "Call update_plan with the research question, criteria fixed before seeing results, and typed steps. "
+        "For exact parameter checks, first call run_operation with prepare_only: true and bind its proposal_ref "
+        "to a step. After plan approval, resume execution within the plan."
+    ),
+}
+
+
 class OrchestrationTools:
     _clustered_analysis_loop_intent = staticmethod(_clustered_analysis_loop_intent)
 
@@ -465,6 +477,10 @@ class OrchestrationTools:
                     arguments, metadata_edit=operation_id == "metadata.edit"
                 )
             if operation_id == "operation.multi_step":
+                if self.execution_mode == "auto":
+                    current_plan = self._current_plan(session_id)
+                    if current_plan is None or current_plan.status in {"draft", "needs_approval"}:
+                        return dict(_AUTO_WORKFLOW_PLAN_REQUIRED)
                 self._preflight_workflow_columns(arguments)
                 self._preflight_pack_steps(arguments)
                 self._preflight_claimed_exclusions(arguments, self._latest_user_text(session_id))
@@ -715,6 +731,8 @@ class OrchestrationTools:
             raise ToolVisibleError(f"PLAN_PREFLIGHT_BLOCKED: {reason}")
         if proposal.operation_id == "operation.multi_step":
             self._preflight_claimed_exclusions(proposal.to_dict(), self._latest_user_text(session_id))
+            if self.execution_mode == "auto" and plan.status in {"draft", "needs_approval"}:
+                return dict(_AUTO_WORKFLOW_PLAN_REQUIRED)
         try:
             active = self.proposal_store.activate_plan_proposal(proposal)
         except ProposalConfirmationError as exc:

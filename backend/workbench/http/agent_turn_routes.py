@@ -39,8 +39,11 @@ router = APIRouter(route_class=TypedAPIRoute)
 
 def _execution_mode_notice(mode: str, policy: str) -> str:
     if mode == "auto":
-        return ("Workbench: execution mode is now Auto within plan. Write the plan with update_plan; once the "
-                "person approves it, planned steps run without a card.")
+        notice = ("Workbench: execution mode is now Auto within plan. After the necessary inspections, call "
+                  "update_plan before submitting a workflow for execution. Wait for plan approval.")
+        if policy == "proposal_only":
+            return f"{notice} The selected review policy also requires a card for read-only analysis."
+        return f"{notice} Covered steps can run within the usual permissions after approval."
     if policy == "proposal_only":
         return ("Workbench: execution mode is now Review every step. Every step, read-only analysis included, "
                 "is shown to the person as a card and runs after their OK; you are then resumed with its result.")

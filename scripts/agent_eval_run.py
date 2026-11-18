@@ -161,6 +161,8 @@ def main() -> int:
     parser.add_argument("--label", default="", help="round label, e.g. baseline-v190")
     parser.add_argument("--mode", choices=("legacy", "ask", "auto"),
                         help="legacy = v1.9.0 flow; ask / auto = v1.9.1 execution modes")
+    parser.add_argument("--execution-policy", choices=("auto_read_only", "proposal_only"),
+                        help="override the review policy for a development diagnostic, e.g. browser Auto")
     parser.add_argument("--transport", choices=("headless", "http"), default="headless",
                         help="headless = candidate CLI entry; http = explicit legacy HTTP reproduction")
     parser.add_argument("--suite", choices=("dev", "heldout", "external"), default="dev",
@@ -208,6 +210,10 @@ def main() -> int:
                         help="replay the answered model replies taped in this earlier round folder, task by task: "
                              "the current code judges the same calls, with no provider request")
     args = parser.parse_args()
+    if args.execution_policy is not None and (args.suite != "dev" or args.check_m5_dev_admission
+            or args.m5_dev_approval_receipt is not None or args.replay_round is not None):
+        parser.error("execution policy override is only for development diagnostics")
+    execution_policy = args.execution_policy or Policy.execution_policy
     if args.replay_round is not None and not args.project_deny_policy:
         try:
             needs_deny_policy = _round_wrote_project_deny_policy(args.replay_round)
@@ -446,7 +452,7 @@ def main() -> int:
         "repeat": args.repeat,
         "transport": args.transport,
         "policy": {"max_nudges": args.max_nudges, "max_wall_s": args.max_wall_s, "mode": args.mode,
-                   "execution_policy": "proposal_only", "transport": args.transport,
+                   "execution_policy": execution_policy, "transport": args.transport,
                    "execution_mode_request": args.mode if args.mode in {"ask", "auto"} else "server_default"},
         "suite": args.suite,
         "initialization": "import-only/v1" if args.suite == 'external' else "scenario-seed-model",
@@ -585,7 +591,7 @@ def main() -> int:
                 record["seed_run_id"] = run_id = _seed(project.root, dataset, seed_form)
                 record["project_root"] = str(project.root)
                 policy = Policy(max_nudges=args.max_nudges, max_wall_s=args.max_wall_s, language=task.language,
-                                mode=mode, transport=args.transport)
+                                execution_policy=execution_policy, mode=mode, transport=args.transport)
                 if args.replay_round is not None:
                     taped = _taped_replies(args.replay_round, name)
                     record["replay_of"] = str(taped)

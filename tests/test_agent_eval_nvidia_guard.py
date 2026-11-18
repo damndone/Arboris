@@ -361,6 +361,44 @@ def test_formal_development_rejects_unbounded_output_before_wire(tmp_path, monke
     assert guard.stopped and guard.state['requests'] == 0
 
 
+@pytest.mark.parametrize('override', [False, True])
+def test_development_auto_probe_uses_the_recorded_execution_policy(tmp_path, monkeypatch, override):
+    module = run_module()
+    monkeypatch.setattr(module, '_hold_machine_awake', lambda: None)
+    monkeypatch.setattr(module, 'load_llm_config', lambda: SimpleNamespace(
+        provider_id=budget.NVIDIA_PROVIDER_ID, base_url=BASE, model=MODEL,
+        api_key='fake-key', data_location='remote', is_configured=lambda: True))
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, '__init__',
+                        lambda *a, **kw: pytest.fail('execution policy test attempted network'))
+    monkeypatch.setattr(module, '_seed', lambda *a: 'fake-run')
+    policies = []
+
+    def run(client, root, run_id, prompt, policy, **kwargs):
+        policies.append((policy.mode, policy.execution_policy))
+        return {'completed_marker': False}
+
+    monkeypatch.setattr(module, 'run_conversation', run)
+    out = tmp_path / 'run'
+    monkeypatch.setattr(sys, 'argv', ['agent_eval_run.py', '--out', str(out),
+        '--tasks', 'panel_fe.specific', '--mode', 'auto', '--nvidia-free-round', 'dev8',
+        '--nvidia-free-ledger', str(tmp_path / 'budget.json'), '--nvidia-free-request-limit', '8',
+        *(['--execution-policy', 'auto_read_only'] if override else [])])
+    assert module.main() == 0
+    expected = 'auto_read_only' if override else 'proposal_only'
+    assert policies == [('auto', expected)]
+    assert json.loads((out / 'run_meta.json').read_text())['policy']['execution_policy'] == expected
+
+
+def test_formal_development_refuses_execution_policy_override_before_provider(tmp_path, monkeypatch, capsys):
+    module = run_module()
+    monkeypatch.setattr(module, 'load_llm_config', lambda: pytest.fail('admission loaded provider'))
+    monkeypatch.setattr(sys, 'argv', ['agent_eval_run.py', '--out', str(tmp_path / 'run'),
+        '--check-m5-dev-admission', '--execution-policy', 'auto_read_only'])
+    with pytest.raises(SystemExit, match='2'):
+        module.main()
+    assert 'execution policy override is only for development diagnostics' in capsys.readouterr().err
+
+
 @pytest.mark.parametrize('request_limit', [None, 480])
 def test_cli_builds_nvidia_guard_before_task_setup_and_keeps_billing_unknown(tmp_path, monkeypatch, request_limit):
     module = run_module()

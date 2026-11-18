@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
+import pandas as pd
 from scipy import stats
 
 from ..econometrics.runner import run_event_study
@@ -72,7 +73,13 @@ def build_did_diagnostics(fitted: Any, norm: NormalizedDID, frame, *,
     # indicators collinear with the time fixed effects). Skip it gracefully — the
     # ATT is still valid — exactly as Bacon is skipped on an unbalanced panel.
     try:
-        es = run_event_study(frame, y=norm.y, x=[], entity=norm.entity,
+        # The event study deep-copies its input and retains it during both fits.
+        event_columns = {norm.y, norm.entity, norm.time, "_did_event_time", cluster_col}
+        event_frame = pd.DataFrame(
+            {column: frame[column] for column in frame.columns if column in event_columns},
+            index=frame.index, copy=False,
+        )
+        es = run_event_study(event_frame, y=norm.y, x=[], entity=norm.entity,
                              time=norm.time, event_time_col="_did_event_time",
                              ref_period=-1, covariance=covariance, cluster_col=cluster_col)
         es["applicable"] = True
