@@ -498,11 +498,13 @@ class OrchestrationTools:
             from . import plans as plan_module
             from .completion import source_receipt, validate_completion_evidence, CompletionEvidenceError
             from .completion_targets import contract_targets
+            from .plan_preflight import PROJECT_OPERATION_DENIED, check_plan
             from .task_requirements import enforce
             from dataclasses import replace
 
             if context.session_id != session_id:
                 raise ValueError("tool session is outside the registered chain scope")
+            preflight = None
             try:
                 completion = arguments.get("completion")
                 if completion is not None:
@@ -532,6 +534,7 @@ class OrchestrationTools:
                     arguments = {**arguments, "completion": completion}
                 known_operations = self.known_plan_operations()
                 def revise(previous):
+                    nonlocal preflight
                     if "steps" not in arguments and previous is not None:
                         # Omitted steps are kept, as an omitted question or criteria are: an update
                         # that sent only its completion was refused and resent whole (2026-11-08).
@@ -596,6 +599,24 @@ class OrchestrationTools:
                     plan = replace(plan, task_requirements=requirements)
                     if not plan.question:
                         raise plan_module.PlanError("question is required")
+                    has_bound_steps = any(step.proposal_ref is not None for step in plan.steps)
+                    if self.execution_mode == "auto" or has_bound_steps:
+                        report = check_plan(self.data_operation_project_root or self.repository.root.parent,
+                                            self.repository, session_id, plan, registry=self.operation_registry)
+                        checks = [(step["step_id"], check) for step in report["steps"] for check in step["checks"]
+                                  if check["status"] == "blocked"]
+                        if self.execution_mode == "auto":
+                            denied = [check["operation_id"] for _, check in checks
+                                      if check["code"] == PROJECT_OPERATION_DENIED]
+                            if denied:
+                                operations = ", ".join(dict.fromkeys(denied))
+                                raise plan_module.PlanError(
+                                    f"The current project rules deny the planned operations: {operations}. "
+                                    "Revise the plan around an allowed method only if it answers the question."
+                                )
+                        if has_bound_steps:
+                            preflight = {"status": report["status"], "blockers": [
+                                {"step_id": step_id, "message": check["message"]} for step_id, check in checks[:5]]}
                     if (previous is not None and previous.approved_version is not None
                             and plan.question != previous.question):
                         from ..analysis_ledger import record_plan_event_once
@@ -617,18 +638,9 @@ class OrchestrationTools:
                 return {"saved": False, "error": str(exc),
                         "guidance": "The rejected change was not applied. Follow the error; if it requires a "
                                     "human revision, pause for takeover rather than retrying the same change."}
-            needs_person = self.execution_mode == "auto" and plan.status in {"draft", "needs_approval"}
+            needs_person = (self.execution_mode == "auto" and plan.status in {"draft", "needs_approval"}
+                            and (preflight is None or preflight["status"] != "blocked"))
             reopened = plan.status == "needs_approval" and plan.approved_version is not None
-            preflight = None
-            if any(step.proposal_ref is not None for step in plan.steps):
-                from .plan_preflight import check_plan
-
-                report = check_plan(self.data_operation_project_root or self.repository.root.parent,
-                                    self.repository, session_id, plan, registry=self.operation_registry)
-                blockers = [{"step_id": step["step_id"], "message": check["message"]}
-                            for step in report["steps"] for check in step["checks"] if check["status"] == "blocked"]
-                preflight = {"status": report["status"], "blockers": blockers[:5]}
-                needs_person = needs_person and report["can_approve"]
             return {
                 "saved": True,
                 **({"preflight": preflight} if preflight is not None else {}),

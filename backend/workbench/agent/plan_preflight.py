@@ -1,4 +1,4 @@
-"""Read-only checks of the exact requests named in a plan version."""
+"""Read-only policy and exact request checks for one plan version."""
 from __future__ import annotations
 
 import re
@@ -10,10 +10,12 @@ from ..contracts.common.errors import OperationValidationError
 from ..graph_model import NodeKind
 from ..graph_store import GraphStore
 from ..lineage.node_write_validation import build_rerun_operation_context
+from . import permissions
 from .chains import ChainStore, session_owns_chain
 from .context_compiler import registered_artifact_records
 from .operation_definitions import UnknownOperationError
 from .operations import OperationRegistry
+from .permission_config import project_permission_rules
 from .plans import MAX_STEPS, Plan, PlanProposalRef, PlanStep
 from .proposals import ProposalRevision, ProposalStore
 
@@ -26,6 +28,7 @@ _SOURCE_BYTES = 1_000_000
 _SOURCE_READS = 4
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _CONTEXT_FIELDS = ("context_version", "context_fingerprint", "active_head_run_id", "owner_resolution")
+PROJECT_OPERATION_DENIED = "PROJECT_OPERATION_DENIED"
 
 
 @dataclass(frozen=True)
@@ -213,12 +216,51 @@ def _workflow_checks(root, proposal, checks, cache):
     return source
 
 
-def check_step(root: Path, repository, session_id: str, step: PlanStep, *, registry, cache) -> dict[str, Any]:
+def _project_deny_checks(registry, rules, step: PlanStep, proposal: ProposalRevision | None = None):
+    if rules is None or not rules.deny:
+        return []
+    if proposal is not None:
+        definition = registry.require(proposal.operation_id, proposal.operation_version)
+        requests = [permissions.request_for_operation(proposal.operation_id, proposal.changes,
+                                                      risk_level=definition.risk_level)]
+    else:
+        from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
+
+        requests = []
+        for operation_id in step.operation_ids:
+            # The wrapper's class depends on workflow members the plan has yet to bind.
+            if operation_id == "operation.multi_step":
+                continue
+            workflow_step = WORKFLOW_STEP_SPEC_CONTRACTS.get(operation_id)
+            if workflow_step is not None:
+                # The Agent reaches model.genesis as a workflow step, not the separate manual action.
+                risk_level = workflow_step.risk_level
+            else:
+                versions = registry.versions(operation_id)
+                if len(versions) != 1:
+                    continue
+                risk_level = registry.require(operation_id, next(iter(versions))).risk_level
+            requests.append(permissions.request_for_operation(operation_id, {}, risk_level=risk_level))
+
+    denied_operations = []
+    for request in requests:
+        if permissions.decide(permissions.Mode.AUTO, request, rules).outcome == permissions.Outcome.DENY:
+            members = [part.operation_id for part in request.components
+                       if permissions.decide(permissions.Mode.AUTO, part, rules).outcome == permissions.Outcome.DENY]
+            denied_operations.extend(members or [request.operation_id])
+    return [_check("L0", "blocked", PROJECT_OPERATION_DENIED,
+                   f"The current project rules deny {operation_id}.", operation_id=operation_id)
+            for operation_id in dict.fromkeys(denied_operations)]
+
+
+def check_step(root: Path, repository, session_id: str, step: PlanStep, *, registry, cache,
+               rules: permissions.Rules | None = None) -> dict[str, Any]:
     checks, source = [], None
     if step.status in {"done", "skipped"}:
         checks.append(_check("L0", "deferred", "STEP_CLOSED", "This step is already recorded as closed."))
     elif step.proposal_ref is None:
         checks.append(_check("L0", "deferred", "REQUEST_UNBOUND", "No exact operation proposal is bound to this step."))
+        checks.extend(_project_deny_checks(registry, rules, step))
     else:
         try:
             proposal = resolve_proposal(repository, session_id, step.proposal_ref)
@@ -238,6 +280,7 @@ def check_step(root: Path, repository, session_id: str, step: PlanStep, *, regis
             else:
                 checks.append(_check("L1", "deferred", "OWNER_CHECK_UNAVAILABLE",
                                      "This proposal type has no supported plan preflight validator."))
+            checks.extend(_project_deny_checks(registry, rules, step, proposal))
         except (PlanBindingError, OperationValidationError, UnknownOperationError) as exc:
             checks.append(_check("L0", "blocked", "REQUEST_OR_SOURCE_INVALID", str(exc)[:600]))
         except (OSError, ValueError, KeyError, TypeError):
@@ -248,11 +291,14 @@ def check_step(root: Path, repository, session_id: str, step: PlanStep, *, regis
 
 
 def check_plan(root, repository, session_id: str, plan: Plan, *, registry=None) -> dict[str, Any]:
-    """Evaluate one version with a shared, bounded source-frame cache."""
+    """Evaluate one version against current policy with a shared source-frame cache."""
+    root = Path(root)
+    rules = project_permission_rules(root)
     cache = {}
-    if registry is None and any(step.proposal_ref is not None for step in plan.steps):
+    if registry is None and (rules.deny or any(step.proposal_ref is not None for step in plan.steps)):
         registry = OperationRegistry()
-    steps = [check_step(Path(root), repository, session_id, step, registry=registry, cache=cache) for step in plan.steps]
+    steps = [check_step(root, repository, session_id, step, registry=registry, cache=cache, rules=rules)
+             for step in plan.steps]
     states = {step["status"] for step in steps}
     status = "blocked" if "blocked" in states else "deferred" if "deferred" in states else "ready"
     return {"plan_id": plan.plan_id, "plan_version": plan.version, "status": status,

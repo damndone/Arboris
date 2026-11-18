@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import numpy as np
 import pytest
@@ -281,7 +282,12 @@ def test_policy_denial_leaves_bound_workflow_unpublished_after_policy_change(fix
     prepared = _prepare(fixture, _test_step(["a", "b"]))
     assert prepared.ok, prepared
     ref = prepared.output["proposal_ref"]
-    assert _plan(fixture, ref).ok
+    fixture.orchestrator.execution_mode = "auto"
+    assert _plan(fixture, ref).output["requires_confirmation"]
+    with TestClient(app) as client:
+        approved = client.post(PLAN + "/approve", json={"version": 1},
+                               params={"project_root": str(fixture.project_root)})
+    assert approved.status_code == 200, approved.text
     fixture.orchestrator.permission_rules = Rules(deny=(Rule(PermissionClass.ANALYZE, "test.proportions"),))
 
     receipt = _execute_tool(fixture, "run_operation", {"proposal_ref": ref})
@@ -329,3 +335,58 @@ def test_normal_proposal_revision_stales_the_bound_plan_before_approval(fixture)
         approval = client.post(PLAN + "/approve", params=params, json={"version": 1})
     assert approval.status_code == 409 and "proposal revision or fingerprint has changed" in approval.text
     assert analysis_ledger.read(fixture.project_root) == []
+
+
+@pytest.mark.parametrize("binding,operation_id,denied_rule", [
+    ("unbound", "model.genesis", {"class": "high"}),
+    ("exact_child", "test.proportions", {"class": "analyze", "operation_id": "test.proportions"}),
+    ("exact_wrapper", "operation.multi_step", {"class": "analyze", "operation_id": "operation.multi_step"}),
+])
+def test_plan_approval_rechecks_current_project_denial(fixture, binding, operation_id, denied_rule):
+    fixture.orchestrator.execution_mode = "auto"
+    if binding == "unbound":
+        proposed = _plan(fixture, operations=("model.genesis",))
+    else:
+        prepared = _prepare(fixture, _test_step(["a", "b"]))
+        assert prepared.ok, prepared
+        proposed = _plan(fixture, prepared.output["proposal_ref"])
+    assert proposed.ok and proposed.output["requires_confirmation"], proposed
+
+    rules = fixture.repository.root / "agent-permissions.json"
+    rules.write_text(json.dumps({"deny": [denied_rule]}))
+    params = {"project_root": str(fixture.project_root)}
+    with TestClient(app) as client:
+        inspected = client.get(PLAN + "/preflight", params=params)
+        assert inspected.status_code == 200, inspected.text
+        report = inspected.json()
+        assert not report["can_approve"] and report["status"] == "blocked", report
+        [reason] = [check for step in report["steps"] for check in step["checks"]
+                    if check["status"] == "blocked"]
+        assert reason["operation_id"] == operation_id
+        refused = client.post(PLAN + "/approve", params=params, json={"version": 1})
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["error"]["code"] == "AGENT_PLAN_PREFLIGHT_BLOCKED"
+        assert analysis_ledger.read(fixture.project_root) == []
+        assert fixture.orchestrator.plan_store.current(SESSION).status == "draft"
+
+        allowed_operation = "data.recode" if binding == "exact_wrapper" else "statistical.explore"
+        draft = client.patch(PLAN, params=params, json={"version": 1, "steps": [{
+            "step_id": "allowed", "title": "Revise to allowed work", "operation_ids": [allowed_operation],
+        }]})
+        assert draft.status_code == 200, draft.text
+        revised_version = draft.json()["plan"]["version"]
+        approved = client.post(PLAN + "/approve", params=params, json={"version": revised_version})
+        assert approved.status_code == 200, approved.text
+    [criteria] = analysis_ledger.read(fixture.project_root)
+    assert criteria["event_type"] == "criteria_fixed" and criteria["plan_version"] == revised_version
+
+
+def test_unbound_workflow_wrapper_defers_classification_until_bound(fixture):
+    fixture.orchestrator.execution_mode = "auto"
+    (fixture.repository.root / "agent-permissions.json").write_text(json.dumps({"deny": [{"class": "modify"}]}))
+    result = _plan(fixture, operations=("operation.multi_step",))
+    assert result.ok and result.output["saved"] and result.output["requires_confirmation"], result
+    with TestClient(app) as client:
+        response = client.get(PLAN + "/preflight", params={"project_root": str(fixture.project_root)})
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "deferred" and response.json()["can_approve"]

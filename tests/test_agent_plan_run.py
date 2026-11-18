@@ -128,3 +128,40 @@ def test_auto_redirects_a_premature_workflow_to_one_plan_approval(tmp_path):
         criteria = [event for event in analysis_ledger.read(fixture.project_root)
                     if event.get("event_type") == "criteria_fixed"]
         assert len(criteria) == 1
+
+
+def test_auto_declines_a_project_denied_plan_without_an_approval_card(tmp_path):
+    fixture = _Fixture(tmp_path)
+    rules = fixture.repository.root / "agent-permissions.json"
+    rules.write_text(json.dumps({"deny": [{"class": "external"}, {"class": "high"}]}))
+    question = "Estimate a panel effect and report robustness."
+    requests = []
+
+    class DeniedPlan:
+        async def stream(self, request):
+            requests.append(request)
+            if len(requests) == 1:
+                yield ModelStreamEvent.tool_call_delta(request.request_id, {
+                    "tool_call_id": "plan", "tool_id": "update_plan", "arguments": {
+                        "question": question, "criteria": ["Use fixed effects and report robustness."],
+                        "steps": [{"step_id": "fit", "title": "Fit panel fixed effects",
+                                   "operation_ids": ["model.genesis"]}],
+                        "allowed_classes": ["analyze"],
+                    },
+                })
+                yield ModelStreamEvent.done(request.request_id, "tool_calls")
+            else:
+                yield ModelStreamEvent.text_delta(request.request_id, "The project rules block the proposed fit.")
+                yield ModelStreamEvent.done(request.request_id)
+
+    with headless_runtime_scope(adapter_factory=lambda _: DeniedPlan(), config=_config()):
+        turn = asyncio.run(run_headless(fixture.project_root, question, session_id="chain-session",
+                                         mode="auto", execution_policy="auto_read_only", on_event=lambda _: None))
+    assert turn["status"] == "idle", turn
+    assert turn["plan"] is None and turn["pending_proposals"] == []
+    assert len(requests) == 2
+    feedback = json.loads(requests[1].messages[-1]["content"])["output"]
+    assert feedback["saved"] is False and not feedback.get("requires_confirmation")
+    assert "model.genesis" in feedback["error"] and "project" in feedback["error"]
+    assert fixture.orchestrator.operation_store.list_records() == []
+    assert analysis_ledger.read(fixture.project_root) == []

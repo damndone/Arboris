@@ -97,12 +97,13 @@ def test_the_vocabulary_stays_within_its_size():
 
 
 def test_lazy_contract_discovery_keeps_all_other_policy_text_byte_identical():
-    # Frozen 0c513596 policy text, excluding only the two contract-discovery lines.
+    # Pin the policy after the intentional Auto planning update. Only the two
+    # contract-discovery lines and the generated vocabulary are excluded.
     lines = [line for line in CHAIN_AGENT_PROTOCOL.splitlines() if line != "{step_vocabulary}"
              and not line.startswith("- Compose that workflow yourself")
              and not line.startswith("- For operation.multi_step,")]
-    assert hashlib.sha256("\n".join(lines).encode()).hexdigest() == "7874c577457c04bf328f107454c8953c1fb0340340bd829f80a55f6ad7199be5"
-    assert hashlib.sha256(MAIN_AGENT_PROTOCOL.encode()).hexdigest() == "2e6395376d3cb22ddf0d6f5fc427d892eaba85eb5dbec482527a54b7d221a667"
+    assert hashlib.sha256("\n".join(lines).encode()).hexdigest() == "c5e1272d68af2793b467f93225feaa4598d6ba747a05f21573ce1a880575875d"
+    assert hashlib.sha256(MAIN_AGENT_PROTOCOL.encode()).hexdigest() == "981cb1e7beeb411a8ddbc1642dfbf54735ea27d097a8642ac2514dfb64bf1c11"
     assert "Each step is {step_id, operation_id, spec, depends_on}. Field names are exact and unknown fields are rejected." in CHAIN_AGENT_PROTOCOL
 
 

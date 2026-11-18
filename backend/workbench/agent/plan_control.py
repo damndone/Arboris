@@ -48,6 +48,8 @@ class PlanControl:
 
     def approve(self, version):
         from .analysis_history import require_active_session
+        from .plan_preflight import check_plan
+
         require_active_session(self.repository, self.session_id)
         def apply(plan):
             self._require_version(plan, version)
@@ -58,15 +60,12 @@ class PlanControl:
                     return plan
             if plan.status not in {"draft", "needs_approval"}:
                 raise plans.PlanError(f"a {plan.status} plan cannot be approved")
-            if any(step.proposal_ref is not None for step in plan.steps):
-                from .plan_preflight import check_plan
-
-                report = check_plan(self.root, self.repository, self.session_id, plan)
-                if not report["can_approve"]:
-                    reason = next(check["message"] for step in report["steps"] for check in step["checks"]
-                                  if check["status"] == "blocked")
-                    raise PlanControlError("AGENT_PLAN_PREFLIGHT_BLOCKED",
-                        f"A plan parameter or source check failed. {reason}", details={"preflight": report})
+            report = check_plan(self.root, self.repository, self.session_id, plan)
+            if not report["can_approve"]:
+                reason = next(check["message"] for step in report["steps"] for check in step["checks"]
+                              if check["status"] == "blocked")
+                raise PlanControlError("AGENT_PLAN_PREFLIGHT_BLOCKED",
+                    f"The plan cannot be approved. {reason}", details={"preflight": report})
             analysis_ledger.record_plan_event_once(self.root, session_id=self.session_id,
                 event_type="criteria_fixed", plan_snapshot=plan.to_dict())
             return plans.approve(plan)
