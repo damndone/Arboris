@@ -3,4 +3,4 @@
 .nb-notes blockquote { margin: 8px 0; white-space: pre-wrap; }
 .nb-notes-list { padding-left: 20px; }
 .nb-notes-list li + li { margin-top: 16px; }
-.nb-notes time { color: var(--text-muted); font-size: 12px; }
+.nb-notes time { color: var(--label-tertiary); font-size: 12px; }
