@@ -1,6 +1,6 @@
 """User-selected passages kept with a Notebook, outside its analysis evidence."""
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -22,6 +22,9 @@ class NotebookNote:
         return asdict(self)
 
 
+_NOTE_FIELDS = frozenset(field.name for field in fields(NotebookNote))
+
+
 def _notes_path(store: NotebookStore, notebook_id: str) -> Path:
     path = store.notebook_dir(notebook_id) / "notes.jsonl"
     if not path.resolve().is_relative_to(store.project_root.resolve()):
@@ -32,7 +35,12 @@ def _notes_path(store: NotebookStore, notebook_id: str) -> Path:
 def list_notes(store: NotebookStore, notebook_id: str) -> list[NotebookNote]:
     with store.project_lock():
         store.get_notebook(notebook_id)
-        return [NotebookNote(**record) for record in read_jsonl(_notes_path(store, notebook_id))]
+        notes = []
+        for number, record in enumerate(read_jsonl(_notes_path(store, notebook_id)), start=1):
+            if record.keys() != _NOTE_FIELDS or any(not isinstance(value, str) for value in record.values()):
+                raise ValueError(f"Malformed Notebook note record {number}")
+            notes.append(NotebookNote(**record))
+        return notes
 
 
 def save_note(
