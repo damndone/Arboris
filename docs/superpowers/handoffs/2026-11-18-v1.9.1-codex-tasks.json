@@ -280,6 +280,20 @@
     "119c94fa"
    ],
    "notes": "Missing, extra and wrong-type fields return the existing 422 Notebook error without exposing note content. Required log passed; expanded notes suite 14 passed."
+  },
+  "C6": {
+   "status": "in_progress",
+   "notes": "AR now prepares an actual independent artifact; the event sink has an explicit post-block event after its pre-block handshake.",
+   "test_changes": [
+    {
+     "path": "tests/test_agent_iv_ar_operation.py",
+     "reason": "Use separate fixture copies and prepare the AR/report artifacts explicitly instead of relying on earlier test side effects. Existing completion and integrity assertions remain."
+    },
+    {
+     "path": "tests/test_cli_agent.py",
+     "reason": "Synchronize on an explicit fixture event after the fake provider or tool enters its blocking state. Keep the original timeout, exception and cleanup assertions."
+    }
+   ]
   }
  }
 }

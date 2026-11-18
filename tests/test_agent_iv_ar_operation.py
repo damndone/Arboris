@@ -3,6 +3,7 @@ import copy
 import hashlib
 import json
 from pathlib import Path
+from shutil import copytree
 
 import pytest
 
@@ -25,6 +26,34 @@ def ar_workflow(project, contract, *, name='explicit-ar'):
                 'spec': {'model_run_id': contract['source']['run_id'], 'model_ref': 'iv_2sls_1'}}])
 
 
+@pytest.fixture(scope='module')
+def products_with_ar(products, tmp_path_factory):
+    from workbench.agent.workflow import execute_workflow
+
+    project, contract, evidence = products
+    prepared = tmp_path_factory.mktemp('iv-ar-evidence') / 'project'
+    copytree(project, prepared)
+    state = execute_workflow(prepared, ar_workflow(prepared, contract))
+    assert state.status == 'completed', state.to_dict()
+    [artifact_id] = state.steps['ar'].artifact_ids
+    return prepared, contract, evidence, artifact_id
+
+
+def ar_report_workflow(draft, refs):
+    from workbench.agent.workflow import compile_workflow
+
+    refs_with_roles = [
+        {**ref, 'role': role}
+        for role, group in [('primary', refs['models']), ('diagnostic', refs['diagnostics']),
+                            ('sensitivity', refs['sensitivity'])]
+        for ref in group
+    ]
+    return compile_workflow(
+        workflow_id='report-existing-iv-results', target=draft.target, preconditions=draft.preconditions,
+        steps=[{'step_id': 'report', 'operation_id': 'report.compose', 'spec': {'result_refs': refs_with_roles}}],
+    )
+
+
 def test_explicit_ar_is_reachable_as_a_shared_read_only_operation():
     from workbench.agent.workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
     assert 'iv.ar_confidence' in WORKFLOW_STEP_SPEC_CONTRACTS
@@ -33,11 +62,13 @@ def test_explicit_ar_is_reachable_as_a_shared_read_only_operation():
     assert declaration.model_reference_fields == ('model_ref',)
 
 
-def test_explicit_ar_persists_bound_evidence_and_does_not_change_old_results(products, monkeypatch):
+def test_explicit_ar_persists_bound_evidence_and_does_not_change_old_results(products, tmp_path, monkeypatch):
     from workbench.agent.workflow import execute_workflow
     from workbench.agent.completion import evaluate
     from workbench.artifacts import read_json
-    project, contract, evidence = products
+    base_project, contract, evidence = products
+    project = tmp_path / 'project'
+    copytree(base_project, project)
     run = project / 'runs' / contract['source']['run_id']
     old = {p: p.read_bytes() for p in [run/'model_results/iv_2sls_1.json',
         run/'model_results/iv_2sls_1.completion.json', run/'iv_diagnostics.json']}
@@ -63,13 +94,7 @@ def test_explicit_ar_persists_bound_evidence_and_does_not_change_old_results(pro
     assert value['completion_sha256'] == hashlib.sha256(old[run/'model_results/iv_2sls_1.completion.json']).hexdigest()
     monkeypatch.setattr(iv_ar, 'compute_ar', lambda *a, **kw: pytest.fail('completed step recomputed AR'))
     assert execute_workflow(project, draft).to_dict() == state.to_dict()
-    from workbench.agent.workflow import compile_workflow
-    refs_with_roles = [{**ref, 'role': role} for role, refs_ in [
-        ('primary', refs['models']), ('diagnostic', refs['diagnostics']), ('sensitivity', refs['sensitivity'])]
-        for ref in refs_]
-    report_draft = compile_workflow(workflow_id='report-existing-iv-results', target=draft.target,
-        preconditions=draft.preconditions, steps=[{'step_id': 'report', 'operation_id': 'report.compose',
-            'spec': {'result_refs': refs_with_roles}}])
+    report_draft = ar_report_workflow(draft, refs)
     report_state = execute_workflow(project, report_draft)
     assert report_state.status == 'completed', report_state.to_dict()
     index = read_json(run/'artifacts_index.json')
@@ -96,7 +121,6 @@ def test_explicit_ar_persists_bound_evidence_and_does_not_change_old_results(pro
 
 
 def test_ar_rejects_changed_model_without_publishing_evidence(products, tmp_path):
-    from shutil import copytree
     from workbench.agent.workflow import execute_workflow
     project, contract, _ = products
     copied = tmp_path/'project'; copytree(project, copied)
@@ -110,14 +134,13 @@ def test_ar_rejects_changed_model_without_publishing_evidence(products, tmp_path
 
 @pytest.mark.parametrize('field,value', [('model_run_id', 'foreign-run'), ('confidence_level', .90),
     ('completion_sha256', 'f'*64), ('global_certification', {'status': 'unverified'})])
-def test_stale_foreign_or_uncertified_ar_cannot_open_the_completion_gate(products, tmp_path, field, value):
-    from shutil import copytree
+def test_stale_foreign_or_uncertified_ar_cannot_open_the_completion_gate(products_with_ar, tmp_path, field, value):
     from workbench.agent.completion import evaluate
-    project, contract, evidence = products
+    project, contract, evidence, artifact_id = products_with_ar
     copied = tmp_path/'project'; copytree(project, copied)
     run = copied/'runs'/contract['source']['run_id']
     index_path = run/'artifacts_index.json'; index = json.loads(index_path.read_text())
-    entry = next(a for a in index['artifacts'] if a['artifact_type'] == 'post_estimation')
+    entry = next(a for a in index['artifacts'] if a['artifact_id'] == artifact_id)
     path = run/entry['path']; payload = json.loads(path.read_text())
     if field == 'global_certification':
         payload['result']['anderson_rubin_95'][field] = value
@@ -131,7 +154,6 @@ def test_stale_foreign_or_uncertified_ar_cannot_open_the_completion_gate(product
 
 
 def test_report_refuses_a_result_from_a_different_source_before_export(products, tmp_path):
-    from shutil import copytree
     from tests.test_agent_completion import artifact
     from workbench.agent.workflow import execute_workflow, compile_workflow
     project, contract, _ = products
@@ -149,14 +171,18 @@ def test_report_refuses_a_result_from_a_different_source_before_export(products,
     assert not (copied/'runs'/contract['source']['run_id']/'reports/reject-foreign-report.html').exists()
 
 
-def test_report_cannot_cover_a_changed_diagnostic_even_if_current_ar_is_still_valid(products, tmp_path):
-    from shutil import copytree
+def test_report_cannot_cover_a_changed_diagnostic_even_if_current_ar_is_still_valid(products_with_ar, tmp_path):
     from workbench.agent.completion import evaluate
-    project, contract, evidence = products
+    from workbench.agent.workflow import execute_workflow
+
+    project, contract, evidence, artifact_id = products_with_ar
     copied = tmp_path/'project'; copytree(project, copied)
     run = copied/'runs'/contract['source']['run_id']
+    refs = {**evidence, 'diagnostics': [*evidence['diagnostics'], {'run_id': run.name, 'artifact_id': artifact_id}]}
+    state = execute_workflow(copied, ar_report_workflow(ar_workflow(copied, contract), refs))
+    assert state.status == 'completed', state.to_dict()
     index_path = run/'artifacts_index.json'; index = json.loads(index_path.read_text())
-    entry = next(a for a in index['artifacts'] if a['artifact_type'] == 'post_estimation')
+    entry = next(a for a in index['artifacts'] if a['artifact_id'] == artifact_id)
     report = next(a for a in index['artifacts'] if a['path'].endswith('report-existing-iv-results.html'))
     path = run/entry['path']; payload = json.loads(path.read_text())
     payload['result']['note'] = 'new diagnostic annotation after export'

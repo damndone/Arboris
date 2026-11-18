@@ -221,6 +221,7 @@ def test_broken_event_sink_drains_original_owned_turn_despite_repeated_cancellat
     import asyncio
     from dataclasses import replace
     from tests.test_agent_routes import _context_packet
+    from workbench.agent.events import AgentEventStream
     from workbench.agent.model import ModelStreamEvent
     from workbench.agent.tools import ToolDefinition
     from workbench.cli_agent import run_headless, continue_headless
@@ -228,12 +229,21 @@ def test_broken_event_sink_drains_original_owned_turn_despite_repeated_cancellat
 
     async def scenario():
         started, output_failed, aborted, release = (asyncio.Event() for _ in range(4))
+        pre_block_replayed = asyncio.Event()
         completed = []
         calls = []
         original_error = OSError('original broken output')
 
-        async def blocking_inspection(arguments, context):
+        async def enter_block():
+            # The CLI can replay all earlier events before the fake operation
+            # blocks. Publish a new event only once the fake is ready to abort.
+            event_stream.emit(session, 'fixture_pre_block', {})
+            await pre_block_replayed.wait()
             started.set()
+            event_stream.emit(session, 'fixture_blocked', {})
+
+        async def blocking_inspection(arguments, context):
+            await enter_block()
             try:
                 await release.wait()
             except asyncio.CancelledError:
@@ -250,7 +260,7 @@ def test_broken_event_sink_drains_original_owned_turn_despite_repeated_cancellat
             async def stream(self, request):
                 calls.append(request)
                 if blocked_at == 'provider':
-                    started.set()
+                    await enter_block()
                     await request.abort_event.wait()
                     aborted.set()
                     await release.wait()
@@ -270,8 +280,11 @@ def test_broken_event_sink_drains_original_owned_turn_despite_repeated_cancellat
         session = routes.create_agent_session(str(project), routes.AgentSessionCreateRequest(
             role='chain', chain_id='chain-a', run_id='run-a', context_packet=_context_packet(),
         ))['session_id']
+        event_stream = AgentEventStream(project / 'workbench')
         emitted = []
         def broken_sink(event):
+            if event['event_type'] == 'fixture_pre_block':
+                pre_block_replayed.set()
             if started.is_set():
                 output_failed.set()
                 # A second output attempt must not replace the first error.
@@ -288,6 +301,7 @@ def test_broken_event_sink_drains_original_owned_turn_despite_repeated_cancellat
         key = routes._active_turn_key(project, session)
         try:
             await asyncio.wait_for(output_failed.wait(), 2)
+            assert emitted[0]['event_type'] == 'fixture_blocked'
             await asyncio.wait_for(aborted.wait(), 2)
             owned = routes.turn_registry.tasks[key]
             core = routes.turn_registry.get(project, session)
@@ -311,7 +325,10 @@ def test_broken_event_sink_drains_original_owned_turn_despite_repeated_cancellat
             if blocked_at == 'tool':
                 assert completed == ['effect-bound']
         finally:
+            pre_block_replayed.set()
             release.set()
+            if not runner.done():
+                runner.cancel()
             await asyncio.gather(runner, return_exceptions=True)
             owned = routes.turn_registry.tasks.get(key)
             if owned is not None:
