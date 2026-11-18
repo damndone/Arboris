@@ -233,6 +233,28 @@
   "C1": {
    "status": "blocked",
    "blocked_reason": "backend-full: 404 failures under inherited C.UTF-8 locale; same-candidate host-gate with en_US.UTF-8 passed (14,085 backend tests)."
+  },
+  "C2": {
+   "status": "in_progress",
+   "notes": "Frozen 548 current private import occurrences. Verifying the committed rules and replay guard.",
+   "test_changes": [
+    {
+     "path": "tests/test_config_and_domain.py",
+     "reason": "Match the TCP probe stub to its three optional positional parameters without changing probe outcomes."
+    },
+    {
+     "path": "tests/test_default_path_speedups.py",
+     "reason": "Keep the rank instrumentation while matching the keyword-only check_cancel parameter."
+    },
+    {
+     "path": "tests/test_iv_wu_definition.py",
+     "reason": "Match the zero-argument self-check fixture while returning the current frame."
+    },
+    {
+     "path": "tests/test_workflow_capability_runtime.py",
+     "reason": "Match the keyword-only native_operation parameter while preserving the overflow scenario."
+    }
+   ]
   }
  }
 }

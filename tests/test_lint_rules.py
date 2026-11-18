@@ -94,3 +94,65 @@ def test_every_restricted_import_says_what_to_use_and_where_it_came_from():
     for boundary in lint_rules.RESTRICTED_IMPORTS:
         assert boundary.message.strip() and boundary.origin.strip()
         assert all(path.startswith(boundary.files) for path in boundary.allow)
+
+
+def test_monkeypatch_stub_signature_catches_the_old_pair_ranks_stub(tmp_path):
+    root = _fake_root(tmp_path, "")
+    (root / "backend/workbench/native_math.py").write_text(
+        "def _pair_ranks(a, b, keys, cache, check_cancel): pass\n"
+    )
+    tests = root / "tests"
+    tests.mkdir()
+    (tests / "test_default_path_speedups.py").write_text(
+        "from workbench import native_math\n"
+        "def test_stats(monkeypatch):\n"
+        "    def corrected(a, b, keys, cache, check_cancel): pass\n"
+        "    monkeypatch.setattr(native_math, '_pair_ranks', corrected)\n"
+        "    monkeypatch.setattr(native_math, '_pair_ranks', lambda *args: None)\n"
+        "    monkeypatch.setattr(native_math, '_pair_ranks', lambda matrix, keys, cache, check_cancel: None)\n"
+        "    def stale(matrix, keys, cache, check_cancel): pass\n"
+        "    monkeypatch.setattr(native_math, '_pair_ranks', stale)\n"
+    )
+
+    rule = next((item for item in lint_rules.RULES if item.rule_id == "monkeypatch-stub-signature"), None)
+    assert rule is not None
+    found = list(rule.check(root))
+    assert [violation.line for violation in found] == [6, 8]
+    assert all("workbench.native_math._pair_ranks" in violation.message for violation in found)
+
+
+def test_private_cross_package_import_only_allows_the_frozen_occurrence(tmp_path):
+    root = _fake_root(tmp_path, "")
+    caller = root / "backend/workbench/http/caller.py"
+    caller.parent.mkdir()
+    caller.write_text(
+        "from workbench.repository.run_repository import _read_manifest\n"
+        "from ..repository.run_repository import _read_manifest as _again\n"
+        "from ..repository.run_repository import read_manifest\n"
+        "from .internal import _helper\n"
+    )
+    baseline = root / "scripts/lint_baselines/private_imports.json"
+    baseline.parent.mkdir(parents=True)
+    baseline.write_text(
+        '{"backend/workbench/http/caller.py": {"workbench.repository.run_repository._read_manifest": 1}}\n'
+    )
+
+    rule = next((item for item in lint_rules.RULES if item.rule_id == "private-cross-package-imports"), None)
+    assert rule is not None
+    [violation] = rule.check(root)
+    assert violation.line == 2
+    assert "export a public name from workbench.repository.run_repository" in violation.message
+
+
+def test_agents_md_pin_flags_a_policy_edit(tmp_path):
+    target = tmp_path / "AGENTS.md"
+    target.write_bytes((lint_rules.ROOT / "AGENTS.md").read_bytes())
+
+    rule = next((item for item in lint_rules.RULES if item.rule_id == "agents-md-pinned"), None)
+    assert rule is not None
+    assert list(rule.check(tmp_path)) == []
+    with target.open("ab") as stream:
+        stream.write(b"\nAnother rule\n")
+    [violation] = rule.check(tmp_path)
+    assert violation.path == "AGENTS.md"
+    assert "user approval" in violation.message

@@ -232,7 +232,7 @@ def test_each_whole_column_is_ranked_once(monkeypatch):
     widths = []
     original = native_math.average_ranks
     monkeypatch.setattr(native_math, 'average_ranks',
-                        lambda matrix, check_cancel=None: widths.append(matrix.shape[1]) or original(matrix, check_cancel=check_cancel))
+                        lambda matrix, *, check_cancel=None: widths.append(matrix.shape[1]) or original(matrix, check_cancel=check_cancel))
     frame = _statistics_frame(500, 1)[['wage', 'hours', 'spread', 'education', 'gappy']]
     statistical_tests._build_core_results(frame, list(frame.columns), [], [], [])
     # Four whole columns are ranked once each; the pairs with the gappy column drop rows.

@@ -8,9 +8,14 @@ catch gets a regression test instead. Run: `.venv/bin/python scripts/lint_rules.
 from __future__ import annotations
 
 import ast
+import hashlib
+import json
+import subprocess
 import sys
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -224,6 +229,14 @@ def _module_name(path: Path, root: Path) -> str:
     return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
+def _import_from_module(node: ast.ImportFrom, package: str) -> str:
+    if not node.level:
+        return node.module or ""
+    parts = package.split(".")
+    base = parts[:len(parts) - (node.level - 1)]
+    return ".".join(base + ([node.module] if node.module else []))
+
+
 def _imported_modules(tree: ast.AST, module: str, is_package: bool) -> Iterator[tuple[int, str]]:
     package = module if is_package else module.rpartition(".")[0]
     for node in ast.walk(tree):
@@ -231,12 +244,7 @@ def _imported_modules(tree: ast.AST, module: str, is_package: bool) -> Iterator[
             for alias in node.names:
                 yield node.lineno, alias.name
         elif isinstance(node, ast.ImportFrom):
-            if node.level:
-                base = package.split(".")
-                base = base[:len(base) - (node.level - 1)]
-                source = ".".join(base + ([node.module] if node.module else []))
-            else:
-                source = node.module or ""
+            source = _import_from_module(node, package)
             yield node.lineno, source
             for alias in node.names:
                 yield node.lineno, f"{source}.{alias.name}"
@@ -255,6 +263,138 @@ def imports_respect_layer_boundaries(root: Path) -> Iterator[Violation]:
                     seen.add(line)
                     yield Violation("restricted-imports", relative, line,
                                     f"{boundary.module} is not imported here: {boundary.message}")
+
+
+def _scope_nodes(scope: ast.AST) -> Iterator[ast.AST]:
+    for node in ast.iter_child_nodes(scope):
+        yield node
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            yield from _scope_nodes(node)
+
+
+def _dotted_name(node: ast.AST) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute) and (base := _dotted_name(node.value)):
+        return f"{base}.{node.attr}"
+    return ""
+
+
+def _monkeypatch_stubs(scope, inherited_imports, inherited_stubs):
+    nodes = list(_scope_nodes(scope))
+    imports = inherited_imports.copy()
+    stubs = inherited_stubs.copy()
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                top = alias.name.split(".", 1)[0]
+                imports[alias.asname or top] = alias.name if alias.asname else top
+        elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+            for alias in node.names:
+                imports[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            stubs[node.name] = node.args
+
+    for node in nodes:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            yield from _monkeypatch_stubs(node, imports, stubs)
+        if not isinstance(node, ast.Call) or len(node.args) != 3 or _dotted_name(node.func) != "monkeypatch.setattr":
+            continue
+        owner, attribute, replacement = node.args
+        if not isinstance(attribute, ast.Constant) or not isinstance(attribute.value, str):
+            continue
+        alias, _, rest = _dotted_name(owner).partition(".")
+        module = ".".join(part for part in (imports.get(alias, ""), rest) if part)
+        if not module.startswith("workbench."):
+            continue
+        stub = replacement.args if isinstance(replacement, ast.Lambda) else stubs.get(_dotted_name(replacement))
+        if stub is not None:
+            yield node.lineno, module, attribute.value, stub
+
+
+def _positional_count(args: ast.arguments) -> int:
+    return len(args.posonlyargs) + len(args.args)
+
+
+def monkeypatch_stub_signatures_match(root: Path) -> Iterator[Violation]:
+    @cache
+    def functions(module: str) -> dict[str, ast.arguments]:
+        base = root / "backend" / Path(*module.split("."))
+        for path in (base.with_suffix(".py"), base / "__init__.py"):
+            if path.is_file():
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+                return {node.name: node.args for node in _scope_nodes(tree)
+                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        return {}
+
+    for path in sorted((root / "tests").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for line, module, name, stub in _monkeypatch_stubs(tree, {}, {}):
+            target = functions(module).get(name)
+            if target is None or stub.vararg is not None or target.vararg is not None:
+                continue
+            actual, expected = _positional_count(stub), _positional_count(target)
+            if actual != expected:
+                yield Violation("monkeypatch-stub-signature", _relative(path, root), line,
+                                f"match the signature of {module}.{name}: the replacement has {actual} "
+                                f"positional parameters, but the function declares {expected}")
+
+
+_PRIVATE_IMPORT_BASELINE = "scripts/lint_baselines/private_imports.json"
+
+
+def _private_import_occurrences(root: Path) -> Iterator[tuple[str, int, str, str]]:
+    for path in sorted((root / "backend/workbench").rglob("*.py")):
+        module = _module_name(path, root)
+        source_layer = module.split(".")[1:2]
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for line, qualified in _imported_modules(tree, module, path.name == "__init__.py"):
+            imported_from, _, name = qualified.rpartition(".")
+            if (qualified.startswith("workbench.") and qualified.split(".")[1:2] != source_layer
+                    and name.startswith("_") and not name.startswith("__")):
+                yield _relative(path, root), line, qualified, imported_from
+
+
+def _private_import_baseline_increases(root: Path, baseline: dict) -> Iterator[str]:
+    if not (root / ".git").exists():
+        return
+    commits = subprocess.check_output(
+        ["git", "log", "-2", "--format=%H", "--", _PRIVATE_IMPORT_BASELINE], cwd=root, text=True,
+    ).split()
+    for commit in commits:
+        previous = json.loads(subprocess.check_output(
+            ["git", "show", f"{commit}:{_PRIVATE_IMPORT_BASELINE}"], cwd=root, text=True,
+        ))
+        for path, imports in baseline.items():
+            for name, count in imports.items():
+                if count > previous.get(path, {}).get(name, 0):
+                    yield f"{path} imports {name}"
+
+
+def private_cross_package_imports_stay_in_baseline(root: Path) -> Iterator[Violation]:
+    path = root / _PRIVATE_IMPORT_BASELINE
+    baseline = json.loads(path.read_text(encoding="utf-8"))
+    for entry in sorted(set(_private_import_baseline_increases(root, baseline))):
+        yield Violation("private-cross-package-imports", _PRIVATE_IMPORT_BASELINE, 1,
+                        f"the baseline can only shrink ({entry}); export and use a public name")
+    seen: Counter[tuple[str, str]] = Counter()
+    for caller, line, qualified, module in _private_import_occurrences(root):
+        key = (caller, qualified)
+        seen[key] += 1
+        if seen[key] > baseline.get(caller, {}).get(qualified, 0):
+            yield Violation("private-cross-package-imports", caller, line,
+                            f"{qualified} is private; export a public name from {module} and import it")
+
+
+_AGENTS_MD_SHA256 = "971efa74629430dadad299f59778f0e5fbd995382dea2911b3a3eb7aca366d13"
+
+
+def agents_md_is_pinned(root: Path) -> Iterator[Violation]:
+    path = root / "AGENTS.md"
+    if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != _AGENTS_MD_SHA256:
+        yield Violation("agents-md-pinned", "AGENTS.md", 1,
+                        "encode lessons as lint rules or tests; AGENTS.md changes require user approval "
+                        "and an update to the pinned hash")
 
 
 RULES: tuple[Rule, ...] = (
@@ -283,6 +423,15 @@ RULES: tuple[Rule, ...] = (
     Rule("restricted-imports",
          "2026-11-17: cross-layer imports, one table entry per boundary (RESTRICTED_IMPORTS), each with its origin",
          imports_respect_layer_boundaries),
+    Rule("monkeypatch-stub-signature",
+         "9516c643 changed native_math._pair_ranks(matrix, ...) to (a, b, ...); the stale statistics stub raised TypeError",
+         monkeypatch_stub_signatures_match),
+    Rule("private-cross-package-imports",
+         "2026-11-17 structure audit: http imported repository.run_repository._read_manifest across packages",
+         private_cross_package_imports_stay_in_baseline),
+    Rule("agents-md-pinned",
+         "2026-11-17 user instruction: encode lessons as executable checks, with explicit approval for AGENTS.md changes",
+         agents_md_is_pinned),
 )
 
 

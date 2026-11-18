@@ -17,6 +17,7 @@ objective names (baseline, two mid-term rounds, final).
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import re
@@ -89,6 +90,66 @@ def _taped_replies(round_folder: Path, task_name: str) -> Path:
     return found[0].with_suffix("") if found[0].suffix == ".gz" else found[0]
 
 
+def _round_wrote_project_deny_policy(round_folder: Path) -> bool:
+    launcher = round_folder / "run.py"
+    try:
+        tree = ast.parse(launcher.read_text(encoding="utf-8"), filename=str(launcher))
+    except FileNotFoundError:
+        return False
+
+    nodes = list(ast.walk(tree))
+    assignments = [(target.id, node.value) for node in nodes if isinstance(node, ast.Assign)
+                   for target in node.targets if isinstance(target, ast.Name)]
+
+    def mentions_permissions_file(node: ast.AST) -> bool:
+        return any(isinstance(part, ast.Constant) and isinstance(part.value, str)
+                   and part.value.rsplit("/", 1)[-1] == "agent-permissions.json" for part in ast.walk(node))
+
+    paths = {name for name, value in assignments if mentions_permissions_file(value)}
+
+    def is_permission_path(node: ast.AST) -> bool:
+        return (isinstance(node, ast.Name) and node.id in paths) or mentions_permissions_file(node)
+
+    def has_deny_rules(node: ast.AST) -> bool:
+        return isinstance(node, ast.Dict) and any(
+            isinstance(key, ast.Constant) and key.value == "deny"
+            and isinstance(value, (ast.List, ast.Tuple)) and value.elts
+            for key, value in zip(node.keys, node.values, strict=True)
+        )
+
+    policies = {name for name, value in assignments if has_deny_rules(value)}
+
+    def serializes_deny(node: ast.AST, method: str) -> bool:
+        if not (isinstance(node, ast.Call) and node.args and isinstance(node.func, ast.Attribute)
+                and node.func.attr == method and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "json"):
+            return False
+        payload = node.args[0]
+        return has_deny_rules(payload) or (isinstance(payload, ast.Name) and payload.id in policies)
+
+    for node in nodes:
+        if (isinstance(node, ast.Call) and node.args and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "write_text" and is_permission_path(node.func.value)
+                and serializes_deny(node.args[0], "dumps")):
+            return True
+        if not isinstance(node, ast.With):
+            continue
+        for item in node.items:
+            opened = item.context_expr
+            handle = item.optional_vars
+            if not (isinstance(handle, ast.Name) and isinstance(opened, ast.Call) and opened.args
+                    and isinstance(opened.func, ast.Attribute) and opened.func.attr == "open"
+                    and is_permission_path(opened.func.value) and isinstance(opened.args[0], ast.Constant)
+                    and opened.args[0].value in {"w", "x", "a"}):
+                continue
+            for statement in node.body:
+                for call in ast.walk(statement):
+                    if (serializes_deny(call, "dump") and len(call.args) >= 2
+                            and isinstance(call.args[1], ast.Name) and call.args[1].id == handle.id):
+                        return True
+    return False
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, required=True)
@@ -146,6 +207,13 @@ def main() -> int:
                         help="replay the answered model replies taped in this earlier round folder, task by task: "
                              "the current code judges the same calls, with no provider request")
     args = parser.parse_args()
+    if args.replay_round is not None and not args.project_deny_policy:
+        try:
+            needs_deny_policy = _round_wrote_project_deny_policy(args.replay_round)
+        except (OSError, SyntaxError, UnicodeError) as exc:
+            parser.error(f"cannot inspect the replay round's run.py: {exc}")
+        if needs_deny_policy:
+            parser.error("the replay round used a project deny policy; add --project-deny-policy")
     formal = None
     if args.check_m5_dev_admission or args.m5_dev_approval_receipt is not None:
         from agent_eval import m5_dev_admission as admission

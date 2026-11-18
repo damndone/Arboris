@@ -56,7 +56,7 @@ def test_real_fast_selfcheck_uses_the_same_full_instrument_definition(monkeypatc
     try:
         for shift in (0,3):
             frame=base.copy();frame['z1']+=shift*(1+frame.w)
-            monkeypatch.setattr(iv,'_self_check_fixture',lambda frame=frame: frame)
+            monkeypatch.setattr(iv,'_self_check_fixture',lambda: frame)
             iv._self_check.cache_clear()
             assert iv._self_check() is None
         for mine,reference in observed:
