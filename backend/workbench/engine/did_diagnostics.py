@@ -25,6 +25,14 @@ def _att_from_fitted(fitted) -> dict:
             "ci": [float(ci.iloc[0]), float(ci.iloc[1])], "spec": "twfe"}
 
 
+def prepare_did_att(fitted: Any) -> dict[str, Any] | ValueError:
+    """Capture the ATT or its diagnostic error without retaining the fit."""
+    try:
+        return _att_from_fitted(fitted)
+    except Exception as exc:  # noqa: BLE001 - diagnostics publish the error message
+        return ValueError(str(exc))
+
+
 def _parallel_trends(event_study: dict) -> dict:
     """Joint Wald test that every pre-period (lead) coefficient is zero.
 
@@ -68,7 +76,9 @@ def _parallel_trends(event_study: dict) -> dict:
 
 
 def build_did_diagnostics(fitted: Any, norm: NormalizedDID, frame, *,
-                          covariance: str = "clustered", cluster_col: str | None = None) -> dict:
+                          covariance: str = "clustered", cluster_col: str | None = None,
+                          prepared_att: dict[str, Any] | ValueError | None = None) -> dict:
+    """Build DID diagnostics using the fitted ATT or its prepared summary."""
     # The event study is unidentified for a single treatment cohort (event-time
     # indicators collinear with the time fixed effects). Skip it gracefully — the
     # ATT is still valid — exactly as Bacon is skipped on an unbalanced panel.
@@ -91,7 +101,9 @@ def build_did_diagnostics(fitted: Any, norm: NormalizedDID, frame, *,
         es = {"applicable": False, "message": str(exc), "event_time": [],
               "coef": [], "se": [], "ci_lower": [], "ci_upper": [], "ref_period": -1}
 
-    att = _att_from_fitted(fitted)
+    if isinstance(prepared_att, ValueError):
+        raise prepared_att
+    att = _att_from_fitted(fitted) if prepared_att is None else prepared_att.copy()
     att["covariance"] = covariance
     pt = _parallel_trends(es)
 

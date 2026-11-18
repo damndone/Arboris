@@ -326,40 +326,49 @@ class DiagnosticsStage:
                     diagnostics={'iv': iv_diag}, diagnostic_artifact_ids=['iv_diagnostics'])
 
         if model_type == "did":
-            from ..did_diagnostics import build_did_diagnostics
+            from ..did_diagnostics import build_did_diagnostics, prepare_did_att
+
             did_fitted = fitted_models.get("did_1")
             norm = ctx.artifacts.get("_did_normalized")
             if did_fitted is not None and norm is not None:
-                # Diagnostics are supplementary: did_1 is already fit + written.
-                # A failure here must NOT fail the run — degrade to an
-                # "unavailable" artifact and continue.
-                try:
-                    covariance, cluster = ctx.artifacts.get("_panel_covariance") or ("clustered", None)
-                    did_diag = build_did_diagnostics(
-                        did_fitted, norm, norm.frame, covariance=covariance, cluster_col=cluster,
-                    )
-                except Exception as exc:  # noqa: BLE001 - any failure degrades
-                    did_diag = {"available": False, "error": str(exc)}
-                # v1.6.6 V: capture the TWFE event study for the event-study
-                # figure. {event_time, coef, se} — the shape create_figures wants.
-                if isinstance(did_diag, dict):
-                    did_event_study = did_diag.get("event_study")
-                did_diag_path = run_root / "did_diagnostics.json"
-                write_json(did_diag_path, did_diag)
-                register_artifact(
-                    run_root,
-                    "did_diagnostics",
-                    did_diag_path,
-                    "model_diagnostic",
-                    "econometrics",
-                    model_input_ids,
-                )
                 from ..panel_diagnostics import panel_evidence
+
+                covariance, cluster = ctx.artifacts.get("_panel_covariance") or ("clustered", None)
+                # Finish the consumers of the ATT fit before allocating the event-study fit.
+                del fitted_models["did_1"]
+                del fitted  # The diagnostics loop retains its last fit in a local.
+                prepared_att = prepare_did_att(did_fitted)
+                primary = dict(model_results)["did_1"]
+                try:
+                    panel, positions, definition = panel_evidence(
+                        did_fitted, primary, norm.frame, y=norm.y, x=["_did_D", *normalized_x],
+                        entity=norm.entity, time=norm.time, cluster=cluster,
+                    )
+                    panel.pop("residuals", None)  # Completion publishes the summary only.
+                finally:
+                    del did_fitted
+                    # Preserve the supplementary artifact even if panel evidence fails.
+                    try:
+                        did_diag = build_did_diagnostics(
+                            None, norm, norm.frame, covariance=covariance, cluster_col=cluster,
+                            prepared_att=prepared_att,
+                        )
+                    except Exception as exc:  # noqa: BLE001 - did_1 already exists
+                        did_diag = {"available": False, "error": str(exc)}
+                    if isinstance(did_diag, dict):
+                        did_event_study = did_diag.get("event_study")
+                    did_diag_path = run_root / "did_diagnostics.json"
+                    write_json(did_diag_path, did_diag)
+                    register_artifact(
+                        run_root,
+                        "did_diagnostics",
+                        did_diag_path,
+                        "model_diagnostic",
+                        "econometrics",
+                        model_input_ids,
+                    )
                 from ..completion_evidence import publish_completion_evidence
 
-                primary = dict(model_results)['did_1']
-                panel, positions, definition = panel_evidence(did_fitted, primary, norm.frame,
-                    y=norm.y, x=['_did_D', *normalized_x], entity=norm.entity, time=norm.time, cluster=cluster)
                 publish_completion_evidence(ctx, env, primary, point_definition=definition,
                     retained_positions=positions, diagnostics={'panel': panel, 'did': did_diag},
                     diagnostic_artifact_ids=['did_diagnostics'])

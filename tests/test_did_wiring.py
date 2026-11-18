@@ -1,4 +1,5 @@
 import pandas as pd
+import pytest
 
 
 def test_did_handler_registered():
@@ -260,3 +261,64 @@ def test_did_primary_direct_design_matches_formula_with_cluster_drops(tmp_path, 
     formula_cleaned = pd.read_parquet(formula_root / "processed" / "cleaned_dataset.parquet")
     assert "_did_D" not in direct_cleaned.columns
     pd.testing.assert_frame_equal(direct_cleaned, formula_cleaned)
+
+
+def test_did_releases_primary_fit_before_event_study(tmp_path, monkeypatch):
+    from weakref import ref
+
+    from workbench import orchestrator
+    from workbench.artifacts import read_json
+    from workbench.engine import did_diagnostics
+
+    run_did = orchestrator.run_did
+    run_event_study = did_diagnostics.run_event_study
+    fit_references = []
+    lifetimes_at_event_study = []
+
+    def observe_primary_fit(frame, **kwargs):
+        primary, fitted = run_did(frame, **kwargs)
+        fit_references.extend((ref(fitted), ref(fitted.model)))
+        return primary, fitted
+
+    def observe_event_study(frame, **kwargs):
+        lifetimes_at_event_study.append(tuple(reference() is not None for reference in fit_references))
+        return run_event_study(frame, **kwargs)
+
+    monkeypatch.setattr(orchestrator, "run_did", observe_primary_fit)
+    monkeypatch.setattr(did_diagnostics, "run_event_study", observe_event_study)
+    src = _staggered_csv(tmp_path)
+    project = create_project(tmp_path, "demo")
+    result = _rw(project.root, [src], mode="auto", y="y", x=[], model_type="did",
+                 entity_col="id", time_col="year", did_mode="cohort",
+                 did_cohort_col="first_treat")
+
+    assert result["status"] == "completed"
+    assert lifetimes_at_event_study == [(False, False)]
+    run_root = project.root / "runs" / result["run_id"]
+    diagnostic = read_json(run_root / "did_diagnostics.json")
+    completion = read_json(run_root / "model_results" / "did_1.completion.json")
+    figure_plan = read_json(run_root / "figures" / "plan.json")
+    assert diagnostic["event_study"]["applicable"] is True
+    assert completion["diagnostics"]["did"] == diagnostic
+    assert figure_plan["options"]["did_event_study"] == diagnostic["event_study"]
+
+
+def test_did_keeps_supplementary_diagnostics_if_panel_evidence_fails(tmp_path, monkeypatch):
+    from workbench.artifacts import read_json
+    from workbench.engine import panel_diagnostics
+
+    error = RuntimeError("panel evidence failed after the fit")
+
+    def fail_panel_evidence(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(panel_diagnostics, "panel_evidence", fail_panel_evidence)
+    src = _staggered_csv(tmp_path)
+    project = create_project(tmp_path, "demo")
+    with pytest.raises(RuntimeError) as failure:
+        _rw(project.root, [src], mode="auto", y="y", x=[], model_type="did", entity_col="id",
+            time_col="year", did_mode="cohort", did_cohort_col="first_treat")
+    assert failure.value is error
+    run_root, = (project.root / "runs").iterdir()
+    assert read_json(run_root / "run_manifest.json")["status"] == "failed"
+    assert read_json(run_root / "did_diagnostics.json")["event_study"]["applicable"] is True
