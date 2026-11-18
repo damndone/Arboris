@@ -108,7 +108,7 @@ export function OperationsPanel({
       setSteps([]);
       setSelectedKey("");
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // Deliberately partial dependency list.
   }, [choices]);
 
   useEffect(() => {
@@ -123,7 +123,7 @@ export function OperationsPanel({
     return () => {
       live = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // Deliberately partial dependency list.
   }, [projectRoot, targetKey, selectedKey === null]);
 
   const chooseTarget = (key: string) => {

@@ -79,7 +79,6 @@ export function normalizeTrust(t: unknown): Trust {
   const key = String(t);
   if (!UNKNOWN_TRUST_WARNED.has(key)) {
     UNKNOWN_TRUST_WARNED.add(key);
-    // eslint-disable-next-line no-console
     console.warn(
       `[graphAdapter] unrecognised trust value ${JSON.stringify(t)}; falling back to "review"`,
     );

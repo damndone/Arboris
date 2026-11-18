@@ -158,7 +158,7 @@ function AppShell() {
     if (fromUrl && fromUrl !== projectRoot) {
       setProjectRootState(fromUrl);
     }
-  }, [searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [searchParams]); // deliberately partial dependency list
 
   // v1.6.8: on /p/:slug/graph the slug IS the project identity — sync it
   // into shell state (and localStorage) so the topbar and other consumers
@@ -179,7 +179,7 @@ function AppShell() {
     } catch {
       // malformed slug — ProjectGraphRoute redirects to the launcher
     }
-  }, [location.pathname]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [location.pathname]); // deliberately partial dependency list
 
   // An error about the project just left (e.g. "Project not found") does
   // not belong on the launcher, which is where the user goes to fix it.

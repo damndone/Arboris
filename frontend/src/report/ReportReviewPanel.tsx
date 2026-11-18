@@ -58,7 +58,7 @@ export function ReportReviewPanel({
   useEffect(() => {
     setRestoreError(null);
     if (selected?.kind === "generated" && selected.record.id !== current?.id) workspace.openReport(selected.record);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- only a new choice opens a record
+    // Deliberately partial dependency list: only a new choice opens a record
   }, [selected?.key]);
   const restore = async () => {
     if (!selected || !workspace.projectRoot || !workspace.activeRunId) return;

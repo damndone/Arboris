@@ -247,6 +247,10 @@ run_frontend_typecheck() {
   ( cd frontend && npx tsc --noEmit )
 }
 
+run_frontend_lint() {
+  ( cd frontend && npx eslint . --max-warnings 0 )
+}
+
 run_diff_check() {
   git diff --check
   git diff --cached --check
@@ -400,6 +404,7 @@ run_quick() {
   if [ "$has_frontend" -eq 1 ]; then
     run_stage "QUICK frontend tests" run_frontend_tests
     run_stage "QUICK frontend typecheck" run_frontend_typecheck
+    run_stage "QUICK frontend lint (eslint)" run_frontend_lint
   fi
 
   if [ "$has_gate_script" -eq 1 ]; then
@@ -442,6 +447,7 @@ else
   run_stage "GOLDEN / invariants / snapshot (0-drift)" run_golden
   run_stage "FRONTEND tests (vitest)" run_frontend_tests
   run_stage "FRONTEND typecheck (tsc --noEmit)" run_frontend_typecheck
+  run_stage "FRONTEND lint (eslint --max-warnings 0)" run_frontend_lint
 fi
 
 if [ "$fail" -ne 0 ]; then

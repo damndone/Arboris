@@ -601,7 +601,7 @@ export function DataColumnCastSection({ node }: { node: GraphViewNode }) {
       cancelled = true;
     };
     // provenance is derived from node.raw; keying on childNodeId covers node switches.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // Deliberately partial dependency list.
   }, [projectRoot, childNodeId, provenance !== null]);
 
   useEffect(() => {

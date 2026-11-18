@@ -11,6 +11,10 @@ person receiving the handoff fills only the top-level ``progress`` object. This 
   failed, or was recorded on a commit that code changes have since superseded;
 - the working tree has uncommitted changes.
 
+Someone else working in the same branch meanwhile marks a commit ``(outside-handoff)`` in its subject.
+It is listed in the report, and it fails when it touches a forbidden path, the ledger, or any path a
+task allows: two writers never share a file.
+
 Evidence logs are written by this script, so the exit code in them is the command's own (a
 ``cmd | tail`` pipeline reports tail's):
 
@@ -138,12 +142,19 @@ def check(ledger_path: Path, *, partial: bool, run: bool, root: Path = ROOT) -> 
     declared = {(task_id, change.get("path")) for task_id, entry in progress.items()
                 for change in entry.get("test_changes", []) if change.get("reason", "").strip()}
     commits_by_task: dict[str, set[str]] = {task_id: set() for task_id in tasks}
+    task_paths = [pattern for task in tasks.values() for pattern in task.get("allowed_paths", [])]
     for commit in git("rev-list", "--reverse", f"{base}..HEAD", root=root).split():
         subject = git("show", "-s", "--format=%s", commit, root=root).strip()
         files = git("show", "--format=", "--name-only", commit, root=root).split()
         named = [task_id.strip() for group in tag.findall(subject) for task_id in group.split(",")]
         named = [task_id for task_id in named if task_id in tasks]
         short = commit[:8]
+        if "(outside-handoff)" in subject:
+            report.append(f"outside the handoff: {short} {subject[:70]}")
+            for path in files:
+                if path == relative or _matches(path, forbidden) or _matches(path, task_paths):
+                    problems.append(f"{short} (outside-handoff): {path} belongs to the handoff or is forbidden")
+            continue
         if not named:
             if files and all(_matches(path, always) for path in files):
                 continue

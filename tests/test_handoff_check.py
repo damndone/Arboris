@@ -142,3 +142,15 @@ def test_the_cli_records_the_command_exit_code_not_a_pipeline_tail(repo, monkeyp
     code = handoff_check.record_log(repo / LEDGER, "C1", "suite", ["sh", "-c", "echo 1 failed; exit 1"], root=repo)
     text = (repo / "local/handoff/h1/C1/suite.log").read_text()
     assert code == 1 and text.rstrip().endswith("exit=1") and text.startswith("commit=")
+
+
+def test_outside_commits_are_listed_and_may_not_share_a_task_file(repo):
+    commit(repo, "chore: unrelated tooling (outside-handoff)", {"tools/x.sh": "echo\n"})
+    problems, report = handoff_check.check(repo / LEDGER, root=repo, partial=True, run=True)
+    assert problems == [] and any("outside the handoff" in line for line in report)
+
+    commit(repo, "fix: same file as C1 (outside-handoff)", {"src/a.py": "x = 3\n"})
+    commit(repo, "docs: lesson (outside-handoff)", {"AGENTS.md": "lesson\n"})
+    problems = check(repo)
+    assert any("src/a.py belongs to the handoff or is forbidden" in p for p in problems)
+    assert any("AGENTS.md belongs to the handoff or is forbidden" in p for p in problems)

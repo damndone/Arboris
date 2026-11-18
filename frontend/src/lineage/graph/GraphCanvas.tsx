@@ -515,7 +515,7 @@ export function GraphCanvas({
       rfEdges: uniqEdges,
       memberToGroup,
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // Deliberately partial dependency list.
   }, [visibleNodes, visibleEdges, expandedGroups, rankdir, layoutVersion]);
 
   // Keep live positions through selection changes and the switch to Manual.

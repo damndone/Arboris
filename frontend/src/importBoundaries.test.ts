@@ -1,108 +1,63 @@
 // @vitest-environment node
 /**
- * Cross-layer import boundaries, written in the shape of ESLint's `no-restricted-imports`
- * (`files`, `ignores`, `patterns: [{ group, message }]`) so the table moves into an ESLint
- * config unchanged once ESLint is a dependency. The message is the fix: it names the public
- * interface to import instead. Add one entry per boundary a defect crossed, with its origin.
+ * The cross-layer import boundaries in eslint.config.js (RESTRICTED_IMPORTS) hold, and each one
+ * catches every import form with a message that names the public interface to use instead.
+ * `npm run lint` and the gate run the same configuration over the whole tree.
  */
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
-import ts from "typescript";
-import { expect, test } from "vitest";
+import path from "node:path";
+import { ESLint } from "eslint";
+import { describe, expect, test } from "vitest";
 
-interface Boundary {
-  origin: string;
-  files: string[];
-  ignores: string[];
-  patterns: { group: string[]; message: string }[];
+const FRONTEND = path.resolve(__dirname, "..");
+const eslint = new ESLint({ cwd: FRONTEND });
+
+async function lint(filePath: string, text: string): Promise<string[]> {
+  const [result] = await eslint.lintText(text, { filePath: path.join(FRONTEND, filePath) });
+  return result.messages.map((message) => `${message.ruleId ?? "eslint"}: ${message.message}`);
 }
 
-export const RESTRICTED_IMPORTS: Boundary[] = [
-  {
-    origin: "V1812-OPENAPI-TYPES: 66 hand-written response types drifted from the server; every client type now comes from the generated schema through apiTypes",
-    files: ["src/**"],
-    ignores: ["src/apiTypes.ts", "src/generated/**", "src/**/*.test.ts", "src/**/*.test.tsx"],
-    patterns: [{
-      group: ["**/generated/api-schema"],
-      message: "Import Schema / ResponseOf from src/apiTypes.ts (or a named alias exported there); only apiTypes.ts reads the generated OpenAPI schema.",
-    }],
-  },
-];
+test("the source tree has no lint errors or warnings", async () => {
+  const results = await eslint.lintFiles(["src"]);
+  const found = results.flatMap((result) => result.messages.map((message) =>
+    `${path.relative(FRONTEND, result.filePath)}:${message.line}: ${message.message}`));
+  expect(found).toEqual([]);
+}, 60_000);
 
-function glob(pattern: string): RegExp {
-  const body = pattern.split("**/").map((part) =>
-    part.split("**").map((piece) => piece.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*")).join(".*"),
-  ).join("(?:.*/)?");
-  return new RegExp(`^${body}$`);
-}
+describe("generated/api-schema stays behind src/apiTypes.ts", () => {
+  test.each([
+    ["static type import", "src/report/A.tsx", 'import type { components } from "../generated/api-schema";\n'],
+    ["value import", "src/report/B.ts", 'import { paths } from "../generated/api-schema";\n'],
+    ["re-export", "src/report/C.ts", 'export type { paths } from "../generated/api-schema";\n'],
+    ["star re-export", "src/report/D.ts", 'export * from "../generated/api-schema";\n'],
+    ["dynamic import", "src/report/E.ts", 'export const load = () => import("../generated/api-schema");\n'],
+    ["type query", "src/report/F.ts", 'export type P = import("../generated/api-schema").paths;\n'],
+  ])("a %s is flagged and the message says what to use", async (_form, filePath, text) => {
+    const messages = await lint(filePath, text);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toContain("src/apiTypes.ts");
+  });
 
-function walk(dir: string, out: string[] = []): string[] {
-  for (const name of readdirSync(dir)) {
-    const path = join(dir, name);
-    if (statSync(path).isDirectory()) walk(path, out);
-    else if (/\.tsx?$/.test(name)) out.push(path);
-  }
-  return out;
-}
+  test("apiTypes.ts itself, tests and look-alike names are not flagged", async () => {
+    expect(await lint("src/apiTypes.ts", 'import type { components } from "./generated/api-schema";\n')).toEqual([]);
+    expect(await lint("src/report/A.test.ts", 'import type { components } from "../generated/api-schema";\n')).toEqual([]);
+    expect(await lint("src/report/A.ts", 'export const load = () => import("../generated/api-schema-v2");\n')).toEqual([]);
+  });
 
-export function importSpecifiers(path: string, text: string): { line: number; specifier: string }[] {
-  const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
-  const found: { line: number; specifier: string }[] = [];
-  const add = (node: ts.Node, literal: ts.Expression | undefined) => {
-    if (literal && ts.isStringLiteralLike(literal)) {
-      found.push({ line: source.getLineAndCharacterOfPosition(node.getStart()).line + 1, specifier: literal.text });
-    }
-  };
-  const visit = (node: ts.Node) => {
-    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) add(node, node.moduleSpecifier);
-    else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) add(node, node.arguments[0]);
-    else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) add(node, node.argument.literal);
-    ts.forEachChild(node, visit);
-  };
-  visit(source);
-  return found;
-}
-
-export function violations(boundaries: Boundary[], files: { path: string; text: string }[]): string[] {
-  const out: string[] = [];
-  for (const boundary of boundaries) {
-    const included = boundary.files.map(glob);
-    const ignored = boundary.ignores.map(glob);
-    for (const { path, text } of files) {
-      if (!included.some((re) => re.test(path)) || ignored.some((re) => re.test(path))) continue;
-      for (const { line, specifier } of importSpecifiers(path, text)) {
-        for (const { group, message } of boundary.patterns) {
-          if (group.map(glob).some((re) => re.test(specifier))) out.push(`${path}:${line}: "${specifier}" — ${message}`);
-        }
-      }
-    }
-  }
-  return out;
-}
-
-test("no source file crosses a restricted import boundary", () => {
-  const files = walk("src").map((path) => ({ path, text: readFileSync(path, "utf8") }));
-  expect(violations(RESTRICTED_IMPORTS, files)).toEqual([]);
+  test("an inline disable comment does not waive a boundary", async () => {
+    const messages = await lint("src/report/A.ts",
+      '// eslint-disable-next-line\nimport type { components } from "../generated/api-schema";\n');
+    expect(messages.some((message) => message.includes("src/apiTypes.ts"))).toBe(true);
+  });
 });
 
-test("every boundary names where it came from and what to use instead", () => {
+test("every boundary names where it came from and what to use instead", async () => {
+  const configPath = path.join(FRONTEND, "eslint.config.js");
+  const { RESTRICTED_IMPORTS } = (await import(/* @vite-ignore */ configPath)) as {
+    RESTRICTED_IMPORTS: { origin: string; patterns: { message: string }[] }[];
+  };
+  expect(RESTRICTED_IMPORTS.length).toBeGreaterThan(0);
   for (const boundary of RESTRICTED_IMPORTS) {
     expect(boundary.origin.trim()).not.toBe("");
-    for (const pattern of boundary.patterns) expect(pattern.message).toMatch(/\bfrom\b|\buse\b/i);
+    for (const pattern of boundary.patterns) expect(pattern.message).toMatch(/\b(from|use)\b/i);
   }
-});
-
-test("the check catches static, re-export, dynamic and type-only imports and states the fix", () => {
-  const files = [
-    { path: "src/report/Bad.tsx", text: 'import type { components } from "../generated/api-schema";\n' },
-    { path: "src/report/Reexport.ts", text: 'export type { paths } from "../generated/api-schema";\n' },
-    { path: "src/report/Lazy.ts", text: 'const m = () => import("../generated/api-schema");\n' },
-    { path: "src/report/TypeOnly.ts", text: 'type P = import("../generated/api-schema").paths;\n' },
-    { path: "src/apiTypes.ts", text: 'import type { components } from "./generated/api-schema";\n' },
-    { path: "src/report/Good.ts", text: 'import type { Schema } from "../apiTypes";\n' },
-  ];
-  const found = violations(RESTRICTED_IMPORTS, files);
-  expect(found.map((line) => line.split(":")[0])).toEqual([
-    "src/report/Bad.tsx", "src/report/Reexport.ts", "src/report/Lazy.ts", "src/report/TypeOnly.ts"]);
-  expect(found.every((line) => line.includes("src/apiTypes.ts"))).toBe(true);
 });

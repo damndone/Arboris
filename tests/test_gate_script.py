@@ -480,7 +480,8 @@ def test_gate_preserves_stage_logs_machine_timings_and_pytest_slow_items(tmp_pat
     assert summary["schema_version"] == "workbench.gate-timing/v1"
     assert summary["status"] == "passed" and summary["exit_code"] == 0
     assert summary["mode"] == "full" and summary["duration_seconds"] >= 0
-    assert len(summary["stages"]) == 5
+    assert len(summary["stages"]) == 6
+    assert summary["stages"][-1]["label"] == "FRONTEND lint (eslint --max-warnings 0)"
     assert all(stage["exit_code"] == 0 and stage["duration_seconds"] >= 0 for stage in summary["stages"])
     assert all((directories[0] / stage["log"]).is_file() for stage in summary["stages"])
     assert all((directories[0] / stage["stderr_log"]).is_file() for stage in summary["stages"])
