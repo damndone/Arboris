@@ -195,6 +195,68 @@ def linearmodels_fits_skip_formulaic_when_they_can(root: Path) -> Iterator[Viola
                                 "reference cycles")
 
 
+@dataclass(frozen=True)
+class RestrictedImport:
+    """One cross-layer boundary, written like ESLint's ``no-restricted-imports``.
+
+    ``message`` says which public interface to use instead, so the error is the fix.
+    """
+    files: str
+    module: str
+    allow: tuple[str, ...]
+    message: str
+    origin: str
+
+
+RESTRICTED_IMPORTS: tuple[RestrictedImport, ...] = (
+    RestrictedImport(
+        files="backend/workbench/agent/", module="workbench.llm.client",
+        allow=("backend/workbench/agent/model.py",),
+        message="import provider names (LLMRequestBudgetExceeded, LLMUpstreamError, ...) from workbench.agent.model, "
+                "the agent layer's provider adapter; only agent/model.py imports workbench.llm.client",
+        origin="fa70e117 (2026-11-13): agent/step_observation.py imported LLMRequestBudgetExceeded from llm.client "
+               "while turn_loop imported the same class from agent.model"),
+)
+
+
+def _module_name(path: Path, root: Path) -> str:
+    parts = path.relative_to(root / "backend").with_suffix("").parts
+    return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+
+
+def _imported_modules(tree: ast.AST, module: str, is_package: bool) -> Iterator[tuple[int, str]]:
+    package = module if is_package else module.rpartition(".")[0]
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                yield node.lineno, alias.name
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                base = package.split(".")
+                base = base[:len(base) - (node.level - 1)]
+                source = ".".join(base + ([node.module] if node.module else []))
+            else:
+                source = node.module or ""
+            yield node.lineno, source
+            for alias in node.names:
+                yield node.lineno, f"{source}.{alias.name}"
+
+
+def imports_respect_layer_boundaries(root: Path) -> Iterator[Violation]:
+    for boundary in RESTRICTED_IMPORTS:
+        for path in sorted((root / boundary.files).rglob("*.py")):
+            relative = _relative(path, root)
+            if relative in boundary.allow:
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            seen = set()
+            for line, name in _imported_modules(tree, _module_name(path, root), path.name == "__init__.py"):
+                if (name == boundary.module or name.startswith(boundary.module + ".")) and line not in seen:
+                    seen.add(line)
+                    yield Violation("restricted-imports", relative, line,
+                                    f"{boundary.module} is not imported here: {boundary.message}")
+
+
 RULES: tuple[Rule, ...] = (
     Rule("ols-fit-through-omission",
          "QRData 355 (6af0a0da round): a constant column was reported as an effect of 0.00 with standard error 0",
@@ -218,6 +280,9 @@ RULES: tuple[Rule, ...] = (
          "v1.9.1 footprint gate (2026-11-09): every PanelOLS/IV2SLS formula fit left formulaic's copy of the "
          "data in reference cycles (about 300 MiB for the 1M-row DID event study)",
          linearmodels_fits_skip_formulaic_when_they_can),
+    Rule("restricted-imports",
+         "2026-11-17: cross-layer imports, one table entry per boundary (RESTRICTED_IMPORTS), each with its origin",
+         imports_respect_layer_boundaries),
 )
 
 

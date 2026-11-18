@@ -72,3 +72,25 @@ def test_a_linearmodels_formula_call_is_flagged_outside_its_fallbacks(tmp_path):
                       "def manova():\n    return MANOVA.from_formula(f, data=d)\n")
     [violation] = lint_rules.linearmodels_fits_skip_formulaic_when_they_can(root)
     assert (violation.path, violation.line) == ("backend/workbench/econometrics/panel_iv.py", 4)
+
+
+def test_a_restricted_import_names_the_public_interface_to_use(tmp_path):
+    root = _fake_root(tmp_path, "")
+    agent = root / "backend/workbench/agent"
+    agent.mkdir(parents=True)
+    (agent / "model.py").write_text("from workbench.llm.client import LLMUpstreamError\n")
+    (agent / "relative.py").write_text("import json\nfrom ..llm.client import LLMRequestBudgetExceeded\n")
+    (agent / "absolute.py").write_text("import workbench.llm.client\n")
+    (agent / "parent.py").write_text("from workbench.llm import client\n")
+    (agent / "fine.py").write_text("from .model import LLMRequestBudgetExceeded\nfrom workbench.llm.config import LLMConfig\n")
+    found = list(lint_rules.imports_respect_layer_boundaries(root))
+    assert [(v.path, v.line) for v in found] == [
+        ("backend/workbench/agent/absolute.py", 1), ("backend/workbench/agent/parent.py", 1),
+        ("backend/workbench/agent/relative.py", 2)]
+    assert all("workbench.agent.model" in v.message for v in found)
+
+
+def test_every_restricted_import_says_what_to_use_and_where_it_came_from():
+    for boundary in lint_rules.RESTRICTED_IMPORTS:
+        assert boundary.message.strip() and boundary.origin.strip()
+        assert all(path.startswith(boundary.files) for path in boundary.allow)

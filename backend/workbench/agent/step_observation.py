@@ -10,7 +10,7 @@ import asyncio
 import json
 from typing import Any
 
-from ..llm.client import LLMRequestBudgetExceeded
+from .model import LLMRequestBudgetExceeded
 
 MAX_USAGE_BYTES = 16_384
 

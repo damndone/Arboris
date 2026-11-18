@@ -1,0 +1,227 @@
+{
+ "handoff_id": "2026-11-17-v1.9.1-codex",
+ "worktree": ".worktrees/workbench-v1.9.1",
+ "readme": "docs/superpowers/handoffs/2026-11-17-v1.9.1-codex-handoff.md",
+ "forbidden_paths": [
+  "AGENTS.md",
+  "backend/workbench/contracts/model/*",
+  "backend/workbench/econometrics/*",
+  "scripts/agent_eval/tasks.py",
+  "scripts/agent_eval/dgps.py",
+  "scripts/agent_eval/heldout.py",
+  "scripts/agent_eval/external.py",
+  "scripts/agent_eval/judge.py",
+  "scripts/agent_eval/runner.py",
+  "pyproject.toml",
+  "constraints/*",
+  "frontend/package.json",
+  "frontend/package-lock.json",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/handoffs/2026-11-17-v1.9.1-codex-handoff.md"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-1/*"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "C1",
+   "priority": "P0",
+   "title": "Verify the current candidate end to end (record, do not fix)",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-11-17-v1.9.1-candidate-verification.md"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "backend-full",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest tests -q -p no:cacheprovider",
+     "must_match": "^\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "log",
+     "name": "frontend-vitest",
+     "suggested_command": "npm --prefix frontend run test",
+     "must_match": "Tests\\s+\\d+ passed",
+     "must_not_match": "\\b\\d+ failed\\b"
+    },
+    {
+     "kind": "log",
+     "name": "frontend-tsc",
+     "suggested_command": "npm --prefix frontend run typecheck"
+    },
+    {
+     "kind": "log",
+     "name": "lint",
+     "suggested_command": ".venv/bin/python scripts/lint_rules.py",
+     "must_match": "\\b0 violations"
+    },
+    {
+     "kind": "log",
+     "name": "structure",
+     "suggested_command": "sh -c 'PYTHONPATH=backend:scripts .venv/bin/python scripts/build_native.py --check && PYTHONPATH=backend:scripts .venv/bin/python scripts/generate_api_types.py --check && PYTHONPATH=backend:scripts .venv/bin/python scripts/generate_manual_reference.py && git diff --exit-code -- docs/manual && .venv/bin/python scripts/repo_evidence_budget.py'"
+    },
+    {
+     "kind": "log",
+     "name": "devline",
+     "suggested_command": ".venv/bin/python scripts/devline_control.py verify --line v1-9-1",
+     "must_match": "manifest_sha256"
+    },
+    {
+     "kind": "log",
+     "name": "host-gate",
+     "suggested_command": "scripts/gate.sh --full   # host terminal only, nothing else running"
+    },
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-11-17-v1.9.1-candidate-verification.md",
+     "why": "the verification note exists"
+    }
+   ]
+  },
+  {
+   "id": "C2",
+   "priority": "P1",
+   "title": "Turn the recorded v1.9.1 mistakes into lint rules",
+   "allowed_paths": [
+    "scripts/lint_rules.py",
+    "scripts/lint_baselines/*",
+    "tests/*",
+    "scripts/agent_eval_run.py",
+    "frontend/src/importBoundaries.test.ts"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "{python} scripts/lint_rules.py",
+     "why": "the tree has no lint violations"
+    },
+    {
+     "kind": "command",
+     "run": "{python} -c \"import sys; sys.path.insert(0,'scripts'); import lint_rules as l; need={'monkeypatch-stub-signature','private-cross-package-imports','agents-md-pinned'}; ids={r.rule_id for r in l.RULES}; sys.exit(f'missing rules {sorted(need-ids)}' if need-ids else 0)\"",
+     "why": "the three named rules are registered"
+    },
+    {
+     "kind": "command",
+     "run": "test -f tests/test_agent_eval_replay_deny_policy.py",
+     "why": "the replay guard has its own test file"
+    },
+    {
+     "kind": "log",
+     "name": "rule-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest tests/test_lint_rules.py tests/test_agent_eval_replay_deny_policy.py tests/test_jsonl_line_splitting_guard.py -q -p no:cacheprovider",
+     "must_match": "^\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "log",
+     "name": "backend-full",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest tests -q -p no:cacheprovider",
+     "must_match": "^\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "devline",
+     "path": ".agent/devlines/v1-9-1/events.jsonl"
+    }
+   ]
+  },
+  {
+   "id": "C3",
+   "priority": "P1",
+   "title": "Independent review of Claude's fixes (P2 package, 3f7f7ea6, handoff tooling)",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-11-17-v1.9.1-claude-fixes-codex-review.md"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "{python} -c \"import re,sys; t=open('docs/superpowers/evaluations/2026-11-17-v1.9.1-claude-fixes-codex-review.md',encoding='utf-8').read(); heads=['Finding 5', 'Finding 6', 'Finding 7', 'Finding 8', 'Finding 9', 'Finding 10', 'Finding 11', '3f7f7ea6', 'Handoff tooling']; parts=re.split(r'^## ', t, flags=re.M); found={p.split(chr(10),1)[0].strip(): p for p in parts}; missing=[h for h in heads if h not in found]; bad=[h for h in heads if h in found and not re.search(r'^Verdict: (accept|accept-with-notes|reject|open)\\b', found[h], re.M)]; sys.exit(f'missing {missing} / no Verdict line in {bad}' if missing or bad else 0)\"",
+     "why": "docs/superpowers/evaluations/2026-11-17-v1.9.1-claude-fixes-codex-review.md has every required section, each with a 'Verdict:' line"
+    },
+    {
+     "kind": "log",
+     "name": "rerun-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest tests/test_native_io_wide_tables.py tests/test_dataset_source_cache.py tests/test_agent_event_incremental_replay.py tests/predictive_research/test_prediction_identity_specification.py tests/predictive_research/test_negative_control_isolation.py tests/test_agent_multi_target_completion.py tests/test_evidence_identity.py tests/test_agent_focused_contract_recovery.py tests/test_agent_protocol_inline_signatures.py tests/test_agent_request_budget.py tests/test_lint_rules.py tests/test_handoff_check.py -q -p no:cacheprovider",
+     "must_match": "^\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "devline",
+     "path": ".agent/devlines/v1-9-1/events.jsonl"
+    }
+   ]
+  },
+  {
+   "id": "C4",
+   "priority": "P1",
+   "title": "Audit structure guards and M1 leftovers (report only)",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-11-17-v1.9.1-structure-audit.md"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "{python} -c \"import re,sys; t=open('docs/superpowers/evaluations/2026-11-17-v1.9.1-structure-audit.md',encoding='utf-8').read(); heads=['Temporary forwarders', 'Old proposal routes', 'Agent file reads', 'Egress registration', 'Frontend ratchet', 'Unreviewed Codex commits']; parts=re.split(r'^## ', t, flags=re.M); found={p.split(chr(10),1)[0].strip(): p for p in parts}; missing=[h for h in heads if h not in found]; bad=[h for h in heads if h in found and not re.search(r'^Verdict: (accept|accept-with-notes|reject|open)\\b', found[h], re.M)]; sys.exit(f'missing {missing} / no Verdict line in {bad}' if missing or bad else 0)\"",
+     "why": "docs/superpowers/evaluations/2026-11-17-v1.9.1-structure-audit.md has every required section, each with a 'Verdict:' line"
+    }
+   ]
+  },
+  {
+   "id": "C5",
+   "priority": "P2",
+   "title": "A malformed stored note is a request error, not a 500",
+   "allowed_paths": [
+    "backend/workbench/agent/notebook/notes.py",
+    "backend/workbench/http/notebook_routes.py",
+    "tests/test_notebook_notes_malformed.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -f tests/test_notebook_notes_malformed.py",
+     "why": "the regression test exists"
+    },
+    {
+     "kind": "log",
+     "name": "notes-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest tests/test_notebook_notes_malformed.py tests/test_agent_notebook_state.py -q -p no:cacheprovider",
+     "must_match": "^\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "C6",
+   "priority": "P2",
+   "title": "Fix two test-isolation defects",
+   "allowed_paths": [
+    "tests/test_agent_iv_ar_operation.py",
+    "tests/test_cli_agent.py",
+    "tests/conftest.py",
+    "backend/workbench/cli_agent.py"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "ar-alone",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest 'tests/test_agent_iv_ar_operation.py::test_stale_foreign_or_uncertified_ar_cannot_open_the_completion_gate' -q -p no:cacheprovider",
+     "must_match": "^\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "log",
+     "name": "event-sink-repeat",
+     "suggested_command": "sh -c 'for i in $(seq 1 30); do PYTHONPATH=backend:scripts .venv/bin/python -m pytest tests/test_cli_agent.py -q -p no:cacheprovider -k broken_event_sink || exit 1; done; echo all-30-passed'",
+     "must_match": "^all-30-passed$"
+    }
+   ]
+  }
+ ],
+ "progress": {}
+}
