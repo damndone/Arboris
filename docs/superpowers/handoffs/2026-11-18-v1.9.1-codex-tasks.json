@@ -266,6 +266,13 @@
     "a779a3c2"
    ],
    "notes": "124 tests passed; nine verdicts and independent probes are recorded."
+  },
+  "C4": {
+   "status": "done",
+   "commits": [
+    "29f6016c"
+   ],
+   "notes": "Six verdicts; 61 existing backend guard tests and 9 frontend ratchet tests passed."
   }
  }
 }
