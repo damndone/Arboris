@@ -328,17 +328,18 @@ class DiagnosticsStage:
         if model_type == "did":
             from ..did_diagnostics import build_did_diagnostics, prepare_did_att
 
-            did_fitted = fitted_models.get("did_1")
+            did_model_id = "did_1"
+            did_fitted = fitted_models.get(did_model_id)
             norm = ctx.artifacts.get("_did_normalized")
             if did_fitted is not None and norm is not None:
                 from ..panel_diagnostics import panel_evidence
 
                 covariance, cluster = ctx.artifacts.get("_panel_covariance") or ("clustered", None)
                 # Finish the consumers of the ATT fit before allocating the event-study fit.
-                del fitted_models["did_1"]
+                del fitted_models[did_model_id]
                 del fitted  # The diagnostics loop retains its last fit in a local.
                 prepared_att = prepare_did_att(did_fitted)
-                primary = dict(model_results)["did_1"]
+                primary = dict(model_results)[did_model_id]
                 try:
                     panel, positions, definition = panel_evidence(
                         did_fitted, primary, norm.frame, y=norm.y, x=["_did_D", *normalized_x],
