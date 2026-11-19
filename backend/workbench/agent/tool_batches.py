@@ -47,6 +47,13 @@ def _cancelled(core, call):
 
 async def _invoke(core, call, tool_context):
     call_id = str(call.get('tool_call_id',''))
+    tool_id = str(call.get('tool_id', ''))
+    if (tool_id != "update_plan" and core._steps_used in {1, 2}
+            and getattr(core, "initial_plan_context", None) is not None
+            and core._initial_plan_context_recorded(core._active_command_id)):
+        return ToolResult(tool_call_id=call_id, tool_id=tool_id, ok=False,
+                          error="initial_plan_tool_not_offered",
+                          error_details=[{"message": "Use update_plan to save the draft before calling other tools."}])
     try:
         return await core.tool_runtime.execute(call, session_id=core.session_id, metadata={
             **(tool_context or {}), 'command_id':core._active_command_id, 'provider_step':core._steps_used,

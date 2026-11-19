@@ -27,6 +27,12 @@ def _test_step(group_order):
     }}
 
 
+def _exploration_step(step_id, **options):
+    return {"step_id": step_id, "operation_id": "statistical.explore", "spec": {
+        "operation": "summarize", "selected_columns": ["wage"], "options": options,
+    }}
+
+
 def _source(fixture):
     return {"run_id": fixture.run_id, "node_ref": "stage:source", "artifact_id": fixture.artifact_id}
 
@@ -68,6 +74,7 @@ def fixture(tmp_path, monkeypatch):
     frame = test_read_only_analysis._frame().assign(
         entity=np.repeat(np.arange(20), 3), period=np.tile([1, 2, 3], 20),
         cohort=np.repeat([2] * 10 + [0] * 10, 3), instrument=np.linspace(1, 5, 60), constant=0,
+        boundary_group=np.r_[np.arange(50), np.full(10, np.nan)],
     )
     frame["event"] = (frame["region"] == "north").astype(int)
     monkeypatch.setattr(test_read_only_analysis, "_frame", lambda: frame)
@@ -146,6 +153,80 @@ def test_bad_group_binding_blocks_before_criteria_and_can_be_replaced(fixture):
         assert edit.json()["plan"]["version"] == 2
         approved = client.post(PLAN + "/approve", params=params, json={"version": 2})
         assert approved.status_code == 200, approved.text
+
+
+@pytest.mark.parametrize("group_column,count", [("instrument", 60), ("boundary_group", 51)])
+def test_group_limit_rejects_raw_workflow_before_any_step_runs(fixture, monkeypatch, group_column, count):
+    from workbench.agent import plan_preflight
+    from workbench.http.agent_operation_routes import _run_read_only_proposal
+
+    monkeypatch.setattr(plan_preflight, "_SOURCE_BYTES", 1)  # Raw proposals already resolve the full source.
+    orchestrator = fixture.orchestrator
+    orchestrator.execution_mode = "auto"
+    orchestrator.read_only_runner = lambda proposal, actor=None: _run_read_only_proposal(
+        fixture.project_root, orchestrator, proposal, actor)
+    assert _plan(fixture, operations=("statistical.explore",)).output["requires_confirmation"]
+    with TestClient(app) as client:
+        approved = client.post(PLAN + "/approve", params={"project_root": str(fixture.project_root)},
+                               json={"version": 1})
+    assert approved.status_code == 200, approved.text
+    before = analysis_ledger.read(fixture.project_root)
+    steps = [_exploration_step("pooled"), _exploration_step("grouped", group_by=group_column)]
+    receipt = _execute_tool(fixture, "run_operation", _arguments(fixture, steps))
+    assert not receipt.ok and receipt.error == "OperationValidationError", receipt
+    [detail] = receipt.error_details
+    assert "grouped" in detail["message"] and f"{count} groups" in detail["message"]
+    assert "50" in detail["message"] and "options.group_values" in detail["message"]
+    assert fixture.orchestrator.operation_store.list_records() == []
+    assert not list((fixture.repository.root / "workflows").glob("*.jsonl"))
+    assert not list((fixture.repository.root / "exploration").glob("*.jsonl"))
+    assert analysis_ledger.read(fixture.project_root) == before
+    assert orchestrator.plan_store.current(SESSION).steps[0].status == "pending"
+    corrected = _exploration_step("grouped", group_by="group")
+    execution = _execute_tool(fixture, "run_operation", _arguments(fixture, [steps[0], corrected]))
+    assert execution.output["operation"]["status"] == "completed", execution
+    assert orchestrator.plan_store.current(SESSION).steps[0].status == "done"
+
+
+def test_group_limit_blocks_an_exact_plan_before_approval(fixture):
+    fixture.orchestrator.execution_mode = "auto"
+    prepared = _prepare(fixture, _exploration_step("by_instrument", group_by="instrument"))
+    assert prepared.ok and prepared.output["prepared"], prepared
+    ref = prepared.output["proposal_ref"]
+    draft = _plan(fixture, ref, ("statistical.explore",))
+    assert draft.ok and draft.output["saved"] and not draft.output.get("requires_confirmation"), draft
+    params = {"project_root": str(fixture.project_root)}
+    with TestClient(app) as client:
+        response = client.get(PLAN + "/preflight", params=params)
+        assert response.status_code == 200, response.text
+        report = response.json()
+        assert report["status"] == "blocked" and not report["can_approve"], report
+        [reason] = [check for check in report["steps"][0]["checks"] if check["status"] == "blocked"]
+        assert reason["workflow_step_id"] == "by_instrument" and "60 groups" in reason["message"]
+        assert client.post(PLAN + "/approve", params=params, json={"version": 1}).status_code == 409
+    receipt = _execute_tool(fixture, "run_operation", {"proposal_ref": ref})
+    assert not receipt.ok and "60 groups" in receipt.error_details[0]["message"], receipt
+    assert analysis_ledger.read(fixture.project_root) == []
+    assert fixture.orchestrator.operation_store.list_records() == []
+    assert fixture.orchestrator.proposal_store.latest_status(ref["proposal_id"]) == "plan_prepared"
+
+
+@pytest.mark.parametrize("options,expected", [
+    ({"group_by": "entity"}, "ready"),
+    ({"group_by": "instrument", "group_values": list(range(51))}, "deferred"),
+])
+def test_group_limit_does_not_block_allowed_groupings(fixture, options, expected):
+    prepared = _prepare(fixture, _exploration_step("grouped", **options))
+    draft = _plan(fixture, prepared.output["proposal_ref"], ("statistical.explore",))
+    assert draft.output["preflight"]["status"] == expected, draft
+
+
+def test_group_limit_defers_unread_exact_source(fixture, monkeypatch):
+    from workbench.agent import plan_preflight
+
+    monkeypatch.setattr(plan_preflight, "_SOURCE_BYTES", 1)
+    prepared = _prepare(fixture, _exploration_step("grouped", group_by="instrument"))
+    assert _plan(fixture, prepared.output["proposal_ref"], ("statistical.explore",)).output["preflight"]["status"] == "deferred"
 
 
 def test_source_bytes_changed_between_review_and_approval(fixture):

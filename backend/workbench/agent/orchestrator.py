@@ -628,6 +628,10 @@ class WorkbenchOrchestrator(OrchestrationWorkflows, OrchestrationProposals, Orch
         if metadata.get("role") != "chain" or metadata.get("chain_id") != chain_id:
             raise ValueError("registered session must be a matching chain session")
         self._register_session(chain_id, session_id, agent)
+        if self.execution_mode == "auto":
+            from .initial_plan_facts import initial_plan_message
+            agent.initial_plan_context = lambda question: initial_plan_message(
+                self, chain_id, session_id, question, config=getattr(agent.adapter, "config", None))
 
     def _register_session(self, chain_id: str, session_id: str, agent: AgentCore) -> None:
         from .analysis_history import require_active_session, capture_checkpoint

@@ -122,7 +122,9 @@ TOOL_CONTENT_CLASSES: Mapping[str, str] = {
 # Server-built evidence records travel inside user and system messages too
 # (Notebook planning puts its evidence pack in the user turn), so they are
 # classified by protocol wherever they appear.
+_INITIAL_PLAN_FACTS_PROTOCOL = "initial-plan-facts/v1"
 EVIDENCE_PROTOCOL_CLASSES: Mapping[str, str] = {
+    _INITIAL_PLAN_FACTS_PROTOCOL: "metadata",
     "research-review/v1": "model_result",
     "external-tool/v1": "extension",
     "profile/v1": "aggregate",
@@ -158,6 +160,7 @@ _COLUMN_ENTRY_SAFE_KEYS = frozenset(
     {"name", "column", "variable", "dtype", "type", "variable_label", "label", "measurement_level",
      "missing_rate", "missing_count", "unique_count", "n", "count", "role", "sensitivity"}
 )
+_INITIAL_PLAN_COLUMN_SAFE_KEYS = _COLUMN_ENTRY_SAFE_KEYS - {"unique_count", "missing_rate"}
 _COLUMN_ENTRY_NAME_KEYS = ("name", "column", "variable")
 # A result that names its column beside the column's values: a frequency entry
 # {variable, value}, a filter {column, operator, value}, a grouped result
@@ -436,22 +439,24 @@ class _Redactor:
 
         return _TERM_RE.sub(replace, text)
 
-    def walk(self, value: Any) -> Any:
+    def walk(self, value: Any, *, column_safe_keys: frozenset[str] = _COLUMN_ENTRY_SAFE_KEYS) -> Any:
         if isinstance(value, str):
             return self.term(value)
         if isinstance(value, list):
-            return [self.walk(item) for item in value]
+            return [self.walk(item, column_safe_keys=column_safe_keys) for item in value]
         if not isinstance(value, Mapping):
             return value
+        if value.get("protocol_version") == _INITIAL_PLAN_FACTS_PROTOCOL:
+            column_safe_keys = _INITIAL_PLAN_COLUMN_SAFE_KEYS
         entry_name = _column_entry_name(value)
         if entry_name is not None:
             if entry_name in self.protected:
                 # Keep what the column is; drop what it contains.
                 self.redacted.add(entry_name)
-                kept = {key: item for key, item in value.items() if key in _COLUMN_ENTRY_SAFE_KEYS}
+                kept = {key: item for key, item in value.items() if key in column_safe_keys}
                 kept["values_withheld"] = True
                 return kept
-            return {key: self.walk(item) for key, item in value.items()}
+            return {key: self.walk(item, column_safe_keys=column_safe_keys) for key, item in value.items()}
         attributed = self._attributed_column(value)
         if attributed is not None:
             self.redacted.add(attributed)
@@ -464,7 +469,8 @@ class _Redactor:
                 self.redacted.add(key)
                 result[key] = WITHHELD
             else:
-                result[self.term(key) if isinstance(key, str) else key] = self.walk(item)
+                result[self.term(key) if isinstance(key, str) else key] = self.walk(
+                    item, column_safe_keys=column_safe_keys)
         return result
 
 

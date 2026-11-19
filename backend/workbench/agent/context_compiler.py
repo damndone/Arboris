@@ -27,6 +27,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 import json
+from stat import S_ISREG
 from typing import Any
 from uuid import uuid4
 
@@ -375,6 +376,20 @@ def _read_json(path: Path) -> Any:
         return read_json(path)
     except (FileNotFoundError, OSError, ValueError):
         return None
+
+
+def bounded_context_index_ready(run_root: Path, *, max_bytes: int) -> bool:
+    """Check that a selected run's graph and artifact index fit the read limit."""
+    try:
+        if run_root.is_symlink():
+            return False
+        for filename in ("graph.json", "artifacts_index.json"):
+            info = (run_root / filename).lstat()
+            if not S_ISREG(info.st_mode) or info.st_size > max_bytes:
+                return False
+    except OSError:
+        return False
+    return True
 
 
 def read_workflow_artifact_index(run_root: Path) -> dict[str, Any]:

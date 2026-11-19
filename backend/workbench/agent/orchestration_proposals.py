@@ -55,7 +55,7 @@ class OrchestrationProposals:
 
 
     def _preflight_workflow_columns(self, arguments: dict[str, Any]) -> None:
-        """Refuse a plan that names columns it cannot read before the person is asked.
+        """Check workflow columns and automatic group counts before admission.
 
         Confirmation compiles against the same columns; in QRData 40 all 12 stuck operations
         passed the proposal and only failed here, so the Agent never heard why.
@@ -65,19 +65,19 @@ class OrchestrationProposals:
         target = arguments.get("target") or {}
         if not isinstance(steps, list) or not target.get("run_id") or not target.get("node_ref"):
             return
-        from ..data_operations import resolve_data_column_cast_context
-        from ..data_operations.frames import read_column_names
+        from ..statistical_exploration import resolve_statistical_source
+        from .plan_preflight import check_workflow_group_limits
         from .workflow_contracts import validate_workflow_steps
 
         project_root = Path(getattr(self.context_provider, "project_root", self.repository.root.parent)).expanduser().resolve()
         try:
-            context = resolve_data_column_cast_context(
-                project_root, source_run_id=str(target["run_id"]), source_node_id=str(target["node_ref"]))
-            columns = read_column_names(project_root / "runs" / str(target["run_id"]) / context["source_artifact_path"])
+            _, frame = resolve_statistical_source(
+                project_root, source_run_id=str(target["run_id"]), source_node_id=str(target["node_ref"]),
+                source_artifact_id=str(target["artifact_id"]))
         except (OSError, ValueError, KeyError):
             return  # Confirmation resolves the source for itself and reports any failure there.
-        if columns is not None:
-            validate_workflow_steps(steps, available_columns=columns)
+        normalized = validate_workflow_steps(steps, available_columns=list(frame.columns))
+        check_workflow_group_limits(frame, normalized)
 
     def _proposal_source_frame(self, target: dict[str, Any]) -> Any:
         """The frame a proposal's target node holds, or None; confirmation resolves it again and reports failures."""

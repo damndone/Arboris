@@ -170,3 +170,86 @@ def test_auto_declines_an_unapprovable_plan_without_an_approval_card(tmp_path, o
     assert operation_id in feedback["error"] and message in feedback["error"]
     assert fixture.orchestrator.operation_store.list_records() == []
     assert analysis_ledger.read(fixture.project_root) == []
+
+
+@pytest.mark.parametrize(("mode", "question", "focus_run", "plan_first"), [
+    ("auto", "Estimate the training effect and report robustness.", None, True),
+    ("ask", "Estimate the training effect and report robustness.", None, False),
+    ("auto", "What does the existing training result say?", None, False),
+    ("auto", "What does a full analysis require?", None, False),
+    ("auto", "Compare the diagnostics in the current fitted model.", None, False),
+    ("auto", "Estimate the training effect and report robustness.", "other-run", False),
+])
+def test_selected_auto_analysis_gets_facts_and_a_bounded_first_plan(
+    tmp_path, monkeypatch, mode, question, focus_run, plan_first,
+):
+    from workbench.agent import initial_plan_facts
+
+    fixture = _Fixture(tmp_path)
+    if focus_run is not None:
+        fixture.repository.append("chain-session", "custom_message", {
+            "message_type": "agent_focus", "name": "workbench_agent_focus", "audience": "model",
+            "content": "The person selected a historical run.",
+            "metadata": {"focus": {"run_id": focus_run, "kind": "node", "id": "model:historical"}},
+        })
+    facts_reads = []
+
+    def facts(provider, *, owner_run_id, active_head_run_id):
+        facts_reads.append((owner_run_id, active_head_run_id))
+        return {"schema": "workbench.initial_plan_facts.v1", "content_role": "untrusted_data",
+                "source": {"run_id": owner_run_id, "artifact_id": "fixture"},
+                "dataset": {"columns": [{"name": "training", "unique_count": 2}]}}
+
+    monkeypatch.setattr(initial_plan_facts, "initial_plan_facts", facts)
+    requests = []
+
+    class FirstPlan:
+        def supports_named_tool_choice(self):
+            return True
+
+        async def stream(self, request):
+            requests.append(request)
+            if not plan_first or len(requests) > 2:
+                yield ModelStreamEvent.text_delta(request.request_id, "The requested analysis is ready to inspect.")
+                yield ModelStreamEvent.done(request.request_id)
+                return
+            if len(requests) == 1:
+                yield ModelStreamEvent.tool_call_delta(request.request_id, {
+                    "tool_call_id": "unoffered", "tool_id": "calculate",
+                    "arguments": {"calculations": [{"expression": "2+2"}]},
+                })
+            operations = ["operation.multi_step"] if len(requests) == 1 else ["statistical.explore"]
+            yield ModelStreamEvent.tool_call_delta(request.request_id, {
+                "tool_call_id": f"plan-{len(requests)}", "tool_id": "update_plan",
+                "arguments": {"question": question, "criteria": ["Use the selected data."],
+                              "steps": [{"step_id": "estimate", "title": "Estimate effect",
+                                         "operation_ids": operations}]},
+            })
+            yield ModelStreamEvent.done(request.request_id, "tool_calls")
+
+    settings = {"mode": mode, "execution_policy": "auto_read_only", "on_event": lambda _: None}
+    with headless_runtime_scope(adapter_factory=lambda _: FirstPlan(), config=_config()):
+        first = asyncio.run(run_headless(fixture.project_root, question, session_id="chain-session", **settings))
+        if not plan_first:
+            assert not facts_reads and first["plan"] is None
+            assert all("run_operation" in {tool["tool_id"] for tool in request.tools} for request in requests)
+            return
+        assert first["status"] == "awaiting_plan_approval", first
+        assert len(requests) == 2 and first["plan"]["version"] == 1
+        assert facts_reads == [(fixture.run_id, fixture.run_id)]
+        withheld = next(message for message in requests[1].messages if message.get("tool_call_id") == "unoffered")
+        assert json.loads(withheld["content"])["error"] == "initial_plan_tool_not_offered"
+        for request in requests:
+            assert [tool["tool_id"] for tool in request.tools] == ["update_plan"]
+            assert request.model_config["tool_choice"]["function"]["name"] == "update_plan"
+            [note] = [message for message in request.messages if message.get("name") == "workbench_initial_plan"]
+            assert "training" in note["content"] and "untrusted_data" in note["content"]
+        assert analysis_ledger.read(fixture.project_root) == []
+        with TestClient(app) as client:
+            approved = client.post("/agent/sessions/chain-session/plan/approve",
+                params={"project_root": str(fixture.project_root)}, json={"version": 1})
+        assert approved.status_code == 200, approved.text
+        asyncio.run(continue_headless(fixture.project_root, "chain-session", **settings))
+        assert len(requests) == 3 and "run_operation" in {tool["tool_id"] for tool in requests[-1].tools}
+        assert not requests[-1].model_config.get("tool_choice")
+        assert len([message for message in requests[-1].messages if message.get("name") == "workbench_initial_plan"]) == 1

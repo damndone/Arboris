@@ -133,6 +133,46 @@ def _bounded_frame(root, source, cache):
     return frame
 
 
+def _automatic_exploration_group(operation_id, spec):
+    if operation_id != "statistical.explore" or "plots" in spec:
+        return None
+    from ..statistical_exploration import GROUPABLE_OPERATIONS
+
+    options = spec.get("options") or {}
+    column = options.get("group_by")
+    if (spec["operation"] in GROUPABLE_OPERATIONS and options.get("group_values") is None
+            and isinstance(column, str)):
+        return column
+    return None
+
+
+def _check_automatic_exploration_groups(frame, column):
+    from ..combinators.by_group import ByGroupRefusal, check_group_cardinality
+
+    try:
+        check_group_cardinality(frame, column)
+    except ByGroupRefusal as exc:
+        message = exc.message
+        if exc.code == "TOO_MANY_GROUPS":
+            message += " Remove options.group_by for a pooled summary or select options.group_values."
+        raise OperationValidationError(message) from exc
+
+
+def check_workflow_group_limits(frame, steps):
+    """Check automatic grouping on the resolved base before admitting a workflow."""
+    checked = set()
+    for step in steps:
+        spec = step["spec"]
+        column = _automatic_exploration_group(step["operation_id"], spec)
+        if column is None or "source" in spec or column not in frame or column in checked:
+            continue
+        try:
+            _check_automatic_exploration_groups(frame, column)
+        except OperationValidationError as exc:
+            raise OperationValidationError(f"workflow step {step['step_id']}: {exc}") from exc
+        checked.add(column)
+
+
 def _workflow_checks(root, proposal, checks, cache):
     from ..data_operations.frames import _schema_sidecar_path
     from ..native_research import NATIVE_RESEARCH_OPERATIONS, validate_native_research_size
@@ -195,7 +235,11 @@ def _workflow_checks(root, proposal, checks, cache):
                    "column_bindings": spec.get("column_bindings"), "options": spec.get("options")}
         message = None
         try:
-            if pack is not None and pack.validate_frame_request is not validate_frame_request_passthrough:
+            column = _automatic_exploration_group(op, spec)
+            if column is not None and column in frame:
+                _check_automatic_exploration_groups(frame, column)
+                message = "Automatic grouping is within the registered group limit."
+            elif pack is not None and pack.validate_frame_request is not validate_frame_request_passthrough:
                 pack.preflight(frame if pack.input_mode == "frame" else None, request)
                 message = "The operation's input validator accepted the bound parameters."
             elif test is not None and test.preflight is not None and not spec.get("by_group"):

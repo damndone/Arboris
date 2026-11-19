@@ -340,6 +340,42 @@ def test_notebook_sample_rows_are_withheld_from_the_planning_prompt(monkeypatch,
     assert decision["withheld_protocols"] == ["sample/v1"]
 
 
+@pytest.mark.parametrize("allow_metadata", [True, False])
+def test_initial_plan_facts_respect_metadata_and_protected_columns(monkeypatch, tmp_path, allow_metadata):
+    classes = {"workbench_state", "schema", "aggregate"}
+    if allow_metadata:
+        classes.add("metadata")
+    save_policy(tmp_path, EgressPolicy(providers={REMOTE.provider_id: frozenset(classes)},
+                                       columns={"site_code": "restricted"}))
+    guidance = "Draft a research plan using the available evidence."
+    facts = {"source": {"run_id": "private-run"}, "dataset": {"columns": [
+        {"name": "site_code", "dtype": "string", "unique_count": 47, "missing_rate": 0.375},
+        {"name": "age", "dtype": "float64", "unique_count": 31, "missing_rate": 0.25},
+    ]}}
+    content = {"guidance": guidance, "context": {
+        "protocol_version": "initial-plan-facts/v1", "observations": facts,
+    }}
+    with egress_project(tmp_path):
+        body = _send(monkeypatch, [{"role": "system", "content": json.dumps(content)}], REMOTE)
+
+    sent = json.loads(body["messages"][0]["content"])
+    assert sent["guidance"] == guidance
+    observations = sent["context"]["observations"]
+    [decision] = read_audit(tmp_path)[0]["decisions"]
+    if allow_metadata:
+        assert observations.get("egress_withheld") is not True
+        assert observations["source"] == facts["source"]
+        protected, ordinary = observations["dataset"]["columns"]
+        assert protected == {"name": "site_code", "dtype": "string", "values_withheld": True}
+        assert ordinary == facts["dataset"]["columns"][1]
+        assert decision["redacted_columns"] == ["site_code"]
+    else:
+        assert observations["egress_withheld"] is True
+        assert observations["content_class"] == "metadata"
+        assert set(observations) == {"egress_withheld", "content_class", "reason"}
+        assert decision["withheld_protocols"] == ["initial-plan-facts/v1"]
+
+
 def test_plain_conversation_is_sent_unchanged() -> None:
     messages = [{"role": "user", "content": "educ 的系数是多少？"}, {"role": "assistant", "content": "1.23"}]
     assert guard_outgoing_messages(messages, base_url=REMOTE.base_url) == messages

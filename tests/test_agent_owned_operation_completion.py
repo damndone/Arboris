@@ -134,6 +134,41 @@ def _runtime(tmp_path, monkeypatch):
         orchestrator=orchestrator, adapter=adapter, submitted=submitted, confirmations=confirmations)
 
 
+def test_rerun_tool_binds_minimal_request_and_refuses_stale_head(tmp_path, monkeypatch):
+    runtime = _runtime(tmp_path, monkeypatch)
+    orchestrator = runtime.orchestrator
+    orchestrator.execution_mode = "ask"
+    registry = orchestrator.tool_registry("source-chain")
+    arguments = {
+        "operation_id": "model.rerun",
+        "target": {"run_id": runtime.parent, "node_ref": "model:ols_1"},
+        "preconditions": {"active_head_run_id": runtime.parent},
+        "changes": {"model_options": {"covariance": "unadjusted"}},
+        "evidence_refs": ["model:ols_1"], "expected_effect": ["Fit the model."], "risks": [],
+    }
+
+    def request(call_id, preconditions):
+        return asyncio.run(registry.execute({
+            "tool_id": "run_operation", "tool_call_id": call_id,
+            "arguments": {**arguments, "preconditions": preconditions},
+        }, session_id="agent"))
+
+    receipt = request("minimal-rerun", arguments["preconditions"])
+    assert receipt.ok and receipt.output["requires_confirmation"], receipt
+    proposal = receipt.output["proposal"]
+    snapshot = runtime.adapter.snapshot
+    for field in ("active_head_run_id", "context_version", "context_fingerprint", "owner_resolution"):
+        assert proposal["preconditions"][field] == snapshot[field]
+    for field in ("node_hash", "forest_node_key"):
+        assert proposal["target"][field] == snapshot[field]
+    [published] = orchestrator.proposal_store.proposals_dir.glob("*.jsonl")
+
+    assert request("missing-head", {}).error == "invalid_tool_arguments"
+    assert not request("stale-head", {"active_head_run_id": "old-head"}).ok
+    assert list(orchestrator.proposal_store.proposals_dir.glob("*.jsonl")) == [published]
+    assert not runtime.submitted
+
+
 def test_auto_rerun_returns_verified_parent_before_agent_reads_its_child(tmp_path, monkeypatch, record_property):
     runtime = _runtime(tmp_path, monkeypatch)
     try:

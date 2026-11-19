@@ -699,6 +699,12 @@ class OperationRegistry:
                     "type": "string", "minLength": 1, "maxLength": 500,
                     "description": "Optional exact source result for a clustered OLS Analysis Loop; invalid for other reruns.",
                 }
+                preconditions = schema["properties"]["preconditions"]
+                preconditions["required"] = ["active_head_run_id"]
+                preconditions["description"] = (
+                    "Supply active_head_run_id. The backend binds context_version, "
+                    "context_fingerprint and owner_resolution from the selected model node."
+                )
             if definition.operation_id == "graph.fork":
                 # The source Agent entry is a backend-bound fact: requiring the
                 # model to invent it would turn a durable Chain leaf into an

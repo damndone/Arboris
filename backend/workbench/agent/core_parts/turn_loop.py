@@ -15,6 +15,30 @@ from ..turn_messages import detect_language, interrupted_reply_note, provider_fa
 class TurnLoopMixin:
     """Part of AgentCore; see agent/core.py."""
 
+    def _initial_plan_context_recorded(self, command_id: str) -> bool:
+        recorded = self.repository.get_branch(self.session_id, payload_entry_types=frozenset({"custom_message"}))
+        return any(entry.idempotency and entry.idempotency["key"] == command_id
+                   and entry.idempotency["stage"] == "initial_plan_context" for entry in recorded)
+
+    def _initial_plan_tool(self, command_id: str, text: str | None):
+        if self.initial_plan_context is None or self._steps_used >= 2:
+            return None
+        tool = next((tool for tool in self.tools if tool.get("tool_id") == "update_plan"), None)
+        if tool is None:
+            return None
+        if self._initial_plan_context_recorded(command_id):
+            return tool
+        if self._steps_used or not text:
+            return None
+        content = self.initial_plan_context(text)
+        if content is None:
+            return None
+        self.repository.append_once(self.session_id, "custom_message", {
+            "message_type": "agent_initial_plan_context", "audience": "model",
+            "name": "workbench_initial_plan", "content": content,
+        }, key=command_id, stage="initial_plan_context")
+        return tool
+
     async def _run_turn(
         self,
         text: str | None,
@@ -60,12 +84,13 @@ class TurnLoopMixin:
                 )
 
         active_phase = self._core_phase
+        initial_plan_tool = self._initial_plan_tool(command_id, text) if active_phase is None else None
         context = self.context_builder.build(self.session_id)
         from ..research_review import requested as review_requested
         if append_user and active_phase is None and self.research_review_context is not None and review_requested(text):
             from ..research_review import requested_review
             return await requested_review(self, context=context, command_id=command_id, tool_context=tool_context)
-        if self.compaction_policy is not None and active_phase is None:
+        if self.compaction_policy is not None and active_phase is None and initial_plan_tool is None:
             tokens = self.context_tokens(context.messages)
             if self.compaction_policy.should_compact(tokens):
                 if await self.compact("auto", tokens_before=tokens, command_id=command_id) is not None:
@@ -100,10 +125,11 @@ class TurnLoopMixin:
                 self.repository.append(self.session_id, "phase_message", {
                     "episode_id": active_phase.episode_id, "message": message,
                 })
+        normal_tools = [initial_plan_tool] if initial_plan_tool is not None else self.tools
         if phase_request is None:
             from ..context import project_published_contracts
 
-            context = project_published_contracts(context, self.tools)
+            context = project_published_contracts(context, normal_tools)
             self._active_context_fingerprint = context.fingerprint
         wait_s = self._provider_request_wait_s(phase_request.provider_timeout_s if phase_request is not None else None)
         provider_step = self._steps_used + 1
@@ -130,12 +156,16 @@ class TurnLoopMixin:
                     }} if wait_s else {}))
                 request_started = True
 
+        model_config = phase_request.model_config if phase_request is not None else {}
+        named_choice = getattr(self.adapter, "supports_named_tool_choice", None)
+        if initial_plan_tool is not None and callable(named_choice) and named_choice():
+            model_config = {"tool_choice": {"type": "function", "function": {"name": "update_plan"}}}
         request = ModelRequest(
             request_id=uuid4().hex,
             messages=phase_request.messages if phase_request is not None else context.messages,
-            tools=phase_request.tools if phase_request is not None else self.tools,
+            tools=phase_request.tools if phase_request is not None else normal_tools,
             response_schema=phase_request.response_schema if phase_request is not None else None,
-            model_config=phase_request.model_config if phase_request is not None else {},
+            model_config=model_config,
             abort_event=self._new_abort_event(),
             turn_key=command_id,
             check_request_budget=check_request_budget,
