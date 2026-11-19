@@ -1851,6 +1851,16 @@ def test_deepseek_v4_adapter_does_not_advertise_named_tool_choice() -> None:
     }
 
 
+def test_nvidia_ultra_adapter_does_not_force_the_tool_grammar() -> None:
+    adapter = OpenAICompatibleModelAdapter(LLMConfig(
+        base_url="https://integrate.api.nvidia.com/v1",
+        api_key=API_KEY,
+        model="nvidia/nemotron-3-ultra-550b-a55b",
+    ))
+
+    assert adapter.supports_named_tool_choice() is False
+
+
 def test_deepseek_v4_behind_a_gateway_is_recognised_and_thinks_by_default() -> None:
     """Magpie/WorkBuddy serves V4 under a vendor-prefixed id and answers without thinking unless asked."""
     from workbench.llm.client import _chat_request_payload, is_deepseek_v4

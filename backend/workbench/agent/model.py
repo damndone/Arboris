@@ -316,13 +316,14 @@ class OpenAICompatibleModelAdapter:
     def supports_named_tool_choice(self) -> bool:
         """Return whether this provider accepts a named ``tool_choice``.
 
-        DeepSeek V4 thinking models accept function tools but reject the
-        ``tool_choice`` request field.  The planner still publishes only the
-        single typed submission tool for those models; omitting this optional
-        field preserves the same tool-surface restriction without turning a
-        provider capability mismatch into a planning failure.
+        DeepSeek V4 thinking models reject the field. The official NVIDIA
+        Ultra route compiles named tools into a grammar that rejects schema
+        constraints such as ``not``. Both routes accept tool declarations in
+        automatic mode, so the planner can still publish the single typed tool.
         """
 
+        if is_nvidia_ultra(self.config):
+            return False
         provider = self.config.provider_name.casefold()
         host = (urlparse(self.config.base_url).hostname or "").casefold()
         model = self.config.model.casefold()
