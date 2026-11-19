@@ -34,9 +34,10 @@ def test_planning_symbols_are_owned_by_independent_modules(module_name, symbols)
         assert getattr(module, symbol).__module__ == module.__name__
 
 
-def test_legacy_imports_keep_shared_type_and_parser_identity():
+def test_legacy_planning_module_exposes_only_the_public_contract():
     types = _planning_module("types")
     normalize = _planning_module("normalize")
+    agent = _planning_module("agent")
     legacy = importlib.import_module("workbench.agent.notebook.planning_agent")
     for name in (
         "AgentOptionSubmission", "PlanningResult", "PlanningRefusal",
@@ -44,7 +45,8 @@ def test_legacy_imports_keep_shared_type_and_parser_identity():
         "NotebookPlanningTimeout", "NotebookNoEligibleCapability",
     ):
         assert getattr(legacy, name) is getattr(types, name)
-    assert legacy._parse_submissions is normalize._parse_submissions
+    assert legacy.NotebookPlanningAgent is agent.NotebookPlanningAgent
+    assert {name for name in vars(legacy) if name.startswith("_") and not name.startswith("__")} == set()
     with pytest.raises(legacy.NotebookPlanningContractError, match="option tool arguments"):
         normalize._parse_submissions({"unexpected": []})
 

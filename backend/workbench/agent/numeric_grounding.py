@@ -69,6 +69,22 @@ _COUNT_AFTER = re.compile(
     r"|(?:observations?|participants?|subjects?)\b)",
     re.IGNORECASE,
 )
+# Report sample sizes are commonly labeled before the value, including in
+# headings and in the deterministic draft's fit summary.
+_REPORT_COUNT_BEFORE = re.compile(
+    r"\b(?:nobs|n_obs|n)\s*[=:：]\s*$|\bsample\s+(?:size|of)\s*(?:[:=：]|of)?\s*$",
+    re.IGNORECASE,
+)
+_REPORT_COUNT_LABEL_END = r"(?:\s*\(\s*n(?:_?obs)?\s*\))?\s*(?:[=:：]|(?:is|was|were|of)\b)?\s*$"
+_REPORT_ROWS_BEFORE = re.compile(r"(?:\b(?:observations?|rows)|观测(?:数|数量))" + _REPORT_COUNT_LABEL_END, re.IGNORECASE)
+_REPORT_ROWS_AFTER = re.compile(r"^(?:(?:panel\s+|complete-case\s+)?observations?\b|rows?\b|(?:个\s*)?观测(?:值)?)",
+                                re.IGNORECASE)
+_REPORT_UNITS_BEFORE = re.compile(
+    r"(?:\b(?:unit\s+count|number\s+of\s+(?:panel\s+)?units)|(?:^|[:·#])\s*units)" + _REPORT_COUNT_LABEL_END,
+    re.IGNORECASE,
+)
+_REPORT_UNITS_AFTER = re.compile(r"^(?:panel\s+)?units?\b", re.IGNORECASE)
+_REPORT_FIT_BEFORE = re.compile(r"\b(?:fit(?:ted)?|estimated)\s+(?:on|using)\s*$|\b(?:model|fit)\s+used\s*$", re.IGNORECASE)
 # Significance levels and coverage people state without citing a result;
 # exempt only where the wording shows they are thresholds ("p < 0.05",
 # "the 0.05 level", "α = 0.05").
@@ -252,6 +268,27 @@ def _is_threshold(text: str, start: int, end: int, value: Decimal) -> bool:
     if value not in _CONVENTIONAL:
         return False
     return bool(_THRESHOLD_BEFORE.search(text[max(start - 12, 0):start]) or _THRESHOLD_AFTER.match(text[end:end + 12]))
+
+
+def report_sample_size_labels(text: str, start: int, end: int, *, bound: bool = False) -> set[str]:
+    """Find explicit sample-size labels next to a literal or bound value."""
+    before = text[max(0, start - 64):start].rstrip(" *_`\t\r\n")
+    after = text[end:end + 64].lstrip(" *_`\t\r\n")
+    labels: set[str] = set()
+    if _REPORT_COUNT_BEFORE.search(before) or _COUNT_BEFORE.search(before) or _COUNT_AFTER.match(after):
+        labels.add("sample")
+    if _REPORT_ROWS_BEFORE.search(before) or _REPORT_ROWS_AFTER.match(after):
+        labels.add("rows")
+    # "Units" can also be the scale of a coefficient. With a trailing label,
+    # require a count marker or explicit estimation/sample wording.
+    if _REPORT_UNITS_BEFORE.search(before) or (_REPORT_UNITS_AFTER.match(after)
+            and (bound or labels or _REPORT_FIT_BEFORE.search(before))):
+        labels.add("units")
+    return labels
+
+
+def has_report_sample_size_literal(text: str) -> bool:
+    return any(report_sample_size_labels(text, match.start(), match.end()) for match in _REPLY_NUMBER.finditer(text))
 
 
 def check(reply: str, messages: Sequence[Mapping[str, Any]]) -> tuple[Finding, ...]:

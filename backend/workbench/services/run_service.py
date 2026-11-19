@@ -33,7 +33,7 @@ from ..lineage.hashing import dag_hash, override_hash
 from ..lineage.role_layer import canonicalize_focal_x
 from ..lineage.run_family import ensure_run_family_binding
 from ..lineage.run_inputs import write_run_inputs
-from ..lineage.upload_store import resolve_upload, store_upload_bytes
+from ..lineage.upload_store import store_upload_bytes
 from ..model_options import (
     ModelOptionsBinding,
     ModelOptionsError,
@@ -823,7 +823,7 @@ def _submit_run(
     uploads_dir = run.root / "_uploads"
     uploads_dir.mkdir(parents=True, exist_ok=True)
     saved_path = uploads_dir / Path(upload_filename or "upload.csv").name
-    saved_path.write_bytes(resolve_upload(root, sha).read_bytes())
+    saved_path.write_bytes(upload_bytes)
 
     _write_manifest(
         run.root, run.run_id, form.get("mode", "auto"), "running",

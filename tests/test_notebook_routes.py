@@ -1953,8 +1953,9 @@ def test_projection_route_rejects_ambiguous_source(tmp_path: Path) -> None:
     assert response.json()["error"]["code"] == "NOTEBOOK_PROJECTION_SOURCE_INVALID"
 
 
-def test_materialize_route_creates_genesis_draft_and_confirm_is_idempotent(
-    tmp_path: Path, monkeypatch
+@pytest.mark.parametrize("revalidate_during_confirm", [False, True])
+def test_materialize_route_creates_genesis_draft_and_keeps_confirmation_pins(
+    tmp_path: Path, monkeypatch, revalidate_during_confirm: bool
 ) -> None:
     project = make_project(tmp_path)
     upload_sha = store_upload_bytes(
@@ -2102,6 +2103,30 @@ def test_materialize_route_creates_genesis_draft_and_confirm_is_idempotent(
         json={"decision": "selected", "actor": "ui"},
     )
     assert selected.status_code == 200, selected.text
+
+    if revalidate_during_confirm:
+        from workbench.lineage.pipeline_drafts import PipelineDraftStore
+
+        materialize_option = NotebookService.materialize_option
+
+        def replace_revision_before_materialization(self, notebook_id, option_id, *, context, **kwargs):
+            self.revalidate_option(notebook_id, option_id, context=context, draft=option)
+            return materialize_option(self, notebook_id, option_id, context=context, **kwargs)
+
+        monkeypatch.setattr(NotebookService, "materialize_option", replace_revision_before_materialization)
+        refused = client.post(
+            f"/notebooks/{notebook_id}/options/{option.option_id}/confirm",
+            params=params,
+            json={"option_revision": 1, "proposal_id": "p_genesis_route", "proposal_revision": 1},
+        )
+        assert refused.status_code == 409, refused.text
+        error = refused.json()["error"]
+        assert error["code"] == "OPTION_REVISION_STALE"
+        assert error["details"]["current_revision"] == 2
+        assert error["details"]["reason"] == "proposal_pin_mismatch", refused.text
+        assert service.store.read_option(notebook_id, option.option_id).lifecycle_status == "selected"
+        assert PipelineDraftStore(project).list() == []
+        return
 
     materialized = client.post(
         f"/notebooks/{notebook_id}/options/{option.option_id}/materialize",

@@ -103,8 +103,7 @@ def _pass3_trial(grade):
     return "passed"
 
 
-def _pass3_summary(plan, grades):
-    cases = Path(__file__).with_name("pass3-cases.txt").read_text(encoding="utf-8").splitlines()
+def _pass3_summary(plan, grades, cases):
     modes = ("ask", "auto")
     required = {("dev", case, mode, rep) for case in cases for mode in modes for rep in (1, 2, 3)}
     if len(required) != 108 or not required <= plan:
@@ -119,7 +118,34 @@ def _pass3_summary(plan, grades):
     return {"passed": all(item["passed"] for item in summaries.values()), "modes": summaries}
 
 
-def _development_applicability(slots, grades):
+def _development_completion_counts(slots, grades, eligible_scenarios):
+    eligible = [key for key in slots if key[1].rsplit(".", 1)[0] in eligible_scenarios]
+    scored = correct = 0
+    for key in eligible:
+        row, _ = grades.get(key, ({}, "missing"))
+        family = row.get("appropriate_family_used")
+        estimate = row.get("estimate")
+        if (row.get("status") == "ran" and row.get("grader") == "v2" and type(family) is bool
+                and isinstance(estimate, dict) and estimate.get("applicable") is True
+                and type(estimate.get("recovered")) is bool):
+            scored += 1
+            correct += family and estimate["recovered"]
+    return {
+        "planned_r1": len(slots),
+        "estimate_eligible_r1": len(eligible),
+        "scored_eligible_r1": scored,
+        "confirmed_correct_r1": correct,
+        "confirmed_correct_all_rate": correct / len(slots),
+        "confirmed_correct_estimate_eligible_rate": correct / len(eligible),
+    }
+
+
+def _development_applicability(slots, grades, stability_cases):
+    if __package__:
+        from .m5_dev_admission import PLAN_SHA256, plan_sha256
+    else:
+        from m5_dev_admission import PLAN_SHA256, plan_sha256
+
     modes = {mode: {"planned_r1": 0, "reported_inapplicable_r1": 0} for mode in ("ask", "auto")}
     for key in slots:
         suite, _, mode, repeat = key
@@ -131,12 +157,27 @@ def _development_applicability(slots, grades):
         if (row.get("status") == "ran" and row.get("grader") == "v2"
                 and isinstance(estimate, dict) and estimate.get("applicable") is False):
             modes[mode]["reported_inapplicable_r1"] += 1
-    return {
+    result = {
         "status": "unresolved_applicability",
         "reason": ("The M0 baseline uses 54 deterministically scored r1 tasks. The later execution draft uses "
                    "all 63 r1 tasks. The frozen threshold needs an explicit treatment of inapplicable estimates."),
         "modes": modes,
     }
+    plan = [dict(zip(_FIELDS, key)) for key in sorted(slots, key=lambda key: (key[2], key[1], key[3]))]
+    # The 18 frozen open cases cover precisely the estimate-eligible dev scenarios.
+    # Use their roster so missing grades cannot shrink either R1 denominator.
+    if plan_sha256(plan) == PLAN_SHA256:
+        eligible_scenarios = {case.rsplit(".", 1)[0] for case in stability_cases}
+        views = {}
+        for mode in modes:
+            r1 = [key for key in slots if key[2] == mode and key[3] == 1]
+            non_iv = [key for key in r1 if not key[1].startswith("iv_")]
+            views[mode] = {
+                "including_iv": _development_completion_counts(r1, grades, eligible_scenarios),
+                "excluding_iv": _development_completion_counts(non_iv, grades, eligible_scenarios),
+            }
+        result["denominator_views"] = views
+    return result
 
 
 def _finite_grade_number(value):
@@ -256,8 +297,9 @@ def audit_coverage(plan, groups, *, pass3_candidate=None):
         })
     result = {"groups": summaries, "slots": rows}
     if pass3_candidate is not None:
-        result["pass3"] = _pass3_summary(expected, grades)
-        result["development_correct_completion"] = _development_applicability(slots, grades)
+        cases = Path(__file__).with_name("pass3-cases.txt").read_text(encoding="utf-8").splitlines()
+        result["pass3"] = _pass3_summary(expected, grades, cases)
+        result["development_correct_completion"] = _development_applicability(slots, grades, cases)
     if heldout_candidate is not None:
         result["heldout"], heldout_outcomes = _heldout_summary(slots, grades)
         for key, row in zip(slots, rows, strict=True):

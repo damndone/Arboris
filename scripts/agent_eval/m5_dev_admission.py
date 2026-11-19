@@ -7,13 +7,14 @@ import os
 from pathlib import Path
 import re
 
-from .budget import NVIDIA_BASE_URL, NVIDIA_MODEL, NVIDIA_PROVIDER_ID
-
-
 PLAN_SHA256 = "27110238a5ef0c02bcbf15ac9f020304e259489584ce405dc7b40e4ce7bd5222"
 MAX_REQUESTS = 11_880
 START_FREE_BYTES = 25 * 1024**3
 MODES = ("ask", "auto")
+
+
+def plan_sha256(slots):
+    return hashlib.sha256((json.dumps(slots, separators=(",", ":")) + "\n").encode()).hexdigest()
 
 
 def frozen_slots(tasks):
@@ -21,13 +22,14 @@ def frozen_slots(tasks):
     ids = sorted(task.id for task in tasks)
     slots = [dict(suite="dev", task_id=task_id, mode=mode, repeat=repeat)
              for mode in MODES for task_id in ids for repeat in range(1, 4 if task_id in cases else 2)]
-    encoded = (json.dumps(slots, separators=(",", ":")) + "\n").encode()
-    if hashlib.sha256(encoded).hexdigest() != PLAN_SHA256:
+    if plan_sha256(slots) != PLAN_SHA256:
         raise ValueError("M5 development inventory differs from the preregistered plan")
     return slots, cases
 
 
 def scope(candidate, out, slots):
+    from .budget import NVIDIA_BASE_URL, NVIDIA_MODEL, NVIDIA_PROVIDER_ID
+
     if not re.fullmatch(r"[a-f0-9]{40}", candidate):
         raise ValueError("M5 requires a full Git candidate SHA")
     return {"schema": "agent-m5-dev-approval/v1", "candidate_sha": candidate, "run_root": str(out),

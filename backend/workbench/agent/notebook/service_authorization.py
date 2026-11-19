@@ -10,10 +10,47 @@ from ..context_compiler import NotebookPlanningContextV1
 from ..trace import TraceWriter
 from .errors import OptionLifecycleTransitionInvalid, OptionMaterializationRequired, OptionRevisionStale
 from .freshness import assert_executable
+from .proposal import OptionRevisionPins
 from .store import RECORD_EXECUTION, OptionView
 from .service_contracts import (_DECISION_TO_LIFECYCLE, _artifact_contract_ref, _consumer_projection_ref, _execution_modes_for)
 
 class ServiceAuthorization:
+    def confirm_option(
+        self,
+        notebook_id: str,
+        option_id: str,
+        *,
+        pins: OptionRevisionPins,
+        context: NotebookPlanningContextV1,
+        trace: TraceWriter | None = None,
+    ) -> dict[str, Any]:
+        """Confirm the reviewed revision through its existing lifecycle."""
+
+        view = self.store.read_option(notebook_id, option_id)
+        if view.current_stored_revision.proposal.operation_id == "operation.multi_step":
+            return self.confirm_and_execute_workflow(
+                notebook_id, option_id,
+                option_revision=pins.option_revision,
+                proposal_id=pins.proposal_id,
+                proposal_revision=pins.proposal_revision,
+                context=context,
+                trace=trace,
+            )
+        if view.current_revision.materializable:
+            result = self.materialize_option(
+                notebook_id, option_id, context=context, trace=trace, pins=pins
+            )
+            return result.to_dict()
+        execution = self.confirm(
+            notebook_id, option_id,
+            option_revision=pins.option_revision,
+            proposal_id=pins.proposal_id,
+            proposal_revision=pins.proposal_revision,
+            context=context,
+            trace=trace,
+        )
+        return {"execution": execution.to_dict()}
+
     def materialize_option(
         self,
         notebook_id: str,
@@ -21,21 +58,18 @@ class ServiceAuthorization:
         *,
         context: NotebookPlanningContextV1,
         trace: TraceWriter | None = None,
+        pins: OptionRevisionPins | None = None,
     ):
         """Materialize one selected v1.1 Option into a bound Pipeline Draft."""
 
         from .materialization import NotebookOptionMaterializer
 
-        current = self.store.read_option(notebook_id, option_id).current_revision
-        self._assert_current_recommendation_source(notebook_id, current)
-        self._assert_current_capability_binding(
-            current
-        )
         return NotebookOptionMaterializer(self).materialize(
             notebook_id,
             option_id,
             context=context,
             trace=trace,
+            pins=pins,
         )
 
 
@@ -478,19 +512,14 @@ class ServiceAuthorization:
                 current_revision=current.option_revision,
                 reason="superseded_revision",
             )
-        if (proposal_id, proposal_revision) != (
-            current.typed_proposal_id,
-            current.typed_proposal_revision,
-        ):
-            raise OptionRevisionStale(
+        OptionRevisionPins(option_revision, proposal_id, proposal_revision).require_current(
+            current,
+            message=(
                 f"option {option_id} revision {option_revision} pins proposal "
                 f"{current.typed_proposal_id}@{current.typed_proposal_revision}, not "
-                f"{proposal_id}@{proposal_revision}",
-                option_id=option_id,
-                requested_revision=option_revision,
-                current_revision=current.option_revision,
-                reason="proposal_pin_mismatch",
-            )
+                f"{proposal_id}@{proposal_revision}"
+            ),
+        )
 
         if current.materializable:
             raise OptionMaterializationRequired(

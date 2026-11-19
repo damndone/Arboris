@@ -34,8 +34,22 @@ def _exploration_step(
 ) -> WorkflowStepResult:
     evaluated_frame = source_frame if frame is None else frame
     result = execute_exploration(evaluated_frame, spec)
+    return _persist_exploration_result(
+        root=root, draft=draft, lineage=lineage, frame=evaluated_frame, spec=spec, result=result
+    )
+
+
+def _persist_exploration_result(
+    *,
+    root: Path,
+    draft: WorkflowDraft,
+    lineage: Mapping[str, str],
+    frame: pd.DataFrame,
+    spec: ExplorationSpec,
+    result: dict[str, Any],
+) -> WorkflowStepResult:
     record, fingerprint = _persist_workflow_exploration(
-        root, draft, lineage, spec=spec, result=result, frame=evaluated_frame
+        root, draft, lineage, spec=spec, result=result, frame=frame
     )
     return WorkflowStepResult(
         artifact_ids=_record_artifact_ids(record),

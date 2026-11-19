@@ -57,6 +57,30 @@ describe("generated/api-schema stays behind src/apiTypes.ts", () => {
   });
 });
 
+describe("HTTP transport modules stay behind src/api.ts", () => {
+  test.each([
+    'import { uploadDataset } from "../apiGraph";\n',
+    'export { exportDataset } from "../apiExports.js";\n',
+    'export const load = () => import(`../apiGraph.ts`);\n',
+    'export type Result = import("../apiExports").DatasetExportResult;\n',
+  ])("flags a direct transport import with the public entry point", async (text) => {
+    expect(await lint("src/report/Review.ts", text)).toEqual([
+      expect.stringContaining("from src/api.ts"),
+    ]);
+  });
+
+  test("the facade can load its transport modules and still uses public schema types", async () => {
+    expect(await lint("src/api.ts", 'export * from "./apiGraph";\n')).toEqual([]);
+    expect(await lint("src/api.ts", 'import type { paths } from "./generated/api-schema";\n')).toEqual([
+      expect.stringContaining("src/apiTypes.ts"),
+    ]);
+    expect(await lint("src/report/Review.ts", 'import { uploadDataset } from "../api";\n')).toEqual([]);
+    expect(await lint("src/report/Review.ts", 'import type { paths } from "../generated/api-schema";\n')).toEqual([
+      expect.stringContaining("src/apiTypes.ts"),
+    ]);
+  });
+});
+
 test("every boundary names where it came from and what to use instead", async () => {
   const configPath = path.join(FRONTEND, "eslint.config.js");
   const { RESTRICTED_IMPORTS } = (await import(/* @vite-ignore */ configPath)) as {

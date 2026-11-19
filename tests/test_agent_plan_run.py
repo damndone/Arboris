@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from tests.test_agent_plan_preflight import _arguments
 from tests.test_agent_routes import _config
 from tests.test_data_column_cast import _register_source_node_identity
-from tests.test_read_only_analysis import _Fixture, _explore
+from tests.test_read_only_analysis import _Fixture, _explore, _recode
 from workbench import analysis_ledger
 from workbench.agent.model import ModelStreamEvent
 from workbench.agent.protocol import ensure_standing_message
@@ -55,13 +55,17 @@ def test_normal_auto_plan_stop_leaves_no_active_turn_and_can_continue_after_appr
             assert TurnStore(fixture.project_root).list_active() == []
 
 
-def test_auto_redirects_a_premature_workflow_to_one_plan_approval(tmp_path):
+@pytest.mark.parametrize(("step", "permission_class", "authority"), [
+    (_explore("distribution", "region"), "analyze", "read_only_policy"),
+    (_recode(), "derive", "approved_plan"),
+])
+def test_auto_redirects_a_premature_workflow_to_one_plan_approval(tmp_path, step, permission_class, authority):
     fixture = _Fixture(tmp_path)
     _register_source_node_identity(fixture.project_root, fixture.run_id)
     session_id = "chain-session"
     mode = {"mode": "auto", "execution_policy": "auto_read_only"}
     question = "Describe the distribution by region and explain how to check it."
-    operation = _arguments(fixture, [_explore("distribution", "region")])
+    operation = _arguments(fixture, [step])
     fixture.repository.update_metadata(session_id, execution_mode="auto", execution_policy="auto_read_only")
     ensure_standing_message(fixture.repository, session_id, name="workbench_agent_protocol",
                             content="Old Auto instructions.", message_type="agent_protocol")
@@ -78,9 +82,10 @@ def test_auto_redirects_a_premature_workflow_to_one_plan_approval(tmp_path):
             elif len(requests) == 2:
                 yield ModelStreamEvent.tool_call_delta(request.request_id, {
                     "tool_call_id": "plan", "tool_id": "update_plan", "arguments": {
-                        "question": question, "criteria": ["Use recorded counts."],
-                        "steps": [{"step_id": "distribution", "title": "Tabulate regions",
-                                   "operation_ids": ["statistical.explore"]}],
+                        "question": question, "criteria": ["Use the registered data."],
+                        "steps": [{"step_id": "analysis", "title": "Analyze the data",
+                                   "operation_ids": [step["operation_id"]]}],
+                        "allowed_classes": ["analyze"],
                     },
                 })
             else:
@@ -97,6 +102,7 @@ def test_auto_redirects_a_premature_workflow_to_one_plan_approval(tmp_path):
                                          on_event=lambda _: None, **mode))
         assert first["status"] == "awaiting_plan_approval", first
         assert len(requests) == 2 and first["plan"]["status"] == "draft"
+        assert first["plan"]["allowed_classes"] == [permission_class]
         assert first["pending_proposals"] == []
         assert fixture.orchestrator.operation_store.list_records() == []
         assert analysis_ledger.read(fixture.project_root) == []
@@ -124,11 +130,47 @@ def test_auto_redirects_a_premature_workflow_to_one_plan_approval(tmp_path):
         records = fixture.orchestrator.operation_store.list_records()
         assert len(records) == 2
         assert {(record.operation_id, record.status) for record in records} == {
-            ("operation.multi_step", "completed"), ("statistical.explore", "completed"),
+            ("operation.multi_step", "completed"), (step["operation_id"], "completed"),
         }
+        [parent] = [record for record in records if record.workflow_step_id is None]
+        assert parent.actor_type == authority
         criteria = [event for event in analysis_ledger.read(fixture.project_root)
                     if event.get("event_type") == "criteria_fixed"]
         assert len(criteria) == 1
+
+
+def test_ordinary_workflow_dispatch_refuses_a_newly_registered_source(tmp_path):
+    from workbench.agent import plans
+    from workbench.artifacts import sha256_file
+    from workbench.http.agent_operation_routes import _run_read_only_proposal
+
+    fixture = _Fixture(tmp_path)
+    _register_source_node_identity(fixture.project_root, fixture.run_id)
+    orchestrator = fixture.orchestrator
+    orchestrator.execution_mode = 'auto'
+    draft = plans.merge(None, question='Tabulate regions.', criteria=[],
+                        steps=(plans.PlanStep('describe', 'Tabulate regions', ('statistical.explore',)),),
+                        budget=None, allowed_classes=None)
+    orchestrator.plan_store.save('chain-session', plans.approve(draft))
+    run = fixture.project_root / 'runs' / fixture.run_id
+
+    async def change_registered_source(proposal, actor=None):
+        dataset = run / 'data.csv'
+        dataset.write_text(dataset.read_text().replace('north', 'east'))
+        index_path = run / 'artifacts_index.json'
+        index = json.loads(index_path.read_text())
+        index['artifacts'][0]['sha256'] = sha256_file(dataset)
+        index_path.write_text(json.dumps(index))
+        return await _run_read_only_proposal(fixture.project_root, orchestrator, proposal, actor)
+
+    orchestrator.read_only_runner = change_registered_source
+    result = asyncio.run(orchestrator.tool_registry('chain-a').execute({
+        'tool_id': 'run_operation', 'tool_call_id': 'work',
+        'arguments': _arguments(fixture, [_explore('regions', 'region')]),
+    }, session_id='chain-session'))
+    assert result.ok and result.output['executed'] is False, result
+    assert 'registered dataset digest changed' in result.output['error']
+    assert not list((fixture.repository.root / 'exploration').glob('*.jsonl'))
 
 
 @pytest.mark.parametrize("operation_id,message", [

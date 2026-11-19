@@ -121,6 +121,8 @@ def test_sensitivity_then_report_use_real_mode_approval_execution_and_completion
     checked = case.orchestrator._completion_check("chain-session")
     assert checked["status"] == "requirements_met" and checked["missing"] == []
     assert checked["criteria_verification"]["unbound_slots"] == [{"criterion_index": 0}]
+    repeated = run_ref(case, report["request_ref"], call_id="repeated-report-ref")
+    assert not repeated.ok and "OPERATION_REQUEST_REF_UNAVAILABLE" in str(repeated.error_details), repeated
     assert len([r for r in case.orchestrator.operation_store.list_records() if r.workflow_step_id is None]) == 2
 
 

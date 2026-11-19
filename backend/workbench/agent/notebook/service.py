@@ -1,162 +1,31 @@
 """NotebookService: state ownership and public entry point."""
 from __future__ import annotations
-import time
-import json
-from dataclasses import replace
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, Sequence
-from uuid import uuid4
-import pandas as pd
-from ...tabular_io import STATISTICAL_FORMATS, read_table
-from ...contracts.agent.notebook_option import (
-    FeasibilityCandidateDecision,
-    FeasibilityDecision,
-    NotebookOptionRevision,
-    NotebookOptionRevisionV11,
-    NotebookOptionRevisionV12,
-    NotebookOptionRevisionV13,
-    NotebookOptionRevisionV14,
-    OptionExecution,
-    RecommendationDecision,
-    RecommendationDecisionV11,
-)
-from ...capability_factory.execution_authorization import (
-    ExecutionAuthorizationError,
-    OptionExecutionAuthorization,
-    OptionExecutionAuthorizationStore,
-)
-from ...canonical import sha256_canonical
-from ...custom_capability.canonical import domain_digest
-from ...capability_factory.notebook_catalog import (
-    CapabilityBindingCatalog,
-    CapabilityBindingCatalogError,
-    NOTEBOOK_OPTION_PLANNER_CONSUMER,
-)
-from ...capability_factory.contracts import CONSUMER_SLOTS
-from ...capability_factory.notebook_bridge import (
-    NotebookCapabilityExecutionGateway,
-    NotebookExecutionDispatch,
-)
-from ...capability_factory.notebook_binding import CapabilityResolutionBinding
-from ...capability_factory.trace_contracts import (
-    CapabilityTraceEvent,
-    build_trace_event,
-)
-from ...lineage.run_family import (
-    RunFamilyStore,
-    assert_run_in_family,
-    migrate_project_families,
-    resolve_run_family,
-)
-from ...data_operations import resolve_data_column_cast_context
-from .. import operation_requests
-from ..context_compiler import (
-    NotebookPlanningContextV1,
-    compile_notebook_planning_context,
-    freshness_dependency_fingerprint,
-    generation_context_hash,
-)
-from ...lineage.upload_store import verify_upload
-from ...services.server_run_artifacts import (
-    ServerOwnedArtifactManifestError,
-    read_server_owned_run_artifacts,
-)
-from ...services.notebook_source_materialization import (
-    materialize_notebook_upload_source,
-    read_notebook_upload_frame,
-)
-from ..operations import OperationRegistry
-from ...contracts.common.errors import OperationValidationError
-from ..trace import TraceWriter
-from ..workflow import compile_workflow, execute_workflow
-from .execution_results import (
-    ExecutionOutcome,
-    artifact_validation_scope,
-    contract_artifact_projection,
-    workflow_execution_receipt,
-    workflow_produced_artifacts,
-)
-from .artifact_contract import (
-    COMMITTABLE_VALIDATION_STATUSES,
-    build_artifact_contract,
-    validate_produced_artifacts,
-)
-from .errors import (
-    NotebookRunFamilyImmutable,
-    OptionBatchInvalid,
-    OptionClientExecutionFactsForbidden,
-    OptionExecutionReceiptRequired,
-    OptionExecutionGatewayUnavailable,
-    OptionLegacyUnverified,
-    OptionLifecycleTransitionInvalid,
-    OptionMaterializationFailed,
-    OptionMaterializationRequired,
-    OptionNotFound,
-    OptionRevisionStale,
-    OptionValidationFailed,
-)
-from .freshness import (
-    FRESH,
-    REVALIDATING,
-    assert_executable,
-    evaluate_option_freshness,
-    freshness_details,
-)
-from .memory_defaults import (
-    MemoryDefaultApplicationError,
-    validate_memory_default_sources,
-)
-from .proposal import OptionDraft, TypedProposal
-from .recommendation import (
-    ComparisonDecisionRecord,
-    RecommendationValidator,
-    RecommendationValidationError,
-    ServerDecisionRegistry,
-    candidate_cohort_hash,
-)
-from .store import (
-    RECORD_EXECUTION,
-    RECORD_EXECUTION_RESULT,
-    RECORD_LIFECYCLE,
-    RECORD_OPTION,
-    RECORD_REVISION,
-    Notebook,
-    NotebookStore,
-    OptionView,
-    ProjectionSource,
-    StoredRevision,
-    WorkflowSource,
-    dataset_workflow_source_pin,
-    reserve_dataset_upload_workflow_source,
-)
-from .evidence import (
-    DatasetSource,
-    DataEvidencePackV1,
-    InspectionRequest,
-    RunSource,
-    compile_evidence_pack,
-)
-from .vocabulary import by_group_artifact_types, capability_artifact_types
-from .workflow_artifacts import (
-    WORKFLOW_RESULT_ARTIFACT_TYPE,
-    p7_capability_ids_from_steps,
-    persist_workflow_result_manifest,
-    workflow_result_artifact_id,
-)
 
-# Preserve initialization order before loading the extracted implementation owners.
-from .service_recommendations import ServiceRecommendations
-from .service_planning import ServicePlanning
-from .service_revalidation import ServiceRevalidation
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+from uuid import uuid4
+
+from ...capability_factory.notebook_bridge import NotebookCapabilityExecutionGateway
+from ...capability_factory.notebook_catalog import CapabilityBindingCatalog
+from ...data_operations import resolve_data_column_cast_context
+from ...lineage.run_family import RunFamilyStore, migrate_project_families, resolve_run_family
+from ...lineage.upload_store import verify_upload
+from ..operations import OperationRegistry
+from .execution_results import ExecutionOutcome
 from .service_authorization import ServiceAuthorization
-from .service_execution import ServiceExecution
-from .service_workflow import ServiceWorkflow
-from .service_sources import ServiceSources
 from .service_capabilities import ServiceCapabilities
-from .service_preparation import ServicePreparation
-from .service_lifecycle import ServiceLifecycle
 from .service_contracts import MAX_OPTIONS_PER_BATCH, _now
+from .service_execution import ServiceExecution
+from .service_lifecycle import ServiceLifecycle
+from .service_planning import ServicePlanning
+from .service_preparation import ServicePreparation
+from .service_recommendations import ServiceRecommendations
+from .service_revalidation import ServiceRevalidation
+from .service_sources import ServiceSources
+from .service_workflow import ServiceWorkflow
+from .store import Notebook, NotebookStore, ProjectionSource, WorkflowSource, reserve_dataset_upload_workflow_source
+
+
 class NotebookService(ServiceRecommendations, ServicePlanning, ServiceRevalidation, ServiceAuthorization, ServiceExecution, ServiceWorkflow, ServiceSources, ServiceCapabilities, ServicePreparation, ServiceLifecycle):
     """Everything a notebook can do, in one place, over an append-only log."""
 

@@ -7,6 +7,7 @@ only the authority changes.
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -62,6 +63,47 @@ def test_auto_mode_asks_outside_the_plan(tmp_path: Path) -> None:
     assert fixture.propose([_recode()])["requires_confirmation"] is True
     fixture.orchestrator.plan_scope = None
     assert fixture.propose([_recode()])["requires_confirmation"] is True
+
+
+def test_auto_plan_stops_when_its_registered_source_changes(tmp_path):
+    from workbench.agent.completion import source_receipt
+    from workbench.artifacts import sha256_file
+
+    fixture = _Fixture(tmp_path)
+    seen = _with_authority_runner(fixture)
+    fixture.orchestrator.execution_mode = "auto"
+    source = source_receipt(fixture.project_root, {"run_id": fixture.run_id, "artifact_id": fixture.artifact_id})
+    assert source is not None
+    plan = plans.approve(plans.merge(None, question="Recode the wage", criteria=[],
+        steps=(plans.PlanStep("recode", "Recode the wage", ("data.recode",)),),
+        budget=None, allowed_classes=None, completion={"scope": "question", "playbooks": [], "source": source}))
+    fixture.orchestrator.plan_store.save("chain-session", plan)
+
+    run_root = fixture.project_root / "runs" / fixture.run_id
+    dataset = run_root / "data.csv"
+    rows = dataset.read_text().splitlines()
+    dataset.write_text("\n".join([*rows[:1], *reversed(rows[1:])]) + "\n")
+    index = run_root / "artifacts_index.json"
+    artifacts = json.loads(index.read_text())
+    artifacts["artifacts"][0]["sha256"] = sha256_file(dataset)
+    index.write_text(json.dumps(artifacts))
+
+    receipt = fixture.propose([_recode()])
+    assert receipt["requires_confirmation"] and "approved plan's source" in receipt["confirmation_reason"]
+    assert seen == [] and fixture.orchestrator.operation_store.list_records() == []
+
+
+@pytest.mark.parametrize("extra", [_explore("tab", "region"),
+    {**_recode(), "step_id": "another-recode", "spec": {**_recode()["spec"], "output": "also_high"}}])
+def test_workflow_envelope_grants_only_its_declared_planned_operations(tmp_path, extra):
+    fixture = _Fixture(tmp_path)
+    seen = _with_authority_runner(fixture)
+    fixture.orchestrator.execution_mode = "auto"
+    _approved_explore(fixture, allowed_classes=("analyze", "derive"), operation_id="data.recode")
+
+    receipt = fixture.propose([_recode(), extra])
+    assert receipt["requires_confirmation"] and "not in the approved plan" in receipt["confirmation_reason"]
+    assert seen == [] and fixture.orchestrator.operation_store.list_records() == []
 
 
 def test_a_conversation_grant_runs_the_granted_class(tmp_path: Path) -> None:

@@ -140,7 +140,7 @@ def test_changed_question_is_audited_before_replacing_the_plan(tmp_path):
     assert store.current('chain-session').status == 'needs_approval'
 
 
-def test_execution_completion_does_not_overwrite_a_plan_edited_during_the_operation(tmp_path):
+def test_plan_edit_before_durable_grant_blocks_automatic_confirmation(tmp_path):
     from tests.test_read_only_analysis import _Fixture, _recode
     from tests.test_agent_execution_modes import _with_authority_runner
     fixture = _Fixture(tmp_path)
@@ -160,12 +160,98 @@ def test_execution_completion_does_not_overwrite_a_plan_edited_during_the_operat
         return await execute(proposal, actor)
     orchestrator.read_only_runner = edit_and_execute
     receipt = fixture.propose([_recode()])
+    assert receipt['executed'] is False and 'plan changed' in receipt['error'].lower(), receipt
+    assert orchestrator.proposal_store.latest_status(receipt['proposal_id']) == 'pending'
+    assert orchestrator.operation_store.list_records() == []
+    assert list((fixture.repository.root / 'operation-approvals').glob('*.jsonl')) == []
+    assert store.current('chain-session').status == 'needs_approval'
+
+
+def test_execution_completion_does_not_overwrite_a_plan_edited_during_the_operation(tmp_path):
+    from tests.test_read_only_analysis import _Fixture, _recode
+    from tests.test_agent_execution_modes import _with_authority_runner
+    from workbench.operation_approvals import OperationApprovalStore
+
+    fixture = _Fixture(tmp_path)
+    orchestrator = fixture.orchestrator
+    orchestrator.execution_mode = 'auto'
+    _with_authority_runner(fixture)
+    execute = orchestrator.execute_confirmed_operation
+    store = orchestrator.plan_store
+    draft = plans.merge(None, question='q', criteria=['original'],
+                        steps=(plans.PlanStep('recode', 'Recode', ('data.recode',)),),
+                        budget=None, allowed_classes=None)
+    store.save('chain-session', plans.approve(draft))
+
+    async def edit_and_execute(record_id, **kwargs):
+        record = orchestrator.operation_store.get(record_id)
+        approvals = OperationApprovalStore(fixture.repository.root)
+        approval = approvals.read(record.execution['approval_id'])
+        store.update('chain-session', lambda old: plans.merge(
+            old, question='new q', criteria=['new criterion'], steps=old.steps,
+            budget=None, allowed_classes=None))
+        retried = orchestrator.confirm_proposal(record.proposal_id, revision=record.proposal_revision,
+            fingerprint=record.proposal_fingerprint, actor_type='approved_plan',
+            current_context_fingerprint=kwargs['current_context_fingerprint'],
+            current_active_head_run_id=kwargs['current_active_head_run_id'])
+        assert retried.record_id == record_id and approvals.read(retried.execution['approval_id']) == approval
+        return await execute(record_id, **kwargs)
+
+    orchestrator.execute_confirmed_operation = edit_and_execute
+    receipt = fixture.propose([_recode()])
     assert receipt['executed'] is True and receipt['operation']['status'] == 'completed'
     assert receipt['plan_update_conflict'] is True
     current = store.current('chain-session')
     assert current.version == 2 and current.question == 'new q'
     assert current.criteria == ('new criterion',) and current.status == 'needs_approval'
     assert current.steps[0].status == 'pending'
+
+
+@pytest.mark.parametrize('issued', [False, True])
+def test_interrupted_confirmation_reuses_only_a_durable_grant_after_plan_edit(tmp_path, monkeypatch, issued):
+    from tests.test_read_only_analysis import FINGERPRINT, _Fixture, _recode
+    from tests.test_agent_execution_modes import _with_authority_runner
+    from workbench.operation_approvals import OperationApprovalStore
+
+    fixture = _Fixture(tmp_path)
+    orchestrator = fixture.orchestrator
+    orchestrator.execution_mode = 'auto'
+    _with_authority_runner(fixture)
+    store = orchestrator.plan_store
+    draft = plans.merge(None, question='Recode', criteria=['original'],
+                        steps=(plans.PlanStep('recode', 'Recode', ('data.recode',)),),
+                        budget=None, allowed_classes=None)
+    store.save('chain-session', plans.approve(draft))
+    issue = OperationApprovalStore.issue
+
+    def interrupt(approvals, confirmation):
+        if issued:
+            issue(approvals, confirmation)
+        raise OSError('interrupted before recording the grant on the operation')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(OperationApprovalStore, 'issue', interrupt)
+        failed = fixture.propose([_recode()])
+    assert failed['executed'] is False and 'interrupted' in failed['error'], failed
+    [record] = orchestrator.operation_store.list_records()
+    assert record.status == 'pending' and 'approval_id' not in record.execution
+
+    proposal = orchestrator.proposal_store.latest_revision(record.proposal_id)
+    store.update('chain-session', lambda old: plans.merge(
+        old, question='A different question', criteria=list(old.criteria), steps=old.steps,
+        budget=None, allowed_classes=None))
+    args = {'revision': proposal.revision, 'fingerprint': proposal.fingerprint, 'actor_type': 'approved_plan',
+            'current_context_fingerprint': FINGERPRINT, 'current_active_head_run_id': fixture.run_id}
+    approvals = OperationApprovalStore(fixture.repository.root)
+    confirmation = orchestrator.proposal_store.latest_confirmation(proposal.proposal_id)
+    if issued:
+        grant = approvals.existing(confirmation)
+        recovered = orchestrator.confirm_proposal(proposal.proposal_id, **args)
+        assert recovered.record_id == record.record_id and approvals.read(recovered.execution['approval_id']) == grant
+    else:
+        with pytest.raises(PermissionError, match='plan changed'):
+            orchestrator.confirm_proposal(proposal.proposal_id, **args)
+        assert approvals.existing(confirmation) is None
 
 
 def test_question_change_retry_reuses_first_intent_snapshot_after_plan_write_failure(tmp_path, monkeypatch):

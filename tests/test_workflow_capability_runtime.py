@@ -36,9 +36,9 @@ def test_source_resolution_reuses_the_frame_that_was_bound_to_the_artifact(tmp_p
     read = casts._read_frame
     calls = []
 
-    def count(path):
+    def count(path, *, stream=None):
         calls.append(path)
-        return read(path)
+        return read(path, stream=stream)
 
     monkeypatch.setattr(casts, "_read_frame", count)
     monkeypatch.setattr(data_operations, "_read_frame", count)

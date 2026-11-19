@@ -18,6 +18,8 @@ from workbench.agent.notebook.planning_agent import (
     NotebookPlanningContractError,
     NotebookPlanningTimeout,
     NotebookPlanningUnavailable,
+)
+from workbench.agent.planning.normalize import (
     _canonicalize_provider_option_batch,
     _parse_submissions,
     _submission,

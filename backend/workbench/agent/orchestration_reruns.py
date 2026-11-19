@@ -94,6 +94,7 @@ class OrchestrationReruns:
                 "executed_proposal_payload_hash",
                 "plan_hash",
                 "canonical_patch_hash",
+                "rerun_input_fingerprint",
             ):
                 value = getattr(request, field_name, "")
                 if value:
@@ -106,6 +107,7 @@ class OrchestrationReruns:
                     rerun_reason="agent_confirmed",
                     # metadata.edit may declare columns outside the model.
                     metadata_edit=request.operation_id == "metadata.edit",
+                    rerun_input_fingerprint=request.rerun_input_fingerprint or None,
                     # Node provenance (RunRerunFrom): this operation record is
                     # the rerun request, validated against the node-operation
                     # context it carries. Without such a context there is no
@@ -254,6 +256,7 @@ class OrchestrationReruns:
             canonical_patch_hash=str(
                 record.preconditions.get("canonical_patch_hash") or ""
             ),
+            rerun_input_fingerprint=str(record.preconditions.get("rerun_input_fingerprint") or ""),
         )
         if executor is None:
             return OperationEffect(execution=execution, status="submitted")
@@ -346,6 +349,7 @@ class OrchestrationReruns:
             "confirmed_payload_hash",
             "plan_hash",
             "canonical_patch_hash",
+            "rerun_input_fingerprint",
         ):
             value = record.preconditions.get(field_name)
             if value:

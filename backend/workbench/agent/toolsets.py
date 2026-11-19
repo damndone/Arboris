@@ -81,7 +81,9 @@ _UPDATE_PLAN_SCHEMA: dict[str, Any] = {
         },
         "budget": {"type": "object", "properties": {"steps": {"type": "integer"}, "wall_s": {"type": "integer"},
                                                      "inferential": {"type": "integer"}}, "additionalProperties": False},
-        "allowed_classes": {"type": "array", "items": {"type": "string", "enum": ["analyze", "derive", "modify"]}},
+        "allowed_classes": {"type": "array", "items": {"type": "string", "enum": ["analyze", "derive", "modify"]},
+                            "description": "Omit while drafting an Auto plan. Workbench derives the approval classes "
+                                           "from the concrete operations. Omit on progress updates to keep them."},
     },
     "additionalProperties": False,
 }
@@ -181,7 +183,9 @@ def build_chain_tool_registry(
             "proposal_ref. Bind the ref with update_plan and later submit only proposal_ref to run the "
             "same revision under normal permissions."
             " Alternatively submit only request_ref from inspect_analysis_completion's operation_requests; "
-            "a reference cannot be combined with overrides and does not authorize execution."
+            "a reference needs the usual execution permission. For the planned delivery report, use its "
+            "request_ref after fitting the needed models so the report includes the verified results. "
+            "If delivery_check.status is requirements_met, answer from the registered evidence and report."
         )
     ))
     registry.register(ToolDefinition(

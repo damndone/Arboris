@@ -7,12 +7,16 @@ from ..chains import ChainStore
 from ..operation_requests import OperationRequest
 from .errors import OptionRevisionStale
 from .freshness import assert_executable
+from .proposal import OptionRevisionPins
 from ...contracts.agent.notebook_option import NotebookOptionRevisionV12
 
 
 def publish_option(service, orchestrator, *, session_id, notebook_id, revision):
     notebook = service.get_notebook(notebook_id)
     view = service.store.read_option(notebook_id, revision.option_id)
+    OptionRevisionPins.from_revision(revision).require_current(
+        view.current_revision, message="The Notebook option changed before Agent proposal publication."
+    )
     proposal = view.current_stored_revision.proposal
     source = notebook.projection_source
     uploaded = (source is not None and source.kind == "dataset" and source.workflow_source is not None
@@ -85,7 +89,9 @@ def execute_binding(service, binding, record):
     view = service.store.read_option(binding["notebook_id"], binding["option_id"])
     if isinstance(view.current_revision, NotebookOptionRevisionV12) and view.current_revision.capability_resolution_binding_ref is not None:
         return service.confirm_and_execute(binding["notebook_id"], binding["option_id"],
-            context=service.compile_context(binding["notebook_id"]), operation_record=record)
+            context=service.compile_context(binding["notebook_id"]), operation_record=record,
+            pins=OptionRevisionPins(binding["option_revision"], binding["typed_proposal_id"],
+                                    binding["typed_proposal_revision"]))
     return service.confirm_and_execute_workflow(binding["notebook_id"], binding["option_id"],
         option_revision=binding["option_revision"], proposal_id=binding["typed_proposal_id"],
         proposal_revision=binding["typed_proposal_revision"],

@@ -7,13 +7,16 @@ import asyncio
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Mapping
 
 from ..exploration_log import ExplorationLog
 from ..contracts.common.errors import OperationValidationError
 from ..jsonl_store import append_jsonl_atomic, read_jsonl
 from ..native_research import NATIVE_RESEARCH_OPERATIONS
 from .workflow_contracts import WORKFLOW_TEMPLATE, validate_workflow_steps
+
+if TYPE_CHECKING:
+    from .workflow_timing import WorkflowTiming
 
 
 # Written into every plan and state record. Nothing compares it on read, so
@@ -289,7 +292,16 @@ class WorkflowExecutor:
     def __init__(self, project_root: Path | str) -> None:
         self.project_root = Path(project_root)
 
-    def execute(self, draft: WorkflowDraft, step_executor) -> WorkflowExecutionState:
+    def execute(
+        self,
+        draft: WorkflowDraft,
+        step_executor,
+        *,
+        prepare_pair: Callable[
+            [WorkflowStep, WorkflowStep], dict[str, Callable[[], WorkflowStepResult]]
+        ] | None = None,
+        timing: WorkflowTiming | None = None,
+    ) -> WorkflowExecutionState:
         store = WorkflowStateStore(self.project_root, draft.workflow_id)
         existing = store.current()
         if existing is not None and existing.plan_fingerprint != draft.plan_fingerprint:
@@ -350,7 +362,8 @@ class WorkflowExecutor:
             if step_state.status == "completed"
         }
 
-        for step in draft.steps:
+        prepared = {}
+        for index, step in enumerate(draft.steps):
             current = states[step.step_id]
             if current.status == "completed":
                 continue
@@ -379,7 +392,14 @@ class WorkflowExecutor:
             state = self._persist_state(store, draft, states, "running")
             self._log_transition(log, draft, step, running, states)
             try:
-                result = step_executor(step, completed_results)
+                if prepare_pair is not None and not prepared and index + 1 < len(draft.steps):
+                    following = draft.steps[index + 1]
+                    if states[following.step_id].status == "pending" and all(
+                        states[dependency].status == "completed" for dependency in following.depends_on
+                    ):
+                        prepared = prepare_pair(step, following)
+                publish = prepared.pop(step.step_id, None)
+                result = publish() if publish is not None else step_executor(step, completed_results)
                 if not isinstance(result, WorkflowStepResult):
                     raise WorkflowExecutionError(
                         f"workflow step {step.step_id} returned an invalid result"
@@ -454,7 +474,10 @@ class WorkflowExecutor:
                 break
 
         status = "failed" if any(item.status in {"failed", "blocked"} for item in states.values()) else "completed"
-        return self._persist_state(store, draft, states, status)
+        state = self._persist_state(store, draft, states, status)
+        if status == "completed" and existing is None and timing is not None:
+            timing.record(draft.workflow_id)
+        return state
 
     @staticmethod
     def _persist_state(store, draft, states, status):
@@ -609,15 +632,24 @@ def execute_workflow(
     existing authorization and containment lifecycle.
     """
 
-    from .workflow_runtime import build_workflow_step_executor
+    from .workflow_runtime import _build_workflow_runtime
+    from .workflow_timing import begin_workflow_timing
 
+    root = Path(project_root).expanduser().resolve()
+    observation = begin_workflow_timing(root, draft) if custom_step_executor is None else None
+    timing = None
+
+    def verify_source(context):
+        nonlocal timing
+        if observation is not None and observation.matches_source(context):
+            timing = observation
+
+    step_executor, prepare_pair = _build_workflow_runtime(
+        project_root, draft, custom_step_executor=custom_step_executor,
+        on_source_resolved=verify_source if observation is not None else None,
+    )
     return WorkflowExecutor(project_root).execute(
-        draft,
-        build_workflow_step_executor(
-            project_root,
-            draft,
-            custom_step_executor=custom_step_executor,
-        ),
+        draft, step_executor, prepare_pair=prepare_pair, timing=timing
     )
 
 

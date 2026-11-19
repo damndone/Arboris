@@ -37,11 +37,10 @@ class AnalysisPlanningPhase:
             return step
         result = step.result
         context = self.service.compile_context(self.notebook_id)
-        drafts, decision = self.service.derive_server_recommendation(self.notebook_id,
-            context=context, drafts=tuple(result.option_drafts), batch_id=result.decision.batch_id,
-            evidence_pack=result.evidence_pack)
-        revisions = self.service.propose_batch(self.notebook_id, context=context, drafts=drafts, trace=self.trace,
-            batch_id=decision.batch_id, recommendation_decision=decision, revalidate_existing=True)
+        revisions = self.service.submit_planned_options(
+            self.notebook_id, context=context, drafts=result.option_drafts,
+            batch_id=result.decision.batch_id, evidence_pack=result.evidence_pack, trace=self.trace,
+        )
         from ..notebook.agent_bridge import publish_option
 
         session_id = self.orchestrator._chain(self.chain_id)[0]

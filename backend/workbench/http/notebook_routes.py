@@ -19,12 +19,13 @@ from ..agent.context_compiler import (
 from ..agent.workflow_contracts import notebook_workflow_capability_ids
 from ..agent.notebook import NotebookService
 from ..agent.notebook.evidence import DataEvidencePackV1
-from ..agent.notebook.errors import NotebookOptionError, OptionRevisionStale
+from ..agent.notebook.errors import NotebookOptionError
+from ..agent.notebook.proposal import OptionRevisionPins
 from ..agent.notebook.notes import list_notes, save_note
 from ..agent.model import CancellableOpenAICompatibleModelAdapter
-from ..agent.notebook.planning_agent import (
+from ..agent.planning.agent import NotebookPlanningAgent
+from ..agent.planning.types import (
     NotebookNoEligibleCapability,
-    NotebookPlanningAgent,
     NotebookPlanningContractError,
     NotebookPlanningUnavailable,
     PlanningRefusal,
@@ -532,13 +533,12 @@ async def propose_options_endpoint(
             notebook_id,
             request=request,
         )
-        recommendation_decision = None
-        drafts = (
-            [_draft(item) for item in body.drafts]
-            if body.drafts
-            else []
-        )
-        if not drafts:
+        if body.drafts:
+            service.propose_batch(
+                notebook_id, context=context, drafts=[_draft(item) for item in body.drafts],
+                trace=trace,
+            )
+        else:
             planning_started = True
             attempt_key = None
             current_task = None
@@ -621,25 +621,14 @@ async def propose_options_endpoint(
                 notebook_id,
                 request=request,
             )
-            drafts, recommendation_decision = service.derive_server_recommendation(
+            service.submit_planned_options(
                 notebook_id,
                 context=context,
                 drafts=tuple(result.option_drafts),
                 batch_id=result.decision.batch_id,
                 evidence_pack=recommendation_evidence,
+                trace=trace,
             )
-        revisions = service.propose_batch(
-            notebook_id,
-            context=context,
-            drafts=drafts,
-            trace=trace,
-            batch_id=(recommendation_decision.batch_id if not body.drafts else None),
-            recommendation_decision=(recommendation_decision if not body.drafts else None),
-            # Provider-generated planning is the only path that may
-            # deliberately revalidate existing stable option ids.  Manual
-            # draft submission keeps the strict reuse-conflict behavior.
-            revalidate_existing=not bool(body.drafts),
-        )
         # The Notebook projection is the fold of every persisted option, not
         # only the candidates returned by the latest planning pass.  This is
         # especially important for explicit replans: unchanged/deferred
@@ -829,49 +818,14 @@ def confirm_option_endpoint(
     root, service = _service(request, project_root)
     try:
         context, trace = _compile(root, service, notebook_id)
-        current = service.store.read_option(notebook_id, option_id).current_revision
-        proposal = service.store.read_option(notebook_id, option_id).current_stored_revision.proposal
-        if proposal.operation_id == "operation.multi_step":
-            result = service.confirm_and_execute_workflow(
-                notebook_id,
-                option_id,
-                option_revision=body.option_revision,
-                proposal_id=body.proposal_id,
-                proposal_revision=body.proposal_revision,
-                context=context,
-                trace=trace,
-            )
-            return {**result, "trace_id": trace.trace_id}
-        if current.materializable:
-            if (body.option_revision, body.proposal_id, body.proposal_revision) != (
-                current.option_revision,
-                current.typed_proposal_id,
-                current.typed_proposal_revision,
-            ):
-                raise OptionRevisionStale(
-                    "materialization request does not match the current option revision",
-                    option_id=option_id,
-                    requested_revision=body.option_revision,
-                    current_revision=current.option_revision,
-                    reason="proposal_pin_mismatch",
-                )
-            result = service.materialize_option(
-                notebook_id,
-                option_id,
-                context=context,
-                trace=trace,
-            )
-            return {**result.to_dict(), "trace_id": trace.trace_id}
-        execution = service.confirm(
+        result = service.confirm_option(
             notebook_id,
             option_id,
-            option_revision=body.option_revision,
-            proposal_id=body.proposal_id,
-            proposal_revision=body.proposal_revision,
+            pins=OptionRevisionPins(body.option_revision, body.proposal_id, body.proposal_revision),
             context=context,
             trace=trace,
         )
-        return {"execution": execution.to_dict(), "trace_id": trace.trace_id}
+        return {**result, "trace_id": trace.trace_id}
     except NotebookOptionError as exc:
         raise _notebook_error(exc) from exc
     except (OSError, ValueError, KeyError) as exc:
@@ -895,22 +849,10 @@ def confirm_and_execute_option_endpoint(
     root, service = _service(request, project_root)
     try:
         context, trace = _compile(root, service, notebook_id)
-        current = service.store.read_option(notebook_id, option_id).current_revision
-        if (body.option_revision, body.proposal_id, body.proposal_revision) != (
-            current.option_revision,
-            current.typed_proposal_id,
-            current.typed_proposal_revision,
-        ):
-            raise OptionRevisionStale(
-                "execution request does not match the current option revision",
-                option_id=option_id,
-                requested_revision=body.option_revision,
-                current_revision=current.option_revision,
-                reason="proposal_pin_mismatch",
-            )
         dispatch = service.confirm_and_execute(
             notebook_id,
             option_id,
+            pins=OptionRevisionPins(body.option_revision, body.proposal_id, body.proposal_revision),
             context=context,
             trace=trace,
         )

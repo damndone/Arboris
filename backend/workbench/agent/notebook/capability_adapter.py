@@ -6,25 +6,53 @@ import hashlib
 import json
 
 from ...jsonl_store import read_jsonl
-from ...operation_approvals import OperationApprovalStore
 from ..events import AgentEventStream
 from ..execution import ChainExecutionLease, OperationEffect
 from ..operation_requests import OperationRequest
+from ..operations import OperationRecord
 from ..orchestration_operation_handler import _OrchestratorOperationHandler
 from ..session import JsonlSessionRepository
-from .errors import OptionExecutionGatewayUnavailable
+from .errors import OptionExecutionGatewayUnavailable, OptionRevisionStale
+from .proposal import OptionRevisionPins
+from .store import OptionView, StoredRevision
 
 
 def capability_proposal_id(notebook_id, option_id, revision):
-    identity = hashlib.sha256(json.dumps([notebook_id, option_id, revision.option_revision,
-                                         revision.typed_proposal_id, revision.typed_proposal_revision]).encode()).hexdigest()
+    pins = OptionRevisionPins.from_revision(revision)
+    identity = hashlib.sha256(json.dumps([
+        notebook_id, option_id, pins.option_revision, pins.proposal_id, pins.proposal_revision
+    ]).encode()).hexdigest()
     return f"proposal_capability_{identity}"
 
 
-def prepare_operation(service, notebook_id, option_id):
+def approved_option_revision(
+    record: OperationRecord, view: OptionView, *, include_history: bool = False
+) -> StoredRevision:
+    revisions = view.stored_revisions if include_history else (view.current_stored_revision,)
+    for stored in revisions:
+        if record.proposal_id == capability_proposal_id(view.notebook_id, view.option_id, stored.revision):
+            return stored
+    raise OptionRevisionStale(
+        "the capability option revision changed after operation approval",
+        option_id=view.option_id,
+        current_revision=view.current_revision.option_revision,
+        reason="proposal_pin_mismatch",
+    )
+
+
+def _option_view(service, notebook_id, option_id, pins):
+    view = service.store.read_option(notebook_id, option_id)
+    if pins is not None:
+        pins.require_current(
+            view.current_revision, message="execution request does not match the current option revision"
+        )
+    return view
+
+
+def prepare_operation(service, notebook_id, option_id, *, pins: OptionRevisionPins | None = None):
     from ..orchestrator import WorkbenchOrchestrator
 
-    view = service.store.read_option(notebook_id, option_id)
+    view = _option_view(service, notebook_id, option_id, pins)
     typed, revision = view.current_stored_revision.proposal, view.current_revision
     repository = JsonlSessionRepository(service.project_root / "workbench")
     session_id, chain_id = f"agent_notebook_{notebook_id}", f"notebook:{notebook_id}"
@@ -53,22 +81,35 @@ def prepare_operation(service, notebook_id, option_id):
     return orchestrator, record
 
 
-def confirm_and_execute(service, notebook_id, option_id, *, context, trace, operation_record=None):
+def confirm_and_execute(
+    service, notebook_id, option_id, *,
+    pins: OptionRevisionPins | None = None,
+    operation_record: OperationRecord | None = None,
+):
     from ..orchestrator import WorkbenchOrchestrator
     from ...capability_factory.notebook_bridge import NotebookExecutionDispatch
 
     if service.execution_gateway is None:
+        if pins is not None:
+            _option_view(service, notebook_id, option_id, pins)
         raise OptionExecutionGatewayUnavailable("explicit capability execution is unavailable on this host",
             option_id=option_id, reason="trusted_execution_gateway_unavailable")
     if operation_record is None:
-        orchestrator, record = prepare_operation(service, notebook_id, option_id)
+        orchestrator, record = prepare_operation(service, notebook_id, option_id, pins=pins)
     else:
+        view = _option_view(service, notebook_id, option_id, pins)
         repository = JsonlSessionRepository(service.project_root / "workbench")
         orchestrator = WorkbenchOrchestrator(repository, AgentEventStream(repository.root),
             main_session_id=operation_record.agent_session_id, operation_registry=service.registry)
-        record = orchestrator.operation_store.append_status(operation_record.record_id, operation_record.status,
-            execution={**operation_record.execution, "capability_notebook_id":notebook_id,
-                       "capability_option_id":option_id})
+        record = orchestrator.operation_store.get(operation_record.record_id)
+        binding = (record.execution.get("capability_notebook_id"),
+                   record.execution.get("capability_option_id"))
+        if binding != (notebook_id, option_id):
+            approved_option_revision(record, view)
+            record = orchestrator.operation_store.append_status(record.record_id, record.status,
+                execution={**record.execution, "capability_notebook_id":notebook_id,
+                           "capability_option_id":option_id,
+                           "capability_option_revision":view.current_revision.option_revision})
     record = asyncio.run(orchestrator.execute_confirmed_operation(record.record_id,
         project_root=service.project_root, current_context_fingerprint=record.preconditions.get("context_fingerprint"),
         current_active_head_run_id=record.preconditions.get("active_head_run_id"), notebook_service=service))
@@ -89,7 +130,11 @@ class CapabilityOperationHandler(_OrchestratorOperationHandler):
             current_context_fingerprint=self.current_context_fingerprint,
             current_active_head_run_id=self.current_active_head_run_id)
         notebook_id, option_id = record.execution["capability_notebook_id"], record.execution["capability_option_id"]
-        typed = self.service.store.read_option(notebook_id, option_id).current_stored_revision.proposal
+        view = self.service.store.read_option(notebook_id, option_id)
+        # A started dispatch only reconciles its original receipt.
+        typed = approved_option_revision(
+            record, view, include_history=record.execution.get("capability_dispatch_started") is True
+        ).proposal
         comparable_preconditions = dict(record.preconditions)
         if "active_head_run_id" not in typed.preconditions:
             comparable_preconditions.pop("active_head_run_id", None)

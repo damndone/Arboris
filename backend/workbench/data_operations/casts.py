@@ -156,9 +156,8 @@ def _resolve_data_column_cast_source(
 ) -> tuple[dict[str, Any], pd.DataFrame]:
     """Resolve the validated source and its context once within one call.
 
-    ``cached`` (the Data view's paging) reuses the hash for an unchanged file state and the
-    decoded table for unchanged content, within a byte budget (source_cache). Other callers,
-    exports included, hash and decode per request and keep nothing between requests.
+    Hash and decode the same open file. The Data view sets ``cached`` to reuse the digest
+    and frame within a byte budget. Other callers keep nothing between requests.
     """
 
     root = Path(project_root).expanduser().resolve()
@@ -193,17 +192,13 @@ def _resolve_data_column_cast_source(
         raise DataColumnCastValidationError("source artifact escapes run root") from exc
     if not source_path.is_file():
         raise DataColumnCastValidationError("source artifact file is missing")
-    expected_sha = artifact.get("sha256")
-    if cached:
-        actual_sha, frame = load_verified_frame(
-            source_path, _schema_sidecar_path(source_path), expected_sha,
-            lambda stream: _read_frame(source_path, stream=stream),
-        )
-    else:
-        actual_sha = sha256_file(source_path)
-        if expected_sha and expected_sha != actual_sha:
-            raise DataColumnCastValidationError("source artifact fingerprint changed")
-        frame = _read_frame(source_path)
+    actual_sha, frame = load_verified_frame(
+        source_path,
+        _schema_sidecar_path(source_path),
+        artifact.get("sha256"),
+        lambda stream: _read_frame(source_path, stream=stream),
+        cached=cached,
+    )
 
     return {
         "operation_id": "data.column.cast",

@@ -1,13 +1,8 @@
 """Verified dataset sources, decoded once per content and kept within a byte budget.
 
-The Data view resolved its source by hashing and decoding the whole table, dropped it, and
-decoded it again for its page cache (2026-11-06 risk review, finding 6: three pages of one
-table cost four full decodes). Only that paging path uses this cache; exports and previews
-keep decoding per request and caching nothing between requests.
-
 Hashing and decoding use the same open file. Before publishing a result, verify that the
-file and its dtype sidecar still match the generations used to read it. Unchanged page
-requests reuse the verified digest and decoded frame within the byte budget.
+file and its dtype sidecar still match the generations used to read it. Only the Data view's
+paging path reuses the verified digest and decoded frame within the byte budget.
 """
 
 from __future__ import annotations
@@ -49,8 +44,10 @@ def load_verified_frame(
     schema_path: Path,
     expected_sha: str | None,
     read: Callable[[BinaryIO], pd.DataFrame],
+    *,
+    cached: bool,
 ) -> tuple[str, pd.DataFrame]:
-    """Return a verified digest and an isolated view of the decoded table."""
+    """Return a verified digest and its decoded table, optionally reusing a cached frame."""
     global _cached_bytes
     try:
         stream = path.open("rb")
@@ -61,12 +58,17 @@ def load_verified_frame(
         schema_state = _path_state(schema_path)
         digest_key = (str(path), file_state)
         try:
-            with _lock:
-                digest = _verified.get(digest_key)
+            digest = None
+            if cached:
+                with _lock:
+                    digest = _verified.get(digest_key)
             if digest is None:
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
             if expected_sha and expected_sha != digest:
                 raise DataColumnCastValidationError("source artifact fingerprint changed")
+            if not cached:
+                stream.seek(0)
+                return digest, read(stream)
 
             frame_key = (str(path), digest, schema_state)
             with _lock:

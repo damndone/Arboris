@@ -8,12 +8,35 @@ from ...capability_factory.notebook_binding import CapabilityResolutionBinding
 from ..context_compiler import NotebookPlanningContextV1, freshness_dependency_fingerprint, generation_context_hash
 from ..trace import TraceWriter
 from .errors import OptionBatchInvalid, OptionNotFound
+from .evidence import DataEvidencePackV1
 from .freshness import FRESH
 from .proposal import OptionDraft, TypedProposal
 from .store import RECORD_OPTION, Notebook, OptionView, StoredRevision
 from .service_contracts import (_execution_modes_for, _now)
 
 class ServicePlanning:
+    def submit_planned_options(
+        self,
+        notebook_id: str,
+        *,
+        context: NotebookPlanningContextV1,
+        drafts: Sequence[OptionDraft],
+        batch_id: str,
+        evidence_pack: DataEvidencePackV1,
+        trace: TraceWriter | None = None,
+    ) -> tuple[NotebookOptionRevision, ...]:
+        """Derive the server recommendation and persist a provider's draft cohort."""
+
+        drafts, decision = self.derive_server_recommendation(
+            notebook_id, context=context, drafts=drafts, batch_id=batch_id,
+            evidence_pack=evidence_pack,
+        )
+        return self.propose_batch(
+            notebook_id, context=context, drafts=drafts, trace=trace,
+            batch_id=decision.batch_id, recommendation_decision=decision,
+            revalidate_existing=True,
+        )
+
     def propose_batch(
         self,
         notebook_id: str,

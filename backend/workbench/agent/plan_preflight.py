@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from stat import S_ISREG
 from typing import Any
 
 from ..contracts.common.errors import OperationValidationError
@@ -42,6 +43,24 @@ class RegisteredSource:
 
     def view(self) -> dict[str, str]:
         return {"run_id": self.run_id, "node_ref": self.node_ref, "artifact_id": self.artifact_id, "sha256": self.sha256}
+
+    @property
+    def schema_sidecar(self) -> Path:
+        from ..data_operations.frames import _schema_sidecar_path
+
+        return _schema_sidecar_path(self.path)
+
+    def file_generation(self) -> str | None:
+        """Identify an unchanged regular source with no unbound type schema."""
+        try:
+            self.schema_sidecar.lstat()
+        except FileNotFoundError:
+            value = self.path.lstat()
+            if S_ISREG(value.st_mode):
+                return ":".join(str(part) for part in (
+                    value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns,
+                ))
+        return None
 
 
 def registered_workflow_source(root: Path, target: dict[str, Any]) -> RegisteredSource:
@@ -174,7 +193,6 @@ def check_workflow_group_limits(frame, steps):
 
 
 def _workflow_checks(root, proposal, checks, cache):
-    from ..data_operations.frames import _schema_sidecar_path
     from ..native_research import NATIVE_RESEARCH_OPERATIONS, validate_native_research_size
     from ..statistical_tests import TEST_FAMILIES
     from .p7_pack_adapters.base import validate_frame_request_passthrough
@@ -182,7 +200,8 @@ def _workflow_checks(root, proposal, checks, cache):
     from .plan_model_inputs import check_model_inputs
     from .postestimation_steps import model_step_reference
     from .workflow_capability_adapters import preflight_statistical
-    from .workflow_contract_parts.graph import _spec_columns, validate_workflow_steps
+    from .workflow import compile_workflow
+    from .workflow_contract_parts.graph import _spec_columns
     from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
 
     source = registered_workflow_source(root, proposal.target)
@@ -197,27 +216,29 @@ def _workflow_checks(root, proposal, checks, cache):
     if len(proposal.changes["steps"]) > MAX_STEPS:
         checks.append(_check("L1", "deferred", "WORKFLOW_CHECK_LIMIT",
                              f"Plan preflight checks at most {MAX_STEPS} operations per workflow."))
-        return source
-    sidecar = _schema_sidecar_path(source.path)
+        return source, None
+    sidecar = source.schema_sidecar
     if sidecar.exists() or sidecar.is_symlink():
         checks.append(_check("L0", "deferred", "SOURCE_SCHEMA_UNBOUND",
                              "The dataset has an auxiliary type schema outside the proposal's source digest."))
         frame = None
     else:
         frame = _bounded_frame(root, source, cache)
-    steps = validate_workflow_steps(proposal.changes["steps"],
-                                    available_columns=list(frame.columns) if frame is not None else None)
+    draft = compile_workflow(
+        workflow_id="plan-preflight", target=proposal.target, preconditions=proposal.preconditions,
+        steps=proposal.changes["steps"], available_columns=list(frame.columns) if frame is not None else None,
+    )
     checks.append(_check("L0", "passed", "WORKFLOW_SPEC_CHECKED",
                          "The workflow parameter and dependency declarations passed the registered contract."
                          if frame is None else
                          "The workflow parameter declarations passed the registered contract and source column checks."))
     pack_ops = set(p7_pack_registry.operation_ids())
-    for item in steps:
-        op, spec = item["operation_id"], item["spec"]
+    for item in draft.steps:
+        op, spec = item.operation_id, item.spec
         fields = [f"{field}.{name}" if name else field
-                  for field, value in spec.items() if field != "source"
+                  for field, value in spec.items() if field not in {"source", "source_artifact_fingerprint"}
                   for name in (value if isinstance(value, dict) and value else [""])]
-        details = {"operation_id": op, "workflow_step_id": item["step_id"],
+        details = {"operation_id": op, "workflow_step_id": item.step_id,
                    "columns": [column[:160] for column in sorted(_spec_columns(op, spec))[:32]],
                    "parameter_fields": [field[:160] for field in sorted(fields)[:32]]}
         if "source" in spec or any(model_step_reference(spec.get(field)) is not None
@@ -258,7 +279,7 @@ def _workflow_checks(root, proposal, checks, cache):
         else:
             checks.append(_check("L1", "deferred", "OWNER_CHECK_UNAVAILABLE",
                                  "This operation has no supported pre-execution data check here.", **details))
-    return source
+    return source, draft
 
 
 def _project_deny_checks(registry, rules, step: PlanStep, proposal: ProposalRevision | None = None):
@@ -300,7 +321,7 @@ def _project_deny_checks(registry, rules, step: PlanStep, proposal: ProposalRevi
 
 def check_step(root: Path, repository, session_id: str, step: PlanStep, *, registry, cache,
                rules: permissions.Rules | None = None) -> dict[str, Any]:
-    checks, source = [], None
+    checks, source, draft = [], None, None
     if step.status in {"done", "skipped", "failed"}:
         checks.append(_check("L0", "deferred", "STEP_CLOSED", "This step is already recorded as closed."))
     elif step.proposal_ref is None:
@@ -326,7 +347,7 @@ def check_step(root: Path, repository, session_id: str, step: PlanStep, *, regis
                     owner_run_id=proposal.target["run_id"], op_node_id=proposal.target["node_ref"], active_head_run_id=head)
                 if any(getattr(snapshot, field) != proposal.preconditions.get(field) for field in _CONTEXT_FIELDS):
                     raise PlanBindingError("The dataset node context changed since the proposal was prepared.")
-                source = _workflow_checks(root, proposal, checks, cache)
+                source, draft = _workflow_checks(root, proposal, checks, cache)
             else:
                 checks.append(_check("L1", "deferred", "OWNER_CHECK_UNAVAILABLE",
                                      "This proposal type has no supported plan preflight validator."))
@@ -336,7 +357,13 @@ def check_step(root: Path, repository, session_id: str, step: PlanStep, *, regis
         except (OSError, ValueError, KeyError, TypeError):
             checks.append(_check("L0", "blocked", "SOURCE_UNAVAILABLE",
                                  "The proposal's current source, registered bytes or context could not be verified."))
-    return {"step_id": step.step_id, "status": _status(checks), "checks": checks, "estimated_seconds": None,
+    status = _status(checks)
+    estimate = None
+    if status != "blocked" and draft is not None and source is not None:
+        from .workflow_timing import estimated_workflow_seconds
+
+        estimate = estimated_workflow_seconds(root, draft, source)
+    return {"step_id": step.step_id, "status": status, "checks": checks, "estimated_seconds": estimate,
             **({"source": source.view()} if source is not None else {})}
 
 

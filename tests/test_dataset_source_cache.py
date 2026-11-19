@@ -16,6 +16,7 @@ from tests.test_data_column_cast import _source_project
 from workbench.data_operations import casts, source_cache
 from workbench.data_operations.specs import DataColumnCastValidationError
 from workbench.services import dataset_view
+from workbench.statistical_exploration import resolve_statistical_source
 
 
 @pytest.fixture
@@ -64,14 +65,23 @@ def test_a_changed_source_is_refused_even_with_size_and_mtime_restored(project):
         dataset_view.dataset_page(root, run_id, "stage:source", offset=0, limit=5)
 
 
+@pytest.mark.parametrize("resolver", ["paging", "statistical"])
 @pytest.mark.parametrize("replace", [True, False], ids=["replacement", "in-place"])
-def test_source_change_during_decode_never_publishes_a_frame(project, monkeypatch, replace):
+def test_source_change_during_decode_never_publishes_a_frame(project, monkeypatch, replace, resolver):
     root, run_id = project
     path = _source_file(root, run_id)
     original = path.read_bytes()
     changed = original.replace(b"100", b"999", 1)
     source_cache.clear()
     read_frame = casts._read_frame
+
+    def load_source():
+        if resolver == "statistical":
+            return resolve_statistical_source(
+                root, source_run_id=run_id, source_node_id="stage:source",
+                source_artifact_id="source_data",
+            )
+        return dataset_view.load_dataset(root, run_id, "stage:source")
 
     def change_then_read(source_path, *args, **kwargs):
         if replace:
@@ -85,14 +95,17 @@ def test_source_change_during_decode_never_publishes_a_frame(project, monkeypatc
     with monkeypatch.context() as during_decode:
         during_decode.setattr(casts, "_read_frame", change_then_read)
         with pytest.raises(DataColumnCastValidationError, match="fingerprint changed"):
-            dataset_view.dataset_page(root, run_id, "stage:source", offset=0, limit=5)
+            load_source()
     assert source_cache.cached_bytes() == 0
 
     with pytest.raises(DataColumnCastValidationError, match="fingerprint changed"):
-        dataset_view.dataset_page(root, run_id, "stage:source", offset=0, limit=5)
+        load_source()
     path.write_bytes(original)
-    page = dataset_view.dataset_page(root, run_id, "stage:source", offset=0, limit=5)
-    assert page["rows"][0]["b"] == 100
+    context, frame = load_source()
+    assert frame.loc[0, "b"] == 100
+    assert context["source_sha256"] == casts.sha256_file(path)
+    if resolver == "statistical":
+        assert source_cache.cached_bytes() == 0
 
 
 def test_cached_paging_reloads_a_changed_dtype_sidecar(project):

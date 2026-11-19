@@ -49,8 +49,9 @@ def count_decodes(monkeypatch, source_path):
     calls = []
 
     def counted(path, *args, **kwargs):
-        if Path(path) == source_path:
-            calls.append(path)
+        location = Path(path.name if hasattr(path, "read") else path)
+        if location == source_path:
+            calls.append(location)
         return original(path, *args, **kwargs)
 
     monkeypatch.setattr(pd, "read_csv", counted)

@@ -87,6 +87,10 @@ def test_actual_partial_remaining_and_downstream_operations_keep_auto_authority_
     assert not plans.scope_for(partial, ['statistical.derive_numeric'])['in_plan']
     assert _update(runtime).output['saved']
     assert store.current('chain-session').steps[0].completed_operation_ids == ('data.recode',)
+    before = runtime.orchestrator.operation_store.list_records()
+    repeated = runtime.propose([_recode()])
+    assert repeated.get('requires_confirmation'), repeated
+    assert runtime.orchestrator.operation_store.list_records() == before
     remaining = runtime.propose([_t_test('test')])
     assert remaining['executed'] and remaining['operation']['status'] == 'completed'
     ready = store.current('chain-session')
@@ -96,6 +100,50 @@ def test_actual_partial_remaining_and_downstream_operations_keep_auto_authority_
         'spec': {'recipes': [{'operator': 'natural_log', 'input_columns': ['wage'], 'output_name': 'log_wage'}]}}])
     assert downstream['executed'] and downstream['authorized_by'] == 'approved_plan'
     assert store.current('chain-session').status == 'completed'
+
+
+def test_mutable_operation_occurrences_need_distinct_successful_receipts(tmp_path):
+    from tests.test_read_only_analysis import _recode
+    from workbench.agent.operation_outcome import outcome_extras
+    from workbench.agent.plan_control import PlanControl
+
+    runtime = _runtime(tmp_path)
+    assert _update(runtime, first_operations=['data.recode', 'data.recode']).output['saved']
+    store = runtime.orchestrator.plan_store
+    PlanControl(runtime.project_root, runtime.repository, 'chain-session').approve(store.current('chain-session').version)
+
+    first = runtime.propose([_recode()])
+    assert first['executed'] and first['authorized_by'] == 'approved_plan'
+    partial = store.current('chain-session')
+    assert partial.steps[0].status == 'pending'
+    assert partial.steps[0].completed_operation_ids == ('data.recode',)
+    assert not plans.scope_for(partial, ['statistical.derive_numeric'])['in_plan']
+
+    receipt = runtime.orchestrator.operation_store.get(first['operation']['record_id'])
+    outcome_extras(runtime.project_root, 'chain-session', receipt)
+    assert plans.PlanStore(runtime.repository.root).current('chain-session') == partial
+
+    second_spec = _recode()
+    second_spec['spec']['output'] = 'high_again'
+    second = runtime.propose([second_spec])
+    assert second['executed'] and second['operation']['record_id'] != first['operation']['record_id']
+    complete = store.current('chain-session')
+    assert complete.steps[0].status == 'done'
+    assert complete.steps[0].completed_operation_ids == ('data.recode', 'data.recode')
+    assert plans.scope_for(complete, ['statistical.derive_numeric'])['in_plan']
+
+
+def test_model_revision_derives_classes_for_all_concrete_operations_in_unapproved_draft(tmp_path):
+    runtime = _runtime(tmp_path)
+    initial = _update(runtime, first_operations=['data.recode'])
+    assert initial.output['plan']['allowed_classes'] == ['derive']
+    steps = initial.output['plan']['steps']
+    steps[0]['operation_ids'].append('statistical.explore')
+    revised = asyncio.run(runtime.orchestrator.tool_registry('chain-a').execute({
+        'tool_call_id': 'revision', 'tool_id': 'update_plan', 'arguments': {'steps': steps},
+    }, session_id='chain-session'))
+    assert revised.output['plan']['status'] == 'draft'
+    assert revised.output['plan']['allowed_classes'] == ['analyze', 'derive']
 
 
 def test_model_cannot_submit_coverage_or_promote_a_partial_step_to_done(tmp_path):

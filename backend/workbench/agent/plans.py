@@ -18,6 +18,7 @@ import re
 import tempfile
 import threading
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -246,7 +247,7 @@ def merge(previous: Plan | None, *, question: str, criteria: list[str], steps: t
             # Preserve historical terminal records; missing old receipts remain
             # unverified, never an implicit request to rerun the old operation.
             status = old.status
-        elif step.operation_ids and status == "done" and not set(step.operation_ids) <= set(coverage):
+        elif step.operation_ids and status == "done" and _remaining_operations(step, coverage):
             # Receipts decide a step's status; the claim is not applied. Refusing the whole
             # update also threw away its completion_evidence, the one choice the gate needed.
             from .tools import tool_note
@@ -254,7 +255,7 @@ def merge(previous: Plan | None, *, question: str, criteria: list[str], steps: t
                       "receipt covers it. Bind existing verified results in completion_evidence; "
                       "do not rerun completed operations to create plan history.")
             status = old.status if old else "pending"
-        elif human_revision and step.operation_ids and coverage and set(step.operation_ids) <= set(coverage):
+        elif human_revision and step.operation_ids and coverage and not _remaining_operations(step, coverage):
             status = "done"
         preserved.append(replace(step, status=status, completed_operation_ids=coverage))
     steps = tuple(preserved)
@@ -319,27 +320,42 @@ def approve(plan: Plan) -> Plan:
                                              inputs=plan.to_dict(), create=_now))
 
 
+def _remaining_operations(step: PlanStep, covered: tuple[str, ...] | None = None) -> Counter:
+    needed = Counter(step.operation_ids)
+    for op in needed:
+        if permission_class(op) == PermissionClass.ANALYZE:
+            needed[op] = 1  # One read-only batch may repeat the same analysis kind.
+    return needed - Counter(step.completed_operation_ids if covered is None else covered)
+
+
 def _verified_done(step: PlanStep) -> bool:
-    return step.status == "done" and set(step.operation_ids) <= set(step.completed_operation_ids)
+    return step.status == "done" and not _remaining_operations(step)
 
 
 def _ready_step_index(plan: Plan, operation_ids: list[str], proposal_ref: PlanProposalRef | None = None,
                       *, bound_preflight_ready: bool = True) -> int | None:
     """Select one covering open step, in plan order, after every dependency succeeded."""
 
-    requested = set(operation_ids)
+    requested = Counter(operation_ids)
     if not requested:
         return None
     done = {step.step_id for step in plan.steps if _verified_done(step)}
     open_statuses = {"pending", "running", "awaiting"}
     binding_reserved = any(step.proposal_ref is not None and step.status in open_statuses
-                           and requested & set(step.operation_ids) for step in plan.steps)
+                           and requested.keys() & set(step.operation_ids) for step in plan.steps)
+    mutable_requests = {op: count for op, count in requested.items()
+                        if permission_class(op) != PermissionClass.ANALYZE}
     for index, step in enumerate(plan.steps):
-        matches = (not binding_reserved if step.proposal_ref is None else
-                   bound_preflight_ready and step.proposal_ref == proposal_ref and requested == set(step.operation_ids))
-        if (matches and step.status in open_statuses
-                and all(dependency in done for dependency in step.depends_on)
-                and requested <= set(step.operation_ids)):
+        declared = set(step.operation_ids)
+        if (step.status not in open_statuses or not requested.keys() <= declared
+                or not all(dependency in done for dependency in step.depends_on)):
+            continue
+        if step.proposal_ref is None:
+            remaining = _remaining_operations(step)
+            matches = not binding_reserved and all(count <= remaining[op] for op, count in mutable_requests.items())
+        else:
+            matches = bound_preflight_ready and step.proposal_ref == proposal_ref and requested.keys() == declared
+        if matches:
             return index
     return None
 
@@ -351,7 +367,7 @@ def scope_for(plan: Plan | None, operation_ids: list[str], *, executed_steps: in
     if plan is None:
         return {"in_plan": False, "allowed_classes": []}
     gaps = [{"step_id": step.step_id,
-             "missing_operation_ids": sorted(set(step.operation_ids) - set(step.completed_operation_ids))}
+             "missing_operation_ids": sorted(_remaining_operations(step).elements())}
             for step in plan.steps if step.status == "done" and not _verified_done(step)]
     in_plan = plan.status == "approved" and _ready_step_index(plan, operation_ids, proposal_ref,
                                                               bound_preflight_ready=bound_preflight_ready) is not None
@@ -369,9 +385,11 @@ def _with_receipt(step: PlanStep, operation_ids: list[str], status: str) -> Plan
         return replace(step, status="failed")
     if status != "completed":
         return step
-    covered = tuple(sorted(set(step.completed_operation_ids) | (set(step.operation_ids) & set(operation_ids))))
+    remaining = _remaining_operations(step)
+    received = remaining & Counter(operation_ids)
+    covered = tuple(sorted((*step.completed_operation_ids, *received.elements())))
     return replace(step, completed_operation_ids=covered,
-                   status="done" if set(step.operation_ids) <= set(covered) else step.status)
+                   status="done" if received == remaining else step.status)
 
 
 def _finished(steps) -> bool:
@@ -410,11 +428,11 @@ def mark_covered(plan: Plan, operation_ids: list[str], status: str, *, proposal_
             progressed = False
             done = {step.step_id for step in steps if _verified_done(step)}
             for index, step in enumerate(steps):
-                needed = Counter(set(step.operation_ids))
-                if (step.proposal_ref is None and step.status in {"pending", "running", "awaiting"} and step.operation_ids
-                        and all(unused[name] >= count for name, count in needed.items())
+                needed = _remaining_operations(step)
+                if (step.proposal_ref is None and step.status in {"pending", "running", "awaiting"} and needed
+                        and needed <= unused
                         and all(item in done for item in step.depends_on)):
-                    steps[index] = _with_receipt(step, list(needed), status)
+                    steps[index] = _with_receipt(step, list(needed.elements()), status)
                     unused -= needed
                     progressed = status == "completed"
                     if progressed:
@@ -440,12 +458,19 @@ class PlanStore:
             raise PlanError("invalid plan session identifier")
         return self.root / f"{session_id}.jsonl"
 
-    def current(self, session_id: str) -> Plan | None:
+    @staticmethod
+    def _last_row(contents: str | bytes) -> dict[str, Any] | None:
+        return next((json.loads(line) for line in reversed(jsonl_lines(contents)) if line.strip()), None)
+
+    def _current_row(self, session_id: str) -> dict[str, Any] | None:
         path = self._path(session_id)
         if not path.is_file():
             return None
-        lines = [line for line in jsonl_lines(path.read_text(encoding="utf-8")) if line.strip()]
-        return Plan.from_dict(json.loads(lines[-1])) if lines else None
+        return self._last_row(path.read_text(encoding="utf-8"))
+
+    def current(self, session_id: str) -> Plan | None:
+        row = self._current_row(session_id)
+        return Plan.from_dict(row) if row is not None else None
 
     def history(self, session_id: str) -> list[Plan]:
         path = self._path(session_id)
@@ -453,13 +478,25 @@ class PlanStore:
             return []
         return [Plan.from_dict(json.loads(line)) for line in jsonl_lines(path.read_text(encoding="utf-8")) if line.strip()]
 
-    def _append(self, session_id: str, plan: Plan) -> None:
+    @contextmanager
+    def locked(self, session_id: str):
+        with self._lock, _exclusive_jsonl_lock(self._path(session_id)):
+            yield
+
+    def _append(self, session_id: str, plan: Plan, *, operation_record_id: str | None = None) -> None:
         """Caller owns the plan transaction lock; readers see an old or new file."""
         path = self._path(session_id)
         existing = path.read_bytes() if path.exists() else b""
         if existing and not existing.endswith(b"\n"):
             raise PlanError("incomplete plan history needs reconciliation")
-        line = (json.dumps(plan.to_dict(), ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
+        previous = self._last_row(existing)
+        record_ids = list(previous.get("covered_operation_records", ())) if previous and previous["plan_id"] == plan.plan_id else []
+        if operation_record_id is not None:
+            record_ids.append(operation_record_id)
+        row = plan.to_dict()
+        if record_ids:
+            row["covered_operation_records"] = record_ids
+        line = (json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
         temporary = None
         try:
             with tempfile.NamedTemporaryFile(dir=self.root, delete=False) as handle:
@@ -480,21 +517,27 @@ class PlanStore:
 
     def save(self, session_id: str, plan: Plan) -> Plan:
         """Append a caller-owned snapshot; compound product changes use update."""
-        with self._lock, _exclusive_jsonl_lock(self._path(session_id)):
+        with self.locked(session_id):
             self._append(session_id, plan)
         return plan
 
-    def update(self, session_id: str, change: Callable[[Plan | None], Plan]) -> Plan:
+    def update(self, session_id: str, change: Callable[[Plan | None], Plan], *, operation_record_id: str | None = None) -> Plan:
         """Serialize read/validate/write across instances and worker processes.
 
         A failed callback cannot grant plan authority. Callbacks may first
         write idempotent intent records; those records alone grant nothing.
         """
-        with self._lock, _exclusive_jsonl_lock(self._path(session_id)):
-            previous = self.current(session_id)
+        with self.locked(session_id):
+            row = self._current_row(session_id)
+            previous = Plan.from_dict(row) if row is not None else None
+            if row and operation_record_id is not None and operation_record_id in row.get("covered_operation_records", ()):
+                return previous
             updated = change(previous)
             if not isinstance(updated, Plan):
                 raise PlanError("plan update must return a Plan")
             if updated != previous:
-                self._append(session_id, updated)
+                if operation_record_id is None:
+                    self._append(session_id, updated)
+                else:
+                    self._append(session_id, updated, operation_record_id=operation_record_id)
             return updated

@@ -32,6 +32,18 @@ it("shows partial execution coverage without completing the step", () => {
   expect(screen.getByText(/0\/2 completed steps/)).toBeInTheDocument();
   expect(screen.getByText("Recorded operations: 1/2")).toBeInTheDocument();
 });
+it("counts each declared occurrence against one actual receipt", () => {
+  state.agent.plan = {...plan(), steps: [
+    {...plan().steps[0], operation_ids: ["data.recode", "data.recode"],
+      completed_operation_ids: ["data.recode"]}, plan().steps[1]]};
+  const view = render(<AgentPlanPanel />);
+  expect(screen.getByText(/0\/2 completed steps/)).toBeInTheDocument();
+  expect(screen.getByText("Recorded operations: 1/2")).toBeInTheDocument();
+  state.agent.plan.steps[0].completed_operation_ids.push("data.recode");
+  view.rerender(<AgentPlanPanel />);
+  expect(screen.getByText(/1\/2 completed steps/)).toBeInTheDocument();
+  expect(screen.getByText("Recorded operations: 2/2")).toBeInTheDocument();
+});
 it("keeps verified deliverables separate from failed or missing execution receipts", () => {
   state.agent.planVerification = {plan_id:"p1",plan_version:3,status:"partial",playbook_status:"requirements_met",
     criteria_verification:{plan_id:"p1",plan_version:3,basis_sha256:"a".repeat(64),status:"partial",

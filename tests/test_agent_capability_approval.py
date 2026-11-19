@@ -1,4 +1,6 @@
 """Offline public-entry parity and exact CF4 receipt recovery."""
+import asyncio
+from dataclasses import replace
 from types import SimpleNamespace
 import json
 import pytest
@@ -6,7 +8,7 @@ import pytest
 from tests.test_notebook_capability_binding import _service_with_catalog, _server_decision
 from tests.test_capability_notebook_binding import _exploration_draft
 from tests.test_notebook_routes import make_project
-from workbench.agent.notebook.errors import OptionExecutionGatewayUnavailable
+from workbench.agent.notebook.errors import OptionExecutionGatewayUnavailable, OptionRevisionStale
 from workbench.agent.notebook.capability_adapter import prepare_operation
 from workbench.capability_factory.notebook_bridge import NotebookExecutionDispatch
 from workbench.agent.operations import OperationRecordStore
@@ -32,7 +34,9 @@ def _case(tmp_path, monkeypatch):
         view = service.store.read_option(notebook.notebook_id, revision.option_id)
         if view.lifecycle_status == "selected":
             service._transition(notebook.notebook_id, view, to_status="materialized", actor="system", reason="test")
-        return SimpleNamespace(materialization=materialization, draft=draft)
+        current_materialization = SimpleNamespace(**{**vars(materialization),
+            "option_revision": view.current_revision.option_revision})
+        return SimpleNamespace(materialization=current_materialization, draft=draft)
     monkeypatch.setattr(service, "materialize_option", materialize)
     calls = []
     class Gateway:
@@ -77,8 +81,13 @@ def test_entry_points_share_project_deny_before_materialization(tmp_path, monkey
     assert service.store.read_option(notebook.notebook_id, revision.option_id).lifecycle_status == "selected"
 
 
-@pytest.mark.parametrize("revoke_after_dispatch", [False, True])
-def test_capability_dispatch_uses_one_approval_and_restart_reads_original_receipt(tmp_path, monkeypatch, revoke_after_dispatch):
+@pytest.mark.parametrize(
+    ("revoke_after_dispatch", "revalidate_after_dispatch"),
+    [(False, False), (True, False), (False, True)],
+)
+def test_capability_dispatch_uses_one_approval_and_restart_reads_original_receipt(
+    tmp_path, monkeypatch, revoke_after_dispatch, revalidate_after_dispatch
+):
     service, notebook, revision, context, calls = _case(tmp_path, monkeypatch)
     orchestrator, record = prepare_operation(service, notebook.notebook_id, revision.option_id)
     approval_id = record.execution["approval_id"]
@@ -90,8 +99,16 @@ def test_capability_dispatch_uses_one_approval_and_restart_reads_original_receip
     assert current.outputs["capability_dispatch"] == dispatch.to_dict()
     if revoke_after_dispatch:
         OperationApprovalStore(service.project_root / "workbench").revoke(approval_id, actor_type="user")
+    if revalidate_after_dispatch:
+        draft = _exploration_draft(capability_id="capability.registered")
+        changed = replace(draft.proposal, preconditions={
+            **draft.proposal.preconditions, "source_fingerprint": "source-at-new-revision"
+        })
+        service.revalidate_option(
+            notebook.notebook_id, revision.option_id, context=context,
+            draft=replace(draft, proposal=changed),
+        )
     # A fresh controller recovers the actual persisted reply, without calling the gateway.
-    import asyncio
     from workbench.agent.orchestrator import WorkbenchOrchestrator
     restarted = WorkbenchOrchestrator(orchestrator.repository, orchestrator.events,
         main_session_id=record.agent_session_id, operation_registry=service.registry)
@@ -110,6 +127,36 @@ def test_revoked_capability_approval_does_not_materialize_or_dispatch(tmp_path, 
     OperationApprovalStore(service.project_root / "workbench").revoke(record.execution["approval_id"], actor_type="user")
     with pytest.raises(ValueError, match="revoked"):
         service.confirm_and_execute(notebook.notebook_id, revision.option_id, context=context, operation_record=record)
+    assert not calls
+    assert service.store.read_option(notebook.notebook_id, revision.option_id).lifecycle_status == "selected"
+
+
+@pytest.mark.parametrize("entry", ["notebook", "common_operation"])
+def test_capability_approval_cannot_start_a_revalidated_option(tmp_path, monkeypatch, entry):
+    service, notebook, revision, context, calls = _case(tmp_path, monkeypatch)
+    orchestrator, record = prepare_operation(service, notebook.notebook_id, revision.option_id)
+    replacement = service.revalidate_option(
+        notebook.notebook_id, revision.option_id, context=context,
+        draft=_exploration_draft(capability_id="capability.registered"),
+    )
+    assert replacement.option_revision == 2
+    assert replacement.typed_proposal_id == revision.typed_proposal_id
+    assert replacement.typed_proposal_revision == revision.typed_proposal_revision
+
+    with pytest.raises(OptionRevisionStale, match="changed after operation approval"):
+        if entry == "notebook":
+            service.confirm_and_execute(notebook.notebook_id, revision.option_id,
+                context=context, operation_record=record)
+        else:
+            asyncio.run(orchestrator.execute_confirmed_operation(
+                record.record_id, project_root=service.project_root,
+                current_context_fingerprint=record.preconditions.get("context_fingerprint"),
+                current_active_head_run_id=record.preconditions.get("active_head_run_id"),
+                notebook_service=service,
+            ))
+
+    approval = OperationApprovalStore(service.project_root / "workbench").read(record.execution["approval_id"])
+    assert approval["status"] == "approved"
     assert not calls
     assert service.store.read_option(notebook.notebook_id, revision.option_id).lifecycle_status == "selected"
 

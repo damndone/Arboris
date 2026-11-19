@@ -4,9 +4,17 @@ Services live in workflow_runtime_parts; dispatcher identity strings remain stab
 """
 
 from __future__ import annotations
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+from functools import partial
 from pathlib import Path
-from typing import Mapping
+from typing import Any, Callable, Mapping
+
+import numpy as np
 import pandas as pd
+
+from ..checks.ar_cancellation import check_cancellation
+from ..events import get_event_manager
 from ..statistical_exploration import (
     ExplorationSpec,
     FilterSpec,
@@ -14,7 +22,7 @@ from ..statistical_exploration import (
     execute_exploration,
     resolve_statistical_source,
 )
-from .workflow import WorkflowDraft, WorkflowExecutionError, WorkflowStepResult
+from .workflow import WorkflowDraft, WorkflowExecutionError, WorkflowStep, WorkflowStepResult
 from .workflow_contracts import workflow_dispatcher_key
 from .workflow_runtime_parts.datasets import (
     _exploration_spec,
@@ -31,6 +39,7 @@ from .workflow_runtime_parts.operations import (
     _execute_time_series_recipe,
     _exploration_step,
     _persist_data_management_step,
+    _persist_exploration_result,
 )
 from .workflow_runtime_parts.postestimation import (
     _execute_model_joint_f_test,
@@ -92,12 +101,46 @@ from .workflow_runtime_parts.constants import (
 
 __all__ = ["build_workflow_step_executor"]
 
+_PARALLEL_EXPLORATION_OPERATIONS = frozenset({"summarize", "summarize_detail", "misstable"})
+_PARALLEL_EXPLORATION_MAX_ROWS = 8192
+_PARALLEL_EXPLORATION_MAX_COLUMNS = 8
+
+
+def _bounded_exploration_spec(frame: pd.DataFrame, step: WorkflowStep) -> ExplorationSpec | None:
+    spec = step.spec
+    if (
+        step.operation_id != "statistical.explore"
+        or step.operation_version != "v1"
+        or spec.get("operation") not in _PARALLEL_EXPLORATION_OPERATIONS
+        or "plots" in spec
+        or "source" in spec
+        or spec.get("filters", []) != []
+    ):
+        return None
+    options = spec.get("options")
+    if options and (spec["operation"] != "summarize_detail"
+                    or options != {"quantile_method": STATA_QUANTILE_METHOD}):
+        return None
+    columns = spec.get("selected_columns") or ()
+    if not 0 < len(columns) <= _PARALLEL_EXPLORATION_MAX_COLUMNS or not frame.columns.is_unique:
+        return None
+    for column in columns:
+        if not isinstance(column, str) or column not in frame.columns:
+            return None
+        series = frame[column]
+        dtype = series.dtype
+        if (not isinstance(dtype, np.dtype) or dtype.kind not in "iuf" or dtype.itemsize > 8
+                or not series.to_numpy(copy=False).flags.c_contiguous):
+            return None
+    return _exploration_spec(spec)
+
 
 def build_workflow_step_executor(
     project_root: Path | str,
     draft: WorkflowDraft,
     *,
     custom_step_executor=None,
+    on_source_resolved: Callable[[Mapping[str, Any]], None] | None = None,
 ):
     """Return one callback that dispatches only the compiled step identities.
 
@@ -106,7 +149,20 @@ def build_workflow_step_executor(
     must supply a gateway that has already joined Proposal/Risk authorization,
     the exact binding, and the B1 broker.
     """
+    execute, _ = _build_workflow_runtime(
+        project_root, draft, custom_step_executor=custom_step_executor,
+        on_source_resolved=on_source_resolved,
+    )
+    return execute
 
+
+def _build_workflow_runtime(
+    project_root: Path | str,
+    draft: WorkflowDraft,
+    *,
+    custom_step_executor=None,
+    on_source_resolved: Callable[[Mapping[str, Any]], None] | None = None,
+):
     root = Path(project_root).expanduser().resolve()
     source_context, source_frame = resolve_statistical_source(
         root,
@@ -114,8 +170,48 @@ def build_workflow_step_executor(
         source_node_id=str(draft.target["node_ref"]),
         source_artifact_id=str(draft.target["artifact_id"]),
     )
+    if on_source_resolved is not None:
+        on_source_resolved(source_context)
     source_run_root = root / "runs" / str(draft.target["run_id"])
     dependency_graph = {item.step_id: item.depends_on for item in draft.steps}
+
+    def compute_exploration(frame, spec):
+        check_cancellation()
+        result = execute_exploration(frame, spec)
+        check_cancellation()
+        return result
+
+    def publish_exploration(step, spec, future):
+        check_cancellation()
+        return _persist_exploration_result(
+            root=root, draft=draft, lineage=_lineage_source(draft, step, source_context, {}),
+            frame=source_frame, spec=spec, result=future.result(),
+        )
+
+    def prepare_pair(left, right):
+        left_spec = _bounded_exploration_spec(source_frame, left)
+        right_spec = _bounded_exploration_spec(source_frame, right)
+        if left_spec is None or right_spec is None:
+            return {}
+        if (_upstream_numeric_steps(draft, left.step_id, dependency_graph)
+                or _upstream_numeric_steps(draft, right.step_id, dependency_graph)):
+            return {}
+        events = get_event_manager()
+        if not events.try_acquire_slot():
+            return {}
+        try:
+            check_cancellation()
+            prepared = {}
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                for step, spec in ((left, left_spec), (right, right_spec)):
+                    # Own each small numeric snapshot before giving it to pandas in a worker.
+                    frame = source_frame[list(spec.selected_columns)].copy(deep=True)
+                    future = workers.submit(copy_context().run, compute_exploration, frame, spec)
+                    prepared[step.step_id] = partial(publish_exploration, step, spec, future)
+            # The coordinator consumes errors and any output in the original plan order.
+            return prepared
+        finally:
+            events.release_slot(None)
 
     def execute(step, previous: Mapping[str, WorkflowStepResult]) -> WorkflowStepResult:
         # Dispatch on the declared operation identity, never on a step number:
@@ -409,7 +505,6 @@ def build_workflow_step_executor(
                 raw_source_frame=source_frame,
             )
         if dispatcher_key == 'workbench.agent.workflow_runtime.iv_ar':
-            from ..checks.ar_cancellation import check_cancellation
             from .postestimation_steps import _resolve_model_binding, _load_kernel
             from ..services.iv_ar import compute_ar
             check_cancellation()
@@ -473,4 +568,10 @@ def build_workflow_step_executor(
             f"unsupported workflow operation: {step.operation_id}"
         )
 
-    return execute
+    can_prepare_pair = (
+        custom_step_executor is None
+        and len(draft.steps) >= 2
+        and len(source_frame) <= _PARALLEL_EXPLORATION_MAX_ROWS
+        and isinstance(source_frame.index, pd.RangeIndex)
+    )
+    return execute, prepare_pair if can_prepare_pair else None

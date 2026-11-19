@@ -7,6 +7,22 @@ function slotText(plan: AgentPlan, slot: AgentPlanRequirement["covers"][number])
     : plan.steps.find(step => step.step_id === slot.step_id)?.expected_outputs[slot.output_index];
 }
 
+function coveredOperations(step: AgentPlan["steps"][number]): number {
+  const counts = new Map<string, number>();
+  for (const operation of step.completed_operation_ids ?? []) {
+    counts.set(operation, (counts.get(operation) ?? 0) + 1);
+  }
+  let covered = 0;
+  for (const operation of step.operation_ids) {
+    const remaining = counts.get(operation) ?? 0;
+    if (remaining > 0) {
+      counts.set(operation, remaining - 1);
+      covered += 1;
+    }
+  }
+  return covered;
+}
+
 /** This plan authorizes workflow scope; it is not statistical preregistration. */
 export function AgentPlanPanel() {
   const agent = useAgentSurfaceOptional();
@@ -51,8 +67,9 @@ export function AgentPlanPanel() {
     }
   };
   const approve = () => {setFailure(null);void agent.approvePlan?.(plan.version).catch(error => setFailure(error instanceof Error ? error.message : "Could not approve plan."));};
+  const operationCoverage = new Map(plan.steps.map(step => [step.step_id, coveredOperations(step)]));
   const verifiedDone = new Set(plan.steps.filter(step => ["done", "completed"].includes(step.status)
-    && step.operation_ids.every(operation => step.completed_operation_ids?.includes(operation))).map(step => step.step_id));
+    && operationCoverage.get(step.step_id) === step.operation_ids.length).map(step => step.step_id));
   const verification = agent.planVerification?.plan_id === plan.plan_id && agent.planVerification.plan_version === plan.version
     ? agent.planVerification : null;
   // v1.9.1: one line until opened, so the conversation keeps the panel.
@@ -97,7 +114,7 @@ export function AgentPlanPanel() {
           Recorded as done; execution evidence is unavailable. Inspect the original operations before continuing.
         </p>}
         {Boolean(step.completed_operation_ids?.length) && <div className="wb-agent-plan__detail">
-          Recorded operations: {step.operation_ids.filter(operation => step.completed_operation_ids?.includes(operation)).length}/{step.operation_ids.length}
+          Recorded operations: {operationCoverage.get(step.step_id)}/{step.operation_ids.length}
         </div>}
         {step.expected_outputs.length > 0 && <div className="wb-agent-plan__detail">Expected: {step.expected_outputs.join(", ")}</div>}
       </div>

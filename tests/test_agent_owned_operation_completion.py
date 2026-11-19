@@ -5,6 +5,7 @@ import asyncio
 from datetime import datetime, timezone
 import hashlib
 import json
+from pathlib import Path
 import threading
 from types import SimpleNamespace
 
@@ -200,6 +201,102 @@ def test_auto_rerun_returns_verified_parent_before_agent_reads_its_child(tmp_pat
     record_property('public_coefficient_binary64', json.dumps(bits, sort_keys=True))
     record_property('initial_submit_count', len(runtime.submitted))
     record_property('original_confirmation_count', len(runtime.confirmations))
+
+
+def _run_reduced_model(runtime):
+    return asyncio.run(runtime.orchestrator.tool_registry('source-chain').execute({
+        'tool_id': 'run_operation', 'tool_call_id': 'rerun', 'arguments': {
+            'operation_id': 'model.rerun',
+            'target': {'run_id': runtime.parent, 'node_ref': 'model:ols_1'},
+            'preconditions': {'active_head_run_id': runtime.parent},
+            'changes': {'model_options': {'covariance': 'unadjusted'}},
+            'evidence_refs': ['model:ols_1'], 'expected_effect': [], 'risks': [],
+        },
+    }, session_id='agent'))
+
+
+@pytest.mark.parametrize('changed', ['form', 'filename', 'upload'])
+def test_auto_rerun_dispatch_refuses_changed_saved_inputs(tmp_path, monkeypatch, changed):
+    from workbench.lineage.upload_store import store_upload_bytes
+
+    runtime = _runtime(tmp_path, monkeypatch)
+    parent_inputs = runtime.root / 'runs' / runtime.parent / 'run_inputs.json'
+    submit = RerunService.submit
+
+    def change_saved_inputs(service, request):
+        inputs = json.loads(parent_inputs.read_text())
+        if changed == 'form':
+            inputs['form']['x'] = 'x2'
+        elif changed == 'filename':
+            inputs['upload']['filename'] = 'renamed.csv'
+        else:
+            upload = runtime.root / 'data' / 'uploads' / inputs['upload']['sha256']
+            other = b'y,x1,x2\n100,0,0\n' + b'\n'.join(upload.read_bytes().splitlines()[2:]) + b'\n'
+            inputs['upload']['sha256'] = store_upload_bytes(runtime.root, other, filename='source.csv')
+        parent_inputs.write_text(json.dumps(inputs))
+        return submit(service, request)
+
+    monkeypatch.setattr(RerunService, 'submit', change_saved_inputs)
+    result = _run_reduced_model(runtime)
+    assert result.ok and result.output['operation']['status'] == 'failed', result
+    [record] = runtime.orchestrator.operation_store.list_records()
+    assert 'rerun_input_fingerprint' in record.preconditions and not runtime.submitted
+    assert runtime.orchestrator.plan_store.current('agent').status == 'approved'
+
+
+def test_an_auto_plan_cannot_authorize_an_upload_already_replaced_before_admission(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from workbench.agent.completion import source_receipt
+    from workbench.lineage.upload_store import store_upload_bytes
+
+    runtime = _runtime(tmp_path, monkeypatch)
+    source = source_receipt(runtime.root, {'run_id': runtime.parent, 'artifact_id': 'cleaned_dataset'})
+    assert source is not None
+    store = runtime.orchestrator.plan_store
+    store.update('agent', lambda plan: replace(plan, completion={'scope': 'question', 'playbooks': [], 'source': source}))
+    parent_inputs = runtime.root / 'runs' / runtime.parent / 'run_inputs.json'
+    inputs = json.loads(parent_inputs.read_text())
+    upload = runtime.root / 'data' / 'uploads' / inputs['upload']['sha256']
+    other = b'y,x1,x2\n100,0,0\n' + b'\n'.join(upload.read_bytes().splitlines()[2:]) + b'\n'
+    inputs['upload']['sha256'] = store_upload_bytes(runtime.root, other, filename='source.csv')
+    parent_inputs.write_text(json.dumps(inputs))
+
+    result = _run_reduced_model(runtime)
+    assert result.ok and result.output.get('requires_confirmation'), result
+    assert 'approved plan' in result.output['confirmation_reason']
+    assert not runtime.confirmations and not runtime.submitted
+
+
+def test_rerun_dispatch_consumes_the_same_bytes_it_verified(tmp_path, monkeypatch):
+    runtime = _runtime(tmp_path, monkeypatch)
+    parent_inputs = runtime.root / 'runs' / runtime.parent / 'run_inputs.json'
+    original_sha = json.loads(parent_inputs.read_text())['upload']['sha256']
+    upload = runtime.root / 'data' / 'uploads' / original_sha
+    dispatch_reads = []
+    submit = RerunService.submit
+    read = Path.read_bytes
+
+    def read_blob(path):
+        data = read(path)
+        if path == upload:
+            dispatch_reads.append(path)
+            if len(dispatch_reads) > 1:
+                return b'y,x1,x2\n100,0,0\n' + b'\n'.join(data.splitlines()[2:]) + b'\n'
+        return data
+
+    def submit_once(service, request):
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, 'read_bytes', read_blob)
+            return submit(service, request)
+
+    monkeypatch.setattr(RerunService, 'submit', submit_once)
+    result = _run_reduced_model(runtime)
+    assert result.ok and result.output['operation']['status'] == 'completed', result
+    [run_id] = runtime.submitted
+    child = runtime.root / 'runs' / run_id
+    assert dispatch_reads == [upload]
+    assert json.loads((child / 'run_inputs.json').read_text())['upload']['sha256'] == original_sha
+    assert hashlib.sha256((child / 'raw_snapshot' / 'source.csv').read_bytes()).hexdigest() == original_sha
 
 
 def test_completed_child_is_reconciled_after_durable_history_rehydration(tmp_path, monkeypatch):

@@ -48,11 +48,22 @@ class OperationApprovalStore:
             raise OperationApprovalError("operation approval is missing")
         return rows[-1]
 
-    def issue(self, confirmation, *, ttl_seconds=300):
-        """Called after the common policy and confirmation gate, never by a model."""
-        binding = {key:confirmation.to_dict()[key] for key in (
+    @staticmethod
+    def _identity(confirmation):
+        payload = confirmation.to_dict()
+        binding = {key:payload[key] for key in (
             "proposal_id", "revision", "fingerprint", "operation_id", "operation_version", "session_id", "chain_id")}
         approval_id = "approval_" + hashlib.sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest()
+        return binding, approval_id
+
+    def existing(self, confirmation):
+        """Read an already durable grant for this exact confirmed revision."""
+        _, approval_id = self._identity(confirmation)
+        return self.read(approval_id) if self._path(approval_id).exists() else None
+
+    def issue(self, confirmation, *, ttl_seconds=300):
+        """Called after the common policy and confirmation gate, never by a model."""
+        binding, approval_id = self._identity(confirmation)
         with self._locked():
             if self._path(approval_id).exists():
                 return self.read(approval_id)

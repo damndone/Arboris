@@ -39,6 +39,11 @@ stale version is refused and your draft remains available. Approval records
 execution permission and research intent. It does not prove results were
 unseen or establish statistical preregistration.
 
+Preflight shows the checks run against the planned data and the registered
+operation limits. Duration stays unknown until a matching workflow completes
+on the same registered data. The panel can then use that recorded runtime as
+an estimate for the same work.
+
 **Approve plan** records approval without running the model. In Auto mode,
 **Approve and run plan** approves that exact version and starts the model
 after the server's current state has been checked. **Continue Agent** can
@@ -71,6 +76,10 @@ Read-only work runs without a click because it changes nothing — but it is
 still recorded, and every test counts toward what the report discloses (see
 [Trust and records](05-trust.md)). The limit on tests is deliberate: the more
 tests you run, the more likely one is "significant" by chance.
+
+Small independent numerical summaries can compute at the same time when the
+runner has capacity. Their results are saved in plan order, and a dependent
+step waits for its inputs to be saved.
 
 ## Reading a proposal
 
@@ -108,6 +117,12 @@ therefore not allowed to do either:
 
 Significance levels written as thresholds — *p < 0.05*, *well below 0.05*, *the
 5% level* — are not results and are not checked.
+
+In a saved Agent report, a sample size links to the exact fitted model's
+registered count. A multi-model report identifies the model beside each count.
+The label follows the reported unit of analysis, such as panel units or rows.
+If an older Agent report has an unsupported count, export shows what needs
+to be corrected in a new revision.
 
 ## Rules the Agent follows
 

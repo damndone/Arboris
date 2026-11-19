@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 
 import numpy as np
@@ -127,6 +128,165 @@ def test_plan_preflight_reads_exact_proposal_and_checks_group_values(fixture, mo
             assert client.post(PLAN + "/approve", params=params, json={"version": 1}).status_code == 200
             [event] = analysis_ledger.read(fixture.project_root)
             assert event["plan_snapshot"]["steps"][0]["proposal_ref"] == prepared.output["proposal_ref"]
+
+
+def _timed_workflow(fixture, ref):
+    from workbench.agent.workflow import compile_workflow
+
+    proposal = fixture.orchestrator.proposal_store.latest_revision(ref["proposal_id"])
+    return compile_workflow(workflow_id="prior-local-workflow", target=proposal.target,
+                            preconditions=proposal.preconditions, steps=proposal.changes["steps"])
+
+
+@pytest.mark.parametrize("mode", ["ask", "auto"])
+def test_plan_preflight_estimates_a_previously_completed_exact_workload(fixture, mode, monkeypatch):
+    from workbench.agent import workflow_timing
+    from workbench.agent.workflow import execute_workflow
+
+    fixture.orchestrator.execution_mode = mode
+    previous = _prepare(fixture, _test_step(["a", "b"]))
+    assert previous.ok, previous
+    draft = _timed_workflow(fixture, previous.output["proposal_ref"])
+    clock = iter((1_000_000_000, 2_257_000_000))
+    monkeypatch.setattr(workflow_timing, "perf_counter_ns", lambda: next(clock))
+    assert execute_workflow(fixture.project_root, draft).status == "completed"
+
+    prepared = _prepare(fixture, _test_step(["a", "b"]))
+    assert prepared.ok and _plan(fixture, prepared.output["proposal_ref"]).ok
+    with TestClient(app) as client:
+        response = client.get(PLAN + "/preflight", params={"project_root": str(fixture.project_root)})
+    assert response.status_code == 200, response.text
+    report = response.json()
+    assert report["status"] == "ready" and report["can_approve"]
+    [step] = report["steps"]
+    assert step["estimated_seconds"] == 1.257
+    assert analysis_ledger.read(fixture.project_root) == []
+
+
+@pytest.mark.parametrize("changed,status", [
+    ("parameters", "ready"), ("workload", "ready"), ("registered_digest", "ready"),
+    ("ambiguous_source", "blocked"), ("sidecar", "deferred"), ("oversized_record", "ready"),
+    ("invalid_duration", "ready"), ("policy_denial", "blocked"),
+])
+def test_plan_preflight_excludes_nonmatching_or_unverified_timings(fixture, changed, status):
+    from workbench.agent.workflow import execute_workflow
+
+    steps = [_test_step(["a", "b"])]
+    previous = _prepare(fixture, *steps)
+    assert previous.ok, previous
+    draft = _timed_workflow(fixture, previous.output["proposal_ref"])
+    assert execute_workflow(fixture.project_root, draft).status == "completed"
+
+    run = fixture.project_root / "runs" / fixture.run_id
+    index_path = run / "artifacts_index.json"
+    index = json.loads(index_path.read_text())
+    [source] = [row for row in index["artifacts"] if row["artifact_id"] == fixture.artifact_id]
+    if changed == "parameters":
+        steps = [_test_step(["b", "a"])]
+    if changed == "workload":
+        steps.append({**steps[0], "step_id": "another-test"})
+    if changed == "registered_digest":
+        path = run / source["path"]
+        content = path.read_bytes()
+        new_content = content + content.splitlines()[-1] + b"\n"
+        path.write_bytes(new_content)
+        source["sha256"] = hashlib.sha256(new_content).hexdigest()
+        index_path.write_text(json.dumps(index))
+
+    prepared = _prepare(fixture, *steps)
+    assert prepared.ok and _plan(fixture, prepared.output["proposal_ref"]).ok
+    if changed == "ambiguous_source":
+        index["artifacts"].append(dict(source))
+        index_path.write_text(json.dumps(index))
+    if changed == "sidecar":
+        (run / "data.schema.json").write_text('{"dtypes": {"event": "int64"}}')
+    if changed == "policy_denial":
+        (fixture.repository.root / "agent-permissions.json").write_text(json.dumps({
+            "deny": [{"class": "analyze", "operation_id": "test.proportions"}],
+        }))
+    if changed in {"oversized_record", "invalid_duration"}:
+        [record_path] = list((fixture.repository.root / "workflow-timings").glob("*.json"))
+        record = json.loads(record_path.read_text())
+        if changed == "invalid_duration":
+            record["elapsed_ns"] = True
+        record_path.write_text(json.dumps(record) + (" " * 512 if changed == "oversized_record" else ""))
+
+    with TestClient(app) as client:
+        response = client.get(PLAN + "/preflight", params={"project_root": str(fixture.project_root)})
+    assert response.status_code == 200, response.text
+    report = response.json()
+    assert report["status"] == status, report
+    assert report["steps"][0]["estimated_seconds"] is None
+    assert analysis_ledger.read(fixture.project_root) == []
+
+
+def test_plan_preflight_estimate_requires_the_observed_source_generation(fixture, monkeypatch):
+    from workbench.agent import plan_preflight
+    from workbench.agent.workflow import execute_workflow
+
+    prepared = _prepare(fixture, _test_step(["a", "b"]))
+    assert prepared.ok, prepared
+    ref = prepared.output["proposal_ref"]
+    assert execute_workflow(fixture.project_root, _timed_workflow(fixture, ref)).status == "completed"
+    assert _plan(fixture, ref).ok
+    monkeypatch.setattr(plan_preflight, "_SOURCE_BYTES", 1)
+
+    params = {"project_root": str(fixture.project_root)}
+    with TestClient(app) as client:
+        response = client.get(PLAN + "/preflight", params=params)
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "deferred" and response.json()["can_approve"]
+        assert response.json()["steps"][0]["estimated_seconds"] > 0
+
+        with (fixture.project_root / "runs" / fixture.run_id / "data.csv").open("a") as file:
+            file.write("\n")
+        response = client.get(PLAN + "/preflight", params=params)
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "deferred" and response.json()["can_approve"]
+        assert response.json()["steps"][0]["estimated_seconds"] is None
+
+
+def test_resumed_historical_workflow_does_not_invent_a_timing_observation(fixture):
+    from workbench.agent.workflow import WorkflowExecutor, execute_workflow
+    from workbench.agent.workflow_runtime import build_workflow_step_executor
+
+    prepared = _prepare(fixture, _test_step(["a", "b"]))
+    assert prepared.ok, prepared
+    ref = prepared.output["proposal_ref"]
+    draft = _timed_workflow(fixture, ref)
+    root = fixture.project_root
+    assert WorkflowExecutor(root).execute(draft, build_workflow_step_executor(root, draft)).status == "completed"
+    assert execute_workflow(root, draft).status == "completed"
+    assert _plan(fixture, ref).ok
+
+    with TestClient(app) as client:
+        response = client.get(PLAN + "/preflight", params={"project_root": str(root)})
+    assert response.status_code == 200, response.text
+    assert response.json()["steps"][0]["estimated_seconds"] is None
+    assert not (fixture.repository.root / "workflow-timings").exists()
+
+
+def test_plan_preflight_needs_the_source_used_by_the_execution_runtime(fixture, monkeypatch):
+    from workbench.agent import workflow_runtime
+    from workbench.agent.workflow import execute_workflow
+
+    prepared = _prepare(fixture, _test_step(["a", "b"]))
+    assert prepared.ok, prepared
+    ref = prepared.output["proposal_ref"]
+    resolve = workflow_runtime.resolve_statistical_source
+
+    def changed_runtime_source(*args, **kwargs):
+        context, frame = resolve(*args, **kwargs)
+        return {**context, "source_sha256": "0" * 64}, frame
+
+    monkeypatch.setattr(workflow_runtime, "resolve_statistical_source", changed_runtime_source)
+    assert execute_workflow(fixture.project_root, _timed_workflow(fixture, ref)).status == "completed"
+    assert _plan(fixture, ref).ok
+    with TestClient(app) as client:
+        response = client.get(PLAN + "/preflight", params={"project_root": str(fixture.project_root)})
+    assert response.status_code == 200, response.text
+    assert response.json()["steps"][0]["estimated_seconds"] is None
+    assert not (fixture.repository.root / "workflow-timings").exists()
 
 
 def test_bad_group_binding_blocks_before_criteria_and_can_be_replaced(fixture):

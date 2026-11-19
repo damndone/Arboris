@@ -97,6 +97,7 @@ class RerunExecutionRequest:
     executed_proposal_payload_hash: str = ""
     plan_hash: str = ""
     canonical_patch_hash: str = ""
+    rerun_input_fingerprint: str = ""
 
 
 @dataclass(frozen=True)

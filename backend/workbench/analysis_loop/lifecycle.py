@@ -222,6 +222,7 @@ def build_analysis_loop_proposal(
     context_version: str = "node-operation-context/v1",
     owner_resolution: str | None = None,
     operation_version: str = "v1",
+    rerun_input_fingerprint: str | None = None,
     evidence_refs: Sequence[str] = ("analysis_loop:plan_diff",),
     expected_effect: Sequence[str] = (
         "create one model.rerun child with clustered covariance",
@@ -289,6 +290,8 @@ def build_analysis_loop_proposal(
     packet = plan_store.persist_terminal_plan(plan)
     plan = packet.plan_diff
     proposal_id = f"proposal_analysis_loop_{plan.logical_key}"
+    if rerun_input_fingerprint is not None:
+        proposal_id += f"_inputs_{rerun_input_fingerprint}"
     changes = dict(plan.wire_patch)
     binding = {
         "plan_logical_key": plan.logical_key,
@@ -305,6 +308,8 @@ def build_analysis_loop_proposal(
         **binding,
         "analysis_loop": dict(binding),
     }
+    if rerun_input_fingerprint is not None:
+        preconditions["rerun_input_fingerprint"] = rerun_input_fingerprint
     confirmed_hash = confirmed_payload_hash_for_plan(
         plan,
         proposal_id=proposal_id,

@@ -3,17 +3,29 @@ from __future__ import annotations
 from ...contracts.agent.notebook_option import NotebookOptionRevisionV12, OptionExecution
 from ...capability_factory.notebook_bridge import NotebookExecutionDispatch
 from ..context_compiler import NotebookPlanningContextV1
+from ..operations import OperationRecord
 from ..trace import TraceWriter
 from .errors import OptionExecutionGatewayUnavailable, OptionLifecycleTransitionInvalid, OptionRevisionStale
 from .freshness import assert_executable
+from .proposal import OptionRevisionPins
 from .store import RECORD_EXECUTION, RECORD_EXECUTION_RESULT
 from .service_contracts import (_execution_modes_for)
 
 class ServiceExecution:
-    def confirm_and_execute(self, notebook_id, option_id, *, context, trace=None, operation_record=None):
+    def confirm_and_execute(
+        self,
+        notebook_id: str,
+        option_id: str,
+        *,
+        context: NotebookPlanningContextV1,
+        trace: TraceWriter | None = None,
+        pins: OptionRevisionPins | None = None,
+        operation_record: OperationRecord | None = None,
+    ) -> NotebookExecutionDispatch:
         from .capability_adapter import confirm_and_execute
-        return confirm_and_execute(self, notebook_id, option_id, context=context, trace=trace,
-                                   operation_record=operation_record)
+        return confirm_and_execute(
+            self, notebook_id, option_id, pins=pins, operation_record=operation_record
+        )
 
     def _dispatch_capability_option(
         self,
@@ -21,8 +33,8 @@ class ServiceExecution:
         option_id: str,
         *,
         context: NotebookPlanningContextV1,
+        operation_record: OperationRecord,
         trace: TraceWriter | None = None,
-        operation_record=None,
     ) -> NotebookExecutionDispatch:
         """Run one explicit user confirmation through the trusted CF4 seam.
 
@@ -38,8 +50,11 @@ class ServiceExecution:
                 reason="trusted_execution_gateway_unavailable",
             )
 
+        from .capability_adapter import approved_option_revision
+
         view = self.store.read_option(notebook_id, option_id)
-        current = view.current_revision
+        approved = approved_option_revision(operation_record, view)
+        current = approved.revision
         if not isinstance(current, NotebookOptionRevisionV12):
             raise OptionRevisionStale(
                 "confirm_and_execute requires NotebookOptionRevision@1.2",
@@ -47,7 +62,7 @@ class ServiceExecution:
                 option_revision=current.option_revision,
                 reason="execution_contract_version",
             )
-        proposal = view.current_stored_revision.proposal
+        proposal = approved.proposal
         offered_modes = _execution_modes_for(current.risk_level, proposal.operation_id)
         if len(offered_modes) < 2 or offered_modes[1] not in current.execution_modes:
             raise OptionRevisionStale(
@@ -83,6 +98,7 @@ class ServiceExecution:
             option_id,
             context=context,
             trace=trace,
+            pins=OptionRevisionPins.from_revision(current),
         )
         authorization = self._build_server_execution_authorization(
             notebook_id,

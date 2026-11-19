@@ -2,6 +2,7 @@
 from __future__ import annotations
 import json
 import re
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Iterable
 from ..lineage.run_inputs import read_run_inputs
@@ -54,7 +55,7 @@ class OrchestrationProposals:
             return requested_active_head_run_id
 
 
-    def _preflight_workflow_columns(self, arguments: dict[str, Any]) -> None:
+    def _preflight_workflow_columns(self, arguments: dict[str, Any]) -> str | None:
         """Check workflow columns and automatic group counts before admission.
 
         Confirmation compiles against the same columns; in QRData 40 all 12 stuck operations
@@ -71,13 +72,14 @@ class OrchestrationProposals:
 
         project_root = Path(getattr(self.context_provider, "project_root", self.repository.root.parent)).expanduser().resolve()
         try:
-            _, frame = resolve_statistical_source(
+            source, frame = resolve_statistical_source(
                 project_root, source_run_id=str(target["run_id"]), source_node_id=str(target["node_ref"]),
                 source_artifact_id=str(target["artifact_id"]))
         except (OSError, ValueError, KeyError):
-            return  # Confirmation resolves the source for itself and reports any failure there.
+            return None  # Confirmation resolves the source for itself and reports any failure there.
         normalized = validate_workflow_steps(steps, available_columns=list(frame.columns))
         check_workflow_group_limits(frame, normalized)
+        return source["source_sha256"]
 
     def _proposal_source_frame(self, target: dict[str, Any]) -> Any:
         """The frame a proposal's target node holds, or None; confirmation resolves it again and reports failures."""
@@ -208,7 +210,7 @@ class OrchestrationProposals:
 
     def _preflight_model_rerun_declarations(
         self, arguments: dict[str, Any], *, metadata_edit: bool = False
-    ) -> None:
+    ) -> str | None:
         """Refuse, before the user is asked, a rerun that cannot do what it says.
 
         Execution applies the same shared check; running it here too means the
@@ -216,8 +218,8 @@ class OrchestrationProposals:
         instead of the user confirming a proposal that is then refused.
         """
 
-        from ..lineage.upload_store import verify_upload
         from ..repository.run_repository import _resolve_run_root
+        from ..services.rerun_service import read_verified_rerun_upload, rerun_input_fingerprint
         from ..services.run_service import (
             RerunDeclarationError,
             reject_invalid_rerun_declarations,
@@ -231,13 +233,8 @@ class OrchestrationProposals:
             run_root = _resolve_run_root(str(project_root), run_id)
             _require_editable_rerun_target(run_root, run_id, arguments)
             inputs = read_run_inputs(run_root)
-            if (not isinstance(inputs, dict) or not isinstance(inputs.get("form"), dict)
-                    or not isinstance(inputs.get("upload"), dict)
-                    or not isinstance(inputs["upload"].get("sha256"), str)):
-                raise ValueError("Invalid saved rerun inputs")
-            upload_bytes = verify_upload(
-                Path(project_root), inputs["upload"]["sha256"]
-            ).read_bytes()
+            input_fingerprint = rerun_input_fingerprint(inputs)
+            upload_bytes = read_verified_rerun_upload(Path(project_root), inputs["upload"]["sha256"])
         except ToolVisibleError:
             raise
         except (WorkbenchAPIError, OSError, ValueError) as exc:
@@ -258,6 +255,7 @@ class OrchestrationProposals:
             # A plain ValueError reaches the model as its type name only; this
             # message is what lets the Agent re-plan.
             raise ToolVisibleError(f"{exc.code}: {exc}") from exc
+        return input_fingerprint
 
 
     def admit_operation_request(
@@ -394,33 +392,47 @@ class OrchestrationProposals:
                                       self.session_grants or permissions.Grants())
         if decision.outcome == permissions.Outcome.DENY:
             raise PermissionError(decision.reason)
-        if actor_type not in {"user", "human_ui", "human_cli"} and decision.outcome == permissions.Outcome.ASK:
+        human = actor_type in {"user", "human_ui", "human_cli"}
+        if not human and decision.outcome == permissions.Outcome.ASK:
             raise PermissionError(decision.reason)
-        try:
-            confirmation = self.proposal_store.confirm(
-                proposal_id,
-                revision=revision,
-                fingerprint=fingerprint,
-                actor_type=actor_type,
-                current_context_fingerprint=current_context_fingerprint,
-                current_active_head_run_id=current_active_head_run_id,
-            )
-        except ProposalStaleError:
-            self.events.emit(
-                latest.session_id,
-                "proposal_stale",
-                {"proposal_id": proposal_id, "revision": revision},
-                command_id=latest.command_id,
-            )
-            raise
+        if actor_type == "approved_plan" and decision.authority != "approved_plan":
+            raise PermissionError("The selected plan no longer authorizes this exact proposal.")
+        scope = self.plan_scope or {}
+        plan = scope.get("plan_snapshot") if not human and decision.authority == "approved_plan" else None
+        store = self.plan_store
+        approvals = OperationApprovalStore(self.repository.root)
+        with store.locked(latest.session_id) if plan is not None else nullcontext():
+            issued = None
+            if plan is not None and store.current(latest.session_id) != plan:
+                prior = self.proposal_store.latest_confirmation(proposal_id)
+                if (prior is not None and prior.status == "confirmed" and prior.revision == revision
+                        and prior.fingerprint == fingerprint and prior.actor_type == actor_type):
+                    issued = approvals.existing(prior)
+                if issued is None:
+                    raise PermissionError("The approved plan changed before operation authorization.")
+            try:
+                confirmation = self.proposal_store.confirm(
+                    proposal_id,
+                    revision=revision,
+                    fingerprint=fingerprint,
+                    actor_type=actor_type,
+                    current_context_fingerprint=current_context_fingerprint,
+                    current_active_head_run_id=current_active_head_run_id,
+                )
+            except ProposalStaleError:
+                self.events.emit(
+                    latest.session_id,
+                    "proposal_stale",
+                    {"proposal_id": proposal_id, "revision": revision},
+                    command_id=latest.command_id,
+                )
+                raise
 
-        record = self.operation_store.create_pending(
-            confirmation,
-            command_id=confirmation.command_id,
-        )
-        approval = OperationApprovalStore(self.repository.root).issue(confirmation)
-        record = self.operation_store.append_status(record.record_id, record.status,
-            execution={**record.execution, "approval_id":approval["approval_id"]})
+            record = self.operation_store.create_pending(confirmation, command_id=confirmation.command_id)
+            approval = issued if issued is not None else approvals.issue(confirmation)
+            if record.execution.get("approval_id") != approval["approval_id"]:
+                record = self.operation_store.append_status(record.record_id, record.status,
+                    execution={**record.execution, "approval_id":approval["approval_id"]})
         self.repository.append(
             confirmation.session_id,
             "custom_message",

@@ -2,7 +2,7 @@
 
 A saved version is a new immutable record: the report's evidence, the run and every earlier
 version stay as they are. Prose may only show values through markers bound to the run's facts,
-and any other number must already be in this conversation, under the same rule as a reply.
+including a fitted model's sample size. Other numbers must already be in this conversation.
 """
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ _RUN_ID = {"type": "string", "minLength": 1, "maxLength": 200, "description": "T
 #: Enough to write from; the Agent can read any single result in full with its other tools.
 _MAX_FACTS = 300
 _MAX_TEXT = 40_000
+_MODEL_BINDING_FIELDS = {"model/id", "model/nobs", "inference/nobs_basis"}
 
 
 def _version(record: dict[str, Any]) -> dict[str, Any]:
@@ -36,7 +37,10 @@ def _generated(record: dict[str, Any]) -> dict[str, Any]:
 
 
 def _fact(fact: dict[str, Any]) -> dict[str, Any]:
-    return {key: fact[key] for key in ("id", "label", "value") if key in fact}
+    keys = ("id", "label", "value")
+    if fact.get("field") in _MODEL_BINDING_FIELDS:
+        keys += ("field", "source")
+    return {key: fact[key] for key in keys if key in fact}
 
 
 def _report_store():
@@ -65,19 +69,20 @@ def report_read_tool(project_root, *, session_id: str) -> ToolDefinition:
         draft = store.manual.build_manual_report_draft(run_root)
         latest = chosen or (written[0] if written else (generated[-1] if generated else None))
         text = latest["text"] if latest else draft["text"]
+        facts = sorted(draft["facts"], key=lambda fact: fact.get("field") not in _MODEL_BINDING_FIELDS)
         return {"versions": versions, "evidence_changed": bool(written) and written[0]["source_fingerprint"] != draft["source_fingerprint"],
                 "report_id": latest.get("id") if latest else None, "title": (latest or draft).get("title"),
                 "text": text[:_MAX_TEXT], "text_omitted": max(0, len(text) - _MAX_TEXT),
-                "facts": [_fact(fact) for fact in draft["facts"][:_MAX_FACTS]],
-                "facts_omitted": max(0, len(draft["facts"]) - _MAX_FACTS),
-                "limitations": draft["limitations"]}
+                "facts": [_fact(fact) for fact in facts[:_MAX_FACTS]],
+                "facts_omitted": max(0, len(facts) - _MAX_FACTS),
+                "limitations": (latest or draft).get("limitations", draft["limitations"])}
 
     return ToolDefinition(
         tool_id="read_reports", version="v1", side_effect="none",
         scope_requirements=("project",), max_output_budget=48_000,
         description="Read a run's report: every saved version, the text of the newest or a named one (a draft from the "
                     "computed evidence when none is saved), and the facts it can cite. A value in report text is written "
-                    "as its marker, [[v:<fact id>]], and shows the fact's exact value.",
+                    "as its marker, [[v:<fact id>]]. Sample sizes use the fitted model's model/nobs fact and its recorded basis.",
         input_schema={"type": "object", "required": ["run_id"], "additionalProperties": False, "properties": {
             "run_id": _RUN_ID, "report_id": {"type": "string", "minLength": 1, "maxLength": 200}}},
         handler=read_reports)
@@ -125,8 +130,10 @@ def report_save_tool(project_root, *, session_id: str) -> ToolDefinition:
         scope_requirements=("project", "chain"), max_output_budget=2_000,
         description="Save report text as a new version of this run's report, when the person asks to write or revise it. "
                     "Start from read_reports. Use headings, paragraphs and bullet lists, no tables. Show results through "
-                    "[[v:<fact id>]] markers; other numbers must already be in a result you received. Nothing earlier is changed. The person sees it in Report review, so "
-                    "reply with what changed, not the whole text.",
+                    "[[v:<fact id>]] markers. For a sample size, put the fitted model's model/nobs marker in the body. "
+                    "Use the recorded nobs_basis for its label, such as units for unit-based estimates. "
+                    "With multiple models, put the corresponding model/id marker on the same line as each sample size. "
+                    "Other numbers must already be in a result you received. The person sees the new version in Report review.",
         input_schema={"type": "object", "required": ["run_id", "title", "text"], "additionalProperties": False, "properties": {
             "run_id": _RUN_ID, "title": {"type": "string", "minLength": 1, "maxLength": 300},
             "text": {"type": "string", "minLength": 1, "maxLength": 200_000}}},

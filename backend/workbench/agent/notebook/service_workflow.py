@@ -16,6 +16,7 @@ from .execution_results import ExecutionOutcome, artifact_validation_scope
 from .artifact_contract import COMMITTABLE_VALIDATION_STATUSES, validate_produced_artifacts
 from .errors import OptionExecutionReceiptRequired, OptionLifecycleTransitionInvalid, OptionMaterializationRequired, OptionRevisionStale, OptionValidationFailed
 from .freshness import assert_executable
+from .proposal import OptionRevisionPins
 from .store import RECORD_EXECUTION, RECORD_EXECUTION_RESULT
 from .workflow_artifacts import p7_capability_ids_from_steps, persist_workflow_result_manifest, workflow_result_artifact_id
 from .operation_adapter import execute_workflow_option
@@ -45,18 +46,9 @@ class ServiceWorkflow:
         view = self.store.read_option(notebook_id, option_id)
         current = view.current_revision
         proposal = view.current_stored_revision.proposal
-        if (option_revision, proposal_id, proposal_revision) != (
-            current.option_revision,
-            current.typed_proposal_id,
-            current.typed_proposal_revision,
-        ):
-            raise OptionRevisionStale(
-                "workflow confirmation does not match the current option revision",
-                option_id=option_id,
-                requested_revision=option_revision,
-                current_revision=current.option_revision,
-                reason="proposal_pin_mismatch",
-            )
+        OptionRevisionPins(option_revision, proposal_id, proposal_revision).require_current(
+            current, message="workflow confirmation does not match the current option revision"
+        )
         if proposal.operation_id != "operation.multi_step":
             raise OptionValidationFailed(
                 "the selected option is not a composed workflow",

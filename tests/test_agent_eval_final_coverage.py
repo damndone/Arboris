@@ -274,6 +274,44 @@ def test_development_inapplicability_remains_unresolved_without_changing_the_pla
     assert score["modes"]["ask"] == {"planned_r1": 19, "reported_inapplicable_r1": 1}
     assert score["modes"]["auto"] == {"planned_r1": 18, "reported_inapplicable_r1": 0}
     assert "54" in score["reason"] and "63" in score["reason"]
+    assert "denominator_views" not in score
+
+
+def test_development_reports_both_fixed_denominators_with_the_same_confirmed_numerator(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(SCRIPT.parents[1]))
+    from agent_eval.m5_dev_admission import frozen_slots
+    from agent_eval.tasks import dev_tasks
+
+    plan, _ = frozen_slots(dev_tasks())
+    adjudicated = {"status": "ran", "grader": "v2", "completed_marker": False,
+                   "appropriate_family_used": True, "estimate": {"applicable": True, "recovered": True}}
+    rows = {
+        "iv_valid.goal": adjudicated,
+        "cs_hetero.goal": {**adjudicated, "appropriate_family_used": False, "completed_marker": True},
+        "iv_weak.goal": adjudicated,
+        "survival.goal": {**adjudicated, "status": "round_budget_stopped"},
+        "panel_fe.goal": {**adjudicated, "grader": "v1"},
+    }
+    group = _group(tmp_path / "ask", list(rows),
+                   [{**row, "task": f"{task}.r1"} for task, row in rows.items()],
+                   suite="dev", candidate=CANDIDATE)
+
+    result = _audit(tmp_path, plan, group, pass3_candidate=CANDIDATE)
+
+    assert result.returncode == 1, result.stderr
+    completion = json.loads(result.stdout)["development_correct_completion"]
+    assert completion["status"] == "unresolved_applicability"
+    ask = completion["denominator_views"]["ask"]
+    assert ask["including_iv"] == {
+        "planned_r1": 63, "estimate_eligible_r1": 54, "scored_eligible_r1": 2, "confirmed_correct_r1": 1,
+        "confirmed_correct_all_rate": 1 / 63, "confirmed_correct_estimate_eligible_rate": 1 / 54,
+    }
+    assert ask["excluding_iv"] == {
+        "planned_r1": 57, "estimate_eligible_r1": 51, "scored_eligible_r1": 1, "confirmed_correct_r1": 0,
+        "confirmed_correct_all_rate": 0, "confirmed_correct_estimate_eligible_rate": 0,
+    }
+    auto = completion["denominator_views"]["auto"]["including_iv"]
+    assert (auto["planned_r1"], auto["estimate_eligible_r1"], auto["scored_eligible_r1"]) == (63, 54, 0)
 
 
 def test_dev_grading_and_calibration_do_not_load_heldout_material():

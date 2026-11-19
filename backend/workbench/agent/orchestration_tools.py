@@ -58,6 +58,21 @@ class OrchestrationTools:
             arguments, project_root=self.data_operation_project_root
         )
 
+    def _auto_draft_classes(self, steps):
+        from .permissions import on_floor, request_for_operation
+        from .plans import PLANNABLE
+        from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
+
+        classes = set()
+        for operation_id in {operation for step in steps for operation in step.operation_ids}:
+            if operation_id == "operation.multi_step":
+                continue  # The preflight rejects wrapper IDs in place of concrete operations.
+            contract = WORKFLOW_STEP_SPEC_CONTRACTS.get(operation_id) or self.operation_registry.require(operation_id)
+            request = request_for_operation(operation_id, {}, risk_level=contract.risk_level)
+            if request.permission_class in PLANNABLE and not on_floor(request):
+                classes.add(request.permission_class.value)
+        return sorted(classes)
+
 
     def _bind_workflow_preconditions(
         self, arguments: dict[str, Any], *, session_id: str, chain_id: str | None = None
@@ -202,6 +217,7 @@ class OrchestrationTools:
         from ..analysis_loop.lifecycle import create_analysis_loop_proposal
         from ..analysis_loop.resolver import resolve_analysis_loop_inputs
         from ..analysis_loop.storage import PlanDiffStore
+        from ..services.rerun_service import saved_rerun_input_fingerprint
 
         resolved = resolve_analysis_loop_inputs(
             project_root,
@@ -210,6 +226,13 @@ class OrchestrationTools:
         )
         if resolved.source.run_id != source_run_id:
             raise ValueError("analysis_loop_source_identity_mismatch")
+        try:
+            input_fingerprint = saved_rerun_input_fingerprint(project_root, source_run_id)
+        except FileNotFoundError:
+            # Registered result history can be inspected without legacy rerun inputs.
+            input_fingerprint = None
+        except (OSError, TypeError, ValueError) as exc:
+            raise ToolVisibleError("MODEL_RERUN_SOURCE_UNAVAILABLE: The saved inputs cannot be verified.") from exc
 
         proposal = create_analysis_loop_proposal(
             orchestrator=self,
@@ -237,6 +260,7 @@ class OrchestrationTools:
             },
             active_head_run_id=str(active_head_run_id),
             owner_resolution=str(snapshot.get("owner_resolution") or ""),
+            rerun_input_fingerprint=input_fingerprint,
         )
         plan_store = PlanDiffStore(self.repository.root, create=False)
         packet = plan_store.get_terminal_packet(
@@ -472,20 +496,26 @@ class OrchestrationTools:
                 return {**outcome, **details, "analysis_loop": {**details["analysis_loop"], "status": status}}
             if "result_id" in arguments["target"]:
                 raise ToolVisibleError("target.result_id is only supported for the clustered OLS Analysis Loop")
+            preconditions = dict(arguments["preconditions"])
             if is_rerun_operation(operation_id):
-                self._preflight_model_rerun_declarations(
+                preconditions.pop("rerun_input_fingerprint", None)
+                input_fingerprint = self._preflight_model_rerun_declarations(
                     arguments, metadata_edit=operation_id == "metadata.edit"
                 )
+                if input_fingerprint is not None:
+                    preconditions["rerun_input_fingerprint"] = input_fingerprint
             if operation_id == "operation.multi_step":
                 if self.execution_mode == "auto":
                     current_plan = self._current_plan(session_id)
                     if current_plan is None or current_plan.status in {"draft", "needs_approval"}:
                         return dict(_AUTO_WORKFLOW_PLAN_REQUIRED)
-                self._preflight_workflow_columns(arguments)
+                source_sha = self._preflight_workflow_columns(arguments)
+                if source_sha is not None:
+                    preconditions["source_artifact_fingerprint"] = source_sha
                 self._preflight_pack_steps(arguments)
                 self._preflight_claimed_exclusions(arguments, self._latest_user_text(session_id))
             receipt = self.admit_operation_request(
-                OperationRequest.from_arguments({**arguments, "operation_id": operation_id}),
+                OperationRequest.from_arguments({**arguments, "operation_id": operation_id, "preconditions": preconditions}),
                 chain_id=operation_chain,
                 session_id=session_id,
                 command_id=command_id,
@@ -585,6 +615,10 @@ class OrchestrationTools:
                         # preserve source/target and retire the old approval/evidence.
                         basis = replace(previous, completion=completion, completion_evidence=None,
                                         status='needs_approval' if previous.approved_version is not None else 'draft')
+                    allowed_classes = arguments.get("allowed_classes")
+                    if self.execution_mode == "auto" and (previous is None or previous.status == "draft"):
+                        # Show the classes the concrete steps need before the person approves the draft.
+                        allowed_classes = self._auto_draft_classes(steps)
                     plan = plan_module.merge(
                         basis,
                         question=question,
@@ -592,7 +626,7 @@ class OrchestrationTools:
                         steps=steps,
                         budget={k: int(v) for k, v in (arguments.get("budget") or {}).items()
                                 if k in {"steps", "wall_s", "inferential"} and str(v).isdigit()},
-                        allowed_classes=arguments.get("allowed_classes"),
+                        allowed_classes=allowed_classes,
                         completion=arguments.get("completion"),
                         completion_evidence=arguments.get("completion_evidence"),
                     )

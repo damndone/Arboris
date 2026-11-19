@@ -1,6 +1,76 @@
 """orchestration permissions: methods over the existing shared state."""
 from __future__ import annotations
+
+from pathlib import Path
 from typing import Any
+
+
+def _proposal_matches_plan_source(project_root, proposal, source):
+    """Verify the actual input artifact, including reruns of that same source."""
+    from ..graph_model import NodeKind
+    from ..lineage.model_inputs import input_datasets
+    from ..lineage.run_inputs import read_run_inputs
+    from ..services.rerun_service import rerun_input_fingerprint
+    from .completion import _DATA_TYPES, _Products
+    from .plan_preflight import registered_workflow_source
+    from .plans import MAX_STEPS
+
+    if project_root is None:
+        return False
+    root = Path(project_root).resolve()
+    products = _Products(root)
+    try:
+        approved = products.load(source)
+        if (approved is None or approved.artifact_type not in _DATA_TYPES
+                or approved.sha256 != source.get("sha256")):
+            return False
+        run_id, node_ref = proposal.target["run_id"], proposal.target["node_ref"]
+        if (not run_id or Path(run_id).name != run_id or run_id.startswith(".") or "\\" in run_id
+                or (products.runs / run_id).resolve() != products.runs / run_id):
+            return False
+        lineage = input_datasets(root, run_id, node_ref)
+        if lineage is None:
+            return False
+        kind, inputs, datasets = lineage
+        if kind == NodeKind.MODEL and len(inputs) == 1:
+            node_ref = inputs[0]
+        bound = registered_workflow_source(root, {"run_id": run_id, "node_ref": node_ref})
+        if proposal.operation_id == "operation.multi_step" and bound.artifact_id != proposal.target.get("artifact_id"):
+            return False
+        ancestors = products.ancestors(bound.view())
+        if not any(item.artifact_id == approved.artifact_id and item.sha256 == approved.sha256 for item in ancestors):
+            return False
+        if proposal.operation_id == "model.rerun":
+            # Bind the upload RerunService will consume to the selected model's
+            # own raw snapshot, including when that model belongs to a rerun.
+            raw_node = "stage:raw" if "stage:raw" in datasets else "stage:source"
+            raw = registered_workflow_source(root, {"run_id": run_id, "node_ref": raw_node})
+            raw_artifact = products.load(raw.view())
+            saved = read_run_inputs(products.runs / run_id)
+            if (raw_artifact is None or raw_artifact.artifact_type != "raw_data" or raw_artifact not in ancestors
+                    or rerun_input_fingerprint(saved) != proposal.preconditions.get("rerun_input_fingerprint")
+                    or saved["upload"]["sha256"] != raw_artifact.sha256):
+                return False
+        if run_id == source["run_id"] or any(products.lineage_cache[child]["source"] == source
+                                                for child in products.verified_lineage):
+            return True
+        # Reruns need both the verified input bytes and a lineage link to the approved run.
+        for _ in range(MAX_STEPS):
+            run_root = products.runs / run_id
+            if (run_root.resolve() != run_root or run_root.parent != products.runs
+                    or (run_root / "run_inputs.json").stat().st_size > 2_000_000):
+                return False
+            inputs = read_run_inputs(run_root)
+            parent = inputs.get("rerun_of") if isinstance(inputs, dict) else None
+            if parent == source["run_id"]:
+                return True
+            if not isinstance(parent, str) or not parent or parent == run_id:
+                return False
+            run_id = parent
+    except (OSError, KeyError, TypeError, ValueError):
+        return False
+    return False
+
 
 class OrchestrationPermissions:
     @property
@@ -36,8 +106,15 @@ class OrchestrationPermissions:
     def _permission_request(self, proposal: Any, *, within_budget: bool):
         from .permissions import request_for_proposal
 
+        scope = self.plan_scope
+        if scope and "proposal_ref" in scope:
+            from .plans import PlanProposalRef
+
+            if (scope["proposal_ref"] != PlanProposalRef.of(proposal)
+                    or scope["session_id"] != proposal.session_id):
+                scope = None
         return request_for_proposal(self.repository, self.operation_registry, proposal,
-                                    within_budget=within_budget, scope=self.plan_scope)
+                                    within_budget=within_budget, scope=scope)
 
 
     def operation_denied(self, operation_id: str) -> bool:
@@ -130,13 +207,23 @@ class OrchestrationPermissions:
         prior = inferential_count(read_ledger(project_root), session_id=session_id) if project_root else 0
         plan = self._current_plan(session_id)
         operation_ids = self._proposal_operation_ids(proposal)
+        source_mismatch = False
         if plan is not None:
             from . import plans as plan_module
 
+            ref = plan_module.PlanProposalRef.of(proposal)
             self.plan_scope = plan_module.scope_for(plan, operation_ids,
                 executed_steps=sum(s.status == "done" for s in plan.steps),
-                proposal_ref=plan_module.PlanProposalRef.of(proposal),
+                proposal_ref=ref,
                 bound_preflight_ready=bound_preflight_ready and checked_plan == plan)
+            source = (plan.completion or {}).get("source")
+            if (self.execution_mode == "auto" and source is not None and self.plan_scope["in_plan"]
+                    and not _proposal_matches_plan_source(project_root, proposal, source)):
+                self.plan_scope["in_plan"] = False
+                source_mismatch = True
+            self.plan_scope.update(proposal_ref=ref, session_id=session_id, plan_snapshot=plan)
+        elif self.plan_scope and "proposal_ref" in self.plan_scope:
+            self.plan_scope = None
         budget = read_only_budget(proposal.operation_id, proposal.changes, prior_inferential_steps=prior)
         request = self._permission_request(proposal, within_budget=True)
         if request.permission_class == permissions.PermissionClass.ANALYZE:
@@ -144,7 +231,7 @@ class OrchestrationPermissions:
             # conversation), because many tests is where p-hacking lives.
             from dataclasses import replace
 
-            request = replace(request, within_budget=budget.allowed)
+            request = replace(request, within_budget=request.within_budget and budget.allowed)
         configured_rules = self.permission_rules or permissions.Rules()
         rules = permissions.with_execution_policy(configured_rules, self.execution_policy)
         mode = permissions.Mode(self.execution_mode if self.execution_mode in {"ask", "auto"} else "ask")
@@ -155,7 +242,10 @@ class OrchestrationPermissions:
                     "guidance": "A project rule forbids this operation. Tell the person; do not try another route to it."}
         if decision.outcome == permissions.Outcome.ASK or self.read_only_runner is None or project_root is None:
             reason = decision.reason if decision.outcome == permissions.Outcome.ASK else "no runner is attached"
-            if not decision.floor and not budget.allowed:
+            spent_analysis_budget = (request.permission_class == permissions.PermissionClass.ANALYZE
+                and reason == "the approved plan's budget is spent"
+                and (self.plan_scope or {}).get("within_budget", True))
+            if not decision.floor and not budget.allowed and (mode == permissions.Mode.ASK or spent_analysis_budget):
                 # The read-only policy names what made it wait (a data change,
                 # the session's test budget), which is the more useful reason.
                 reason = budget.reason
@@ -171,7 +261,9 @@ class OrchestrationPermissions:
                         configured_rules, self.session_grants or permissions.Grants())
                     if without_session_budget.outcome == permissions.Outcome.ALLOW:
                         reason = budget.reason
-            if (mode == permissions.Mode.AUTO and checked_plan is not None and checked_plan == plan
+            if source_mismatch and reason == "this step is not in the approved plan":
+                reason = "The approved plan's source is a different registered dataset."
+            elif (mode == permissions.Mode.AUTO and checked_plan is not None and checked_plan == plan
                     and plan.status == "approved" and not bound_preflight_ready
                     and reason == "this step is not in the approved plan"):
                 reason = "This exact proposal still has deferred parameter checks and needs your review."
@@ -210,7 +302,8 @@ class OrchestrationPermissions:
                 return plan_module.mark_executed(current, operation_ids, record.status,
                                                   proposal_ref=plan_module.PlanProposalRef.of(proposal))
             try:
-                plan = self.plan_store.update(session_id, mark_current)
+                plan = self.plan_store.update(session_id, mark_current,
+                    operation_record_id=record.record_id if record.status in {"completed", "failed"} else None)
             except plan_module.PlanError:
                 # The operation already happened. Preserve its result and the
                 # user's newer plan; do not replay or replace either of them.
