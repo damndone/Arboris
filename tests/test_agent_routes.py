@@ -1404,12 +1404,10 @@ def test_chain_turn_wires_scoped_read_only_tools_without_mutation(
         # Node identity is backend-bound (design §5.3): references only.
         assert rerun_branch["properties"]["target"]["required"] == ["run_id", "node_ref"]
         assert {"node_hash", "forest_node_key"} <= set(rerun_branch["properties"]["target"]["properties"])
-        assert rerun_branch["properties"]["preconditions"]["required"] == [
-            "context_version",
-            "context_fingerprint",
-            "active_head_run_id",
-            "owner_resolution",
-        ]
+        preconditions = rerun_branch["properties"]["preconditions"]
+        assert preconditions["required"] == ["active_head_run_id"]
+        # Previously issued clients can still supply all of the owner-bound pins.
+        assert {"context_version", "context_fingerprint", "owner_resolution"} <= preconditions["properties"].keys()
 
         # The tool result is durable typed evidence in the session transcript.
         messages = turn.json()["session"]["messages"]
