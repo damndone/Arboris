@@ -1756,8 +1756,10 @@
   },
   "R06": {
    "status": "in_progress",
-   "commits": [],
-   "notes": "RW 正在核对普通提交入口、两个版本字段、旧存档重跑和默认回退，注册真实 v2 实现前该族仍使用 v1。",
+   "commits": [
+    "30c3f8fa"
+   ],
+   "notes": "已快进合入版本分派、逐结果的引擎/策略版本与重跑固定。集成树运行 R06、16 条引擎 golden、快照、谱系、LMM、旧 fast 与重跑等共 212 项通过；v1 原始 OLS 结果包 10,856 字节的 SHA-256 与 v1.9.1 一致。已重生成 API 类型与手册，无差异。见 docs/superpowers/evaluations/2026-11-20-v1.9.2-engine-routing.md。当前尚无 v2 估计器。启用首个真实 v2 族前需解决旧提交参数 reference 在共享入口与省略值不可区分的问题；显式 v1 已可用。D01 冻结日志待记。",
    "test_changes": []
   }
  }
