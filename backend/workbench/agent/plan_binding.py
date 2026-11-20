@@ -42,6 +42,28 @@ def matches_request(proposal, arguments):
     return exact_request(expected) == exact_request(arguments)
 
 
+def pending_report(repository, session_id, arguments):
+    """Reuse a matching pending review card only when its publication is on this branch."""
+    from .plan_preflight import PlanBindingError, resolve_proposal
+
+    for entry in reversed(repository.get_branch(session_id, payload_entry_types=frozenset({"custom_message"}))):
+        if (entry.session_id != session_id or entry.entry_type != "custom_message"
+                or entry.payload.get("message_type") != "operation_proposal"):
+            continue
+        published = entry.payload.get("proposal")
+        if (not isinstance(published, dict) or published.get("operation_id") != "operation.multi_step"
+                or published.get("changes") != arguments["changes"]):
+            continue
+        try:
+            ref = PlanProposalRef.from_dict({key: published.get(key) for key in ("proposal_id", "revision", "fingerprint")})
+            proposal = resolve_proposal(repository, session_id, ref)
+        except (PlanBindingError, PlanError):
+            continue
+        if proposal.status == "pending" and matches_request(proposal, arguments):
+            return proposal
+    return None
+
+
 def unique_open_step(steps, operations, *, excluded=()):
     requested = sorted(operations)
     if any(step.proposal_ref is not None and step.status in {"pending", "awaiting", "running"}

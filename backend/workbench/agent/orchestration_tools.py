@@ -455,6 +455,8 @@ class OrchestrationTools:
                 from .operation_request_refs import _fail
                 raise _fail("canonical source or preconditions changed")
             metadata = context.metadata
+            server_report = (referenced and metadata.get("completion_report") is True
+                and [step["operation_id"] for step in arguments["changes"]["steps"]] == ["report.compose"])
             allowed_operations = None
             if "allowed_operations" in metadata:
                 allowed_operations = {
@@ -481,7 +483,8 @@ class OrchestrationTools:
             if bound_proposal is None and not plan_only:
                 bound_proposal = self._prepared_operation_for_request(session_id, arguments)
             if bound_proposal is not None and not plan_only:
-                return await self._run_bound_plan_proposal(bound_proposal, session_id, named_step=named_step)
+                return await self._run_bound_plan_proposal(bound_proposal, session_id, named_step=named_step,
+                                                           server_report=server_report)
             if plan_only:
                 from .plan_preflight import operation_ids
                 from .plans import PlanProposalRef
@@ -546,6 +549,9 @@ class OrchestrationTools:
                 report_recovery = self._auto_plan_report_recovery(request, plan=current_plan, session_id=session_id)
                 if report_recovery is not None:
                     return report_recovery
+            if server_report and (pending := plan_binding.pending_report(self.repository, session_id, arguments)):
+                return {"requires_confirmation": True, "proposal": pending.to_dict(),
+                        "confirmation_reason": "This report already awaits your confirmation."}
             receipt = self.admit_operation_request(
                 request,
                 chain_id=operation_chain,
@@ -554,7 +560,7 @@ class OrchestrationTools:
                 invocation=invocation,
             )
             proposal = receipt.proposal
-            outcome = await self._run_or_await_confirmation(proposal, session_id=session_id)
+            outcome = await self._run_or_await_confirmation(proposal, session_id=session_id, server_report=server_report)
             if outcome.get("requires_confirmation"):
                 plan_binding.bind_current(self.plan_store, proposal)
             return outcome
@@ -827,7 +833,7 @@ class OrchestrationTools:
                 matches.append(proposal)
         return matches[0] if len(matches) == 1 else None
 
-    async def _run_bound_plan_proposal(self, proposal, session_id, *, named_step=None):
+    async def _run_bound_plan_proposal(self, proposal, session_id, *, named_step=None, server_report=False):
         from .operation_requests import publish
         from .plan_preflight import check_step, operation_ids
         from .plans import PlanProposalRef, PlanStep
@@ -864,5 +870,5 @@ class OrchestrationTools:
         if proposal.status == "plan_prepared":
             publish(active, repository=self.repository, events=self.events, activation=True)
         return await self._run_or_await_confirmation(active, session_id=session_id, checked_plan=plan,
-                                                     bound_preflight_ready=check["status"] == "ready")
+                                                     bound_preflight_ready=check["status"] == "ready", server_report=server_report)
 

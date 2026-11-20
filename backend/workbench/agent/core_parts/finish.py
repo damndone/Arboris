@@ -15,7 +15,35 @@ from ..turn_messages import detect_language, matches_language, proposal_summary
 class FinishMixin:
     """Part of AgentCore; see agent/core.py."""
 
-    def _finish_proposal_ready(self, content: str, command_id: str | None) -> str:
+    def _prepare_completion_candidate(self, payload, *, model_text):
+        from ..completion import enforce_request_scope, partial_notice
+        from ..completion_status import applies_to_request, decide, model_marker_evidence, report_only
+
+        if self.completion_check is None:
+            return
+        question = getattr(self, "_user_text", None)
+        language = detect_language(question)
+        check = payload.get("completion_check")
+        if check is None and (payload.get("stop_reason") != "stop" or payload.get("error")):
+            payload["analysis_completion"] = model_marker_evidence(model_text)
+            decide(payload, language)
+            return
+        if check is None:
+            # An empty provider stop still owes an active analysis its delivery decision.
+            check = enforce_request_scope(self.completion_check(), question)
+            payload["completion_check"] = check
+            if not payload["content"].strip() and check.get("status") == "partial" and check.get("analysis_request_sha256"):
+                payload["content"] = partial_notice(check, language)
+        current = applies_to_request(check, question)
+        payload["analysis_completion"] = model_marker_evidence(model_text)
+        decide(payload, language, current_request=current,
+               await_review=self.research_review_context is not None and self.research_review_mode() == "auto")
+        if (current and payload.get("stop_reason") == "stop" and not payload.get("error")
+                and self.completion_reports_enabled and report_only(check) and not payload.get("numeric_check")
+                and not payload.get("method_check") and not self._abort_requested):
+            payload["completion_report_pending"] = True
+
+    def _finish_proposal_ready(self, content: str, command_id: str | None, *, analysis_completion=None) -> str:
         # A proposal is already persisted, reviewable, and gated by
         # explicit user confirmation. Requiring a further provider
         # completion turn can only waste budget and turn a usable
@@ -31,6 +59,10 @@ class FinishMixin:
         )
         if summary or not content:
             narration = content if matches_language(content, language) else ""
+            if self.completion_check is not None:
+                from ..completion import qualify_completion_claims
+                narration = qualify_completion_claims(narration,
+                    "等待审批" if language == "zh" else "awaiting confirmation")
             if narration and numeric_grounding.check(
                 narration, self.context_builder.build(self.session_id).messages
             ):
@@ -49,6 +81,7 @@ class FinishMixin:
                     "content": content,
                     "stop_reason": "proposal_ready",
                     "command_id": command_id,
+                    **({"analysis_completion": analysis_completion} if analysis_completion else {}),
                 },
                 **({"key": command_id, "stage": f"proposal_summary:{self._steps_used}"}
                    if self.turn_journal else {}),
@@ -102,6 +135,19 @@ class FinishMixin:
             content = publication(payload["content"], result, language,
                                   request_text=getattr(self, "_user_text", ""))
         reviewed = {**payload, "content": content, "completion_check": result}
+        if "analysis_completion" in reviewed:
+            from ..completion_status import applies_to_request, decide
+            from ..research_review import publication_blocked
+            decide(reviewed, language, current_request=applies_to_request(result, getattr(self, "_user_text", None)),
+                   await_review=bool(reviewed.get("review_pending")),
+                   review_blocked=publication_blocked(reviewed.get("research_review")))
+        if ("analysis_completion" in reviewed and previous and previous.get("status") == "requirements_met"
+                and result.get("status") == "requirements_met"
+                and previous.get("verified_manifest_sha256") != result.get("verified_manifest_sha256")):
+            reviewed["content"] = ("交付证据已改变。请根据当前报告重新核对先前答复。" if language == "zh"
+                                   else "The delivery evidence changed. The earlier answer needs a fresh check against the current report.")
+            reviewed.pop("review_pending", None)
+            decide(reviewed, language, review_blocked=True)
         if reviewed != payload:
             digest = hashlib.sha256(json.dumps(reviewed, sort_keys=True).encode()).hexdigest()
             entry = self.repository.append_once(self.session_id, "analysis_candidate" if reviewed.get("review_pending") else "message", reviewed,
@@ -111,10 +157,14 @@ class FinishMixin:
     async def _finish_assistant(self, payload, entry, *, request_id, context_fingerprint, tool_context,
                                 completion_checked=False):
         command_id = self._active_command_id
+        if payload.get("completion_report_pending"):
+            from ..completion_report import advance_report
+            return await advance_report(self, payload, entry, request_id=request_id,
+                context_fingerprint=context_fingerprint, tool_context=tool_context)
         if not completion_checked and payload["stop_reason"] == "stop" and not payload.get("tool_calls"):
             payload, entry = self._recheck_completion(payload, entry)
         from ..recovery import prepare_completion_recovery, continue_completion_recovery
-        if prepare_completion_recovery(self, payload, entry):
+        if not payload.get("completion_report_attempted") and prepare_completion_recovery(self, payload, entry):
             return await continue_completion_recovery(self, payload, entry, request_id=request_id,
                 context_fingerprint=context_fingerprint, tool_context=tool_context)
         if payload.get("review_pending"):

@@ -15,20 +15,13 @@ from ..canonical import sha256_canonical
 ATTEMPT_LIMIT = 2
 
 
-def prepare_completion_recovery(core, payload, entry):
-    """Persist one bounded correction; restart reuses it and the original budget."""
-    result = payload.get('completion_check') or {}
-    if (payload.get('stop_reason') != 'stop' or payload.get('tool_calls')
-            or result.get('status') != 'partial' or result.get('recovery_action') != 'inspect_and_repair'
-            or not core._has_step_left()):
-        return False
-    question = getattr(core, '_user_text', None)
+def same_analysis_request(question, source_hashes):
+    """Only the originating analysis or a request to continue it may advance its delivery."""
     if question:
         # A partial plan can outlive its command. A coefficient question or
         # a stop request must not silently resume that plan's full analysis.
         if re.search(r'停止|暂停|取消|\b(?:stop|pause|cancel)\b', question, re.I):
             return False
-        original = result.get('recovery_question_sha256')
         explicit = re.fullmatch(r'\s*(?:请)?(?:继续|完成)(?:(?:原|全部|完整)?(?:分析|研究))?(?:和报告)?[。！!]?\s*'
                                 r'|\s*(?:please\s+)?(?:continue|complete|finish)(?:\s+the)?\s+(?:analysis|research)[.!]?\s*',
                                 question, re.I)
@@ -39,8 +32,21 @@ def prepare_completion_recovery(core, payload, entry):
         finish = re.search(r'(?:继续|做完|完成|接着做).{0,12}(?:分析|研究)|(?:分析|研究).{0,8}(?:做完|完成)'
                            r'|\b(?:continue|finish|complete)\b.{0,24}\b(?:analysis|analyses|research)\b',
                            question, re.I)
-        if original and sha256_canonical(question) != original and not explicit and not finish:
+        if source_hashes and sha256_canonical(question) not in source_hashes and not explicit and not finish:
             return False
+    return True
+
+
+def prepare_completion_recovery(core, payload, entry):
+    """Persist one bounded correction; restart reuses it and the original budget."""
+    result = payload.get('completion_check') or {}
+    if (payload.get('stop_reason') != 'stop' or payload.get('tool_calls')
+            or result.get('status') != 'partial' or result.get('recovery_action') != 'inspect_and_repair'
+            or not core._has_step_left()):
+        return False
+    source = result.get('recovery_question_sha256')
+    if not same_analysis_request(getattr(core, '_user_text', None), (source,) if source else ()):
+        return False
     previous = [e for e in core.repository.get_branch(core.session_id)
                 if e.entry_type == 'custom_message' and e.payload.get('message_type') == 'completion_recovery'
                 and e.payload.get('command_id') == core._active_command_id]

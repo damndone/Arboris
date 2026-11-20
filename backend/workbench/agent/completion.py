@@ -509,6 +509,7 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
                 action = comparison_step(main.get('model_type')) if family == OUTCOME_FAMILY else SENSITIVITY_NEXT_STEP
                 repairs.append({'family': family, 'reason': 'no_distinct_sensitivity_fit', 'action': action})
     report_ref = evidence.get('report')
+    assembled_report = None
     report = products.load(report_ref)
     json_report = report is not None and report.payload and report.payload.get('sections')
     native_report = report is not None and report.suffix in {'.html', '.pdf', '.md'} and report.size_bytes > 0
@@ -523,8 +524,13 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
         if suggest:
             repairs.append({'reason': 'report_does_not_cover_selected_evidence',
                 'action': 'Compose a report using the exact selected primary, diagnostics, sensitivity and AR references. An earlier report cannot cover evidence produced after it; do not relabel or reuse it as complete.'})
+    else:
+        assembled_report = {'run_id': report_ref['run_id'], 'artifact_id': report_ref['artifact_id'],
+                            'sha256': report.sha256}
     catalog = _evidence_catalog(products, source, contract, evidence, bound, groups) if suggest else None
     result = _result(missing, products, targets=targets, unbound=unbound)
+    if assembled_report is not None:
+        result['assembled_report'] = assembled_report
     if suggest:
         result['evidence_catalog'] = catalog
     if suggest or repairs:
@@ -639,9 +645,51 @@ def enforce_request_scope(result, request_text):
     return result
 
 
+_QUOTED = re.compile(r'```[\s\S]*?```|`[^`\n]*`|"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’|「[^」\n]*」|『[^』\n]*』'
+                     r"|(?<!\w)'[^'\n]+'(?!\w)")
+_MENTION_PREFIX = re.compile(
+    r'(?:\b(?:not|never)(?:\s+(?:yet|call|consider|declare|mark|the|this|it|an))*'
+    r'|\b(?:label|field|column|phrase|term|named|called|says|means)|并非|不是|并不表示|不能说|字段(?:名)?|术语)\s*$', re.I)
+_MENTION_SUFFIX = re.compile(r'^\s*(?:\?|？|率|度|前|后|时|的含义|是什么意思|\b(?:means?|denotes?|would mean)\b)', re.I)
+
+
+def _claim_spans(content, *, generic, request_text=None):
+    """Find assertions about delivery, leaving quotations, data labels and negations intact."""
+    matches = [match for pattern in ((_CLAIM, _GENERIC_CLAIM) if generic else (_CLAIM,))
+               for match in pattern.finditer(content)]
+    if not matches:
+        return []
+    full_request = bool(_FULL_REQUEST.search(request_text or ''))
+    quotes = [m.span() for m in _QUOTED.finditer(content)]
+    spans = []
+    for match in matches:
+        start = match.start() + len(match.group()) - len(match.group().lstrip())
+        end = match.end()
+        quote = next(((left, right) for left, right in quotes if left <= start and end <= right), None)
+        if quote:
+            # A quoted status heading leading a requested full analysis still asserts
+            # delivery. Quoted names within prose and answers about a label do not.
+            left, right = quote
+            heading = (full_request and not content[:left].strip(' \t\n#*') and start == left + 1 and end == right - 1
+                       and re.match(r'[ \t]*(?:[—–:：-]|\n)', content[right:]))
+            if not heading:
+                continue
+        if (_MENTION_PREFIX.search(content[max(0, start - 100):start])
+                or _MENTION_SUFFIX.match(content[end:end + 25])):
+            continue
+        spans.append((start, end))
+    return sorted(set(spans))
+
+
+def qualify_completion_claims(content, replacement):
+    for start, end in reversed(_claim_spans(content, generic=True)):
+        content = content[:start] + replacement + content[end:]
+    return content
+
+
 def claims_completion(content, request_text=None):
-    return bool(_CLAIM.search(content) or (_GENERIC_CLAIM.search(content)
-                and (request_text is None or _FULL_REQUEST.search(request_text))))
+    return bool(_claim_spans(content, generic=request_text is None or bool(_FULL_REQUEST.search(request_text)),
+                             request_text=request_text))
 
 
 def _missing_label(code, language):
@@ -790,7 +838,8 @@ def publication(content: str, result: dict, language: str, *, final=True, reques
     """Publish the machine state; a rejected completion claim is not a result."""
     result = enforce_request_scope(result, request_text)
     active = result['missing'] != ['completion_contract:select_playbooks_and_source']
-    claim = claims_completion(content, request_text) or bool(active and _GENERIC_CLAIM.search(content))
+    claim = bool(_claim_spans(content, generic=active or bool(_FULL_REQUEST.search(request_text or '')),
+                              request_text=request_text))
     if result['status'] == 'requirements_met':
         return content + _verification_scope(result, language) if claim else content
     if not claim and not _PARTIAL_NOTICE.search(content) and (
@@ -806,8 +855,7 @@ def publication(content: str, result: dict, language: str, *, final=True, reques
         # Keep a claim spanning newlines together. Splitting it first would
         # leave two unmatched fragments that join back into a completion claim.
         # A regex's leading line anchor/newline is not part of its visible claim.
-        spans = [match.span() for pattern in (_CLAIM, _GENERIC_CLAIM)
-                 for match in pattern.finditer(content)]
+        spans = _claim_spans(content, generic=True, request_text=request_text)
         boundaries = [0]
         for match in re.finditer(r'(?<=\n)|(?<=[。！？])|(?<=[.!?])(?=\s|$)', content):
             position = match.start()
@@ -815,10 +863,8 @@ def publication(content: str, result: dict, language: str, *, final=True, reques
                        and content[position:end].strip() for start, end in spans):
                 boundaries.append(position)
         boundaries.append(len(content))
-        sentences = [content[start:end] for start, end in zip(boundaries, boundaries[1:])]
-        content = ''.join(sentence for sentence in sentences
-                          if not claims_completion(sentence, request_text)
-                          and not _GENERIC_CLAIM.search(sentence)).strip()
+        content = ''.join(content[start:end] for start, end in zip(boundaries, boundaries[1:])
+                          if not any(start <= left and right <= end for left, right in spans)).strip()
     return notice if not content else content + '\n\n' + notice
 
 

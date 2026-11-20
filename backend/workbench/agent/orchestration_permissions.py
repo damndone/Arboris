@@ -235,7 +235,8 @@ class OrchestrationPermissions:
 
 
     async def _run_or_await_confirmation(self, proposal: Any, *, session_id: str,
-                                         checked_plan=None, bound_preflight_ready: bool = False) -> dict[str, Any]:
+                                         checked_plan=None, bound_preflight_ready: bool = False,
+                                         server_report: bool = False) -> dict[str, Any]:
         """Run what the person's mode, rules and grants allow; leave the rest for them.
 
         The model receives an executed operation's results in the same turn, so
@@ -279,6 +280,12 @@ class OrchestrationPermissions:
         rules = permissions.with_execution_policy(configured_rules, self.execution_policy)
         mode = permissions.Mode(self.execution_mode if self.execution_mode in {"ask", "auto"} else "ask")
         decision = permissions.decide(mode, request, rules, self.session_grants or permissions.Grants())
+        if server_report and decision.outcome == permissions.Outcome.ALLOW:
+            if mode != permissions.Mode.AUTO:
+                decision = permissions.Decision(permissions.Outcome.ASK, "Confirm assembly of the delivery report.")
+            elif not (request.in_plan and request.within_budget and request.class_allowed_by_plan):
+                decision = permissions.Decision(permissions.Outcome.ASK,
+                    "Report assembly requires an open, authorized step within the approved plan's budget.")
         if decision.outcome == permissions.Outcome.DENY:
             return {"executed": False, "denied": True, "proposal_id": proposal.proposal_id,
                     "reason": decision.reason,

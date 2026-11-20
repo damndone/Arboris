@@ -14,7 +14,7 @@ from jsonschema import Draft202012Validator, ValidationError
 
 from ..canonical import sha256_canonical
 from ..egress import load_policy
-from .completion import _Products, source_receipt, claims_completion, _CLAIM
+from .completion import _Products, source_receipt, claims_completion, qualify_completion_claims
 from .phases import PhaseRequest, PhaseStep
 from .turn_messages import detect_language
 
@@ -52,7 +52,9 @@ def needed(core, payload):
             and e.payload.get('command_id') == core._active_command_id for e in core.repository.get_branch(core.session_id))
     return (core.research_review_context is not None and payload.get('stop_reason') == 'stop'
         and not payload.get('tool_calls') and (payload.get('review_requested') or
-        core.research_review_mode() == 'auto' and (claims_completion(payload['content']) or revision_pending())
+        core.research_review_mode() == 'auto' and (claims_completion(payload['content'])
+            or (payload.get('analysis_completion') or {}).get('status') == 'awaiting_review'
+            or revision_pending())
         and (payload.get('completion_check') or {}).get('status') == 'requirements_met')
         and not payload.get('numeric_check'))
 
@@ -347,6 +349,11 @@ REVIEWER_SIDE_REASONS = frozenset({
 })
 
 
+def publication_blocked(review):
+    return bool(review and (any(f['severity'] == 'blocking' for f in review.get('findings', []))
+                            or review.get('verdict') == 'unverified' and not review.get('review_unavailable')))
+
+
 def _publication(payload, result, *, language, mode, review_count, remaining):
     current_check = result.get("completion_check")
     blocking = any(f['severity'] == 'blocking' for f in result['findings'])
@@ -384,7 +391,7 @@ def _publication(payload, result, *, language, mode, review_count, remaining):
         and (remaining is None or remaining >= 2))
     original = '' if payload.get('review_requested') or revise else payload['content']
     if not verified and not unavailable:
-        original = _CLAIM.sub('交付证据已核验' if language == 'zh' else 'delivery evidence checked', original)
+        original = qualify_completion_claims(original, '交付证据已核验' if language == 'zh' else 'delivery evidence checked')
     content = (original[:12_000] + '\n\n' + prefix + '\n' + notes).strip()
     reviewed = {k:v for k,v in payload.items() if k != 'review_pending'}
     if current_check is not None:
@@ -394,6 +401,10 @@ def _publication(payload, result, *, language, mode, review_count, remaining):
         **({'review_unavailable': True} if unavailable else {})})
     if revise:
         reviewed.update(stop_reason='revised', review_revision=True)
+    if 'analysis_completion' in payload:
+        from .completion_status import decide
+        decide(reviewed, language, current_request=payload['analysis_completion']['status'] != 'out_of_scope',
+               review_blocked=publication_blocked(reviewed['research_review']))
     return reviewed
 
 

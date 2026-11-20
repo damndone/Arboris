@@ -90,6 +90,7 @@ class AgentCore(PhaseDriverMixin, CommandMixin, TurnLoopMixin, FinishMixin, Life
         self.command_check = None
         self.input_checkpoint = None
         self.completion_check = None
+        self.completion_reports_enabled = False
         self.initial_plan_context = None
         self.turn_end_observer = None
         self.research_review_context = None

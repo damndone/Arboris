@@ -653,6 +653,7 @@ class WorkbenchOrchestrator(OrchestrationWorkflows, OrchestrationProposals, Orch
         agent.input_checkpoint = lambda command: capture_checkpoint(self.repository, session_id, command)
         from .planning.agent_phase import restore_phase
         agent.completion_check = lambda: self._completion_check(session_id)
+        agent.completion_reports_enabled = self.repository.get_metadata(session_id).get('role') == 'chain'
         from .extension_runtime import dispatch_hooks
         hook_root = getattr(self.context_provider, "project_root", None)
         if hook_root is not None:
