@@ -1777,7 +1777,8 @@
    "status": "blocked",
    "commits": [],
    "notes": "在冻结 v1.9.1 产品及已核身份的免费 NVIDIA 线路实际起了 4 个位置。36 笔准入、33 个 HTTP 200 有 usage（1375211 输入、19779 输出），3 笔无 tape/usage，0/4 位置有终态。可见 HTTP 区间峰值 4，已回执的滚动 60 秒最多 24 笔，0/33 已回执为 429。子代理交接后四个 worker 均退出，K 已用正式守卫封住原轮，未知保留。没有 8 并发准入，后续真实请求等待用户决定。集成树 local/handoff/2026-11-20-v1.9.2-codex/K01/a02-pilot-interruption.json；车道原根 local/agent-eval/v192-a02-four-5d733858a801-20261120，驱动 5d733858 待集成与离线复核。",
-   "test_changes": []
+   "test_changes": [],
+   "blocked_reason": "3 笔 NVIDIA usage 未知，原轮已封存，后续真实试跑待用户决定"
   },
   "B02": {
    "status": "in_progress",
