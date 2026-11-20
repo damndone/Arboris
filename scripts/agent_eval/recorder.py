@@ -133,6 +133,10 @@ class _Tape:
         self.queue: list[dict[str, Any]] = []
         self.mismatches = 0
         self.minted_ids = _MintedIdMap()
+        self.proposal_replay = None
+        if mode == "replay" and request_log is not None:
+            from .replay_proposals import ProposalReplay
+            self.proposal_replay = ProposalReplay(path.parent, request_log.parent)
         if mode == "replay":
             compacted = path.with_name(path.name + ".gz")  # scripts/agent_eval/compact_rounds.py
             text = (gzip.decompress(compacted.read_bytes()).decode("utf-8")
@@ -200,11 +204,23 @@ class _RecordingTransport(httpx.AsyncBaseTransport):
             if self.tape.request_log is not None:
                 self.tape.log_request(body)
             record = self.tape.take(digest)
+            raw = record["response_raw"]
             try:
-                self.tape.minted_ids.learn(record.get("request"), json.loads(body))
+                current = json.loads(body)
             except ValueError:
-                pass
-            raw = self.tape.minted_ids.rewrite(record["response_raw"]).encode("utf-8")
+                current = {}
+            original = record.get("request") or {}
+            self.tape.minted_ids.learn(original, current)
+            mapper = self.tape.proposal_replay
+            if mapper is not None:
+                raw = mapper.rewrite(raw, original, current)
+                if mapper.evidence:
+                    log = self.tape.request_log.with_name("replayed_proposal_refs.jsonl")
+                    with log.open("a", encoding="utf-8") as stream:
+                        for decision in mapper.evidence:
+                            stream.write(json.dumps({"request_sha256": digest, **decision}) + "\n")
+                    mapper.evidence.clear()
+            raw = self.tape.minted_ids.rewrite(raw).encode("utf-8")
             return httpx.Response(record["status"], headers={"content-type": record["content_type"]}, content=raw)
         if hasattr(self.budget, "wait_for_request_slot"):
             await self.budget.wait_for_request_slot()
