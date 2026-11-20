@@ -668,31 +668,6 @@ def _submit_run(
     form = {
         key: value for key, value in form.items() if key != "model_options_binding"
     }
-    overrides = op_overrides or {}
-    if rerun_of is not None and dataset_source is None:
-        from ..contracts.model.result_versions import ResultVersionError
-        from ..estimation_engine.versions import rerun_choice
-
-        if source_inputs is None:
-            from .rerun_service import saved_rerun_inputs
-
-            source_inputs = saved_rerun_inputs(root, rerun_of)
-        try:
-            saved_choice = rerun_choice(source_inputs, from_node)
-        except ResultVersionError as error:
-            raise ModelOptionsError(error.code, str(error)) from error
-        if not {"estimation_engine", "numerical_engine_version"}.intersection(overrides):
-            form["estimation_engine"] = saved_choice
-    if "numerical_engine_version" in overrides:
-        form["estimation_engine"] = form.pop("numerical_engine_version")
-    elif overrides.get("estimation_engine") == "reference":
-        form["estimation_engine"] = "v1"
-    if "estimation_engine" in form:
-        from ..estimation_engine import stored_choice
-
-        engine = stored_choice(form.pop("estimation_engine"))
-        if engine:
-            form["estimation_engine"] = engine
     raw_model_options = form.get("model_options", {})
     model_options = (
         parse_model_options(raw_model_options)
@@ -738,6 +713,32 @@ def _submit_run(
     # LMM request therefore leaves neither executable evidence nor a run that
     # another boundary could later mistake for a C2-approved candidate.
     execution_profile = _require_lmm_frozen_containment(form.get("model_type", "auto"))
+    # The contained LMM boundary takes precedence over opening a parent for replay.
+    overrides = op_overrides or {}
+    if rerun_of is not None and dataset_source is None:
+        from ..contracts.model.result_versions import ResultVersionError
+        from ..estimation_engine.versions import rerun_choice
+
+        if source_inputs is None:
+            from .rerun_service import saved_rerun_inputs
+
+            source_inputs = saved_rerun_inputs(root, rerun_of)
+        try:
+            saved_choice = rerun_choice(source_inputs, from_node)
+        except ResultVersionError as error:
+            raise ModelOptionsError(error.code, str(error)) from error
+        if not {"estimation_engine", "numerical_engine_version"}.intersection(overrides):
+            form["estimation_engine"] = saved_choice
+    if "numerical_engine_version" in overrides:
+        form["estimation_engine"] = form.pop("numerical_engine_version")
+    elif overrides.get("estimation_engine") == "reference":
+        form["estimation_engine"] = "v1"
+    if "estimation_engine" in form:
+        from ..estimation_engine import stored_choice
+
+        engine = stored_choice(form.pop("estimation_engine"))
+        if engine:
+            form["estimation_engine"] = engine
     form = {**form, "model_options": model_options}
     if labels:
         form["labels"] = labels
