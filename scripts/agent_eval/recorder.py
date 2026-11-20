@@ -236,6 +236,9 @@ class _RecordingTransport(httpx.AsyncBaseTransport):
         except ValueError:
             request_json = None
         response = None
+        if hasattr(self.budget, "before_transport_send"):
+            self.budget.before_transport_send(reservation)
+            request.extensions["eval_transport_entered_at"] = time.time()
         try:
             response = await self.inner.handle_async_request(request)
             content_type = response.headers.get("content-type", "")
@@ -280,6 +283,7 @@ class _RecordingTransport(httpx.AsyncBaseTransport):
         usage = _usage_from_stream(raw) if "event-stream" in content_type else _usage_from_json(raw)
         self.tape.write({
             **self.tape.context,
+            **self._transport_timing(request),
             "at": started,
             "elapsed_s": round(time.time() - started, 3),
             "url_path": request.url.path,
@@ -315,7 +319,7 @@ class _RecordingTransport(httpx.AsyncBaseTransport):
     def _interrupted(self, request, digest, body, started, reservation, exc, raw, *, sent, response=None):
         """Tape an exchange that did not complete, then apply the round's rules.
         Raises when the round (or, on the free route, the task) must stop."""
-        self.tape.write({**self.tape.context, "at": started, "elapsed_s": time.time() - started,
+        self.tape.write({**self.tape.context, **self._transport_timing(request), "at": started, "elapsed_s": time.time() - started,
             "url_path": request.url.path, "status": 0,
             "upstream_http_status": response.status_code if response is not None else None,
             "content_type": response.headers.get("content-type", "") if response is not None else "", "request_sha256": digest,
@@ -349,6 +353,12 @@ class _RecordingTransport(httpx.AsyncBaseTransport):
             self.budget.stop("transport interrupted; preserve reservation until billing is reconciled")
             from .budget import BudgetStop
             raise BudgetStop("unknown usage after transport failure") from exc
+
+    def _transport_timing(self, request):
+        if hasattr(self.budget, "before_transport_send"):
+            return {"transport_entered_at": request.extensions["eval_transport_entered_at"],
+                    "transport_ended_at": time.time()}
+        return {}
 
 
 class _TeeStream(httpx.AsyncByteStream):
