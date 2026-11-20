@@ -1,6 +1,7 @@
 """Bounded per-pair preparation preserves the complete pre-change producer contract."""
 from __future__ import annotations
 
+import gzip
 import json
 from pathlib import Path
 import warnings
@@ -14,7 +15,7 @@ from workbench import statistical_test_evidence as evidence
 from workbench import statistical_test_pairs as pairs
 from workbench import statistical_tests as producer
 
-FIXTURE = Path(__file__).parent / "fixtures/statistical_group_preparation_a133fbdf.json"
+FIXTURE = Path(__file__).parent / "fixtures/statistical_group_preparation_a133fbdf.json.gz"
 
 
 def test_whole_column_constancy_is_reused_without_reusing_a_gapped_sample(monkeypatch):
@@ -133,7 +134,7 @@ def snapshot():
 
 
 def test_complete_prechange_bits_warnings_order_and_cancellation_are_preserved():
-    baseline = json.loads(FIXTURE.read_text())
+    baseline = json.loads(gzip.decompress(FIXTURE.read_bytes()))
     assert snapshot() == baseline["cases"]
 
 
