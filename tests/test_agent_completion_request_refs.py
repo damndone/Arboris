@@ -108,6 +108,7 @@ def test_sensitivity_then_report_use_real_mode_approval_execution_and_completion
     assert asyncio.run(case.runner(proposal, "user")).status == "completed"
     after_fit = inspect(case, invocation="inspect-report")
     assert after_fit["missing"] == ["report:registered_nonempty"]
+    assert "request_ref" in after_fit["next_step"]
     [report] = [item for item in after_fit["operation_requests"] if item["kind"] == "report"]
     registered = refs().read(case.repository, session_id="chain-session", request_ref=report["request_ref"])
     assert registered["arguments"]["changes"]["steps"][0]["spec"] == after_fit["compose_report"]["spec"]

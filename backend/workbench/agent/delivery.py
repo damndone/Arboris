@@ -46,6 +46,9 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
     result = evaluate(project_root, plan.completion if plan else None, evidence, suggest=suggest, options=True, _products=products)
     if plan is not None:
         result = enforce(result, plan.task_requirements)
+    # An approved criterion can depend on the report itself. Check the analysis
+    # requirements before adding the separate criteria verification result.
+    analysis_missing = tuple(result['missing'])
     result['playbook_status'] = result['status']
     checked = verify(project_root, plan, products, evidence)
     result['criteria_verification'] = checked
@@ -93,10 +96,18 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
         # off3 leverage.goal composed its report three times before the sensitivity fit it lacked.
         from .completion_sensitivity import SENSITIVITY_NEXT_STEP
         result['next_step'] = SENSITIVITY_NEXT_STEP
+    elif any(code.endswith(':sensitivity:distinct_point_estimation') for code in analysis_missing):
+        result['next_step'] = ('Propose a source-bound sensitivity fit with a distinct point-estimation '
+                               'specification before composing the report. Follow the current approval requirements.')
     elif 'compose_report' in bound and result['status'] == 'partial':
-        result['compose_report'] = bound['compose_report']
-        result['next_step'] = ('No report covers the bound results yet. Propose compose_report exactly as given '
-                               '(run_operation, operation.multi_step with one report.compose step).')
+        if analysis_missing and all(code.startswith('report:') for code in analysis_missing):
+            result['compose_report'] = bound['compose_report']
+            reference_step = ('Pass the report request_ref to run_operation when offered.' if suggest else
+                              'Call inspect_analysis_completion for the report request_ref and pass it to run_operation.')
+            result['next_step'] = (reference_step + ' If no reference is offered, use the exact compose_report '
+                                   'specification with run_operation as operation.multi_step.')
+        elif analysis_missing:
+            result['next_step'] = 'Resolve the outstanding analysis requirements before composing the delivery report.'
     # Eligible but unchosen primary fits count too: binding one is the gate's own next step, and
     # requiring a bound model first left that state without a recovery (open.r3, 2026-11-10).
     if result['status'] == 'partial' and plan and ((evidence or {}).get('models') or NOT_SERVED in result['missing']

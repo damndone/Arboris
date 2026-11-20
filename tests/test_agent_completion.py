@@ -59,6 +59,33 @@ def test_complete_is_an_evidence_check_not_a_scientific_certificate(tmp_path):
     assert all(item['sha256'] for item in result['verified_artifacts'])
 
 
+@pytest.mark.parametrize('suggest', [False, True])
+def test_delivery_prioritizes_a_missing_sensitivity_fit_before_report_composition(tmp_path, suggest):
+    from workbench.agent.delivery import delivery_check
+    from workbench.agent.plans import Plan, PlanStep
+    from workbench.agent.session import JsonlSessionRepository
+    from workbench.agent.task_requirements import RequirementBinder
+
+    contract, evidence = fixture(tmp_path)
+    (tmp_path / 'runs/r/alternate.json').unlink()
+    (tmp_path / 'runs/r/report.json').unlink()
+    question = 'Complete the full analysis of the association.'
+    repository = JsonlSessionRepository(tmp_path / 'workbench')
+    repository.create_session('s', chain_id='c', role='chain')
+    repository.append('s', 'message', {'role': 'user', 'content': question})
+    plan = Plan('p', 1, 'approved', question, (),
+                (PlanStep('sensitivity', 'Fit a comparison', ('model.rerun',)),
+                 PlanStep('report', 'Compose the report', ('report.compose',), depends_on=('sensitivity',))),
+                ('derive',), approved_version=1, completion=contract, completion_evidence=evidence,
+                task_requirements=RequirementBinder(repository).bind('s', None))
+
+    result = delivery_check(tmp_path, plan, suggest=suggest)
+    assert result['missing'] == ['ols:sensitivity:distinct_point_estimation', 'report:registered_nonempty']
+    assert not result.get('sensitivity_options')
+    assert 'compose_report' not in result
+    assert 'sensitivity' in result['next_step'] and 'before composing' in result['next_step']
+
+
 def test_inspection_distinguishes_ambiguous_primary_and_returns_exact_bindings(tmp_path):
     contract, evidence = fixture(tmp_path)
     evidence['models'].append(evidence['sensitivity'][0])
