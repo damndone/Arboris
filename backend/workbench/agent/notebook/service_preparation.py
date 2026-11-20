@@ -14,7 +14,7 @@ from .errors import OptionValidationFailed
 from .memory_defaults import MemoryDefaultApplicationError, validate_memory_default_sources
 from .proposal import OptionDraft, TypedProposal
 from .store import Notebook
-from .vocabulary import by_group_artifact_types
+from .vocabulary import by_group_artifact_types, workflow_primary_artifacts
 from .workflow_artifacts import WORKFLOW_RESULT_ARTIFACT_TYPE, p7_capability_ids_from_steps, workflow_result_artifact_id
 from .service_contracts import (_REGISTRY_RISK_TO_OPTION_RISK)
 
@@ -102,6 +102,7 @@ class ServicePreparation:
                 option_id=draft.option_id,
                 operation_id=proposal.operation_id,
             ) from error
+        model_artifacts = {}
         try:
             operation_requests.validate(
                 operation_requests.OperationRequest(
@@ -117,6 +118,10 @@ class ServicePreparation:
                 definition,
             )
             self._assert_p7_source_preflight(notebook, proposal)
+            if proposal.operation_id == "operation.multi_step":
+                model_artifacts, _, _ = workflow_primary_artifacts(
+                    proposal.changes.get("steps")
+                )
         except OperationValidationError as error:
             # spec §7: refusing here is cheaper than apologising at click time.
             raise OptionValidationFailed(
@@ -155,7 +160,7 @@ class ServicePreparation:
                 ],
             ) from error
 
-        additional_artifact_types = dict(
+        additional_artifact_types = model_artifacts or dict(
             self._published_artifact_types(
                 draft.capability_id or "",
                 scope_candidates=(

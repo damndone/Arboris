@@ -13,7 +13,11 @@ from ..notebook.memory_defaults import (
     MemoryDefaultApplicationError,
     apply_memory_defaults,
 )
-from ..notebook.vocabulary import by_group_artifact_types, capability_artifact_types
+from ..notebook.vocabulary import (
+    by_group_artifact_types,
+    capability_artifact_types,
+    workflow_primary_artifacts,
+)
 from ..notebook.workflow_artifacts import (
     WORKFLOW_RESULT_ARTIFACT_TYPE,
     p7_capability_ids_from_steps,
@@ -64,22 +68,9 @@ def _workflow_primary_artifacts(
     catalog: Mapping[str, Any],
     artifact_types_by_capability: Mapping[str, Mapping[str, str]],
 ) -> tuple[dict[str, str], dict[str, int], frozenset[str]]:
-    """Derive any model-primary results from a composed option's steps."""
+    """Resolve each model step against the catalog offered to the provider."""
 
-    artifact_types: dict[str, str] = {}
-    counts: dict[str, int] = {}
-    families: set[str] = set()
-    for step in steps if isinstance(steps, list) else []:
-        if not isinstance(step, Mapping) or step.get("operation_id") != "model.genesis":
-            continue
-        spec = step.get("spec")
-        if not isinstance(spec, Mapping):
-            continue
-        model_family = spec.get("model_family")
-        if not isinstance(model_family, str) or not model_family:
-            raise NotebookPlanningContractError(
-                "model.genesis workflow step requires a registered model_family"
-            )
+    def publish(model_family: str) -> Mapping[str, str]:
         declaration = catalog.get(model_family)
         if not isinstance(declaration, Mapping):
             raise NotebookPlanningContractError(
@@ -91,24 +82,12 @@ def _workflow_primary_artifacts(
             raise NotebookPlanningContractError(
                 "model.genesis model_family does not match its server capability identity"
             )
-        branches = spec.get("branches")
-        branch_count = len(branches) if isinstance(branches, list) else 0
-        published = _published_artifact_types(model_family, artifact_types_by_capability)
-        if branch_count and not published:
-            raise NotebookPlanningContractError(
-                "model.genesis model_family has no published primary artifact: "
-                + model_family
-            )
-        families.add(model_family)
-        for artifact_id, artifact_type in published.items():
-            previous = artifact_types.setdefault(artifact_id, artifact_type)
-            if previous != artifact_type:
-                raise NotebookPlanningContractError(
-                    "model family artifact vocabulary assigns conflicting types to: "
-                    + artifact_id
-                )
-            counts[artifact_id] = counts.get(artifact_id, 0) + branch_count
-    return artifact_types, counts, frozenset(families)
+        return _published_artifact_types(model_family, artifact_types_by_capability)
+
+    try:
+        return workflow_primary_artifacts(steps, publish)
+    except WorkflowOperationValidationError as error:
+        raise NotebookPlanningContractError(str(error)) from error
 
 
 def _validate_submissions(

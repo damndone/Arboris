@@ -1351,6 +1351,111 @@ def test_compare_admits_only_unambiguous_iv_step_context(
     assert {key: branches[0][key] for key in iv_fields} == iv_fields
 
 
+@pytest.mark.parametrize("unrelated_manual_artifact", [False, True])
+def test_mixed_model_compare_persists_only_artifacts_supported_by_its_steps(
+    tmp_path: Path, monkeypatch, unrelated_manual_artifact: bool
+) -> None:
+    from tests.test_data_column_cast import _register_source_node_identity, _source_project
+    from workbench.agent.model import ModelStreamEvent
+    from workbench.agent.notebook.planning_agent import NotebookPlanningAgent
+    from workbench.lineage.run_inputs import write_run_inputs
+    from workbench.llm.config import LLMConfig
+
+    frame = pd.DataFrame({
+        "log_wage": [11, 14, 18, 24, 28, 35],
+        "education": [9, 10, 11, 11, 14, 15],
+        "near_college": [0, 0, 1, 0, 1, 1],
+        "mother_educ": [10, 10, 12, 8, 13, 14],
+        "experience": [3, 2, 1, 2, 4, 5],
+    })
+    project, run_id, _ = _source_project(tmp_path, frame)
+    _register_source_node_identity(project, run_id)
+    upload = store_upload_bytes(project, frame.to_csv(index=False).encode(), filename="source.csv")
+    write_run_inputs(
+        project / "runs" / run_id, form={"model_type": "auto"},
+        upload={"sha256": upload, "filename": "source.csv"},
+        rerun_of=None, from_node=None, rerun_reason="initial",
+        override_hash=None, dag_hash="mixed-model-fixture",
+    )
+    client = TestClient(app)
+    params = {"project_root": str(project)}
+    created = client.post(
+        "/notebooks/projection", params=params, json={"from_run_id": run_id, "created_by": "ui"}
+    )
+    assert created.status_code == 200, created.text
+    notebook_id = created.json()["notebook_id"]
+    service = NotebookService(project)
+    workflow = NotebookPlanningAgent._typed_operation_contracts(service.compile_context(notebook_id))[
+        "operation.multi_step"
+    ]
+    steps = [{
+        "step_id": "explore_data", "operation_id": "statistical.explore",
+        "spec": {"operation": "summarize_detail", "selected_columns": list(frame.columns)},
+    }]
+    for step_id, instrument in (("ols_baseline", None), ("iv_near", "near_college"), ("iv_mother", "mother_educ")):
+        spec = {
+            "model_family": "ols" if instrument is None else "iv_2sls",
+            "branches": [{
+                "branch_id": step_id, "outcome": "log_wage",
+                "predictors": ["education", "experience"] if instrument is None else ["experience"],
+            }],
+        }
+        if instrument is not None:
+            spec.update(iv_endog=["education"], iv_instruments=[instrument])
+        steps.append({"step_id": step_id, "operation_id": "model.genesis", "spec": spec})
+    draft = {
+        "rank": 1,
+        "rationale": "Compare the baseline association to two proposed instrumental-variable fits.",
+        "option_id": "mixed_option",
+        "capability_id": "iv_2sls",
+        "proposal": {
+            "proposal_id": "mixed_candidate", "proposal_revision": 1,
+            "operation_id": "operation.multi_step", "operation_version": "v1",
+            "target": workflow["target_exact"], "preconditions": workflow["preconditions_exact"],
+            "changes": {"steps": steps},
+        },
+    }
+    endpoint = f"/notebooks/{notebook_id}/options/propose"
+    if unrelated_manual_artifact:
+        invalid = {
+            **draft, "capability_id": "logit",
+            "expected_artifacts": [{
+                "artifact_id": "logit_1", "artifact_type": "model_result",
+                "count": 1, "required": True,
+            }],
+        }
+        refused = client.post(endpoint, params=params, json={"drafts": [invalid]})
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["error"]["code"] == "ARTIFACT_REQUIRED_NOT_DECLARABLE"
+        assert service.store.option_ids(notebook_id) == []
+    else:
+        class FakeProvider:
+            async def stream(self, request):
+                yield ModelStreamEvent.tool_call_delta(request.request_id, {
+                    "tool_call_id": "submit-mixed", "tool_id": "submit_notebook_option_batch",
+                    "arguments": {"options": [draft]},
+                })
+                yield ModelStreamEvent.done(request.request_id, "tool_calls")
+
+        monkeypatch.setattr(
+            notebook_routes, "load_llm_config",
+            lambda: LLMConfig(base_url="https://provider.invalid", api_key="test-key", model="offline"),
+        )
+        monkeypatch.setattr(
+            notebook_routes, "CancellableOpenAICompatibleModelAdapter", lambda _config: FakeProvider()
+        )
+        proposed = client.post(endpoint, params=params, json={"count": 1})
+        assert proposed.status_code == 200, proposed.text
+        option = service.store.read_option(notebook_id, "mixed_option")
+        assert option.lifecycle_status == "proposed"
+        assert {
+            item.artifact_id: (item.artifact_type, item.count, item.required)
+            for item in option.current_revision.artifact_contract.expected
+        } == {"ols_1": ("model_result", 1, True), "iv_2sls_1": ("model_result", 2, True)}
+
+    assert list((project / "runs").iterdir()) == [project / "runs" / run_id]
+
+
 def test_real_planner_uses_builtin_artifact_vocabulary_for_native_family(
     tmp_path: Path, monkeypatch
 ) -> None:
