@@ -52,13 +52,14 @@ class ContextBuilder:
         leaf_entry_id: str | None = None,
         workbench_context: dict[str, Any] | None = None,
         include_failed_assistant_messages: bool = False,
+        chronological_state: bool = False,
     ) -> ContextSnapshot:
         messages: list[dict[str, Any]] = []
         source_entry_ids: list[str] = []
         shown_proposals: dict[str, dict[str, Any]] = {}
         branch = self.repository.get_branch(session_id, leaf_entry_id=leaf_entry_id,
                                             payload_entry_types=_CONTEXT_PAYLOAD_TYPES)
-        projected = _project(branch)
+        projected = _project(branch, chronological_state=chronological_state)
         # A proposal's audit record is stored before the run_operation result that
         # carries the same proposal, and sent after it; note those results first, or
         # every record goes out in full (about 1.7 KB per proposal, 2026-10-23).
@@ -275,11 +276,21 @@ _STANDING_ORDER = {name: index for index,name in enumerate([
 ])}
 
 
-def _project(branch: list[SessionTreeEntry]) -> list[SessionTreeEntry]:
+def _project(branch: list[SessionTreeEntry], *, chronological_state: bool = False) -> list[SessionTreeEntry]:
     """Latest standing layers lead a stable prefix; dialogue keeps its order."""
     latest = {str(entry.payload.get("name")):entry for entry in branch if is_standing(entry)}
     head = sorted(latest.values(),key=lambda entry:_STANDING_ORDER[str(entry.payload["name"])])
     found = latest_compaction(branch)
     start = live_start(branch) if found is not None else 0
     tail = [entry for entry in branch[start:] if entry.entry_type != "compaction" and not is_standing(entry)]
+    if chronological_state:
+        volatile = {"workbench_context", "workbench_agent_focus", "workbench_project_recall"}
+        head = [entry for entry in head if entry.payload["name"] not in volatile]
+        # Carry only the last state at the compaction boundary. After that the
+        # timeline stays append-only when a person changes the focused run.
+        carried = {entry.payload["name"]: entry for entry in branch[:start]
+                   if is_standing(entry) and entry.payload.get("name") in volatile}
+        head.extend(carried.values())
+        tail = [entry for entry in branch[start:] if entry.entry_type != "compaction"
+                and (not is_standing(entry) or entry.payload.get("name") in volatile)]
     return [*head,*([found[1]] if found is not None else []),*tail]

@@ -1478,6 +1478,7 @@ def test_main_role_turn_exposes_project_evidence_and_permissioned_operation_tool
         # Earlier conversations of this project (agent/recall.py), read-only.
         "search_project_conversations",
         "read_project_conversation",
+        "inspect_request_details",
         # Reference discovery and checks read evidence without changing it.
         "inspect_builtin_skills",
         "inspect_custom_skills",

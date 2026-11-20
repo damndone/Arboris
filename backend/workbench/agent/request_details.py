@@ -1,0 +1,171 @@
+"""Read-only selection of request declarations and immutable branch receipts."""
+from __future__ import annotations
+
+import hashlib
+import json
+
+from ..egress import REQUEST_RESULT_REF, REQUEST_TOOL_OUT_OF_SCOPE
+from .session import EntryRef, JsonlSessionRepository
+from .tools import ToolDefinition, ToolVisibleError
+
+DETAIL_TOOL = "inspect_request_details"
+MIN_RESULT_CHARS = 1500
+STATE_NAME = "workbench_operation_result"
+# The diagnostic reader already bounds its risks, failed verification and omitted sections.
+VERBATIM_TOOLS = {"inspect_diagnostics", "inspect_design_advisories"}
+
+
+def result_reference(project_scope, session_id, entry_id, source_name, content):
+    digest = hashlib.sha256()
+    for part in (project_scope, session_id, entry_id, source_name, content):
+        data = part.encode("utf-8")
+        digest.update(len(data).to_bytes(8, "big"))
+        digest.update(data)
+    return f"{entry_id}.{digest.hexdigest()}"
+
+
+def source_name(message, offered):
+    name = message.get("name")
+    if message.get("role") == "tool" and name in offered and name != DETAIL_TOOL:
+        return name
+    if message.get("role") == "system" and name == STATE_NAME:
+        return name
+    return None
+
+
+def original_tool_call(repository, entry):
+    """Use the producer on this ancestry, never the output's self-declared tool name."""
+    call_id = entry.payload.get("tool_call_id")
+    ref = entry.parent_ref
+    while ref is not None:
+        parent = repository.get_entry(ref)
+        if parent.entry_type == "message":
+            if parent.payload.get("role") == "user":
+                return None
+            if parent.payload.get("role") == "assistant":
+                matching = [c for c in parent.payload.get("tool_calls") or ()
+                            if isinstance(c, dict) and c.get("tool_call_id") == call_id]
+                return matching[0].get("tool_id") if len(matching) == 1 else None
+        ref = parent.parent_ref
+    return None
+
+
+def resolve_references(repository, session_id, references, offered):
+    """Read only the selected payloads, after checking membership in this branch."""
+    if not references:
+        return {}
+    project_scope = str(repository.root.resolve())
+    entries = {e.entry_id: e for e in repository.get_branch(session_id, payload_entry_types=frozenset())
+               if e.entry_type in {"message", "custom_message"}}
+    resolved = {}
+    for reference in references:
+        entry_id = reference.partition(".")[0]
+        header = entries.get(entry_id)
+        if header is not None:
+            entry = repository.get_entry(EntryRef(header.session_id, entry_id))
+            payload = entry.payload
+            role = "system" if entry.entry_type == "custom_message" and payload.get("audience") == "model" else payload.get("role")
+            name = source_name({**payload, "role": role}, offered)
+            if role == "tool" and original_tool_call(repository, entry) != name:
+                name = None
+            content = payload.get("content")
+            if name and isinstance(content, str) and result_reference(project_scope, session_id, entry_id, name, content) == reference:
+                resolved[reference] = {"role": role, "name": name, "content": content}
+                continue
+        raise ToolVisibleError("This receipt is unavailable in the current conversation and tool scope.")
+    return resolved
+
+
+def request_details_tool(project, session_id, scope):
+    def select(arguments, context):
+        if context.session_id != session_id:
+            raise ToolVisibleError("This request belongs to another conversation.")
+        offered = set(context.metadata.get("request_tool_names", ()))
+        tools = arguments.get("tools", [])
+        references = arguments.get("references", [])
+        protocol = arguments.get("protocol", False)
+        if not (tools or references or protocol) or not set(tools) <= offered:
+            raise ToolVisibleError("Select a tool offered in this request or a result_ref from this conversation.")
+        if references:
+            repository = JsonlSessionRepository(project / "workbench", create=False)
+            resolve_references(repository, session_id, references, offered)
+        # Only identifiers enter this tool's receipt. The provider sees source content
+        # solely as the original tool or system message under the current egress policy.
+        return {"tools": tools, "references": references, "protocol": protocol}
+
+    return ToolDefinition(tool_id="inspect_request_details", version="v1", side_effect="none", scope_requirements=scope,
+        description=("Expand full tool declarations (tools), workflow instructions (protocol=true), or earlier receipt references "
+                     "in the next request. Batch independent lookups. This reads history and never runs an operation."),
+        input_schema={"type": "object", "additionalProperties": False, "properties": {
+            "protocol": {"type": "boolean"},
+            "tools": {"type": "array", "maxItems": 4, "items": {"type": "string", "maxLength": 128}},
+            "references": {"type": "array", "maxItems": 4, "items": {"type": "string", "maxLength": 200}},
+        }}, handler=select)
+
+
+def requested_details(messages):
+    """The latest assistant tool batch may request expansion for the next decision."""
+    selected_tools, references, receipts = set(), set(), {}
+    protocol = False
+    for message in reversed(messages):
+        if message.get("role") == "tool" and message.get("name") == DETAIL_TOOL:
+            receipts[message.get("tool_call_id")] = message
+        if message.get("role") == "assistant":
+            for call in message.get("tool_calls") or ():
+                receipt = receipts.get(call.get("tool_call_id"))
+                if call.get("tool_id") != DETAIL_TOOL or not receipt:
+                    continue
+                try:
+                    result = json.loads(receipt["content"])
+                except (ValueError, TypeError):
+                    continue
+                if isinstance(result, dict) and result.get("ok") is True and isinstance(result.get("output"), dict):
+                    output = result["output"]
+                    for key, selected in (("tools", selected_tools), ("references", references)):
+                        values = output.get(key, [])
+                        if isinstance(values, list):
+                            selected.update(value for value in values if isinstance(value, str))
+                    protocol = protocol or output.get("protocol") is True
+            break
+    return selected_tools, references, protocol
+
+
+def request_messages(snapshot, repository, session_id, offered, requested):
+    # The snapshot keeps its original contents for numerical grounding, validation and WAL repair.
+    project_scope = str(repository.root.resolve())
+    messages = []
+    missing = set(requested)
+    producers = {}
+    for entry_id, message in zip(snapshot.source_entry_ids, snapshot.messages):
+        content = message.get("content")
+        role = message.get("role")
+        if role == "assistant" and message.get("tool_calls"):
+            producers = {c.get("tool_call_id"): c.get("tool_id") for c in message["tool_calls"] if isinstance(c, dict)}
+        name = source_name(message, offered)
+        if role == "tool" and (message.get("name") not in offered
+                               or producers.get(message.get("tool_call_id")) != message.get("name")):
+            messages.append({**message, REQUEST_TOOL_OUT_OF_SCOPE: True})
+            continue
+        if name and name not in VERBATIM_TOOLS and isinstance(content, str) and len(content) >= MIN_RESULT_CHARS:
+            reference = result_reference(project_scope, session_id, entry_id, name, content)
+            if reference in requested:
+                missing.discard(reference)
+            else:
+                message = {**message, REQUEST_RESULT_REF: reference}
+        messages.append(message)
+    messages.extend(snapshot.messages[len(messages):])  # an optional caller-supplied context has no entry
+    if missing:
+        # Compaction can remove the original dialogue while the receipt is still on the branch.
+        # Re-present it explicitly as historical evidence, classified as the original source.
+        try:
+            earlier = resolve_references(repository, session_id, sorted(missing), offered)
+        except ToolVisibleError:
+            return messages  # the current scope no longer admits this selection
+        for reference, message in earlier.items():
+            if message["role"] == "tool":
+                call_id = "recalled_" + reference.partition(".")[0]
+                messages.append({"role": "assistant", "content": "Historical receipt retrieved by reference. Original arguments are omitted. No action ran again.",
+                                 "tool_calls": [{"tool_call_id": call_id, "tool_id": message["name"], "arguments": {}}]})
+                message = {**message, "tool_call_id": call_id}
+            messages.append(message)
+    return messages

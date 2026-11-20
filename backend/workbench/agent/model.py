@@ -10,6 +10,7 @@ from typing import Any, Protocol
 from urllib.parse import urlparse
 from uuid import uuid4
 
+from workbench.egress import REQUEST_RESULT_REF, REQUEST_TOOL_OUT_OF_SCOPE
 from workbench.llm.client import (
     LLMRequestBudgetExceeded,
     LLMToolCallArgumentsError,
@@ -84,6 +85,7 @@ def _to_openai_wire_messages(
                 "role": "tool",
                 "tool_call_id": str(message.get("tool_call_id", "")),
                 "content": str(message.get("content", "")),
+                **{key: message[key] for key in (REQUEST_RESULT_REF, REQUEST_TOOL_OUT_OF_SCOPE) if key in message},
             }
         return dict(message)
 
@@ -151,6 +153,27 @@ class ModelRequest:
     #: Core-owned admission and first-send checkpoint, never part of the wire body.
     check_request_budget: Callable[[], None] | None = field(default=None, repr=False, compare=False)
     on_request_start: Callable[[], None] | None = field(default=None, repr=False, compare=False)
+    expanded_tool_schemas: frozenset[str] = frozenset()
+    full_workflow_protocol: bool = False
+
+
+def provider_request_parts(request: ModelRequest, *, reasoning_source):
+    """Build the wire inputs that the provider client's egress check receives."""
+    from .request_details import DETAIL_TOOL
+    from .request_projection import compact_protocol, request_tools
+
+    messages, tools = request.messages, request.tools
+    detail_tool_offered = any(tool.get("tool_id") == DETAIL_TOOL for tool in tools)
+    initial_plan = (len(tools) == 1 and tools[0].get("tool_id") == "update_plan"
+                    and any(m.get("name") == "workbench_initial_plan" for m in messages))
+    if detail_tool_offered or initial_plan:
+        messages = [{**m, "content": compact_protocol(m["content"])}
+                    if not request.full_workflow_protocol and m.get("name") == "workbench_agent_protocol"
+                    and m.get("role") == "system" else m
+                    for m in messages]
+    if detail_tool_offered:
+        tools = request_tools(tools, request.expanded_tool_schemas)
+    return _to_openai_wire_messages(messages, reasoning_source=reasoning_source), _to_openai_tool_descriptors(tools)
 
 
 @dataclass(frozen=True)
@@ -348,8 +371,7 @@ class OpenAICompatibleModelAdapter:
             yield ModelStreamEvent.from_error(request.request_id, "aborted")
             return
         source = self.reasoning_source()
-        wire_messages = _to_openai_wire_messages(request.messages, reasoning_source=source)
-        wire_tools = _to_openai_tool_descriptors(request.tools)
+        wire_messages, wire_tools = provider_request_parts(request, reasoning_source=source)
         # A provider cannot act: a tool runs only after Workbench receives the
         # call. So a request that failed before any public output -- no text,
         # no tool call -- changed nothing and is safe to send again, typed or

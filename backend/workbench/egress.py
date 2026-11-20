@@ -71,6 +71,7 @@ LOCAL_DEFAULT_ALLOW = frozenset(CONTENT_CLASSES)
 TOOL_CONTENT_CLASSES: Mapping[str, str] = {
     # Agent (main and chain sessions)
     "calculate": "workbench_state",
+    "inspect_request_details": "workbench_state",  # selection identifiers only
     # What the person and the Agent said earlier; tool results are excluded.
     "search_project_conversations": "workbench_state",
     "read_project_conversation": "workbench_state",
@@ -532,6 +533,8 @@ _AUDIT_LOCK = threading.Lock()
 # "context_packet": {...}}``). The checkpoint filters the packet as structure,
 # then sends prose and packet as one content string; the key never leaves.
 CONTEXT_PACKET_KEY = "context_packet"
+REQUEST_RESULT_REF = "_workbench_request_result_ref"
+REQUEST_TOOL_OUT_OF_SCOPE = "_workbench_tool_out_of_scope"
 
 
 def guard_outgoing_messages(
@@ -559,6 +562,8 @@ def guard_outgoing_messages(
     decisions: list[_Decision] = []
     for index, message in enumerate(messages):
         outgoing = dict(message)
+        request_ref = outgoing.pop(REQUEST_RESULT_REF, None)
+        outside_scope = outgoing.pop(REQUEST_TOOL_OUT_OF_SCOPE, False)
         role = str(message.get("role", ""))
         content = message.get("content")
         payload = parsed[index]
@@ -572,6 +577,12 @@ def guard_outgoing_messages(
                 content_class = "workbench_state"
             if content_class not in allowed:
                 outgoing["content"] = _withheld_note(tool_id or "unknown", content_class, payload)
+                decisions.append(_Decision(index, role, content_class, "withheld", tool_id))
+                guarded.append(outgoing)
+                continue
+            if outside_scope:
+                outgoing["content"] = json.dumps({"request_evidence_unavailable": True,
+                    "reason": "The original tool is unavailable in the current scope."})
                 decisions.append(_Decision(index, role, content_class, "withheld", tool_id))
                 guarded.append(outgoing)
                 continue
@@ -597,6 +608,11 @@ def guard_outgoing_messages(
                 reasoning, _parse_json(reasoning), protected, allowed)
             columns = tuple(sorted({*columns, *reasoning_columns}))
             protocols = tuple(sorted({*protocols, *reasoning_protocols}))
+        if request_ref and not protocols and not columns:
+            # Projection sees only currently admissible content. Withheld content,
+            # protected field context and the source tool classification stay intact.
+            from .agent.request_projection import summarize_guarded
+            outgoing = summarize_guarded(outgoing, request_ref)
         decision = "withheld_in_part" if protocols else "redacted" if columns else "sent"
         decisions.append(_Decision(index, role, content_class, decision, tool_id, columns, protocols))
         guarded.append(outgoing)

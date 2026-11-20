@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from .. import method_check, numeric_grounding
 from ..model import LLMRequestBudgetExceeded, ModelRequest, ModelStreamEvent
+from ..request_details import DETAIL_TOOL, request_messages, requested_details
 from ..phases import PhaseStep
 from ..turn_messages import detect_language, interrupted_reply_note, provider_failure_message
 
@@ -85,7 +86,10 @@ class TurnLoopMixin:
 
         active_phase = self._core_phase
         initial_plan_tool = self._initial_plan_tool(command_id, text) if active_phase is None else None
-        context = self.context_builder.build(self.session_id)
+        detail_view = (active_phase is None and initial_plan_tool is None
+                       and any(tool.get("tool_id") == DETAIL_TOOL for tool in self.tools))
+        build_options = {"chronological_state": True} if detail_view else {}
+        context = self.context_builder.build(self.session_id, **build_options)
         from ..research_review import requested as review_requested
         if append_user and active_phase is None and self.research_review_context is not None and review_requested(text):
             from ..research_review import requested_review
@@ -94,7 +98,7 @@ class TurnLoopMixin:
             tokens = self.context_tokens(context.messages)
             if self.compaction_policy.should_compact(tokens):
                 if await self.compact("auto", tokens_before=tokens, command_id=command_id) is not None:
-                    context = self.context_builder.build(self.session_id)
+                    context = self.context_builder.build(self.session_id, **build_options)
         self._active_context_fingerprint = context.fingerprint
 
         try:
@@ -126,11 +130,17 @@ class TurnLoopMixin:
                     "episode_id": active_phase.episode_id, "message": message,
                 })
         normal_tools = [initial_plan_tool] if initial_plan_tool is not None else self.tools
-        if phase_request is None:
+        expanded, full_protocol = set(), False
+        if detail_view:
+            expanded, selected, full_protocol = requested_details(context.messages)
+            offered = {tool["tool_id"] for tool in normal_tools}
+            normal_messages = request_messages(context, self.repository, self.session_id, offered, selected)
+        elif phase_request is None:
             from ..context import project_published_contracts
 
             context = project_published_contracts(context, normal_tools)
             self._active_context_fingerprint = context.fingerprint
+            normal_messages = context.messages
         wait_s = self._provider_request_wait_s(phase_request.provider_timeout_s if phase_request is not None else None)
         provider_step = self._steps_used + 1
         request_started = False
@@ -162,12 +172,14 @@ class TurnLoopMixin:
             model_config = {"tool_choice": {"type": "function", "function": {"name": "update_plan"}}}
         request = ModelRequest(
             request_id=uuid4().hex,
-            messages=phase_request.messages if phase_request is not None else context.messages,
+            messages=phase_request.messages if phase_request is not None else normal_messages,
             tools=phase_request.tools if phase_request is not None else normal_tools,
             response_schema=phase_request.response_schema if phase_request is not None else None,
             model_config=model_config,
             abort_event=self._new_abort_event(),
             turn_key=command_id,
+            expanded_tool_schemas=frozenset(expanded),
+            full_workflow_protocol=full_protocol,
             check_request_budget=check_request_budget,
             on_request_start=on_request_start,
         )

@@ -578,6 +578,7 @@ class RegistrationMixin:
         """Search and read this project's earlier conversations (agent/recall.py)."""
 
         from ..recall import read, search
+        from ..request_details import request_details_tool
         from ..session import JsonlSessionRepository
 
         def repository() -> JsonlSessionRepository:
@@ -604,6 +605,7 @@ class RegistrationMixin:
                 raise ToolVisibleError(f"PROJECT_CONVERSATION_NOT_FOUND: {exc.args[0]}") from exc
 
         return [
+            request_details_tool(self.project_root, session_id, scope_requirements),
             ToolDefinition(
                 tool_id="search_project_conversations",
                 version="v1",
