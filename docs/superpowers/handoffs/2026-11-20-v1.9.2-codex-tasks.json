@@ -1,0 +1,1705 @@
+{
+ "handoff_id": "2026-11-20-v1.9.2-codex",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "readme": "docs/superpowers/handoffs/2026-11-20-v1.9.2-codex-handoff.md",
+ "integration_branch": "workbench-v1.9.2",
+ "lane_branch_pattern": "v192/<lane>",
+ "max_concurrent_lanes": 6,
+ "forbidden_paths": [
+  "AGENTS.md",
+  "pyproject.toml",
+  "constraints/*",
+  "frontend/package.json",
+  "frontend/package-lock.json",
+  "scripts/agent_eval/tasks.py",
+  "scripts/agent_eval/dgps.py",
+  "scripts/agent_eval/heldout.py",
+  "scripts/agent_eval/external.py",
+  "scripts/agent_eval/judge.py",
+  "scripts/agent_eval/runner.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "scripts/check_native_dependencies.py",
+  "tests/test_check_native_dependencies.py",
+  "docs/superpowers/handoffs/2026-11-20-v1.9.2-codex-handoff.md",
+  "docs/superpowers/handoffs/2026-11-20-v1.9.2-approved-crates.json",
+  "docs/superpowers/objectives/*",
+  "docs/superpowers/plans/2026-11-20-v1.9.1-release-rules.md",
+  "docs/superpowers/evaluations/2026-11-10-v1.9.1-m0.5-thresholds.md",
+  "docs/superpowers/evaluations/2026-11-10-v1.9.1-m5-efficient-design.md"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "K01",
+   "priority": "P0",
+   "lane": "K",
+   "title": "Coordinate lanes, integrate, regenerate shared generated files, keep progress",
+   "objective_items": [
+    "all"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "frontend/src/generated/*",
+    "docs/manual/*",
+    "scripts/lint_rules.py",
+    "tests/test_lint_rules.py",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-integration-*",
+    "scripts/handoff_relog.py",
+    "tests/test_handoff_relog.py"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "lint",
+     "suggested_command": ".venv/bin/python scripts/lint_rules.py",
+     "must_match": "\\b0 violations"
+    },
+    {
+     "kind": "log",
+     "name": "api-types",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python scripts/generate_api_types.py --check"
+    },
+    {
+     "kind": "log",
+     "name": "manual",
+     "suggested_command": "sh -c 'PYTHONPATH=backend:scripts .venv/bin/python scripts/generate_manual_reference.py && git diff --exit-code -- docs/manual'"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/check_native_dependencies.py",
+     "why": "no Rust crate outside the user-approved list"
+    }
+   ]
+  },
+  {
+   "id": "A01",
+   "priority": "P0",
+   "lane": "AE",
+   "title": "Failure classification, request-body profile and fixed 10-position replay set from the v1.9.1 sentinel",
+   "objective_items": [
+    "A0.1",
+    "A0.2",
+    "A0.3"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "scripts/agent_eval/*",
+    "scripts/agent_eval_v192_*",
+    "tests/test_v192_eval_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-a0-*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-a4-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a01-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_eval_*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-11-2*-v1.9.2-a0-failures.md",
+     "why": "A0.1-A0.3 report"
+    }
+   ]
+  },
+  {
+   "id": "A02",
+   "priority": "P1",
+   "lane": "AE",
+   "title": "Concurrency pilot: 4 positions under the shared pace on the free NVIDIA route",
+   "objective_items": [
+    "A0.4"
+   ],
+   "depends_on": [
+    "A01"
+   ],
+   "allowed_paths": [
+    "scripts/agent_eval/*",
+    "scripts/agent_eval_v192_*",
+    "tests/test_v192_eval_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-a0-*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-a4-*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-11-2*-v1.9.2-a0-concurrency.md",
+     "why": "request latency and 429 before/after"
+    }
+   ]
+  },
+  {
+   "id": "A03",
+   "priority": "P0",
+   "lane": "AE",
+   "title": "Generic-agent baseline (same model, Python sandbox) on 21 dev tasks + QRData 55; propose A-line targets",
+   "objective_items": [
+    "A0.5",
+    "A0.6"
+   ],
+   "depends_on": [
+    "A02"
+   ],
+   "allowed_paths": [
+    "scripts/agent_eval/*",
+    "scripts/agent_eval_v192_*",
+    "tests/test_v192_eval_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-a0-*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-a4-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a03-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_eval_*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-11-2*-v1.9.2-a0-generic-baseline.md",
+     "why": "baseline and proposed targets"
+    },
+    {
+     "kind": "devline",
+     "path": ".agent/devlines/v1-9-2/events.jsonl",
+     "why": "user approval of the A-line targets is recorded"
+    }
+   ],
+   "user_gate": "A0.6 targets need the user's approval before A04"
+  },
+  {
+   "id": "A11",
+   "priority": "P0",
+   "lane": "AL",
+   "title": "Server-side proposal binding to the open plan step; model no longer passes proposal_ref",
+   "objective_items": [
+    "A1.1"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/http/*",
+    "backend/workbench/analysis_loop/*",
+    "backend/workbench/orchestrator/*",
+    "backend/workbench/operation_approvals.py",
+    "backend/workbench/analysis_ledger.py",
+    "backend/workbench/cli_agent.py",
+    "backend/workbench/egress.py",
+    "backend/workbench/llm/*",
+    "tests/agent/*",
+    "tests/test_agent_*",
+    "tests/test_v192_agent_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-agent-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a11-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_agent_binding*.py tests/agent",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "A12",
+   "priority": "P0",
+   "lane": "AL",
+   "title": "Playbook chains expanded and executed by the server; one card for a chain in Ask, straight run in Auto",
+   "objective_items": [
+    "A1.2"
+   ],
+   "depends_on": [
+    "A11"
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/http/*",
+    "backend/workbench/analysis_loop/*",
+    "backend/workbench/orchestrator/*",
+    "backend/workbench/operation_approvals.py",
+    "backend/workbench/analysis_ledger.py",
+    "backend/workbench/cli_agent.py",
+    "backend/workbench/egress.py",
+    "backend/workbench/llm/*",
+    "tests/agent/*",
+    "tests/test_agent_*",
+    "tests/test_v192_agent_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-agent-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a12-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_agent_chain*.py tests/agent",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "A13",
+   "priority": "P0",
+   "lane": "AL",
+   "title": "Completion decided by the server; server-written completion line; report assembly when missing",
+   "objective_items": [
+    "A1.3"
+   ],
+   "depends_on": [
+    "A11"
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/http/*",
+    "backend/workbench/analysis_loop/*",
+    "backend/workbench/orchestrator/*",
+    "backend/workbench/operation_approvals.py",
+    "backend/workbench/analysis_ledger.py",
+    "backend/workbench/cli_agent.py",
+    "backend/workbench/egress.py",
+    "backend/workbench/llm/*",
+    "tests/agent/*",
+    "tests/test_agent_*",
+    "tests/test_v192_agent_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-agent-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a13-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_agent_completion*.py tests/agent",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "A14",
+   "priority": "P1",
+   "lane": "AL",
+   "title": "First-turn prefetch: data profile, variable roles, panel/cluster structure, candidate designs",
+   "objective_items": [
+    "A1.4"
+   ],
+   "depends_on": [
+    "A11"
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/http/*",
+    "backend/workbench/analysis_loop/*",
+    "backend/workbench/orchestrator/*",
+    "backend/workbench/operation_approvals.py",
+    "backend/workbench/analysis_ledger.py",
+    "backend/workbench/cli_agent.py",
+    "backend/workbench/egress.py",
+    "backend/workbench/llm/*",
+    "tests/agent/*",
+    "tests/test_agent_*",
+    "tests/test_v192_agent_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-agent-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a14-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_agent_prefetch*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "A15",
+   "priority": "P0",
+   "lane": "AL",
+   "title": "Fix every refusal category from A01; one regression test per category",
+   "objective_items": [
+    "A1.5"
+   ],
+   "depends_on": [
+    "A01",
+    "A11"
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/http/*",
+    "backend/workbench/analysis_loop/*",
+    "backend/workbench/orchestrator/*",
+    "backend/workbench/operation_approvals.py",
+    "backend/workbench/analysis_ledger.py",
+    "backend/workbench/cli_agent.py",
+    "backend/workbench/egress.py",
+    "backend/workbench/llm/*",
+    "tests/agent/*",
+    "tests/test_agent_*",
+    "tests/test_v192_agent_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-agent-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a15-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_agent_refusal*.py tests/agent",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "A16",
+   "priority": "P0",
+   "lane": "AL",
+   "title": "Smaller requests: tools on demand, growing state after the cache prefix, large results by reference",
+   "objective_items": [
+    "A1.6"
+   ],
+   "depends_on": [
+    "A01"
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/http/*",
+    "backend/workbench/analysis_loop/*",
+    "backend/workbench/orchestrator/*",
+    "backend/workbench/operation_approvals.py",
+    "backend/workbench/analysis_ledger.py",
+    "backend/workbench/cli_agent.py",
+    "backend/workbench/egress.py",
+    "backend/workbench/llm/*",
+    "tests/agent/*",
+    "tests/test_agent_*",
+    "tests/test_v192_agent_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-agent-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a16-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_agent_request*.py tests/agent",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "A17",
+   "priority": "P2",
+   "lane": "AL",
+   "title": "Per-step reasoning effort trial (paired sentinel); adopt only if accuracy holds and time drops",
+   "objective_items": [
+    "A1.7"
+   ],
+   "depends_on": [
+    "A16"
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/http/*",
+    "backend/workbench/analysis_loop/*",
+    "backend/workbench/orchestrator/*",
+    "backend/workbench/operation_approvals.py",
+    "backend/workbench/analysis_ledger.py",
+    "backend/workbench/cli_agent.py",
+    "backend/workbench/egress.py",
+    "backend/workbench/llm/*",
+    "tests/agent/*",
+    "tests/test_agent_*",
+    "tests/test_v192_agent_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-agent-*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-11-2*-v1.9.2-agent-reasoning-trial.md",
+     "why": "paired comparison and decision"
+    }
+   ]
+  },
+  {
+   "id": "A18",
+   "priority": "P1",
+   "lane": "AL",
+   "title": "Backend for natural-language plan edits and starter research questions",
+   "objective_items": [
+    "A3.2",
+    "A3.4"
+   ],
+   "depends_on": [
+    "A12"
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/http/*",
+    "backend/workbench/analysis_loop/*",
+    "backend/workbench/orchestrator/*",
+    "backend/workbench/operation_approvals.py",
+    "backend/workbench/analysis_ledger.py",
+    "backend/workbench/cli_agent.py",
+    "backend/workbench/egress.py",
+    "backend/workbench/llm/*",
+    "tests/agent/*",
+    "tests/test_agent_*",
+    "tests/test_v192_agent_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-agent-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a18-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_agent_planedit*.py tests/test_v192_agent_starter*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "A22",
+   "priority": "P1",
+   "lane": "AL",
+   "title": "Inference options, defaults and refusal reasons in the Agent protocol",
+   "objective_items": [
+    "A2.2"
+   ],
+   "depends_on": [
+    "B31"
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/http/*",
+    "backend/workbench/analysis_loop/*",
+    "backend/workbench/orchestrator/*",
+    "backend/workbench/operation_approvals.py",
+    "backend/workbench/analysis_ledger.py",
+    "backend/workbench/cli_agent.py",
+    "backend/workbench/egress.py",
+    "backend/workbench/llm/*",
+    "tests/agent/*",
+    "tests/test_agent_*",
+    "tests/test_v192_agent_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-agent-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a22-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_agent_inference*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "A23",
+   "priority": "P1",
+   "lane": "AL",
+   "title": "Conclusion wording bound to the sensitivity results",
+   "objective_items": [
+    "A2.3"
+   ],
+   "depends_on": [
+    "E01",
+    "A13"
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/http/*",
+    "backend/workbench/analysis_loop/*",
+    "backend/workbench/orchestrator/*",
+    "backend/workbench/operation_approvals.py",
+    "backend/workbench/analysis_ledger.py",
+    "backend/workbench/cli_agent.py",
+    "backend/workbench/egress.py",
+    "backend/workbench/llm/*",
+    "tests/agent/*",
+    "tests/test_agent_*",
+    "tests/test_v192_agent_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-agent-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a23-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_agent_conclusion*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "A24",
+   "priority": "P1",
+   "lane": "AL",
+   "title": "Reviewer sub-agent as the Auto completion gate; ablation",
+   "objective_items": [
+    "A2.4"
+   ],
+   "depends_on": [
+    "A13"
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/http/*",
+    "backend/workbench/analysis_loop/*",
+    "backend/workbench/orchestrator/*",
+    "backend/workbench/operation_approvals.py",
+    "backend/workbench/analysis_ledger.py",
+    "backend/workbench/cli_agent.py",
+    "backend/workbench/egress.py",
+    "backend/workbench/llm/*",
+    "tests/agent/*",
+    "tests/test_agent_*",
+    "tests/test_v192_agent_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-agent-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a24-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_agent_reviewer*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "A21",
+   "priority": "P0",
+   "lane": "AD",
+   "title": "Design advisor: candidate families, assumptions and checks from the data structure",
+   "objective_items": [
+    "A2.1"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "backend/workbench/design_advisor/*",
+    "tests/test_v192_advisor_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-advisor-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a21-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_advisor_*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "A31",
+   "priority": "P1",
+   "lane": "AU",
+   "title": "Shift+Tab mode switch and per-project remembered mode",
+   "objective_items": [
+    "A3.1"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "frontend/src/workbench/agent/*",
+    "frontend/src/workbench/keyboard*",
+    "frontend/src/workbench/useGlobalShortcuts*",
+    "frontend/src/api.ts",
+    "frontend/src/api.test.ts",
+    "frontend/src/workbench/views/*",
+    "frontend/src/workbench/panels/*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-ui-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a31-vitest",
+     "suggested_command": "npm --prefix frontend run test -- src/workbench/agent",
+     "must_match": "Tests\\s+\\d+ passed",
+     "must_not_match": "\\b\\d+ failed\\b"
+    },
+    {
+     "kind": "log",
+     "name": "a31-tsc",
+     "suggested_command": "npm --prefix frontend run typecheck"
+    }
+   ]
+  },
+  {
+   "id": "A33",
+   "priority": "P1",
+   "lane": "AU",
+   "title": "Step timeline with status, elapsed and remaining time; plain-language errors for every refusal category",
+   "objective_items": [
+    "A3.3",
+    "A3.5"
+   ],
+   "depends_on": [
+    "A15"
+   ],
+   "allowed_paths": [
+    "frontend/src/workbench/agent/*",
+    "frontend/src/workbench/keyboard*",
+    "frontend/src/workbench/useGlobalShortcuts*",
+    "frontend/src/api.ts",
+    "frontend/src/api.test.ts",
+    "frontend/src/workbench/views/*",
+    "frontend/src/workbench/panels/*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-ui-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a33-vitest",
+     "suggested_command": "npm --prefix frontend run test -- src/workbench/agent",
+     "must_match": "Tests\\s+\\d+ passed",
+     "must_not_match": "\\b\\d+ failed\\b"
+    }
+   ]
+  },
+  {
+   "id": "A34",
+   "priority": "P2",
+   "lane": "AU",
+   "title": "UI for natural-language plan edits (as a plan diff) and starter questions after upload",
+   "objective_items": [
+    "A3.2",
+    "A3.4"
+   ],
+   "depends_on": [
+    "A18"
+   ],
+   "allowed_paths": [
+    "frontend/src/workbench/agent/*",
+    "frontend/src/workbench/keyboard*",
+    "frontend/src/workbench/useGlobalShortcuts*",
+    "frontend/src/api.ts",
+    "frontend/src/api.test.ts",
+    "frontend/src/workbench/views/*",
+    "frontend/src/workbench/panels/*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-ui-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a34-vitest",
+     "suggested_command": "npm --prefix frontend run test -- src/workbench/agent",
+     "must_match": "Tests\\s+\\d+ passed",
+     "must_not_match": "\\b\\d+ failed\\b"
+    }
+   ]
+  },
+  {
+   "id": "B33",
+   "priority": "P1",
+   "lane": "AU",
+   "title": "Inference option vocabulary, default explanations, refusal reasons, version display and switch-back",
+   "objective_items": [
+    "B3.3"
+   ],
+   "depends_on": [
+    "B31"
+   ],
+   "allowed_paths": [
+    "frontend/src/workbench/agent/*",
+    "frontend/src/workbench/keyboard*",
+    "frontend/src/workbench/useGlobalShortcuts*",
+    "frontend/src/api.ts",
+    "frontend/src/api.test.ts",
+    "frontend/src/workbench/views/*",
+    "frontend/src/workbench/panels/*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-ui-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "b33-vitest",
+     "suggested_command": "npm --prefix frontend run test -- src/workbench",
+     "must_match": "Tests\\s+\\d+ passed",
+     "must_not_match": "\\b\\d+ failed\\b"
+    }
+   ]
+  },
+  {
+   "id": "B01",
+   "priority": "P0",
+   "lane": "BS",
+   "title": "Methods and formulas for every estimator and covariance (sources cited)",
+   "objective_items": [
+    "B0.1"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "docs/superpowers/specs/2026-1*-v1.9.2-inference-*",
+    "scripts/inference_sim/*",
+    "tests/test_v192_infsim_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-inference-sim-*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/specs/2026-11-2*-v1.9.2-inference-methods-and-formulas.md",
+     "why": "B0.1"
+    }
+   ]
+  },
+  {
+   "id": "B02",
+   "priority": "P0",
+   "lane": "BS",
+   "title": "ADEMP simulation design, code and runs; per-family default policy table confirmed or overturned by it",
+   "objective_items": [
+    "B0.2",
+    "B0.3"
+   ],
+   "depends_on": [
+    "B01"
+   ],
+   "allowed_paths": [
+    "docs/superpowers/specs/2026-1*-v1.9.2-inference-*",
+    "scripts/inference_sim/*",
+    "tests/test_v192_infsim_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-inference-sim-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "b02-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_infsim_*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/specs/2026-11-2*-v1.9.2-inference-policy-table.md",
+     "why": "B0.2"
+    },
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-11-2*-v1.9.2-inference-sim-results.md",
+     "why": "B0.3"
+    }
+   ]
+  },
+  {
+   "id": "B04",
+   "priority": "P0",
+   "lane": "BS",
+   "title": "Inference acceptance thresholds proposed; user approval recorded",
+   "objective_items": [
+    "B0.4"
+   ],
+   "depends_on": [
+    "B02"
+   ],
+   "allowed_paths": [
+    "docs/superpowers/specs/2026-1*-v1.9.2-inference-*",
+    "scripts/inference_sim/*",
+    "tests/test_v192_infsim_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-inference-sim-*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/specs/2026-11-2*-v1.9.2-inference-thresholds.md",
+     "why": "B0.4"
+    },
+    {
+     "kind": "devline",
+     "path": ".agent/devlines/v1-9-2/events.jsonl",
+     "why": "user approval of policy table and thresholds"
+    }
+   ],
+   "user_gate": "B1-B3 implementation waits for this approval"
+  },
+  {
+   "id": "B11",
+   "priority": "P0",
+   "lane": "BE",
+   "title": "Rust sandwich engine: HC0-HC3, CR1-CR3, BM/Satterthwaite df, HAC; QR/SVD stability",
+   "objective_items": [
+    "B1.1",
+    "B1.3"
+   ],
+   "depends_on": [
+    "B04"
+   ],
+   "allowed_paths": [
+    "native/inference/*",
+    "backend/workbench/inference/*",
+    "tests/test_v192_inference_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-inference-validation-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "b11-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_inference_*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/check_native_dependencies.py",
+     "why": "no Rust crate outside the user-approved list"
+    }
+   ],
+   "note": "Needs only the v2 interface spec that R04 writes first (docs/superpowers/specs/2026-1*-v1.9.2-engine-v2-interface.md), not all of R04."
+  },
+  {
+   "id": "B12",
+   "priority": "P0",
+   "lane": "BE",
+   "title": "Diagnostics in the envelope (G, G*, leverage, singletons, condition number, rank); FE leverage definitions",
+   "objective_items": [
+    "B1.2",
+    "B1.4"
+   ],
+   "depends_on": [
+    "B11"
+   ],
+   "allowed_paths": [
+    "native/inference/*",
+    "backend/workbench/inference/*",
+    "tests/test_v192_inference_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-inference-validation-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "b12-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_inference_*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "B21",
+   "priority": "P0",
+   "lane": "BE",
+   "title": "Wild and wild-cluster bootstrap (Rademacher, Webb, full enumeration for small G, recorded RNG)",
+   "objective_items": [
+    "B2.1"
+   ],
+   "depends_on": [
+    "B11"
+   ],
+   "allowed_paths": [
+    "native/inference/*",
+    "backend/workbench/inference/*",
+    "tests/test_v192_inference_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-inference-validation-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "b21-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_inference_*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "B22",
+   "priority": "P0",
+   "lane": "BE",
+   "title": "IV effective F and tF; AR sets kept from v1.9.1",
+   "objective_items": [
+    "B2.2"
+   ],
+   "depends_on": [
+    "B11"
+   ],
+   "allowed_paths": [
+    "native/inference/*",
+    "backend/workbench/inference/*",
+    "tests/test_v192_inference_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-inference-validation-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "b22-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_inference_*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "R00",
+   "priority": "P0",
+   "lane": "RP",
+   "title": "Profile every computation module; migration list (what stays in Python and why); proposed v2 performance targets",
+   "objective_items": [
+    "R0"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "scripts/perf_v192_*",
+    "scripts/perf_*.py",
+    "scripts/gate.sh",
+    "scripts/gate_metrics.py",
+    "scripts/evidence_identity.py",
+    "tests/test_gate_*",
+    "tests/test_perf_*",
+    "tests/test_evidence_identity.py",
+    "tests/test_v192_perf_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-profile-*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-resource-*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-11-2*-v1.9.2-profile-migration.md",
+     "why": "R0"
+    },
+    {
+     "kind": "devline",
+     "path": ".agent/devlines/v1-9-2/events.jsonl",
+     "why": "user review of the migration list and targets"
+    }
+   ],
+   "user_gate": "the user reviews the list and targets"
+  },
+  {
+   "id": "C01",
+   "priority": "P1",
+   "lane": "RP",
+   "title": "Deterministic resource gates: allocation peak (tracemalloc / native) and bytes written per run",
+   "objective_items": [
+    "C1"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "scripts/perf_v192_*",
+    "scripts/perf_*.py",
+    "scripts/gate.sh",
+    "scripts/gate_metrics.py",
+    "scripts/evidence_identity.py",
+    "tests/test_gate_*",
+    "tests/test_perf_*",
+    "tests/test_evidence_identity.py",
+    "tests/test_v192_perf_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-profile-*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-resource-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "c01-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_gate_*.py tests/test_perf_*.py tests/test_v192_perf_*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "R01",
+   "priority": "P0",
+   "lane": "RD",
+   "title": "Rust columnar data core: CSV/Parquet/DTA/SAV read and write, sample fingerprints, type and missing semantics",
+   "objective_items": [
+    "R1"
+   ],
+   "depends_on": [
+    "R00"
+   ],
+   "allowed_paths": [
+    "native/data_core/*",
+    "backend/workbench/data_v2/*",
+    "backend/workbench/tabular_io.py",
+    "backend/workbench/ingestion.py",
+    "backend/workbench/export_writers.py",
+    "backend/workbench/exports.py",
+    "backend/workbench/services/data_export.py",
+    "backend/workbench/data_operations/*",
+    "backend/workbench/data_operation_*.py",
+    "backend/workbench/merge.py",
+    "backend/workbench/cleaning.py",
+    "backend/workbench/analysis_loop/fingerprints.py",
+    "backend/workbench/native_io.py",
+    "tests/test_v192_data_*",
+    "tests/test_data_operation*",
+    "tests/test_tabular*",
+    "tests/test_ingestion*",
+    "tests/test_export*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-data-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "r01-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_data_*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/check_native_dependencies.py",
+     "why": "no Rust crate outside the user-approved list"
+    }
+   ]
+  },
+  {
+   "id": "R02",
+   "priority": "P0",
+   "lane": "RD",
+   "title": "Rust data operations: filter, transform, group, merge, reshape, dedupe, sort",
+   "objective_items": [
+    "R2"
+   ],
+   "depends_on": [
+    "R01"
+   ],
+   "allowed_paths": [
+    "native/data_core/*",
+    "backend/workbench/data_v2/*",
+    "backend/workbench/tabular_io.py",
+    "backend/workbench/ingestion.py",
+    "backend/workbench/export_writers.py",
+    "backend/workbench/exports.py",
+    "backend/workbench/services/data_export.py",
+    "backend/workbench/data_operations/*",
+    "backend/workbench/data_operation_*.py",
+    "backend/workbench/merge.py",
+    "backend/workbench/cleaning.py",
+    "backend/workbench/analysis_loop/fingerprints.py",
+    "backend/workbench/native_io.py",
+    "tests/test_v192_data_*",
+    "tests/test_data_operation*",
+    "tests/test_tabular*",
+    "tests/test_ingestion*",
+    "tests/test_export*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-data-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "r02-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_data_*.py tests/test_data_operation*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "E04",
+   "priority": "P2",
+   "lane": "RD",
+   "title": "Out-of-core import, cleaning and OLS/FE for 1e7-1e9 rows; scale curves",
+   "objective_items": [
+    "E4"
+   ],
+   "depends_on": [
+    "R02",
+    "R04"
+   ],
+   "allowed_paths": [
+    "native/data_core/*",
+    "backend/workbench/data_v2/*",
+    "backend/workbench/tabular_io.py",
+    "backend/workbench/ingestion.py",
+    "backend/workbench/export_writers.py",
+    "backend/workbench/exports.py",
+    "backend/workbench/services/data_export.py",
+    "backend/workbench/data_operations/*",
+    "backend/workbench/data_operation_*.py",
+    "backend/workbench/merge.py",
+    "backend/workbench/cleaning.py",
+    "backend/workbench/analysis_loop/fingerprints.py",
+    "backend/workbench/native_io.py",
+    "tests/test_v192_data_*",
+    "tests/test_data_operation*",
+    "tests/test_tabular*",
+    "tests/test_ingestion*",
+    "tests/test_export*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-data-*",
+    "native/estimation/*",
+    "backend/workbench/estimation_v2/*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "e04-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_data_*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-1*-v1.9.2-data-scale-curves.md",
+     "why": "scale curves"
+    }
+   ]
+  },
+  {
+   "id": "R03",
+   "priority": "P1",
+   "lane": "RS",
+   "title": "Rust descriptive statistics and tests (summarize, quantiles, correlations, t/Welch/ANOVA/MWU/Kruskal/chi-square)",
+   "objective_items": [
+    "R3"
+   ],
+   "depends_on": [
+    "R00"
+   ],
+   "allowed_paths": [
+    "native/stats_core/*",
+    "backend/workbench/stats_v2/*",
+    "backend/workbench/statistical_test*.py",
+    "backend/workbench/statistical_exploration*.py",
+    "tests/test_statistical_*",
+    "tests/test_v192_stats_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-stats-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "r03-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_stats_*.py tests/test_statistical_*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/check_native_dependencies.py",
+     "why": "no Rust crate outside the user-approved list"
+    }
+   ]
+  },
+  {
+   "id": "R04",
+   "priority": "P0",
+   "lane": "RE",
+   "title": "Rust core estimators: OLS/WLS, multi-way FE demeaning, IV/2SLS, GLM (logit/probit/Poisson/NB); v2 interface spec first",
+   "objective_items": [
+    "R4"
+   ],
+   "depends_on": [
+    "R00"
+   ],
+   "allowed_paths": [
+    "native/estimation/*",
+    "backend/workbench/estimation_v2/*",
+    "tests/test_v192_estimation_*",
+    "docs/superpowers/specs/2026-1*-v1.9.2-engine-v2-*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-estimation-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "r04-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_estimation_*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/check_native_dependencies.py",
+     "why": "no Rust crate outside the user-approved list"
+    }
+   ]
+  },
+  {
+   "id": "R05",
+   "priority": "P2",
+   "lane": "RE",
+   "title": "Rust remaining families: DID family, Cox, ordinal/multinomial logit, quantile, LMM, survey",
+   "objective_items": [
+    "R5"
+   ],
+   "depends_on": [
+    "R04"
+   ],
+   "allowed_paths": [
+    "native/estimation/*",
+    "backend/workbench/estimation_v2/*",
+    "tests/test_v192_estimation_*",
+    "docs/superpowers/specs/2026-1*-v1.9.2-engine-v2-*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-estimation-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "r05-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_estimation_*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "R06",
+   "priority": "P0",
+   "lane": "RW",
+   "title": "Engine version and policy version in the result envelope; dispatch v1/v2; v1 golden zero-drift guard",
+   "objective_items": [
+    "R6"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "backend/workbench/contracts/model/*",
+    "backend/workbench/econometrics/*",
+    "backend/workbench/estimation_engine/*",
+    "backend/workbench/engine/*",
+    "backend/workbench/model_options.py",
+    "backend/workbench/postestimation/*",
+    "backend/workbench/services/*",
+    "backend/workbench/native_containment/*",
+    "tests/golden/*",
+    "tests/engine/*",
+    "tests/contracts/*",
+    "tests/test_v192_engine_*",
+    "tests/test_ols*",
+    "tests/test_panel*",
+    "tests/test_iv*",
+    "tests/test_did*",
+    "tests/test_glm*",
+    "tests/test_engine*",
+    "tests/test_estimation*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-engine-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "r06-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_engine_*.py tests/golden",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "C02",
+   "priority": "P1",
+   "lane": "RW",
+   "title": "Interruptible long computations: cancellable chunks or a controlled worker boundary",
+   "objective_items": [
+    "C2"
+   ],
+   "depends_on": [
+    "R06"
+   ],
+   "allowed_paths": [
+    "backend/workbench/contracts/model/*",
+    "backend/workbench/econometrics/*",
+    "backend/workbench/estimation_engine/*",
+    "backend/workbench/engine/*",
+    "backend/workbench/model_options.py",
+    "backend/workbench/postestimation/*",
+    "backend/workbench/services/*",
+    "backend/workbench/native_containment/*",
+    "tests/golden/*",
+    "tests/engine/*",
+    "tests/contracts/*",
+    "tests/test_v192_engine_*",
+    "tests/test_ols*",
+    "tests/test_panel*",
+    "tests/test_iv*",
+    "tests/test_did*",
+    "tests/test_glm*",
+    "tests/test_engine*",
+    "tests/test_estimation*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-engine-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "c02-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_engine_cancel*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "B31",
+   "priority": "P0",
+   "lane": "RW",
+   "title": "Per-family default policy wired with versions; covariance for the 16 families or documented refusal",
+   "objective_items": [
+    "B3.1"
+   ],
+   "depends_on": [
+    "B11",
+    "R06"
+   ],
+   "allowed_paths": [
+    "backend/workbench/contracts/model/*",
+    "backend/workbench/econometrics/*",
+    "backend/workbench/estimation_engine/*",
+    "backend/workbench/engine/*",
+    "backend/workbench/model_options.py",
+    "backend/workbench/postestimation/*",
+    "backend/workbench/services/*",
+    "backend/workbench/native_containment/*",
+    "tests/golden/*",
+    "tests/engine/*",
+    "tests/contracts/*",
+    "tests/test_v192_engine_*",
+    "tests/test_ols*",
+    "tests/test_panel*",
+    "tests/test_iv*",
+    "tests/test_did*",
+    "tests/test_glm*",
+    "tests/test_engine*",
+    "tests/test_estimation*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-engine-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "b31-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_engine_*.py tests/golden",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "E01",
+   "priority": "P0",
+   "lane": "RX",
+   "title": "Omitted-variable sensitivity in every report: Cinelli-Hazlett, Oster delta, E-value",
+   "objective_items": [
+    "E1"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "native/sensitivity/*",
+    "backend/workbench/sensitivity/*",
+    "backend/workbench/replication/*",
+    "backend/workbench/script_export/*",
+    "backend/workbench/reporting.py",
+    "backend/workbench/report_*.py",
+    "backend/workbench/templates/*",
+    "backend/workbench/narrative/*",
+    "tests/test_v192_report_*",
+    "tests/test_script_export*",
+    "tests/test_report*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-report-*",
+    "docs/releases/v1.9.2-numeric-changelog.md"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "e01-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_report_sensitivity*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/check_native_dependencies.py",
+     "why": "no Rust crate outside the user-approved list"
+    }
+   ]
+  },
+  {
+   "id": "E02",
+   "priority": "P2",
+   "lane": "RX",
+   "title": "One-click replication package with clean-directory self-check",
+   "objective_items": [
+    "E2"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "native/sensitivity/*",
+    "backend/workbench/sensitivity/*",
+    "backend/workbench/replication/*",
+    "backend/workbench/script_export/*",
+    "backend/workbench/reporting.py",
+    "backend/workbench/report_*.py",
+    "backend/workbench/templates/*",
+    "backend/workbench/narrative/*",
+    "tests/test_v192_report_*",
+    "tests/test_script_export*",
+    "tests/test_report*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-report-*",
+    "docs/releases/v1.9.2-numeric-changelog.md"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "e02-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_report_replication*.py tests/test_script_export*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "B32",
+   "priority": "P0",
+   "lane": "RX",
+   "title": "Envelope versions in reports and exports; three-language export of the method; methods paragraph; numeric changelog",
+   "objective_items": [
+    "B3.2"
+   ],
+   "depends_on": [
+    "B31"
+   ],
+   "allowed_paths": [
+    "native/sensitivity/*",
+    "backend/workbench/sensitivity/*",
+    "backend/workbench/replication/*",
+    "backend/workbench/script_export/*",
+    "backend/workbench/reporting.py",
+    "backend/workbench/report_*.py",
+    "backend/workbench/templates/*",
+    "backend/workbench/narrative/*",
+    "tests/test_v192_report_*",
+    "tests/test_script_export*",
+    "tests/test_report*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-report-*",
+    "docs/releases/v1.9.2-numeric-changelog.md"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "b32-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_report_*.py tests/test_script_export*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "command",
+     "run": "test -s docs/releases/v1.9.2-numeric-changelog.md",
+     "why": "numeric changelog"
+    }
+   ]
+  },
+  {
+   "id": "E03",
+   "priority": "P2",
+   "lane": "PW",
+   "title": "Simulation-based power and minimum detectable effect for any supported estimator",
+   "objective_items": [
+    "E3"
+   ],
+   "depends_on": [
+    "R04"
+   ],
+   "allowed_paths": [
+    "native/power_sim/*",
+    "backend/workbench/power_v2/*",
+    "tests/test_v192_power_*",
+    "tests/test_power*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-power-*",
+    "backend/workbench/contracts/model/power_analysis.py"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "e03-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_power_*.py tests/test_power*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/check_native_dependencies.py",
+     "why": "no Rust crate outside the user-approved list"
+    }
+   ]
+  },
+  {
+   "id": "D01",
+   "priority": "P0",
+   "lane": "K",
+   "title": "Freeze; all hard gates on a clean checkout of the freeze SHA (host gate in the host terminal)",
+   "objective_items": [
+    "D1"
+   ],
+   "depends_on": [
+    "K01"
+   ],
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-freeze-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "backend-full",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "log",
+     "name": "frontend-vitest",
+     "suggested_command": "npm --prefix frontend run test",
+     "must_match": "Tests\\s+\\d+ passed",
+     "must_not_match": "\\b\\d+ failed\\b"
+    },
+    {
+     "kind": "log",
+     "name": "frontend-tsc",
+     "suggested_command": "npm --prefix frontend run typecheck"
+    },
+    {
+     "kind": "log",
+     "name": "frontend-eslint",
+     "suggested_command": "npm --prefix frontend run lint"
+    },
+    {
+     "kind": "log",
+     "name": "lint",
+     "suggested_command": ".venv/bin/python scripts/lint_rules.py",
+     "must_match": "\\b0 violations"
+    },
+    {
+     "kind": "log",
+     "name": "structure",
+     "suggested_command": "sh -c 'PYTHONPATH=backend:scripts .venv/bin/python scripts/build_native.py --check && PYTHONPATH=backend:scripts .venv/bin/python scripts/generate_api_types.py --check && .venv/bin/python scripts/repo_evidence_budget.py && .venv/bin/python scripts/check_native_dependencies.py'"
+    },
+    {
+     "kind": "log",
+     "name": "devline",
+     "suggested_command": ".venv/bin/python scripts/devline_control.py verify --line v1-9-2",
+     "must_match": "manifest_sha256"
+    },
+    {
+     "kind": "log",
+     "name": "host-gate",
+     "suggested_command": "scripts/gate.sh --full   # host terminal only, nothing else running"
+    },
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-1*-v1.9.2-freeze-gates.md",
+     "why": "freeze SHA and gate results"
+    }
+   ]
+  },
+  {
+   "id": "D02",
+   "priority": "P0",
+   "lane": "K",
+   "title": "External validation report: NIST, mpmath, Stata/R, boottest, simulation, published tables, v2-v1 differences",
+   "objective_items": [
+    "D2"
+   ],
+   "depends_on": [
+    "D01"
+   ],
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-external-validation*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-1*-v1.9.2-external-validation.md",
+     "why": "D2"
+    }
+   ]
+  },
+  {
+   "id": "D03",
+   "priority": "P0",
+   "lane": "K",
+   "title": "Formal Agent evaluation (M5 efficient design, 8 concurrent after the A02 pilot), stop early when a main gate cannot pass",
+   "objective_items": [
+    "D3"
+   ],
+   "depends_on": [
+    "D01"
+   ],
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-formal-eval*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-1*-v1.9.2-formal-eval.md",
+     "why": "D3"
+    }
+   ],
+   "user_gate": "needs >= 25 GiB free disk; the user frees space first"
+  },
+  {
+   "id": "A04",
+   "priority": "P0",
+   "lane": "AE",
+   "title": "Same-task comparison at the freeze: Arboris Ask/Auto vs the generic agent, same model and grader",
+   "objective_items": [
+    "A4.1",
+    "D4"
+   ],
+   "depends_on": [
+    "D01",
+    "A03"
+   ],
+   "allowed_paths": [
+    "scripts/agent_eval/*",
+    "scripts/agent_eval_v192_*",
+    "tests/test_v192_eval_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-a0-*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-a4-*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-1*-v1.9.2-a4-comparison.md",
+     "why": "D4 / A4.1"
+    }
+   ]
+  },
+  {
+   "id": "D05",
+   "priority": "P0",
+   "lane": "K",
+   "title": "Holdout 21 tasks, run once, last",
+   "objective_items": [
+    "D5"
+   ],
+   "depends_on": [
+    "D03",
+    "A04"
+   ],
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-holdout*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-1*-v1.9.2-holdout.md",
+     "why": "D5"
+    }
+   ],
+   "user_gate": "the user says go; heldout.py runs once"
+  },
+  {
+   "id": "D06",
+   "priority": "P1",
+   "lane": "K",
+   "title": "Browser acceptance scenarios (v1.9.1 three, B3.3 three, A3 items, OS notification)",
+   "objective_items": [
+    "D6"
+   ],
+   "depends_on": [
+    "D01"
+   ],
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-browser-*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-1*-v1.9.2-browser-acceptance.md",
+     "why": "D6"
+    }
+   ]
+  }
+ ],
+ "progress": {}
+}
