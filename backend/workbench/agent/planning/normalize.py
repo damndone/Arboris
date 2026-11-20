@@ -325,13 +325,16 @@ def _parse_submissions(
     max_options: int = 3,
 ) -> tuple[AgentOptionSubmission, ...]:
     payload = _strict_mapping(value, "option tool arguments")
-    if set(payload) != {"options"} or not isinstance(payload["options"], list):
+    if set(payload) != {"options"}:
         raise NotebookPlanningContractError("option tool arguments must contain only options")
-    if len(payload["options"]) > max_options:
+    options = payload["options"]
+    if not isinstance(options, list):
+        raise NotebookPlanningContractError("options must be a JSON array")
+    if len(options) > max_options:
         raise NotebookPlanningContractError(
             f"option batch must contain at most {max_options} options"
         )
-    return tuple(_submission(item) for item in payload["options"])
+    return tuple(_submission(item) for item in options)
 
 
 def _parse_planning_refusal(

@@ -191,36 +191,37 @@ class OrchestrationPermissions:
         return denied
 
 
-    def _auto_plan_report_recovery(self, operation, *, plan, session_id, plan_authority_verified=False):
-        """A standalone delivery report needs evidence before it can use the plan's report step."""
+    def _auto_plan_report_recovery(self, operation, *, plan, session_id, plan_source_verified=False):
+        """Check a report that would receive credit under the approved analysis plan."""
         if self.execution_mode != "auto" or plan is None or not plan.completion:
             return None
         if operation.operation_id != "operation.multi_step" or plan.completion.get("scope", "analysis") != "analysis":
             return None
         steps = operation.changes.get("steps") or ()
-        if len(steps) != 1 or steps[0].get("operation_id") != "report.compose":
+        operation_ids = [step["operation_id"] for step in steps]
+        if "report.compose" not in operation_ids:
             return None
-        spec = steps[0].get("spec") or {}
-        if any(spec.get(field) for field in ("result_refs", "specification_curve", "research_review")):
-            return None
-
         project_root = getattr(self.context_provider, "project_root", None)
         if project_root is None:
             return None
-        if not plan_authority_verified:
-            from . import permissions
+        if not plan_source_verified:
             from .plans import scope_for
 
-            scope = scope_for(plan, ["report.compose"], executed_steps=sum(step.status == "done" for step in plan.steps))
-            if not scope["in_plan"]:
-                return None
-            rules = permissions.with_execution_policy(self.permission_rules or permissions.Rules(), self.execution_policy)
-            request = permissions.request_for_operation(operation.operation_id, operation.changes, scope=scope)
-            if permissions.decide(permissions.Mode.AUTO, request, rules,
-                                  self.session_grants or permissions.Grants()).authority != "approved_plan":
+            if not scope_for(plan, operation_ids)["in_plan"]:
                 return None
             if not _proposal_matches_plan_source(project_root, operation, plan.completion["source"]):
                 return None
+
+        from .report_sources import validate_plan_report_sources
+        from .workflow import WorkflowExecutionError
+        from .workflow_contracts import validate_workflow_steps
+
+        try:
+            validate_plan_report_sources(project_root, operation.target, validate_workflow_steps(steps))
+        except WorkflowExecutionError as exc:
+            reason = str(exc)
+        else:
+            return None
 
         from .delivery import delivery_check, delivery_digest
 
@@ -228,8 +229,7 @@ class OrchestrationPermissions:
         return {
             "executed": False,
             "error_code": "PLAN_REPORT_RESULT_REFS_REQUIRED",
-            "guidance": "The approved analysis report needs verified result references. "
-                        "Follow the delivery check to select evidence or obtain its exact report request.",
+            "guidance": reason + " Follow the delivery check to select evidence or obtain its exact report request.",
             "delivery_check": delivery_digest(check),
         }
 
@@ -283,9 +283,9 @@ class OrchestrationPermissions:
             return {"executed": False, "denied": True, "proposal_id": proposal.proposal_id,
                     "reason": decision.reason,
                     "guidance": "A project rule forbids this operation. Tell the person; do not try another route to it."}
-        if decision.authority == "approved_plan":
+        if request.in_plan and decision.outcome == permissions.Outcome.ALLOW:
             report_recovery = self._auto_plan_report_recovery(proposal, plan=plan, session_id=session_id,
-                                                             plan_authority_verified=True)
+                                                             plan_source_verified=True)
             if report_recovery is not None:
                 return report_recovery
         if decision.outcome == permissions.Outcome.ASK or self.read_only_runner is None or project_root is None:

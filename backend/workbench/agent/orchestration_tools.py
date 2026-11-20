@@ -785,7 +785,8 @@ class OrchestrationTools:
         if step is None or step.status in {"done", "skipped", "failed"}:
             raise ToolVisibleError("Bind the exact proposal to an open step of the current plan before running it.")
         root = self.data_operation_project_root or self.repository.root.parent
-        check = check_step(root, self.repository, session_id, step, registry=self.operation_registry, cache={})
+        check = check_step(root, self.repository, session_id, step, registry=self.operation_registry, cache={},
+                           completion=plan.completion)
         if check["status"] == "blocked":
             reason = next(item["message"] for item in check["checks"] if item["status"] == "blocked")
             raise ToolVisibleError(f"PLAN_PREFLIGHT_BLOCKED: {reason}")

@@ -127,8 +127,10 @@ def test_sensitivity_then_report_use_real_mode_approval_execution_and_completion
     assert len([r for r in case.orchestrator.operation_store.list_records() if r.workflow_step_id is None]) == 2
 
 
-def test_auto_unbound_report_keeps_the_approved_slot_for_the_verified_request(analysis):
+@pytest.mark.parametrize("fault", ["empty", "missing_result", "project_allow", "session_allow", "before_producer"])
+def test_auto_unbound_report_keeps_the_approved_slot_for_the_verified_request(analysis, fault):
     from workbench.agent.operation_outcome import outcome_extras
+    from workbench.agent.permissions import Grants, PermissionClass, Rule, Rules
 
     case = analysis
     session_id = "chain-session"
@@ -142,6 +144,13 @@ def test_auto_unbound_report_keeps_the_approved_slot_for_the_verified_request(an
     assert fit.status == "completed", fit.error
     outcome_extras(case.project, session_id, fit)
 
+    if fault == "before_producer":
+        def group_report_and_exploration(plan):
+            first, report = plan.steps
+            return replace(plan, steps=(first, replace(report, operation_ids=("report.compose", "statistical.explore"))))
+
+        orchestrator.plan_store.update(session_id, group_report_and_exploration)
+
     plan_before = orchestrator.plan_store.current(session_id)
     assert [(step.step_id, step.status) for step in plan_before.steps] == [
         ("sensitivity", "done"), ("report", "pending")]
@@ -151,7 +160,20 @@ def test_auto_unbound_report_keeps_the_approved_slot_for_the_verified_request(an
     offered = refs().read(case.repository, session_id=session_id, request_ref=report["request_ref"])
     request = offered["arguments"]
     [step] = request["changes"]["steps"]
-    unbound_request = {**request, "changes": {"steps": [{**step, "spec": {}}]}}
+    steps = [{**step, "spec": {}}]
+    if fault == "missing_result":
+        first, *others = step["spec"]["result_refs"]
+        steps[0]["spec"]["result_refs"] = [{**first, "artifact_id": "unavailable_model"}, *others]
+    if fault == "before_producer":
+        steps.append({"step_id": "explore", "operation_id": "statistical.explore", "spec": {
+            "operation": "summarize", "selected_columns": ["density"], "options": {},
+        }})
+    unbound_request = {**request, "changes": {"steps": steps}}
+    report_rule = Rule(PermissionClass.DERIVE, "report.compose")
+    if fault == "project_allow":
+        orchestrator.permission_rules = Rules(allow=(report_rule,))
+    if fault == "session_allow":
+        orchestrator.session_grants = Grants(frozenset({report_rule}))
 
     records_before = orchestrator.operation_store.list_records()
     events_before = orchestrator.events.replay(session_id)
@@ -168,13 +190,18 @@ def test_auto_unbound_report_keeps_the_approved_slot_for_the_verified_request(an
     assert not [event for event in orchestrator.events.replay(session_id, after_seq=events_before[-1].seq)
                 if event.event_type in {"proposal_ready", "needs_confirmation"}]
 
+    orchestrator.permission_rules = None
+    orchestrator.session_grants = None
     completed = run_ref(case, report["request_ref"], call_id="verified-report")
     assert completed.ok, (completed.error, completed.error_details)
     assert completed.output["executed"] and completed.output["authorized_by"] == "approved_plan", completed.output
     record = orchestrator.operation_store.get(completed.output["operation"]["record_id"])
     assert record.status == "completed"
     after = orchestrator.plan_store.current(session_id)
-    assert after.approved_version == plan_before.approved_version and after.steps[-1].status == "done"
+    assert after.approved_version == plan_before.approved_version
+    assert after.steps[-1].completed_operation_ids == ("report.compose",)
+    if fault != "before_producer":
+        assert after.steps[-1].status == "done"
     for suffix in ("html", "pdf"):
         path = case.project / "runs" / case.run_id / "reports" / f"{record.outputs['workflow_id']}.{suffix}"
         assert path.stat().st_size > 0

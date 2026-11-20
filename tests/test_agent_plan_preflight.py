@@ -130,6 +130,30 @@ def test_plan_preflight_reads_exact_proposal_and_checks_group_values(fixture, mo
             assert event["plan_snapshot"]["steps"][0]["proposal_ref"] == prepared.output["proposal_ref"]
 
 
+def test_prepared_empty_report_cannot_reserve_an_analysis_plan_slot(fixture):
+    from workbench.agent.plan_control import PlanControl, PlanControlError
+
+    fixture.orchestrator.execution_mode = "auto"
+    prepared = _prepare(fixture, {"step_id": "report", "operation_id": "report.compose", "spec": {}})
+    assert prepared.ok and prepared.output["prepared"]
+    revision = _execute_tool(fixture, "update_plan", {
+        "question": "Complete the source-bound analysis",
+        "criteria": ["Save a report with results"],
+        "completion": {"scope": "analysis", "playbooks": ["ols"], "source": {
+            "run_id": fixture.run_id, "artifact_id": fixture.artifact_id}},
+        "steps": [{"step_id": "report", "title": "Report", "operation_ids": ["report.compose"],
+                   "proposal_ref": prepared.output["proposal_ref"]}],
+    })
+    assert revision.ok and revision.output["saved"], revision
+    assert revision.output["preflight"]["status"] == "blocked", revision.output
+    assert not revision.output.get("requires_confirmation")
+    control = PlanControl(fixture.project_root, fixture.repository, SESSION)
+    with pytest.raises(PlanControlError) as raised:
+        control.approve(revision.output["plan"]["version"])
+    assert raised.value.code == "AGENT_PLAN_PREFLIGHT_BLOCKED"
+    assert fixture.orchestrator.operation_store.list_records() == []
+
+
 def _timed_workflow(fixture, ref):
     from workbench.agent.workflow import compile_workflow
 

@@ -4238,6 +4238,37 @@ def test_text_only_completion_gets_bounded_typed_tool_correction(
     assert "must call exactly one" in adapter.requests[1].messages[-1]["content"]
 
 
+@pytest.mark.parametrize("malformed_json", [False, True])
+def test_quoted_option_array_gets_a_type_specific_correction(tmp_path: Path, malformed_json: bool) -> None:
+    valid = _submit_call()
+    quoted = json.dumps(valid["options"])
+    if malformed_json:
+        quoted = quoted.replace('"rank": 1,', '"rank": 1', 1)
+    adapter = ScriptedAdapter([
+        {
+            "tool_call_id": "quoted",
+            "tool_id": "submit_notebook_option_batch",
+            "arguments": {"options": quoted},
+        },
+        {
+            "tool_call_id": "array",
+            "tool_id": "submit_notebook_option_batch",
+            "arguments": valid,
+        },
+    ])
+    result = NotebookPlanningAgent(
+        adapter=adapter, capability_catalog={"time_series.ets": {}},
+    ).plan(context=_context(make_project(tmp_path)), initial_evidence=_evidence())
+
+    assert len(adapter.requests) == 2
+    assert result.option_drafts[0].option_id == "opt_ets"
+    messages = adapter.requests[1].messages
+    rejection = json.loads(messages[-2]["content"])
+    assert rejection["status"] == "rejected"
+    assert rejection["message"] == "options must be a JSON array"
+    assert "Start the options value with [" in messages[-1]["content"]
+
+
 def test_unregistered_capability_is_rejected(tmp_path: Path) -> None:
     adapter = SequencedAdapter(_submit_call(capability_id="not_registered"))
     agent = NotebookPlanningAgent(

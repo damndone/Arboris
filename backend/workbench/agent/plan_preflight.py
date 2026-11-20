@@ -192,7 +192,7 @@ def check_workflow_group_limits(frame, steps):
         checked.add(column)
 
 
-def _workflow_checks(root, proposal, checks, cache):
+def _workflow_checks(root, proposal, checks, cache, *, completion=None):
     from ..native_research import NATIVE_RESEARCH_OPERATIONS, validate_native_research_size
     from ..statistical_tests import TEST_FAMILIES
     from .p7_pack_adapters.base import validate_frame_request_passthrough
@@ -232,6 +232,16 @@ def _workflow_checks(root, proposal, checks, cache):
                          "The workflow parameter and dependency declarations passed the registered contract."
                          if frame is None else
                          "The workflow parameter declarations passed the registered contract and source column checks."))
+    if completion and completion.get("scope", "analysis") == "analysis":
+        from .report_sources import validate_plan_report_sources
+        from .workflow import WorkflowExecutionError
+
+        try:
+            validate_plan_report_sources(root, proposal.target, [item.to_dict() for item in draft.steps])
+        except WorkflowExecutionError as exc:
+            checks.append(_check("L0", "blocked", "PLAN_REPORT_RESULT_REFS_REQUIRED", str(exc)[:600],
+                                 operation_id="report.compose"))
+            return source, draft
     pack_ops = set(p7_pack_registry.operation_ids())
     for item in draft.steps:
         op, spec = item.operation_id, item.spec
@@ -320,7 +330,7 @@ def _project_deny_checks(registry, rules, step: PlanStep, proposal: ProposalRevi
 
 
 def check_step(root: Path, repository, session_id: str, step: PlanStep, *, registry, cache,
-               rules: permissions.Rules | None = None) -> dict[str, Any]:
+               rules: permissions.Rules | None = None, completion=None) -> dict[str, Any]:
     checks, source, draft = [], None, None
     if step.status in {"done", "skipped", "failed"}:
         checks.append(_check("L0", "deferred", "STEP_CLOSED", "This step is already recorded as closed."))
@@ -347,7 +357,7 @@ def check_step(root: Path, repository, session_id: str, step: PlanStep, *, regis
                     owner_run_id=proposal.target["run_id"], op_node_id=proposal.target["node_ref"], active_head_run_id=head)
                 if any(getattr(snapshot, field) != proposal.preconditions.get(field) for field in _CONTEXT_FIELDS):
                     raise PlanBindingError("The dataset node context changed since the proposal was prepared.")
-                source, draft = _workflow_checks(root, proposal, checks, cache)
+                source, draft = _workflow_checks(root, proposal, checks, cache, completion=completion)
             else:
                 checks.append(_check("L1", "deferred", "OWNER_CHECK_UNAVAILABLE",
                                      "This proposal type has no supported plan preflight validator."))
@@ -374,7 +384,8 @@ def check_plan(root, repository, session_id: str, plan: Plan, *, registry=None) 
     cache = {}
     if registry is None and (rules.deny or any(step.proposal_ref is not None for step in plan.steps)):
         registry = OperationRegistry()
-    steps = [check_step(root, repository, session_id, step, registry=registry, cache=cache, rules=rules)
+    steps = [check_step(root, repository, session_id, step, registry=registry, cache=cache, rules=rules,
+                        completion=plan.completion)
              for step in plan.steps]
     states = {step["status"] for step in steps}
     status = "blocked" if "blocked" in states else "deferred" if "deferred" in states else "ready"

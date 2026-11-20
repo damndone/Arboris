@@ -1207,8 +1207,10 @@ def test_compare_from_intake_run_corrects_native_iv_to_the_published_workflow(
     response = client.post(f"/notebooks/{notebook_id}/options/propose", params=params, json={"count": 1})
     assert response.status_code == 200, response.text
     packet = packets[0]
-    for capability in ("iv_2sls", "ols"):
-        assert packet["capability_catalog"][capability]["notebook_proposal_adapters"] == ["operation.multi_step"]
+    catalog = packet["capability_catalog"]
+    for capability in ("iv_2sls", "ols", "iv.gmm"):
+        assert catalog[capability]["notebook_proposal_adapters"] == ["operation.multi_step"]
+    assert {"time_series.ets", "time_series.arma_garch"}.isdisjoint(catalog)
     assert packet["context"]["comparison_policy"]["profile"] == "result-blind-comparison/v1"
     assert packet["context"]["content"]["diagnostics"] == []
     assert packet["context"]["content"]["artifact_summaries"] == []

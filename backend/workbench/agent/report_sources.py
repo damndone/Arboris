@@ -11,6 +11,25 @@ _OMIT = {'residuals', 'rows', 'values', 'retained_positions', 'ordered_positions
          'innovations', 'conditional_series', 'root_isolation', 'polynomials'}
 
 
+def validate_plan_report_sources(root, target, ordered_steps):
+    """Check the existing or earlier workflow evidence a plan report can consume."""
+    from ..analysis_ledger import step_category
+
+    has_earlier_results = False
+    for step in ordered_steps:
+        operation_id = step["operation_id"]
+        if operation_id != "report.compose":
+            has_earlier_results |= step_category(operation_id) in {"model", "inferential", "descriptive", "data_change"}
+            continue
+        spec = step["spec"]
+        if spec.get("result_refs"):
+            collect_report_sources(root, target, spec["result_refs"])
+        elif not (has_earlier_results or spec.get("specification_curve") or spec.get("research_review")):
+            raise WorkflowExecutionError(
+                f"Report step {step['step_id']} needs verified result_refs or earlier evidence-producing workflow steps."
+            )
+
+
 def collect_report_sources(root, target, refs):
     products = _Products(root)
     source = products.load(target)

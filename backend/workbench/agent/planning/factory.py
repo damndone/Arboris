@@ -138,8 +138,12 @@ def build_planner(
             or not _supports_rerun_model_options(manifest.get(source_model_type, {}))
         )
     ):
-        # Intake runs have a pinned data source even when they have no editable model.
+        # The raw-source workflow accepts model families and the live P7 steps added below.
         proposal_adapter = "operation.multi_step"
+        manifest = {
+            capability: declaration for capability, declaration in manifest.items()
+            if capability in MODEL_FAMILY_CONTRACTS
+        }
     server_projections: tuple[dict[str, Any], ...] = ()
     if service.capability_bindings is not None:
         notebook = service.get_notebook(notebook_id)

@@ -140,6 +140,12 @@ def _correction_instruction(
             "reasoning, explanation, evidence, metadata, or any other sibling "
             "field; put option-specific rationale inside each option.rationale."
         )
+    elif message == "options must be a JSON array":
+        remediation = (
+            "Call submit_notebook_option_batch with an actual JSON array of option objects. "
+            "Start the options value with [ and close it with ]. Send the array directly "
+            "in the arguments without enclosing it in a string."
+        )
     elif message == "option submission fields are incomplete or unknown":
         remediation = (
             "Each item in options must contain exactly these fields: rank, rationale, "
