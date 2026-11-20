@@ -1722,8 +1722,10 @@
   },
   "A11": {
    "status": "in_progress",
-   "commits": [],
-   "notes": "AL-1 已在改动前通过正常工具与 HTTP 计划批准入口重现三项失败，包括提案与计划两种先后顺序。",
+   "commits": [
+    "f25fe34f"
+   ],
+   "notes": "已快进合入服务端提案绑定。集成冒烟 146 项通过，API 类型与手册重新生成后无差异。见 docs/superpowers/evaluations/2026-11-20-v1.9.2-agent-binding.md。原状态下逐条重放 7 个历史被拒调用，7 个均得到对应指纹的 Ask 确认卡，执行数为零。三题完整回放均读完 45 个回复：原录制 9 次拒绝，v1.9.1 同口径回放与候选均 11 次拒绝，发生错误轨迹变化的题数分别为 1/3 与 3/3。AE 正在检验跨项目提案身份映射；整题绑定拒绝清零与冻结日志仍待核实。基线留在集成树 local/a11-baseline-de0dfba3-20261120，候选及逐调用回执在 AL-1 工作树。",
    "test_changes": [
     {
      "path": "tests/test_agent_run_operation_model_schema.py",
