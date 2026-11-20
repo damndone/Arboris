@@ -113,12 +113,15 @@ def admit(
 
 
 def publish(proposal: ProposalRevision, *, repository: JsonlSessionRepository,
-            events: AgentEventStream, invocation: ProposalInvocation | None = None) -> None:
+            events: AgentEventStream, invocation: ProposalInvocation | None = None, activation: bool = False) -> None:
     """Use the ordinary review projection for an admitted or activated proposal."""
 
     session_id, command_id = proposal.session_id, proposal.command_id
     proposal_content = bounded_audit_content(proposal.to_dict())
-    append = repository.append if invocation is None else repository.append_once
+    publication_key = invocation.invocation_id if invocation else None
+    if activation:
+        publication_key = f"plan_activation:{proposal.proposal_id}:{proposal.revision}:{proposal.fingerprint}"
+    append = repository.append_once if publication_key else repository.append
     append(
         session_id,
         "custom_message",
@@ -128,27 +131,24 @@ def publish(proposal: ProposalRevision, *, repository: JsonlSessionRepository,
             "content": proposal_content,
             "proposal": proposal.to_dict(),
         },
-        **({"key": invocation.invocation_id, "stage": "operation_proposal"}
-           if invocation is not None else {}),
+        **({"key": publication_key, "stage": "operation_proposal"} if publication_key else {}),
     )
     events.emit(
         session_id,
         "proposal_ready",
         proposal.to_dict(),
         command_id=command_id,
-        **({"event_id": _invocation_event_id(invocation, "proposal_ready")}
-           if invocation is not None else {}),
+        **({"event_id": _invocation_event_id(publication_key, "proposal_ready")} if publication_key else {}),
     )
     events.emit(
         session_id,
         "needs_confirmation",
         {"proposal_id": proposal.proposal_id, "revision": proposal.revision},
         command_id=command_id,
-        **({"event_id": _invocation_event_id(invocation, "needs_confirmation")}
-           if invocation is not None else {}),
+        **({"event_id": _invocation_event_id(publication_key, "needs_confirmation")} if publication_key else {}),
     )
 
 
-def _invocation_event_id(invocation: ProposalInvocation, stage: str) -> str:
-    identity = json.dumps(["prepared-proposal", invocation.invocation_id, stage])
+def _invocation_event_id(publication_key: str, stage: str) -> str:
+    identity = json.dumps(["prepared-proposal", publication_key, stage])
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()

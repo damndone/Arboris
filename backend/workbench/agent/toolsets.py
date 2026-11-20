@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from copy import deepcopy
 from typing import Any
 
 from .tools import ToolDefinition, ToolHandler, ToolRegistry
@@ -20,14 +21,29 @@ _PROPOSAL_REF_SCHEMA = {"type": "object", "required": ["proposal_id", "revision"
 def _run_schema(operation_schema):
     schema = wire_schema(operation_schema)
     prepare = {"type": "boolean", "const": True}
-    schema["properties"].update(prepare_only=prepare, proposal_ref=_PROPOSAL_REF_SCHEMA)
+    plan_step = {"type": "string", "minLength": 1, "maxLength": 200}
+    schema["properties"].update(prepare_only=prepare, plan_step_id=plan_step)
     for branch in schema["oneOf"]:
         properties = branch["properties"]
         if properties.get("operation_id", {}).get("const") == "operation.multi_step":
             properties["prepare_only"] = prepare
-    schema["oneOf"].append({"type": "object", "required": ["proposal_ref"],
-        "properties": {"proposal_ref": _PROPOSAL_REF_SCHEMA}, "additionalProperties": False})
+    schema["oneOf"].append({"type": "object", "required": ["plan_step_id"],
+        "properties": {"plan_step_id": plan_step}, "additionalProperties": False})
     return schema
+
+
+def _legacy_run_schema(schema):
+    """Old callers may submit a pinned proposal alone or repeat its typed envelope."""
+    branches = []
+    for branch in schema["oneOf"]:
+        properties = branch["properties"]
+        if "operation_id" in properties:
+            branch = {**branch, "properties": {**properties, "proposal_ref": _PROPOSAL_REF_SCHEMA}}
+        branches.append(branch)
+    branches.append({"type": "object", "required": ["proposal_ref"],
+        "properties": {"proposal_ref": _PROPOSAL_REF_SCHEMA}, "additionalProperties": False})
+    return {**schema, "properties": {**schema["properties"], "proposal_ref": _PROPOSAL_REF_SCHEMA},
+            "oneOf": branches}
 
 
 def _model_run_schema(schema: dict[str, Any]) -> dict[str, Any]:
@@ -50,7 +66,7 @@ def _model_run_schema(schema: dict[str, Any]) -> dict[str, Any]:
     return {**schema, "oneOf": [branch for branch in schema["oneOf"] if callable_branch(branch)]}
 
 
-_UPDATE_PLAN_SCHEMA: dict[str, Any] = {
+_MODEL_UPDATE_PLAN_SCHEMA: dict[str, Any] = {
     "type": "object",
     # A first plan needs its question and steps (the server refuses one without them);
     # later updates may leave question, criteria and steps out to keep them.
@@ -73,7 +89,6 @@ _UPDATE_PLAN_SCHEMA: dict[str, Any] = {
                         "description": "For a composed workflow, list the operation IDs inside changes.steps."},
                     "depends_on": {"type": "array", "items": {"type": "string"}},
                     "expected_outputs": {"type": "array", "items": {"type": "string"}},
-                    "proposal_ref": {"oneOf": [_PROPOSAL_REF_SCHEMA, {"type": "null"}]},
                     "status": {"type": "string", "enum": ["pending", "running", "awaiting", "done", "skipped", "failed"]},
                 },
                 "additionalProperties": False,
@@ -89,6 +104,11 @@ _UPDATE_PLAN_SCHEMA: dict[str, Any] = {
 }
 
 
+_UPDATE_PLAN_SCHEMA = deepcopy(_MODEL_UPDATE_PLAN_SCHEMA)
+_UPDATE_PLAN_SCHEMA["properties"]["steps"]["items"]["properties"]["proposal_ref"] = {
+    "oneOf": [_PROPOSAL_REF_SCHEMA, {"type": "null"}]}
+
+
 def plan_tool_view(plan: dict[str, Any]) -> dict[str, Any]:
     """Keep editable steps copyable without losing their server-owned audit evidence.
 
@@ -96,7 +116,7 @@ def plan_tool_view(plan: dict[str, Any]) -> dict[str, Any]:
     refused for added_after_results/permission_class. Input validation remains
     strict; this output view separates those fields from the writable steps.
     """
-    writable = _UPDATE_PLAN_SCHEMA["properties"]["steps"]["items"]["properties"]
+    writable = _MODEL_UPDATE_PLAN_SCHEMA["properties"]["steps"]["items"]["properties"]
     return {**plan,
             "steps": [{key: value for key, value in step.items() if key in writable}
                       for step in plan["steps"]],
@@ -148,7 +168,7 @@ def build_chain_tool_registry(
         ToolDefinition(
             tool_id="update_plan",
             version="v1",
-            input_schema=_UPDATE_PLAN_SCHEMA,
+            input_schema=_UPDATE_PLAN_SCHEMA, model_schema=_MODEL_UPDATE_PLAN_SCHEMA,
             side_effect="proposal",
             scope_requirements=("chain",),
             handler=update_plan,
@@ -160,14 +180,15 @@ def build_chain_tool_registry(
                 "without a card. For full analysis, bind textual promises in completion.requirements to exact "
                 "registered step specifications; attach original producer records and artifact refs in "
                 "completion_evidence.requirements. To check an exact step before approval, first call "
-                "run_operation with prepare_only and put its proposal_ref on the step. Omit unchanged references. "
+                "run_operation with prepare_only. The Workbench binds it to the unique matching open step. "
                 "Future inputs and unsupported checks stay deferred."
             ),
         )
     )
 
+    run_schema = _run_schema(proposal_tool_schema())
     registry.register(ToolDefinition(
-        tool_id="run_operation", version="v1", input_schema=(run_schema := _run_schema(proposal_tool_schema())),
+        tool_id="run_operation", version="v1", input_schema=_legacy_run_schema(run_schema),
         model_schema=_model_run_schema(run_schema), max_output_budget=24_000,
         side_effect="proposal", scope_requirements=("chain",), handler=run_operation, normalize=normalize_operation,
         description=(
@@ -179,9 +200,9 @@ def build_chain_tool_registry(
             "depends_on, expected_artifacts) go on that step in changes.steps, never on changes itself. "
             "evidence_refs names inspected source evidence; "
             "use the bound target and preconditions, and never invent references."
-            " For plan preflight, add prepare_only: true to a workflow request. This only prepares its exact "
-            "proposal_ref. Bind the ref with update_plan and later submit only proposal_ref to run the "
-            "same revision under normal permissions."
+            " For preflight, add prepare_only: true to a workflow. The Workbench binds its exact parameters "
+            "to the matching open plan step. To run the prepared step under normal permissions, send "
+            "only its plan_step_id."
             " Alternatively submit only request_ref from inspect_analysis_completion's operation_requests; "
             "a reference needs the usual execution permission. For the planned delivery report, use its "
             "request_ref after fitting the needed models so the report includes the verified results. "

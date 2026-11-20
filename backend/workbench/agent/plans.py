@@ -320,6 +320,20 @@ def approve(plan: Plan) -> Plan:
                                              inputs=plan.to_dict(), create=_now))
 
 
+def bind_step_proposals(plan, proposals):
+    """Narrow an open step to an immutable request without granting plan approval."""
+    from .plan_binding import bind_steps
+
+    if plan.status not in {"draft", "needs_approval", "approved"}:
+        return plan
+    steps = bind_steps(plan.steps, proposals, source=(plan.completion or {}).get("source"))
+    if steps == plan.steps:
+        return plan
+    return replace(plan, version=plan.version + 1, steps=steps, updated_at=identity_value(
+        owner="agent.plan.bind_step", slot="updated_at",
+        inputs={"plan": plan.to_dict(), "steps": [step.to_dict() for step in steps]}, create=_now))
+
+
 def _remaining_operations(step: PlanStep, covered: tuple[str, ...] | None = None) -> Counter:
     needed = Counter(step.operation_ids)
     for op in needed:
@@ -392,6 +406,19 @@ def _with_receipt(step: PlanStep, operation_ids: list[str], status: str) -> Plan
                    status="done" if received == remaining else step.status)
 
 
+def _record_step_receipt(plan, index, operation_ids, status, proposal_ref):
+    from .plan_binding import unique_open_step
+
+    completed = _with_receipt(plan.steps[index], operation_ids, status)
+    if (proposal_ref is not None and completed.status in {"done", "failed"}
+            and unique_open_step(plan.steps, operation_ids) == index
+            and all(s.proposal_ref != proposal_ref for s in plan.steps)):
+        # A direct request may finish under the existing generic plan permission.
+        # Its actual receipt can now identify the exact operation on the closed step.
+        return replace(completed, proposal_ref=proposal_ref)
+    return completed
+
+
 def _finished(steps) -> bool:
     return all(step.status == "skipped" or _verified_done(step) for step in steps)
 
@@ -402,7 +429,7 @@ def mark_executed(plan: Plan, operation_ids: list[str], status: str, *, proposal
     steps = list(plan.steps)
     index = _ready_step_index(plan, operation_ids, proposal_ref)
     if index is not None:
-        steps[index] = _with_receipt(steps[index], operation_ids, status)
+        steps[index] = _record_step_receipt(plan, index, operation_ids, status, proposal_ref)
     finished = _finished(steps)
     return replace(plan, steps=tuple(steps), status="completed" if finished and plan.status == "approved" else plan.status,
                    updated_at=identity_value(owner="agent.plan.mark_executed", slot="updated_at",
@@ -416,7 +443,7 @@ def mark_covered(plan: Plan, operation_ids: list[str], status: str, *, proposal_
     selected = _ready_step_index(plan, operation_ids, proposal_ref)
     steps = list(plan.steps)
     if selected is not None:
-        steps[selected] = _with_receipt(steps[selected], operation_ids, status)
+        steps[selected] = _record_step_receipt(plan, selected, operation_ids, status, proposal_ref)
     else:
         # One workflow can finish several plan steps. Earlier steps it finishes satisfy
         # later steps' dependencies, and each run operation covers one step only

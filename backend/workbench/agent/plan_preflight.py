@@ -101,7 +101,7 @@ def operation_ids(proposal: ProposalRevision) -> list[str]:
     return [proposal.operation_id]
 
 
-def resolve_proposal(repository, session_id: str, ref: PlanProposalRef) -> ProposalRevision:
+def resolve_proposal(repository, session_id: str, ref: PlanProposalRef, *, prepared_only: bool = False) -> ProposalRevision:
     store = ProposalStore(repository.root, create=False)
     try:
         proposal = store.latest_revision(ref.proposal_id)
@@ -110,7 +110,8 @@ def resolve_proposal(repository, session_id: str, ref: PlanProposalRef) -> Propo
             raise PlanBindingError("The proposal does not belong to this conversation.")
         if PlanProposalRef.of(proposal) != ref or not proposal.has_valid_fingerprint():
             raise PlanBindingError("The referenced proposal revision or fingerprint has changed. Bind the current revision.")
-        if store.latest_status(ref.proposal_id) not in {"plan_prepared", "pending"}:
+        allowed_statuses = {"plan_prepared"} if prepared_only else {"plan_prepared", "pending"}
+        if store.latest_status(ref.proposal_id) not in allowed_statuses:
             raise PlanBindingError("The referenced proposal has already been decided. Bind a new proposal for new work.")
     except (KeyError, OSError, TypeError) as exc:
         raise PlanBindingError("The referenced proposal is unavailable.") from exc
