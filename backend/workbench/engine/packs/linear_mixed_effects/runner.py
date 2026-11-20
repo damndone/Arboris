@@ -353,6 +353,11 @@ def fit_from_context(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
         sealed_execution_input=seal,
     )
     _require_live_seal(seal, live_pinned_run, env.run_root, options, ctx.artifacts.get("_model_options_binding"))
+    versions = ctx.artifacts.get("_result_versions")
+    if versions is not None:
+        from workbench.contracts.model.result_versions import VERSIONS_KEY
+
+        result = {**result, "payload": {**result["payload"], VERSIONS_KEY: versions.as_dict()}}
     ctx.artifacts["_linear_mixed_effects_result"] = result
     _record_fixed_effects_kernel(ctx, fitted, result_status=str(result["payload"]["status"]))
     from .analysis_evidence import build_analysis_evidence, source_binding

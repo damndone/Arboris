@@ -6,6 +6,16 @@ from typing import Any
 from ..registry import ModelOptionsValidationError
 
 
+def persist_result_versions(run_root, versions) -> None:
+    """Record replay pins separately from the immutable submitted form."""
+    from ...contracts.model.result_versions import VERSIONS_KEY
+    from ...lineage.run_inputs import update_run_inputs_metadata
+
+    if (run_root / "run_inputs.json").is_file():
+        receipts = {model_id: selection.as_dict() for model_id, selection in versions.items()}
+        update_run_inputs_metadata(run_root, **{VERSIONS_KEY: receipts})
+
+
 def _persist_ols_contract_metadata(run_root, result: dict[str, Any]) -> None:
     """Append terminal OLS evidence while leaving executable payload immutable."""
     from ...lineage.run_inputs import read_run_inputs, update_run_inputs_metadata

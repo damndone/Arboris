@@ -469,6 +469,11 @@ def build_capabilities(*, bootstrap_packs: bool = True) -> dict:
     from ..contracts.model.family import MODEL_FAMILY_CONTRACTS
 
     for entry in model_types:
+        if "params" in entry:
+            entry["params"] = [*entry["params"], {
+                "key": "numerical_engine_version", "kind": "select", "label": "Numerical engine version",
+                "required": False, "options": ["v1", "v2"],
+            }]
         contract = MODEL_FAMILY_CONTRACTS.get(entry["key"])
         if contract is not None and not contract.allows_covariance:
             entry["params"] = [param for param in entry["params"] if param["key"] != "covariance"]

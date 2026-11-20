@@ -131,12 +131,34 @@ def rerun_input_fingerprint(inputs: dict[str, Any]) -> str:
     if (not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha)
             or (filename is not None and not isinstance(filename, str))):
         raise ValueError("Saved rerun upload identity is invalid.")
-    return sha256_canonical({"form": inputs["form"], "upload": {"sha256": sha, "filename": filename}})
+    from ..contracts.model.result_versions import VERSIONS_KEY
+
+    evidence = {"form": inputs["form"], "upload": {"sha256": sha, "filename": filename}}
+    if VERSIONS_KEY in inputs:
+        evidence[VERSIONS_KEY] = inputs[VERSIONS_KEY]
+    return sha256_canonical(evidence)
+
+
+def saved_rerun_inputs(project_root: Path, run_id: str) -> dict[str, Any]:
+    """Read the submitted form and the version receipts of its source models."""
+    from ..contracts.model.result_versions import VERSIONS_KEY
+
+    run_root = _resolve_run_root(str(project_root), run_id)
+    inputs = read_run_inputs(run_root)
+    if (inputs.get("form") or {}).get("model_type") == "linear_mixed_effects":
+        from .lmm_result_adapter import read_lmm_public_results
+
+        # LMM records terminal facts only through its admitted packet writer.
+        receipts = {model["model_id"]: model["payload"][VERSIONS_KEY] for model in read_lmm_public_results(run_root)
+                    if VERSIONS_KEY in model["payload"]}
+        if receipts:
+            return {**inputs, VERSIONS_KEY: receipts}
+    return inputs
 
 
 def saved_rerun_input_fingerprint(project_root: Path, run_id: str) -> str:
     """Fingerprint the registered inputs needed for a rerun of an existing run."""
-    return rerun_input_fingerprint(read_run_inputs(_resolve_run_root(str(project_root), run_id)))
+    return rerun_input_fingerprint(saved_rerun_inputs(project_root, run_id))
 
 
 def read_verified_rerun_upload(project_root: Path, sha: str) -> bytes:
@@ -251,7 +273,7 @@ class RerunService:
         _validate_workbench_context(self.project_root / "runs", request)
 
         try:
-            inputs = read_run_inputs(source_run_root)
+            inputs = saved_rerun_inputs(self.project_root, request.source_run_id)
         except (FileNotFoundError, OSError) as exc:
             raise RerunServiceError(
                 "missing_run_inputs",
@@ -308,6 +330,7 @@ class RerunService:
                 rerun_from=request.rerun_from,
                 workbench_context=request.workbench_context,
                 before_dispatch=request.before_dispatch,
+                source_inputs=inputs,
             )
             child_id = result["run_id"]
             return RerunSubmissionResult(run_id=child_id, status=result["status"])

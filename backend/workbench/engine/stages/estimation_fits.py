@@ -206,7 +206,7 @@ def _fit_panel_ols(ctx, env):
 def _engine_request(ctx):
     """The estimation_engine argument, passed only when a run chose a non-default engine."""
     engine = ctx.artifacts.get("_estimation_engine")
-    return {"estimation_engine": engine} if engine else {}
+    return {"estimation_engine": engine} if engine == "fast" else {}
 
 
 def _fit_iv_2sls(ctx, env):

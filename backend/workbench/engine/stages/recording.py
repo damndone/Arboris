@@ -289,8 +289,9 @@ class RecordingStage:
         _node_hashes = ctx.artifacts.get("_node_hashes")
         if _node_hashes:
             from ...lineage.node_index import write_node_index
+            from ..estimation_identity import model_node_hashes
             write_node_index(
-                run_root, _node_hashes,
+                run_root, model_node_hashes(_node_hashes, ctx.artifacts.get("_model_versions", {})),
                 normalized_y=normalized_y, normalized_x=normalized_x,
                 model_results=model_results,
                 upload_hash=ctx.artifacts.get("_upload_hash", ""),

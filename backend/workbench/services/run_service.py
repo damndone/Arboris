@@ -656,6 +656,7 @@ def _submit_run(
     workbench_context: dict[str, Any] | None = None,
     run_family_id: str | None = None,
     before_dispatch: Callable[[str], None] | None = None,
+    source_inputs: dict | None = None,
 ) -> dict[str, str]:
     """Single dispatch path shared by POST /runs and POST /runs/{id}/rerun.
 
@@ -667,6 +668,25 @@ def _submit_run(
     form = {
         key: value for key, value in form.items() if key != "model_options_binding"
     }
+    overrides = op_overrides or {}
+    if rerun_of is not None and dataset_source is None:
+        from ..contracts.model.result_versions import ResultVersionError
+        from ..estimation_engine.versions import rerun_choice
+
+        if source_inputs is None:
+            from .rerun_service import saved_rerun_inputs
+
+            source_inputs = saved_rerun_inputs(root, rerun_of)
+        try:
+            saved_choice = rerun_choice(source_inputs, from_node)
+        except ResultVersionError as error:
+            raise ModelOptionsError(error.code, str(error)) from error
+        if not {"estimation_engine", "numerical_engine_version"}.intersection(overrides):
+            form["estimation_engine"] = saved_choice
+    if "numerical_engine_version" in overrides:
+        form["estimation_engine"] = form.pop("numerical_engine_version")
+    elif overrides.get("estimation_engine") == "reference":
+        form["estimation_engine"] = "v1"
     if "estimation_engine" in form:
         from ..estimation_engine import stored_choice
 

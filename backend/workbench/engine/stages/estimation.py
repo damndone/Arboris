@@ -8,6 +8,8 @@ from collections.abc import Mapping
 from typing import Any
 
 from ..context import ModelingContext, RunEnv
+from ...contracts.model.result_versions import V1, V2, ResultVersions
+from ...estimation_engine.versions import select_handler, versions_after_fit
 from ..inference_kernels import recorded_inference_kernel
 from ..pack import AnalysisPack, RerunAction, register_pack
 from ...contracts.model.inference_kernel import resolve_inference_kernel
@@ -51,6 +53,7 @@ from .estimation_records import (
     _persist_ols_contract_metadata,
     _persist_model_options_execution_binding,
     _write_design_precheck,
+    persist_result_versions,
 )
 
 
@@ -254,8 +257,14 @@ class EstimationStage:
             from dataclasses import replace
             resolve_ctx = replace(ctx, requested_model_type="auto")
 
+        model_versions = {}
+        versions = None
+        requested_engine = ctx.artifacts.get("_estimation_engine", "")
         try:
             handler = resolve(resolve_ctx)
+            family = model_type if model_type.startswith("glm:") else handler.model_type
+            handler, versions = select_handler(handler, family, requested_engine)
+            ctx.artifacts["_result_versions"] = versions
             frequency_weight = str(ctx.artifacts.get("_frequency_weight") or "").strip()
             analysis_weight = str(ctx.artifacts.get("_analysis_weight") or "").strip()
             sampling_weight = str(ctx.artifacts.get("_sampling_weight") or "").strip()
@@ -379,7 +388,12 @@ class EstimationStage:
                 # LMM's registered PacketEnvelope is its sole model-result source;
                 # never create a competing legacy ``model_results/*.json`` copy.
                 if handler.model_type != "linear_mixed_effects":
+                    result_versions = versions_after_fit(versions, primary)
+                    primary = result_versions.stamp(primary)
                     _write_model_result(run_root, model_id, primary, inputs=model_input_ids)
+                    model_versions[model_id] = result_versions
+                else:
+                    model_versions[model_id] = versions
                 if ctx.artifacts.get("_estimation_engine") == "fast":
                     env.checkpoint()
                 _write_inference_kernel(
@@ -497,9 +511,12 @@ class EstimationStage:
                 )
                 issue_code = "MODEL_FIT_FAILED"
 
+            fail_run = (
+                model_type != "auto" or is_model_options_error or mi_pooling_attempted
+                or by_group_attempted or (versions is not None and versions.used == V2)
+            )
             issue_dicts.append(GuardrailIssue(
-                Severity.BLOCKER if (model_type != "auto" or is_model_options_error or mi_pooling_attempted or by_group_attempted)
-                else Severity.WARNING,
+                Severity.BLOCKER if fail_run else Severity.WARNING,
                 issue_code,
                 str(exc),
                 failure_evidence,
@@ -507,7 +524,7 @@ class EstimationStage:
             write_json(run_root / "errors.json", {"issues": issue_dicts})
             env.step("estimation", "blocked", f"Model fit failed: {exc}")
 
-            if model_type != "auto" or is_model_options_error or mi_pooling_attempted or by_group_attempted:
+            if fail_run:
                 # 1.5.3.2 CONTRACT: explicit failure => structured `failed`.
                 # NO silent OLS fallback (nor a single-dataset fit for a
                 # multiple-imputation request).
@@ -586,7 +603,12 @@ class EstimationStage:
                 return ctx
 
             _robust_se_dp = _ols_robust_se_decision(ctx)
+            fallback_versions = ResultVersions(V1, V1) if requested_engine == V1 else ResultVersions(
+                V2, V1, fallback_reason="Automatic model selection used the v1 OLS fallback after a fit failure."
+            )
+            ols_result = fallback_versions.stamp(ols_result)
             _write_model_result(run_root, "ols_1", ols_result, inputs=model_input_ids)
+            model_versions["ols_1"] = fallback_versions
             _write_inference_kernel(
                 run_root,
                 resolve_inference_kernel(
@@ -607,6 +629,10 @@ class EstimationStage:
         ctx.artifacts["_model_results"] = model_results
         ctx.artifacts["_fitted_models"] = fitted_models
         ctx.artifacts["_robust_se_dp"] = _robust_se_dp
+        if model_versions:
+            ctx.artifacts["_model_versions"] = model_versions
+            if handler.model_type != "linear_mixed_effects":
+                persist_result_versions(run_root, model_versions)
         _write_design_precheck(ctx, env, model_results)
         return ctx
 

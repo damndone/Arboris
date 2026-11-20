@@ -41,7 +41,9 @@ def normalize_engine_choice(value: Any) -> str:
 
 
 def stored_choice(value: Any) -> str:
-    """The choice as a run stores it: "" for the reference, so a default run keeps its exact inputs."""
+    """Preserve explicit version pins and the legacy reference/fast wire encoding."""
+    if isinstance(value, str) and value.strip().lower() in ("v1", "v2"):
+        return value.strip().lower()
     choice = normalize_engine_choice(value)
     return "" if choice == REFERENCE else choice
 

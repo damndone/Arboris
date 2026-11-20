@@ -16,6 +16,7 @@ from typing import Any, NoReturn
 from workbench.canonical import sha256_canonical
 from workbench.contracts.common.envelope import ContractError, PacketEnvelope
 from workbench.contracts.model.linear_mixed_effects import LMM_READABLE_ESTIMATOR_VERSIONS, LmmDiagnostic
+from workbench.contracts.model.result_versions import ResultVersions, VERSIONS_KEY, V1
 from workbench.services.pinned_run_directory import PinnedRunDirectory, PinnedRunError, open_pinned_run_directory
 
 
@@ -441,7 +442,12 @@ def _validate_execution_binding(value: object) -> dict[str, object]:
 
 
 def _parse_lmm_result_payload_v1(value: object) -> dict[str, object]:
-    payload = _exact_mapping(value, _PAYLOAD_FIELDS)
+    version_fields = {VERSIONS_KEY} if isinstance(value, Mapping) and VERSIONS_KEY in value else set()
+    payload = _exact_mapping(value, _PAYLOAD_FIELDS | version_fields)
+    if version_fields:
+        versions = ResultVersions.from_dict(payload[VERSIONS_KEY])
+        if versions.used != V1:
+            _fail_payload()  # This locked packet identifies the statsmodels v1 fit.
     if type(payload["schema_version"]) is not int or payload["schema_version"] != 1:
         _fail_payload()
     literal_fields = {
@@ -884,6 +890,7 @@ def read_lmm_public_results(run_root: Path) -> list[dict[str, object]]:
                 "source_contract": envelope["contract"],
                 "source_contract_version": envelope["contract_version"],
                 "source_producer_version": envelope["producer_version"],
+                **payload.get(VERSIONS_KEY, {}),
                 "source_packet_digest": sha256_canonical(envelope),
                 "execution_binding": dict(payload["execution_binding"]),
                 "payload": payload,
@@ -939,6 +946,7 @@ def read_lmm_public_results_from_pinned_run(
             "model_type": payload["model_type"], "source_contract": envelope["contract"],
             "source_contract_version": envelope["contract_version"],
             "source_producer_version": envelope["producer_version"],
+            **payload.get(VERSIONS_KEY, {}),
             "source_packet_digest": sha256_canonical(envelope),
             "execution_binding": dict(payload["execution_binding"]),
             "payload": payload, "legacy_compatibility": "projected_from_versioned_packet",

@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from ..artifacts import read_json
+from ..contracts.model.result_versions import VERSIONS_KEY, ResultVersions
 from ..domain import GuardrailIssue, Severity
 from ..estimation_engine import engine_provenance
 from ..term_parser import is_q_quoted_dummy, parse_term
@@ -83,6 +84,17 @@ def read_model_results(run_root: Path) -> list[dict]:
             data = read_json(path)
             if isinstance(data, dict) and isinstance(data.get("coefficients"), dict):
                 results.append(data)
+    # An explicit legacy replay retains the original packet bytes. Its saved
+    # receipt belongs only to that model, including in a by-group run.
+    companion = {}
+    if any(VERSIONS_KEY not in result for result in results) and (run_root / "run_inputs.json").is_file():
+        companion = read_json(run_root / "run_inputs.json").get(VERSIONS_KEY, {})
+        if not isinstance(companion, dict):
+            raise ValueError("RESULT_VERSIONS_INVALID: model receipts must be an object.")
+    for result in results:
+        versions = result.get(VERSIONS_KEY, companion.get(result.get("model_id")))
+        if versions is not None:
+            result.update(ResultVersions.from_dict(versions).as_dict())
     # ``exists()`` follows links and returns False for a dangling index
     # symlink.  A lexical entry is an untrusted versioned-result boundary and
     # must reach the pinned reader, which rejects it fail-closed.
