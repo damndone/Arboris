@@ -76,17 +76,22 @@ def directory_bytes(path):
     return sum(p.stat().st_size for p in path.rglob("*") if p.is_file() and not p.is_symlink())
 
 
-def read_tape(path, expected=None):
-    result, h = [], hashlib.sha256()
+def read_tape(path, expected=None, *, storage=None):
+    result, h, content_bytes = [], hashlib.sha256(), 0
     with open_tape(path) as stream:
         for line in stream:
             h.update(line)
+            content_bytes += len(line)
             row = json.loads(line)
             result.append({k: row[k] for k in ("at", "elapsed_s", "status", "usage", "request_sha256", "budget_reservation")}
                           | {k: row[k] for k in ("sent", "upstream_http_status", "transport_error",
                                                  "transport_entered_at", "transport_ended_at") if k in row})
     if expected is not None and h.hexdigest() != expected:
         raise ValueError("provider tape digest changed")
+    if storage is not None:
+        storage.update(tape_sha256=h.hexdigest(), tape_content_bytes=content_bytes,
+                       tape_stored_bytes=path.stat().st_size,
+                       tape_stored_sha256=digest(path) if path.suffix == ".gz" else h.hexdigest())
     return result
 
 
@@ -467,13 +472,37 @@ def worker(root, name, source):
     return 0 if record["status"] in {"ran", "position_limit"} else 86
 
 
+def accounting(attempts, budget, rows):
+    """Preserve all three sources, including reservations for which no tape was written."""
+    pending = {k for k, a in attempts.items() if a["outcome"] == "unsettled"}
+    known = {k: a["usage"] for k, a in attempts.items() if a["outcome"] == "known_usage"}
+    local_pending = budget.get("reservations", {})
+    charges = {c["key"]: c["usage"] for c in budget.get("charges", [])}
+    unknown = sorted(pending | local_pending.keys())
+    mismatches = set(known) ^ set(charges)
+    mismatches.update(k for k in known.keys() & charges.keys() if known[k] != charges[k])
+    mismatches.update(k for k in pending & local_pending.keys()
+                      if attempts[k]["request_sha256"] != local_pending[k]["request_sha256"])
+    mismatches.update(pending ^ local_pending.keys())
+    return {"admitted": len(attempts), "known_usage": len(known), "unknown_usage": len(unknown),
+            "recorded_exchanges": len(rows), "local_charges": len(charges),
+            "local_reservations": len(local_pending), "unsettled_reservations": unknown,
+            "ledger_mismatches": sorted(mismatches)}
+
+
+def per_minute(timestamps):
+    return max((sum(t <= s < t + 60 for s in timestamps) for t in timestamps), default=0)
+
+
 def report(root):
     state = PilotCampaign(root).state
     result, unrecorded, intervals, dispatches = {}, [], [], []
     for name in POSITIONS:
         directory = root / "tasks" / name
-        tape = directory / "provider_tape.jsonl"
-        rows = read_tape(tape) if tape.is_file() else []
+        plain = directory / "provider_tape.jsonl"
+        storage = {"tape_sha256": None, "tape_content_bytes": 0, "tape_stored_bytes": 0, "tape_stored_sha256": None}
+        rows = (read_tape(recording_path(directory), storage=storage)
+                if plain.is_file() or plain.with_suffix(".jsonl.gz").is_file() else [])
         attempts = {key: item for key, item in state["attempts"].items() if item["position"] == name}
         serial_file = directory / "serial.json"
         local = json.loads(serial_file.read_bytes())["starts"] if serial_file.is_file() else []
@@ -495,16 +524,24 @@ def report(root):
             dispatches.append(entered)
             if r["status"] > 0:
                 intervals.append((entered, end))
+        ledger = directory / "budget.json"
+        budget = json.loads(ledger.read_bytes()) if ledger.is_file() else {}
         result[name] = {"metrics": measured, "attempts_admitted": len(attempts),
+                        "accounting": accounting(attempts, budget, rows),
                         "post_campaign_admission_s": aggregate["post_admission_s"],
-                        "directory_bytes": directory_bytes(directory), "tape_sha256": digest(tape) if tape.exists() else None,
+                        "directory_bytes": directory_bytes(directory), **storage,
                         "status": (json.loads((directory / "record.json").read_bytes())["status"]
                                    if (directory / "record.json").exists() else "no_terminal_record")}
     # Start/finish boundaries are observed at the recorded HTTP transport here.
     peak = max((sum(a <= t < b for a, b in intervals) for t, _ in intervals), default=0)
-    minute = max((sum(t <= s < t + 60 for s in dispatches) for t in dispatches), default=0)
+    minute = per_minute(dispatches)
+    admissions = sorted(v["admitted_at"] for v in state["attempts"].values())
     return {"positions": result, "pooled": pool([p["metrics"] for p in result.values()]), "stopped": state["stopped"],
+            "accounting": pool([p["accounting"] for p in result.values()]),
+            "max_admissions_per_60s": per_minute(admissions),
+            "min_admission_gap_s": min((b - a for a, b in zip(admissions, admissions[1:])), default=None),
             "reason": state["reason"], "peak_inflight": state["peak_inflight"],
+            **({"worker_exits": state["worker_exits"]} if "worker_exits" in state else {}),
             "max_recorded_http_overlap": peak, "max_transport_dispatches_per_60s": minute,
             "active_at_stop": state["active_at_stop"], "admitted_without_tape": unrecorded,
             "still_unsettled": [k for k, a in state["attempts"].items() if a["outcome"] == "unsettled"],
@@ -533,6 +570,7 @@ def comparison(reference, candidate):
     old, new = arm_summary(reference), arm_summary(candidate)
     bounds = reference["pooled_post_admission_median_bounds_s"]
     comparable = (not candidate["stopped"] and not candidate["admitted_without_tape"] and not candidate["still_unsettled"]
+                  and not candidate["accounting"]["unknown_usage"] and not candidate["accounting"]["ledger_mismatches"]
                   and candidate["max_recorded_http_overlap"] == 4 and candidate["max_transport_dispatches_per_60s"] <= 30
                   and not new["pooled"]["unknown_usage"] and not new["pooled"]["transport_errors"]
                   and all((p["status"] == "ran" or n == AUTO_ID and p["status"] == "position_limit"
@@ -553,6 +591,8 @@ def comparison(reference, candidate):
 
 
 def launch(root, source, candidate):
+    if root.exists():
+        raise FileExistsError("pilot output already exists; it cannot be relaunched or reclaimed")
     from agent_eval_run import _hold_machine_awake
     from workbench.llm.config import load_llm_config
 
@@ -569,7 +609,7 @@ def launch(root, source, candidate):
     root.parent.mkdir(parents=True, exist_ok=True)
     root.mkdir(mode=0o700, exist_ok=False)
     dump(root / "preflight.json", plan)
-    campaign = PilotCampaign.create(root)
+    campaign = PilotCampaign.create(root, bind_launcher=True)
     challenge = secrets.token_hex(32)
     # Only an ephemeral challenge/response is inherited. Neither the credential
     # nor its verifier goes in a durable receipt or in a process argument.
@@ -589,16 +629,15 @@ def launch(root, source, candidate):
             for name, proc in list(children.items()):
                 rc = proc.poll()
                 if rc is not None:
-                    if rc:
-                        campaign.stop(f"pilot worker {name} exited {rc}")
+                    campaign.observe_worker_exit(name, proc.pid, rc)
                     del children[name]
             if children:
                 time.sleep(0.2)
     finally:
         if children:
             campaign.stop("pilot launcher interrupted; preserve and drain all in-flight reservations")
-            for proc in children.values():
-                proc.wait()
+            for name, proc in children.items():
+                campaign.observe_worker_exit(name, proc.pid, proc.wait())
         try:
             result = report(root)
             result["comparison"] = comparison(plan["baseline"], result)

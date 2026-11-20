@@ -287,3 +287,134 @@ def test_real_driver_proves_frozen_product_and_selected_eval_modules():
     assert all(m["sha256"] for m in receipt["modules"].values())
     dylibs = [m for m in receipt["native_artifacts"].values() if "frozen_macho" in m]
     assert all(m["frozen_macho"] == m["archive_macho"] for m in dylibs)
+
+
+def test_archived_tape_retains_receipt_identity_metrics_and_storage_bytes(campaign, tmp_path):
+    import gzip
+    from agent_eval_v192_pilot import report
+    name = next(iter(pilot.POSITIONS))
+    guard = _guard(campaign.root, name)
+    tape = guard.path.parent / "provider_tape.jsonl"
+    async def exchange():
+        inner = httpx.MockTransport(lambda _: httpx.Response(200, json={"usage": USAGE}))
+        async with _RecordingTransport(_Tape(tape, "record"), inner, budget=guard) as transport:
+            await transport.handle_async_request(httpx.Request("POST", NVIDIA_BASE_URL + "/chat/completions",
+                content=BODY, headers={"Authorization": "Bearer fixture"}))
+    asyncio.run(exchange())
+    before = report(campaign.root)
+    source = tape.read_bytes()
+    compact = tape.with_suffix(".jsonl.gz")
+    compact.write_bytes(gzip.compress(source, mtime=0))
+    with pytest.raises(ValueError, match="one tape"):
+        report(campaign.root)
+    tape.rename(tmp_path / "retained-original.fixture")
+    after = report(campaign.root)
+    p = after["positions"][name]
+    assert p["tape_sha256"] == hashlib.sha256(source).hexdigest() == before["positions"][name]["tape_sha256"]
+    assert p["tape_stored_bytes"] == compact.stat().st_size < len(source)
+    assert p["tape_stored_sha256"] == hashlib.sha256(compact.read_bytes()).hexdigest()
+    assert p["tape_content_bytes"] == len(source)
+    for key in ("pooled", "accounting", "peak_inflight", "max_recorded_http_overlap",
+                "max_transport_dispatches_per_60s", "admitted_without_tape", "still_unsettled"):
+        assert after[key] == before[key]
+    assert before["positions"][name]["metrics"] == p["metrics"]
+
+
+def _exit_after_one_admission(root, name):
+    import os
+    g = _guard(root, name)
+    asyncio.run(g.wait_for_request_slot())
+    g.reserve(BODY)
+    os._exit(73)
+
+
+def test_abrupt_separate_process_retains_unknown_without_fabricating_completion(campaign, monkeypatch):
+    from agent_eval_v192_pilot import DEFAULT_SOURCE, launch, report
+    name = next(iter(pilot.POSITIONS))
+    child = multiprocessing.get_context("spawn").Process(target=_exit_after_one_admission, args=(campaign.root, name))
+    child.start()
+    child.join(15)
+    assert child.exitcode == 73
+    before = campaign.path.read_bytes()
+    snapshot = report(campaign.root)
+    assert snapshot["accounting"]["admitted"] == snapshot["accounting"]["unknown_usage"] == 1
+    assert snapshot["accounting"]["known_usage"] == snapshot["pooled"]["attempts"] == 0
+    assert snapshot["positions"][name]["accounting"]["unsettled_reservations"] == snapshot["still_unsettled"]
+    assert snapshot["positions"][name]["status"] == "no_terminal_record"
+    assert not (campaign.root / "result.json").exists() and campaign.path.read_bytes() == before
+    monkeypatch.setattr("agent_eval_v192_pilot.preflight", lambda *_: pytest.fail("dead run reached live admission"))
+    with pytest.raises(FileExistsError):
+        launch(campaign.root, DEFAULT_SOURCE, "synthetic")
+    assert campaign.path.read_bytes() == before
+    with pytest.raises(BudgetStop, match="already"):
+        _guard(campaign.root, name)
+    assert campaign.state["active_at_stop"] == snapshot["still_unsettled"]
+
+
+def test_surviving_worker_stops_after_its_real_launcher_exits(tmp_path):
+    import subprocess
+    import sys
+    import time
+    from pathlib import Path
+    # Both processes are synthetic. No transport is created and no sockets are opened.
+    survivor = """
+import os, sys, time
+from pathlib import Path
+from agent_eval.pilot import PilotCampaign, POSITIONS
+from agent_eval.budget import BudgetStop
+root = Path(sys.argv[1])
+campaign = PilotCampaign(root)
+name = next(iter(POSITIONS))
+campaign.claim(name)
+campaign.admit(name, 'previously-admitted', 'a' * 64)
+(root / 'armed').touch()
+deadline = time.monotonic() + 10
+while os.getppid() == campaign.state['launcher_pid'] and time.monotonic() < deadline:
+    time.sleep(0.01)
+try:
+    campaign.assert_open()
+except BudgetStop as exc:
+    (root / 'observed-stop').write_text(str(exc))
+"""
+    launcher = """
+import os, sys, subprocess, time
+from pathlib import Path
+from agent_eval.pilot import PilotCampaign
+root = Path(sys.argv[1])
+PilotCampaign.create(root, bind_launcher=True)
+with (root / 'fixture-output').open('w') as output:
+    subprocess.Popen([sys.executable, '-c', sys.argv[2], str(root)], stdout=output, stderr=output,
+                     stdin=subprocess.DEVNULL)
+deadline = time.monotonic() + 10
+while not (root / 'armed').exists() and time.monotonic() < deadline:
+    time.sleep(0.01)
+os._exit(74)
+"""
+    ended = subprocess.run([sys.executable, "-c", launcher, str(tmp_path), survivor], timeout=18,
+                           cwd=Path(__file__).resolve().parents[1], capture_output=True)
+    assert ended.returncode == 74, ended.stderr
+    deadline = time.monotonic() + 12
+    while not (tmp_path / "observed-stop").is_file() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert "launcher" in (tmp_path / "observed-stop").read_text()
+    state = pilot.PilotCampaign(tmp_path).state
+    assert state["stopped"] and state["active_at_stop"] == ["previously-admitted"]
+    assert not (tmp_path / "result.json").exists()
+
+
+def test_original_launcher_records_observed_process_exit_without_creating_task_receipt(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from agent_eval_v192_pilot import report
+    c = pilot.PilotCampaign.create(tmp_path, bind_launcher=True)
+    child = subprocess.Popen([sys.executable, "-c", "import os; os._exit(73)"])
+    rc = child.wait(timeout=10)
+    c.observe_worker_exit(next(iter(pilot.POSITIONS)), child.pid, rc)
+    snap = report(tmp_path)
+    name = next(iter(pilot.POSITIONS))
+    receipt = snap["worker_exits"][name]
+    assert receipt["pid"] == child.pid and receipt["returncode"] == 73
+    assert snap["stopped"] and snap["positions"][name]["status"] == "no_terminal_record"
+    assert not (tmp_path / "result.json").exists()
+    assert c.state["launcher_pid"] == os.getpid()

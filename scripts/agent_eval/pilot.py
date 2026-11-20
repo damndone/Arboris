@@ -47,13 +47,15 @@ class PilotCampaign:
             raise ValueError("pilot ledger scope changed")
 
     @classmethod
-    def create(cls, root):
+    def create(cls, root, *, bind_launcher=False):
         # Only the launcher creates this file, exclusively, before starting children.
         root = Path(root)
         initial = {"schema": "nvidia-four-position-pilot/v1", "limits": POSITIONS,
                    "min_start_interval_s": INTERVAL, "provider_id": NVIDIA_PROVIDER_ID,
                    "base_url": NVIDIA_BASE_URL, "model": NVIDIA_MODEL, "workers": {}, "ready": {}, "attempts": {},
                    "peak_inflight": 0, "stopped": False, "reason": None, "active_at_stop": []}
+        if bind_launcher:
+            initial["launcher_pid"] = os.getpid()
         with (root / "campaign.json").open("x") as stream:
             json.dump(initial, stream)
             stream.flush()
@@ -73,14 +75,36 @@ class PilotCampaign:
         with self._change() as state:
             self._stop(state, reason)
 
-    def assert_open(self):
-        state = self.state
+    def observe_worker_exit(self, name, pid, returncode):
+        with self._change() as state:
+            if state.get("launcher_pid") != os.getpid():
+                raise ValueError("only the owning launcher can record a worker return code")
+            if name not in POSITIONS or type(returncode) is not int or state["workers"].get(name, pid) != pid:
+                raise ValueError("exit does not match a launched pilot worker")
+            exits = state.setdefault("worker_exits", {})
+            if name in exits:
+                if (exits[name]["pid"], exits[name]["returncode"]) != (pid, returncode):
+                    raise ValueError("observed worker exit changed")
+                return
+            exits[name] = {"pid": pid, "returncode": returncode, "at": time.time()}
+            if returncode:
+                self._stop(state, f"pilot worker {name} exited {returncode}")
+            elif not (self.root / "tasks" / name / "record.json").is_file():
+                self._stop(state, f"pilot worker {name} exited without a terminal record")
+
+    def assert_open(self, state=None):
+        state = self.state if state is None else state
         if state["stopped"]:
             raise BudgetStop(state["reason"])
+        if "launcher_pid" in state and os.getppid() != state["launcher_pid"]:
+            reason = "pilot worker lost its original launcher; preserve existing reservations and stop"
+            self.stop(reason)
+            raise BudgetStop(reason)
 
     def claim(self, name):
         if name not in POSITIONS:
             raise ValueError("unapproved pilot position")
+        self.assert_open()
         with self._change() as state:
             if name in state["workers"]:
                 self._stop(state, "pilot position already claimed; a worker cannot be restarted")
@@ -98,8 +122,7 @@ class PilotCampaign:
                 state["ready"][name] = time.time()
         while True:
             state = self.state
-            if state["stopped"]:
-                raise BudgetStop(state["reason"])
+            self.assert_open(state)
             if len(state["ready"]) == len(POSITIONS):
                 return
             time.sleep(0.1)
@@ -108,6 +131,7 @@ class PilotCampaign:
         # The per-position HTTP lease and shared pace run first. Recheck spacing
         # and stop together after those waits: adjacent OS wakeups can reorder.
         while True:
+            self.assert_open()
             wait_s = 0
             with self._change() as state:
                 attempts = state["attempts"]
