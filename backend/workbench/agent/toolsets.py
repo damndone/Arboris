@@ -66,7 +66,7 @@ def _model_run_schema(schema: dict[str, Any]) -> dict[str, Any]:
     return {**schema, "oneOf": [branch for branch in schema["oneOf"] if callable_branch(branch)]}
 
 
-_MODEL_UPDATE_PLAN_SCHEMA: dict[str, Any] = {
+_UPDATE_PLAN_SCHEMA: dict[str, Any] = {
     "type": "object",
     # A first plan needs its question and steps (the server refuses one without them);
     # later updates may leave question, criteria and steps out to keep them.
@@ -104,8 +104,8 @@ _MODEL_UPDATE_PLAN_SCHEMA: dict[str, Any] = {
 }
 
 
-_UPDATE_PLAN_SCHEMA = deepcopy(_MODEL_UPDATE_PLAN_SCHEMA)
-_UPDATE_PLAN_SCHEMA["properties"]["steps"]["items"]["properties"]["proposal_ref"] = {
+_LEGACY_UPDATE_PLAN_SCHEMA = deepcopy(_UPDATE_PLAN_SCHEMA)
+_LEGACY_UPDATE_PLAN_SCHEMA["properties"]["steps"]["items"]["properties"]["proposal_ref"] = {
     "oneOf": [_PROPOSAL_REF_SCHEMA, {"type": "null"}]}
 
 
@@ -116,7 +116,7 @@ def plan_tool_view(plan: dict[str, Any]) -> dict[str, Any]:
     refused for added_after_results/permission_class. Input validation remains
     strict; this output view separates those fields from the writable steps.
     """
-    writable = _MODEL_UPDATE_PLAN_SCHEMA["properties"]["steps"]["items"]["properties"]
+    writable = _UPDATE_PLAN_SCHEMA["properties"]["steps"]["items"]["properties"]
     return {**plan,
             "steps": [{key: value for key, value in step.items() if key in writable}
                       for step in plan["steps"]],
@@ -168,7 +168,7 @@ def build_chain_tool_registry(
         ToolDefinition(
             tool_id="update_plan",
             version="v1",
-            input_schema=_UPDATE_PLAN_SCHEMA, model_schema=_MODEL_UPDATE_PLAN_SCHEMA,
+            input_schema=_LEGACY_UPDATE_PLAN_SCHEMA, model_schema=_UPDATE_PLAN_SCHEMA,
             side_effect="proposal",
             scope_requirements=("chain",),
             handler=update_plan,
