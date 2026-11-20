@@ -364,14 +364,21 @@ class EstimationStage:
             if handler.model_type == "linear_mixed_effects":
                 if env.lmm_execution_admission is None:
                     raise ModelOptionsValidationError("LMM_EXECUTION_BINDING_REQUIRED", "LMM requires a live admission.")
-            if len(mi_handles) > 1:
-                mi_pooling_attempted = True
-                fits = [_fit_pooled(handler, ctx, env, mi_handles, WorkflowValidationError)]
-            elif by_group_request:
-                by_group_attempted = True
-                fits = _fit_groups(handler, ctx, env, by_group_request, WorkflowValidationError)
-            else:
-                fits = [handler.fit(ctx, env)]
+            # Explicit legacy fits already return their final packet and keep their publication order.
+            pending_completion = {}
+            if versions.requested == V2:
+                ctx.artifacts["_pending_fit_completion"] = pending_completion
+            try:
+                if len(mi_handles) > 1:
+                    mi_pooling_attempted = True
+                    fits = [_fit_pooled(handler, ctx, env, mi_handles, WorkflowValidationError)]
+                elif by_group_request:
+                    by_group_attempted = True
+                    fits = _fit_groups(handler, ctx, env, by_group_request, WorkflowValidationError)
+                else:
+                    fits = [handler.fit(ctx, env)]
+            finally:
+                ctx.artifacts.pop("_pending_fit_completion", None)
             primary_inputs = ctx.artifacts.get("_primary_model_input_ids")
             if primary_inputs is not None:
                 if not isinstance(primary_inputs, list) or not all(
@@ -389,8 +396,13 @@ class EstimationStage:
                 # never create a competing legacy ``model_results/*.json`` copy.
                 if handler.model_type != "linear_mixed_effects":
                     result_versions = versions_after_fit(versions, primary)
-                    primary = result_versions.stamp(primary)
+                    fit_packet = primary
+                    primary = result_versions.stamp(fit_packet)
                     _write_model_result(run_root, model_id, primary, inputs=model_input_ids)
+                    evidence = pending_completion.pop(model_id, None)
+                    # A pooled or otherwise replaced fit cannot inherit a member's diagnostics.
+                    if evidence is not None and evidence.fit_packet is fit_packet:
+                        evidence.publish(run_root, primary)
                     model_versions[model_id] = result_versions
                 else:
                     model_versions[model_id] = versions
