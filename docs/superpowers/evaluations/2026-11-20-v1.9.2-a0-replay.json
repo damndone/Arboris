@@ -1,0 +1,75 @@
+{
+  "qr_record_set_sha256": "7979dda85a1a42a489162268856b4fab6c8b612ace6938e111e09810cb72a384",
+  "positions": [
+    {
+      "id": "binary_logit.goal.r1",
+      "directory": "m5-dev-nvidia-de0dfba3-five-20261120/nvidia/tasks/binary_logit.goal.r1",
+      "requests": 16,
+      "record_sha256": "cdb8a4413a5a2dfe4b63243e6b9e94c42d26c6558cdee0203f7f0842ce3430cf",
+      "tape_sha256": "3e4735fe0ea4a05c922c1d1d805737f49c5cdc73f1ccd585abe54982bd44e469"
+    },
+    {
+      "id": "binary_logit.open.r1",
+      "directory": "m5-dev-nvidia-de0dfba3-five-20261120/nvidia/tasks/binary_logit.open.r1",
+      "requests": 25,
+      "record_sha256": "4d6b5a462c50947405b3fbc79fe9a7a28aad0d48554f4b4ceabe2245eb9752c0",
+      "tape_sha256": "5e8aacc2a29e6b6a6b0588d87927c6d4ab2d8fc551261a167823f66f42b84cec"
+    },
+    {
+      "id": "binary_logit.open.r2",
+      "directory": "m5-dev-nvidia-de0dfba3-five-20261120/nvidia/tasks/binary_logit.open.r2",
+      "requests": 26,
+      "record_sha256": "9e668028b8e73cbb0fd2d381c8092bc8f2920910f3abe735d1b78aeb0203a4ed",
+      "tape_sha256": "b02cd0cb0249008cfbbc028e87d3dad2bac086217c2df1f5c74ab9bcd9c52288"
+    },
+    {
+      "id": "binary_logit.open.r3",
+      "directory": "m5-dev-nvidia-de0dfba3-five-20261120/nvidia/tasks/binary_logit.open.r3",
+      "requests": 19,
+      "record_sha256": "8db5478feaeaa1d4eb9c2910ba464f7a1165aac130a0638a5ae92fa5e5519cb9",
+      "tape_sha256": "97a379620ca6f3715c1782607602fc02cb4cb49e501f60a1c42331ed7c997495"
+    },
+    {
+      "id": "binary_logit.specific.r1",
+      "directory": "m5-dev-nvidia-de0dfba3-five-20261120/nvidia/tasks/binary_logit.specific.r1",
+      "requests": 15,
+      "record_sha256": "c3b3ba3a3bee659fc4f03b2ff2d1375f99b8d68b0e55a0bb20024f125538e683",
+      "tape_sha256": "5e23c5fb1a069f542d5f427bedbbd3b966951ec6ed4510550a15d0c0fdf0ab38"
+    },
+    {
+      "id": "panel_fe.specific.r1",
+      "directory": "nvidia-auto-de0dfba3-panel-20261120/tasks/panel_fe.specific.r1",
+      "requests": 15,
+      "record_sha256": "c9dc4ab663c342d1ba6e1da58392b616e7444948a1b7be31e446c3c41791f24b",
+      "tape_sha256": "629d3175dfc601ae4855ce9d210b8d74deda76d678ef1354b81132e9e80f0a6e"
+    },
+    {
+      "id": "qrdata.108.r1",
+      "directory": "candidate-de0dfba3-qr55-20261120/qr55/qrdata40/ask/qrdata.108/tasks/qrdata.108.r1",
+      "requests": 9,
+      "record_sha256": "e8e5ab2246c316d0ac694b5da20bd1b9f820e2194d854895c06fb10a0ef0550b",
+      "tape_sha256": "74eeb9999ceffc6763bb53397ed46a091955f154ed6b1c5a229661774e27d58a"
+    },
+    {
+      "id": "qrdata.355.r1",
+      "directory": "candidate-de0dfba3-qr55-20261120/qr55/qrdata40/ask/qrdata.355/tasks/qrdata.355.r1",
+      "requests": 17,
+      "record_sha256": "4a793a303d3d29b82cb73a283c9d01139f360ac9eeb220ee1ba6c25dee4a2599",
+      "tape_sha256": "795f940240ac1a9342424d1846dbf4f3f7189e08c26cf939e923d5c84b0b9705"
+    },
+    {
+      "id": "qrdata.368.r1",
+      "directory": "candidate-de0dfba3-qr55-20261120/qr55/qrdata40/ask/qrdata.368/tasks/qrdata.368.r1",
+      "requests": 8,
+      "record_sha256": "0e958426a4f26b0c9899ab06b1778518686be1d278c6685b0fcd3df1dcad02de",
+      "tape_sha256": "9f0f7dcf96703cf2434c830d53ecf14d8fe2cb3f508110e63df0f46e18c8619d"
+    },
+    {
+      "id": "qrdata.380.r1",
+      "directory": "candidate-de0dfba3-qr55-20261120/qr55/qrdata40/ask/qrdata.380/tasks/qrdata.380.r1",
+      "requests": 13,
+      "record_sha256": "2993c2f4222b0e9ae17c1b0d4a31aa021e6db59b9f136e634aab5fbf55a36a76",
+      "tape_sha256": "3f66eb1f503023dbac71fefdbb40ff6bdd07eee45103f74f641413673ba9c2bc"
+    }
+  ]
+}
