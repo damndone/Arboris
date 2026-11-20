@@ -272,11 +272,12 @@ class WorkflowExecutionState:
 class WorkflowStateStore:
     """Append-only workflow execution state used for resumable runs."""
 
-    def __init__(self, project_root: Path | str, workflow_id: str) -> None:
+    def __init__(self, project_root: Path | str, workflow_id: str, *, create: bool = True) -> None:
         if not workflow_id or Path(workflow_id).name != workflow_id:
             raise ValueError("workflow_id must be path-safe")
         self.path = Path(project_root) / "workbench" / "workflows" / f"{workflow_id}.jsonl"
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if create:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
 
     def append(self, state: WorkflowExecutionState) -> None:
         append_jsonl_atomic(self.path, state.to_dict())

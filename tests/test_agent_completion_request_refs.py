@@ -127,7 +127,9 @@ def test_sensitivity_then_report_use_real_mode_approval_execution_and_completion
     assert len([r for r in case.orchestrator.operation_store.list_records() if r.workflow_step_id is None]) == 2
 
 
-@pytest.mark.parametrize("fault", ["empty", "missing_result", "project_allow", "session_allow", "before_producer"])
+@pytest.mark.parametrize("fault", [
+    "empty", "missing_result", "missing_curve", "missing_review", "project_allow", "session_allow", "before_producer",
+])
 def test_auto_unbound_report_keeps_the_approved_slot_for_the_verified_request(analysis, fault):
     from workbench.agent.operation_outcome import outcome_extras
     from workbench.agent.permissions import Grants, PermissionClass, Rule, Rules
@@ -164,6 +166,14 @@ def test_auto_unbound_report_keeps_the_approved_slot_for_the_verified_request(an
     if fault == "missing_result":
         first, *others = step["spec"]["result_refs"]
         steps[0]["spec"]["result_refs"] = [{**first, "artifact_id": "unavailable_model"}, *others]
+    if fault == "missing_curve":
+        steps[0]["spec"] = {**step["spec"], "specification_curve": {
+            "workflow_id": "unavailable_frozen_workflow", "term": "density", "estimand": "slope",
+        }}
+    if fault == "missing_review":
+        steps[0]["spec"] = {**step["spec"], "research_review": {
+            "session_id": session_id, "review_id": "0" * 64,
+        }}
     if fault == "before_producer":
         steps.append({"step_id": "explore", "operation_id": "statistical.explore", "spec": {
             "operation": "summarize", "selected_columns": ["density"], "options": {},
@@ -183,6 +193,10 @@ def test_auto_unbound_report_keeps_the_approved_slot_for_the_verified_request(an
             "tool_call_id": "unbound-report", "invocation_id": "unbound-report"}))
     assert rejected.ok, (rejected.error, rejected.error_details)
     assert rejected.output.get("error_code") == "PLAN_REPORT_RESULT_REFS_REQUIRED", rejected.output
+    if fault == "missing_curve":
+        assert "no bounded pre-execution specification snapshot exists" in rejected.output["guidance"]
+    if fault == "missing_review":
+        assert "research review is unavailable on this conversation branch" in rejected.output["guidance"]
     assert rejected.output["executed"] is False and not rejected.output.get("requires_confirmation")
     assert "request_ref" in rejected.output["delivery_check"]["next_step"]
     assert orchestrator.operation_store.list_records() == records_before

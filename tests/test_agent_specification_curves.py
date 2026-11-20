@@ -26,6 +26,7 @@ def test_frozen_set_exists_before_the_first_workflow_step_and_cannot_be_replaced
 
 
 def report_curve(project, workflow_id, term):
+    from workbench.agent.report_sources import validate_plan_report_sources
     from workbench.agent.workflow import WorkflowExecutor, compile_workflow
     from workbench.agent.workflow_runtime import build_workflow_step_executor
     snapshot = json.loads((project / 'workbench/workflows' / f'{workflow_id}.plan.json').read_text())['draft']
@@ -33,6 +34,7 @@ def report_curve(project, workflow_id, term):
         steps=[{'step_id': 'report', 'operation_id': 'report.compose', 'spec': {
             'specification_curve': {'workflow_id': workflow_id, 'term': term,
                 'estimand': 'Conditional AR coefficient on the observed level scale'}}}])
+    validate_plan_report_sources(project, draft.target, [step.to_dict() for step in draft.steps])
     state = WorkflowExecutor(project).execute(draft, build_workflow_step_executor(project, draft))
     assert state.status == 'completed', state.to_dict()
     run = project / 'runs' / snapshot['target']['run_id']

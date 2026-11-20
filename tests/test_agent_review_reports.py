@@ -79,7 +79,14 @@ def compose(reviewed, *, workflow='review-report', target=None):
 
 
 def test_common_report_path_exports_original_review_without_a_model_or_changing_old_report(reviewed):
+    from workbench.agent.report_sources import validate_plan_report_sources
+
     project, contract, _, repo, adapter, result = reviewed
+    validate_plan_report_sources(project, contract['source'], [{
+        'step_id': 'report', 'operation_id': 'report.compose', 'spec': {
+            'research_review': {'session_id': 'session-a', 'review_id': result['review_id']},
+        },
+    }])
     run = project / 'runs' / contract['source']['run_id']
     original_report = (run / 'reports/report.html').read_bytes()
     state, run = compose(reviewed)

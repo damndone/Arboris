@@ -28,7 +28,9 @@ def _estimation_step(step):
             or step['operation_id'] in {'time_series.arima', 'model.time_series.arma_garch'})
 
 
-def _read_set(root, workflow_id, target):
+def read_curve_snapshot(root, target, options):
+    """Read the frozen set and verify its identity without projecting curve rows."""
+    workflow_id = options['workflow_id']
     if Path(workflow_id).name != workflow_id:
         raise WorkflowExecutionError('specification workflow_id must be path-safe')
     path = Path(root) / 'workbench/workflows' / f'{workflow_id}.plan.json'
@@ -36,13 +38,15 @@ def _read_set(root, workflow_id, target):
         raise WorkflowExecutionError('no bounded pre-execution specification snapshot exists')
     frozen = read_json(path)
     draft = frozen['draft']
-    state = WorkflowStateStore(root, workflow_id).current()
+    state = WorkflowStateStore(root, workflow_id, create=False).current()
     expected = _fingerprint({k: draft[k] for k in ['schema_version', 'workflow_template', 'target', 'steps']})
     if (state is None or draft['workflow_id'] != workflow_id or state.plan_fingerprint != expected
             or draft['plan_fingerprint'] != expected
             or any(draft['target'][k] != target[k] for k in ['run_id', 'artifact_id'])
             or frozen['source'] is None or source_receipt(root, draft['target']) != frozen['source']):
         raise WorkflowExecutionError('specification set, state or registered source changed')
+    if not any(_estimation_step(step) for step in draft['steps']):
+        raise WorkflowExecutionError('the frozen set contains no supported model specifications')
     return frozen, state
 
 
@@ -55,7 +59,7 @@ def _model_refs(step, state, run_id):
 
 
 def collect_curve(root, target, options):
-    frozen, state = _read_set(root, options['workflow_id'], target)
+    frozen, state = read_curve_snapshot(root, target, options)
     products = _Products(root)
     rows, steps = [], {}
     term, source = options['term'], frozen['source']
@@ -100,8 +104,6 @@ def collect_curve(root, target, options):
                 **({'status': 'unverified', 'reason': 'native model output unavailable'} if saved.status == 'completed' else {})}
                 for b in declared]
         rows.extend(found)
-    if not rows:
-        raise WorkflowExecutionError('the frozen set contains no supported model specifications')
     seen = {}
     for row in rows:
         fingerprint = row.get('point_estimation_fingerprint')

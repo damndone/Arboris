@@ -12,10 +12,13 @@ from .delivery import delivery_check, review_plan_basis_sha256
 from .workflow import WorkflowExecutionError
 
 
-def collect_review(root, target, options):
+def read_review_receipts(root, target, options):
+    """Check the saved review and its source without re-evaluating delivery."""
     repository = JsonlSessionRepository(Path(root) / 'workbench', create=False)
     try:
-        branch = repository.get_branch(options['session_id'])
+        branch = repository.get_branch(options['session_id'], payload_entry_types=frozenset({
+            'research_review_intent', 'research_review_result',
+        }))
     except KeyError as exc:
         raise WorkflowExecutionError('research review session is unavailable') from exc
     intent = next((e.payload for e in branch if e.entry_type == 'research_review_intent'
@@ -30,6 +33,12 @@ def collect_review(root, target, options):
     source = source_receipt(root, target)
     if source is None or packet.get('source') != source:
         raise WorkflowExecutionError('research review source does not match the report source')
+    return repository, intent, result, source
+
+
+def collect_review(root, target, options):
+    repository, intent, result, source = read_review_receipts(root, target, options)
+    packet = intent['packet']
     inputs = intent.get('verification_inputs')
     current = None
     requirements = None

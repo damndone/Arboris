@@ -22,12 +22,23 @@ def validate_plan_report_sources(root, target, ordered_steps):
             has_earlier_results |= step_category(operation_id) in {"model", "inferential", "descriptive", "data_change"}
             continue
         spec = step["spec"]
-        if spec.get("result_refs"):
-            collect_report_sources(root, target, spec["result_refs"])
-        elif not (has_earlier_results or spec.get("specification_curve") or spec.get("research_review")):
+        refs = spec.get("result_refs")
+        curve = spec.get("specification_curve")
+        review = spec.get("research_review")
+        if not (has_earlier_results or refs or curve or review):
             raise WorkflowExecutionError(
                 f"Report step {step['step_id']} needs verified result_refs or earlier evidence-producing workflow steps."
             )
+        if refs:
+            collect_report_sources(root, target, refs)
+        if curve:
+            from .specification_curves import read_curve_snapshot
+
+            read_curve_snapshot(root, target, curve)
+        if review:
+            from .report_reviews import read_review_receipts
+
+            read_review_receipts(root, target, review)
 
 
 def collect_report_sources(root, target, refs):
