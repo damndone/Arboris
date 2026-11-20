@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any, Mapping
 from ...contracts.agent.notebook_option import EvidenceRef, ExpectedArtifact
+from ...contracts.model.family import MODEL_FAMILY_CONTRACTS
 from ..context_compiler import (
     NotebookPlanningContextV1,
     freshness_dependency_fingerprint,
@@ -697,6 +698,73 @@ def _canonicalize_provider_capability_id(
     if submission.capability_id == model_type:
         return submission
     return replace(submission, capability_id=model_type)
+
+
+def _canonicalize_workflow_family_context(
+    submission: AgentOptionSubmission,
+) -> AgentOptionSubmission:
+    proposal = submission.proposal
+    steps = proposal.changes.get("steps")
+    if proposal.operation_id != "operation.multi_step" or not isinstance(steps, list):
+        return submission
+    normalized = [_hoist_shared_family_fields(step) for step in steps]
+    if all(original is updated for original, updated in zip(steps, normalized, strict=True)):
+        return submission
+    return replace(
+        submission,
+        proposal=replace(proposal, changes={**proposal.changes, "steps": normalized}),
+    )
+
+
+def _hoist_shared_family_fields(step: Any) -> Any:
+    """Move family context only when every branch explicitly agrees."""
+
+    if not isinstance(step, Mapping) or step.get("operation_id") != "model.genesis":
+        return step
+    spec = step.get("spec")
+    if not isinstance(spec, Mapping):
+        return step
+    family = spec.get("model_family")
+    contract = MODEL_FAMILY_CONTRACTS.get(family) if isinstance(family, str) else None
+    branches = spec.get("branches")
+    if (
+        contract is None or not isinstance(branches, list) or not branches
+        or not all(isinstance(branch, Mapping) for branch in branches)
+    ):
+        return step
+
+    shared: dict[str, Any] = {}
+    for field in contract.context_spec_fields:
+        values = [branch[field] for branch in branches if field in branch]
+        if not values:
+            continue
+        if field in spec:
+            if any(value != spec[field] for value in values):
+                return step
+            continue
+        first = values[0]
+        # Only identical strings or lists of strings are candidates. The
+        # registry still checks field types, source columns and model roles.
+        if not isinstance(first, str) and not (
+            isinstance(first, list) and all(isinstance(item, str) for item in first)
+        ):
+            return step
+        if len(values) != len(branches) or any(value != first for value in values[1:]):
+            return step
+        shared[field] = first
+    if not shared:
+        return step
+    return {
+        **step,
+        "spec": {
+            **spec,
+            **shared,
+            "branches": [
+                {key: value for key, value in branch.items() if key not in shared}
+                for branch in branches
+            ],
+        },
+    }
 
 
 def _strip_unsupported_model_options(

@@ -39,6 +39,62 @@ def test_prepared_source_is_immutable_and_digest_is_checked(lane, tmp_path):
         lane.validate_family_manifest(manifest)
 
 
+def test_interactive_budget_repeats_keep_receipts_and_one_project(lane, tmp_path, monkeypatch):
+    import sys
+
+    from perf_evidence import read_records
+    from workbench import analysis_ledger
+
+    out = tmp_path / 'interactive'
+    original_dataset = lane._dataset
+    monkeypatch.setattr(lane, '_dataset', lambda path: original_dataset(path, rows=80))
+    monkeypatch.setattr(analysis_ledger, 'record', lambda *_: None)
+    monkeypatch.setattr(sys, 'argv', ['perf_1m.py', '--out', str(out)])
+
+    exits = [lane.interactive_main() for _ in range(2)]
+    records = read_records(out / 'runs.jsonl')
+    assert len(records) == 2
+    assert exits == [int(bool(record['metadata']['missed'])) for record in records]
+    assert all(record['metadata']['status'] == 'completed' for record in records)
+    assert all(set(record['metadata']['timings']) == set(lane.BUDGETS) for record in records)
+    assert all(record['metadata']['retained_logs'] for record in records)
+    assert len(list((out / 'representatives').glob('*.tar.gz'))) == 1
+    assert not (out / 'active').exists()
+    assert not list(out.glob('p[0-9]*'))
+
+
+def test_interactive_budget_retains_completed_timings_and_failure_trace(lane, tmp_path, monkeypatch):
+    import sys
+
+    from perf_evidence import read_records
+
+    def measure(active, timings):
+        (active / 'generated.csv').write_bytes(b'synthetic data')
+        timings['ingest + OLS run'] = 0.5
+        run = active / 'benchmark/runs/completed-fit'
+        results = run / 'model_results'
+        results.mkdir(parents=True)
+        (run / 'run_manifest.json').write_text('{"status":"completed"}')
+        (results / 'ols_1.json').write_text('{"nobs":80}')
+        raise ValueError('example failure after ingest')
+
+    out = tmp_path / 'interactive'
+    monkeypatch.setattr(lane, '_measure_interactive', measure)
+    monkeypatch.setattr(sys, 'argv', ['perf_1m.py', '--out', str(out)])
+    with pytest.raises(ValueError, match='example failure after ingest'):
+        lane.interactive_main()
+
+    [receipt] = read_records(out / 'runs.jsonl')
+    assert receipt['metadata']['status'] == 'failed'
+    assert receipt['metadata']['timings'] == {'ingest + OLS run': 0.5}
+    assert receipt['metadata']['major_results']['ols_1']['nobs'] == 80
+    [trace] = receipt['metadata']['retained_logs']
+    assert trace['relative_path'] == 'failure.log'
+    assert 'ValueError: example failure after ingest' in Path(trace['path']).read_text()
+    assert not (out / 'active').exists()
+    assert not (out / 'representatives').exists()
+
+
 def test_worker_only_runs_workflow_on_registered_input(lane, tmp_path, monkeypatch):
     manifest = lane.prepare_family('panel', tmp_path / 'input', rows=40)
     def forbidden(*args, **kwargs):

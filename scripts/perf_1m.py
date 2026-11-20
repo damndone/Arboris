@@ -5,7 +5,8 @@ Builds a scratch project with a 1M x 10 wage dataset, runs one OLS, then
 times what a user does next: open the Data view, read variable metadata,
 tabulate and summarize, recode and filter, export, read results and the
 report's disclosure. Prints a table and exits non-zero when a budget is
-missed. Heavy: run it alone on the machine.
+missed. Each run journals the full timings and keeps one representative
+project under the output directory. Heavy: run it alone on the machine.
 
     PYTHONPATH=backend .venv/bin/python scripts/perf_1m.py --out /private/tmp/perf-1m
 """
@@ -16,6 +17,7 @@ import argparse
 import sys
 import tempfile
 import time
+import traceback
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -27,7 +29,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from evidence_identity import evidence_key, source_tree  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from perf_evidence import MIN_FREE_BYTES, finalize_active, require_space, retain_worker_logs  # noqa: E402
+from perf_evidence import (MIN_FREE_BYTES, create_active_project, finalize_active, require_space,
+                           retain_worker_logs)  # noqa: E402
 from perf_host import monitored_worker, require_idle  # noqa: E402
 
 from workbench.orchestrator import run_workflow  # noqa: E402
@@ -80,20 +83,13 @@ def _dataset(path: Path, rows: int = ROWS) -> Path:
     return path
 
 
-def interactive_main() -> int:
+def _measure_interactive(active: Path, timings: dict[str, float]) -> Path:
     from workbench import analysis_disclosure, analysis_ledger
     from workbench.data_operation_registry import get_data_operation
     from workbench.services.data_export import export_dataset, preview_export
     from workbench.services.dataset_view import dataset_page, dataset_variables, load_dataset
     from workbench.services.results_service import read_model_results
     from workbench.statistical_exploration import ExplorationSpec, execute_exploration
-
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out", type=Path, default=Path(tempfile.gettempdir()) / "perf-1m")
-    args = parser.parse_args()
-    out = args.out.expanduser().resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    timings: dict[str, float] = {}
 
     @contextmanager
     def timed(name: str):
@@ -102,9 +98,8 @@ def interactive_main() -> int:
         timings[name] = time.perf_counter() - started
         print(f"{name:40s} {timings[name]:8.2f}s  (budget {BUDGETS[name]:.1f}s)", flush=True)
 
-    require_space(out)
-    source = _dataset(out / "wages_1m.csv")
-    project = create_project(out, f"p{int(time.time())}")
+    source = _dataset(active / "wages_1m.csv")
+    project = create_active_project(active)
     root = project.root
     with timed("ingest + OLS run"):
         outcome = run_workflow(root, [source], mode="auto", model_type="ols", y="wage",
@@ -154,8 +149,37 @@ def interactive_main() -> int:
         ))
     with timed("ledger: disclosure of 5,000 entries"):
         analysis_disclosure.disclosure(root, run_id)
+    return root / "runs" / run_id
+
+
+def interactive_main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, default=Path(tempfile.gettempdir()) / "perf-1m")
+    args = parser.parse_args()
+    out = args.out.expanduser().resolve()
+    require_space(out)
+    active = out / "active"
+    active.mkdir(parents=True, exist_ok=False)
+    record_id = f"interactive-{time.time_ns()}"
+    timings: dict[str, float] = {}
+    failure = None
+    try:
+        run = _measure_interactive(active, timings)
+    except Exception as exc:
+        failure = exc
+        manifests = list((active / "benchmark/runs").glob("*/run_manifest.json"))
+        run = manifests[0].parent if len(manifests) == 1 else active / "uncompleted"
+        (active / "failure.log").write_text(traceback.format_exc(), encoding="utf-8")
 
     missed = {name: value for name, value in timings.items() if value > BUDGETS[name]}
+    metadata = {"run_root": str(run), "status": "failed" if failure else "completed", "timings": timings,
+                "budgets": BUDGETS, "missed": missed,
+                "retained_logs": retain_worker_logs(active, out / "logs" / record_id)}
+    retention = finalize_active(active, ledger=out / "runs.jsonl", record_id=record_id, metadata=metadata,
+                                archive_dir=out / "representatives", version="v1.9.1", case="interactive-ols")
+    print(f"Evidence: {out / 'runs.jsonl'} ({retention['representative_bytes']} representative bytes)", flush=True)
+    if failure is not None:
+        raise failure
     print()
     print("all within budget" if not missed else f"over budget: {', '.join(missed)}")
     return 1 if missed else 0

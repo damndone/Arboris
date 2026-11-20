@@ -1224,6 +1224,133 @@ def test_compare_from_intake_run_corrects_native_iv_to_the_published_workflow(
     assert list((project / "runs").iterdir()) == [project / "runs" / run_id]
 
 
+@pytest.mark.parametrize(
+    ("layout", "rejection"),
+    [
+        ("single", None),
+        ("identical", None),
+        ("different", "apply to the whole model.genesis step"),
+        ("partial", "apply to the whole model.genesis step"),
+        ("step_conflict", "apply to the whole model.genesis step"),
+        ("overlap", "IV_INVALID_PARTITION"),
+    ],
+)
+def test_compare_admits_only_unambiguous_iv_step_context(
+    tmp_path: Path, monkeypatch, layout: str, rejection: str | None
+) -> None:
+    from tests.test_data_column_cast import _register_source_node_identity, _source_project
+    from workbench.agent.model import ModelStreamEvent
+    from workbench.lineage.run_inputs import write_run_inputs
+    from workbench.llm.config import LLMConfig
+
+    frame = pd.DataFrame({
+        "log_wage": [11, 14, 18, 24, 28, 35],
+        "education": [9, 10, 11, 11, 14, 15],
+        "near_college": [0, 0, 1, 0, 1, 1],
+        "mother_educ": [10, 10, 12, 8, 13, 14],
+        "experience": [3, 2, 1, 2, 4, 5],
+    })
+    project, run_id, _ = _source_project(tmp_path, frame)
+    _register_source_node_identity(project, run_id)
+    upload = store_upload_bytes(project, frame.to_csv(index=False).encode(), filename="source.csv")
+    write_run_inputs(
+        project / "runs" / run_id, form={"model_type": "auto"},
+        upload={"sha256": upload, "filename": "source.csv"},
+        rerun_of=None, from_node=None, rerun_reason="initial",
+        override_hash=None, dag_hash="source-fixture",
+    )
+    iv_fields = {"iv_endog": ["education"], "iv_instruments": ["near_college"]}
+    branches = [{
+        "branch_id": "main", "outcome": "log_wage",
+        "predictors": ["education"] if layout == "overlap" else ["experience"],
+        "covariance": "robust", **iv_fields,
+    }]
+    if layout in {"identical", "different", "partial"}:
+        alternate = {"branch_id": "no_controls", "outcome": "log_wage", "predictors": []}
+        if layout != "partial":
+            alternate.update(iv_fields)
+        if layout == "different":
+            alternate["iv_instruments"] = ["mother_educ"]
+        branches.append(alternate)
+    spec = {"model_family": "iv_2sls", "branches": branches}
+    if layout == "step_conflict":
+        spec["iv_instruments"] = ["mother_educ"]
+    packets = []
+    corrections = []
+
+    class FakeProvider:
+        async def stream(self, request):
+            if not packets:
+                packets.append(json.loads(request.messages[1]["content"]))
+            else:
+                corrections.append(request.messages[-1]["content"])
+            packet = packets[0]
+            workflow = packet["context"]["typed_operation_contracts"]["operation.multi_step"]
+            profile = next(
+                row for row in packet["evidence"]["records"] if row["inspection_id"] == "profile.v1"
+            )
+            option = {
+                "rank": 1, "option_id": "iv_option", "capability_id": "iv_2sls",
+                "rationale": "Estimate the effect of education using a declared instrument.",
+                "proposal": {
+                    "proposal_id": "iv_candidate", "proposal_revision": 1,
+                    "operation_id": "operation.multi_step", "operation_version": "v1",
+                    "target": workflow["target_exact"], "preconditions": workflow["preconditions_exact"],
+                    "changes": {
+                        "steps": [{"step_id": "estimate", "operation_id": "model.genesis", "spec": spec}],
+                    },
+                },
+                "evidence_refs": [
+                    {field: profile[field] for field in ("evidence_id", "result_hash", "source_refs")}
+                ],
+                "comparative_claims": [],
+            }
+            yield ModelStreamEvent.tool_call_delta(request.request_id, {
+                "tool_call_id": f"draft-{len(corrections)}", "tool_id": "submit_notebook_option_batch",
+                "arguments": {"options": [option]},
+            })
+            yield ModelStreamEvent.done(request.request_id, "tool_calls")
+
+    monkeypatch.setattr(
+        notebook_routes, "load_llm_config",
+        lambda: LLMConfig(base_url="https://provider.invalid", api_key="test-key", model="offline"),
+    )
+    monkeypatch.setattr(notebook_routes, "CancellableOpenAICompatibleModelAdapter", lambda _config: FakeProvider())
+    client = TestClient(app)
+    params = {"project_root": str(project)}
+    created = client.post(
+        "/notebooks/projection", params=params, json={"from_run_id": run_id, "created_by": "ui"}
+    )
+    assert created.status_code == 200, created.text
+    notebook_id = created.json()["notebook_id"]
+    response = client.post(f"/notebooks/{notebook_id}/options/propose", params=params, json={"count": 1})
+    assert packets[0]["context"]["comparison_policy"]["profile"] == "result-blind-comparison/v1"
+    assert packets[0]["context"]["content"]["artifact_summaries"] == []
+    assert list((project / "runs").iterdir()) == [project / "runs" / run_id]
+    store = NotebookService(project).store
+
+    if rejection is not None:
+        assert response.status_code == 422, response.text
+        assert rejection in response.text
+        assert store.option_ids(notebook_id) == []
+        if layout == "overlap":
+            assert "spec.branches[].predictors" in corrections[0]
+            assert "exogenous controls" in corrections[0]
+        return
+
+    assert response.status_code == 200, response.text
+    assert not corrections
+    option = store.read_option(notebook_id, "iv_option")
+    assert option.lifecycle_status == "proposed"
+    admitted = option.current_stored_revision.proposal.changes["steps"][0]["spec"]
+    assert admitted == {
+        "model_family": "iv_2sls",
+        **iv_fields,
+        "branches": [{key: value for key, value in branch.items() if key not in iv_fields} for branch in branches],
+    }
+    assert {key: branches[0][key] for key in iv_fields} == iv_fields
+
+
 def test_real_planner_uses_builtin_artifact_vocabulary_for_native_family(
     tmp_path: Path, monkeypatch
 ) -> None:

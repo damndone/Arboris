@@ -304,10 +304,8 @@ def _dotted_name(node: ast.AST) -> str:
     return ""
 
 
-def _monkeypatch_stubs(scope, inherited_imports, inherited_stubs):
-    nodes = list(_scope_nodes(scope))
-    imports = inherited_imports.copy()
-    stubs = inherited_stubs.copy()
+def _absolute_imports(nodes: list[ast.AST]) -> dict[str, str]:
+    imports = {}
     for node in nodes:
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -316,8 +314,53 @@ def _monkeypatch_stubs(scope, inherited_imports, inherited_stubs):
         elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
             for alias in node.names:
                 imports[alias.asname or alias.name] = f"{node.module}.{alias.name}"
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            stubs[node.name] = node.args
+    return imports
+
+
+# The retention helper owns its call. Existing workers accept a fresh output root.
+_PERF_PROJECT_FACTORIES = {
+    "perf_1m.py": "family_run",
+    "perf_agent_turn_replay.py": "run",
+    "perf_evidence.py": "create_active_project",
+    "perf_fast_iv_cancel.py": "worker",
+    "perf_native_io.py": "worker",
+}
+
+
+def _performance_project_calls(scope: ast.AST, inherited_imports: dict[str, str]) -> Iterator[tuple[ast.AST, int]]:
+    nodes = list(_scope_nodes(scope))
+    imports = inherited_imports | _absolute_imports(nodes)
+    for node in nodes:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            yield from _performance_project_calls(node, imports)
+        if isinstance(node, ast.Call):
+            alias, _, rest = _dotted_name(node.func).partition(".")
+            target = ".".join(part for part in (imports.get(alias, ""), rest) if part)
+            if target == "workbench.projects.create_project":
+                yield scope, node.lineno
+
+
+def performance_projects_use_retention_owner(root: Path) -> Iterator[Violation]:
+    for path in sorted((root / "scripts").glob("perf_*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        owner = _PERF_PROJECT_FACTORIES.get(path.name)
+        for scope, line in _performance_project_calls(tree, {}):
+            if isinstance(scope, ast.FunctionDef) and scope in tree.body and scope.name == owner:
+                owner = None  # One existing creation call per owner.
+                continue
+            yield Violation(
+                "perf-project-retention-owner", _relative(path, root), line,
+                "Create projects through perf_evidence.create_active_project in one campaign active tree. "
+                "Keep worker logs with perf_evidence.retain_worker_logs and call perf_evidence.finalize_active "
+                "to verify and journal each observation before starting another.",
+            )
+
+
+def _monkeypatch_stubs(scope, inherited_imports, inherited_stubs):
+    nodes = list(_scope_nodes(scope))
+    imports = inherited_imports | _absolute_imports(nodes)
+    stubs = inherited_stubs | {node.name: node.args for node in nodes
+                              if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
 
     for node in nodes:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -456,6 +499,10 @@ RULES: tuple[Rule, ...] = (
     Rule("private-cross-package-imports",
          "2026-11-17 structure audit: http imported repository.run_repository._read_manifest across packages",
          private_cross_package_imports_stay_in_baseline),
+    Rule("perf-project-retention-owner",
+         "v1.9.1 storage review: interactive million-row budgets kept a full timestamped project per invocation, "
+         "and offline Agent A/B replay retained a separate full project per observation",
+         performance_projects_use_retention_owner),
     Rule("agents-md-pinned",
          "2026-11-17 user instruction: encode lessons as executable checks, with explicit approval for AGENTS.md changes",
          agents_md_is_pinned),

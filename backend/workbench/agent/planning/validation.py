@@ -44,6 +44,7 @@ from .normalize import (
     _execution_pins,
     _canonicalize_server_owned_pins,
     _canonicalize_provider_capability_id,
+    _canonicalize_workflow_family_context,
     _strip_unsupported_model_options,
 )
 
@@ -153,6 +154,7 @@ def _validate_submissions(
                 "model.genesis inside changes.steps, with model_family and family-specific "
                 "fields in the step spec and outcome and predictors in spec.branches."
             )
+        submission = _canonicalize_workflow_family_context(submission)
         submission = _strip_unsupported_model_options(submission, catalog)
         # Recipe options are canonically nested under model_params.  Keep
         # the accepted top-level compatibility envelope useful for model

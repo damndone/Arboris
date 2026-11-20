@@ -173,3 +173,33 @@ def test_agents_md_pin_flags_a_policy_edit(tmp_path):
     [violation] = rule.check(tmp_path)
     assert violation.path == "AGENTS.md"
     assert "user approval" in violation.message
+
+
+def test_new_performance_project_roots_must_use_the_retention_owner(tmp_path):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "perf_1m.py").write_text(
+        "from workbench.projects import create_project as raw_project\n"
+        "from workbench import projects\n"
+        "from perf_evidence import create_active_project\n"
+        "def family_run(out):\n"
+        "    return raw_project(out, 'benchmark')\n"
+        "def interactive(out):\n"
+        "    raw_project(out, 'timestamped-project')\n"
+        "    projects.create_project(out, 'duplicate')\n"
+        "def managed(active):\n"
+        "    return create_active_project(active)\n"
+    )
+    (scripts / "perf_new.py").write_text(
+        "import workbench.projects as projects\n"
+        "def another_run(out):\n"
+        "    return projects.create_project(out, 'new-project')\n"
+    )
+    rule = next((rule for rule in lint_rules.RULES if rule.rule_id == "perf-project-retention-owner"), None)
+    assert rule is not None
+    violations = list(rule.check(tmp_path))
+    assert [(item.path, item.line) for item in violations] == [
+        ("scripts/perf_1m.py", 7), ("scripts/perf_1m.py", 8), ("scripts/perf_new.py", 3),
+    ]
+    assert all("perf_evidence.create_active_project" in item.message
+               and "perf_evidence.finalize_active" in item.message for item in violations)

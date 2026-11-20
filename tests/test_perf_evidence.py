@@ -161,6 +161,70 @@ def test_active_run_is_removed_only_after_verified_journal(evidence, tmp_path):
     assert records[0]['record_id'] == 'panel-A1'
     assert result['journal_record_id'] == 'panel-A1'
     assert len(list((tmp_path/'representatives').glob('*.tar.gz'))) == 1
+    [representative] = (tmp_path/'representatives').glob('*.tar.gz')
+    assert result['representative_bytes'] == representative.stat().st_size
+
+
+@pytest.mark.parametrize('stage', ['write', 'verify'])
+def test_interrupted_archive_retains_active_and_never_publishes_candidate(evidence, tmp_path, monkeypatch, stage):
+    active = tmp_path / 'active'
+    run = active / 'run'
+    run.mkdir(parents=True)
+    payload = run / 'generated.csv'
+    payload.write_bytes(b'x,y\n1,2\n')
+    ledger = tmp_path / 'runs.jsonl'
+    archive_dir = tmp_path / 'representatives'
+    archive = archive_dir / 'v1.9.1-ols.tar.gz'
+    files = evidence.inventory(run)
+
+    def interrupted(*args, **kwargs):
+        raise OSError('interrupted archive')
+
+    method = 'add' if stage == 'write' else 'extractfile'
+    with monkeypatch.context() as patch:
+        patch.setattr(evidence.tarfile.TarFile, method, interrupted)
+        with pytest.raises(OSError, match='interrupted archive'):
+            evidence.finalize_active(active, ledger=ledger, record_id='first', metadata={'run_root': str(run)},
+                                     archive_dir=archive_dir, version='v1.9.1', case='ols')
+
+    assert payload.read_bytes() == b'x,y\n1,2\n'
+    assert [record['record_id'] for record in evidence.read_records(ledger)] == ['first']
+    assert not archive.exists()
+    assert not list(archive_dir.iterdir())
+    saved = evidence.archive_verified(run, archive, files)
+    assert saved['sha256'] == evidence.digest(archive)
+
+
+def test_archive_publish_refuses_to_replace_a_concurrent_file(evidence, tmp_path, monkeypatch):
+    (tmp_path / 'data.csv').write_bytes(b'x,y\n1,2\n')
+    files = evidence.inventory(tmp_path)
+    archive = tmp_path / 'sample.tar.gz'
+    original = evidence.tarfile.TarFile.add
+
+    def add_and_publish(tar, *args, **kwargs):
+        original(tar, *args, **kwargs)
+        archive.write_bytes(b'another writer')
+
+    monkeypatch.setattr(evidence.tarfile.TarFile, 'add', add_and_publish)
+    with pytest.raises(FileExistsError):
+        evidence.archive_verified(tmp_path, archive, files)
+
+    assert archive.read_bytes() == b'another writer'
+
+
+def test_benchmark_project_requires_a_reserved_active_tree(evidence, tmp_path):
+    with pytest.raises(ValueError, match='active'):
+        evidence.create_active_project(tmp_path)
+    active = tmp_path / 'active'
+    active.symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(ValueError, match='active'):
+        evidence.create_active_project(active)
+    active.unlink()
+    active.mkdir()
+
+    assert evidence.create_active_project(active).root == active / 'benchmark'
+    with pytest.raises(FileExistsError):
+        evidence.create_active_project(active)
 
 
 def test_failed_journal_write_keeps_active_tree(evidence, tmp_path, monkeypatch):

@@ -50,6 +50,35 @@ from .validation import _validate_submissions, _published_artifact_types
 MAX_PLANNING_MESSAGE_CHARS = 1024 * 1024
 
 
+def _model_capability_catalog(catalog, context_payload):
+    """Reference identical wire contracts already carried by this packet."""
+    workflow = context_payload["typed_operation_contracts"].get("operation.multi_step")
+    if workflow is None:
+        return catalog
+    step_contracts = workflow["step_vocabulary"]["step_operations"]
+    projected = dict(catalog)
+    for operation_id, entry in catalog.items():
+        contract = entry.get("workflow_step_contract")
+        if (
+            not isinstance(contract, dict)
+            or operation_id not in step_contracts
+            or "workflow_step_contract_ref" in entry
+        ):
+            continue
+        # Compare JSON values, including types that Python equality can conflate.
+        if json.dumps(contract, sort_keys=True) != json.dumps(step_contracts[operation_id], sort_keys=True):
+            continue
+        compact = dict(entry)
+        del compact["workflow_step_contract"]
+        token = operation_id.replace("~", "~0").replace("/", "~1")
+        compact["workflow_step_contract_ref"] = (
+            "/context/typed_operation_contracts/operation.multi_step/step_vocabulary/step_operations/"
+            + token
+        )
+        projected[operation_id] = compact
+    return projected
+
+
 class NotebookPlanningPhase:
     replay_safe = False
     def __init__(self, *, context, initial_evidence, capability_catalog,
@@ -216,6 +245,8 @@ class NotebookPlanningPhase:
                     "and nesting shown in capability_catalog's notebook_model_options_contract or "
                     "model_options_vocabulary. Never translate canonical fields into aliases such as ar, ma, "
                     "dist, or mean; the server validates the merged target contract and rejects invented keys. "
+                    "Resolve workflow_step_contract_ref as a JSON Pointer into the packet containing the "
+                    "capability catalog. Use the referenced full contract for the workflow step specification. "
                     "If a model type has no published notebook_model_options_contract, omit model_options "
                     "entirely; never borrow options from a related model family. "
                     "Do not claim missingness is random, a model is superior, or a diagnostic is clean unless "
@@ -232,7 +263,7 @@ class NotebookPlanningPhase:
                 "content": json.dumps(
                     {
                         "context": context_payload,
-                        "capability_catalog": catalog,
+                        "capability_catalog": _model_capability_catalog(catalog, context_payload),
                         "evidence": self._model_evidence(),
                         "evidence_citation_policy": self._evidence_citation_policy(
                             self.evidence

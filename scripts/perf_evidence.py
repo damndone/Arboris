@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import tarfile
+import tempfile
 
 BASELINE = '402d2d3eac3695d836255a424372930850b73a95'
 MIN_FREE_BYTES = 5_000_000_000  # User-approved floor, 2026-10-27.
@@ -90,24 +91,37 @@ def read_records(ledger):
 
 
 def archive_verified(tree, archive, files):
+    """Publish a verified archive without overwriting an existing representative."""
     expected = {f['path']: f for f in files}
     archive.parent.mkdir(parents=True, exist_ok=True)
-    if archive.exists():
+    if archive.exists() or archive.is_symlink():
         raise FileExistsError(archive)
-    with tarfile.open(archive, 'w:gz', compresslevel=1, dereference=True) as tar:
-        for item in files:
-            tar.add(tree/item['path'], arcname=item['path'], recursive=False)
-    actual = {}
-    with tarfile.open(archive, 'r:gz') as tar:
-        for member in tar:
-            if not member.isfile() or member.name not in expected:
-                raise ValueError('unexpected archive member')
-            with tar.extractfile(member) as stream:
-                sha = hashlib.file_digest(stream, 'sha256').hexdigest()
-            actual[member.name] = (member.size, sha)
-    if actual != {name:(f['size'], f['sha256']) for name, f in expected.items()}:
-        raise ValueError('archive verification failed')
-    return dict(path=str(archive), sha256=digest(archive), verified_files=len(actual), bytes=archive.stat().st_size)
+    with tempfile.TemporaryDirectory(prefix='.perf-archive-', dir=archive.parent) as staged:
+        candidate = Path(staged) / archive.name
+        with tarfile.open(candidate, 'w:gz', compresslevel=1, dereference=True) as tar:
+            for item in files:
+                tar.add(tree/item['path'], arcname=item['path'], recursive=False)
+        actual = {}
+        with tarfile.open(candidate, 'r:gz') as tar:
+            for member in tar:
+                if not member.isfile() or member.name not in expected:
+                    raise ValueError('unexpected archive member')
+                with tar.extractfile(member) as stream:
+                    sha = hashlib.file_digest(stream, 'sha256').hexdigest()
+                actual[member.name] = (member.size, sha)
+        if actual != {name:(f['size'], f['sha256']) for name, f in expected.items()}:
+            raise ValueError('archive verification failed')
+        with candidate.open('r+b') as stream:
+            checksum = hashlib.file_digest(stream, 'sha256').hexdigest()
+            size = os.fstat(stream.fileno()).st_size
+            os.fsync(stream.fileno())
+        os.link(candidate, archive)
+        directory_fd = os.open(archive.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    return dict(path=str(archive), sha256=checksum, verified_files=len(actual), bytes=size)
 
 
 def check_legacy_root(root, parent):
@@ -311,12 +325,24 @@ def require_space(path, *, allow_low_space=False):
     return free
 
 
-def retain_worker_logs(active: Path, destination: Path) -> list[dict]:
+def create_active_project(active: Path):
+    """Create a benchmark project only under a reserved active tree."""
+    if active.name != 'active' or active.is_symlink() or not active.is_dir():
+        raise ValueError('reserve the campaign active directory before creating a benchmark project')
+    from workbench.projects import create_project
+
+    (active / 'benchmark').mkdir(exist_ok=False)
+    return create_project(active, 'benchmark')
+
+
+def retain_worker_logs(active: Path, destination: Path, *, additional_paths=()) -> list[dict]:
     """Retain readable failure evidence before the journal-authorized tree cleanup."""
     destination.mkdir(parents=True, exist_ok=False)
     records = []
+    additional = set(additional_paths)
     for source in sorted(active.rglob("*")):
-        if not source.is_file() or not (source.suffix == ".log" or source.name in {"workflow_log.jsonl", "metrics.json"}):
+        if not source.is_file() or not (source in additional or source.suffix == ".log"
+                                       or source.name in {"workflow_log.jsonl", "metrics.json"}):
             continue
         if source.is_symlink():
             raise ValueError("symlink_worker_log")
@@ -358,9 +384,11 @@ def finalize_active(active, *, ledger, record_id, metadata, archive_dir, version
         run_files = [dict(f, path=str(Path(f['path']).relative_to(run.relative_to(active))))
                      for f in record['files'] if (active/f['path']).is_relative_to(run)]
         archive_verified(run, archive, run_files)
+    representative_bytes = archive.stat().st_size if archive.is_file() else 0
     shutil.rmtree(active)
     return dict(journal_record_id=record_id, recorded_files=record['file_count'],
                 recorded_tree_bytes=record['tree_bytes'], representative=str(archive),
+                representative_bytes=representative_bytes,
                 representative_origin='existing_release_sample' if existing else 'this_run')
 
 

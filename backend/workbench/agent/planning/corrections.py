@@ -266,6 +266,16 @@ def _correction_instruction(
             "spec; then use only the exact field names published for that step's "
             "operation_id in typed_operation_contracts.operation.multi_step.step_vocabulary."
         )
+    elif message.startswith(
+        "typed proposal failed registry validation: model.genesis iv_2sls: IV_INVALID_PARTITION:"
+    ):
+        remediation = (
+            "In the IV workflow step, use spec.iv_endog for endogenous regressors, "
+            "spec.iv_instruments for instruments, and spec.branches[].predictors for "
+            "exogenous controls only. Use an empty predictors array when there are no "
+            "exogenous controls. Assign each column exactly one role, including the outcome. "
+            "Resolve the conflicting roles using the research question and completed evidence."
+        )
     elif "depends_on must be step ids" in message:
         remediation = (
             "Resubmit every workflow step: omit depends_on when it has no prerequisite, "
