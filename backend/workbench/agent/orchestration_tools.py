@@ -504,6 +504,7 @@ class OrchestrationTools:
                 )
                 if input_fingerprint is not None:
                     preconditions["rerun_input_fingerprint"] = input_fingerprint
+            current_plan = None
             if operation_id == "operation.multi_step":
                 if self.execution_mode == "auto":
                     current_plan = self._current_plan(session_id)
@@ -514,8 +515,14 @@ class OrchestrationTools:
                     preconditions["source_artifact_fingerprint"] = source_sha
                 self._preflight_pack_steps(arguments)
                 self._preflight_claimed_exclusions(arguments, self._latest_user_text(session_id))
+            request = OperationRequest.from_arguments(
+                {**arguments, "operation_id": operation_id, "preconditions": preconditions})
+            if current_plan is not None:
+                report_recovery = self._auto_plan_report_recovery(request, plan=current_plan, session_id=session_id)
+                if report_recovery is not None:
+                    return report_recovery
             receipt = self.admit_operation_request(
-                OperationRequest.from_arguments({**arguments, "operation_id": operation_id, "preconditions": preconditions}),
+                request,
                 chain_id=operation_chain,
                 session_id=session_id,
                 command_id=command_id,

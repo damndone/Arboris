@@ -127,6 +127,60 @@ def test_sensitivity_then_report_use_real_mode_approval_execution_and_completion
     assert len([r for r in case.orchestrator.operation_store.list_records() if r.workflow_step_id is None]) == 2
 
 
+def test_auto_unbound_report_keeps_the_approved_slot_for_the_verified_request(analysis):
+    from workbench.agent.operation_outcome import outcome_extras
+
+    case = analysis
+    session_id = "chain-session"
+    orchestrator = case.orchestrator
+    orchestrator.execution_mode = "auto"
+    [sensitivity] = inspect(case)["operation_requests"]
+    pending = run_ref(case, sensitivity["request_ref"], call_id="fixture-sensitivity")
+    assert pending.ok and pending.output["requires_confirmation"]
+    proposal = orchestrator.proposal_store.latest_revision(pending.output["proposal"]["proposal_id"])
+    fit = asyncio.run(case.runner(proposal, "user"))
+    assert fit.status == "completed", fit.error
+    outcome_extras(case.project, session_id, fit)
+
+    plan_before = orchestrator.plan_store.current(session_id)
+    assert [(step.step_id, step.status) for step in plan_before.steps] == [
+        ("sensitivity", "done"), ("report", "pending")]
+    check = inspect(case, invocation="inspect-exact-report")
+    assert check["missing"] == ["report:registered_nonempty"]
+    [report] = check["operation_requests"]
+    offered = refs().read(case.repository, session_id=session_id, request_ref=report["request_ref"])
+    request = offered["arguments"]
+    [step] = request["changes"]["steps"]
+    unbound_request = {**request, "changes": {"steps": [{**step, "spec": {}}]}}
+
+    records_before = orchestrator.operation_store.list_records()
+    events_before = orchestrator.events.replay(session_id)
+    rejected = asyncio.run(orchestrator.tool_registry("chain-a").execute(
+        {"tool_call_id": "unbound-report", "tool_id": "run_operation", "arguments": unbound_request},
+        session_id=session_id, metadata={"command_id": "report-command", "provider_step": 2,
+            "tool_call_id": "unbound-report", "invocation_id": "unbound-report"}))
+    assert rejected.ok, (rejected.error, rejected.error_details)
+    assert rejected.output.get("error_code") == "PLAN_REPORT_RESULT_REFS_REQUIRED", rejected.output
+    assert rejected.output["executed"] is False and not rejected.output.get("requires_confirmation")
+    assert "request_ref" in rejected.output["delivery_check"]["next_step"]
+    assert orchestrator.operation_store.list_records() == records_before
+    assert orchestrator.plan_store.current(session_id) == plan_before
+    assert not [event for event in orchestrator.events.replay(session_id, after_seq=events_before[-1].seq)
+                if event.event_type in {"proposal_ready", "needs_confirmation"}]
+
+    completed = run_ref(case, report["request_ref"], call_id="verified-report")
+    assert completed.ok, (completed.error, completed.error_details)
+    assert completed.output["executed"] and completed.output["authorized_by"] == "approved_plan", completed.output
+    record = orchestrator.operation_store.get(completed.output["operation"]["record_id"])
+    assert record.status == "completed"
+    after = orchestrator.plan_store.current(session_id)
+    assert after.approved_version == plan_before.approved_version and after.steps[-1].status == "done"
+    for suffix in ("html", "pdf"):
+        path = case.project / "runs" / case.run_id / "reports" / f"{record.outputs['workflow_id']}.{suffix}"
+        assert path.stat().st_size > 0
+    assert orchestrator._completion_check(session_id)["status"] == "requirements_met"
+
+
 @pytest.mark.parametrize("change", ["head", "plan", "contract", "source", "context", "user_scope"])
 def test_reference_refuses_changed_bindings_before_creating_a_proposal(analysis, monkeypatch, change):
     case = analysis
