@@ -126,6 +126,20 @@ def build_planner(
         else "model.rerun"
     )
     source_model_type = _source_model_type(root, context)
+    has_workflow_source = (
+        "operation.multi_step" in NotebookPlanningAgent._typed_operation_contracts(context)
+    )
+    if (
+        operation_adapter is None
+        and proposal_adapter == "model.rerun"
+        and has_workflow_source
+        and (
+            source_model_type not in context.available_capabilities
+            or not _supports_rerun_model_options(manifest.get(source_model_type, {}))
+        )
+    ):
+        # Intake runs have a pinned data source even when they have no editable model.
+        proposal_adapter = "operation.multi_step"
     server_projections: tuple[dict[str, Any], ...] = ()
     if service.capability_bindings is not None:
         notebook = service.get_notebook(notebook_id)
@@ -204,9 +218,7 @@ def build_planner(
             or _supports_rerun_model_options(manifest[capability])
         )
     }
-    if "operation.multi_step" in NotebookPlanningAgent._typed_operation_contracts(
-        context
-    ):
+    if has_workflow_source:
         catalog.update(_notebook_p7_capability_catalog())
     if not catalog:
         raise NotebookNoEligibleCapability(

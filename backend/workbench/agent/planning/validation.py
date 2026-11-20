@@ -141,6 +141,18 @@ def _validate_submissions(
         _assert_user_visible_domain_language(submission)
         submission = _canonicalize_server_owned_pins(context, submission)
         submission = _canonicalize_provider_capability_id(submission, catalog)
+        declaration = catalog.get(submission.capability_id) or {}
+        if (
+            declaration.get("notebook_proposal_adapters") == ["operation.multi_step"]
+            and submission.proposal.operation_id != "operation.multi_step"
+        ):
+            raise NotebookPlanningContractError(
+                f"capability_id {submission.capability_id!r} requires proposal.operation_id "
+                "operation.multi_step. Use its published target_exact and preconditions_exact "
+                "and place operations in changes.steps. For native model estimation, place "
+                "model.genesis inside changes.steps, with model_family and family-specific "
+                "fields in the step spec and outcome and predictors in spec.branches."
+            )
         submission = _strip_unsupported_model_options(submission, catalog)
         # Recipe options are canonically nested under model_params.  Keep
         # the accepted top-level compatibility envelope useful for model

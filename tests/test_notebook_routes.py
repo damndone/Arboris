@@ -1127,6 +1127,101 @@ def test_real_planner_catalog_matches_model_family_covariance_contract(
         }
 
 
+def test_compare_from_intake_run_corrects_native_iv_to_the_published_workflow(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from tests.test_data_column_cast import _register_source_node_identity, _source_project
+    from workbench.agent.model import ModelStreamEvent
+    from workbench.lineage.run_inputs import write_run_inputs
+    from workbench.llm.config import LLMConfig
+
+    frame = pd.DataFrame({
+        "wage": [11, 14, 18, 24, 28, 35], "school": [9, 10, 11, 11, 14, 15],
+        "near_college": [0, 0, 1, 0, 1, 1], "experience": [3, 2, 1, 2, 4, 5],
+    })
+    project, run_id, _ = _source_project(tmp_path, frame)
+    _register_source_node_identity(project, run_id)
+    upload = store_upload_bytes(project, frame.to_csv(index=False).encode(), filename="source.csv")
+    write_run_inputs(
+        project / "runs" / run_id, form={"model_type": "auto"},
+        upload={"sha256": upload, "filename": "source.csv"},
+        rerun_of=None, from_node=None, rerun_reason="initial",
+        override_hash=None, dag_hash="source-fixture",
+    )
+    packets = []
+    corrections = []
+
+    class FakeProvider:
+        async def stream(self, request):
+            if not packets:
+                packets.append(json.loads(request.messages[1]["content"]))
+            else:
+                corrections.append(request.messages[-1]["content"])
+            packet = packets[0]
+            workflow = packet["context"]["typed_operation_contracts"]["operation.multi_step"]
+            profile = next(
+                row for row in packet["evidence"]["records"] if row["inspection_id"] == "profile.v1"
+            )
+            spec = {
+                "model_family": "iv_2sls", "covariance": "robust",
+                "iv_endog": ["school"], "iv_instruments": ["near_college"],
+                "branches": [{"branch_id": "estimate", "outcome": "wage", "predictors": ["experience"]}],
+            }
+            # Reproduce the provider's standalone envelope first. The second
+            # submission wraps the original specification in the published workflow.
+            corrected = bool(corrections)
+            proposal = {
+                "proposal_id": "iv_candidate", "proposal_revision": 1, "operation_version": "v1",
+                "target": workflow["target_exact"], "preconditions": workflow["preconditions_exact"],
+                "operation_id": "operation.multi_step" if corrected else "model.genesis",
+                "changes": {"steps": [{"step_id": "estimate", "operation_id": "model.genesis", "spec": spec}]}
+                if corrected else {"model_params": spec},
+            }
+            option = {
+                "rank": 1, "rationale": "Estimate the association using a declared instrument.",
+                "capability_id": "iv_2sls", "option_id": "iv_option", "proposal": proposal,
+                "assumptions": ["Near-college residence must satisfy the exclusion restriction."],
+                "expected_artifacts": [{"artifact_id": "iv_2sls_1", "artifact_type": "model_result",
+                                        "required": True, "count": 1, "step": None}],
+                "evidence_refs": [{field: profile[field] for field in ("evidence_id", "result_hash", "source_refs")}],
+                "comparative_claims": [],
+            }
+            yield ModelStreamEvent.tool_call_delta(request.request_id, {
+                "tool_call_id": f"draft-{len(corrections)}", "tool_id": "submit_notebook_option_batch",
+                "arguments": {"options": [option]},
+            })
+            yield ModelStreamEvent.done(request.request_id, "tool_calls")
+
+    monkeypatch.setattr(
+        notebook_routes, "load_llm_config",
+        lambda: LLMConfig(base_url="https://provider.invalid", api_key="test-key", model="offline"),
+    )
+    monkeypatch.setattr(notebook_routes, "CancellableOpenAICompatibleModelAdapter", lambda _config: FakeProvider())
+    client = TestClient(app)
+    params = {"project_root": str(project)}
+    created = client.post(
+        "/notebooks/projection", params=params, json={"from_run_id": run_id, "created_by": "ui"}
+    )
+    assert created.status_code == 200, created.text
+    notebook_id = created.json()["notebook_id"]
+    response = client.post(f"/notebooks/{notebook_id}/options/propose", params=params, json={"count": 1})
+    assert response.status_code == 200, response.text
+    packet = packets[0]
+    for capability in ("iv_2sls", "ols"):
+        assert packet["capability_catalog"][capability]["notebook_proposal_adapters"] == ["operation.multi_step"]
+    assert packet["context"]["comparison_policy"]["profile"] == "result-blind-comparison/v1"
+    assert packet["context"]["content"]["diagnostics"] == []
+    assert packet["context"]["content"]["artifact_summaries"] == []
+    assert len(corrections) == 1
+    assert "changes.steps" in corrections[0] and "operation.multi_step" in corrections[0]
+    option = NotebookService(project).store.read_option(notebook_id, "iv_option")
+    assert option.lifecycle_status == "proposed"
+    admitted = option.current_stored_revision.proposal
+    assert admitted.operation_id == "operation.multi_step"
+    assert admitted.target == packet["context"]["typed_operation_contracts"]["operation.multi_step"]["target_exact"]
+    assert list((project / "runs").iterdir()) == [project / "runs" / run_id]
+
+
 def test_real_planner_uses_builtin_artifact_vocabulary_for_native_family(
     tmp_path: Path, monkeypatch
 ) -> None:

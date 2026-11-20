@@ -196,6 +196,7 @@ export function toolStatusLine(content: string, toolName?: string | null): strin
       reason_code?: unknown;
       time_series_summary?: { available?: unknown; reason?: unknown; reason_code?: unknown };
       artifact_evidence?: { available?: unknown; reason?: unknown; reason_code?: unknown };
+      prepared?: unknown;
       requires_confirmation?: unknown;
       proposal?: { proposal_id?: unknown };
       confirmation_reason?: unknown;
@@ -251,6 +252,9 @@ export function toolStatusLine(content: string, toolName?: string | null): strin
     return status === "completed"
       ? `${toolId} ✓ read-only analysis ran without confirmation (recorded)${count}`
       : `${toolId} ✗ read-only analysis ${typeof status === "string" ? status : "failed"}`;
+  }
+  if (toolId === "run_operation" && record.output?.prepared === true) {
+    return `${toolId} ✓ proposal prepared`;
   }
   if (record.output?.executed === false) {
     return `${toolId} ✗ read-only analysis could not run`;

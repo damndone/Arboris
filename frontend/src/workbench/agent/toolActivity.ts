@@ -114,6 +114,15 @@ export function toolStep(statusLine: string, activity?: { target: string | null;
   if (!match) return { title: "Step", state: "done", detail: statusLine, target, seconds };
   const [, toolId, mark, rest] = match;
   if (mark === "✗") return { title: stepTitle(toolId, "failed", target), state: "failed", detail: rest.replace(/^(\w*Error|failed) — /, ""), target, seconds };
+  if (toolId === "run_operation" && rest === "proposal prepared") {
+    return {
+      title: target ? "Prepared a proposal for" : "Prepared a proposal",
+      state: "waiting",
+      detail: "Waiting for the Agent to link it to a plan step",
+      target,
+      seconds,
+    };
+  }
   if (rest.startsWith("proposal ready")) return { title: stepTitle(toolId, "waiting", target), state: "waiting", detail: "Waiting for your confirmation", target, seconds };
   const detail = rest === "ok" ? "" : rest.replace(/^read-only analysis ran without confirmation \(recorded\)( · )?/, "");
   return { title: stepTitle(toolId, "done", target), state: "done", detail, target, seconds };

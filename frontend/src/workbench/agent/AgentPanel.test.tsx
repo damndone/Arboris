@@ -367,6 +367,28 @@ describe("AgentPanel", () => {
     expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent(toolId.replace("inspect_", "").replace(/_/g, " "));
   });
 
+  it("shows a prepared plan proposal as waiting for the Agent to link it", () => {
+    render(<AgentSurfaceContext.Provider value={value({ messages: [
+      agentMessageFixture({ entry_id: "u1", role: "user", content: "Plan an IV estimate." }),
+      agentMessageFixture({
+        entry_id: "t1", role: "tool", name: "run_operation",
+        activity: { target: "Estimate iv_2sls", seconds: null },
+        content: JSON.stringify({ ok: true, output: {
+          prepared: true,
+          proposal_ref: { proposal_id: "prepared-iv", revision: 1, fingerprint: "fingerprint" },
+          operation_ids: ["model.genesis"],
+          guidance: "Bind proposal_ref to a plan step with update_plan. This request has not executed.",
+        } }),
+      }),
+    ] })}><AgentPanel runId="run-a" projectRoot="/proj" /></AgentSurfaceContext.Provider>);
+
+    const receipt = screen.getByTestId("agent-message-tool");
+    expect(receipt).toHaveTextContent("Prepared a proposal for Estimate iv_2sls");
+    expect(receipt).toHaveTextContent("Waiting for the Agent to link it to a plan step");
+    expect(receipt).not.toHaveTextContent(/✓|Ran|Waiting for your confirmation/);
+    expect(screen.queryByRole("button", { name: /Confirm proposal/ })).not.toBeInTheDocument();
+  });
+
   it("keeps a previous turn's terminal failure visible after a follow-up is recorded", () => {
     render(<AgentSurfaceContext.Provider value={value({ messages: [
       agentMessageFixture({ entry_id: "u1", role: "user", content: "First task" }),
