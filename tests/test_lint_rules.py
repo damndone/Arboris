@@ -203,3 +203,13 @@ def test_new_performance_project_roots_must_use_the_retention_owner(tmp_path):
     ]
     assert all("perf_evidence.create_active_project" in item.message
                and "perf_evidence.finalize_active" in item.message for item in violations)
+
+
+def test_release_loop_evidence_rejects_unmeasured_success():
+    pending = {stage: {"status": "pending", "reason": "awaiting measurement"}
+               for stage in ("recovery", "replay", "agent", "resources", "coordination")}
+    assert list(lint_rules.loop_evidence_errors(pending)) == []
+    for stage in pending:
+        incomplete = {**pending, stage: {"status": "verified", "evidence": "report"}}
+        assert list(lint_rules.loop_evidence_errors(incomplete)) == [
+            f"{stage}: claim does not satisfy the release objective"]

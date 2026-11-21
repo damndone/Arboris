@@ -464,7 +464,63 @@ def agents_md_is_pinned(root: Path) -> Iterator[Violation]:
                         "and an update to the pinned hash")
 
 
+_LOOP_EVIDENCE = "docs/superpowers/evaluations/2026-11-21-v1.9.2-integration-loop.json"
+
+
+def loop_evidence_errors(data: dict) -> Iterator[str]:
+    """A pending result stays pending until its stage-specific evidence is available."""
+    for stage in ("recovery", "replay", "agent", "resources", "coordination"):
+        row = data.get(stage)
+        if not isinstance(row, dict):
+            yield f"{stage}: missing evidence or pending reason"
+            continue
+        if row.get("status") == "pending" and row.get("reason"):
+            continue
+        if row.get("status") != "verified" or not row.get("evidence"):
+            yield f"{stage}: expected verified evidence or an explicit pending reason"
+            continue
+        try:
+            if stage == "recovery":
+                valid = (set(row["interruptions"]) == {"before_send", "after_send", "after_receipt"}
+                         and row["duplicate_completed_requests"] == 0 and row["unknown_accounted"]
+                         and row["unknown_stops_admission"])
+            elif stage == "replay":
+                valid = (bool(row["replay_command"] and row["first_divergence"] and row["state_digest"])
+                         and row["seconds_to_reproduce"] >= 0 and row["real_calls_for_fix"] >= 0)
+            elif stage == "agent":
+                valid = (row["measurement"] == "paired_live" and row["ask_positions"] == 5
+                         and row["median_preplan_requests"] <= 2 and row["early_completions"] == 0
+                         and row["approval_errors"] == 0 and row["accuracy_delta"] >= 0
+                         and all(key in row for key in ("paired_requests", "paired_elapsed_seconds")))
+            elif stage == "resources":
+                valid = (row["baseline_samples"] >= 5 and row["alternating_pairs"] >= 5
+                         and 0 <= row["noise_ratio"] < 0.05
+                         and all(0 <= row[key] <= 1.05 for key in ("elapsed_ratio", "rss_ratio", "run_bytes_ratio"))
+                         and all(key in row for key in ("allocation_peak", "written_bytes", "bootstrap_ci",
+                                                        "engine", "build", "input_sha256", "swap", "quiet_host"))
+                         and row["quiet_host"] and row["undecided_reruns"] >= 0)
+            else:
+                valid = all(row.get(key) for key in ("owner", "next_check", "affected_tasks", "authorization"))
+                valid = valid and all(row[key] >= 0 for key in ("code_wait_s", "host_wait_s", "decision_wait_s"))
+        except (KeyError, TypeError, ValueError):
+            valid = False
+        if not valid:
+            yield f"{stage}: claim does not satisfy the release objective"
+
+
+def loop_evidence_is_supported(root: Path) -> Iterator[Violation]:
+    try:
+        record = json.loads((root / _LOOP_EVIDENCE).read_text(encoding="utf-8"))
+        errors = list(loop_evidence_errors(record)) if isinstance(record, dict) else ["expected an object"]
+    except (OSError, ValueError) as exc:
+        errors = [str(exc)]
+    for error in errors:
+        yield Violation("v192-loop-evidence", _LOOP_EVIDENCE, 1, error)
+
+
 RULES: tuple[Rule, ...] = (
+    Rule("v192-loop-evidence", "v1.9.2 user-approved recovery, replay, latency, measurement and coordination objectives",
+         loop_evidence_is_supported),
     Rule("ols-fit-through-omission",
          "QRData 355 (6af0a0da round): a constant column was reported as an effect of 0.00 with standard error 0",
          ols_fits_go_through_the_omission_path),

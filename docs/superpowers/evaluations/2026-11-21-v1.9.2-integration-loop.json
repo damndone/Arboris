@@ -1,0 +1,22 @@
+{
+  "recovery": {
+    "status": "pending",
+    "reason": "36 admissions, three missing receipts; offline interruption drills pending."
+  },
+  "replay": {
+    "status": "pending",
+    "reason": "Automatic first-divergence replay and per-failure cost accounting pending."
+  },
+  "agent": {
+    "status": "pending",
+    "reason": "Fixed tapes are available; a paired live five-position result is pending."
+  },
+  "resources": {
+    "status": "pending",
+    "reason": "Quiet profiling is available; the acceptance A/B allocation and write campaign is pending."
+  },
+  "coordination": {
+    "status": "pending",
+    "reason": "DID correction in review; full-suite result and measured wait breakdown pending."
+  }
+}
