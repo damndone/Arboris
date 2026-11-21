@@ -1,0 +1,196 @@
+"""Method advice from the current source's bounded, server-verified metadata."""
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+
+from ..canonical import sha256_canonical
+from .methods import candidate
+
+_OUTCOME_FAMILIES = {"continuous": ("ols",), "binary": ("logit", "probit"),
+                     "count": ("poisson", "negative_binomial"), "ordinal": ("ordinal_logit",),
+                     "nominal": ("multinomial_logit",)}
+# Compare method families while keeping the exact selected kernel/variant in the ledger.
+_FAMILY_GROUPS = {"glm:binomial": "logit", "glm:poisson": "poisson", "glm:negative_binomial": "negative_binomial",
+                  "ols_robust": "ols", "ols_clustered": "ols", "ols_hac": "ols"}
+_SOURCE = ("run_id", "node_ref", "artifact_id", "sha256")
+_TIMING_ROLES = {"common": ("did_treat_col", "did_post_col"), "staggered": ("did_cohort_col",),
+                 "switching": ("did_status_col",)}
+_TIMING_FAMILIES = {"common": ("did",), "staggered": ("cs_did", "sa_did"), "switching": ("dcdh",)}
+
+
+def _mapping(value):
+    return value if isinstance(value, Mapping) else {}
+
+
+def _text(value, limit=120):
+    return isinstance(value, str) and bool(value.strip()) and value.isprintable() and len(value.encode("utf-8")) <= limit
+
+
+def _source(facts):
+    raw = _mapping(facts.get("source"))
+    if all(_text(raw.get(key)) for key in _SOURCE) and re.fullmatch(r"[0-9a-f]{64}", raw["sha256"]):
+        return {key: raw[key] for key in _SOURCE}
+    return {}
+
+
+def _usable_column(column):
+    return (column is not None and column.get("missing_rate") != 1
+            and (column.get("unique_count") is None or
+                 type(column["unique_count"]) is int and column["unique_count"] >= 2))
+
+
+def _distinct(columns, names):
+    return all(_text(name) and _usable_column(columns.get(name)) for name in names) and len(set(names)) == len(names)
+
+
+def _is_indicator(column):
+    return column and column.get("unique_count") == 2
+
+
+def _design_families(design, columns, outcome, panel, basis, confirm):
+    """A declared but incomplete study design needs clarification before a primary fit."""
+    families = []
+    designs = 0
+    measurement = design.get("outcome_type")
+    linear_response = measurement in ("continuous", "binary", "count")
+    timing = design.get("treatment_timing")
+    if timing is not None or any(key in design for roles in _TIMING_ROLES.values() for key in roles):
+        designs += 1
+        keys = _TIMING_ROLES.get(timing) if isinstance(timing, str) else None
+        names = [design.get(key) for key in keys] if keys else []
+        if (linear_response and names and panel and _distinct(columns, [outcome, *panel, *names])
+                and (timing == "staggered" or all(_is_indicator(columns[name]) for name in names))):
+            families.extend(_TIMING_FAMILIES[timing])
+            basis["treatment_timing"] = timing
+            basis.update(zip(keys, names))
+        else:
+            confirm.append("Verify panel keys, outcome coding, treatment timing and eligibility of comparison units.")
+    if "iv_endog" in design or "iv_instruments" in design:
+        designs += 1
+        endog, instruments = design.get("iv_endog"), design.get("iv_instruments")
+        if (linear_response and isinstance(endog, (list, tuple)) and isinstance(instruments, (list, tuple))
+                and 0 < len(endog) <= len(instruments) <= len(columns)
+                and _distinct(columns, [outcome, *endog, *instruments])):
+            families.append("iv_2sls")
+            basis["iv_endog"], basis["iv_instruments"] = list(endog), list(instruments)
+        else:
+            confirm.append("Verify a numeric estimand, distinct endogenous regressors and enough excluded instruments.")
+    if "event_col" in design or "duration_col" in design:
+        designs += 1
+        event = design.get("event_col")
+        if (measurement in ("continuous", "count") and design.get("duration_col") == outcome
+                and _distinct(columns, [outcome, event]) and _is_indicator(columns[event])):
+            families.append("survival_cox")
+            basis.update(duration_col=outcome, event_col=event)
+        else:
+            confirm.append("Bind the requested elapsed duration and a separate binary censoring/event indicator.")
+    if "subject_id" in design or "group" in design:
+        designs += 1
+        subject, time, group = design.get("subject_id"), design.get("time_col"), design.get("group")
+        if (measurement == "continuous" and panel == (subject, time)
+                and _distinct(columns, [outcome, subject, time, group])):
+            families.append("linear_mixed_effects")
+            basis.update(subject_id=subject, time_col=time, group=group)
+        else:
+            confirm.append("Confirm distinct subject, visit and study-group roles for the continuous repeated outcome.")
+    if designs > 1:
+        confirm.append("Several study designs are declared. Choose the estimand and justify which design answers it.")
+    if families and linear_response and measurement != "continuous" and (timing or "iv_endog" in design):
+        confirm.append("Confirm the additive mean-effect scale for this non-continuous outcome.")
+    return designs > 0, families
+
+
+def advise_design(facts: Mapping) -> dict:
+    """Project an already admitted facts packet. No raw data or model results are accessed."""
+    facts = _mapping(facts)
+    dataset = _mapping(facts.get("dataset"))
+    design = _mapping(facts.get("design"))
+    source = _source(facts)
+    model = _mapping(facts.get("model"))
+    outcome = model.get("outcome")
+    items = dataset.get("columns")
+    columns = {}
+    if isinstance(items, (list, tuple)):
+        columns = {item["name"]: item for item in items if isinstance(item, Mapping) and _text(item.get("name"))}
+    confirm = []
+    basis = {}
+    result = {"schema": "workbench.design_advisor.v1", "source": source,
+              "outcome": outcome if _text(outcome) and outcome in columns else None,
+              "basis": basis, "candidates": [], "needs_confirmation": confirm}
+    if not source:
+        confirm.append("Bind the analysis to a registered data source.")
+        return result
+    if (not result["outcome"] or not _usable_column(columns.get(outcome))
+            or type(dataset.get("row_count")) is not int or dataset["row_count"] < 2):
+        confirm.append("Identify a measured outcome with usable variation in the selected source.")
+        return result
+    measurement = design.get("outcome_type")
+    if (design.get("outcome_column", outcome) != outcome or
+            measurement == "binary" and not _is_indicator(columns[outcome])):
+        confirm.append("Reconcile the outcome measurement with the selected column and its observed levels.")
+        return result
+    cluster = design.get("cluster_col")
+    clustered = _text(cluster) and cluster != outcome and _usable_column(columns.get(cluster))
+    if cluster is not None and not clustered:
+        confirm.append("Verify the cluster identifier and the independent units of the design.")
+    hints = design.get("candidate_instruments")
+    if (isinstance(hints, (tuple, list)) and any(_text(name) and name in columns for name in hints)
+            and "iv_instruments" not in design):
+        confirm.append("Confirm the proposed instrument roles and substantive exclusion restriction.")
+    kind = design.get("kind")
+    pair = _mapping(facts.get("panel"))
+    panel = (pair.get("entity_col"), pair.get("time_col"))
+    if kind not in ("panel", None) or not _distinct(columns, [outcome, *panel]):
+        panel = ()
+    if kind in ("panel", "time_series", "cross_section", "repeated_cross_section", "unknown_mixed"):
+        basis["kind"] = kind
+    if isinstance(measurement, str) and measurement in _OUTCOME_FAMILIES:
+        basis["outcome_type"] = measurement
+    if panel:
+        basis["entity_col"], basis["time_col"] = panel
+    if clustered:
+        basis["cluster_col"] = cluster
+    specified, families = _design_families(design, columns, outcome, panel, basis, confirm)
+    if not specified:
+        if kind == "unknown_mixed" or kind == "panel" and not panel:
+            confirm.append("Verify repeated units and unique unit-period keys before choosing a design.")
+        elif kind == "time_series":
+            if _distinct(columns, [outcome, design.get("time_col")]) and measurement == "continuous":
+                basis["time_col"] = design["time_col"]
+                families = ["time_series.ets", "time_series.arma_garch"]
+                confirm.append("Distinguish a mean forecast from conditional volatility or a time-indexed regression.")
+            else:
+                confirm.append("Verify the ordered time axis and outcome measurement.")
+        elif isinstance(measurement, str) and measurement in _OUTCOME_FAMILIES:
+            families = ["panel_ols"] if panel and measurement == "continuous" else list(_OUTCOME_FAMILIES[measurement])
+            if kind == "repeated_cross_section":
+                confirm.append("Distinguish changing sample composition across periods from a within-unit estimand.")
+            if panel and measurement != "continuous":
+                confirm.append("Select the marginal or unit-specific estimand and account for repeated outcomes.")
+        else:
+            confirm.append("Confirm the outcome measurement level; the seed model does not establish it.")
+    result["candidates"] = [candidate(family, clustered=clustered) for family in families]
+    return result
+
+
+def assess_method_choice(advice: Mapping, family: str, *, reason: str | None = None) -> dict:
+    """Bind the actual requested family and model's reason to server-generated advice for the ledger."""
+    if (advice.get("schema") != "workbench.design_advisor.v1" or not _source(advice)
+            or not _text(family) or not re.fullmatch(r"[a-z][a-z0-9_.:]*", family) or family == "auto"):
+        raise ValueError("A method choice must name the selected family and its source-bound advice.")
+    if reason is not None and (not isinstance(reason, str) or len(reason) > 1000 or
+                               any(not c.isprintable() and c not in "\n\r\t" for c in reason)):
+        raise ValueError("Give a method choice reason of at most 1000 characters.")
+    names = [item["family"] for item in advice["candidates"]]
+    if not names:
+        status = "no_recommendation"
+    elif _FAMILY_GROUPS.get(family, family) in names:
+        status = "recommended"
+    else:
+        status = "override"
+    if status == "override" and not (reason and reason.strip()):
+        raise ValueError("Explain why the selected model family answers the question better than the design candidates.")
+    return {"advice_schema": advice["schema"], "source": _source(advice), "outcome": advice["outcome"],
+            "advice_sha256": sha256_canonical(advice),
+            "candidate_families": names, "family": family, "status": status, "reason": reason.strip() if reason else None}
