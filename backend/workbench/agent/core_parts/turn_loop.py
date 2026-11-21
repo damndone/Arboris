@@ -318,7 +318,8 @@ class TurnLoopMixin:
             })
             return await self._run_turn(None, append_user=False, tool_context=tool_context)
 
-        content = "".join(chunks)
+        model_text = "".join(chunks)
+        content = model_text
         if error == "provider_output_limit":
             note = provider_failure_message(detect_language(getattr(self, '_user_text', None)), error)
             content = f"{content}\n\n{note}" if content.strip() else note
@@ -389,6 +390,8 @@ class TurnLoopMixin:
             payload["reasoning_source"] = dict(reasoning.reasoning_source or {})
         if error is not None:
             payload["error"] = error
+        if (finish_reason == "stop" and not tool_calls) or finish_reason in {"error", "aborted"}:
+            self._prepare_completion_candidate(payload, model_text=model_text)
         from ..research_review import needed as review_needed
         if review_needed(self, payload):
             payload["review_pending"] = True
