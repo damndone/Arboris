@@ -226,6 +226,52 @@ function mount() {
 }
 
 describe("AgentSurfaceProvider", () => {
+  it("remembers the composer shortcut selection across projects and reopening an older session", async () => {
+    const tree = (projectRoot: string, saved = false) => (
+      <MemoryRouter initialEntries={[saved ? "/?agent_session=saved" : "/"]}>
+        <AgentSurfaceProvider projectRoot={projectRoot} runId="run-a"><AgentColumnComposer /></AgentSurfaceProvider>
+      </MemoryRouter>
+    );
+    const cycle = () => fireEvent.keyDown(screen.getByRole("textbox", { name: "Ask Agent" }), { key: "Tab", shiftKey: true });
+    const mode = () => screen.getByTitle(/^Mode:/).textContent;
+    const view = render(tree("/first"));
+    expect(mode()).toContain("Review");
+    cycle();
+    expect(mode()).toContain("Read-only");
+    cycle();
+    expect(mode()).toContain("Auto");
+    view.rerender(tree("/second"));
+    expect(mode()).toContain("Review");
+    cycle();
+    expect(mode()).toContain("Read-only");
+    view.rerender(tree("/first"));
+    expect(mode()).toContain("Auto");
+    view.unmount();
+    mocks.getAgentSession.mockResolvedValue({ ...session("saved"), execution_mode: "ask" });
+    render(tree("/first", true));
+    await waitFor(() => expect(mocks.getAgentSession).toHaveBeenCalledWith("/first", "saved"));
+    expect(mode()).toContain("Auto");
+    expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
+    expect(mocks.approveAgentPlan).not.toHaveBeenCalled();
+  });
+
+  it.each(["graph", "terminal", "compact"] as const)("switches the %s composer's mode without sending a turn", async variant => {
+    await act(async () => {
+      render(<MemoryRouter><AgentSurfaceProvider projectRoot="/proj" runId="run-a">
+        <AgentComposer variant={variant} />
+      </AgentSurfaceProvider></MemoryRouter>);
+    });
+    const prompt = screen.getByRole("textbox", { name: "Ask Agent" });
+    const mode = screen.getByRole("combobox", { name: "Agent execution mode" });
+    fireEvent.keyDown(prompt, { key: "Tab" });
+    expect(mode).toHaveValue("ask");
+    fireEvent.keyDown(prompt, { key: "Tab", shiftKey: true });
+    expect(mode).toHaveValue("auto");
+    fireEvent.keyDown(prompt, { key: "Tab", shiftKey: true });
+    expect(mode).toHaveValue("ask");
+    expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
+  });
+
   it("opens a project using saved model metadata without querying the provider's catalog", async () => {
     await act(async () => { mount(); });
     expect(mocks.fetchLlmConfig).toHaveBeenCalled();

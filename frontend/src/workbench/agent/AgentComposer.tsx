@@ -1,11 +1,19 @@
 import { AgentRunControls, agentTurnActive } from "./AgentRunControls";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useAgentSurfaceOptional } from "./AgentSurfaceContext";
+import { applyMode } from "../../workspace/agent/AgentModeMenu";
 import { AgentCapabilityPopover } from "./AgentCapabilityPopover";
 import { ContextUsageRing } from "./ContextUsageRing";
 import { useAgentSlashCommands } from "./useAgentSlashCommands";
 import { activeToolActivityLabel, observableActivity } from "./toolActivity";
 import "./agent.css";
+
+function handleModeShortcut(event: KeyboardEvent<HTMLTextAreaElement>, agent: NonNullable<ReturnType<typeof useAgentSurfaceOptional>>) {
+  if (event.key !== "Tab" || !event.shiftKey || event.altKey || event.ctrlKey || event.metaKey
+    || event.nativeEvent.isComposing || !agent.setExecutionMode || agentTurnActive(agent)) return;
+  event.preventDefault();
+  applyMode(agent, agent.executionMode === "auto" ? "review" : "auto");
+}
 
 export function AgentComposer({
   showScope = true,
@@ -125,6 +133,7 @@ function CompactAgentComposer({
             placeholder="Ask about the current analysis"
             onChange={(event) => agent.setPrompt(event.target.value)}
             onKeyDown={(event) => {
+              handleModeShortcut(event, agent);
               if (event.key === "Escape" && agentTurnActive(agent) && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 void agent.abortTurn();
@@ -265,6 +274,7 @@ function AgentComposerContent({
           placeholder="Ask about the current analysis or request a typed change and rerun"
           onChange={(event) => setPrompt(event.target.value)}
           onKeyDown={(event) => {
+            handleModeShortcut(event, agent);
             if (event.key === "Escape" && agentTurnActive(agent) && !event.nativeEvent.isComposing) {
               event.preventDefault();
               void abortTurn();

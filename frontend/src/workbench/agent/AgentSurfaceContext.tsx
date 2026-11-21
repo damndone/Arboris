@@ -12,6 +12,7 @@ import { useWorkbench } from "../WorkbenchStateProvider";
 import { useAgentNavigationOptional } from "./agentNavigation";
 import { approveAgentPlan, getAgentPlan, getAgentPlanPreflight, getAgentPlanVerification, patchAgentPlan, getAgentTurnState, continueAgentTurn, resumeAgentTurn, queueAgentTurnMessage, abortAgentTurn, createAgentSession, createAgentForkProposal, confirmAgentProposal, declineAgentProposal, fallbackProjectContext, getAgentEvents, getAgentCapabilities, getAgentOperationProjection, agentAttachmentUrl, getAgentSession, uploadAgentAttachment, getAgentSessionProjection, forkAgentSession, pinAgentChapter, reconcileAgentOperation, rewindAgentSession, compactAgentSession, unpinAgentChapter, reviseAgentProposal, sendAgentTurn } from "./agentApi";
 import type { AgentPlan, AgentPlanPatch, AgentPlanVersion, AgentPlanPreflight, AgentPlanVerification, AgentDurableTurn, AgentChapter, AgentSession, AgentContextPacket, AgentCapabilityCatalog, AgentEvent, AgentHierarchyNode, AgentMessage, AgentModelOption, AgentModelSettings, AgentNavigationRef, AgentProposal, AgentRole } from "./agentTypes";
+import { useProjectAgentMode } from "./useProjectAgentMode";
 import { groupPendingProposals } from "./proposalGroups";
 import { updateActiveToolCalls, type ActiveToolCall } from "./toolActivity";
 import { TERMINAL_OPERATION_STATUSES, type AgentOperationStatus, toOperationStatus, boundedGlobalProjectContext, readConversation, writeConversation } from "./agentSurfaceHelpers";
@@ -154,17 +155,7 @@ export function AgentSurfaceProvider({
       // Storage may be unavailable; the draft still lives for this page.
     }
   }, [draftKey]);
-  const [{executionMode, executionPolicy}, setExecutionSettings] = useState<{
-    executionMode: "ask" | "auto"; executionPolicy: "auto_read_only" | "proposal_only";
-  }>({executionMode: "ask", executionPolicy: "proposal_only"});
-  const setExecutionMode = useCallback((mode: "ask" | "auto") => {
-    setExecutionSettings(current => ({executionMode: mode,
-      executionPolicy: mode === "auto" ? "auto_read_only" : current.executionPolicy}));
-  }, []);
-  const setExecutionPolicy = useCallback((policy: "auto_read_only" | "proposal_only") => {
-    setExecutionSettings(current => ({executionPolicy: policy,
-      executionMode: policy === "proposal_only" ? "ask" : current.executionMode}));
-  }, []);
+  const { executionMode, executionPolicy, setExecutionMode, setExecutionPolicy, setSessionMode } = useProjectAgentMode(projectRoot);
   const [planViewRequest, setPlanViewRequest] = useState(0);
   const showPlan = useCallback(() => setPlanViewRequest(request => request + 1), []);
   const [plan, setPlan] = useState<AgentPlan|null>(null);
@@ -385,7 +376,7 @@ export function AgentSurfaceProvider({
     currentSessionRef.current = null;
     planReadRevisionRef.current += 1;turnReadRevisionRef.current += 1;
     setSessionId(null);
-    setExecutionMode("ask");latestPlanRef.current=null;setPlan(null);setPlanVersions([]);setPlanError(null);setPlanBusy(false);
+    setSessionMode("ask");latestPlanRef.current=null;setPlan(null);setPlanVersions([]);setPlanError(null);setPlanBusy(false);
     setPlanVerification(null);setPlanVerificationBusy(false);setPlanVerificationError(null);
     setDurableTurns([]);setQueueMessageNotice(null);setQueueMessageBusy(false);
     setMessages([]);
@@ -423,7 +414,7 @@ export function AgentSurfaceProvider({
         setChapters(session.chapters ?? []);
         setProposals(session.proposals ?? []);
         setSessionStatus(session.status ?? "idle");
-        setExecutionMode(session.execution_mode ?? "ask");
+        setSessionMode(session.execution_mode ?? "ask");
         await refreshNavigation(session.session_id, sessionScope);
         if (linkedOperationId) {
           try {
@@ -717,7 +708,7 @@ export function AgentSurfaceProvider({
       if (activeScopeRef.current !== scope || currentSessionRef.current !== sessionId || controller.signal.aborted) return;
       setMessages(result.session.messages);setServerContext(result.session.context ?? null);
       setChapters(result.session.chapters ?? []);setProposals(result.session.proposals ?? []);setSessionStatus(result.status ?? "idle");
-      if (result.session.execution_mode) setExecutionMode(result.session.execution_mode);
+      if (result.session.execution_mode) setSessionMode(result.session.execution_mode);
       await refreshNavigation(sessionId,scope);await replayEvents(sessionId,eventCursorRef.current,scope);
     } catch(reason) {
       if (activeScopeRef.current === scope && currentSessionRef.current === sessionId) setError(controller.signal.aborted ? null : reason instanceof Error ? reason.message : "Could not continue turn.");
@@ -1106,7 +1097,7 @@ export function AgentSurfaceProvider({
     setChapters(session.chapters ?? []);
     setProposals(session.proposals ?? []);
     setSessionStatus(session.status ?? "idle");
-    setExecutionMode(session.execution_mode ?? "ask");
+    setSessionMode(session.execution_mode ?? "ask");
   }, []);
   const historyAction = useCallback(async (run: () => Promise<void>, failure: string) => {
     if (isSubmitting) return;
