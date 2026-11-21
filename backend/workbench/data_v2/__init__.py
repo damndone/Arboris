@@ -1,0 +1,118 @@
+"""Typed, projected buffers for estimators reading a registered source."""
+from __future__ import annotations
+
+import io
+from dataclasses import dataclass
+from pathlib import Path
+from types import MappingProxyType
+from typing import Mapping, Sequence
+
+import numpy as np
+import pandas as pd
+
+from . import bitmaps
+from ..services.completion_products import sample_metadata
+from ..tabular_io import read_table
+from ..user_missing import code_mask, normalize_user_missing
+
+
+def _readonly(array):
+    contiguous = np.ascontiguousarray(array).view()
+    contiguous.flags.writeable = False
+    return contiguous
+
+
+@dataclass(frozen=True)
+class Column:
+    logical_type: str
+    values: np.ndarray
+    validity: np.ndarray  # packed least-significant bit first, one bit per source row
+    levels: tuple | None
+    ordered: bool
+    value_labels: Mapping[str, str]
+
+
+@dataclass(frozen=True)
+class RegisteredColumns:
+    artifact_id: str
+    source_sha256: str
+    row_count: int
+    columns: Mapping[str, Column]
+
+    def sample(self, names: Sequence[str]):
+        """Select original positions using only required estimation columns."""
+        if not names:
+            raise ValueError("sample requires at least one column")
+        valid = self.columns[names[0]].validity.copy()
+        for name in names[1:]:
+            valid &= self.columns[name].validity
+        positions = bitmaps.positions(valid, self.row_count)
+        return _readonly(positions), sample_metadata(positions, self.row_count)
+
+
+def _column(series, missing_codes, value_labels):
+    valid = series.notna()
+    if missing_codes:
+        valid &= ~code_mask(series, missing_codes)
+    dtype = series.dtype
+    levels = None
+    if isinstance(dtype, pd.CategoricalDtype):
+        values = series.cat.codes.to_numpy()
+        levels = tuple(series.cat.categories)
+    elif pd.api.types.is_numeric_dtype(dtype):
+        target = getattr(dtype, "numpy_dtype", dtype)
+        values = series.to_numpy(dtype=target, na_value=0 if dtype.kind in "biu" else np.nan)
+        if dtype.kind == "f" and np.any(np.isinf(values) & valid.to_numpy()):
+            raise ValueError(f"nonfinite numeric column: {series.name}")
+    elif pd.api.types.is_datetime64_any_dtype(dtype) or pd.api.types.is_timedelta64_dtype(dtype):
+        values = series.array.asi8
+    else:
+        values, unique = pd.factorize(series, sort=False)
+        levels = tuple(unique)
+    validity = bitmaps.pack(valid.to_numpy(dtype=bool))
+    ordered = isinstance(dtype, pd.CategoricalDtype) and dtype.ordered
+    return Column(str(dtype), _readonly(values), _readonly(validity), levels, ordered,
+                  MappingProxyType(dict(value_labels)))
+
+
+def _validate_names(names):
+    if (isinstance(names, str) or not names or not all(isinstance(name, str) for name in names)
+            or len(set(names)) != len(names)):
+        raise ValueError("expected distinct column names")
+
+
+def _from_frame(record, frame, names, labels):
+    if not frame.columns.is_unique:
+        raise ValueError("ambiguous source column names")
+    labels = labels or {}
+    missing = normalize_user_missing(labels.get("user_missing_values", {}))
+    value_labels = labels.get("value_labels", {})
+    columns = {name: _column(frame[name], missing.get(name), value_labels.get(name, {})) for name in names}
+    return RegisteredColumns(record["artifact_id"], record["sha256"], len(frame), MappingProxyType(columns))
+
+
+def columns_from_registered_frame(pinned, artifact_id, frame, names: Sequence[str], *, labels=None):
+    """Borrow columns of the trusted import frame, in original source row order.
+
+    The importing caller owns the frame and keeps its values unchanged while
+    the estimator borrows the buffers. Registration identifies the source file.
+    """
+    _validate_names(names)
+    record = pinned.lmm_source_record(artifact_id=artifact_id)
+    if record is None:
+        raise ValueError("unknown registered source")
+    return _from_frame(record, frame, names, labels)
+
+
+def read_registered_columns(pinned, artifact_id: str, names: Sequence[str], *, labels=None):
+    """Use the pinned reader's single verified snapshot, projecting declared columns."""
+    _validate_names(names)
+    snapshot = pinned.read_lmm_analysis_source(artifact_id=artifact_id)
+    if snapshot is None:
+        raise ValueError("unknown registered source")
+    record, raw = snapshot
+    suffix = Path(record["path"]).suffix.lower()
+    if suffix not in {".csv", ".parquet", ".pq", ".dta", ".sav", ".zsav"}:
+        raise ValueError("unsupported registered source format")
+    frame = read_table(io.BytesIO(raw), suffix=suffix, usecols=list(names))
+    return _from_frame(record, frame, names, labels)

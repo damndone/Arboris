@@ -330,7 +330,9 @@ def prepare_export(
     Preparation can then replace its columns and names in place.
     """
 
-    if fmt not in EXPORT_FORMATS:
+    # Registered internal snapshots can be written as Parquet. Public export
+    # options continue to use the formats supported by the HTTP contract.
+    if fmt not in (*EXPORT_FORMATS, "parquet"):
         raise StatisticalFileError(f"unsupported export format: {fmt}")
     if value_label_mode not in VALUE_LABEL_MODES:
         raise StatisticalFileError(f"value_label_mode must be one of {VALUE_LABEL_MODES}")
@@ -372,7 +374,7 @@ def prepare_export(
         mask = code_mask(data[name], codes)
         count = int(mask.sum())
         if missing_code_mode == "keep_codes":
-            where = {"dta": "Stata (declare them with mvdecode)", "csv": "the CSV file", "xlsx": "the Excel file"}.get(
+            where = {"dta": "Stata (declare them with mvdecode)", "csv": "the CSV file", "xlsx": "the Excel file", "parquet": "the Parquet file"}.get(
                 fmt, "SPSS (at most three codes, or one range and one code, can be declared)"
             )
             report.note(
@@ -385,6 +387,7 @@ def prepare_export(
         reason = {
             "dta": "Stata has no user-missing codes",
             "csv": "CSV has no user-missing codes",
+            "parquet": "Parquet has no user-missing codes",
             "xlsx": "Excel has no user-missing codes",
         }.get(fmt, "SPSS allows at most three codes, or one range and one code")
         report.note(column, "user_missing_values", f"{count} value(s) matching {_codes_text(codes)} written as missing: {reason}")
@@ -497,6 +500,8 @@ def write_prepared(prepared: PreparedExport, path: Path) -> ExportReport:
                 _pyreadstat().write_dta(prepared.data, str(tmp), **options)
         elif fmt in {"sav", "zsav"}:
             _pyreadstat().write_sav(prepared.data, str(tmp), compress=(fmt == "zsav"), **options)
+        elif fmt == "parquet":
+            prepared.data.to_parquet(tmp, index=False)
         elif fmt == "csv":
             if not write_csv_natively(prepared.data, tmp):
                 prepared.data.to_csv(tmp, index=False, encoding="utf-8")
