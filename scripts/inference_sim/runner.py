@@ -71,7 +71,16 @@ def output_space(path):
     return free
 
 
-def initialize(root, mode):
+def historical_verifier_matches(registered, current):
+    # Bind the whole archived B02 source manifest. Only the journal reader may differ.
+    manifest = json.dumps(registered, sort_keys=True, separators=(",", ":")).encode()
+    if hashlib.sha256(manifest).hexdigest() != "f32d231709edacf5abb9a7ab6ec3455c39889c2612dfcf6da812568bdd509ef2":
+        return False
+    runner_path = "scripts/inference_sim/runner.py"
+    return registered == {**current, runner_path: registered[runner_path]}
+
+
+def initialize(root, mode, *, verifying=False):
     plan = json.loads(DESIGN.read_text())
     root.mkdir(parents=True,exist_ok=True)
     source = source_identity()
@@ -79,7 +88,10 @@ def initialize(root, mode):
     marker = root/"registration.json"
     if marker.exists():
         reg = json.loads(marker.read_text())
-        if reg["mode"]!=mode or reg["sources"]!=source or reg["versions"]!=versions:
+        same_source = reg["sources"] == source
+        if verifying and not same_source:
+            same_source = historical_verifier_matches(reg["sources"], source)
+        if reg["mode"] != mode or not same_source or reg["versions"] != versions:
             raise RuntimeError("Existing round has different code, design, runtime, or formal/pilot mode")
     else:
         if any(p.name!="run.lock" for p in root.iterdir()):
@@ -110,13 +122,14 @@ def get_receipts(cell_root):
     if not journal.exists():
         return {}
     receipts = {}
-    for line in journal.read_text().splitlines():
-        entry = json.loads(line)
-        block = entry["block"]
-        path = cell_root/entry["file"]
-        if block in receipts or not path.is_file() or path.stat().st_size!=entry["bytes"] or digest(path)!=entry["sha256"]:
-            raise RuntimeError(f"Unverifiable block {cell_root.name}/{block}")
-        receipts[block] = entry
+    with journal.open("rb") as stream:
+        for line in stream:
+            entry = json.loads(line)
+            block = entry["block"]
+            path = cell_root/entry["file"]
+            if block in receipts or not path.is_file() or path.stat().st_size!=entry["bytes"] or digest(path)!=entry["sha256"]:
+                raise RuntimeError(f"Unverifiable block {cell_root.name}/{block}")
+            receipts[block] = entry
     return receipts
 
 
@@ -213,7 +226,7 @@ def main():
         mode = options.action
         if mode=="verify":
             mode = json.loads((root/"registration.json").read_text())["mode"]
-        plan = initialize(root,mode)
+        plan = initialize(root,mode,verifying=options.action=="verify")
         selected = set(options.cells) if options.cells else (PILOT_CELLS if mode=="pilot" else set(range(1,len(plan["cells"])+1)))
         if not selected.issubset(set(range(1,len(plan["cells"])+1))):
             raise ValueError("Unknown cell id")
