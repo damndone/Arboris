@@ -13,6 +13,8 @@ from uuid import uuid4
 import httpx
 
 from .pilot import POSITIONS
+from workbench.jsonl_store import jsonl_lines
+
 from .recovery import RecoveryGuard, RecoveryJournal, file_sha, sha
 
 
@@ -123,11 +125,11 @@ def product_drill(root, api):
             returns[name] = code
             if code:
                 break
-        counts = (root / "mailbox/deliveries.jsonl").read_text().splitlines()
+        counts = jsonl_lines((root / "mailbox/deliveries.jsonl").read_text())
         if all(journal.completed(n) for n in POSITIONS):
             for name in POSITIONS:
                 subprocess.run([*command, "_probe_worker", "--out", str(root), "--position", name], cwd=api.ROOT, check=True)
-        after = (root / "mailbox/deliveries.jsonl").read_text().splitlines()
+        after = jsonl_lines((root / "mailbox/deliveries.jsonl").read_text())
         if after[:len(counts)] != counts:
             raise ValueError("independent receiver ledger changed")
         result = {**journal.summary(), "worker_returns": returns, "interrupted_worker_exit": cut.returncode,

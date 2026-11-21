@@ -8,6 +8,8 @@ from pathlib import Path
 import shlex
 import time
 
+from workbench.jsonl_store import jsonl_lines
+
 from .recovery import canonical, file_sha, sha, tape_rows, valid_receipt
 
 CLI = "scripts/agent_eval_v192_recover.py"
@@ -149,7 +151,7 @@ def load_source(journal, packet):
         prefix = stream.read(source["bytes"])
     if sha(prefix) != source["sha256"]:
         raise ValueError("original chain-session prefix changed")
-    return {"conversation": {"entries": [json.loads(line) for line in prefix.splitlines()]}}, project
+    return {"conversation": {"entries": [json.loads(line) for line in jsonl_lines(prefix)]}}, project
 
 
 def command(journal, failure, output):
