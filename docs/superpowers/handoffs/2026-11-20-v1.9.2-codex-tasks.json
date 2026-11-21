@@ -1810,11 +1810,10 @@
    "test_changes": []
   },
   "B04": {
-   "status": "blocked",
+   "status": "in_progress",
    "commits": [],
-   "notes": "BS 的中文阈值批准单 055b10fe1c47babb707ebf1be1399c86179348ec；逐族表及 300 项对照 d0bbd36c。原定精度、有限样本条件、逐设计例外、数值交叉验证与发表表格门均列明，待用户实际裁定。",
-   "test_changes": [],
-   "blocked_reason": "默认推断策略、具名例外和数值验收阈值待用户批准"
+   "notes": "用户已明确批准 055b10fe 的逐族策略、具名例外与阈值，允许启动 B1–B3。正式 GATE b0e32c2b-de05-473e-8054-378c6012b301。等待 BS 候选集成后依清单验收。",
+   "test_changes": []
   },
   "A14": {
    "status": "in_progress",
