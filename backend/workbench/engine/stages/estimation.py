@@ -263,7 +263,7 @@ class EstimationStage:
         try:
             handler = resolve(resolve_ctx)
             family = model_type if model_type.startswith("glm:") else handler.model_type
-            handler, versions = select_handler(handler, family, requested_engine)
+            handler, versions = select_handler(handler, family, requested_engine, ctx)
             ctx.artifacts["_result_versions"] = versions
             frequency_weight = str(ctx.artifacts.get("_frequency_weight") or "").strip()
             analysis_weight = str(ctx.artifacts.get("_analysis_weight") or "").strip()
