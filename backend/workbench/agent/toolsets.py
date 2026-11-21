@@ -27,6 +27,17 @@ def _run_schema(operation_schema):
         properties = branch["properties"]
         if properties.get("operation_id", {}).get("const") == "operation.multi_step":
             properties["prepare_only"] = prepare
+            changes = properties["changes"]
+            changes.pop("required", None)
+            changes["oneOf"] = [{"required": ["steps"]}, {"required": ["playbook"]}]
+            changes["properties"]["playbook"] = {
+                "type": "object", "required": ["id", "outcome", "predictors"],
+                "properties": {"id": {"const": "binary_response"},
+                               "outcome": {"type": "string", "minLength": 1},
+                               "predictors": {"type": "array", "minItems": 1, "uniqueItems": True,
+                                              "items": {"type": "string", "minLength": 1}}},
+                "additionalProperties": False,
+                "description": "Fit logit and probit, compute average marginal effects, and compose one report."}
     schema["oneOf"].append({"type": "object", "required": ["plan_step_id"],
         "properties": {"plan_step_id": plan_step}, "additionalProperties": False})
     return schema

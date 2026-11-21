@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 from .chains import ChainHeadConflict
 from .context_tools import InspectNodeContextRequest
+from .playbook_chains import expand_workflow_playbook
 from . import plan_binding
 from .operation_requests import OperationRequest
 from .operations import RERUN_OPERATIONS, is_rerun_operation
@@ -56,7 +57,7 @@ class OrchestrationTools:
         arguments: dict[str, Any],
     ) -> dict[str, Any]:
         return _canonicalize_workflow_arguments(
-            arguments, project_root=self.data_operation_project_root
+            expand_workflow_playbook(arguments), project_root=self.data_operation_project_root
         )
 
     def _auto_draft_classes(self, steps):
@@ -446,7 +447,7 @@ class OrchestrationTools:
                         raise ToolVisibleError("Plan preparation needs a project run identifier.")
                 operation_chain = self._operation_chain(session_id, arguments["target"])
                 if plan_only:
-                    arguments = self._bind_plan_workflow_source(arguments, session_id, operation_chain)
+                    arguments = self._bind_plan_workflow_source(expand_workflow_playbook(arguments), session_id, operation_chain)
                 else:
                     arguments = self._canonicalize_proposal_arguments(
                         operation_id, arguments, session_id=session_id, chain_id=operation_chain,
