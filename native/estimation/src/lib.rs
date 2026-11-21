@@ -64,7 +64,31 @@ fn factor(a: &mut [Vec<f64>], rhs: &mut [Vec<f64>]) -> Result<(Vec<usize>, Vec<f
     Ok((order, scales))
 }
 
-fn fit(n: usize, k: usize, z: &[f64], x: &[f64], y: &[f64]) -> Result<Vec<f64>, i32> {
+// R solves in scaled pivot order; restore the units and order of the input.
+fn solve(r: &[Vec<f64>], order: &[usize], scales: &[f64], rhs: &mut [f64]) -> Vec<f64> {
+    let k = order.len();
+    let mut out = vec![0.0; k];
+    for row in (0..k).rev() {
+        let tail = (row + 1..k).map(|col| r[col][row] * rhs[col]).sum::<f64>();
+        rhs[row] = (rhs[row] - tail) / r[row][row];
+        out[order[row]] = rhs[row] / scales[order[row]];
+    }
+    out
+}
+
+struct Moments<'a> {
+    scores: &'a mut [f64],
+    inverse_bread: &'a mut [f64],
+}
+
+fn fit(
+    n: usize,
+    k: usize,
+    z: &[f64],
+    x: &[f64],
+    y: &[f64],
+    moments: Option<Moments<'_>>,
+) -> Result<Vec<f64>, i32> {
     if !y.iter().chain(z).chain(x).all(|a| a.is_finite()) {
         return Err(INVALID);
     }
@@ -72,7 +96,13 @@ fn fit(n: usize, k: usize, z: &[f64], x: &[f64], y: &[f64]) -> Result<Vec<f64>, 
     let q = instruments.len();
     let mut rhs: Vec<_> = x.chunks_exact(n).map(|c| c.to_vec()).collect();
     rhs.push(y.to_vec());
-    factor(&mut instruments, &mut rhs)?;
+    let (z_order, z_scales) = factor(&mut instruments, &mut rhs)?;
+    let first_stages = moments.as_ref().map(|_| {
+        rhs[..k]
+            .iter()
+            .map(|column| solve(&instruments, &z_order, &z_scales, &mut column[..q].to_vec()))
+            .collect::<Vec<_>>()
+    });
     drop(instruments);
     for column in &mut rhs {
         column.truncate(q);
@@ -91,14 +121,35 @@ fn fit(n: usize, k: usize, z: &[f64], x: &[f64], y: &[f64]) -> Result<Vec<f64>, 
         }
     }
     let (order, scales) = factor(design, outcome)?;
-    let projected = &mut outcome[0];
-    let mut beta = vec![0.0; k];
-    for row in (0..k).rev() {
-        let tail = (row + 1..k)
-            .map(|col| design[col][row] * projected[col])
-            .sum::<f64>();
-        projected[row] = (projected[row] - tail) / design[row][row];
-        beta[order[row]] = projected[row] / scales[order[row]];
+    let beta = solve(design, &order, &scales, &mut outcome[0]);
+    if let (Some(out), Some(stages)) = (moments, first_stages) {
+        for i in 0..n {
+            let residual = y[i] - (0..k).map(|j| x[j * n + i] * beta[j]).sum::<f64>();
+            for j in 0..k {
+                let projected = (0..q).map(|l| z[l * n + i] * stages[j][l]).sum::<f64>();
+                out.scores[i * k + j] = projected * residual;
+            }
+        }
+        // Columns of the unpivoted, unscaled R inverse give A^-1 = L L'.
+        out.inverse_bread.fill(0.0);
+        for j in 0..k {
+            let mut unit = vec![0.0; k];
+            unit[j] = 1.0;
+            let col = solve(design, &order, &scales, &mut unit);
+            for a in 0..k {
+                for b in 0..k {
+                    out.inverse_bread[a * k + b] += col[a] * col[b];
+                }
+            }
+        }
+        if !out
+            .scores
+            .iter()
+            .chain(out.inverse_bread.iter())
+            .all(|v| v.is_finite())
+        {
+            return Err(NUMERICAL_ERROR);
+        }
     }
     if beta.iter().all(|b| b.is_finite()) {
         Ok(beta)
@@ -126,6 +177,35 @@ pub unsafe extern "C" fn arboris_estimation_iv(
     z: *const f64,
     out: *mut f64,
 ) -> i32 {
+    arboris_estimation_iv_moments(
+        n,
+        k,
+        q,
+        y,
+        x,
+        z,
+        out,
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+    )
+}
+
+/// # Safety
+/// Inputs and coefficient output follow arboris_estimation_iv. If requested,
+/// scores (n*k) and inverse bread (k*k) must be aligned, disjoint writable
+/// row-major buffers. Both optional pointers must be supplied together.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_estimation_iv_moments(
+    n: usize,
+    k: usize,
+    q: usize,
+    y: *const f64,
+    x: *const f64,
+    z: *const f64,
+    out: *mut f64,
+    scores: *mut f64,
+    inverse_bread: *mut f64,
+) -> i32 {
     let valid_len = |cols| {
         n.checked_mul(cols)
             .filter(|len| *len <= (isize::MAX as usize) / 8)
@@ -136,6 +216,9 @@ pub unsafe extern "C" fn arboris_estimation_iv(
     if k == 0 || q < k || n < q || y.is_null() || x.is_null() || z.is_null() || out.is_null() {
         return INVALID;
     }
+    if scores.is_null() != inverse_bread.is_null() {
+        return INVALID;
+    }
     match std::panic::catch_unwind(|| {
         fit(
             n,
@@ -143,6 +226,14 @@ pub unsafe extern "C" fn arboris_estimation_iv(
             slice::from_raw_parts(z, nz),
             slice::from_raw_parts(x, nx),
             slice::from_raw_parts(y, n),
+            if scores.is_null() {
+                None
+            } else {
+                Some(Moments {
+                    scores: slice::from_raw_parts_mut(scores, nx),
+                    inverse_bread: slice::from_raw_parts_mut(inverse_bread, k * k),
+                })
+            },
         )
     }) {
         Ok(Ok(beta)) => {
