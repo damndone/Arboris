@@ -26,6 +26,7 @@ from typing import Any, Mapping, Sequence
 from . import numeric_grounding
 from .model import ModelAdapter, ModelRequest
 from .session import JsonlSessionRepository, SessionTreeEntry
+from .prefetch_design import PREFETCH_NAMES
 
 # pi's defaults: room for the reply, and the newest part kept word for word.
 RESERVE_TOKENS = 16_384
@@ -305,6 +306,10 @@ def serialize_for_summary(entries: Sequence[SessionTreeEntry]) -> str:
                     text = f"{text[:TOOL_RESULT_CHARS]} [... {len(text) - TOOL_RESULT_CHARS} more characters; inspect again by id]"
                 lines.append(f"[Tool result {payload.get('name') or ''}]: {text}")
         elif entry.entry_type == "custom_message" and payload.get("audience", "model") == "model":
+            if payload.get("name") in PREFETCH_NAMES:
+                # Flattening a guarded profile into prose would lose its column
+                # attribution and prevent the egress policy from filtering it.
+                continue
             lines.append(f"[Workbench]: {payload.get('content')}")
     return "\n".join(lines)
 

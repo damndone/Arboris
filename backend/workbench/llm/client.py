@@ -537,6 +537,9 @@ def _chat_request_payload(
     except EgressPolicyError as exc:
         # A broken policy blocks the call; it never falls back to sending more.
         raise LLMUpstreamError(f"Data-sharing policy is invalid: {exc}") from exc
+    if any(message.get("name") in {"workbench_data_prefetch", "workbench_initial_plan"} for message in guarded):
+        from ..agent.prefetch_design import project_guarded_prefetch
+        guarded = [project_guarded_prefetch(message) for message in guarded]
     if any(message.get("attachment_image") for message in guarded):
         from ..agent.attachments import expand_images
         from ..egress import current_project

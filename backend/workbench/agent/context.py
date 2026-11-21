@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .compaction import SUMMARY_NAME, UNVERIFIED_SUMMARY_NAME, is_standing, latest_compaction, live_start
+from .prefetch_design import PREFETCH_NAMES
 from .session import JsonlSessionRepository, SessionTreeEntry
 
 
@@ -90,6 +91,8 @@ class ContextBuilder:
             elif entry.entry_type == "custom_message":
                 if payload.get("audience", "model") != "model":
                     continue
+                if payload.get("name") in PREFETCH_NAMES and entry.session_id != session_id:
+                    continue  # A fork obtains its own selected-source packet.
                 content = payload.get("content")
                 if isinstance(content, str):
                     # A server message that asks the model to act now (e.g. the

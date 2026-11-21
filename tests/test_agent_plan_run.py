@@ -273,7 +273,13 @@ def test_selected_auto_analysis_gets_facts_and_a_bounded_first_plan(
     with headless_runtime_scope(adapter_factory=lambda _: FirstPlan(), config=_config()):
         first = asyncio.run(run_headless(fixture.project_root, question, session_id="chain-session", **settings))
         if not plan_first:
-            assert not facts_reads and first["plan"] is None
+            if mode == "ask":
+                assert facts_reads == [(fixture.run_id, fixture.run_id)]
+                [note] = [m for m in requests[0].messages if m.get("name") == "workbench_data_prefetch"]
+                assert "training" in note["content"]
+            else:
+                assert not facts_reads
+            assert first["plan"] is None
             assert all("run_operation" in {tool["tool_id"] for tool in request.tools} for request in requests)
             return
         assert first["status"] == "awaiting_plan_approval", first

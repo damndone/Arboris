@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from contextlib import aclosing
 from typing import Any
 from uuid import uuid4
 
 from .. import method_check, numeric_grounding
 from ..model import LLMRequestBudgetExceeded, ModelRequest, ModelStreamEvent
+from ..prefetch_design import PREFETCH_NAMES, correction_evidence
 from ..request_details import DETAIL_TOOL, request_messages, requested_details
 from ..phases import PhaseStep
 from ..turn_messages import detect_language, interrupted_reply_note, provider_failure_message
@@ -85,9 +87,21 @@ class TurnLoopMixin:
                 )
 
         active_phase = self._core_phase
-        initial_plan_tool = self._initial_plan_tool(command_id, text) if active_phase is None else None
-        detail_view = (active_phase is None and initial_plan_tool is None
-                       and any(tool.get("tool_id") == DETAIL_TOOL for tool in self.tools))
+        available = {tool.get("tool_id") for tool in self.tools}
+        can_read_prefetch = {"inspect_data_schema", "inspect_node_context"} <= available
+        initial_plan_tool = self._initial_plan_tool(command_id, text) if active_phase is None and can_read_prefetch else None
+        prefetch = getattr(self, "first_turn_prefetch", None)
+        if (prefetch is not None and active_phase is None and initial_plan_tool is None and append_user
+                and text and self._steps_used == 0 and can_read_prefetch):
+            content = prefetch(text)
+            if content is not None:
+                source = json.loads(content)["context"]["observations"]["source"]
+                self.repository.append_once(self.session_id, "custom_message", {
+                    "message_type": "agent_data_prefetch", "audience": "model",
+                    "name": "workbench_data_prefetch", "content": content,
+                    "metadata": {"source_run_id": source["run_id"]},
+                }, key=command_id, stage="first_turn_prefetch")
+        detail_view = active_phase is None and initial_plan_tool is None and DETAIL_TOOL in available
         build_options = {"chronological_state": True} if detail_view else {}
         context = self.context_builder.build(self.session_id, **build_options)
         from ..research_review import requested as review_requested
@@ -141,6 +155,9 @@ class TurnLoopMixin:
             context = project_published_contracts(context, normal_tools)
             self._active_context_fingerprint = context.fingerprint
             normal_messages = context.messages
+        if phase_request is None and not can_read_prefetch:
+            normal_messages = [m for m in normal_messages if m.get("role") != "system"
+                               or m.get("name") not in PREFETCH_NAMES]
         wait_s = self._provider_request_wait_s(phase_request.provider_timeout_s if phase_request is not None else None)
         provider_step = self._steps_used + 1
         request_started = False
@@ -346,9 +363,12 @@ class TurnLoopMixin:
             content = publication(content, completion_result, detect_language(getattr(self, "_user_text", None)),
                                   final=(finish_reason == "stop" and not tool_calls) or finish_reason == "error",
                                   request_text=getattr(self, "_user_text", ""))
+        if finish_reason == "stop" and not tool_calls and content.strip():
+            evidence = correction_evidence(context.messages, project=self.repository.root.parent,
+                                           config=getattr(self.adapter, "config", None), can_read=can_read_prefetch)
         if (finish_reason == "stop" and not tool_calls and content.strip() and self._has_step_left()
                 and self._method_repairs_used(command_id) < method_check.MAX_REPAIRS):
-            unserved = method_check.finding(content, context.messages)
+            unserved = method_check.finding(content, evidence)
             if unserved is not None:
                 return await self._withdraw_for_method(content, unserved, command_id=command_id,
                                                        context=context, tool_context=tool_context)
@@ -356,7 +376,7 @@ class TurnLoopMixin:
         numeric_check_failed = False
         if finish_reason == "stop" and not tool_calls and content.strip():
             try:
-                numeric_findings = numeric_grounding.check(content, context.messages)
+                numeric_findings = numeric_grounding.check(content, evidence)
             except Exception:  # A broken check must not pass numbers as checked.
                 numeric_check_failed = True
                 language = detect_language(getattr(self, "_user_text", None))
