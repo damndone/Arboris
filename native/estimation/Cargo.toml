@@ -1,0 +1,9 @@
+[package]
+name = "arboris-estimation"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "arboris_estimation"
+crate-type = ["cdylib", "rlib"]
