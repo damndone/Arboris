@@ -41,8 +41,7 @@ class RegisteredColumns:
 
     def sample(self, names: Sequence[str]):
         """Select original positions using only required estimation columns."""
-        if not names:
-            raise ValueError("sample requires at least one column")
+        _validate_names(names)
         valid = self.columns[names[0]].validity.copy()
         for name in names[1:]:
             valid &= self.columns[name].validity
@@ -60,6 +59,8 @@ def _column(series, missing_codes, value_labels):
         values = series.cat.codes.to_numpy()
         levels = tuple(series.cat.categories)
     elif pd.api.types.is_numeric_dtype(dtype):
+        if dtype.kind == "c":
+            raise ValueError(f"unsupported complex column: {series.name}")
         target = getattr(dtype, "numpy_dtype", dtype)
         values = series.to_numpy(dtype=target, na_value=0 if dtype.kind in "biu" else np.nan)
         if dtype.kind == "f" and np.any(np.isinf(values) & valid.to_numpy()):

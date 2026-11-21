@@ -107,3 +107,19 @@ def test_declared_labels_preserve_numeric_codes_and_user_missing():
     assert dict(column.value_labels) == labels["value_labels"]["group"]
     np.testing.assert_array_equal(column.values, [7, 2, 96])
     assert column.validity.tobytes() == b"\x03"
+
+
+def test_sample_rejects_untyped_names_and_complex_estimation_columns():
+    from workbench.data_v2 import columns_from_registered_frame
+
+    class Registration:
+        def lmm_source_record(self, *, artifact_id):
+            return {"artifact_id": artifact_id, "sha256": "3" * 64}
+
+    frame = pd.DataFrame({"x": [np.nan], "unsupported": [1 + 2j]})
+    batch = columns_from_registered_frame(Registration(), "raw", frame, ["x"])
+    with pytest.raises(ValueError, match="column names"):
+        batch.sample("x")
+    with pytest.raises(ValueError, match="complex"):
+        columns_from_registered_frame(Registration(), "raw", frame, ["unsupported"])
+    assert batch.sample(["x"])[1]["retained_count"] == 0
