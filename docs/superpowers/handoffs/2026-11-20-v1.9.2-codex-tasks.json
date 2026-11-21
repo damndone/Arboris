@@ -1715,7 +1715,8 @@
   "A01": {
    "status": "in_progress",
    "commits": [
-    "4253b2cf"
+    "4253b2cf",
+    "8a6dcebb"
    ],
    "notes": "已快进集成。55 个 QRData 位置、226 次工具调用和 26 次被拒逐条归因，固定 10 个离线位置共 163 次请求。见 docs/superpowers/evaluations/2026-11-20-v1.9.2-a0-failures.md 与 -a0-replay.json。集成冒烟 16 项通过。A11 新项目全轨迹回放的旧提案引用映射待验证；原始回执完整，正式 log 在 D01 冻结后记。",
    "test_changes": []
@@ -1782,8 +1783,14 @@
   },
   "A02": {
    "status": "in_progress",
-   "commits": [],
-   "notes": "在冻结 v1.9.1 产品及已核身份的免费 NVIDIA 线路实际起了 4 个位置。36 笔准入、33 个 HTTP 200 有 usage（1375211 输入、19779 输出），3 笔无 tape/usage，0/4 位置有终态。可见 HTTP 区间峰值 4，已回执的滚动 60 秒最多 24 笔，0/33 已回执为 429。子代理交接后四个 worker 均退出，K 已用正式守卫封住原轮，未知保留。没有 8 并发准入，后续真实请求等待用户决定。集成树 local/handoff/2026-11-20-v1.9.2-codex/K01/a02-pilot-interruption.json；车道原根 local/agent-eval/v192-a02-four-5d733858a801-20261120，驱动 5d733858 待集成与离线复核。 恢复车道候选 be33e2ce，独立模拟接收端 52 笔，4/4 评分后二次启动新增 0 笔。旧实测轮保留。 用户明确授权 be33e2ce 四位新轮，已由独立 launchd 启动；原轮封存。 新轮已终结，95/95 回执 HTTP 200 并有用量，未知 0；Ask 3/3 评分，Auto 到 15 笔上限停止；四类失败自动离线复现。独立证据 K01/a02-live-independent-audit.json。旧轮的三笔未知独立保留，冻结证据待记。",
+   "commits": [
+    "e8058d34",
+    "db5d79ca",
+    "2ce55da9",
+    "58a63bd4",
+    "cf2e8ee0"
+   ],
+   "notes": "在冻结 v1.9.1 产品及已核身份的免费 NVIDIA 线路实际起了 4 个位置。36 笔准入、33 个 HTTP 200 有 usage（1375211 输入、19779 输出），3 笔无 tape/usage，0/4 位置有终态。可见 HTTP 区间峰值 4，已回执的滚动 60 秒最多 24 笔，0/33 已回执为 429。子代理交接后四个 worker 均退出，K 已用正式守卫封住原轮，未知保留。没有 8 并发准入，后续真实请求等待用户决定。集成树 local/handoff/2026-11-20-v1.9.2-codex/K01/a02-pilot-interruption.json；车道原根 local/agent-eval/v192-a02-four-5d733858a801-20261120，驱动 5d733858 待集成与离线复核。 恢复车道候选 be33e2ce，独立模拟接收端 52 笔，4/4 评分后二次启动新增 0 笔。旧实测轮保留。 用户明确授权 be33e2ce 四位新轮，已由独立 launchd 启动；原轮封存。 新轮已终结，95/95 回执 HTTP 200 并有用量，未知 0；Ask 3/3 评分，Auto 到 15 笔上限停止；四类失败自动离线复现。独立证据 K01/a02-live-independent-audit.json。旧轮的三笔未知独立保留，冻结证据待记。 宿主运行器、自动重放、归档核验和文档已快进合入。95 笔压缩录带经独立复核；压缩节省 18271044 字节。",
    "test_changes": []
   },
   "B02": {
@@ -1851,6 +1858,21 @@
     "92dfd00c"
    ],
    "notes": "二元结果链已合入，集成专项 8 项通过。Auto 贯通、UI 编辑与真实往返目标仍待验收。",
+   "test_changes": []
+  },
+  "A03": {
+   "status": "in_progress",
+   "commits": [
+    "c0faa8c4",
+    "3c553c7e"
+   ],
+   "notes": "已集成 21 个拟选开发题和 55 个外部题的题面及输入摘要，同源宿主隔离探针已实测。带统计依赖的解释器未通过隔离，系统 Python 缺少统计包；尚无真实通用 Agent 基线与预注册目标。",
+   "test_changes": []
+  },
+  "R03": {
+   "status": "in_progress",
+   "commits": [],
+   "notes": "RS 既有数值路径已作 R 对照。用户批准 native/stats_core 标准库实现排序、分位数和秩检验及共享注册，47601386 已登记模块；实际新库、ABI、完整运行路径与性能需验收。",
    "test_changes": []
   }
  }
