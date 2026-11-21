@@ -29,6 +29,7 @@ MODULES = {
     "data_core": ("native-data-core", None, "arboris_data_core", 1),
     "engine": ("native-engine", None, "arboris_engine", 1),
     "estimation": ("native-estimation", None, "arboris_estimation", 1),
+    "inference": ("native-inference", None, "arboris_inference", 1),
     "kendall_counts": ("native-kendall", "kendall_counts.cpp", "_kendall_counts", 4),
     "io_writers": ("native-io", "io_writers.cpp", "_arboris_io", 1),
     "kernels": ("native-kernels", None, "arboris_kernels", 2),
