@@ -397,8 +397,8 @@ _MODEL_PARAMS: dict[str, list[dict]] = {
 }
 
 
-def build_capabilities(*, bootstrap_packs: bool = True) -> dict:
-    """Build the UI capability manifest from registered backend handlers."""
+def build_capabilities(*, bootstrap_packs: bool = True, for_rerun: bool = False) -> dict:
+    """Build model controls for initial runs or for editing an existing model node."""
     # A process can query /capabilities before the first estimation. Future
     # declarations must therefore get the same idempotent pack bootstrap as
     # estimation itself rather than depend on a prior run having imported it.
@@ -469,7 +469,7 @@ def build_capabilities(*, bootstrap_packs: bool = True) -> dict:
     from ..contracts.model.family import MODEL_FAMILY_CONTRACTS
 
     for entry in model_types:
-        if "params" in entry:
+        if for_rerun and "params" in entry:
             entry["params"] = [*entry["params"], {
                 "key": "numerical_engine_version", "kind": "select", "label": "Numerical engine version",
                 "required": False, "options": ["v1", "v2"],
