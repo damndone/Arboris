@@ -1,0 +1,103 @@
+{
+  "round": "v192-a02-recovery-k-20261121",
+  "cases": [
+    {
+      "failure": "tool_other_refusal_9cea8490b29c",
+      "position": "panel_fe.specific.r1",
+      "entry": 53,
+      "tool_result": 5,
+      "operation_id": "model.rerun",
+      "change_fields": [
+        "model_options",
+        "model_type"
+      ],
+      "option_fields": [
+        "cluster",
+        "covariance",
+        "time_effects"
+      ],
+      "precondition_fields": [
+        "active_head_run_id"
+      ],
+      "error": "ToolVisibleError",
+      "arguments_sha256": "8adacc3e86a19d430b0c2ce3447d38a12fbd3a41ee8310450c1aae1c6afc6f69",
+      "receipt_sha256": "4f829ba8b9d705dec11d6eff06f8a025fa076556ad69e2c4140bd2dce61970c4",
+      "cutpoint_file_sha256": "ef9c767db6814eca6d7472a04d10968423f21242479a9706932af79d4549e347"
+    },
+    {
+      "failure": "tool_unexpected_field",
+      "position": "binary_logit.goal.r1",
+      "entry": 61,
+      "tool_result": 6,
+      "operation_id": "model.rerun",
+      "change_fields": [
+        "at",
+        "model_ref",
+        "variables"
+      ],
+      "option_fields": [],
+      "precondition_fields": [
+        "active_head_run_id"
+      ],
+      "error": "invalid_tool_arguments",
+      "arguments_sha256": "b36feae0d05ed073ec3abc4e8a30062d07711cb59c01ddbf8b50deaa3d201a1a",
+      "receipt_sha256": "398b5de2ad6ec8450898a340d792ccd9a52ba6b948fd782f4268cc508dd453d5",
+      "cutpoint_file_sha256": "9400e1c702dda9a3d084271f2e6ec43d3d1c2f097345db73ea9924d821d0cfa5"
+    },
+    {
+      "failure": "tool_other_refusal_ca60e0908d9d",
+      "position": "panel_fe.specific.r1",
+      "entry": 90,
+      "tool_result": 11,
+      "operation_id": "model.rerun",
+      "change_fields": [
+        "covariance",
+        "entity_col"
+      ],
+      "option_fields": [],
+      "precondition_fields": [
+        "active_head_run_id"
+      ],
+      "error": "PlanValidationError",
+      "arguments_sha256": "a716852d7aa109bcb79d337d79498fb6be5f9ce56414eaaec8d2e9354c64b513",
+      "receipt_sha256": "0a40781782c2c5d81e6b12b8d9b3673b2cc7ee1c1dbf32b2bccec725d996c974",
+      "cutpoint_file_sha256": "08ea77ab89ccbe9b5e0e99dabc98a87df218008d0e5eb11b5e69943267249c25"
+    },
+    {
+      "failure": "tool_invalid_tool_arguments",
+      "position": "binary_logit.open.r1",
+      "entry": 108,
+      "tool_result": 13,
+      "operation_id": "postestimation.margins",
+      "change_fields": [
+        "model_ref",
+        "model_run_id",
+        "variables"
+      ],
+      "option_fields": [],
+      "precondition_fields": [
+        "active_head_run_id"
+      ],
+      "error": "invalid_tool_arguments",
+      "arguments_sha256": "bfdbcc17bc9a14dc4cfd126c0acc87611b290c3764a552bb9f2bfdccdb3def25",
+      "receipt_sha256": "6b90e169c71f2ec79faaed076932466b50e8b9eb4044bb5136f049a28495d8ef",
+      "cutpoint_file_sha256": "eb9222ed6ee8dc9987facd3cef77ec8d92840baab327b03a70ba0b0a517550f1"
+    }
+  ],
+  "a01": [
+    {
+      "position": "qrdata.368.r1",
+      "entry": 41,
+      "record_sha256": "0e958426a4f26b0c9899ab06b1778518686be1d278c6685b0fcd3df1dcad02de",
+      "operation_id": "operation.multi_step",
+      "message": "Additional properties are not allowed ('source' was unexpected)"
+    },
+    {
+      "position": "qrdata.380.r1",
+      "entry": 22,
+      "record_sha256": "2993c2f4222b0e9ae17c1b0d4a31aa021e6db59b9f136e634aab5fbf55a36a76",
+      "operation_id": "operation.multi_step",
+      "message": "Additional properties are not allowed ('expected_artifacts' was unexpected)"
+    }
+  ]
+}

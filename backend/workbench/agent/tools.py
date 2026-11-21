@@ -279,7 +279,7 @@ def _format_validation_error(error, *, prefix=()) -> dict[str, Any]:
         **type_details,
     }
     if error.validator == "additionalProperties":
-        formatted.update(_unexpected_field_help(error))
+        formatted.update(_unexpected_field_help(error, prefix))
     if error.validator == "required" and isinstance(error.instance, dict):
         required = error.validator_value
         if isinstance(required, list) and len(required) <= MAX_ALLOWED_PROPERTIES:
@@ -317,6 +317,9 @@ def _misplaced_changes_field_hint(error) -> str | None:
     unexpected = [key for key in error.instance if key not in allowed]
     if not unexpected:
         return None
+    if not step_fields:
+        return ("Read inspect_operation_contract for this operation on the selected target. "
+                "Use its declared change fields and check that the operation answers the request.")
     parts = []
     if "source" in unexpected:
         parts.append("source belongs to one step: changes.steps[i].spec.source = {\"from_step\": ..., "
@@ -334,7 +337,7 @@ def _misplaced_changes_field_hint(error) -> str | None:
     return " ".join(parts)
 
 
-def _unexpected_field_help(error) -> dict[str, Any]:
+def _unexpected_field_help(error, prefix) -> dict[str, Any]:
     """Name the allowed fields and the likely intended one for each unexpected field.
 
     In the v1.9.1 smoke the model wrote ``dependencies`` and ``required_steps``
@@ -349,8 +352,14 @@ def _unexpected_field_help(error) -> dict[str, Any]:
     if not allowed or len(allowed) > MAX_ALLOWED_PROPERTIES:
         return {}
     help_: dict[str, Any] = {"allowed_fields": allowed}
+    if not error.schema.get("patternProperties"):
+        parent = ("arguments", *map(str, prefix), *map(str, error.absolute_path))
+        paths = [".".join((*parent, str(key))) for key in unexpected[:MAX_VALIDATION_ERRORS]]
+        if len(json.dumps(paths)) <= MAX_VALIDATION_MESSAGE_CHARS:
+            help_["unexpected_paths"] = paths
     guesses = {key: match[0] for key in unexpected
-               if (match := difflib.get_close_matches(str(key), allowed, n=1, cutoff=0.6))}
+               if (match := difflib.get_close_matches(str(key), allowed, n=1, cutoff=0.6))
+               and match[0] != "model_type"}  # A spelling guess must never suggest changing the fitted family.
     if guesses:
         help_["did_you_mean"] = guesses
     return help_

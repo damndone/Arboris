@@ -273,6 +273,13 @@ def _precheck_model_options(
                  model_type=model_type if isinstance(model_type, str) and model_type else None)
     except ContractError as exc:
         code = getattr(exc, "code", "MODEL_OPTIONS_REJECTED")
+        if (code == "PANEL_MODEL_OPTIONS_UNKNOWN_FIELD" and "time_effects" in patch
+                and str(exc).endswith("unsupported field(s): time_effects")):
+            raise ToolVisibleError(
+                f"{code}: arguments.changes.model_options.time_effects is unsupported. Read "
+                "inspect_operation_contract for model.rerun on this model. If the requested effect "
+                "cannot be expressed, report that limitation before changing the specification."
+            ) from exc
         if code == "MODEL_OPTIONS_UNSUPPORTED":
             raise ToolVisibleError(
                 "MODEL_OPTIONS_UNSUPPORTED: this family accepts no model_options. For common inputs use the exact "
