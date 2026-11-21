@@ -258,7 +258,7 @@ def _welch_input(values: pd.Series) -> list[Any] | Any:
 
 
 def _mann_whitney_u(
-    frame: pd.DataFrame, outcome: str, group: str, *, prepared: _PreparedGroups | None = None,
+    frame: pd.DataFrame, outcome: str, group: str, *, prepared: _PreparedGroups | None = None, rank_kernel=None,
 ) -> dict[str, Any] | None:
     if prepared is None:
         prepared = _PreparedGroups(frame, outcome, group)
@@ -270,7 +270,10 @@ def _mann_whitney_u(
     left, right = prepared.sample(0), prepared.sample(1)
     if len(left) < 2 or len(right) < 2:
         return None
-    statistic, p_value = stats.mannwhitneyu(left, right, alternative="two-sided")
+    if rank_kernel is None:
+        statistic, p_value = stats.mannwhitneyu(left, right, alternative="two-sided")
+    else:
+        statistic, p_value = rank_kernel([left, right])
     median_left = float(left.median())
     median_right = float(right.median())
     return {
@@ -323,7 +326,7 @@ def _anova(
 
 
 def _kruskal_wallis(
-    frame: pd.DataFrame, outcome: str, group: str, *, prepared: _PreparedGroups | None = None,
+    frame: pd.DataFrame, outcome: str, group: str, *, prepared: _PreparedGroups | None = None, rank_kernel=None,
 ) -> dict[str, Any] | None:
     if prepared is None:
         prepared = _PreparedGroups(frame, outcome, group)
@@ -333,7 +336,10 @@ def _kruskal_wallis(
     samples = [prepared.sample(index) for index in range(len(group_values))]
     if len(samples) < 2 or any(len(sample) < 2 for sample in samples):
         return None
-    statistic, p_value = stats.kruskal(*samples)
+    if rank_kernel is None:
+        statistic, p_value = stats.kruskal(*samples)
+    else:
+        statistic, p_value = rank_kernel(samples)
     group_medians = {
         str(value): float(prepared.numeric(index).median())
         for index, value in enumerate(group_values)

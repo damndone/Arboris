@@ -1,0 +1,84 @@
+"""Verified Rust rank and percentile kernels over finite, one-dimensional float64 samples."""
+
+import ctypes
+from functools import lru_cache
+import math
+from pathlib import Path
+
+import numpy as np
+from scipy.special import gammaincc
+
+from workbench.native_build import artifact_names, default_output, verify_build
+
+_DOUBLE = ctypes.POINTER(ctypes.c_double)
+_SIZE = ctypes.c_size_t
+_BYTE = ctypes.POINTER(ctypes.c_uint8)
+
+
+@lru_cache(maxsize=1)
+def _library():
+    module = Path(__file__).resolve().parents[3] / "native/stats_core"
+    directory = default_output(module)
+    verify_build(module, directory)
+    lib = ctypes.CDLL(str(directory / artifact_names(module)[0]))
+    lib.arboris_stats_core_abi.argtypes = []
+    lib.arboris_stats_core_abi.restype = ctypes.c_int32
+    if lib.arboris_stats_core_abi() != 1:
+        raise RuntimeError("Rust statistics ABI mismatch")
+    lib.arboris_type2_percentiles.argtypes = [_DOUBLE, _SIZE, _BYTE, _SIZE, _DOUBLE]
+    lib.arboris_group_rank_test.argtypes = [_DOUBLE, _SIZE, ctypes.POINTER(_SIZE), _SIZE, _DOUBLE]
+    lib.arboris_type2_percentiles.restype = lib.arboris_group_rank_test.restype = ctypes.c_int32
+    return lib
+
+
+def _sample(values):
+    source = np.asarray(values)
+    if source.ndim != 1 or source.dtype.kind not in "iuf" or source.dtype.itemsize > 8:
+        raise ValueError("numeric vector of at most 64-bit elements required")
+    if source.dtype.kind in "iu" and source.size and (
+        int(source.min()) < -(2**53) or int(source.max()) > 2**53
+    ):
+        raise ValueError("integer sample exceeds the exact float64 range")
+    return np.require(source, dtype=np.float64, requirements=["C", "A"])
+
+
+def type2_percentiles(values, percentages):
+    """R type-2 quantiles at integer percentages in request order, including endpoints."""
+    data = _sample(values)
+    requested = np.asarray(percentages)
+    if requested.ndim != 1 or requested.dtype.kind not in "iu" or np.any((requested < 0) | (requested > 100)):
+        raise ValueError("integer percentages from 0 through 100 required")
+    probs = np.ascontiguousarray(requested, dtype=np.uint8)
+    result = np.empty(probs.size)
+    status = _library().arboris_type2_percentiles(
+        data.ctypes.data_as(_DOUBLE), data.size, probs.ctypes.data_as(_BYTE), probs.size, result.ctypes.data_as(_DOUBLE)
+    )
+    if status:
+        raise ValueError("percentiles require a nonempty finite sample")
+    return result
+
+
+def rank_test(samples):
+    """Two-sided Mann–Whitney U for two groups, Kruskal–Wallis for three or more."""
+    groups = [_sample(sample) for sample in samples]
+    sizes = np.array([group.size for group in groups], dtype=np.uintp)
+    if len(groups) < 2 or not sizes.all() or int(sizes.sum()) > 1_000_000:
+        raise ValueError("rank tests require nonempty groups and at most one million observations")
+    data = np.concatenate(groups)
+    result = np.empty(3)
+    status = _library().arboris_group_rank_test(
+        data.ctypes.data_as(_DOUBLE), data.size, sizes.ctypes.data_as(ctypes.POINTER(_SIZE)),
+        len(groups), result.ctypes.data_as(_DOUBLE)
+    )
+    if status == 2:
+        raise ValueError("Kruskal-Wallis is undefined when all observations are identical")
+    if status == 3:
+        raise ValueError("exact Mann-Whitney exceeds the supported group-size product of 65536")
+    if status:
+        raise ValueError("rank tests require finite samples")
+    statistic, tail, kind = result
+    if kind == 1:
+        tail = math.erfc(tail / math.sqrt(2.))
+    elif kind == 2:
+        tail = gammaincc((len(groups) - 1) / 2., tail / 2.)
+    return float(statistic), float(tail)

@@ -1,0 +1,10 @@
+[package]
+name = "arboris-stats-core"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "arboris_stats_core"
+crate-type = ["cdylib"]
+
+[dependencies]

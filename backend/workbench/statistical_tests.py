@@ -445,6 +445,7 @@ def run_named_statistical_test(
     lineage_parent: str | None = None,
     reference_means: Mapping[str, float] | None = None,
     paired_columns: Sequence[tuple[str, str]] | None = None,
+    numerical_engine_version: str = "v1",
     **family_options: Any,
 ) -> dict[str, Any]:
     """Run exactly one explicitly named statistical family.
@@ -454,6 +455,13 @@ def run_named_statistical_test(
     fixed by the typed operation id, and its multiplicity correction cannot
     borrow p-values from unrelated automatic families.
     """
+
+    rank_kernel = None
+    if numerical_engine_version == "v2" and family == "nonparametric":
+        from .stats_v2 import rank_test
+        rank_kernel = rank_test
+    elif numerical_engine_version != "v1":
+        raise StatisticalTestContractError(f"unsupported numerical engine {numerical_engine_version!r} for {family}")
 
     if family not in TEST_FAMILIES:
         raise StatisticalTestContractError(
@@ -514,8 +522,10 @@ def run_named_statistical_test(
         for outcome in numeric:
             for group in categorical:
                 test = _mann_whitney_u if group in binary_groups else _kruskal_wallis
-                row = test(frame, outcome, group)
+                row = test(frame, outcome, group, rank_kernel=rank_kernel)
                 if row is not None:
+                    if rank_kernel is not None:
+                        row["numerical_engine_version"] = numerical_engine_version
                     payload["results"].append(row)
     elif family in {"chi_square", "fisher_exact"}:
         if len(categorical) < 2 or any(column not in categorical for column in columns):

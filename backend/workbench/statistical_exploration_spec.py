@@ -104,6 +104,10 @@ class ExplorationSpec:
         if not isinstance(self.options, Mapping):
             raise StatisticalExplorationValidationError("options must be a mapping")
         _canonical_value(self.options)
+        if "percentile_engine_version" in self.options and (
+            self.operation != "summarize_detail" or self.options["percentile_engine_version"] not in ("v1", "v2")
+        ):
+            raise StatisticalExplorationValidationError("percentile_engine_version requires summarize_detail and v1 or v2")
         if 'frequency_weight' in self.options:
             if self.operation != 'tabulate':
                 raise StatisticalExplorationValidationError('frequency_weight is supported only for tabulate; it cannot be ignored by another operation')

@@ -399,18 +399,27 @@ def _detail_variables(
     quantile_method = _quantile_method(options or {})
     details: dict[str, dict[str, Any]] = {}
     for column, summary in _summary_variables(frame, tuple(columns)).items():
-        series = frame[column].dropna().astype(float)
-        ordered = _sorted_floats(series)
+        complete = frame[column].dropna()
+        series = complete.astype(float)
+        version = (options or {}).get("percentile_engine_version", "v1")
+        if version == "v2":
+            from .stats_v2 import type2_percentiles
+            computed = type2_percentiles(complete, percentiles) if len(complete) else [None] * len(percentiles)
+            percentile_values = {f"p{p}": _safe_number(value) for p, value in zip(percentiles, computed)}
+        else:
+            ordered = _sorted_floats(series)
+            percentile_values = {
+                f"p{percentile}": _safe_number(_percentile_of_sorted(ordered, percentile))
+                for percentile in percentiles
+            }
         details[column] = {
             **summary,
             **_stata_moments(series),
             "smallest": [_safe_number(value) for value in series.nsmallest(4).tolist()],
             "largest": [_safe_number(value) for value in series.nlargest(4).sort_values().tolist()],
             "quantile_method": quantile_method,
-            "percentiles": {
-                f"p{percentile}": _safe_number(_percentile_of_sorted(ordered, percentile))
-                for percentile in percentiles
-            },
+            "percentiles": percentile_values,
+            **({"percentile_engine_version": version} if version == "v2" else {}),
         }
     return details
 
