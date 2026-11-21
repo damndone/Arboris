@@ -58,20 +58,25 @@ def proposed_inventory():
     return rows
 
 
-def probe_runtime(executable):
-    """Run the project's existing host canaries against this exact interpreter."""
+def runtime_policy():
     from workbench.native_containment.contracts import ResourceBudget
-    from workbench.native_containment.platform_darwin import DarwinCanaryHarness
     from workbench.native_containment.policy import ContainmentPolicy
 
-    executable = Path(executable).resolve()
-    policy = ContainmentPolicy(
+    return ContainmentPolicy(
         profile_id="darwin-seatbelt-experimental-v1", filesystem_mode="sealed_readonly",
         network_mode="disabled", process_mode="isolated", inherited_descriptors=False,
         dependency_tree_writable=False, environment_allowlist={"LANG": "C", "LC_ALL": "C"},
         locale="C", thread_count=1, budget=ResourceBudget(2000, 2000, 512 * 1024**2, 16, 100000, 100000),
         allow_weaker_fallback=False, resource_enforcement="observed_memory",
     )
+
+
+def probe_runtime(executable):
+    """Run the existing host canaries against this exact interpreter."""
+    from workbench.native_containment.platform_darwin import DarwinCanaryHarness
+
+    executable = Path(executable).resolve()
+    policy = runtime_policy()
     harness = DarwinCanaryHarness(python_executable=str(executable), backend_executable="/usr/bin/sandbox-exec")
     result = harness.run(policy)
     return {"interpreter": str(executable), "policy_sha256": policy.content_digest,
