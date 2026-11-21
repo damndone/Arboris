@@ -76,3 +76,50 @@ def test_seeded_rank_differences_and_repeatability():
             actual = rank_test(groups)
             assert actual == pytest.approx(tuple(expected), abs=1e-10, rel=0)
             assert np.asarray(actual).tobytes() == np.asarray(rank_test(groups)).tobytes()
+
+
+def named_rank_rows(x, y):
+    result = run_named_statistical_test(pd.DataFrame({"x": x, "y": y}), family="rank_correlations",
+                                        analysis_columns=["x", "y"], numerical_engine_version="v2")
+    return result["results"]
+
+
+def test_named_rust_rank_correlations_match_tied_r_reference_after_pairwise_deletion():
+    x = [-5,-1,0,0,1,7,-2,0,3,4,7,8,None,3]
+    y = [2,5,1,6,4,2,3,3,0,8,-1,1,7,None]
+    sp, kt = named_rank_rows(x, y)
+    for row in (sp, kt):
+        assert row["nobs"] == 12
+        assert row["computation"]["engine"] == "rust-stats-core"
+    assert (sp["statistic"], sp["p_value"]) == pytest.approx((-.34929297629693162,.26576111416526604), rel=1e-10)
+    assert (kt["statistic"], kt["p_value"]) == pytest.approx((-.20800665631950505,.36411231648851938), rel=1e-10)
+
+
+def test_named_rust_rank_constant_and_perfect_samples():
+    for row in named_rank_rows([1,1,1,1], [4,3,2,1]):
+        assert row["statistic"] is None
+        assert row["p_value"] is None
+        assert row["warnings"] == ["CORRELATION_CONSTANT_INPUT"]
+    sp, kt = named_rank_rows([1,2,3,4], [4,3,2,1])
+    assert (sp["statistic"], sp["p_value"]) == (-1., 0.)
+    assert (kt["statistic"], kt["p_value"]) == (-1., 2/24)
+
+
+def test_named_ranks_match_nontrivial_exact_kendall_and_asymptotic_spearman_in_r():
+    sp, kt = named_rank_rows([0,1,7,3,5,8,4,6], [3,5,1,7,4,8,0,6])
+    assert (sp["statistic"], sp["p_value"]) == pytest.approx((.23809523809523814, .57015632081576828), rel=1e-10)
+    assert (kt["statistic"], kt["p_value"]) == pytest.approx((.21428571428571427, .54841269841269846), rel=1e-10)
+
+
+@pytest.mark.parametrize("n", [3, 8, 20, 33, 34, 100])
+def test_rank_correlation_small_sample_policy_and_repeatability(n):
+    from scipy import stats
+    from workbench.stats_v2 import rank_correlations
+
+    rng = np.random.default_rng(192 + n)
+    for x, y in [(np.arange(n), rng.permutation(n)), (np.arange(n) // 2, rng.permutation(n) // 2),
+                 (np.arange(n), np.arange(n))]:
+        result = np.asarray(rank_correlations(x, y))
+        expected = [stats.spearmanr(x, y), stats.kendalltau(x, y)]
+        np.testing.assert_allclose(result, expected, atol=1e-12, rtol=1e-12)
+        assert result.tobytes() == np.asarray(rank_correlations(x, y)).tobytes()

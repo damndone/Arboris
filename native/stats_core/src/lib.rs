@@ -1,4 +1,5 @@
 //! Finite f64 samples, non-overlapping caller-owned buffers, deterministic serial reductions.
+mod correlation;
 use std::slice;
 
 #[no_mangle]

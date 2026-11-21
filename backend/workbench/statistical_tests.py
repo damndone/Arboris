@@ -460,6 +460,9 @@ def run_named_statistical_test(
     if numerical_engine_version == "v2" and family == "nonparametric":
         from .stats_v2 import rank_test
         rank_kernel = rank_test
+    elif numerical_engine_version == "v2" and family == "rank_correlations":
+        from .stats_v2 import rank_correlations
+        rank_kernel = rank_correlations
     elif numerical_engine_version != "v1":
         raise StatisticalTestContractError(f"unsupported numerical engine {numerical_engine_version!r} for {family}")
 
@@ -501,7 +504,11 @@ def run_named_statistical_test(
                 if row is not None:
                     payload["results"].append(row)
             else:
-                payload["results"].extend(_rank_correlations(frame, left, right))
+                rows = _rank_correlations(frame, left, right, rank_kernel=rank_kernel)
+                if rank_kernel is not None:
+                    for row in rows:
+                        row["numerical_engine_version"] = numerical_engine_version
+                payload["results"].extend(rows)
     elif family == "t_tests":
         _require_named_group_shape(family, numeric, categorical)
         for outcome in numeric:

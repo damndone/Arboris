@@ -129,7 +129,7 @@ def _pearson(
 
 
 def _rank_correlations(frame: pd.DataFrame, left: str, right: str, *, check_cancel=None,
-                       rank_cache: dict | None = None, kendall_pool=None,
+                       rank_cache: dict | None = None, kendall_pool=None, rank_kernel=None,
                        prepared: tuple[pd.DataFrame, bool] | None = None) -> list[Any]:
     """Spearman and Kendall rows of a pair.
 
@@ -149,6 +149,9 @@ def _rank_correlations(frame: pd.DataFrame, left: str, right: str, *, check_canc
     if constant_input:
         statistic, p_value = None, None
         spearman_computation = {"engine": "not-computed", "reason": "constant-input"}
+    elif rank_kernel is not None:
+        (statistic, p_value), (tau, tau_p) = rank_kernel(pair[left], pair[right])
+        spearman_computation = {"engine": "rust-stats-core", "reason": None}
     else:
         whole_columns = len(pair) == len(frame) and frame.columns.is_unique and left != right
         spearman_outcome = native_math.evaluate_spearman(
@@ -174,6 +177,9 @@ def _rank_correlations(frame: pd.DataFrame, left: str, right: str, *, check_canc
         check_cancel()
     if constant_input:
         rows.append(_kendall_row(left, right, len(pair), warning_codes, None))
+    elif rank_kernel is not None:
+        outcome = native_kendall.KendallOutcome(tau, tau_p, "rust-stats-core", None)
+        rows.append(_kendall_row(left, right, len(pair), warning_codes, outcome))
     elif kendall_pool is None:
         rows.append(_kendall_row(left, right, len(pair), warning_codes, native_kendall.evaluate(
             pair[left].to_numpy(copy=False), pair[right].to_numpy(copy=False))))

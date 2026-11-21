@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 
 import numpy as np
-from scipy.special import gammaincc
+from scipy.special import gammaincc, stdtr
 
 from workbench.native_build import artifact_names, default_output, verify_build
 
@@ -26,6 +26,8 @@ def _library():
     if lib.arboris_stats_core_abi() != 1:
         raise RuntimeError("Rust statistics ABI mismatch")
     lib.arboris_type2_percentiles.argtypes = [_DOUBLE, _SIZE, _BYTE, _SIZE, _DOUBLE]
+    lib.arboris_rank_correlations.argtypes = [_DOUBLE, _DOUBLE, _SIZE, _DOUBLE]
+    lib.arboris_rank_correlations.restype = ctypes.c_int32
     lib.arboris_group_rank_test.argtypes = [_DOUBLE, _SIZE, ctypes.POINTER(_SIZE), _SIZE, _DOUBLE]
     lib.arboris_type2_percentiles.restype = lib.arboris_group_rank_test.restype = ctypes.c_int32
     return lib
@@ -82,3 +84,27 @@ def rank_test(samples):
     elif kind == 2:
         tail = gammaincc((len(groups) - 1) / 2., tail / 2.)
     return float(statistic), float(tail)
+
+
+def rank_correlations(x, y):
+    """Spearman rho (asymptotic t) and Kendall tau-b (auto exact/normal)."""
+    x, y = _sample(x), _sample(y)
+    if x.size != y.size:
+        raise ValueError("rank correlations require matched observations")
+    result = np.empty(4)
+    status = _library().arboris_rank_correlations(
+        x.ctypes.data_as(_DOUBLE), y.ctypes.data_as(_DOUBLE), x.size, result.ctypes.data_as(_DOUBLE)
+    )
+    if status == 2:
+        raise ValueError("rank correlation is undefined for constant inputs")
+    if status:
+        raise ValueError("rank correlations require 3 to 1,000,000 finite observation pairs")
+    rho, tau, kendall_arg, normal = result
+    df = x.size - 2
+    if abs(rho) == 1.:
+        spearman_p = 0.
+    else:
+        t = abs(rho) * math.sqrt(df / ((1. - rho) * (1. + rho)))
+        spearman_p = 2. * stdtr(df, -t)
+    kendall_p = math.erfc(kendall_arg / math.sqrt(2.)) if normal else kendall_arg
+    return (float(rho), float(spearman_p)), (float(tau), float(kendall_p))
