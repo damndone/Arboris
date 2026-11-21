@@ -1815,6 +1815,12 @@
    "commits": [],
    "notes": "AD 在独立 v192/ad 工作树开始设计顾问，依据数据结构和已保存角色提出候选方法、假设与检查。与 A14 的服务端接口由 K 对接。",
    "test_changes": []
+  },
+  "R04": {
+   "status": "in_progress",
+   "commits": [],
+   "notes": "RE 车道已提交 v2 接口规格 049f0c55，三个 R/fixest IV 测试已有失败证据。用户仅批准本项目 native/estimation 库使用 Rust 标准库、零第三方依赖。实现与正式验收待交付。",
+   "test_changes": []
   }
  }
 }
