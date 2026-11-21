@@ -266,3 +266,36 @@ it("hides approve-and-run in Ask mode and while editing a draft", () => {
   fireEvent.click(screen.getByRole("button",{name:"Edit plan"}));
   expect(screen.queryByRole("button",{name:/Approve and run/})).not.toBeInTheDocument();
 });
+
+it("names running and waiting steps on the collapsed plan and clocks only their bound confirmations", () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date("2026-11-20T10:00:10Z"));
+    const ref = { proposal_id: "prop-a", revision: 2, fingerprint: "current" };
+    state.agent.plan = { ...plan(), steps: [
+      { ...plan().steps[0], status: "running", proposal_ref: ref },
+      { ...plan().steps[1], status: "awaiting", proposal_ref: { ...ref, revision: 1 } },
+    ] };
+    state.agent.proposals = [{ ...ref, confirmation: { ...ref, confirmed_at: "2026-11-20T10:00:00Z" } }];
+    const { container } = render(<AgentPlanPanel />);
+    const summary = container.querySelector("summary")!;
+    expect(summary).toHaveTextContent("Running: Inspect");
+    expect(summary).toHaveTextContent("Waiting: Compare");
+    expect(screen.getAllByText("10 s since confirmation")).toHaveLength(1);
+    act(() => vi.advanceTimersByTime(2000));
+    expect(screen.getByText("12 s since confirmation")).toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("shows the preflight estimate for the matching pending step in the timeline", async () => {
+  state.agent.readPlanPreflight = vi.fn().mockResolvedValue({
+    plan_id: "p1", plan_version: 3, status: "ready", can_approve: true,
+    steps: [{ step_id: "b", status: "ready", estimated_seconds: 18, checks: [] }],
+  });
+  const { container } = render(<AgentPlanPanel />);
+  fireEvent.click(screen.getByRole("button", { name: "Check parameters" }));
+  await waitFor(() => expect(container.querySelector("li[data-status=pending]")).toHaveTextContent("Estimated run time: 18 s"));
+  expect(container.querySelector("li[data-status=unverified]")).not.toHaveTextContent("18 s");
+});
