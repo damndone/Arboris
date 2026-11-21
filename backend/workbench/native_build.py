@@ -35,6 +35,7 @@ MODULES = {
     "quant_replay": ("native-quant-replay", None, "arboris_quant_replay", 1),
     "ridge": ("native-ridge", "ridge.cpp", "_ridge", 1),
     "spearman_ranks": ("native-spearman-ranks", "spearman_rank.cpp", "_spearman_rank", 1),
+    "stats_core": ("native-stats-core", None, "arboris_stats_core", 1),
     "studentized_range": ("native-studentized-range", "studentized_range.cpp", "_studentized_range", 1),
     "time_series": ("native-time-series", None, "arboris_time_series", 1),
 }
