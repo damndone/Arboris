@@ -537,6 +537,21 @@ REQUEST_RESULT_REF = "_workbench_request_result_ref"
 REQUEST_TOOL_OUT_OF_SCOPE = "_workbench_tool_out_of_scope"
 
 
+def _protected_columns(policy, locality, payloads):
+    observed = set(policy.columns)
+    for payload in payloads:
+        _observed_columns(payload, observed)
+    return frozenset(column for column in observed if policy.protected_column(column, locality=locality))
+
+
+def project_evidence_content(content: str, packet: Mapping[str, Any], *, policy: EgressPolicy,
+                             locality: str, allowed: frozenset[str]) -> str:
+    """Project a parsed evidence message for local checks using the recipient's policy."""
+    protected = _protected_columns(policy, locality, (packet,))
+    projected, _, _ = _filter(content, packet, protected, allowed)
+    return projected
+
+
 def guard_outgoing_messages(
     messages: Sequence[Mapping[str, Any]],
     *,
@@ -554,10 +569,7 @@ def guard_outgoing_messages(
     tool_names = _tool_names_by_call_id(messages)
     parsed = [_expanded(message[CONTEXT_PACKET_KEY]) if message.get(CONTEXT_PACKET_KEY) is not None
               else _expanded(_parse_json(message.get("content"))) for message in messages]
-    observed: set[str] = set(policy.columns)
-    for payload in parsed:
-        _observed_columns(payload, observed)
-    protected = frozenset(column for column in observed if policy.protected_column(column, locality=locality))
+    protected = _protected_columns(policy, locality, parsed)
     guarded: list[dict[str, Any]] = []
     decisions: list[_Decision] = []
     for index, message in enumerate(messages):

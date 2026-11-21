@@ -9,7 +9,7 @@ PREFETCH_NAMES = frozenset({"workbench_initial_plan", "workbench_data_prefetch"}
 
 def correction_evidence(messages, *, project, config, can_read):
     """A repair may quote the closest number. Keep private profile values out of that comparison."""
-    from ..egress import EgressPolicyError, _filter, _observed_columns, load_policy
+    from ..egress import EgressPolicyError, load_policy, project_evidence_content
 
     if not any(m.get("name") in PREFETCH_NAMES for m in messages):
         return messages
@@ -32,10 +32,8 @@ def correction_evidence(messages, *, project, config, can_read):
                     continue
             except (KeyError, TypeError, ValueError):
                 continue
-            names = set(policy.columns)
-            _observed_columns(packet, names)
-            protected = frozenset(c for c in names if policy.protected_column(c, locality=locality))
-            content, _, _ = _filter(message["content"], packet, protected, allowed)
+            content = project_evidence_content(message["content"], packet, policy=policy,
+                                               locality=locality, allowed=allowed)
             result.append({**message, "content": content})
     return result
 
