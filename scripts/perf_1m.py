@@ -496,7 +496,8 @@ def requested_figure_delivery(run, *, started, requested, analysis_ready=None):
             'figure_count': len(figures), 'figure_artifact_ids': figures}
 
 
-def family_run(case, out, *, manifest, trace_memory=False, allow_low_space=False, estimation_engine='', request_figures=False):
+def family_run(case, out, *, manifest, trace_memory=False, allow_low_space=False, estimation_engine='',
+               request_figures=False, resource_counters=False):
     import json
     import resource
     import platform
@@ -506,10 +507,15 @@ def family_run(case, out, *, manifest, trace_memory=False, allow_low_space=False
     source, kwargs, n = registered_source(payload), payload['kwargs'], payload['rows']
     if case != payload['case']:
         raise ValueError('manifest_case_mismatch')
+    if resource_counters and not trace_memory:
+        raise ValueError('resource counters require the separate traced worker')
     require_space(out.parent, allow_low_space=allow_low_space)
     out.mkdir(parents=True, exist_ok=False)
     if trace_memory:
         import tracemalloc
+        if resource_counters:
+            from perf_footprint import write_counters, write_delta
+            writes_start = write_counters()
         tracemalloc.start()
     project = create_project(out, 'benchmark')
     if estimation_engine:
@@ -523,7 +529,10 @@ def family_run(case, out, *, manifest, trace_memory=False, allow_low_space=False
     traced_peak = None
     if trace_memory:
         traced_peak = tracemalloc.get_traced_memory()[1]
-        tracemalloc.stop()
+        if resource_counters:
+            writes_analysis = write_delta(writes_start, write_counters())
+        else:
+            tracemalloc.stop()
     run = project.root / 'runs' / outcome['run_id']
     primary_id = {'ols': 'ols_1', 'panel': 'panel_ols_1', 'iv': 'iv_2sls_1', 'did': 'did_1', 'wide': 'ols_1', 'cox': 'survival_cox_1'}[case]
     packet_path = run / 'model_results' / f'{primary_id}.json'
@@ -533,6 +542,10 @@ def family_run(case, out, *, manifest, trace_memory=False, allow_low_space=False
                       **accounting, 'run_bytes': analysis_bytes}
     delivery = requested_figure_delivery(run, started=started, requested=request_figures,
                                         analysis_ready=analysis_ready)
+    if resource_counters:
+        delivery['tracemalloc_peak_bytes'] = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        delivery['write_counters'] = write_delta(writes_start, write_counters())
     def bits(value):
         if isinstance(value, float):
             return {'binary64': value.hex()}
@@ -567,8 +580,12 @@ def family_run(case, out, *, manifest, trace_memory=False, allow_low_space=False
               'analysis_ready': analysis_ready,
               'requested_delivery': delivery,
               'numeric_signature': signature, 'numeric_signature_error': signature_error, 'run_root': str(run)}
+    result['engine_used'] = packet.get('engine')
+    if 'estimation_engine_versions' in packet:
+        result['engine_versions'] = packet['estimation_engine_versions']
+    if resource_counters:
+        result['write_counters'] = writes_analysis
     if case == 'iv':
-        result['engine_used'] = packet.get('engine')
         try:
             result['acceptance_signature'] = iv_acceptance_signature(run, packet)
         except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError) as exc:
@@ -786,10 +803,6 @@ def median_stages(runs):
 
 
 def ab_main(argv):
-    import hashlib
-    import json
-    import os
-    import subprocess
     parser = argparse.ArgumentParser(description='One active tree; journal then remove; fixed inputs and five alternating pairs.')
     parser.add_argument('--ab', action='store_true')
     parser.add_argument('--baseline-repo', type=Path, required=True)
@@ -801,7 +814,22 @@ def ab_main(argv):
                         help='explicit user exception for this native AB; all numerical/resource gates remain')
     parser.add_argument('--attribution-baseline-sha',
                         help='explicit exact pre-native baseline SHA; labels attribution separately from the v1.9.0 regression gate')
+    parser.add_argument('--v192-window', type=Path, help='registered v1.9.2 stop rules and separate release decisions')
     args = parser.parse_args(argv)
+    if args.v192_window and (args.attribution_baseline_sha or args.allow_low_space_this_run):
+        parser.error('a v1.9.2 default window requires the v1.9.0 baseline and the full disk reserve')
+    from perf_v192_resource_window import registered_run
+    return registered_run(args.v192_window, args.out.resolve(), 'default', args.cases, args.trace_memory,
+                          lambda window: run_ab(args, window))
+
+
+def run_ab(args, window):
+    import hashlib
+    import json
+    import os
+    import subprocess
+    if window:
+        window.details["planned_counts"] = {"calibrations": 5, "pairs": 5}
     out = args.out.resolve()
     require_space(out, allow_low_space=args.allow_low_space_this_run)
     out.mkdir(parents=True, exist_ok=True)
@@ -825,6 +853,11 @@ def ab_main(argv):
     shared_sources = {str(path): source_digest(path) for path in
                       (Path(__file__).resolve(), Path(__file__).with_name('perf_evidence.py').resolve(),
                        Path(__file__).with_name('perf_host.py').resolve())}
+    if window:
+        for name in ('perf_v192_resource_window.py', 'perf_v192_resource_control.py', 'perf_fast_engine.py', 'perf_footprint.py'):
+            path = Path(__file__).with_name(name).resolve()
+            shared_sources[str(path)] = source_digest(path)
+        window.bind(revisions, {'sources': sources, 'builds': builds, 'driver_sources': shared_sources})
     report = {'measurement_version': 7, 'comparison_kind':comparison_kind,
               'v1.9.0_regression_gate':not bool(args.attribution_baseline_sha),
               'expected_baseline_sha':expected_baseline, 'v1.9.0_sha':v190_sha,
@@ -856,8 +889,13 @@ def ab_main(argv):
         (out/'ab-results.json').write_text(json.dumps(report,indent=2))
     (out/'inputs').mkdir()
     for case in args.cases:
-        canonical_manifest = prepare_family(case, (args.inputs or candidate/'local/perf-inputs').resolve()/case)
+        input_dir = (args.inputs or candidate/'local/perf-inputs').resolve()/case
+        if window and not (input_dir/'source.json').is_file():
+            raise ValueError(f'{case}: existing registered input required')
+        canonical_manifest = prepare_family(case, input_dir)
         payload = json.loads(canonical_manifest.read_text())
+        if window:
+            window.input(case, payload['sha256'])
         # The canonical content digest was just verified by prepare_family.
         # Device/inode identities belong to this measurement, not a prior
         # filesystem mount. Keep the original registration immutable.
@@ -891,6 +929,8 @@ def ab_main(argv):
                     or source_digest(canonical_manifest) != payload['canonical_manifest_sha256']):
                 raise SystemExit('Registered input/manifest changed; retain active evidence')
         def run(label):
+            if window:
+                window.before(case, label)
             free = require_space(out, allow_low_space=args.allow_low_space_this_run)
             idle_processes(out)
             frozen()
@@ -901,6 +941,8 @@ def ab_main(argv):
                        '--out',str(active),'--manifest',str(manifest), '--request-figures']
             if args.trace_memory:
                 command.append('--trace-memory')
+                if window:
+                    command.append('--resource-counters')
             if args.allow_low_space_this_run:
                 command.append('--allow-low-space-this-run')
             code, stdout, stderr, host = monitored_worker(command, out/'host'/f'{case}-{label}.jsonl',
@@ -931,11 +973,15 @@ def ab_main(argv):
                 case_report.setdefault('failed_runs',[]).append(value)
                 save()
                 raise SystemExit(f'{case} {label} failed; evidence retained and active tree removed')
+            if window:
+                window.observed(case, value)
             print(f"{case} {label}: analysis={value.get('seconds')}s, delivery={value.get('requested_delivery', {}).get('seconds')}s; recorded then removed",flush=True)
             return value
         for index in range(1, 6):
             calibration.append(run(f'A0_{index:02}'))
             save()
+        if window:
+            window.calibrated(case, calibration)
         for label in AB_ORDER:
             records[label[0]].append(run(label))
             save()
@@ -949,12 +995,22 @@ def ab_main(argv):
                 case_report['memory_metric'] = 'unaccepted_native_workspace'
         save()
         failed.extend(f'{case}:{key}' for key in case_report['failed'])
+        if window:
+            # The original two reports stay intact. Route science/delivery integrity and absolute time
+            # budgets to the new decision alongside its own three resource metrics and paired interval.
+            integrity = [key for key in case_report['failed'] if not key.startswith('measurement_noise:')
+                         and key not in resource_metrics(GATE_MEMORY) and key != 'native_workspace_unaccounted']
+            cap = case_report['absolute_seconds_cap']
+            if cap is not None and any(case_report['medians'].get('B', {}).get(key, 0) > cap
+                                       for key in ('seconds', 'delivery_seconds')):
+                integrity.append('absolute_seconds_cap_exceeded')
+            window.complete_case(case, integrity)
     if source_tree(candidate)['sha256'] != report['evidence_key']['candidate']['source_tree']['sha256']:
         failed.append('evidence:source_tree_changed_during_run')
     report['failed'] = failed
     save()
     print(comparison_kind+': '+(('DEFAULT PATH MEMORY CHECKS PASS; traced time is diagnostic' if args.trace_memory else 'DEFAULT PATH CHECKS PASS') if not failed else 'FAIL '+', '.join(failed)),flush=True)
-    return int(bool(failed))
+    return int('evidence:source_tree_changed_during_run' in failed) if window else int(bool(failed))
 
 
 def main():
@@ -966,6 +1022,7 @@ def main():
         parser.add_argument('--out', type=Path, required=True)
         parser.add_argument('--manifest', type=Path, required=True)
         parser.add_argument('--trace-memory', action='store_true')
+        parser.add_argument('--resource-counters', action='store_true', help='record scoped writes in the separate allocation run')
         parser.add_argument('--allow-low-space-this-run', action='store_true')
         parser.add_argument('--estimation-engine', default='', choices=['', 'reference', 'fast'])
         parser.add_argument('--request-figures', action='store_true', help='also measure delivery after the public figure request')
@@ -973,7 +1030,7 @@ def main():
         return family_run(args.case, args.out.resolve(), manifest=args.manifest,
                           trace_memory=args.trace_memory, allow_low_space=args.allow_low_space_this_run,
                           estimation_engine='' if args.estimation_engine == 'reference' else args.estimation_engine,
-                          request_figures=args.request_figures)
+                          request_figures=args.request_figures, resource_counters=args.resource_counters)
     return interactive_main()
 
 
