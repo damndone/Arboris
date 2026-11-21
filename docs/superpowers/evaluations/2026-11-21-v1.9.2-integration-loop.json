@@ -1,11 +1,56 @@
 {
   "recovery": {
-    "status": "pending",
-    "reason": "36 admissions, three missing receipts; offline interruption drills pending."
+    "status": "verified",
+    "evidence": {
+      "path": "../v192-ae/local/a02-recovery-product-20261121-verified/acceptance.json",
+      "sha256": "79efb431a5186e97cb60b02303d48d1b516650c4f4f06f0865e8892e47a9ba55"
+    },
+    "interruptions": [
+      "after_receipt",
+      "after_send",
+      "before_send"
+    ],
+    "duplicate_completed_requests": 0,
+    "unknown_accounted": true,
+    "unknown_stops_admission": true
   },
   "replay": {
     "status": "pending",
-    "reason": "Automatic first-divergence replay and per-failure cost accounting pending."
+    "reason": "四类实际失败的首分歧自动重放已复现；尚未发生绑定修复的真跑，修复成本未知。",
+    "evidence": {
+      "path": "../v192-ae/local/agent-eval/v192-a02-recovery-k-20261121/result.json",
+      "sha256": "89cb9c8906a21e72bb2fd82eacc02688dfbfebd3360ebd073de5662e708e7ab6"
+    },
+    "cases": [
+      {
+        "failure": "tool_other_refusal_9cea8490b29c",
+        "reproduced": true,
+        "seconds_to_reproduce": 286.4669542312622,
+        "real_calls_for_replay": 0,
+        "real_calls_for_fix": null
+      },
+      {
+        "failure": "tool_unexpected_field",
+        "reproduced": true,
+        "seconds_to_reproduce": 266.1772530078888,
+        "real_calls_for_replay": 0,
+        "real_calls_for_fix": null
+      },
+      {
+        "failure": "tool_other_refusal_ca60e0908d9d",
+        "reproduced": true,
+        "seconds_to_reproduce": 256.0639810562134,
+        "real_calls_for_replay": 0,
+        "real_calls_for_fix": null
+      },
+      {
+        "failure": "tool_invalid_tool_arguments",
+        "reproduced": true,
+        "seconds_to_reproduce": 238.34397220611572,
+        "real_calls_for_replay": 0,
+        "real_calls_for_fix": null
+      }
+    ]
   },
   "agent": {
     "status": "pending",
@@ -17,6 +62,7 @@
   },
   "coordination": {
     "status": "pending",
-    "reason": "DID correction in review; full-suite result and measured wait breakdown pending."
+    "reason": "DID 已解除阻塞，旧候选的等代码、等主机、等授权分项缺少完整起止时间。",
+    "daily_table": "local/handoff/2026-11-20-v1.9.2-codex/K01/2026-11-21-integration-waits.json"
   }
 }

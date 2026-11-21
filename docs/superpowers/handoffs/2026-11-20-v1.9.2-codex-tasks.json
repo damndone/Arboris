@@ -1709,7 +1709,7 @@
     "bf608d12",
     "5bc6fb21"
    ],
-   "notes": "第一波开工前冻结文件划分。以下均取 AL 任务 allowed_paths 与此分工的交集。AL-2 独占 backend/workbench/llm/* 以及 backend/workbench/agent/ 下的 protocol.py、instructions.py、model.py、compaction.py、context.py、context_compiler.py、context_tools.py、context_tools_support/*、initial_plan_facts.py、turn_messages.py、core_parts/turn_loop.py、tools.py、tool_batches.py、planning/corrections.py、planning/provider_contract.py、contract_help.py、operation_handlers/proposal_arguments.py、operation_schemas.py、p7_option_vocabularies.py、p7_request_declarations.py、新增 request_*.py/prefetch_*.py/refusal_*.py/inference_protocol*.py/conclusion_wording*.py。AL-2 新测试仅 tests/test_v192_agent_{request,prefetch,refusal,reasoning,inference,conclusion}*.py，文档仅 *-agent-{request,prefetch,refusal,reasoning,inference,conclusion}*。AL-1 独占 AL 其余允许的生产文件，包括 core_parts/finish.py、orchestration_tools.py、toolsets.py（工具注册及旧 proposal_ref 兼容）、plans.py、plan_control.py、plan_preflight.py、completion*.py、chains.py、report_reviews.py、http/* 及 analysis_loop/* 中除 fingerprints.py 外的文件；新测试仅 tests/test_v192_agent_{binding,completion,chain,reviewer,planedit,starter}*.py，文档仅 *-agent-{binding,completion,chain,reviewer,planedit,starter}*。两条车道默认以新增断言文件交付；已有测试文件暂不分配，需要时先由协调者按文件登记唯一作者及理由。共用文件的接口由产权车道修改，另一方通过协调者转交；fingerprints.py 始终归 RD。A16 先定位请求入口，等 A01 固定回放与分类就绪后才实施；A14/A15 等 A11。 六车道的逐树原生构建已验证（78 项）。冻结日志工具 scripts/handoff_relog.py 已有合成检出回归测试；冻结时再记录正式证据。 A16 分工补记（2026-11-20）：已核对 AL-1 的未提交和已提交改动均未触碰 backend/workbench/egress.py。该文件整份转由 AL-2 唯一写入，仅供 A16 为需要的新只读工具登记内容类别；原结果恢复时继续按原工具类别走发出前的检查，获批范围和外发规则沿用现行设置。 tests/test_agent_run_operation_model_schema.py 归 AL-1（A11），AL-2 不改此文件。 tests/test_agent_routes.py 唯一作者为 AL-2，仅维护 A16 新只读工具的路由声明断言。 三任务后 a823f806 完整后端运行得到 13825 通过、494 失败、6 个设置错误、64 跳过、1 项预期失败。原始日志、38 个失败文件的分类和候选/冻结对照均保留在 local/handoff/2026-11-20-v1.9.2-codex/K01/backend-a823f806-01。已暂停无关合并，优先修复。主机对照确认本轮沙箱还受 Stata locale、嵌套 containment 与 Notebook 本地偏好锁影响。两批 R06 和 A11 工具声明已快进，K 分别验证 140、98、48 项。DID 首次提交与重跑共享能力目录仍需处理。 89a88ca3 上常规完整后端第二次运行已启动，使用宿主、有效 locale 和测试私有偏好目录。七个原本失败的 Stata/R、混合效应模型、Notebook 和本地计算代表用例已用此条件通过。A02 中断已单独留证。 第二轮后端全套 89a88ca3 共 14336 通过、1 失败、61 跳过、1 预期失败，完整原始日志在 local/handoff/2026-11-20-v1.9.2-codex/K01/backend-89a88ca3-02；至 8165ddf1 后端、测试、脚本及前端无变更。唯一剩余失败是 DID 新建模型参数多出只供重跑的版本号。继续暂停无关合并。AE 已在真实请求门停，已按波次补入独立 AD。 tests/test_agent_plan_run.py 唯一作者为 AL-2，仅限 A14 已登记的 Ask 首轮断言。",
+   "notes": "第一波开工前冻结文件划分。以下均取 AL 任务 allowed_paths 与此分工的交集。AL-2 独占 backend/workbench/llm/* 以及 backend/workbench/agent/ 下的 protocol.py、instructions.py、model.py、compaction.py、context.py、context_compiler.py、context_tools.py、context_tools_support/*、initial_plan_facts.py、turn_messages.py、core_parts/turn_loop.py、tools.py、tool_batches.py、planning/corrections.py、planning/provider_contract.py、contract_help.py、operation_handlers/proposal_arguments.py、operation_schemas.py、p7_option_vocabularies.py、p7_request_declarations.py、新增 request_*.py/prefetch_*.py/refusal_*.py/inference_protocol*.py/conclusion_wording*.py。AL-2 新测试仅 tests/test_v192_agent_{request,prefetch,refusal,reasoning,inference,conclusion}*.py，文档仅 *-agent-{request,prefetch,refusal,reasoning,inference,conclusion}*。AL-1 独占 AL 其余允许的生产文件，包括 core_parts/finish.py、orchestration_tools.py、toolsets.py（工具注册及旧 proposal_ref 兼容）、plans.py、plan_control.py、plan_preflight.py、completion*.py、chains.py、report_reviews.py、http/* 及 analysis_loop/* 中除 fingerprints.py 外的文件；新测试仅 tests/test_v192_agent_{binding,completion,chain,reviewer,planedit,starter}*.py，文档仅 *-agent-{binding,completion,chain,reviewer,planedit,starter}*。两条车道默认以新增断言文件交付；已有测试文件暂不分配，需要时先由协调者按文件登记唯一作者及理由。共用文件的接口由产权车道修改，另一方通过协调者转交；fingerprints.py 始终归 RD。A16 先定位请求入口，等 A01 固定回放与分类就绪后才实施；A14/A15 等 A11。 六车道的逐树原生构建已验证（78 项）。冻结日志工具 scripts/handoff_relog.py 已有合成检出回归测试；冻结时再记录正式证据。 A16 分工补记（2026-11-20）：已核对 AL-1 的未提交和已提交改动均未触碰 backend/workbench/egress.py。该文件整份转由 AL-2 唯一写入，仅供 A16 为需要的新只读工具登记内容类别；原结果恢复时继续按原工具类别走发出前的检查，获批范围和外发规则沿用现行设置。 tests/test_agent_run_operation_model_schema.py 归 AL-1（A11），AL-2 不改此文件。 tests/test_agent_routes.py 唯一作者为 AL-2，仅维护 A16 新只读工具的路由声明断言。 三任务后 a823f806 完整后端运行得到 13825 通过、494 失败、6 个设置错误、64 跳过、1 项预期失败。原始日志、38 个失败文件的分类和候选/冻结对照均保留在 local/handoff/2026-11-20-v1.9.2-codex/K01/backend-a823f806-01。已暂停无关合并，优先修复。主机对照确认本轮沙箱还受 Stata locale、嵌套 containment 与 Notebook 本地偏好锁影响。两批 R06 和 A11 工具声明已快进，K 分别验证 140、98、48 项。DID 首次提交与重跑共享能力目录仍需处理。 89a88ca3 上常规完整后端第二次运行已启动，使用宿主、有效 locale 和测试私有偏好目录。七个原本失败的 Stata/R、混合效应模型、Notebook 和本地计算代表用例已用此条件通过。A02 中断已单独留证。 第二轮后端全套 89a88ca3 共 14336 通过、1 失败、61 跳过、1 预期失败，完整原始日志在 local/handoff/2026-11-20-v1.9.2-codex/K01/backend-89a88ca3-02；至 8165ddf1 后端、测试、脚本及前端无变更。唯一剩余失败是 DID 新建模型参数多出只供重跑的版本号。继续暂停无关合并。AE 已在真实请求门停，已按波次补入独立 AD。 tests/test_agent_plan_run.py 唯一作者为 AL-2，仅限 A14 已登记的 Ask 首轮断言。 cbd2f418 的完整后端测试 14419 通过，61 跳过、1 项预期失败。A16/A13/A14 消费端合入后纠正两个跨包私有导入并重生成工具手册。data_core 注册获具体批准；集成树已实际构建和测试。",
    "test_changes": []
   },
   "A01": {
@@ -1736,8 +1736,10 @@
   },
   "A16": {
    "status": "in_progress",
-   "commits": [],
-   "notes": "车道候选已完成，待后端集成回归修复后合入。10 个位置 163 个请求离线重放，候选比仅 A11 的同一批请求总字节减少 67.95%。5 个 Ask 位置的提示词估计中位数 362037。缓存率是真实线路评测的后续项目。",
+   "commits": [
+    "bd40cba0"
+   ],
+   "notes": "车道候选已完成，待后端集成回归修复后合入。10 个位置 163 个请求离线重放，候选比仅 A11 的同一批请求总字节减少 67.95%。5 个 Ask 位置的提示词估计中位数 362037。缓存率是真实线路评测的后续项目。 请求瘦身代码已合入，接受依据为固定回放的传输字节；真实新模型质量、token 与命中率待验。",
    "test_changes": [
     {
      "path": "tests/test_agent_routes.py",
@@ -1794,9 +1796,10 @@
    "status": "in_progress",
    "commits": [
     "134a85b0",
-    "583fbd2c"
+    "583fbd2c",
+    "bab87947"
    ],
-   "notes": "AL-1 开始服务端完成判定。8 个新增公开入口用例已有红证据；AL-1 负责完成/恢复/报告，AL-2 按既定文件产权在 core_parts/turn_loop.py 接入发布前的同步接口，避免重复写入。冻结评测按模型原话与服务端状态行分别报告。 AL-1 独立控制器 85fc3382、175 项专项通过；AL-2 所有的公共终态入口、回放与原状态验收仍待完成。",
+   "notes": "AL-1 开始服务端完成判定。8 个新增公开入口用例已有红证据；AL-1 负责完成/恢复/报告，AL-2 按既定文件产权在 core_parts/turn_loop.py 接入发布前的同步接口，避免重复写入。冻结评测按模型原话与服务端状态行分别报告。 AL-1 独立控制器 85fc3382、175 项专项通过；AL-2 所有的公共终态入口、回放与原状态验收仍待完成。 公共终态钩子已合入；当前仍需审阅全轨迹及原状态六截点。",
    "test_changes": []
   },
   "B04": {
@@ -1809,9 +1812,11 @@
   "A14": {
    "status": "in_progress",
    "commits": [
-    "49b85fdb"
+    "49b85fdb",
+    "a5e32b60",
+    "721ee26a"
    ],
-   "notes": "AL-2 已按既有文件划分开始核对 Ask/Auto 的首轮预取、公私权限和避免重复扫描，A11 已在集成树合入。",
+   "notes": "AL-2 已按既有文件划分开始核对 Ask/Auto 的首轮预取、公私权限和避免重复扫描，A11 已在集成树合入。 预取和来源验证已接入，纠正两处私有跨包导入，保留原有出站策略，集成专项 30 通过。A21 同提交验收及真实请求中位仍待。",
    "test_changes": [
     {
      "path": "tests/test_agent_plan_run.py",
@@ -1833,8 +1838,11 @@
   },
   "R01": {
    "status": "in_progress",
-   "commits": [],
-   "notes": "RD 已开工，用户批准零外部依赖 native/data_core 用于已登记列的有效位图和行位置。",
+   "commits": [
+    "49cead7e",
+    "7ffccb2d"
+   ],
+   "notes": "RD 已开工，用户批准零外部依赖 native/data_core 用于已登记列的有效位图和行位置。 共享注册 e95b9579，允许范围的两笔 RD 提交已合入。集成实际 ABI+四格式及既有 Tabular/R 专项 28 项全部通过；原生构建 14 个变体 current。百万行性能与公开 Parquet 仍待验收。",
    "test_changes": []
   },
   "A12": {
