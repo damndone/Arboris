@@ -8,7 +8,7 @@ from stat import S_ISREG
 from typing import Any
 
 from ..contracts.common.errors import OperationValidationError
-from ..graph_model import NodeKind
+from ..graph_model import Graph, NodeKind
 from ..graph_store import GraphStore
 from ..lineage.node_write_validation import build_rerun_operation_context
 from . import permissions
@@ -63,16 +63,26 @@ class RegisteredSource:
         return None
 
 
-def registered_workflow_source(root: Path, target: dict[str, Any]) -> RegisteredSource:
-    """Read the graph and registered digest without opening observation rows."""
+@dataclass(frozen=True)
+class RegisteredWorkflowContext:
+    source: RegisteredSource
+    graph: Graph
+    records: list[dict[str, Any]]
+
+
+def registered_workflow_context(root: Path, target: dict[str, Any]) -> RegisteredWorkflowContext:
+    """Resolve the dataset and retain the exact graph and index used to identify it."""
     run_id, node_ref = target["run_id"], target["node_ref"]
     runs = root.resolve() / "runs"
     run_root = runs / run_id
     if (Path(run_id).name != run_id or run_id.startswith(".") or "\\" in run_id
             or run_root.resolve() != run_root):
         raise PlanBindingError("The dataset run is outside the project run directory.")
-    node = GraphStore(runs).read(run_id).nodes[node_ref]
-    if node.kind != NodeKind.DATASET_STAGE:
+    graph = GraphStore(runs).read(run_id)
+    if graph.run_id != run_id:
+        raise PlanBindingError("The dataset graph does not belong to this run.")
+    node = graph.nodes[node_ref]
+    if node.id != node_ref or node.kind != NodeKind.DATASET_STAGE:
         raise PlanBindingError("The request does not target a dataset stage.")
     records = registered_artifact_records(run_root)
     if node.payload_ref:
@@ -91,7 +101,13 @@ def registered_workflow_source(root: Path, target: dict[str, Any]) -> Registered
     path = (run_root / item["path"]).resolve()
     if not path.is_relative_to(run_root) or not path.is_file():
         raise PlanBindingError("The registered dataset artifact is unavailable in its run directory.")
-    return RegisteredSource(run_id, node_ref, artifact_id, digest, path)
+    source = RegisteredSource(run_id, node_ref, artifact_id, digest, path)
+    return RegisteredWorkflowContext(source, graph, records)
+
+
+def registered_workflow_source(root: Path, target: dict[str, Any]) -> RegisteredSource:
+    """Read the graph and registered digest without opening observation rows."""
+    return registered_workflow_context(root, target).source
 
 
 def operation_ids(proposal: ProposalRevision) -> list[str]:
