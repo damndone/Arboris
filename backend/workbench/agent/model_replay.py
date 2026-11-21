@@ -48,6 +48,7 @@ _HEADER = {"kind": "header", "schema": "workbench.model-replay", "version": 1}
 _REQUEST_FIELDS = {field.name for field in fields(ModelRequest)} - {
     "request_id", "abort_event", "turn_key", "check_request_budget", "on_request_start",
 }
+_HISTORICAL_REQUEST_FIELDS = _REQUEST_FIELDS - {"expanded_tool_schemas", "full_workflow_protocol"}
 _EVENT_FIELDS = {field.name for field in fields(ModelStreamEvent)}
 
 
@@ -72,7 +73,9 @@ def _encode(value: Any) -> bytes:
 
 def _request(request: ModelRequest) -> dict[str, Any]:
     # New semantic ModelRequest fields automatically participate in matching.
-    return _json_snapshot({name: getattr(request, name) for name in _REQUEST_FIELDS})
+    packet = {name: getattr(request, name) for name in _REQUEST_FIELDS}
+    packet["expanded_tool_schemas"] = sorted(request.expanded_tool_schemas)
+    return _json_snapshot(packet)
 
 
 def _event(value: Mapping[str, Any]) -> ModelStreamEvent:
@@ -351,9 +354,14 @@ def _load(raw: bytes) -> list[dict[str, Any]]:
             kind = payload.get("kind")
             if kind == "request" and current is None:
                 if (set(payload) != {"kind", "turn", "request", "request_id"}
-                        or set(payload["request"]) != _REQUEST_FIELDS or type(payload["request_id"]) is not str):
+                        or not isinstance(payload["request"], dict)
+                        or set(payload["request"]) not in (_REQUEST_FIELDS, _HISTORICAL_REQUEST_FIELDS)
+                        or type(payload["request_id"]) is not str):
                     raise RecordingError("recording request fields are invalid")
-                current = {**payload, "events": []}
+                request = payload["request"]
+                if set(request) == _HISTORICAL_REQUEST_FIELDS:
+                    request = {**request, "expanded_tool_schemas": [], "full_workflow_protocol": False}
+                current = {**payload, "request": request, "events": []}
             elif kind == "event" and current is not None:
                 if set(payload) != {"kind", "turn", "event"}:
                     raise RecordingError("recording event envelope fields are invalid")

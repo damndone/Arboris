@@ -34,6 +34,11 @@ class FinishMixin:
             payload["completion_check"] = check
             if not payload["content"].strip() and check.get("status") == "partial" and check.get("analysis_request_sha256"):
                 payload["content"] = partial_notice(check, language)
+        # Standalone clients may supply the original evidence-only check. Only
+        # a delivery-aware check or a registered chain uses server publication.
+        if (not self.completion_reports_enabled and "bound_by_workbench" not in check
+                and "analysis_request_sha256" not in check):
+            return
         current = applies_to_request(check, question)
         payload["analysis_completion"] = model_marker_evidence(model_text)
         decide(payload, language, current_request=current,
@@ -125,7 +130,12 @@ class FinishMixin:
             return payload, entry
         language = detect_language(question)
         original = candidate_content(payload)
-        if unchanged or (state is not None and not current_request):
+        # A retained answer can lose its evidence even when the older check
+        # had no request binding. Recompute partial wording for that case.
+        evidence_changed = previous.get("verified_manifest_sha256") != result.get("verified_manifest_sha256")
+        recheck_partial = result.get("status") == "partial" and (
+            previous.get("status") == "requirements_met" or evidence_changed)
+        if unchanged or (state is not None and not current_request and not recheck_partial):
             content = original
         elif previous.get("status") == "partial":
             if result["status"] == "partial":
