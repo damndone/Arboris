@@ -27,6 +27,7 @@ MODULES = {
     "canonical_numbers": ("native-canonical", "canonical_numbers.cpp", "_canonical_numbers", 1),
     "cox_breslow": ("native-cox-breslow", "cox_breslow.cpp", "_cox_breslow", 1),
     "engine": ("native-engine", None, "arboris_engine", 1),
+    "estimation": ("native-estimation", None, "arboris_estimation", 1),
     "kendall_counts": ("native-kendall", "kendall_counts.cpp", "_kendall_counts", 4),
     "io_writers": ("native-io", "io_writers.cpp", "_arboris_io", 1),
     "kernels": ("native-kernels", None, "arboris_kernels", 2),
