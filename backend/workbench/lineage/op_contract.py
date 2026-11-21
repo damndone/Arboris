@@ -26,7 +26,7 @@ class OperationContract:
 
 
 def _model_entry(op_type: str) -> dict | None:
-    caps = build_capabilities()
+    caps = build_capabilities(for_rerun=True)
     for entry in caps["model_types"]:
         if entry["key"] == op_type:
             return entry
