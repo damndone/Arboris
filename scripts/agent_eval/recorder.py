@@ -20,6 +20,7 @@ import gzip
 import hashlib
 import asyncio
 import json
+import os
 import re
 import threading
 import time
@@ -124,7 +125,8 @@ class _MintedIdMap:
 
 
 class _Tape:
-    def __init__(self, path: Path, mode: str, *, answered_only: bool = False, request_log: Path | None = None) -> None:
+    def __init__(self, path: Path, mode: str, *, answered_only: bool = False, request_log: Path | None = None,
+                 recorded_task: Path | None = None) -> None:
         self.path = path
         self.mode = mode
         self.request_log = request_log
@@ -134,9 +136,10 @@ class _Tape:
         self.mismatches = 0
         self.minted_ids = _MintedIdMap()
         self.proposal_replay = None
+        self.before_replay = None
         if mode == "replay" and request_log is not None:
             from .replay_proposals import ProposalReplay
-            self.proposal_replay = ProposalReplay(path.parent, request_log.parent)
+            self.proposal_replay = ProposalReplay(recorded_task or path.parent, request_log.parent)
         if mode == "replay":
             compacted = path.with_name(path.name + ".gz")  # scripts/agent_eval/compact_rounds.py
             text = (gzip.decompress(compacted.read_bytes()).decode("utf-8")
@@ -145,9 +148,17 @@ class _Tape:
             if answered_only:
                 self.queue = [record for record in self.queue if record.get("status") == 200]
 
-    def write(self, record: dict[str, Any]) -> None:
+    def write(self, record: dict[str, Any], *, durable: bool = False) -> None:
         with self.lock, self.path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+            if durable:
+                handle.flush()
+                os.fsync(handle.fileno())
+                directory = os.open(self.path.parent, os.O_RDONLY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
 
     def log_request(self, body: bytes) -> None:
         """One line per replayed request: the SHA-256 of the tools and of each message, as sent.
@@ -201,6 +212,8 @@ class _RecordingTransport(httpx.AsyncBaseTransport):
         if self.tape.mode == "replay":
             from workbench.llm.client import _start_agent_request
             await _start_agent_request(request)
+            if self.tape.before_replay is not None:
+                self.tape.before_replay()
             if self.tape.request_log is not None:
                 self.tape.log_request(body)
             record = self.tape.take(digest)
@@ -228,6 +241,10 @@ class _RecordingTransport(httpx.AsyncBaseTransport):
         # request. Use the same Core check after pacing, including retry sends.
         from workbench.llm.client import _start_agent_request
         await _start_agent_request(request)
+        if hasattr(self.budget, "previous_response"):
+            previous = self.budget.previous_response(body)
+            if previous is not None:
+                return previous
         started = time.time()
         assert self.inner is not None
         reservation = self.budget.reserve(body) if self.budget is not None else None
@@ -281,7 +298,7 @@ class _RecordingTransport(httpx.AsyncBaseTransport):
     def _record(self, request, digest, body, request_json, started, reservation, response, raw):
         content_type = response.headers.get("content-type", "")
         usage = _usage_from_stream(raw) if "event-stream" in content_type else _usage_from_json(raw)
-        self.tape.write({
+        row = {
             **self.tape.context,
             **self._transport_timing(request),
             "at": started,
@@ -296,7 +313,14 @@ class _RecordingTransport(httpx.AsyncBaseTransport):
             "response_raw": raw.decode("utf-8", "replace"),
             "usage": usage,
             "budget_reservation": reservation,
-        })
+        }
+        if getattr(self.budget, "durable_receipts", False):
+            row["response_sha256"] = _body_hash(raw)
+            row["retry_after"] = response.headers.get("retry-after")
+            self.tape.write(row, durable=True)
+            self.budget.record_receipt(row)
+        else:
+            self.tape.write(row)
         if response.status_code == 429:
             from .nvidia_serial import shared_pace
             pace = shared_pace()
@@ -398,7 +422,7 @@ class _TeeStream(httpx.AsyncByteStream):
 
 @contextmanager
 def provider_tape(path: Path, *, mode: str = "record", budget=None, answered_only: bool = False,
-                  request_log: Path | None = None) -> Iterator[_Tape]:
+                  request_log: Path | None = None, recorded_task: Path | None = None) -> Iterator[_Tape]:
     """Install the recording (or replaying) transport for the provider client.
 
     ``answered_only`` replays only the exchanges the provider answered (HTTP 200): the
@@ -410,7 +434,7 @@ def provider_tape(path: Path, *, mode: str = "record", budget=None, answered_onl
     if mode not in {"record", "replay"}:
         raise ValueError("mode must be record or replay")
     path.parent.mkdir(parents=True, exist_ok=True)
-    tape = _Tape(path, mode, answered_only=answered_only, request_log=request_log)
+    tape = _Tape(path, mode, answered_only=answered_only, request_log=request_log, recorded_task=recorded_task)
     original = llm_client._async_client_factory
     sync_original = llm_client._client_factory
     pinned = mode == "record" and hasattr(budget, "check_client_config")
