@@ -38,6 +38,8 @@ class FinishMixin:
         # a delivery-aware check or a registered chain uses server publication.
         if (not self.completion_reports_enabled and "bound_by_workbench" not in check
                 and "analysis_request_sha256" not in check):
+            payload["analysis_completion"] = {**model_marker_evidence(model_text),
+                                              "status": "model_evidence_only", "server_marker": False}
             return
         current = applies_to_request(check, question)
         payload["analysis_completion"] = model_marker_evidence(model_text)
@@ -122,6 +124,8 @@ class FinishMixin:
         result = enforce_request_scope(self.completion_check(), question)
         previous = payload.get("completion_check") or {}
         state = payload.get("analysis_completion")
+        if state and state.get("status") == "model_evidence_only":
+            state = None  # Evidence-only clients retain their original publication rules.
         current_request = state is not None and same_delivery_request(previous, result, question)
         unchanged = result == previous
         if unchanged and (state is None or current_request
@@ -155,7 +159,7 @@ class FinishMixin:
             content = publication(original, result, language,
                                   request_text=getattr(self, "_user_text", ""))
         reviewed = {**payload, "content": content, "completion_check": result}
-        if "analysis_completion" in reviewed:
+        if state is not None:
             from ..research_review import publication_blocked
             decide(reviewed, language, current_request=current_request,
                    await_review=bool(reviewed.get("review_pending")),

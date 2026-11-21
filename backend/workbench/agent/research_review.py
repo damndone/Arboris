@@ -358,8 +358,10 @@ def _publication(payload, result, *, language, mode, review_count, remaining):
     from .completion_status import candidate_content, decide, request_bindings_overlap
     current_check = result.get("completion_check")
     candidate_check = payload.get("completion_check") or {}
-    current_request = ('analysis_completion' not in payload or (
-        payload['analysis_completion']['status'] != 'out_of_scope'
+    delivery_state = payload.get('analysis_completion') or {}
+    server_publication = bool(delivery_state) and delivery_state.get('status') != 'model_evidence_only'
+    current_request = (not server_publication or (
+        delivery_state.get('status') != 'out_of_scope'
         and request_bindings_overlap(candidate_check, current_check if current_check is not None else candidate_check)))
     blocking = any(f['severity'] == 'blocking' for f in result['findings'])
     verified = result['verdict'] != 'unverified' and not blocking
@@ -406,7 +408,7 @@ def _publication(payload, result, *, language, mode, review_count, remaining):
         **({'review_unavailable': True} if unavailable else {})})
     if revise:
         reviewed.update(stop_reason='revised', review_revision=True)
-    if 'analysis_completion' in payload:
+    if server_publication:
         decide(reviewed, language, current_request=current_request,
                review_blocked=publication_blocked(reviewed['research_review']))
     return reviewed
