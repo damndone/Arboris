@@ -43,7 +43,8 @@ def capture_checkpoint(repository, session_id, command_id):
     return repository.append_once(session_id,'analysis_checkpoint',{
         'command_id':command_id, 'session_id':session_id, 'role':metadata['role'],
         'before':before,
-        'lineage':chain, 'focus':focus, 'plan':plan.to_dict() if plan else None,
+        'lineage':chain, 'focus':focus,
+        'plan':{**plan.to_dict(), 'delivery_request_sha256':plan.delivery_request_sha256} if plan else None,
         'execution_mode':metadata.get('execution_mode','ask'),
         'permission_grants':metadata.get('permission_grants',[]),
     },key=command_id,stage='analysis_checkpoint')

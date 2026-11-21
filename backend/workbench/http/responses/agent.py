@@ -140,7 +140,7 @@ class PlanCompletionView(TypedDict, total=False):
     requirements: list[PlanRequirementDefinition]
 
 
-AgentAnalysisPlan = view_of(Plan, "AgentAnalysisPlan", steps=list[AgentPlanStepView],
+AgentAnalysisPlan = view_of(Plan, "AgentAnalysisPlan", omit=("delivery_request_sha256",), steps=list[AgentPlanStepView],
                            completion=NotRequired[PlanCompletionView], completion_evidence=NotRequired[dict[str, Any]],
                            task_requirements=NotRequired[dict[str, Any]])
 

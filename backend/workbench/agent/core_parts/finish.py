@@ -111,18 +111,28 @@ class FinishMixin:
         if self.completion_check is None:
             return payload, entry
         from ..completion import publication, partial_notice, enforce_request_scope
+        from ..completion_status import candidate_content, decide, same_delivery_request
 
-        result = enforce_request_scope(self.completion_check(), getattr(self, '_user_text', ''))
-        if result == payload.get("completion_check"):
+        question = getattr(self, "_user_text", None)
+        result = enforce_request_scope(self.completion_check(), question)
+        previous = payload.get("completion_check") or {}
+        state = payload.get("analysis_completion")
+        current_request = state is not None and same_delivery_request(previous, result, question)
+        unchanged = result == previous
+        if unchanged and (state is None or current_request
+                          or (state.get("status") in {"question", "out_of_scope"} and not state.get("server_marker")
+                              and not payload.get("completion_report_pending") and not payload.get("review_pending"))):
             return payload, entry
-        language = detect_language(getattr(self, "_user_text", None))
-        previous = payload.get("completion_check")
-        if previous and previous["status"] == "partial":
+        language = detect_language(question)
+        original = candidate_content(payload)
+        if unchanged or (state is not None and not current_request):
+            content = original
+        elif previous.get("status") == "partial":
             if result["status"] == "partial":
                 # Preserve the explanatory draft only while its checked products
                 # are unchanged. Changed source/results need a fresh report, not
                 # a replay of findings grounded in an older evidence snapshot.
-                content = (publication(payload["content"], result, language,
+                content = (publication(original, result, language,
                                        request_text=getattr(self, "_user_text", ""))
                            if result.get("verified_manifest_sha256") == previous.get("verified_manifest_sha256")
                            else partial_notice(result, language))
@@ -132,16 +142,18 @@ class FinishMixin:
                 content = ("Required delivery evidence is now verified. Method suitability, inference validity "
                            "and report conclusions still require separate review.")
         else:
-            content = publication(payload["content"], result, language,
+            content = publication(original, result, language,
                                   request_text=getattr(self, "_user_text", ""))
         reviewed = {**payload, "content": content, "completion_check": result}
         if "analysis_completion" in reviewed:
-            from ..completion_status import applies_to_request, decide
             from ..research_review import publication_blocked
-            decide(reviewed, language, current_request=applies_to_request(result, getattr(self, "_user_text", None)),
+            decide(reviewed, language, current_request=current_request,
                    await_review=bool(reviewed.get("review_pending")),
                    review_blocked=publication_blocked(reviewed.get("research_review")))
-        if ("analysis_completion" in reviewed and previous and previous.get("status") == "requirements_met"
+            if not current_request:
+                reviewed.pop("review_pending", None)
+                reviewed.pop("completion_report_pending", None)
+        if (current_request and previous.get("status") == "requirements_met"
                 and result.get("status") == "requirements_met"
                 and previous.get("verified_manifest_sha256") != result.get("verified_manifest_sha256")):
             reviewed["content"] = ("交付证据已改变。请根据当前报告重新核对先前答复。" if language == "zh"
@@ -158,13 +170,19 @@ class FinishMixin:
                                 completion_checked=False):
         command_id = self._active_command_id
         if payload.get("completion_report_pending"):
-            from ..completion_report import advance_report
-            return await advance_report(self, payload, entry, request_id=request_id,
-                context_fingerprint=context_fingerprint, tool_context=tool_context)
+            from ..completion_status import applies_to_request
+            if applies_to_request(payload.get("completion_check") or {}, getattr(self, "_user_text", None)):
+                from ..completion_report import advance_report
+                return await advance_report(self, payload, entry, request_id=request_id,
+                    context_fingerprint=context_fingerprint, tool_context=tool_context)
         if not completion_checked and payload["stop_reason"] == "stop" and not payload.get("tool_calls"):
             payload, entry = self._recheck_completion(payload, entry)
         from ..recovery import prepare_completion_recovery, continue_completion_recovery
-        if not payload.get("completion_report_attempted") and prepare_completion_recovery(self, payload, entry):
+        from ..completion_status import report_only
+        unbound_report = (self.completion_reports_enabled and report_only(payload.get("completion_check") or {})
+                          and (payload.get("analysis_completion") or {}).get("status") == "out_of_scope")
+        if (not unbound_report and not payload.get("completion_report_attempted")
+                and prepare_completion_recovery(self, payload, entry)):
             return await continue_completion_recovery(self, payload, entry, request_id=request_id,
                 context_fingerprint=context_fingerprint, tool_context=tool_context)
         if payload.get("review_pending"):

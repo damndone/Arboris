@@ -107,6 +107,9 @@ class Plan:
     completion_evidence: dict[str, Any] | None = None
     task_requirements: dict[str, Any] | None = None  # Server-owned; absent from Agent tool inputs.
 
+    # Private plan-store provenance. Unknown origins stay unknown across later requirements updates.
+    delivery_request_sha256: str | None = field(default=None, compare=False, repr=False)
+
     def to_dict(self) -> dict[str, Any]:
         value = {"plan_id": self.plan_id, "version": self.version, "status": self.status, "question": self.question,
                 "criteria": list(self.criteria), "steps": [step.to_dict() for step in self.steps],
@@ -140,6 +143,7 @@ class Plan:
             updated_at=value.get("updated_at", ""),
             completion=value.get("completion"), completion_evidence=value.get("completion_evidence"),
             task_requirements=value.get("task_requirements"),
+            delivery_request_sha256=value.get("delivery_request_sha256", ""),
         )
 
 
@@ -486,8 +490,54 @@ class PlanStore:
         return self.root / f"{session_id}.jsonl"
 
     @staticmethod
-    def _last_row(contents: str | bytes) -> dict[str, Any] | None:
-        return next((json.loads(line) for line in reversed(jsonl_lines(contents)) if line.strip()), None)
+    def _declared_request(row):
+        """Only the server-bound request present when this plan question was declared."""
+        requirements = row.get("task_requirements") or {}
+        source = requirements.get("latest_request") or {}
+        if requirements.get("status") != "verified":
+            return ""
+        digest = source.get("sha256")
+        if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+            return ""
+        if source.get("kind") == "user_message" and source.get("session_id") and source.get("entry_id"):
+            return digest
+        if source.get("kind") == "human_plan_edit" and source.get("plan_id") == row["plan_id"]:
+            from ..canonical import sha256_canonical
+            return sha256_canonical(row["question"])
+        return ""
+
+    @classmethod
+    def _last_row(cls, contents: str | bytes) -> dict[str, Any] | None:
+        rows = (json.loads(line) for line in reversed(jsonl_lines(contents)) if line.strip())
+        latest = next(rows, None)
+        if latest is None or "delivery_request_sha256" in latest:
+            return latest
+        # Old stores already contain every plan revision. Use the first row of this
+        # uninterrupted question, never the current mutable requirements or a later message.
+        declaration = latest
+        for row in rows:
+            if (row["plan_id"], row["question"]) != (latest["plan_id"], latest["question"]):
+                break
+            declaration = row
+        latest["delivery_request_sha256"] = cls._declared_request(declaration)
+        return latest
+
+    def _user_at_declaration(self, session_id):
+        """A direct initial save can follow the actual user's message without a binder yet."""
+        from ..canonical import sha256_canonical
+        from .session import EntryRef, JsonlSessionRepository
+        from .task_requirements import CONTINUATION
+        repository = JsonlSessionRepository(self.root.parent, create=False)
+        try:
+            leaf = repository.get_metadata(session_id).get("leaf_entry_id")
+            entry = repository.get_entry(EntryRef(session_id, leaf)) if leaf else None
+        except (KeyError, FileNotFoundError):
+            return ""
+        if entry is not None and entry.entry_type == "message" and entry.payload.get("role") == "user":
+            text = entry.payload.get("content")
+            if isinstance(text, str) and text.strip() and not CONTINUATION.fullmatch(text.strip()):
+                return sha256_canonical(text)
+        return ""
 
     def _current_row(self, session_id: str) -> dict[str, Any] | None:
         path = self._path(session_id)
@@ -510,7 +560,7 @@ class PlanStore:
         with self._lock, _exclusive_jsonl_lock(self._path(session_id)):
             yield
 
-    def _append(self, session_id: str, plan: Plan, *, operation_record_id: str | None = None) -> None:
+    def _append(self, session_id: str, plan: Plan, *, operation_record_id: str | None = None) -> Plan:
         """Caller owns the plan transaction lock; readers see an old or new file."""
         path = self._path(session_id)
         existing = path.read_bytes() if path.exists() else b""
@@ -521,6 +571,16 @@ class PlanStore:
         if operation_record_id is not None:
             record_ids.append(operation_record_id)
         row = plan.to_dict()
+        if previous and (previous["plan_id"], previous["question"]) == (plan.plan_id, plan.question):
+            origin = previous["delivery_request_sha256"]
+        elif previous is None and plan.delivery_request_sha256 is not None:
+            # A branch restore carries its original provenance, including a known absence.
+            origin = plan.delivery_request_sha256
+        else:
+            origin = self._declared_request(row)
+            if not origin and previous is None and plan.task_requirements is None:
+                origin = self._user_at_declaration(session_id)
+        row["delivery_request_sha256"] = origin
         if record_ids:
             row["covered_operation_records"] = record_ids
         line = (json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
@@ -541,12 +601,12 @@ class PlanStore:
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
+        return replace(plan, delivery_request_sha256=origin)
 
     def save(self, session_id: str, plan: Plan) -> Plan:
         """Append a caller-owned snapshot; compound product changes use update."""
         with self.locked(session_id):
-            self._append(session_id, plan)
-        return plan
+            return self._append(session_id, plan)
 
     def update(self, session_id: str, change: Callable[[Plan | None], Plan], *, operation_record_id: str | None = None) -> Plan:
         """Serialize read/validate/write across instances and worker processes.
@@ -564,7 +624,6 @@ class PlanStore:
                 raise PlanError("plan update must return a Plan")
             if updated != previous:
                 if operation_record_id is None:
-                    self._append(session_id, updated)
-                else:
-                    self._append(session_id, updated, operation_record_id=operation_record_id)
+                    return self._append(session_id, updated)
+                return self._append(session_id, updated, operation_record_id=operation_record_id)
             return updated

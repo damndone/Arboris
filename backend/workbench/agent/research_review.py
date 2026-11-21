@@ -355,11 +355,16 @@ def publication_blocked(review):
 
 
 def _publication(payload, result, *, language, mode, review_count, remaining):
+    from .completion_status import candidate_content, decide, request_bindings_overlap
     current_check = result.get("completion_check")
+    candidate_check = payload.get("completion_check") or {}
+    current_request = ('analysis_completion' not in payload or (
+        payload['analysis_completion']['status'] != 'out_of_scope'
+        and request_bindings_overlap(candidate_check, current_check if current_check is not None else candidate_check)))
     blocking = any(f['severity'] == 'blocking' for f in result['findings'])
     verified = result['verdict'] != 'unverified' and not blocking
     met = (current_check or payload.get('completion_check') or {}).get('status') == 'requirements_met'
-    unavailable = result['verdict'] == 'unverified' and result.get('reason') in REVIEWER_SIDE_REASONS and met
+    unavailable = current_request and result['verdict'] == 'unverified' and result.get('reason') in REVIEWER_SIDE_REASONS and met
     prefix = ('隔离复核：在已提供的证据中未发现阻断项。' if verified else
               '隔离复核不可用：确定性交付检查已通过，完成结论保留。' if unavailable else
               '部分完成：隔离复核存在未解决项。') if language == 'zh' else (
@@ -389,7 +394,7 @@ def _publication(payload, result, *, language, mode, review_count, remaining):
     revise = (mode == 'auto' and not payload.get('review_requested') and blocking
         and result['verdict'] == 'issues_found' and review_count < MAX_REVIEWS
         and (remaining is None or remaining >= 2))
-    original = '' if payload.get('review_requested') or revise else payload['content']
+    original = '' if payload.get('review_requested') or revise else candidate_content(payload)
     if not verified and not unavailable:
         original = qualify_completion_claims(original, '交付证据已核验' if language == 'zh' else 'delivery evidence checked')
     content = (original[:12_000] + '\n\n' + prefix + '\n' + notes).strip()
@@ -402,8 +407,7 @@ def _publication(payload, result, *, language, mode, review_count, remaining):
     if revise:
         reviewed.update(stop_reason='revised', review_revision=True)
     if 'analysis_completion' in payload:
-        from .completion_status import decide
-        decide(reviewed, language, current_request=payload['analysis_completion']['status'] != 'out_of_scope',
+        decide(reviewed, language, current_request=current_request,
                review_blocked=publication_blocked(reviewed['research_review']))
     return reviewed
 

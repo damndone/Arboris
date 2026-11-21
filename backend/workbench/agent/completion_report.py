@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from .completion import enforce_request_scope, partial_notice
-from .completion_status import applies_to_request, decide, report_only
+from .completion_status import decide, report_only, same_delivery_request
 from .research_review import needed as review_needed
 from .tool_batches import run_single
 from .turn_journal import invocation_id
@@ -52,7 +52,8 @@ async def advance_report(core, payload, entry, *, request_id, context_fingerprin
     output = inspected.output or {}
     offers = [item for item in output.get("operation_requests", []) if item.get("kind") == "report"]
     reason = _reason(inspected)
-    if inspected.ok and report_only(output) and applies_to_request(output, question) and len(offers) == 1:
+    if (inspected.ok and len(offers) == 1 and report_only(output)
+            and same_delivery_request(payload["completion_check"], output, question)):
         result = await _call(core, "run_operation", {"request_ref": offers[0]["request_ref"]}, **args)
         if core._abort_requested:
             return core._persist_terminal_error("agent_timeout" if core._timeout_requested else "agent_aborted")
@@ -65,7 +66,10 @@ async def advance_report(core, payload, entry, *, request_id, context_fingerprin
                 **payload["analysis_completion"], "status": "awaiting_approval"})
         reason = _reason(result)
     fresh = enforce_request_scope(core.completion_check(), question)
-    if fresh["status"] == "requirements_met":
+    current_request = same_delivery_request(payload["completion_check"], fresh, question)
+    if not current_request:
+        content = payload["content"]
+    elif fresh["status"] == "requirements_met":
         content = ("已核验的分析结果已汇编为报告。" if language == "zh"
                    else "The assembled report contains the verified analysis results.")
     else:
@@ -74,7 +78,7 @@ async def advance_report(core, payload, entry, *, request_id, context_fingerprin
             content += "\n\n" + reason
     final = {**payload, "content": content, "completion_check": fresh, "completion_report_attempted": True}
     del final["completion_report_pending"]
-    decide(final, language, current_request=applies_to_request(fresh, question),
+    decide(final, language, current_request=current_request,
            await_review=core.research_review_context is not None and core.research_review_mode() == "auto")
     if review_needed(core, final):
         final["review_pending"] = True

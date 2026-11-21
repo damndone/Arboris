@@ -46,9 +46,8 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
     result = evaluate(project_root, plan.completion if plan else None, evidence, suggest=suggest, options=True, _products=products)
     if plan is not None:
         result = enforce(result, plan.task_requirements)
-        if plan.completion and plan.completion.get('scope', 'analysis') == 'analysis':
-            result['analysis_request_sha256'] = list(dict.fromkeys([sha256_canonical(plan.question),
-                *(source['sha256'] for source in (plan.task_requirements or {}).get('sources', []))]))
+        if plan.completion and plan.completion.get('scope', 'analysis') == 'analysis' and plan.delivery_request_sha256:
+            result['analysis_request_sha256'] = [plan.delivery_request_sha256]
     # An approved criterion can depend on the report itself. Check the analysis
     # requirements before adding the separate criteria verification result.
     analysis_missing = tuple(result['missing'])
