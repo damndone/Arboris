@@ -2,6 +2,8 @@
 import argparse
 import hashlib
 import json
+from pathlib import Path
+import sys
 
 from agent_eval.external import qrdata_fresh, qrdata_subset
 from agent_eval.tasks import dev_tasks
@@ -56,8 +58,37 @@ def proposed_inventory():
     return rows
 
 
+def probe_runtime(executable):
+    """Run the project's existing host canaries against this exact interpreter."""
+    from workbench.native_containment.contracts import ResourceBudget
+    from workbench.native_containment.platform_darwin import DarwinCanaryHarness
+    from workbench.native_containment.policy import ContainmentPolicy
+
+    executable = Path(executable).resolve()
+    policy = ContainmentPolicy(
+        profile_id="darwin-seatbelt-experimental-v1", filesystem_mode="sealed_readonly",
+        network_mode="disabled", process_mode="isolated", inherited_descriptors=False,
+        dependency_tree_writable=False, environment_allowlist={"LANG": "C", "LC_ALL": "C"},
+        locale="C", thread_count=1, budget=ResourceBudget(2000, 2000, 512 * 1024**2, 16, 100000, 100000),
+        allow_weaker_fallback=False, resource_enforcement="observed_memory",
+    )
+    harness = DarwinCanaryHarness(python_executable=str(executable), backend_executable="/usr/bin/sandbox-exec")
+    result = harness.run(policy)
+    return {"interpreter": str(executable), "policy_sha256": policy.content_digest,
+            "status": result.status, "reason": result.reason_code,
+            "assertions": {item.case_id: item.passed for item in result.assertions}}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["inventory"])
-    parser.parse_args()
-    print(json.dumps(proposed_inventory(), indent=2))
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("inventory", help="print proposed question and CSV hashes")
+    probe = commands.add_parser("probe-runtime", help="run the existing Darwin host isolation checks")
+    probe.add_argument("--python", type=Path, default=Path(sys.executable))
+    args = parser.parse_args()
+    if args.command == "inventory":
+        print(json.dumps(proposed_inventory(), indent=2))
+    else:
+        result = probe_runtime(args.python)
+        print(json.dumps(result, indent=2))
+        sys.exit(0 if result["status"] == "supported" else 1)

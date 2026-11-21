@@ -26,3 +26,13 @@ def test_proposed_plan_binds_all_inputs_without_grader_metadata(tmp_path):
     for row, task in zip(rows, [*(tasks[r["task"]] for r in dev), *frozen], strict=True):
         assert set(row) == {"suite", "task", "prompt_sha256", "csv_sha256"}
         assert row["prompt_sha256"] == hashlib.sha256(task.prompt.encode()).hexdigest()
+
+
+def test_runtime_probe_reports_unsupported_without_starting_any_model(tmp_path):
+    from agent_eval_v192_generic import probe_runtime
+
+    report = probe_runtime(tmp_path / "missing-python")
+    assert report["status"] == "unsupported"
+    assert report["reason"] in {"NATIVE_CONTAINMENT_INTERPRETER_UNAVAILABLE", "NATIVE_CONTAINMENT_HOST_UNSUPPORTED",
+                                 "NATIVE_CONTAINMENT_BACKEND_UNAVAILABLE"}
+    assert report["assertions"] == {}
