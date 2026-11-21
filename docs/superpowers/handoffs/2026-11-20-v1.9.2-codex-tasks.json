@@ -1752,9 +1752,11 @@
    "test_changes": []
   },
   "R00": {
-   "status": "in_progress",
-   "commits": [],
-   "notes": "在与 v1.9.1 相同生产代码上实测 21 个工作流和独立宿主 LMM。首轮计时器归属失真；第二次尝试的 WLS 因采样捕到协调者读文件被拒，均保留。最终独占窗口 22/22 核对 CPU 守恒和主机采样，最大间隔 0.242 秒；950 个登记文件、698 个归档文件内容已核，见 local/handoff/2026-11-20-v1.9.2-codex/K01/r00-corrected-campaign.json。正在补查离散统计、可选 IV/GMM、调查和扩展等仍未归属的计算。迁移排序与数值目标尚待用户审阅。 32 个场景已复核，971 份生产源码中 466 份有 CPU 实测。用户明确批准迁移清单及目标，未测项先补证。RD/RS/RE 已开放。清单车道提交仍待集成。",
+   "status": "done",
+   "commits": [
+    "19d3897f"
+   ],
+   "notes": "在与 v1.9.1 相同生产代码上实测 21 个工作流和独立宿主 LMM。首轮计时器归属失真；第二次尝试的 WLS 因采样捕到协调者读文件被拒，均保留。最终独占窗口 22/22 核对 CPU 守恒和主机采样，最大间隔 0.242 秒；950 个登记文件、698 个归档文件内容已核，见 local/handoff/2026-11-20-v1.9.2-codex/K01/r00-corrected-campaign.json。正在补查离散统计、可选 IV/GMM、调查和扩展等仍未归属的计算。迁移排序与数值目标尚待用户审阅。 32 个场景已复核，971 份生产源码中 466 份有 CPU 实测。用户明确批准迁移清单及目标，未测项先补证。RD/RS/RE 已开放。清单车道提交仍待集成。 已在集成树快进合入认可清单及目标，独立批准事件 d11459c5。",
    "test_changes": []
   },
   "R06": {
@@ -1762,23 +1764,26 @@
    "commits": [
     "30c3f8fa",
     "9be9ce17",
-    "7c689fd2"
+    "7c689fd2",
+    "d849e8ca"
    ],
-   "notes": "已快进合入版本分派、逐结果的引擎/策略版本与重跑固定。集成树运行 R06、16 条引擎 golden、快照、谱系、LMM、旧 fast 与重跑等共 212 项通过；v1 原始 OLS 结果包 10,856 字节的 SHA-256 与 v1.9.1 一致。已重生成 API 类型与手册，无差异。见 docs/superpowers/evaluations/2026-11-20-v1.9.2-engine-routing.md。当前尚无 v2 估计器。启用首个真实 v2 族前需解决旧提交参数 reference 在共享入口与省略值不可区分的问题；显式 v1 已可用。D01 冻结日志待记。 9be9ce17 让面板/Cox 等完成凭据绑定最终落盘包，篡改仍被拒；K 冒烟 140 通过。7c689fd2 修复有序/多项 logit、分位数的严格读取和 LMM 准入顺序；车道 200 通过，含 Python/R/Stata 真实分位数导出，K 冒烟 98 通过。DID 首次提交目录泄露仅供重跑的字段，已复现；重跑专用目录的一行外部改动及旧 reference 兼容选择待用户决定。 第二轮常规后端全量测试确认仅 DID 新建能力声明失败，见 K01/backend-89a88ca3-02/pytest.log。",
+   "notes": "已快进合入版本分派、逐结果的引擎/策略版本与重跑固定。集成树运行 R06、16 条引擎 golden、快照、谱系、LMM、旧 fast 与重跑等共 212 项通过；v1 原始 OLS 结果包 10,856 字节的 SHA-256 与 v1.9.1 一致。已重生成 API 类型与手册，无差异。见 docs/superpowers/evaluations/2026-11-20-v1.9.2-engine-routing.md。当前尚无 v2 估计器。启用首个真实 v2 族前需解决旧提交参数 reference 在共享入口与省略值不可区分的问题；显式 v1 已可用。D01 冻结日志待记。 9be9ce17 让面板/Cox 等完成凭据绑定最终落盘包，篡改仍被拒；K 冒烟 140 通过。7c689fd2 修复有序/多项 logit、分位数的严格读取和 LMM 准入顺序；车道 200 通过，含 Python/R/Stata 真实分位数导出，K 冒烟 98 通过。DID 首次提交目录泄露仅供重跑的字段，已复现；重跑专用目录的一行外部改动及旧 reference 兼容选择待用户决定。 第二轮常规后端全量测试确认仅 DID 新建能力声明失败，见 K01/backend-89a88ca3-02/pytest.log。 获授权的一行 lineage 修改与 d849e8ca 恢复首次表单和重跑契约，cf4bef84 后端全量 14341 通过，恢复合并。",
    "test_changes": []
   },
   "C01": {
    "status": "in_progress",
-   "commits": [],
-   "notes": "原始证据核对已区分默认 reference IV 与可选 fast IV。发版记录的 0.7967–1.2182 区间来自全部 15 个 reference 回执，另有同版本 5 fast/10 reference。见 local/handoff/2026-11-20-v1.9.2-codex/K01/c01-iv-baseline-evidence.json。确定性资源门与真实可选 IV 仍待执行。",
+   "commits": [
+    "e2285b93"
+   ],
+   "notes": "原始证据核对已区分默认 reference IV 与可选 fast IV。发版记录的 0.7967–1.2182 区间来自全部 15 个 reference 回执，另有同版本 5 fast/10 reference。见 local/handoff/2026-11-20-v1.9.2-codex/K01/c01-iv-baseline-evidence.json。确定性资源门与真实可选 IV 仍待执行。 已合入校准早停、配对区间、三态判定和重跑计数；集成专项 24 通过。完整 v2 分配和写盘及候选实测仍待。",
    "test_changes": []
   },
   "A02": {
    "status": "blocked",
    "commits": [],
-   "notes": "在冻结 v1.9.1 产品及已核身份的免费 NVIDIA 线路实际起了 4 个位置。36 笔准入、33 个 HTTP 200 有 usage（1375211 输入、19779 输出），3 笔无 tape/usage，0/4 位置有终态。可见 HTTP 区间峰值 4，已回执的滚动 60 秒最多 24 笔，0/33 已回执为 429。子代理交接后四个 worker 均退出，K 已用正式守卫封住原轮，未知保留。没有 8 并发准入，后续真实请求等待用户决定。集成树 local/handoff/2026-11-20-v1.9.2-codex/K01/a02-pilot-interruption.json；车道原根 local/agent-eval/v192-a02-four-5d733858a801-20261120，驱动 5d733858 待集成与离线复核。",
+   "notes": "在冻结 v1.9.1 产品及已核身份的免费 NVIDIA 线路实际起了 4 个位置。36 笔准入、33 个 HTTP 200 有 usage（1375211 输入、19779 输出），3 笔无 tape/usage，0/4 位置有终态。可见 HTTP 区间峰值 4，已回执的滚动 60 秒最多 24 笔，0/33 已回执为 429。子代理交接后四个 worker 均退出，K 已用正式守卫封住原轮，未知保留。没有 8 并发准入，后续真实请求等待用户决定。集成树 local/handoff/2026-11-20-v1.9.2-codex/K01/a02-pilot-interruption.json；车道原根 local/agent-eval/v192-a02-four-5d733858a801-20261120，驱动 5d733858 待集成与离线复核。 恢复车道候选 be33e2ce，独立模拟接收端 52 笔，4/4 评分后二次启动新增 0 笔。旧实测轮保留。",
    "test_changes": [],
-   "blocked_reason": "3 笔 NVIDIA usage 未知，原轮已封存，后续真实试跑待用户决定"
+   "blocked_reason": "离线三断点无重复、四位模拟均评分；新免费 NVIDIA 四位轮启动被自动审批拦下，待明确具体授权"
   },
   "B02": {
    "status": "in_progress",
