@@ -2,40 +2,15 @@
 
 import ctypes
 from dataclasses import dataclass
-from functools import lru_cache
-from pathlib import Path
 
 import numpy as np
 
-from .. import native_build
+from ._native import library
 
 
 @dataclass(frozen=True)
 class IvPointEstimate:
     coefficients: np.ndarray
-
-
-@lru_cache(maxsize=1)
-def _library():
-    module = Path(__file__).resolve().parents[3] / "native" / "estimation"
-    out = native_build.default_output(module)
-    library_path = out / native_build.artifact_names(module)[0]
-    before = library_path.stat()
-    native_build.verify_build(module, out)
-    lib = ctypes.CDLL(str(library_path))
-    after = library_path.stat()
-    if (before.st_dev, before.st_ino, before.st_ctime_ns) != (after.st_dev, after.st_ino, after.st_ctime_ns):
-        raise native_build.NativeBuildError("estimation library changed during admission")
-    lib.arboris_estimation_abi.argtypes = []
-    lib.arboris_estimation_abi.restype = ctypes.c_uint32
-    if lib.arboris_estimation_abi() != 1:
-        raise native_build.NativeBuildError("unsupported estimation ABI")
-    double = ctypes.POINTER(ctypes.c_double)
-    lib.arboris_estimation_iv.argtypes = [ctypes.c_size_t] * 3 + [double] * 4
-    lib.arboris_estimation_iv.restype = ctypes.c_int32
-    lib.arboris_estimation_iv_moments.argtypes = [ctypes.c_size_t] * 3 + [double] * 6
-    lib.arboris_estimation_iv_moments.restype = ctypes.c_int32
-    return lib
 
 
 def fit_2sls_arrays(y, exog, endog, instruments):
@@ -65,10 +40,10 @@ def _fit(y, exog, endog, instruments, *, moments):
     if moments:
         scores = np.empty((y.size, len(x)))
         bread = np.empty((len(x), len(x)))
-        status = _library().arboris_estimation_iv_moments(
+        status = library().arboris_estimation_iv_moments(
             *args, scores.ctypes.data_as(pointer), bread.ctypes.data_as(pointer))
     else:
-        status = _library().arboris_estimation_iv(*args)
+        status = library().arboris_estimation_iv(*args)
     if status == 1:
         raise ValueError("invalid dimensions or nonfinite IV input")
     if status == 2:

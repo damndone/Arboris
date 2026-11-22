@@ -244,3 +244,62 @@ pub unsafe extern "C" fn arboris_estimation_iv_moments(
         Err(_) => NUMERICAL_ERROR,
     }
 }
+
+/// # Safety
+/// Supply aligned, disjoint buffers: column-major X (n*k), y (n), optional
+/// positive analytic weights (n), and writable coefficients (k).
+#[no_mangle]
+pub unsafe extern "C" fn arboris_estimation_linear(
+    n: usize,
+    k: usize,
+    y: *const f64,
+    x: *const f64,
+    weights: *const f64,
+    out: *mut f64,
+) -> i32 {
+    let Some(nx) = n.checked_mul(k) else {
+        return INVALID;
+    };
+    if k == 0
+        || n < k
+        || nx > isize::MAX as usize / 8
+        || y.is_null()
+        || x.is_null()
+        || out.is_null()
+    {
+        return INVALID;
+    }
+    match std::panic::catch_unwind(|| {
+        let y = slice::from_raw_parts(y, n);
+        let x = slice::from_raw_parts(x, nx);
+        if !y.iter().chain(x).all(|v| v.is_finite()) {
+            return Err(INVALID);
+        }
+        let mut design: Vec<_> = x.chunks_exact(n).map(|c| c.to_vec()).collect();
+        let mut rhs = [y.to_vec()];
+        if !weights.is_null() {
+            let weights = slice::from_raw_parts(weights, n);
+            if !weights.iter().all(|w| w.is_finite() && *w > 0.0) {
+                return Err(INVALID);
+            }
+            let max_root = weights.iter().copied().fold(0.0_f64, f64::max).sqrt();
+            let roots: Vec<_> = weights.iter().map(|w| w.sqrt() / max_root).collect();
+            for column in design.iter_mut().chain(&mut rhs) {
+                for (value, root) in column.iter_mut().zip(&roots) {
+                    *value *= root;
+                }
+            }
+        }
+        let (order, scales) = factor(&mut design, &mut rhs)?;
+        let beta = solve(&design, &order, &scales, &mut rhs[0]);
+        if !beta.iter().all(|v| v.is_finite()) {
+            return Err(NUMERICAL_ERROR);
+        }
+        std::ptr::copy_nonoverlapping(beta.as_ptr(), out, k);
+        Ok(())
+    }) {
+        Ok(Ok(())) => 0,
+        Ok(Err(code)) => code,
+        Err(_) => NUMERICAL_ERROR,
+    }
+}
