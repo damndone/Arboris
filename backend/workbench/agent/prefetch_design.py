@@ -2,6 +2,11 @@
 from __future__ import annotations
 
 import json
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
+
+from ..canonical import sha256_canonical
+from ..design_advisor import advise_design
 
 
 PREFETCH_NAMES = frozenset({"workbench_initial_plan", "workbench_data_prefetch"})
@@ -75,14 +80,84 @@ def project_guarded_prefetch(message):
         return message
     if design:
         facts["design"] = design
-    # The design advisor consumes only this filtered, in-memory evidence. Older
-    # installations using this prefetch can still deliver the registered profile.
-    try:
-        from ..design_advisor import advise_design
-    except ModuleNotFoundError as exc:
-        if exc.name != "workbench.design_advisor":
-            raise
-    else:
-        advice = advise_design(facts)
-        facts["design_advice"] = {key: advice[key] for key in ("candidates", "needs_confirmation") if key in advice}
+    advice = advise_design(facts)
+    facts["design_advice"] = {key: advice[key] for key in ("candidates", "needs_confirmation")}
     return {**message, "content": json.dumps(packet, ensure_ascii=False, separators=(",", ":"), sort_keys=True)}
+
+
+_DELIVERY = "design_advice_delivered"
+_observer = ContextVar("design_delivery_observer", default=None)
+
+
+@asynccontextmanager
+async def observe_design_delivery(repository, session_id, request_id, *, enabled):
+    """Scope the transport acknowledgement to this coroutine's chain and request."""
+    token = _observer.set((repository, session_id, request_id) if enabled else None)
+    try:
+        yield
+    finally:
+        _observer.reset(token)
+
+
+def _wire_advice(messages):
+    for message in reversed(messages):
+        if message.get("role") != "system" or message.get("name") not in PREFETCH_NAMES:
+            continue
+        try:
+            context = json.loads(message["content"])["context"]
+            facts = context["observations"]
+            advice = advise_design(facts)
+            if (context["protocol_version"] == "initial-plan-facts/v1"
+                    and facts["schema"] == "workbench.initial_plan_facts.v1"
+                    and advice["source"] and facts["design_advice"] == {
+                        key: advice[key] for key in ("candidates", "needs_confirmation")}):
+                return advice
+        except (KeyError, TypeError, ValueError):
+            pass
+        break
+    return None
+
+
+def _last_receipt(repository, session_id):
+    from .session import EntryRef
+
+    branch = repository.get_branch(session_id, payload_entry_types=frozenset())
+    for entry in reversed(branch):
+        if entry.session_id == session_id and entry.entry_type == _DELIVERY:
+            return repository.get_entry(EntryRef(session_id, entry.entry_id)).payload
+    return {}
+
+
+def acknowledge_design_delivery(messages):
+    """Called only after HTTP 2xx with the final outbound message list."""
+    observer = _observer.get()
+    if observer is None:
+        return
+    repository, session_id, request_id = observer
+    advice = _wire_advice(messages)
+    try:
+        if advice is None and not _last_receipt(repository, session_id).get("advice"):
+            return
+        repository.append(session_id, _DELIVERY, {
+            "request_id": request_id, "advice": advice,
+            "advice_sha256": sha256_canonical(advice) if advice is not None else None,
+        })
+    except Exception as exc:
+        # Local persistence failed after the provider accepted this request.
+        # Transport retry logic must never treat that as a transient provider failure.
+        raise RuntimeError("Cannot record the accepted request's design advice") from exc
+
+
+def delivered_design_advice(repository, session_id, *, source):
+    """Resolve only the latest acknowledged request on this branch for this source."""
+    if not isinstance(source, dict):
+        return None
+    receipt = _last_receipt(repository, session_id)
+    advice = receipt.get("advice")
+    if not isinstance(advice, dict) or receipt.get("advice_sha256") != sha256_canonical(advice):
+        return None
+    bound = advice.get("source", {})
+    keys = ("run_id", "artifact_id", "sha256", "node_ref") if "node_ref" in source else ("run_id", "artifact_id", "sha256")
+    if not all(source.get(key) and source[key] == bound.get(key) for key in keys):
+        return None
+    return receipt

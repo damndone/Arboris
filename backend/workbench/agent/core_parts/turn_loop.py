@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from .. import method_check, numeric_grounding
 from ..model import LLMRequestBudgetExceeded, ModelRequest, ModelStreamEvent
-from ..prefetch_design import PREFETCH_NAMES, correction_evidence
+from ..prefetch_design import PREFETCH_NAMES, correction_evidence, observe_design_delivery
 from ..request_details import DETAIL_TOOL, request_messages, requested_details
 from ..phases import PhaseStep
 from ..turn_messages import detect_language, interrupted_reply_note, provider_failure_message
@@ -223,10 +223,14 @@ class TurnLoopMixin:
         if active_phase is not None:
             self._phase_checkpoint(active_phase, "running")
         try:
-            async with aclosing(self._provider_events(
-                request, timeout_s=phase_request.provider_timeout_s if phase_request is not None else None,
-                provider_step=provider_step,
-            )) as stream:
+            async with (
+                observe_design_delivery(self.repository, self.session_id, request.request_id,
+                                        enabled=prefetch is not None and phase_request is None),
+                aclosing(self._provider_events(
+                    request, timeout_s=phase_request.provider_timeout_s if phase_request is not None else None,
+                    provider_step=provider_step,
+                )) as stream,
+            ):
                 async for event in stream:
                     if active_phase is not None:
                         phase_events.append(event)

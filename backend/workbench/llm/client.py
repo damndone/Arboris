@@ -378,6 +378,8 @@ async def async_stream_chat_completion(
                         upstream_status=response.status_code,
                         context_overflow=is_context_overflow(response.status_code, body),
                     )
+                from ..agent.prefetch_design import acknowledge_design_delivery
+                acknowledge_design_delivery(request_payload["messages"])
                 lines = response.aiter_lines()
                 while True:
                     try:
