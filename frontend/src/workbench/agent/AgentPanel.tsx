@@ -1,4 +1,5 @@
 import { AgentUsagePanel } from "./AgentUsagePanel";
+import { recordedRefusal } from "./recordedRefusals";
 import { AgentPlanPanel } from "./AgentPlanPanel";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { buildTurns, duration, messageTime } from "./transcript/turns";
@@ -212,6 +213,8 @@ export function toolStatusLine(content: string, toolName?: string | null): strin
         ? toolName
         : "tool";
   if (record.ok === false) {
+    const explanation = recordedRefusal(record);
+    if (explanation) return `${toolId} ✗ ${explanation}`;
     const error = typeof record.error === "string" ? record.error : "failed";
     const message = Array.isArray(record.error_details)
       ? record.error_details.map(detail => detail?.message).find((message): message is string => typeof message === "string" && Boolean(message.trim()))
