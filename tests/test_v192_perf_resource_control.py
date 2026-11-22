@@ -60,6 +60,7 @@ def test_footprint_noise_does_not_stop_a_window_and_directory_regression_targets
     observations = [(row(size=200), row(size=212)) for _ in range(5)]
     decision = classify(calibration, observations)
     assert decision["development"]["status"] == decision["status"] == "regression"
+    assert decision["stop_window"]
     assert decision["diagnosis"]["stages"] == ["report"]
     assert decision["release"]["run_bytes"]["ci95"] == [1.06, 1.06]
 

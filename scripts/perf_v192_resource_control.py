@@ -155,7 +155,7 @@ def classify(calibration, pairs, *, traced=False, evidence_errors=()):
         issues.extend(f"{metric}.{d['reason']}" for metric, d in hard.items() if d["status"] != "pass")
     return {"status": status, "reasons": list(dict.fromkeys(issues)), "full": full,
             "calibrations": len(calibration), "complete_pairs": len(pairs),
-            "stop_window": bool(evidence_errors or noise_failures),
+            "stop_window": status == "regression" or bool(evidence_errors or noise_failures),
             "development": {"status": dev, "reasons": dev_reasons, "noise": noise, "ratios_of_medians": ratios},
             "release": release, "footprint_monitor": observation_ratio(pairs, "footprint_bytes", blocked=blocked),
             "deterministic": hard, "worker_write_monitor": {
