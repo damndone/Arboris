@@ -34,6 +34,27 @@ def workflow_step_hint(operation_id: object) -> dict | None:
         "operation_id": "operation.multi_step", "step_operation_ids": [operation_id]}}
 
 
+def subset_columns_detail(message, arguments):
+    """Locate a missing projection in the submitted workflow without choosing its columns."""
+    if message != "data.subset spec is missing required field(s): columns":
+        return None
+    if not isinstance(arguments, dict) or arguments.get("operation_id") != "operation.multi_step":
+        return None
+    changes = arguments.get("changes")
+    steps = changes.get("steps") if isinstance(changes, dict) else None
+    if not isinstance(steps, list):
+        return None
+    missing = [i for i, step in enumerate(steps)
+               if isinstance(step, dict) and step.get("operation_id") == "data.subset"
+               and isinstance(step.get("spec"), dict) and step["spec"].get("columns") is None]
+    if len(missing) != 1:
+        return None
+    path = f"arguments.changes.steps[{missing[0]}].spec.columns"
+    return {"path": path, "message": f"{message}. Supply the columns to retain at {path}. "
+            "Check the source table and downstream steps. If the intended selection is unclear, ask the user.",
+            "retry_hint": workflow_step_hint("data.subset")}
+
+
 def retry_hint_for(message: str) -> dict | None:
     for pattern in (r"^operation is not registered: (\S+)@", r"^(\S+)@\S+ is a workflow step"):
         match = re.match(pattern, message)

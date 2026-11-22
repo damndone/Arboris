@@ -708,8 +708,11 @@ def _with_help(message: str) -> str:
     return message[:MAX_VALIDATION_MESSAGE_CHARS] + help_[:MAX_VALIDATION_DETAIL_CHARS - MAX_VALIDATION_MESSAGE_CHARS]
 
 
-def _input_fault_detail(message: str) -> dict[str, Any]:
-    from .contract_help import retry_hint_for
+def _input_fault_detail(message: str, *, operation_arguments=None) -> dict[str, Any]:
+    from .contract_help import retry_hint_for, subset_columns_detail
+
+    if operation_arguments is not None and (detail := subset_columns_detail(message, operation_arguments)):
+        return detail
 
     detail: dict[str, Any] = {"message": _with_help(message)}
     if (hint := retry_hint_for(message)) is not None:
@@ -1175,7 +1178,8 @@ class ToolRegistry:
                 ok=False,
                 error=type(exc).__name__,
                 error_details=(
-                    [_input_fault_detail(str(exc))] if input_fault else None
+                    [_input_fault_detail(str(exc), operation_arguments=tool_call.get("arguments")
+                                         if tool_id == "run_operation" else None)] if input_fault else None
                 ),
                 error_id=error_id,
             )
