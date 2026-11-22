@@ -23,7 +23,10 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                         "description": "Completed model node model:<artifact_id> or recorded post-estimation artifact:<artifact_id>."},
                     "language": {"type": "string", "enum": ["stata", "r", "python"]},
                     "require_native": {"type": "boolean", "default": False}}, "additionalProperties": False},
-            description="Export the completed analysis path to a local Stata, R or Python script bundle with source data, snapshots and closing numeric self-checks. Report every snapshot coverage reason; require_native refuses before writing if any step requires a snapshot. Returns download and coverage metadata only; never share the local bundle with the model or a remote provider.",
+            description="Propose a script export in Ask or Auto (requires_confirmation), with the bundle written only after confirmation. "
+                "Generate Stata, R or Python code for the completed path with source data, snapshots and numeric self-checks. "
+                "require_native refuses if any step needs a snapshot. Report download metadata and every snapshot coverage "
+                "reason from the completed export. Keep the bundle local.",
         ),
         "export_dataset": dict(
             tool_id="export_dataset",
@@ -62,13 +65,10 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
             side_effect="artifact",
             scope_requirements=("project", "chain"),
             max_output_budget=8192,
-            description="Write one dataset node (e.g. stage:raw, stage:cleaned or a derived "
-                "dataset) as SPSS (.sav/.zsav), Stata (.dta), CSV or Excel, with its "
-                "declared labels -- choosing the variables, the rows, the Stata "
-                "version, how value labels and missing codes are written, and the "
-                "file name when the user asks. Creates a downloadable file only; "
-                "changes no data or results. Report every item in notes to the user: "
-                "they are labels or missing codes the format could not hold.",
+            description="Propose a dataset export in Ask or Auto (requires_confirmation), with the file written only after confirmation. "
+                "Export a raw, cleaned or derived dataset as SPSS, Stata, CSV or Excel. Choose variables, rows, Stata "
+                "version, label and missing-code handling, and filename as requested. Report the download and every "
+                "item in notes from the completed export, including labels or missing codes the format could not hold.",
         ),
         "list_project_datasets": dict(
             tool_id="list_project_datasets",
