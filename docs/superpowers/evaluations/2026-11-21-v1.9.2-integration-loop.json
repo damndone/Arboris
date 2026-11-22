@@ -62,7 +62,7 @@
   },
   "coordination": {
     "status": "pending",
-    "reason": "DID 已解除阻塞，旧候选的等代码、等主机、等授权分项缺少完整起止时间。",
-    "daily_table": "local/handoff/2026-11-20-v1.9.2-codex/K01/2026-11-21-integration-waits.json"
+    "reason": "顾问、推断与方法选择的集成等待已登记。较早候选缺少完整起止时间。",
+    "daily_table": "local/handoff/2026-11-20-v1.9.2-codex/K01/2026-11-22-integration-waits.json"
   }
 }
