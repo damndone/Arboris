@@ -125,6 +125,18 @@ def read_statistical_labels(path: Path, fmt: str) -> dict[str, Any]:
     """The file's metadata, expressed as run ``labels``."""
 
     _frame, meta = _read_native(path, fmt, metadataonly=True)
+    return _statistical_labels(meta, fmt)
+
+
+def read_statistical_columns_with_labels(
+    path: BinaryIO, fmt: str, usecols: list[str]
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Read projected raw columns and their declarations in the same decoder pass."""
+    frame, meta = _read_native(path, fmt, apply_value_formats=False, usecols=usecols)
+    return _restore_numeric_columns(frame), _statistical_labels(meta, fmt)
+
+
+def _statistical_labels(meta: Any, fmt: str) -> dict[str, Any]:
     labels: dict[str, Any] = {}
     variable_labels = {
         str(column): str(label)

@@ -12,7 +12,7 @@ import pandas as pd
 
 from . import bitmaps
 from ..services.completion_products import sample_metadata
-from ..tabular_io import read_table
+from ..tabular_io import STATISTICAL_FORMATS, read_statistical_columns_with_labels, read_table
 from ..user_missing import code_mask, normalize_user_missing
 
 
@@ -106,7 +106,7 @@ def columns_from_registered_frame(pinned, artifact_id, frame, names: Sequence[st
 
 
 def read_registered_columns(pinned, artifact_id: str, names: Sequence[str], *, labels=None):
-    """Use the pinned reader's single verified snapshot, projecting declared columns."""
+    """Project one verified snapshot, using embedded declarations unless run labels are supplied."""
     _validate_names(names)
     snapshot = pinned.read_lmm_analysis_source(artifact_id=artifact_id)
     if snapshot is None:
@@ -115,5 +115,9 @@ def read_registered_columns(pinned, artifact_id: str, names: Sequence[str], *, l
     suffix = Path(record["path"]).suffix.lower()
     if suffix not in {".csv", ".parquet", ".pq", ".dta", ".sav", ".zsav"}:
         raise ValueError("unsupported registered source format")
-    frame = read_table(io.BytesIO(raw), suffix=suffix, usecols=list(names))
+    source = io.BytesIO(raw)
+    if labels is None and suffix in STATISTICAL_FORMATS:
+        frame, labels = read_statistical_columns_with_labels(source, STATISTICAL_FORMATS[suffix], list(names))
+    else:
+        frame = read_table(source, suffix=suffix, usecols=list(names))
     return _from_frame(record, frame, names, labels)
