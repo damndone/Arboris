@@ -76,6 +76,22 @@ fn solve(r: &[Vec<f64>], order: &[usize], scales: &[f64], rhs: &mut [f64]) -> Ve
     out
 }
 
+fn inverse_bread(design: &[Vec<f64>], order: &[usize], scales: &[f64], out: &mut [f64]) {
+    let k = order.len();
+    // Columns of the unpivoted, unscaled R inverse give A^-1 = L L'.
+    out.fill(0.0);
+    for j in 0..k {
+        let mut unit = vec![0.0; k];
+        unit[j] = 1.0;
+        let col = solve(design, order, scales, &mut unit);
+        for a in 0..k {
+            for b in 0..k {
+                out[a * k + b] += col[a] * col[b];
+            }
+        }
+    }
+}
+
 struct Moments<'a> {
     scores: &'a mut [f64],
     inverse_bread: &'a mut [f64],
@@ -130,18 +146,7 @@ fn fit(
                 out.scores[i * k + j] = projected * residual;
             }
         }
-        // Columns of the unpivoted, unscaled R inverse give A^-1 = L L'.
-        out.inverse_bread.fill(0.0);
-        for j in 0..k {
-            let mut unit = vec![0.0; k];
-            unit[j] = 1.0;
-            let col = solve(design, &order, &scales, &mut unit);
-            for a in 0..k {
-                for b in 0..k {
-                    out.inverse_bread[a * k + b] += col[a] * col[b];
-                }
-            }
-        }
+        inverse_bread(design, &order, &scales, out.inverse_bread);
         if !out
             .scores
             .iter()
@@ -257,6 +262,82 @@ pub unsafe extern "C" fn arboris_estimation_linear(
     weights: *const f64,
     out: *mut f64,
 ) -> i32 {
+    linear(n, k, y, x, weights, out, None)
+}
+
+/// # Safety
+/// Supply the same X, y and coefficient storage as arboris_estimation_linear.
+/// Additional disjoint, writable buffers contain row-major scores (n*k),
+/// inverse total bread (k*k) and the diagonal of the unweighted OLS hat matrix (n).
+#[no_mangle]
+pub unsafe extern "C" fn arboris_estimation_ols_moments(
+    n: usize,
+    k: usize,
+    y: *const f64,
+    x: *const f64,
+    out: *mut f64,
+    scores: *mut f64,
+    bread: *mut f64,
+    leverage: *mut f64,
+) -> i32 {
+    if scores.is_null() || bread.is_null() || leverage.is_null() {
+        return INVALID;
+    }
+    linear(
+        n,
+        k,
+        y,
+        x,
+        std::ptr::null(),
+        out,
+        Some((scores, bread, leverage)),
+    )
+}
+
+// Expand the saved reflectors into thin Q in their own storage, last reflector
+// first. Pivoting and column scaling preserve the fitted column space.
+fn hat_diagonal(design: &mut [Vec<f64>], leverage: &mut [f64]) {
+    leverage.fill(0.0);
+    for j in (0..design.len()).rev() {
+        let (leading, trailing) = design.split_at_mut(j + 1);
+        let column = &mut leading[j];
+        let tail = &column[j + 1..];
+        let tau = 2.0 / (1.0 + tail.iter().map(|v| v * v).sum::<f64>());
+        for q in trailing {
+            let step = tau
+                * (q[j]
+                    + tail
+                        .iter()
+                        .zip(&q[j + 1..])
+                        .map(|(v, x)| v * x)
+                        .sum::<f64>());
+            q[j] -= step;
+            for (x, v) in q[j + 1..].iter_mut().zip(tail) {
+                *x -= step * v;
+            }
+        }
+        column[..j].fill(0.0);
+        column[j] = 1.0 - tau;
+        for v in &mut column[j + 1..] {
+            *v *= -tau;
+        }
+    }
+    for column in design {
+        for (h, v) in leverage.iter_mut().zip(column) {
+            *h += *v * *v;
+        }
+    }
+}
+
+unsafe fn linear(
+    n: usize,
+    k: usize,
+    y: *const f64,
+    x: *const f64,
+    weights: *const f64,
+    out: *mut f64,
+    moments: Option<(*mut f64, *mut f64, *mut f64)>,
+) -> i32 {
     let Some(nx) = n.checked_mul(k) else {
         return INVALID;
     };
@@ -294,6 +375,27 @@ pub unsafe extern "C" fn arboris_estimation_linear(
         let beta = solve(&design, &order, &scales, &mut rhs[0]);
         if !beta.iter().all(|v| v.is_finite()) {
             return Err(NUMERICAL_ERROR);
+        }
+        if let Some((scores, bread, leverage)) = moments {
+            let scores = slice::from_raw_parts_mut(scores, nx);
+            let bread = slice::from_raw_parts_mut(bread, k * k);
+            let leverage = slice::from_raw_parts_mut(leverage, n);
+            inverse_bread(&design, &order, &scales, bread);
+            hat_diagonal(&mut design, leverage);
+            for (i, row) in scores.chunks_exact_mut(k).enumerate() {
+                let residual = y[i] - (0..k).map(|j| x[j * n + i] * beta[j]).sum::<f64>();
+                for (j, score) in row.iter_mut().enumerate() {
+                    *score = x[j * n + i] * residual;
+                }
+            }
+            if !scores
+                .iter()
+                .chain(bread.iter())
+                .chain(leverage.iter())
+                .all(|v| v.is_finite())
+            {
+                return Err(NUMERICAL_ERROR);
+            }
         }
         std::ptr::copy_nonoverlapping(beta.as_ptr(), out, k);
         Ok(())
