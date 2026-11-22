@@ -43,7 +43,9 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
     evidence, bound = derive_evidence(project_root, plan.completion if plan else None,
                                       plan.completion_evidence if plan else None, _products=products,
                                       session_id=session_id)
-    result = evaluate(project_root, plan.completion if plan else None, evidence, suggest=suggest, options=True, _products=products)
+    selected_primaries = []
+    result = evaluate(project_root, plan.completion if plan else None, evidence, suggest=suggest, options=True,
+                      _products=products, _selected_primaries=selected_primaries)
     if plan is not None:
         result = enforce(result, plan.task_requirements)
         if plan.completion and plan.completion.get('scope', 'analysis') == 'analysis' and plan.delivery_request_sha256:
@@ -153,6 +155,33 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
         criteria_guidance = ('A plan marked needs_approval still requires approval; otherwise an executed result '
             'contradicts an approved definition (see criteria_verification): revise the plan visibly rather than refit.')
         result['next_step'] = ((result['next_step'] + ' ') if result.get('next_step') else '') + criteria_guidance
+    if session_id and selected_primaries:
+        from pathlib import Path
+        from .completion_method_choice import primary_choices
+        from .prefetch_design import delivered_design_advice
+        from .session import JsonlSessionRepository
+        repository = JsonlSessionRepository(Path(project_root) / "workbench", create=False)
+        try:
+            receipt = delivered_design_advice(repository, session_id, source=plan.completion["source"])
+        except KeyError as exc:
+            if exc.args != (f"unknown session: {session_id}",):
+                raise
+            receipt = None  # Legacy offline inspections can name a session without a conversation log.
+        if receipt:
+            choices = primary_choices(Path(project_root), session_id, plan.completion, selected_primaries, products, receipt)
+            if choices:
+                result["method_choices"] = choices
+                # Resending identical advice creates a new transport request, not a new method choice.
+                choice_basis = [{k: v for k, v in choice.items() if k != "request_id"} for choice in choices]
+                result["verified_manifest_sha256"] = sha256_canonical([result["verified_manifest_sha256"], choice_basis])
+                if any(choice["status"] == "reason_required" for choice in choices):
+                    result["status"] = "partial"
+                    result["missing"].append("method_choice:override_reason")
+                    result.pop("compose_report", None)
+                    result.pop("recovery_action", None)
+                    result["next_step"] = ("Disclose that the selected primary fit has no verified pre-fit justification "
+                                           "for departing from the delivered design advice. A later explanation cannot "
+                                           "establish a prior reason. Do not refit simply to create that record.")
     return result, evidence
 
 

@@ -369,7 +369,7 @@ def source_receipt(project_root, ref):
     return {'run_id': ref['run_id'], 'artifact_id': ref['artifact_id'], 'sha256': value.sha256}
 
 
-def evaluate(project_root, contract, evidence, *, suggest=False, options=False, _products=None):
+def evaluate(project_root, contract, evidence, *, suggest=False, options=False, _products=None, _selected_primaries=None):
     """Recheck actual products on every final answer, including after restart.
 
     Missing or unsupported evidence stays partial. There is no model-call path,
@@ -450,6 +450,8 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
                                   'op_node_id': f"model:{refit[1]['model_id']}"}} if refit else {}),
                     'action': not_served_step(refit[2]) if refit else 'Bind exactly one eligible source-bound primary model. Use the fixed specification and research question, never significance, to choose; put other fitted specifications in sensitivity. Summary artifacts are not model results.'})
         main_ref, main = matches[0] if len(matches) == 1 else (None, None)
+        if main_ref is not None and _selected_primaries is not None and main_ref not in _selected_primaries:
+            _selected_primaries.append(main_ref)
         diagnostic_values = [value for ref, artifact in groups['diagnostics']
                              if artifact is not None and artifact.artifact_type in {'model_diagnostic', 'lmm_analysis_evidence', 'analysis_completion_evidence', 'p7_analysis', 'workflow_capability_result', 'model_result',
                                                                                      *(('model_checks',) if family == OUTCOME_FAMILY else ())}
@@ -785,6 +787,9 @@ def _missing_label(code, language):
         'iv:diagnostics:overidentification_rejected_requires_model_revision': (
             'The joint over-identifying restrictions were rejected; revise and justify the model.',
             '过度识别联合限制被拒绝，需明确修订模型并给出理由。'),
+        'method_choice:override_reason': (
+            'The primary fit departed from the suggested methods without a verified pre-fit reason.',
+            '主模型采用了建议之外的方法，缺少拟合前记录的选择理由。'),
         'survival:diagnostics:delayed_entry_not_validated': (
             'The Cox PH test with delayed entry has not been validated.',
             '延迟入组情形的 Cox 比例风险检验尚未验证。')}
@@ -883,6 +888,8 @@ _PARTIAL_NOTICE = re.compile(
 _BOUND_NAMES = {'primary': ('primary model', '主模型'), 'diagnostics': ('diagnostics', '诊断'),
                 'sensitivity': ('sensitivity fits', '敏感性拟合'), 'report': ('report', '报告')}
 _NEXT_STEPS = (
+    ('method_choice:', 'Disclose the missing prior justification when interpreting the primary result.',
+     '解释主结果时说明缺少事先记录的方法选择理由。'),
     ('completion_contract:', 'Save the analysis plan and bind its dataset source; existing results stay and nothing is refitted.',
      '保存分析计划并绑定数据来源；已有结果保留，不需要重算。'),
     (':model:', 'Fit the primary model, or choose among the fits already run.', '拟合主模型，或从已有拟合里选定一个。'),

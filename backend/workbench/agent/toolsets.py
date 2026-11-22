@@ -22,9 +22,16 @@ def _run_schema(operation_schema):
     schema = wire_schema(operation_schema)
     prepare = {"type": "boolean", "const": True}
     plan_step = {"type": "string", "minLength": 1, "maxLength": 200}
-    schema["properties"].update(prepare_only=prepare, plan_step_id=plan_step)
+    reasons = {"type": "array", "minItems": 1, "maxItems": 24, "items": {
+        "type": "object", "required": ["reason"], "additionalProperties": False,
+        "properties": {"step_id": plan_step, "branch_id": plan_step,
+                       "reason": {"type": "string", "minLength": 1, "maxLength": 1000}}},
+        "description": "Explain a departure from design advice before fitting. Identify the workflow step and model branch."}
+    schema["properties"].update(prepare_only=prepare, plan_step_id=plan_step, method_choice_reasons=reasons)
     for branch in schema["oneOf"]:
         properties = branch["properties"]
+        if properties.get("operation_id", {}).get("const") in {"operation.multi_step", "model.rerun"}:
+            properties["method_choice_reasons"] = reasons
         if properties.get("operation_id", {}).get("const") == "operation.multi_step":
             properties["prepare_only"] = prepare
             changes = properties["changes"]

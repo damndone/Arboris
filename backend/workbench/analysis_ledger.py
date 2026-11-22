@@ -253,6 +253,23 @@ def record_plan_event_once(project_root: Path | str, *, session_id: str, event_t
         "plan_id": snapshot["plan_id"], "plan_version": snapshot["version"], "plan_snapshot": snapshot,
         "activation": "requires_matching_approved_plan", "summary": "Research intent recorded; no analysis executed.",
     }
+    return _record_event_once(project_root, event_id, event_type, payload)
+
+
+def record_method_choice_once(project_root, *, session_id, choice, request_sha256):
+    """Record an observed primary choice independently of plan authorization or analysis counts."""
+    from .canonical import sha256_canonical
+
+    basis = {key: value for key, value in choice.items() if key != "request_id"}
+    event_id = sha256_canonical(["agent.method_choice.v1", session_id, request_sha256, basis])
+    payload = {"record_type": "method_choice", "event_type": "method_choice", "event_id": event_id,
+               "actor": "system", "source": "agent.delivery", "status": choice["status"],
+               "session_id": session_id, "request_sha256": request_sha256, "steps": [], "inferential_steps": 0,
+               "changes_data": False, "method_choice": choice}
+    return _record_event_once(project_root, event_id, "method_choice", payload)
+
+
+def _record_event_once(project_root, event_id, event_type, payload):
     path = ledger_path(project_root)
     with _LOCK, _exclusive_jsonl_lock(path):
         raw = path.read_text(encoding="utf-8") if path.exists() else ""
@@ -263,6 +280,12 @@ def record_plan_event_once(project_root: Path | str, *, session_id: str, event_t
         if matches:
             recorded = {k: v for k, v in matches[0].items() if k != "at"}
             expected = payload
+            if event_type == "method_choice":
+                # Keep the first delivered request as the audit witness when identical advice is resent.
+                def without_resend_id(event):
+                    return {**event, "method_choice": {
+                        k: v for k, v in event["method_choice"].items() if k != "request_id"}}
+                recorded, expected = without_resend_id(recorded), without_resend_id(expected)
             if event_type == "question_change":
                 # This event prepares a generated revision timestamp. The
                 # first snapshot owns it; return that exact snapshot to commit.

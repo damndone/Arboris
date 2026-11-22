@@ -404,6 +404,8 @@ class OrchestrationTools:
         async def run_operation(arguments: dict[str, Any], context) -> dict[str, Any]:
             if context.session_id != session_id:
                 raise ValueError("tool session is outside the registered chain scope")
+            if "method_choice_reasons" in arguments and ("proposal_ref" in arguments or "plan_step_id" in arguments):
+                raise ToolVisibleError("A prepared proposal already fixes its method choices.")
             plan_only = arguments.get("prepare_only") is True
             bound_proposal = None
             named_step = arguments.get("plan_step_id")
@@ -481,6 +483,9 @@ class OrchestrationTools:
             denial = self._operation_policy_denial(arguments, allowed_operations=allowed_operations)
             if denial is not None:
                 return denial
+            if not referenced and bound_proposal is None:
+                from .completion_method_choice import bind_declarations
+                arguments = bind_declarations(self, session_id, arguments)
             if bound_proposal is None and not plan_only:
                 bound_proposal = self._prepared_operation_for_request(session_id, arguments)
             if bound_proposal is not None and not plan_only:

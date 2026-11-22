@@ -42,6 +42,11 @@ class FinishMixin:
                                               "status": "model_evidence_only", "server_marker": False}
             return
         current = applies_to_request(check, question)
+        if current and payload.get("stop_reason") == "stop" and check.get("method_choices"):
+            from ...analysis_ledger import record_method_choice_once
+            for choice in check["method_choices"]:
+                record_method_choice_once(self.repository.root.parent, session_id=self.session_id, choice=choice,
+                                          request_sha256=check["analysis_request_sha256"][0])
         payload["analysis_completion"] = model_marker_evidence(model_text)
         decide(payload, language, current_request=current,
                await_review=self.research_review_context is not None and self.research_review_mode() == "auto")
