@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import math
 import subprocess
 import sys
 from collections import Counter
@@ -467,6 +468,28 @@ def agents_md_is_pinned(root: Path) -> Iterator[Violation]:
 _LOOP_EVIDENCE = "docs/superpowers/evaluations/2026-11-21-v1.9.2-integration-loop.json"
 
 
+def _paired_agent_measurements(row: dict) -> bool:
+    requests = row.get("paired_requests")
+    elapsed = row.get("paired_elapsed_seconds")
+    if isinstance(requests, dict) and isinstance(elapsed, dict) and requests.keys() == elapsed.keys():
+        positions = [(requests[key], elapsed[key]) for key in requests]
+    elif isinstance(requests, list) and isinstance(elapsed, list) and len(requests) == len(elapsed):
+        positions = list(zip(requests, elapsed))
+    else:
+        return False
+    if len(positions) != row["ask_positions"]:
+        return False
+    for counts, times in positions:
+        if not all(isinstance(pair, list) and len(pair) == 2 for pair in (counts, times)):
+            return False
+        if not all(type(value) is int and value >= 0 for value in counts):
+            return False
+        if not all(type(value) in (int, float) and value >= 0 and
+                   (type(value) is int or math.isfinite(value)) for value in times):
+            return False
+    return True
+
+
 def loop_evidence_errors(data: dict) -> Iterator[str]:
     """A pending result stays pending until its stage-specific evidence is available."""
     for stage in ("recovery", "replay", "agent", "resources", "coordination"):
@@ -491,8 +514,7 @@ def loop_evidence_errors(data: dict) -> Iterator[str]:
                 valid = (row["measurement"] == "paired_live" and row["ask_positions"] == 5
                          and row["median_preplan_requests"] <= 2 and row["early_completions"] == 0
                          and row["approval_errors"] == 0 and row["accuracy_delta"] >= 0
-                         and all(isinstance(row.get(key), (list, dict)) and row[key]
-                                 for key in ("paired_requests", "paired_elapsed_seconds")))
+                         and _paired_agent_measurements(row))
             elif stage == "resources":
                 valid = (row["baseline_samples"] >= 5 and row["alternating_pairs"] >= 5
                          and 0 <= row["noise_ratio"] < 0.05

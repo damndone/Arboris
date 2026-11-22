@@ -228,3 +228,20 @@ def test_paired_agent_claim_requires_observed_requests_and_elapsed_times():
             claim = {**measured, key: missing}
             assert list(lint_rules.loop_evidence_errors({**pending, "agent": claim})) == [
                 "agent: claim does not satisfy the release objective"]
+
+
+def test_paired_live_claim_requires_two_measurements_for_every_position():
+    stages = {k: {"status": "pending", "reason": "awaiting measurement"}
+              for k in ("recovery", "replay", "resources", "coordination")}
+    names = ["a", "b", "c", "d", "e"]
+    row = dict(status="verified", evidence="report", measurement="paired_live", ask_positions=5,
+               median_preplan_requests=2, early_completions=0, approval_errors=0, accuracy_delta=0,
+               paired_requests={k: [4, 2] for k in names},
+               paired_elapsed_seconds={k: [30.5, 20] for k in reversed(names)})
+    def errors(**changes):
+        return list(lint_rules.loop_evidence_errors({**stages, "agent": {**row, **changes}}))
+    assert not errors()
+    assert errors(paired_elapsed_seconds={"x": [30, 20], **{k: [30, 20] for k in names[1:]}})
+    for values in ([[4, 2]], [[1]] * 5, [[True, 2]] * 5, [[-1, 2]] * 5, [[1.5, 2]] * 5):
+        assert errors(paired_requests=values, paired_elapsed_seconds=[[30, 20]] * 5)
+    assert errors(paired_elapsed_seconds={k: [30, float("nan")] for k in names})
