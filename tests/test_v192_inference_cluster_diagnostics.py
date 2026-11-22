@@ -39,3 +39,29 @@ def test_zero_contrast_has_undefined_effective_count():
     assert cluster_covariance_qr(*args)[0][0, 0] == 0.
     with pytest.raises(ValueError, match="effective cluster count"):
         cluster_covariance_qr(*args, return_diagnostics=True)
+
+
+@pytest.mark.parametrize("method", ["CR2", "CR3"])
+@pytest.mark.parametrize("sizes", [[1, 3, 4, 7, 1, 2, 8], [1, 1, 1], [5, 5]])
+def test_cluster_size_distribution_uses_the_fit_sample(method, sizes):
+    from collections import Counter
+
+    labels = np.repeat(np.arange(len(sizes)) * -101, sizes)
+    labels = np.random.default_rng(104).permutation(labels)
+    q = np.full((len(labels), 1), 1 / np.sqrt(len(labels)))
+    y = np.arange(len(labels), dtype=float)
+    args = (q, [[1]], y - y.mean(), labels, method)
+    cov, df, diagnostics = cluster_covariance_qr(*args, return_diagnostics=True)
+    old_cov, old_df = cluster_covariance_qr(*args)
+    np.testing.assert_array_equal(cov, old_cov)
+    np.testing.assert_equal(df, old_df)
+    observed = list(Counter(labels).values())
+    bins = [(1, 1), (2, 3), (4, 7), (8, 15)]
+    assert diagnostics["singleton_clusters"] == observed.count(1)
+    assert diagnostics["cluster_sizes"] == {
+        "min": min(observed), "max": max(observed),
+        "bins": [
+            {"lower": lo, "upper": hi, "n_clusters": count}
+            for lo, hi in bins if (count := sum(lo <= size <= hi for size in observed))
+        ],
+    }

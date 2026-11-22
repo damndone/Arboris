@@ -14,6 +14,14 @@ _DOUBLE = ctypes.POINTER(ctypes.c_double)
 _INT64 = ctypes.POINTER(ctypes.c_int64)
 
 
+class _ClusterSizes(ctypes.Structure):
+    _fields_ = [
+        ("minimum", ctypes.c_size_t),
+        ("maximum", ctypes.c_size_t),
+        ("bins", ctypes.c_size_t * (8 * ctypes.sizeof(ctypes.c_size_t))),
+    ]
+
+
 @lru_cache(maxsize=1)
 def _library():
     module = Path(__file__).resolve().parents[3] / "native" / "inference"
@@ -42,6 +50,10 @@ def _library():
         *lib.arboris_inference_cluster_qr.argtypes, _DOUBLE, ctypes.POINTER(ctypes.c_size_t),
     ]
     lib.arboris_inference_cluster_qr_diagnostics.restype = ctypes.c_int32
+    lib.arboris_inference_cluster_qr_summary.argtypes = [
+        *lib.arboris_inference_cluster_qr_diagnostics.argtypes, ctypes.POINTER(_ClusterSizes),
+    ]
+    lib.arboris_inference_cluster_qr_summary.restype = ctypes.c_int32
     lib.arboris_inference_cluster_qr.restype = ctypes.c_int32
     lib.arboris_inference_standard_errors.argtypes = [ctypes.c_size_t, _DOUBLE, _DOUBLE]
     lib.arboris_inference_standard_errors.restype = ctypes.c_int32
@@ -125,6 +137,8 @@ def cluster_covariance_qr(q, contrast_map, residual, clusters, method, *, return
     Satterthwaite df per row of C. Each input refers to the same ordered sample.
     Set return_diagnostics for a third result with the distinct cluster count
     and identity-target effective cluster counts in contrast_map row order.
+    Cluster sizes count rows in this fit. The summary gives the minimum, maximum,
+    singleton count and nonempty power-of-two bins with inclusive bounds.
     """
     if method not in {"CR2", "CR3"}:
         raise ValueError("cluster QR adjustment requires CR2 or CR3")
@@ -142,13 +156,15 @@ def cluster_covariance_qr(q, contrast_map, residual, clusters, method, *, return
     df = np.empty(count) if method == "CR2" else None
     effective = np.empty(count) if return_diagnostics else None
     cluster_count = ctypes.c_size_t()
-    status = _library().arboris_inference_cluster_qr_diagnostics(
+    sizes = _ClusterSizes() if return_diagnostics else None
+    status = _library().arboris_inference_cluster_qr_summary(
         n, k, count, 2 if method == "CR2" else 3,
         q.ctypes.data_as(_DOUBLE), transform.ctypes.data_as(_DOUBLE),
         e.ctypes.data_as(_DOUBLE), ids.ctypes.data_as(_INT64), covariance.ctypes.data_as(_DOUBLE),
         df.ctypes.data_as(_DOUBLE) if df is not None else None,
         effective.ctypes.data_as(_DOUBLE) if return_diagnostics else None,
         ctypes.byref(cluster_count) if return_diagnostics else None,
+        ctypes.byref(sizes) if sizes is not None else None,
     )
     if status:
         raise ValueError({
@@ -163,6 +179,14 @@ def cluster_covariance_qr(q, contrast_map, residual, clusters, method, *, return
         return covariance, df, {
             "n_clusters": cluster_count.value, "working_target": "identity",
             "effective_clusters": effective.tolist(),
+            "singleton_clusters": sizes.bins[0],
+            "cluster_sizes": {
+                "min": sizes.minimum, "max": sizes.maximum,
+                "bins": [
+                    {"lower": 1 << j, "upper": (1 << (j + 1)) - 1, "n_clusters": count}
+                    for j, count in enumerate(sizes.bins) if count
+                ],
+            },
         }
     return covariance, df
 

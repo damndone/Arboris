@@ -153,6 +153,49 @@ pub unsafe extern "C" fn arboris_inference_cluster_qr_diagnostics(
     effective_counts: *mut f64,
     cluster_count: *mut usize,
 ) -> i32 {
+    arboris_inference_cluster_qr_summary(
+        n,
+        k,
+        contrasts,
+        method,
+        q,
+        map,
+        e,
+        ids,
+        covariance,
+        dfs,
+        effective_counts,
+        cluster_count,
+        std::ptr::null_mut(),
+    )
+}
+
+#[repr(C)]
+pub struct ClusterSizes {
+    minimum: usize,
+    maximum: usize,
+    bins: [usize; usize::BITS as usize],
+}
+
+/// # Safety
+/// Same buffers as arboris_inference_cluster_qr_diagnostics. If non-null, sizes must
+/// point to a disjoint writable ClusterSizes. Bin j covers [2^j, 2^(j+1)-1] rows.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_inference_cluster_qr_summary(
+    n: usize,
+    k: usize,
+    contrasts: usize,
+    method: i32,
+    q: *const f64,
+    map: *const f64,
+    e: *const f64,
+    ids: *const i64,
+    covariance: *mut f64,
+    dfs: *mut f64,
+    effective_counts: *mut f64,
+    cluster_count: *mut usize,
+    sizes: *mut ClusterSizes,
+) -> i32 {
     if n <= k
         || k == 0
         || contrasts == 0
@@ -282,6 +325,20 @@ pub unsafe extern "C" fn arboris_inference_cluster_qr_diagnostics(
     }
     if !cluster_count.is_null() {
         cluster_count.write(groups.len());
+    }
+    if !sizes.is_null() {
+        let mut summary = ClusterSizes {
+            minimum: n,
+            maximum: 0,
+            bins: [0; usize::BITS as usize],
+        };
+        for rows in groups.values() {
+            let size = rows.len();
+            summary.minimum = summary.minimum.min(size);
+            summary.maximum = summary.maximum.max(size);
+            summary.bins[size.ilog2() as usize] += 1;
+        }
+        sizes.write(summary);
     }
     std::ptr::copy_nonoverlapping(covariance_result.as_ptr(), covariance, cc);
     if method == 2 {
