@@ -1716,10 +1716,17 @@
    "status": "in_progress",
    "commits": [
     "4253b2cf",
-    "8a6dcebb"
+    "8a6dcebb",
+    "52377f1f",
+    "7625ee84"
    ],
    "notes": "已快进集成。55 个 QRData 位置、226 次工具调用和 26 次被拒逐条归因，固定 10 个离线位置共 163 次请求。见 docs/superpowers/evaluations/2026-11-20-v1.9.2-a0-failures.md 与 -a0-replay.json。集成冒烟 16 项通过。A11 新项目全轨迹回放的旧提案引用映射待验证；原始回执完整，正式 log 在 D01 冻结后记。",
-   "test_changes": []
+   "test_changes": [
+    {
+     "path": "tests/test_v192_eval_compaction.py",
+     "reason": "Round start and end now share the fsynced file journal. Select the same per-file assertions by kind/status, inject source mutation on the verified tape event, and separately assert the round metrics, metadata and shared-block safeguards."
+    }
+   ]
   },
   "A11": {
    "status": "in_progress",
