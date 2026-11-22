@@ -1,6 +1,7 @@
 import { AgentRunControls, agentTurnActive } from "./AgentRunControls";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useAgentSurfaceOptional } from "./AgentSurfaceContext";
+import { isAgentModeShortcut } from "./agentModeControls";
 import { applyMode } from "../../workspace/agent/AgentModeMenu";
 import { AgentCapabilityPopover } from "./AgentCapabilityPopover";
 import { ContextUsageRing } from "./ContextUsageRing";
@@ -9,8 +10,7 @@ import { activeToolActivityLabel, observableActivity } from "./toolActivity";
 import "./agent.css";
 
 function handleModeShortcut(event: KeyboardEvent<HTMLTextAreaElement>, agent: NonNullable<ReturnType<typeof useAgentSurfaceOptional>>) {
-  if (event.key !== "Tab" || !event.shiftKey || event.altKey || event.ctrlKey || event.metaKey
-    || event.nativeEvent.isComposing || !agent.setExecutionMode || agentTurnActive(agent)) return;
+  if (!isAgentModeShortcut(event) || !agent.setExecutionMode || agentTurnActive(agent)) return;
   event.preventDefault();
   applyMode(agent, agent.executionMode === "auto" ? "review" : "auto");
 }

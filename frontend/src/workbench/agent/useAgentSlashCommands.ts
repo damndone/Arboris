@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { AgentSurfaceContextValue } from "./AgentSurfaceContext";
 import { agentTurnActive } from "./AgentRunControls";
+import { agentText } from "./agentModeControls";
 import { applyMode } from "../../workspace/agent/AgentModeMenu";
 import { confirmAgentRewind } from "./rewindConfirmation";
 
@@ -61,8 +62,10 @@ export function useAgentSlashCommands(agent: AgentSurfaceContextValue | null, on
         applyMode(agent, command === "/auto" ? "auto" : "review");
         agent.setPrompt("");
         report(command === "/auto"
-          ? "Auto within approved plan selected. Approve a plan before execution; high-risk actions still require confirmation."
-          : "Review every step selected. Each step waits for your approval.");
+          ? agentText("Auto within approved plan selected. Approve a plan before execution. Changing raw data, exporting, sending data externally and high-risk actions still require confirmation each time.",
+            "已选自动模式。执行前请先批准计划。修改原始数据、导出、向外部发送数据和高风险操作仍需逐次确认。")
+          : agentText("Review mode selected. Review each proposed operation before execution.",
+            "已选逐步审核模式。请逐项确认拟执行的操作。"));
       }
     } else if (command === "/stop") {
       if (!active) report("There is no active turn to stop.");
