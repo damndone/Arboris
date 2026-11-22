@@ -315,6 +315,9 @@ class OrchestrationTools:
         confirmable proposal is executable. Without a context provider (pure
         contract tests) the arguments pass through unchanged.
         """
+        from .export_operations import EXPORT_OPERATIONS, bind_export
+        if operation_id in EXPORT_OPERATIONS:
+            return bind_export(self.data_operation_project_root, arguments)
         if operation_id == "data.columns.cast":
             return self._canonicalize_data_columns_cast_arguments(arguments)
         if operation_id == "operation.multi_step":
@@ -783,8 +786,10 @@ class OrchestrationTools:
                     tool_note("source.sha256 differs from the verified dataset; use the sha256 returned here.")
             return result
 
+        from .export_operations import proposal_tool
         return build_chain_tool_registry(
-            context_tools=context_tools,
+            context_tools=(proposal_tool(tool, run_operation, lambda: self._resolve_chain_head(chain_id, None))
+                           for tool in context_tools),
             proposal_tool_schema=lambda: self.operation_registry.proposal_tool_schema(),
             update_plan=update_plan,
             run_operation=run_operation,

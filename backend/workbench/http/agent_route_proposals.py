@@ -125,6 +125,13 @@ def _current_proposal_context_fingerprint(
                 message="The uploaded Notebook source changed or is unavailable.",
                 details={"proposal_id":proposal.proposal_id}) from exc
         return str(proposal.preconditions["context_fingerprint"])
+    from ..agent.export_operations import EXPORT_OPERATIONS, export_source
+    if proposal.operation_id in EXPORT_OPERATIONS:
+        try:
+            return export_source(root, proposal.operation_id, proposal.target["run_id"], proposal.target["node_ref"])[1]
+        except (OSError, KeyError, ValueError) as exc:
+            raise WorkbenchAPIError(status_code=409, code="AGENT_PROPOSAL_STALE",
+                                    message="The registered export source is unavailable.") from exc
     if proposal.operation_id == "data.columns.cast":
         return _current_data_columns_cast_fingerprint(root, proposal)
     if proposal.operation_id not in {"model.rerun", "metadata.edit", "graph.fork", "operation.multi_step"}:

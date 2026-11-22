@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 from ..data_operations import preview_data_column_cast, preview_data_columns_cast
 from .chains import RerunExecutor
+from .export_operations import EXPORT_OPERATIONS, execute_export, export_source
 from .execution import ChainExecutionLease, OperationEffect, execution_key
 from .operations import OperationRecord
 from .proposals import ProposalStaleError
@@ -74,6 +75,13 @@ class _OrchestratorOperationHandler:
             current_context_fingerprint=self.current_context_fingerprint,
             current_active_head_run_id=self.current_active_head_run_id,
         )
+        if self.executor_key in EXPORT_OPERATIONS:
+            head = self.orchestrator.chain_store.resolve_active_head(record.chain_id, requested_active_head_run_id=None)
+            if head != record.preconditions["active_head_run_id"]:
+                raise ProposalStaleError("The export chain head changed.")
+            _, fingerprint = export_source(self.project_root, record.operation_id, record.target["run_id"], record.target["node_ref"])
+            if fingerprint != record.preconditions["context_fingerprint"]:
+                raise ProposalStaleError("The registered export source changed.")
         if self.executor_key == "graph.fork":
             source_session_entry_id = str(record.target["source_session_entry_id"])
             branch = self.orchestrator.repository.get_branch(record.agent_session_id)
@@ -124,6 +132,8 @@ class _OrchestratorOperationHandler:
         lease.release()
 
     async def prepare(self, record, *, execution_key, failpoint) -> OperationEffect:
+        if self.executor_key in EXPORT_OPERATIONS:
+            return OperationEffect(status="submitted")
         if self.executor_key == "model.rerun":
             return await self.orchestrator._prepare_rerun_effect(
                 record,
@@ -174,6 +184,15 @@ class _OrchestratorOperationHandler:
         raise ValueError(f"no executor registered for {self.executor_key}")
 
     async def execute(self, record, *, execution_key, failpoint) -> OperationEffect:
+        if self.executor_key in EXPORT_OPERATIONS:
+            if record.execution.get("export_result"):
+                return self._export_receipt(record)
+            if record.execution.get("export_started"):
+                raise ValueError("Export outcome unknown after an interruption. Inspect the registered downloads before requesting a new export.")
+            # A crash between publishing the file and saving its receipt must not repeat the write.
+            self.orchestrator.operation_store.append_status(record.record_id, record.status,
+                execution={**record.execution, "export_started": True})
+            return await asyncio.to_thread(execute_export, self.project_root, record)
         if self.executor_key == "model.rerun":
             executor = self.rerun_executor or self.orchestrator.model_rerun_executor(
                 self.project_root
@@ -244,7 +263,14 @@ class _OrchestratorOperationHandler:
             )
         raise ValueError(f"no executor registered for {self.executor_key}")
 
+    @staticmethod
+    def _export_receipt(record):
+        result = record.execution["export_result"]
+        return OperationEffect(outputs=result, bindings={"artifact_id": result["artifact_id"]}, verification={"passed": True})
+
     async def reconcile(self, record, *, execution_key, failpoint) -> OperationEffect:
+        if self.executor_key in EXPORT_OPERATIONS:
+            return self._export_receipt(record)
         if self.executor_key == "model.rerun":
             return await self.orchestrator._reconcile_rerun_effect(
                 record,

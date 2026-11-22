@@ -99,7 +99,7 @@ class OrchestrationPermissions:
         from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
 
         return set(WORKFLOW_STEP_SPEC_CONTRACTS) | set(
-            self.operation_registry.natural_language_operation_ids(scope_requirements=("chain", "active_head"))
+            self.operation_registry.chain_tool_operation_ids()
         )
 
 

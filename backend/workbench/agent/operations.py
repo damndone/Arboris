@@ -554,6 +554,9 @@ class OperationRegistry:
         # may use.  They are intentionally typed but not Agent-facing: the
         # user confirms the parent workflow once, while the executor records
         # each child step with the parent's authorization metadata.
+        from .export_operations import operation_definitions
+        for definition in operation_definitions():
+            self.register(definition)
         for definition in _workflow_step_operation_definitions():
             self.register(definition)
 
@@ -659,6 +662,10 @@ class OperationRegistry:
                 },
             ],
         }
+
+    def chain_tool_operation_ids(self) -> list[str]:
+        from .export_operations import EXPORT_OPERATIONS
+        return sorted(EXPORT_OPERATIONS | set(self.natural_language_operation_ids(scope_requirements=("chain", "active_head"))))
 
     def proposal_tool_schema(self) -> dict[str, Any]:
         """Build one tool schema with an operation-specific ``oneOf`` union."""

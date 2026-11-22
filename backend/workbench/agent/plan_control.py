@@ -126,8 +126,7 @@ class PlanControl:
             if "steps" in changes:
                 from .operations import OperationRegistry
                 from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
-                known = set(WORKFLOW_STEP_SPEC_CONTRACTS) | set(OperationRegistry().natural_language_operation_ids(
-                    scope_requirements=("chain", "active_head")))
+                known = set(WORKFLOW_STEP_SPEC_CONTRACTS) | set(OperationRegistry().chain_tool_operation_ids())
                 requested = plans.parse_steps(changes["steps"], known, previous_steps=previous.steps)
                 old = {step.step_id: step for step in previous.steps}
                 incoming = {step.step_id: step for step in requested}

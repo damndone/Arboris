@@ -285,9 +285,7 @@ async def _run_reserved_agent_turn(
             root, orchestrator, proposal, actor
         )
         tool_context = {
-            "allowed_operations": operation_registry.natural_language_operation_ids(
-                scope_requirements=("chain", "active_head")
-            )
+            "allowed_operations": operation_registry.chain_tool_operation_ids()
         }
     else:
         provider = NodeOperationContextProvider(root)

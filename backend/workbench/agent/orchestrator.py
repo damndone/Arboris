@@ -227,7 +227,8 @@ class WorkbenchOrchestrator(OrchestrationWorkflows, OrchestrationProposals, Orch
         )
         fork_id = execution.get("fork_id") or bindings.get("fork_id")
         if not isinstance(child_chain_id, str) or not child_chain_id:
-            if record.operation_id in _DATA_CHILD_NODE_OPERATIONS:
+            from .export_operations import EXPORT_OPERATIONS
+            if record.operation_id in _DATA_CHILD_NODE_OPERATIONS or record.operation_id in EXPORT_OPERATIONS:
                 return OperationEffect(
                     outputs=effect.outputs,
                     diff_ref=effect.diff_ref,
