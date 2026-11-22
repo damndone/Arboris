@@ -38,6 +38,10 @@ def _library():
         ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_int32,
         _DOUBLE, _DOUBLE, _DOUBLE, _INT64, _DOUBLE, _DOUBLE,
     ]
+    lib.arboris_inference_cluster_qr_diagnostics.argtypes = [
+        *lib.arboris_inference_cluster_qr.argtypes, _DOUBLE, ctypes.POINTER(ctypes.c_size_t),
+    ]
+    lib.arboris_inference_cluster_qr_diagnostics.restype = ctypes.c_int32
     lib.arboris_inference_cluster_qr.restype = ctypes.c_int32
     lib.arboris_inference_standard_errors.argtypes = [ctypes.c_size_t, _DOUBLE, _DOUBLE]
     lib.arboris_inference_standard_errors.restype = ctypes.c_int32
@@ -113,12 +117,14 @@ def sandwich_covariance(scores, inverse_bread, method, *, leverage=None, cluster
     return result
 
 
-def cluster_covariance_qr(q, contrast_map, residual, clusters, method):
+def cluster_covariance_qr(q, contrast_map, residual, clusters, method, *, return_diagnostics=False):
     """OLS CR2/CR3 given a thin orthonormal fit basis and rows of C R^-1.
 
     For X=QR and a linear contrast C beta, pass C @ inverse(R) in the same
     column order as Q. Return its covariance and, for CR2, one identity-target
     Satterthwaite df per row of C. Each input refers to the same ordered sample.
+    Set return_diagnostics for a third result with the distinct cluster count
+    and identity-target effective cluster counts in contrast_map row order.
     """
     if method not in {"CR2", "CR3"}:
         raise ValueError("cluster QR adjustment requires CR2 or CR3")
@@ -134,11 +140,15 @@ def cluster_covariance_qr(q, contrast_map, residual, clusters, method):
     count = len(transform)
     covariance = np.empty((count, count))
     df = np.empty(count) if method == "CR2" else None
-    status = _library().arboris_inference_cluster_qr(
+    effective = np.empty(count) if return_diagnostics else None
+    cluster_count = ctypes.c_size_t()
+    status = _library().arboris_inference_cluster_qr_diagnostics(
         n, k, count, 2 if method == "CR2" else 3,
         q.ctypes.data_as(_DOUBLE), transform.ctypes.data_as(_DOUBLE),
         e.ctypes.data_as(_DOUBLE), ids.ctypes.data_as(_INT64), covariance.ctypes.data_as(_DOUBLE),
         df.ctypes.data_as(_DOUBLE) if df is not None else None,
+        effective.ctypes.data_as(_DOUBLE) if return_diagnostics else None,
+        ctypes.byref(cluster_count) if return_diagnostics else None,
     )
     if status:
         raise ValueError({
@@ -147,7 +157,13 @@ def cluster_covariance_qr(q, contrast_map, residual, clusters, method):
             5: "nonfinite cluster covariance",
             6: "cluster leverage adjustment or contrast degrees of freedom undefined",
             7: "cluster covariance needs an orthonormal QR basis",
+            8: "effective cluster count is undefined for this contrast",
         }.get(status, "unknown cluster inference error"))
+    if return_diagnostics:
+        return covariance, df, {
+            "n_clusters": cluster_count.value, "working_target": "identity",
+            "effective_clusters": effective.tolist(),
+        }
     return covariance, df
 
 

@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, slice};
 
 const ADJUSTMENT: i32 = 6;
 const BASIS: i32 = 7;
+const EFFECTIVE_COUNT: i32 = 8;
 
 fn dot(x: &[f64], y: &[f64]) -> f64 {
     x.iter().zip(y).map(|(a, b)| a * b).sum()
@@ -118,6 +119,40 @@ pub unsafe extern "C" fn arboris_inference_cluster_qr(
     covariance: *mut f64,
     dfs: *mut f64,
 ) -> i32 {
+    arboris_inference_cluster_qr_diagnostics(
+        n,
+        k,
+        contrasts,
+        method,
+        q,
+        map,
+        e,
+        ids,
+        covariance,
+        dfs,
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+    )
+}
+
+/// # Safety
+/// Same aligned, disjoint buffers as arboris_inference_cluster_qr. For optional
+/// diagnostics, provide both a writable array of contrasts doubles and one usize.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_inference_cluster_qr_diagnostics(
+    n: usize,
+    k: usize,
+    contrasts: usize,
+    method: i32,
+    q: *const f64,
+    map: *const f64,
+    e: *const f64,
+    ids: *const i64,
+    covariance: *mut f64,
+    dfs: *mut f64,
+    effective_counts: *mut f64,
+    cluster_count: *mut usize,
+) -> i32 {
     if n <= k
         || k == 0
         || contrasts == 0
@@ -127,6 +162,7 @@ pub unsafe extern "C" fn arboris_inference_cluster_qr(
         || e.is_null()
         || ids.is_null()
         || covariance.is_null()
+        || effective_counts.is_null() != cluster_count.is_null()
         || (method == 2 && dfs.is_null())
     {
         return INVALID;
@@ -161,6 +197,21 @@ pub unsafe extern "C" fn arboris_inference_cluster_qr(
             cross: vec![0.; kk],
         })
         .collect();
+    // Under the identity target gamma_g is the squared norm of Q_g (c R^-1)'.
+    // Rescale each contrast once to preserve scale invariance for very small loadings.
+    let mut effective = Vec::new();
+    if !effective_counts.is_null() {
+        for contrast in map.chunks_exact(k) {
+            let scale = contrast
+                .iter()
+                .fold(0_f64, |largest, x| largest.max(x.abs()));
+            if scale == 0. {
+                return EFFECTIVE_COUNT;
+            }
+            let direction: Vec<_> = contrast.iter().map(|x| x / scale).collect();
+            effective.push((direction, 0., 0.));
+        }
+    }
     let tolerance = (n as f64) * f64::EPSILON;
     for rows in groups.values() {
         let mut gram = vec![0.; kk];
@@ -171,6 +222,14 @@ pub unsafe extern "C" fn arboris_inference_cluster_qr(
             for j in 0..k {
                 score[j] += row[j] * e[i];
             }
+        }
+        for (direction, sum, sum_squares) in &mut effective {
+            let gamma: f64 = rows
+                .iter()
+                .map(|&i| dot(&q[i * k..(i + 1) * k], direction).powi(2))
+                .sum();
+            *sum += gamma;
+            *sum_squares += gamma * gamma;
         }
         let mut complement = vec![0.; kk];
         for i in 0..kk {
@@ -214,6 +273,16 @@ pub unsafe extern "C" fn arboris_inference_cluster_qr(
         Ok(values) => values,
         Err(code) => return code,
     };
+    for (j, (_, sum, sum_squares)) in effective.iter().enumerate() {
+        let count = sum * sum / sum_squares;
+        if !count.is_finite() || *sum_squares <= 0. {
+            return EFFECTIVE_COUNT;
+        }
+        effective_counts.add(j).write(count);
+    }
+    if !cluster_count.is_null() {
+        cluster_count.write(groups.len());
+    }
     std::ptr::copy_nonoverlapping(covariance_result.as_ptr(), covariance, cc);
     if method == 2 {
         std::ptr::copy_nonoverlapping(degrees.as_ptr(), dfs, contrasts);
