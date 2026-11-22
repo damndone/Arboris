@@ -143,10 +143,44 @@ def replace_verified(root, journal, kind, path, before, stage, sha, **details):
     sync_directory(path.parent)
 
 
+def clone_metadata(path):
+    info = path.lstat()
+    # cp -c -p copies ACLs and xattrs from the master. An existing target
+    # carrying extra metadata is ineligible unless provenance matches byte for byte.
+    acl = subprocess.run(["/bin/ls", "-lde", str(path)], capture_output=True, check=True).stdout
+    attrs = subprocess.run(["/usr/bin/xattr", str(path)], capture_output=True, check=True).stdout
+    if attrs.splitlines() not in ([], [b"com.apple.provenance"]) or len(acl.splitlines()) != 1 or info.st_flags:
+        return None
+    provenance = None
+    if attrs:
+        provenance = subprocess.check_output(["/usr/bin/xattr", "-px", "com.apple.provenance", str(path)])
+    return info.st_mode, info.st_uid, info.st_gid, provenance
+
+
+def preserve_clone_birthtime(path, stage):
+    # ATTR_CMN_CRTIME uses a packed length followed by struct timespec.
+    attrlist = struct.pack("=HH5I", 5, 0, 0x200, 0, 0, 0, 0)
+    libc = ctypes.CDLL(None)
+    def read(source):
+        result = ctypes.create_string_buffer(20)
+        if libc.getattrlist(os.fsencode(source), attrlist, result, len(result), 1):
+            return None
+        length = struct.unpack_from("=I", result.raw)[0]
+        return result.raw[4:] if length == len(result) else None
+
+    timestamp = read(path)
+    return (timestamp is not None and not libc.setattrlist(os.fsencode(stage), attrlist, timestamp, len(timestamp), 1)
+            and read(stage) == timestamp)
+
+
 def clone_csv(root, journal, master, path, before, sha):
     source_info = apfs_clone_info(master)
     path_info = apfs_clone_info(path)
-    if source_info is None or path_info is None or (source_info[0] and source_info[0] == path_info[0]):
+    if (source_info is None or path_info is None or path_info[1] & (0x01 | 0x40)
+            or (source_info[0] and source_info[0] == path_info[0])):
+        return 0
+    metadata = clone_metadata(path)
+    if metadata is None or clone_metadata(master) != metadata:
         return 0
     require_staging_space(path, before.st_size)
     with tempfile.TemporaryDirectory(dir=path.parent, prefix=".compact-") as folder:
@@ -155,6 +189,8 @@ def clone_csv(root, journal, master, path, before, sha):
         staged_info = apfs_clone_info(stage)
         master_info = apfs_clone_info(master)
         if not staged_info or not master_info or not staged_info[0] or staged_info[0] != master_info[0]:
+            return 0
+        if clone_metadata(stage) != metadata or not preserve_clone_birthtime(path, stage):
             return 0
         replace_verified(root, journal, "csv", path, before, stage, sha, clone_of=str(master.relative_to(root)))
     return before.st_size
@@ -193,6 +229,22 @@ def compact(root, skip):
 
 def compact_locked(root, skip):
     journal = root / f"compaction-{time.strftime('%Y%m%d')}.jsonl"
+    volume_free_before = shutil.disk_usage(root).free
+    note(journal, kind="round", status="started", volume_free_before=volume_free_before)
+    try:
+        result = compact_files(root, skip, journal)
+    except BaseException as error:
+        note(journal, kind="round", status="failed", error=type(error).__name__,
+             volume_free_before=volume_free_before, volume_free_after=shutil.disk_usage(root).free)
+        raise
+    result.update(volume_free_before=volume_free_before, volume_free_after=shutil.disk_usage(root).free)
+    # csv_bytes_cloned measures logical bytes processed. Volume free space is
+    # observed for the entire filesystem and includes other processes' writes.
+    note(journal, kind="round", status="finished", **result)
+    return result
+
+
+def compact_files(root, skip, journal):
     groups = collections.defaultdict(list)
     records = []
     tape_saved = cloned = json_saved = 0

@@ -24,7 +24,7 @@ def test_existing_gzip_preserves_evidence(tmp_path, same):
     assert bool(result["tape_bytes_saved"]) == same
     if same:
         records = read_records(tmp_path)
-        assert records[-1]["sha256"] == compact.digest(target, gzip.open)
+        assert [r for r in records if r["kind"] == "tape"][-1]["sha256"] == compact.digest(target, gzip.open)
         assert not compact.compact(tmp_path, set())["tape_bytes_saved"]
 
 
@@ -72,6 +72,9 @@ def test_csv_json_journal_precedes_replacement_and_shared_json_is_skipped(tmp_pa
     supports_compression = bool(probe.stat().st_flags & stat.UF_COMPRESSED)
     collision = tmp_path / "b.csv.clone.tmp"
     collision.write_bytes(b"existing evidence")
+    csv_target = tmp_path / "b.csv"
+    created = csv_target.stat().st_birthtime
+    metadata = compact.clone_metadata(csv_target)
     seen = []
     replace = os.replace
 
@@ -84,9 +87,11 @@ def test_csv_json_journal_precedes_replacement_and_shared_json_is_skipped(tmp_pa
     compact.compact(tmp_path, set())
     assert seen == (["b.csv", "plain.json"] if supports_compression else ["b.csv"])
     if not supports_compression:
-        assert read_records(tmp_path)[-1]["status"] == "verify_failed_or_uncompressed_kept"
+        assert any(r["status"] == "verify_failed_or_uncompressed_kept" for r in read_records(tmp_path))
         assert (tmp_path / "plain.json").read_bytes() == payload
     assert collision.read_bytes() == b"existing evidence"
+    assert csv_target.stat().st_birthtime == created
+    assert compact.clone_metadata(csv_target) == metadata
     seen.clear()
     compact.compact(tmp_path, set())
     assert not seen
@@ -100,7 +105,8 @@ def test_concurrent_change_after_journal_keeps_both_versions(tmp_path, monkeypat
 
     def change_source(journal, **record):
         note(journal, **record)
-        tape.write_bytes(b"new version")
+        if record.get("kind") == "tape":
+            tape.write_bytes(b"new version")
 
     monkeypatch.setattr(compact, "note", change_source)
     with pytest.raises(RuntimeError, match="source changed"):
@@ -118,3 +124,37 @@ def test_linked_journal_cannot_modify_other_file(tmp_path, link):
     with pytest.raises((OSError, ValueError)):
         compact.note(journal, kind="test")
     assert other.read_bytes() == b"stored evidence"
+
+
+def test_failed_and_successful_rounds_journal_volume_free(tmp_path, monkeypatch):
+    usage = shutil.disk_usage(tmp_path)
+    monkeypatch.setattr(compact.shutil, "disk_usage", lambda _: usage)
+    result = compact.compact(tmp_path, set())
+    assert result["volume_free_before"] == result["volume_free_after"] == usage.free
+    (tmp_path / "provider_tape.jsonl").write_bytes(b"t" * 70_000)
+    monkeypatch.setattr(compact, "compact_tape", lambda *args: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        compact.compact(tmp_path, set())
+    last = read_records(tmp_path)[-1]
+    assert last["status"] == "failed"
+    assert last["volume_free_before"] == last["volume_free_after"] == usage.free
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="APFS clone metadata")
+def test_other_clone_group_and_distinct_metadata_are_preserved(tmp_path):
+    content = b"csv\n" * 70_000
+    master = tmp_path / "a.csv"
+    master.write_bytes(content)
+    target = tmp_path / "b.csv"
+    target.write_bytes(content)
+    subprocess.run(["cp", "-c", target, tmp_path / "sibling"], check=True)
+    distinct = tmp_path / "c.csv"
+    distinct.write_bytes(content)
+    subprocess.run(["xattr", "-w", "test.owner", "attached to c", distinct], check=True)
+    modes = tmp_path / "d.csv"
+    modes.write_bytes(content)
+    modes.chmod(0o600)
+    previous = {p: p.stat().st_ino for p in (target, distinct, modes)}
+    assert compact.compact(tmp_path, set())["csv_bytes_cloned"] == 0
+    assert previous == {p: p.stat().st_ino for p in previous}
+    assert subprocess.check_output(["xattr", "-p", "test.owner", distinct]).strip() == b"attached to c"
