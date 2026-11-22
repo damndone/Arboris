@@ -210,23 +210,38 @@ def test_inflight_comment_only_cancel_keeps_unknown_usage_stop(tmp_path, monkeyp
             LLMConfig(base_url=BASE, model=MODEL, api_key="offline", timeout_s=0.01), idle_timeout_s=1,
         )
         core, _, _ = setup(tmp_path, adapter)
+        first_comment_consumed = asyncio.Event()
+        timeout_s = 0.05
+        # Exercise Core's real deadline and cancellation, but spend its wall budget
+        # only after the SSE reader has consumed the first comment and asks for more.
+        monkeypatch.setattr(core, "_turn_budget_elapsed",
+                            lambda: timeout_s if first_comment_consumed.is_set() else 0.0)
 
         class Comments(httpx.AsyncByteStream):
             async def __aiter__(self):
                 yield b": still queued\n\n"
-                await asyncio.Event().wait()
+                first_comment_consumed.set()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    assert core._timeout_requested
+                    raise
 
         monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda **kw: httpx.MockTransport(
             lambda request: httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Comments())))
         with provider_tape(tmp_path / "tape.jsonl", budget=g):
             try:
-                reply = await core.prompt("Answer.", budget={"max_steps": 8, "timeout_s": 0.05})
+                reply = await core.prompt("Answer.", budget={"max_steps": 8, "timeout_s": timeout_s})
             except BudgetStop:
                 pass
             else:
                 assert "agent_timeout" in reply
+        assert first_comment_consumed.is_set()
         assert g.stopped and g.state["requests"] == 1 and len(g.state["reservations"]) == 1
         [row] = [json.loads(line) for line in (tmp_path / "tape.jsonl").read_text().splitlines()]
+        assert row["response_raw"] == ": still queued\n\n"
+        assert row["transport_error"] == "CancelledError"
+        assert row["budget_reservation"] in g.state["reservations"]
         assert row["usage"] is None and row["sent"] is True
     asyncio.run(scenario())
 
