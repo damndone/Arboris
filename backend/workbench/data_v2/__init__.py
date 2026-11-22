@@ -58,11 +58,17 @@ def _column(series, missing_codes, value_labels):
     if isinstance(dtype, pd.CategoricalDtype):
         values = series.cat.codes.to_numpy()
         levels = tuple(series.cat.categories)
+    elif isinstance(dtype, pd.ArrowDtype) and dtype.kind in "Mm":
+        # Arrow supplies the source time unit, including days for date32.
+        temporal = series.array.__arrow_array__().to_numpy(zero_copy_only=False)
+        values = temporal.view(np.int64)
+    elif dtype.kind == "b":
+        values = series.to_numpy(dtype=np.bool_, na_value=False)
     elif pd.api.types.is_numeric_dtype(dtype):
         if dtype.kind == "c":
             raise ValueError(f"unsupported complex column: {series.name}")
         target = getattr(dtype, "numpy_dtype", dtype)
-        values = series.to_numpy(dtype=target, na_value=0 if dtype.kind in "biu" else np.nan)
+        values = series.to_numpy(dtype=target, na_value=0 if dtype.kind in "iu" else np.nan)
         if dtype.kind == "f" and np.any(np.isinf(values) & valid.to_numpy()):
             raise ValueError(f"nonfinite numeric column: {series.name}")
     elif pd.api.types.is_datetime64_any_dtype(dtype) or pd.api.types.is_timedelta64_dtype(dtype):
