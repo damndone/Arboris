@@ -148,3 +148,47 @@ describe("AgentColumnComposer", () => {
     Object.assign(surface, { durableTurns: [] });
   });
 });
+describe("workspace mode shortcut ownership", () => {
+  test("only an unclaimed, idle Shift+Tab selects a mode while a draft stays unsent", () => {
+    surface.prompt = "Export the report";
+    surface.setExecutionPolicy.mockClear();
+    surface.sendPrompt.mockClear();
+    const { rerender } = render(<AgentColumnComposer />);
+    const input = screen.getByRole("textbox", { name: "Ask Agent" });
+    const press = (extras: KeyboardEventInit = {}, claimed = false) => {
+      const event = new KeyboardEvent("keydown", {
+        key: "Tab", shiftKey: true, bubbles: true, cancelable: true, ...extras,
+      });
+      if (claimed) event.preventDefault();
+      fireEvent(input, event);
+      return event.defaultPrevented;
+    };
+    for (const extra of [{ shiftKey: false }, { altKey: true }, { ctrlKey: true }, { metaKey: true },
+      { repeat: true }, { isComposing: true }]) expect(press(extra)).toBe(false);
+    press({}, true);
+    expect(surface.setExecutionPolicy).not.toHaveBeenCalled();
+    expect(press()).toBe(true);
+    expect(surface.setExecutionPolicy).toHaveBeenCalledTimes(1);
+    surface.isSubmitting = true;
+    try {
+      rerender(<AgentColumnComposer />);
+      expect(press()).toBe(false);
+    } finally {
+      surface.isSubmitting = false;
+      surface.prompt = "";
+    }
+    expect(surface.setExecutionPolicy).toHaveBeenCalledTimes(1);
+    expect(surface.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  test("a session offering one mode leaves Shift+Tab to browser navigation", () => {
+    const setter = surface.setExecutionPolicy;
+    Object.assign(surface, { setExecutionPolicy: undefined });
+    try {
+      render(<AgentColumnComposer />);
+      expect(fireEvent.keyDown(screen.getByRole("textbox"), { key: "Tab", shiftKey: true })).toBe(true);
+    } finally {
+      surface.setExecutionPolicy = setter;
+    }
+  });
+});

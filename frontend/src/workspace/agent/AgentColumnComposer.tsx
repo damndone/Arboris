@@ -13,7 +13,8 @@ import { AgentCapabilityPopover } from "../../workbench/agent/AgentCapabilityPop
 import type { AgentMessage } from "../../workbench/agent/agentTypes";
 import { ContextUsageRing } from "../../workbench/agent/ContextUsageRing";
 import { SendIcon, StopIcon } from "../icons";
-import { AgentModeMenu, cycleMode } from "./AgentModeMenu";
+import { isAgentModeShortcut } from "../../workbench/agent/agentModeControls";
+import { AgentModeMenu, availableModes, cycleMode } from "./AgentModeMenu";
 import { AgentModelMenu } from "./AgentModelMenu";
 import { useAgentSlashCommands } from "../../workbench/agent/useAgentSlashCommands";
 import "./agentColumnComposer.css";
@@ -181,7 +182,7 @@ export function AgentColumnComposer() {
               void abortTurn();
               return;
             }
-            if (event.key === "Tab" && event.shiftKey && !busy) {
+            if (!busy && isAgentModeShortcut(event) && availableModes(agent).length > 1) {
               event.preventDefault();
               cycleMode(agent);
               return;

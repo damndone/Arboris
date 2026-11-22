@@ -3,6 +3,7 @@
 // auto_read_only), which together had three meaningful states. Shift+Tab in the
 // composer cycles them, as in Claude Code.
 
+import { agentText } from "../../workbench/agent/agentModeControls";
 import { ComposerMenu } from "./ComposerMenu";
 
 export type AgentMode = "review" | "read_only" | "auto";
@@ -12,8 +13,14 @@ type ExecutionPolicy = "auto_read_only" | "proposal_only";
 export const AGENT_MODES: { id: AgentMode; name: string; short: string; description: string }[] = [
   { id: "review", name: "Review every step", short: "Review", description: "Every step waits for your OK." },
   { id: "read_only", name: "Run read-only analyses", short: "Read-only", description: "Analyses that change nothing run at once; changes wait for your OK." },
-  { id: "auto", name: "Auto within approved plan", short: "Auto", description: "Runs the steps of the plan you approved, without asking each time." },
+  { id: "auto", name: "Auto within approved plan", short: "Auto", description: "Runs routine steps in the approved plan. Changes to raw data, exports, external transfers and high-risk actions each require individual confirmation." },
 ];
+
+const chineseModeText: Record<AgentMode, { name: string; short: string; description: string }> = {
+  review: { name: "逐步确认", short: "逐步确认", description: "每一步都等待你确认后再执行。" },
+  read_only: { name: "自动执行只读分析", short: "只读", description: "只读分析立即执行，涉及更改的步骤等待你确认。" },
+  auto: { name: "按已批准计划自动执行", short: "自动", description: "自动执行已批准计划中的常规步骤。修改原始数据、导出、外发和高风险操作仍需逐次确认。" },
+};
 
 export interface ModeControls {
   executionMode?: ExecutionMode;
@@ -56,13 +63,13 @@ export function AgentModeMenu({ agent, disabled }: { agent: ModeControls; disabl
   const active = AGENT_MODES.find((item) => item.id === mode)!;
   return (
     <ComposerMenu
-      label={<span className="ws-menu__label-main" data-mode={mode}>{active.short}</span>}
-      title={`Mode: ${active.name} (Shift+Tab to switch)`}
+      label={<span className="ws-menu__label-main" data-mode={mode}>{agentText(active.short, chineseModeText[mode].short)}</span>}
+      title={agentText(`Mode: ${active.name} (Shift+Tab to switch)`, `模式：${chineseModeText[mode].name}（Shift+Tab 切换）`)}
       disabled={disabled}
       className="ws-mode-menu"
     >
       {(close) => (
-        <div className="ws-menu__section" role="radiogroup" aria-label="Mode">
+        <div className="ws-menu__section" role="radiogroup" aria-label={agentText("Mode", "模式")}>
           {AGENT_MODES.filter((item) => modes.includes(item.id)).map((item) => (
             <button
               key={item.id}
@@ -77,12 +84,12 @@ export function AgentModeMenu({ agent, disabled }: { agent: ModeControls; disabl
             >
               <span className="ws-menu__check" aria-hidden="true">{item.id === mode ? "✓" : ""}</span>
               <span>
-                <span className="ws-menu__item-name">{item.name}</span>
-                <span className="ws-menu__item-description">{item.description}</span>
+                <span className="ws-menu__item-name">{agentText(item.name, chineseModeText[item.id].name)}</span>
+                <span className="ws-menu__item-description">{agentText(item.description, chineseModeText[item.id].description)}</span>
               </span>
             </button>
           ))}
-          <p className="ws-menu__hint">Shift+Tab in the message box switches modes.</p>
+          <p className="ws-menu__hint">{agentText("Shift+Tab in the message box switches modes.", "在输入框中按 Shift+Tab 切换模式。")}</p>
         </div>
       )}
     </ComposerMenu>

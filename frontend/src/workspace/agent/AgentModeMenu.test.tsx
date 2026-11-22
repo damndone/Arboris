@@ -1,3 +1,5 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { AgentModeMenu } from "./AgentModeMenu";
 import { describe, expect, test, vi } from "vitest";
 import { applyMode, availableModes, currentMode, cycleMode } from "./AgentModeMenu";
 
@@ -44,4 +46,24 @@ describe("AgentModeMenu", () => {
     cycleMode(noAuto);
     expect(noAuto.setExecutionPolicy).toHaveBeenLastCalledWith("proposal_only");
   });
+});
+
+test.each([
+  { locale: "en-US", name: /Auto within approved plan/, risks: ["raw data", "exports", "external", "high-risk"] },
+  { locale: "zh-CN", name: /按已批准计划自动执行/, risks: ["原始数据", "导出", "外发", "高风险"] },
+])("$locale menu explains individual confirmation before choosing Auto", ({ locale, name, risks }) => {
+  const language = vi.spyOn(navigator, "language", "get").mockReturnValue(locale);
+  try {
+    const agent = controls("ask", "proposal_only");
+    render(<AgentModeMenu agent={agent} />);
+    fireEvent.click(screen.getByRole("button"));
+    const auto = screen.getByRole("radio", { name });
+    for (const risk of risks) expect(auto).toHaveTextContent(risk);
+    expect(auto).toHaveTextContent(locale === "en-US" ? "individual confirmation" : "逐次确认");
+    expect(agent.setExecutionMode).not.toHaveBeenCalled();
+    fireEvent.click(auto);
+    expect(agent.setExecutionMode).toHaveBeenCalledWith("auto");
+  } finally {
+    language.mockRestore();
+  }
 });
