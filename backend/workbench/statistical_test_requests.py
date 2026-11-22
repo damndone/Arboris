@@ -20,6 +20,7 @@ class TestParameter:
     field_type: str
     schema: Mapping[str, Any]
     column_role: str | None = None
+    automatic_argument: str | None = None
 
 
 DEFAULT_TEST_PARAMETERS = {
@@ -187,7 +188,8 @@ class StatisticalTestRequest:
 
     def kernel_arguments(self, values, *, named):
         arguments = {
-            name: values.get(name) for name in self.parameters
+            (name if named else parameter.automatic_argument or name): values.get(name)
+            for name, parameter in self.parameters.items()
             if name in values or name in DEFAULT_TEST_PARAMETERS
         }
         if named:

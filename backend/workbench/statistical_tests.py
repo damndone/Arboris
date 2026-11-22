@@ -90,6 +90,11 @@ TEST_FAMILIES: dict[str, TestFamilyContract] = {
         "rank_correlations.json",
         "Spearman and Kendall rank correlation, for monotonic association that "
         "is not linear.",
+        {**DEFAULT_TEST_PARAMETERS, "numerical_engine_version": TestParameter(
+            "Numerical engine for the Spearman and Kendall rows. Omitted selects v1.",
+            "string", {"type": "string", "enum": ["v1", "v2"]},
+            automatic_argument="rank_correlation_engine_version",
+        )},
     ),
     "t_tests": TestFamilyContract(
         "t_tests.json",
@@ -151,8 +156,8 @@ def _statistical_columns(frame, analysis_columns):
 
 def _serial_statistics_for_columns(frame, numeric, categorical, binary, multi,
                                    dataset_sha256, lineage_parent, reference_means,
-                                   paired_columns, check_cancel):
-    results = _build_core_results(frame, numeric, categorical, binary, multi, check_cancel)
+                                   paired_columns, check_cancel, rank_kernel=None):
+    results = _build_core_results(frame, numeric, categorical, binary, multi, check_cancel, rank_kernel)
     if check_cancel is not None:
         check_cancel()
     _apply_multiple_testing_correction(results)
@@ -168,13 +173,14 @@ def _run_statistical_tests_serial(
     reference_means: Mapping[str, float] | None = None,
     paired_columns: Sequence[tuple[str, str]] | None = None,
     check_cancel: Callable[[], None] | None = None,
+    rank_kernel=None,
 ) -> dict[str, dict[str, Any]]:
     """Direct serial reference, also used by ordinary small default workloads."""
     if check_cancel is not None:
         check_cancel()
     return _serial_statistics_for_columns(
         frame, *_statistical_columns(frame, analysis_columns), dataset_sha256, lineage_parent,
-        reference_means, paired_columns, check_cancel)
+        reference_means, paired_columns, check_cancel, rank_kernel)
 
 
 def _log_statistics_secondary(primary, name, secondary):
@@ -187,7 +193,7 @@ def _log_statistics_secondary(primary, name, secondary):
 
 
 def _run_statistics_lanes(frame, numeric, categorical, binary, multi,
-                          reference_means, paired_columns, check_cancel):
+                          reference_means, paired_columns, check_cancel, rank_kernel=None):
     """Own exactly the core and advanced pure computations until both exit.
 
     Each lane has its own shallow manager/cache and copied Context. Observation
@@ -202,7 +208,7 @@ def _run_statistics_lanes(frame, numeric, categorical, binary, multi,
         try:
             if index == 0:
                 values[0] = _build_core_results(
-                    core_frame, numeric, categorical, binary, multi, check_cancel)
+                    core_frame, numeric, categorical, binary, multi, check_cancel, rank_kernel)
             else:
                 values[1] = _build_advanced_evidence_results(
                     advanced_frame, numeric=numeric,
@@ -262,12 +268,19 @@ def run_statistical_tests(
     reference_means: Mapping[str, float] | None = None,
     paired_columns: Sequence[tuple[str, str]] | None = None,
     check_cancel: Callable[[], None] | None = None,
+    rank_correlation_engine_version: str = "v1",
 ) -> dict[str, dict[str, Any]]:
+    rank_kernel = None
+    if rank_correlation_engine_version == "v2":
+        from .stats_v2 import rank_correlations
+        rank_kernel = rank_correlations
+    elif rank_correlation_engine_version != "v1":
+        raise StatisticalTestContractError("unknown rank correlation engine version")
     if len(frame) < _STATISTICS_PARALLEL_MIN_ROWS:
         return _run_statistical_tests_serial(
             frame, analysis_columns=analysis_columns, dataset_sha256=dataset_sha256,
             lineage_parent=lineage_parent, reference_means=reference_means,
-            paired_columns=paired_columns, check_cancel=check_cancel)
+            paired_columns=paired_columns, check_cancel=check_cancel, rank_kernel=rank_kernel)
     if check_cancel is not None:
         check_cancel()
     numeric, categorical, binary, multi = _statistical_columns(frame, analysis_columns)
@@ -281,9 +294,9 @@ def run_statistical_tests(
     if not core_work or not advanced_work:
         return _serial_statistics_for_columns(
             frame, numeric, categorical, binary, multi, dataset_sha256, lineage_parent,
-            reference_means, paired_columns, check_cancel)
+            reference_means, paired_columns, check_cancel, rank_kernel)
     results, advanced, advanced_failure = _run_statistics_lanes(
-        frame, numeric, categorical, binary, multi, reference_means, paired_columns, check_cancel)
+        frame, numeric, categorical, binary, multi, reference_means, paired_columns, check_cancel, rank_kernel)
     try:
         if check_cancel is not None:
             check_cancel()
@@ -304,6 +317,7 @@ def _build_core_results(
     binary: Sequence[str],
     multi: Sequence[str],
     check_cancel: Callable[[], None] | None = None,
+    rank_kernel=None,
 ) -> dict[str, dict[str, Any]]:
     if check_cancel is not None:
         check_cancel()
@@ -325,10 +339,10 @@ def _build_core_results(
     # order at the end. On small frames each count is mostly Python, so a thread only adds GIL
     # handoffs (750-row survey table: 8.18 s -> 8.54 s, 2026-11-03), and they stay inline.
     if len(frame) < _STATISTICS_PARALLEL_MIN_ROWS:
-        return _build_core_rows(results, frame, numeric, categorical, binary, multi, check_cancel, None)
+        return _build_core_rows(results, frame, numeric, categorical, binary, multi, check_cancel, None, rank_kernel)
     kendall_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="workbench-statistics-kendall")
     try:
-        _build_core_rows(results, frame, numeric, categorical, binary, multi, check_cancel, kendall_pool)
+        _build_core_rows(results, frame, numeric, categorical, binary, multi, check_cancel, kendall_pool, rank_kernel)
         rank_rows = results["rank_correlations"]["results"]
         rank_rows[:] = [_resolved(row, check_cancel) for row in rank_rows]
     finally:
@@ -347,7 +361,7 @@ def _resolved(row, check_cancel):
     return row
 
 
-def _build_core_rows(results, frame, numeric, categorical, binary, multi, check_cancel, kendall_pool):
+def _build_core_rows(results, frame, numeric, categorical, binary, multi, check_cancel, kendall_pool, rank_kernel=None):
     rank_cache: dict[str, Any] = {}
     complete_constancy: dict[str, bool] = {}
     for left, right in combinations(numeric, 2):
@@ -358,7 +372,7 @@ def _build_core_rows(results, frame, numeric, categorical, binary, multi, check_
         if row is not None:
             results["correlations"]["results"].append(row)
         rank_rows = _rank_correlations(frame, left, right, check_cancel=check_cancel,
-                                       rank_cache=rank_cache, kendall_pool=kendall_pool, prepared=prepared)
+                                       rank_cache=rank_cache, kendall_pool=kendall_pool, prepared=prepared, rank_kernel=rank_kernel)
         results["rank_correlations"]["results"].extend(rank_rows)
         del prepared
 
@@ -505,9 +519,6 @@ def run_named_statistical_test(
                     payload["results"].append(row)
             else:
                 rows = _rank_correlations(frame, left, right, rank_kernel=rank_kernel)
-                if rank_kernel is not None:
-                    for row in rows:
-                        row["numerical_engine_version"] = numerical_engine_version
                 payload["results"].extend(rows)
     elif family == "t_tests":
         _require_named_group_shape(family, numeric, categorical)

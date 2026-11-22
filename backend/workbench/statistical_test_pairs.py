@@ -188,6 +188,9 @@ def _rank_correlations(frame: pd.DataFrame, left: str, right: str, *, check_canc
                                         pair[left].to_numpy(copy=False), pair[right].to_numpy(copy=False)))
     if check_cancel is not None:
         check_cancel()
+    if rank_kernel is not None:
+        for row in rows:
+            row["numerical_engine_version"] = "v2"
     return rows
 
 
