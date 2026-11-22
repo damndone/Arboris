@@ -245,3 +245,22 @@ def test_paired_live_claim_requires_two_measurements_for_every_position():
     for values in ([[4, 2]], [[1]] * 5, [[True, 2]] * 5, [[-1, 2]] * 5, [[1.5, 2]] * 5):
         assert errors(paired_requests=values, paired_elapsed_seconds=[[30, 20]] * 5)
     assert errors(paired_elapsed_seconds={k: [30, float("nan")] for k in names})
+
+
+def test_compaction_lint_rejects_conditional_and_late_journal(tmp_path):
+    source = tmp_path / "scripts/agent_eval/compact_rounds.py"
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        "def replace_verified():\n"
+        "    if approved:\n"
+        "        note(journal, status='verified_before_replace')\n"
+        "    os.replace(stage, path)\n"
+        "def compact_tape():\n"
+        "    path.unlink()\n"
+        "    note(journal, status='verified_before_replace')\n"
+        "def stage():\n"
+        "    with tempfile.TemporaryDirectory() as folder:\n"
+        "        pass\n"
+    )
+    errors = list(lint_rules.compaction_guards_precede_mutation(tmp_path))
+    assert sorted(error.line for error in errors) == [4, 6, 9]

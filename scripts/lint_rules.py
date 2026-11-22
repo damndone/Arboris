@@ -541,7 +541,58 @@ def loop_evidence_is_supported(root: Path) -> Iterator[Violation]:
         yield Violation("v192-loop-evidence", _LOOP_EVIDENCE, 1, error)
 
 
+def compaction_guards_precede_mutation(root: Path) -> Iterator[Violation]:
+    relative = "scripts/agent_eval/compact_rounds.py"
+    tree = ast.parse((root / relative).read_text(encoding="utf-8"))
+    # These helpers own the final mutation. A note in an optional branch
+    # cannot establish that every path to the mutation was journalled.
+    functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+    for function in functions.values():
+        for node in ast.walk(function):
+            # A check in the same block must precede a temporary working directory.
+            # This includes staging under the tape's "no existing gzip" branch.
+            for field in ("body", "orelse", "finalbody"):
+                guarded = False
+                block = getattr(node, field, None)
+                if not isinstance(block, list):
+                    continue
+                for statement in block:
+                    if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call):
+                        if ast.unparse(statement.value.func) == "require_staging_space":
+                            guarded = True
+                    if isinstance(statement, ast.With) and any(
+                        isinstance(item.context_expr, ast.Call)
+                        and ast.unparse(item.context_expr.func) == "tempfile.TemporaryDirectory"
+                        for item in statement.items
+                    ) and not guarded:
+                        yield Violation("compaction-write-ahead", relative, statement.lineno,
+                                        "reserve staging space before creating the temporary directory")
+    for owner, operation in (("replace_verified", "os.replace"), ("compact_tape", "path.unlink")):
+        body = functions[owner].body if owner in functions else []
+        journalled = False
+        found = False
+        for statement in body:
+            for call in ast.walk(statement):
+                if isinstance(call, ast.Call) and ast.unparse(call.func) == operation:
+                    found = True
+                    if not journalled:
+                        yield Violation("compaction-write-ahead", relative, call.lineno,
+                                        "persist verified_before_replace before changing the original")
+            if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call):
+                call = statement.value
+                if ast.unparse(call.func) == "note" and any(
+                    arg.arg == "status" and isinstance(arg.value, ast.Constant)
+                    and arg.value.value == "verified_before_replace" for arg in call.keywords
+                ):
+                    journalled = True
+        if not found:
+            yield Violation("compaction-write-ahead", relative, 1,
+                            f"review the verified mutation boundary for {owner}")
+
+
 RULES: tuple[Rule, ...] = (
+    Rule("compaction-write-ahead", "2026-11-22 disk recovery: evidence was replaced before journalling",
+         compaction_guards_precede_mutation),
     Rule("v192-loop-evidence", "v1.9.2 user-approved recovery, replay, latency, measurement and coordination objectives",
          loop_evidence_is_supported),
     Rule("ols-fit-through-omission",
