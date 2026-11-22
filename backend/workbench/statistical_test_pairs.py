@@ -374,11 +374,15 @@ def _prepare_contingency_table(frame: pd.DataFrame, left: str, right: str) -> pd
     return pd.crosstab(pair[left], pair[right])
 
 
-def _chi_square(table: pd.DataFrame | None, left: str, right: str) -> dict[str, Any] | None:
+def _chi_square(table: pd.DataFrame | None, left: str, right: str, *, kernel=None) -> dict[str, Any] | None:
     if table is None or table.shape[0] < 2 or table.shape[1] < 2:
         return None
-    statistic, p_value, dof, _expected = stats.chi2_contingency(table)
+    if kernel is None:
+        statistic, p_value, dof, _expected = stats.chi2_contingency(table)
+    else:
+        statistic, p_value, dof = kernel(table.to_numpy())
     return {
+        **({"numerical_engine_version": "v2"} if kernel is not None else {}),
         "test_id": f"chi_square:{left}:{right}",
         "test_type": "chi_square",
         "variables": [left, right],

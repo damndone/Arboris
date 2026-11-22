@@ -12,6 +12,7 @@ from workbench.native_build import artifact_names, default_output, verify_build
 
 _DOUBLE = ctypes.POINTER(ctypes.c_double)
 _SIZE = ctypes.c_size_t
+_COUNT = ctypes.POINTER(ctypes.c_uint64)
 _BYTE = ctypes.POINTER(ctypes.c_uint8)
 
 
@@ -30,6 +31,8 @@ def _library():
     lib.arboris_rank_correlations.restype = ctypes.c_int32
     lib.arboris_group_rank_test.argtypes = [_DOUBLE, _SIZE, ctypes.POINTER(_SIZE), _SIZE, _DOUBLE]
     lib.arboris_type2_percentiles.restype = lib.arboris_group_rank_test.restype = ctypes.c_int32
+    lib.arboris_chi_square.argtypes = [_COUNT, _SIZE, _SIZE, _DOUBLE]
+    lib.arboris_chi_square.restype = ctypes.c_int32
     return lib
 
 
@@ -108,3 +111,22 @@ def rank_correlations(x, y):
         spearman_p = 2. * stdtr(df, -t)
     kendall_p = math.erfc(kendall_arg / math.sqrt(2.)) if normal else kendall_arg
     return (float(rho), float(spearman_p)), (float(tau), float(kendall_p))
+
+
+def chi_square(counts):
+    """Pearson independence test over integer counts; correct 2-by-2 tables for continuity."""
+    table = np.asarray(counts)
+    if table.ndim != 2 or min(table.shape) < 2 or table.dtype.kind not in "iu":
+        raise ValueError("an integer contingency table with at least two rows and columns is required")
+    if table.dtype.kind == "i" and table.min() < 0:
+        raise ValueError("contingency counts must be nonnegative")
+    table = np.require(table, dtype=np.uint64, requirements=["C", "A"])
+    result = ctypes.c_double()
+    rows, columns = table.shape
+    status = _library().arboris_chi_square(table.ctypes.data_as(_COUNT), rows, columns, ctypes.byref(result))
+    if status == 2:
+        raise ValueError("chi-square requires positive row and column margins")
+    if status:
+        raise ValueError("chi-square requires a total count no greater than 2**53")
+    df = (rows - 1) * (columns - 1)
+    return result.value, float(gammaincc(df / 2., result.value / 2.)), df
