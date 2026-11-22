@@ -67,3 +67,69 @@ def test_two_existing_coefficients_need_an_explicit_comparison_target():
     assert resolve_comparison_target(source, None).code == "COMPARISON_TARGET_REQUIRED"
     for selected in source.result_ids:
         assert resolve_comparison_target(source, selected).result_id == selected
+
+
+# Three original QR108 calls share this prefix. The third included the final
+# outer brace. QR368's malformed request had the same mismatch inside DID.
+_QR108 = ('{"steps": [{"step_id": "paired_t_test", "operation_id": "test.evidence", "spec": '
+          '{"input_mode": "frame", "column_bindings": {"columns": ["dx90_1948", "dx90_2018"]}, '
+          '"options": {"paired_columns": [["dx90_1948", "dx90_2018"]]}}]')
+_QR368 = ('{"steps": [{"step_id": "did_estimate", "operation_id": "model.genesis", "spec": '
+          '{"model_family": "did", "branches": [{"branch_id": "did_main", "outcome": "deposits", '
+          '"predictors": [], "model_options": {"did_mode": "two_by_two", "did_treat_col": "poa", '
+          '"did_post_col": "jul"}}]}]}')
+
+
+@pytest.mark.parametrize("text,expected", [
+    (_QR108, [(226, "}"), (225, "}")]),
+    (_QR108 + "}", [(225, "}")]),
+    (_QR368, [(277, "}")]),
+])
+def test_broken_workflow_offers_only_schema_checked_delimiter_positions(text, expected):
+    import json
+    from jsonschema import Draft202012Validator
+
+    from workbench.agent.operations import OperationRegistry
+    from workbench.agent.toolsets import build_chain_tool_registry
+
+    calls = []
+    def handler(args, context):
+        calls.append(args)
+    registry = build_chain_tool_registry(context_tools=(), proposal_tool_schema=OperationRegistry().proposal_tool_schema,
+        update_plan=handler, run_operation=handler, plan_analysis=handler, inspect_analysis_completion=handler)
+    schema = next(t["input_schema"] for t in registry.descriptors() if t["tool_id"] == "run_operation")
+    args = {**_request(), "changes": text}
+    refused = _execute(registry, args)
+    assert not refused.ok and not calls and args["changes"] == text
+    detail = next(d for d in refused.error_details if d["path"] == "changes")
+    assert refused.error_details == [detail] and "text_before_break" not in detail
+    assert all(value not in json.dumps(refused.error_details) for value in ("dx90_", "deposits", "source-fingerprint"))
+    positions = detail["insert_before_char_in_order"]
+    assert positions == [{"char": i, "insert": closing} for i, closing in expected]
+    for item in positions:
+        i = item["char"]
+        text = text[:i] + item["insert"] + text[i:]
+    corrected = {**args, "changes": json.loads(text)}
+    assert Draft202012Validator(schema).is_valid(corrected)
+    from workbench.agent.workflow_contracts import OperationValidationError, validate_workflow_steps
+    if "did_estimate" in text:
+        with pytest.raises(OperationValidationError, match="did requires entity_col and time_col"):
+            validate_workflow_steps(corrected["changes"]["steps"])
+    else:
+        assert validate_workflow_steps(corrected["changes"]["steps"])
+        assert _execute(registry, corrected).ok and calls == [corrected]
+
+
+@pytest.mark.parametrize("text", [
+    _QR108.replace('"input_mode": "frame"', '"input_mode": "frame", "input_mode": "data"'),
+    _QR108.replace('"input_mode": "frame"', '"input_mode": NaN'),
+    _QR108.replace('"paired_t_test"', 'null'),
+    _QR108.replace('"dx90_1948"', '"unterminated', 1),
+    _QR108.replace('"dx90_1948"', '"' + 'x' * 4096 + '"', 1),
+    '{"steps":[{]}',
+])
+def test_no_positional_correction_for_ambiguous_incomplete_or_oversized_requests(text):
+    registry, _, calls = _registry()
+    result = _execute(registry, {**_request(), "changes": text})
+    assert not result.ok and not calls
+    assert all("insert_before_char_in_order" not in d for d in result.error_details)

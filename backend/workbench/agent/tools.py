@@ -488,6 +488,38 @@ def _strict_json(text: str) -> Any:
     return decoded
 
 
+def _changes_delimiter_hint(schema, arguments, problem):
+    """Suggest only closing characters. Never execute a guessed grouping."""
+    text = arguments["changes"]
+    closing = problem.get("text_expected_close")
+    if not closing or len(text) > 4000:
+        return {}
+    index = problem["text_breaks_at"]
+    # A missing value or empty container would require inventing intent.
+    before = text[:index].rstrip()
+    if not before or before[-1] in "{[,:":
+        return {}
+    candidate = text[:index] + closing + text[index:]
+    edits = [{"char": index, "insert": closing}]
+    opened, mismatch = _bracket_scan(candidate)
+    if mismatch is not None:
+        return {}
+    if opened:
+        if opened != ["{"] or candidate.rstrip()[-1] in "{[,:":
+            return {}
+        candidate += "}"
+        edits.insert(0, {"char": len(text), "insert": "}"})
+    try:
+        corrected = _strict_json(candidate)
+        if not isinstance(corrected, dict) or not Draft202012Validator(schema).is_valid({**arguments, "changes": corrected}):
+            return {}
+    except (ValueError, RecursionError):
+        return {}
+    return {"insert_before_char_in_order": edits,
+            "retry_hint": "Apply these zero-based character insertions in order, then send changes as an object. "
+                          "This is a schema-only example. Check the intended grouping before resubmitting."}
+
+
 def _operation_change_example(schema, arguments):
     """Suggest shape only: preserve source/intent and leave opaque options alone."""
     if not isinstance(arguments, dict) or not isinstance(arguments.get("changes"), (dict, str)):
@@ -1045,6 +1077,17 @@ class ToolRegistry:
                                               f"{where}. {rest}", f"{where}. {short_rest}")
                                 detail["message"] = next((text for text in candidates
                                                           if len(text) <= MAX_VALIDATION_MESSAGE_CHARS), candidates[-1])
+                                hint = _changes_delimiter_hint(definition.input_schema, arguments, problem)
+                                if hint:
+                                    # The positions describe the repair without quoting any caller values.
+                                    detail.pop("text_before_break", None)
+                                    detail["message"] = f"{where}. {short_rest}"
+                                    if len(json.dumps({**detail, **hint}, allow_nan=False)) < MAX_VALIDATION_DETAIL_CHARS:
+                                        detail.update(hint)
+                                        # The entire corrected envelope validated; sibling union errors
+                                        # describe the same string and may quote its contents.
+                                        details = [detail]
+                                        break
             envelope = _operation_envelope_example(definition.input_schema, arguments)
             if envelope is not None:
                 example, patch = envelope
