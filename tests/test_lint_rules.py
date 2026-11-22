@@ -213,3 +213,18 @@ def test_release_loop_evidence_rejects_unmeasured_success():
         incomplete = {**pending, stage: {"status": "verified", "evidence": "report"}}
         assert list(lint_rules.loop_evidence_errors(incomplete)) == [
             f"{stage}: claim does not satisfy the release objective"]
+
+
+def test_paired_agent_claim_requires_observed_requests_and_elapsed_times():
+    pending = {stage: {"status": "pending", "reason": "awaiting measurement"}
+               for stage in ("recovery", "replay", "resources", "coordination")}
+    measured = {"status": "verified", "evidence": "paired-report", "measurement": "paired_live",
+                "ask_positions": 5, "median_preplan_requests": 2, "early_completions": 0,
+                "approval_errors": 0, "accuracy_delta": 0,
+                "paired_requests": [[4, 2]] * 5, "paired_elapsed_seconds": [[30, 20]] * 5}
+    assert list(lint_rules.loop_evidence_errors({**pending, "agent": measured})) == []
+    for key in ("paired_requests", "paired_elapsed_seconds"):
+        for missing in (None, [], {}):
+            claim = {**measured, key: missing}
+            assert list(lint_rules.loop_evidence_errors({**pending, "agent": claim})) == [
+                "agent: claim does not satisfy the release objective"]

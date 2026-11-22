@@ -491,7 +491,8 @@ def loop_evidence_errors(data: dict) -> Iterator[str]:
                 valid = (row["measurement"] == "paired_live" and row["ask_positions"] == 5
                          and row["median_preplan_requests"] <= 2 and row["early_completions"] == 0
                          and row["approval_errors"] == 0 and row["accuracy_delta"] >= 0
-                         and all(key in row for key in ("paired_requests", "paired_elapsed_seconds")))
+                         and all(isinstance(row.get(key), (list, dict)) and row[key]
+                                 for key in ("paired_requests", "paired_elapsed_seconds")))
             elif stage == "resources":
                 valid = (row["baseline_samples"] >= 5 and row["alternating_pairs"] >= 5
                          and 0 <= row["noise_ratio"] < 0.05
