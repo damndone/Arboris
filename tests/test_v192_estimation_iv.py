@@ -77,6 +77,12 @@ def test_named_iv_sample_and_hc0_moments_against_stata():
     expected = [[float(values[f"cov_{a}_{b}"]) for b in fit.names] for a in fit.names]
     np.testing.assert_allclose(covariance, expected, rtol=1e-10, atol=0)
 
+    native_covariance = fit.hc0_covariance()
+    np.testing.assert_allclose(native_covariance, expected, rtol=1e-10, atol=0)
+    r_moments = json.loads((archive.parent / "r_moment_reference.json").read_text())
+    assert tuple(r_moments["terms"]) == fit.names
+    np.testing.assert_allclose(native_covariance, r_moments["covariance"], rtol=1e-10, atol=0)
+
 
 @pytest.mark.parametrize("case", ["just", "over", "two_endogenous"])
 def test_iv_score_covariance_against_fixest(case):
@@ -90,3 +96,5 @@ def test_iv_score_covariance_against_fixest(case):
     se = np.sqrt(np.diag(fit.inverse_bread @ (fit.scores.T @ fit.scores) @ fit.inverse_bread.T))
     truth = [ref["robust"]["std_error"][term] for term in fit.names]
     np.testing.assert_allclose(se, truth, rtol=1e-10, atol=0)
+    native_se = np.sqrt(np.diag(fit.hc0_covariance()))
+    np.testing.assert_allclose(native_se, truth, rtol=1e-10, atol=0)
