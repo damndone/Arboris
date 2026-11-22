@@ -34,9 +34,11 @@ def workflow_step_hint(operation_id: object) -> dict | None:
         "operation_id": "operation.multi_step", "step_operation_ids": [operation_id]}}
 
 
-def subset_columns_detail(message, arguments):
-    """Locate a missing projection in the submitted workflow without choosing its columns."""
-    if message != "data.subset spec is missing required field(s): columns":
+def workflow_input_detail(message, arguments):
+    """Locate the rejected input on the submitted workflow without choosing data."""
+    missing_columns = message == "data.subset spec is missing required field(s): columns"
+    source_fault = re.match(r"^workflow step (\S+) does not declare a source, so it reads the original table;", message)
+    if not (missing_columns or source_fault):
         return None
     if not isinstance(arguments, dict) or arguments.get("operation_id") != "operation.multi_step":
         return None
@@ -44,6 +46,22 @@ def subset_columns_detail(message, arguments):
     steps = changes.get("steps") if isinstance(changes, dict) else None
     if not isinstance(steps, list):
         return None
+    if source_fault:
+        matches = [(i, step) for i, step in enumerate(steps)
+                   if isinstance(step, dict) and step.get("step_id") == source_fault.group(1)]
+        if len(matches) != 1:
+            return None
+        index, consumer = matches[0]
+        spec = consumer.get("spec")
+        if not isinstance(spec, dict) or "source" in spec or "source" in consumer:
+            return None
+        path = f"arguments.changes.steps[{index}].spec.source"
+        return {"path": path, "message": f"Declare the upstream input table at {path}. "
+                "Set from_step to the step producing the intended input and output to produced_dataset. "
+                "Check that the table includes every required transformation. depends_on orders steps; "
+                "it does not combine independent tables. If both outputs are needed, declare how they form one input. "
+                "Ask if that choice is unclear.",
+                "retry_hint": workflow_step_hint(consumer.get("operation_id"))}
     missing = [i for i, step in enumerate(steps)
                if isinstance(step, dict) and step.get("operation_id") == "data.subset"
                and isinstance(step.get("spec"), dict) and step["spec"].get("columns") is None]

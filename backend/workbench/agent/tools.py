@@ -709,9 +709,9 @@ def _with_help(message: str) -> str:
 
 
 def _input_fault_detail(message: str, *, operation_arguments=None) -> dict[str, Any]:
-    from .contract_help import retry_hint_for, subset_columns_detail
+    from .contract_help import retry_hint_for, workflow_input_detail
 
-    if operation_arguments is not None and (detail := subset_columns_detail(message, operation_arguments)):
+    if operation_arguments is not None and (detail := workflow_input_detail(message, operation_arguments)):
         return detail
 
     detail: dict[str, Any] = {"message": _with_help(message)}
