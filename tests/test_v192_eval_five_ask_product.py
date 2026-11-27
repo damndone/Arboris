@@ -27,3 +27,13 @@ def test_product_terminal_uses_record_and_frozen_score(status, grader, scored):
     if status == "ran":
         with pytest.raises(ValueError):
             classify_terminal(name, record, {**score, "grader": None})
+
+
+def test_receiver_jsonl_preserves_unicode_separators_inside_a_record():
+    import json
+    from agent_eval_v192_five_ask_product import parse_deliveries
+
+    rows = [{"position": "first\u2028second\u2029third\u0085fourth"}, {"position": "next"}]
+    raw = "\n".join(json.dumps(row, ensure_ascii=False) for row in rows).encode()
+    assert parse_deliveries(raw) == rows
+    assert parse_deliveries(raw + b"\n") == rows

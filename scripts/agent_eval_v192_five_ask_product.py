@@ -19,6 +19,11 @@ ROOT = SELF.parents[1]
 FROZEN = ROOT.parent / "eval-v191-frozen"
 
 
+def parse_deliveries(raw):
+    from workbench.jsonl_store import jsonl_lines
+    return [json.loads(line) for line in jsonl_lines(raw)]
+
+
 def check_deliveries(state, rows):
     expected = Counter((name, a["body_sha256"]) for name, p in state["positions"].items()
                        for a in p["attempts"] if "sent_at" in a)
@@ -229,13 +234,14 @@ def run_campaign(journal, plan):
             journal.terminal(name, status, scored=scored)
         with journal.owner():
             journal.reconcile()
-        rows = [json.loads(line) for line in (root / "mailbox/deliveries.jsonl").read_text().splitlines()]
+        ledger = root / "mailbox/deliveries.jsonl"
+        rows = parse_deliveries(ledger.read_bytes())
         counts = check_deliveries(journal.state, rows)
         for name in names:
             if finish(launch("product", name)) != (86 if journal.state["blocked"] else 0):
                 raise RuntimeError("terminal or blocked product restarted unexpectedly")
-        final_rows = (root / "mailbox/deliveries.jsonl").read_bytes()
-        if rows != [json.loads(line) for line in final_rows.splitlines()]:
+        final_rows = ledger.read_bytes()
+        if rows != parse_deliveries(final_rows):
             raise ValueError("post-terminal or blocked retry changed the receiver ledger")
         result = {"candidate": plan["proposed_product_commit"], "frozen_grader": BASELINE, **journal.summary(),
                   "cut": target, "distinct_deliveries": len(counts), "receiver_sha256": hashlib.sha256(final_rows).hexdigest(),
