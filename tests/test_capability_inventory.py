@@ -222,6 +222,8 @@ def test_inventory_records_only_live_natural_language_proposers() -> None:
     # could not execute alone); they stay reachable through operation.multi_step.
     assert direct_ids == {
         "data.columns.cast",
+        "export.dataset",
+        "export.analysis_script",
         "graph.fork",
         "metadata.edit",
         "model.rerun",
@@ -265,7 +267,7 @@ def test_natural_language_reachability_guard_pins_current_truth() -> None:
         len(report.reachable),
         len(report.exempt),
         len(report.gaps),
-    ) == (181, 5, 174, 179, 2, 0)  # v1.9.1: explicit AR joins the shared workflow; treatment_effects.estimate; test.proportions; data.row_index; network.centrality; 39 native research operations (30 packs, 8 prediction models, prediction.native_forest_apply).
+    ) == (183, 7, 174, 181, 2, 0)  # v1.9.2: individually confirmed dataset and script exports.
     [ar] = [item for item in report.composition_reachable if item.capability_id == "iv.ar_confidence"]
     assert ar.composition_reachable_by == ("iv.ar_confidence",)
     assert ar.directly_reachable_by == ()
