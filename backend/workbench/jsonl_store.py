@@ -31,7 +31,13 @@ def jsonl_lines(raw: str | bytes, *, keepends: bool = False) -> list:
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
     if not path.exists():
         return []
-    raw = path.read_text(encoding="utf-8")
+    return parse_jsonl(path.read_text(encoding="utf-8"))
+
+
+def parse_jsonl(contents: str | bytes) -> list[dict[str, Any]]:
+    """Parse retained records with the same newline and interrupted-write rules as a file."""
+    text = contents.decode("utf-8") if isinstance(contents, bytes) else contents
+    raw = text.replace("\r\n", "\n").replace("\r", "\n")
     records: list[dict[str, Any]] = []
     lines = jsonl_lines(raw, keepends=True)
     for index, line in enumerate(lines):

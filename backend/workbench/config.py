@@ -36,7 +36,13 @@ class WorkbenchConfig:
 def load_config(path: Path | None) -> WorkbenchConfig:
     if path is None or not path.exists():
         return WorkbenchConfig()
-    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return parse_config(path.read_text(encoding="utf-8"), path=path)
+
+
+def parse_config(contents: str | bytes, *, path: Path) -> WorkbenchConfig:
+    """Parse retained UTF-8 configuration using the file loader's field rules."""
+    text = contents.decode("utf-8") if isinstance(contents, bytes) else contents
+    raw = yaml.safe_load(text)
     if raw is None:
         return WorkbenchConfig()
     if not isinstance(raw, Mapping):
