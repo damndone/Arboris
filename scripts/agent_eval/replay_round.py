@@ -22,6 +22,7 @@ import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from itertools import zip_longest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -75,15 +76,18 @@ def compare(round_folder: Path, out: Path) -> dict:
         replayed_record = json.loads(replayed_path.read_text())
         replayed = _tool_results(replayed_record)
         aligned = 0
-        for old, new in zip(recorded, replayed):
-            if _outcome(old) != _outcome(new):
+        first_change = None
+        for old, new in zip_longest(recorded, replayed):
+            old_outcome = _outcome(old) if old is not None else None
+            new_outcome = _outcome(new) if new is not None else None
+            if old_outcome != new_outcome:
+                message = "Replay ended before the recorded tool result."
+                if new is not None:
+                    message = str((new.get("error_details") or [{}])[0].get("message")
+                                  or new.get("output"))[:300]
+                first_change = {"recorded": old_outcome, "replayed": new_outcome, "message": message}
                 break
             aligned += 1
-        first_change = None
-        if aligned < min(len(recorded), len(replayed)):
-            first_change = {"recorded": _outcome(recorded[aligned]), "replayed": _outcome(replayed[aligned]),
-                            "message": str((replayed[aligned].get("error_details") or [{}])[0].get("message")
-                                           or replayed[aligned].get("output"))[:300]}
         rows.append({
             "task": task_folder, "status": replayed_record.get("status"), "replay": replayed_record.get("replay"),
             "recorded_refusals": sum(not ok for ok, _ in map(_outcome, recorded)),
