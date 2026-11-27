@@ -12,7 +12,11 @@
     ],
     "duplicate_completed_requests": 0,
     "unknown_accounted": true,
-    "unknown_stops_admission": true
+    "unknown_stops_admission": true,
+    "five_ask_mock": {
+      "path": "../v192-ae/local/a02-five-ask-offline-budget-0ed3dccf/mock-summary.json",
+      "sha256": "783fb8431e75a6637c521b45bcf5c0918e1a5711fa3022402a0f25d640c09e53"
+    }
   },
   "replay": {
     "status": "pending",
@@ -60,8 +64,8 @@
     "status": "pending",
     "reason": "五个位置已离线双复现，独立加载候选、冻结评分器。固定回执在新项目中含历史引用；真实计划前中位数、正确率和请求数仍待配对。",
     "offline_drill": {
-      "path": "../v192-ae/local/a01-ask-drill-09d0c855-6e51e871/result.json",
-      "sha256": "fffa26f9a2b02b4a156067bfd9e5d8445a2172fb834c6dcb7669c900fcf51bd4"
+      "path": "../v192-ae/local/a01-ask-drill-0ed3dccf-6e51e871/result.json",
+      "sha256": "d83af89aa8a9f3f3d51351dcbfff2c424a5c50f7927ef74f2fa797f89c67ddbc"
     },
     "historical_preplan_requests": [
       11,
