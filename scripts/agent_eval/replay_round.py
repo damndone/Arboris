@@ -53,14 +53,58 @@ def _tool_results(record: dict) -> list[dict]:
         payload = entry["payload"]
         if entry["entry_type"] == "message" and payload.get("role") == "tool":
             try:
-                results.append(json.loads(payload["content"]))
+                result = json.loads(payload["content"])
             except (TypeError, ValueError):
-                results.append({"unparsed": True})
+                result = None
+            if not isinstance(result, dict):
+                result = {"unparsed": True}
+            results.append({**result, "tool": payload.get("name") or result.get("tool")})
     return results
 
 
 def _outcome(result: dict) -> tuple[bool, str | None]:
     return bool(result.get("ok")), result.get("error")
+
+
+def _effect(result):
+    """Compare explicit receipt fields, excluding run-local IDs and read-only summaries."""
+    output = result.get("output")
+    if not isinstance(output, dict):
+        return {}
+    effect = {key: output[key] for key in ("executed", "saved") if isinstance(output.get(key), bool)}
+    for key in ("requires_confirmation", "denied"):
+        if output.get(key) is True:
+            effect[key] = True
+    operation = output.get("operation")
+    if output.get("executed") is True and isinstance(operation, dict) and isinstance(operation.get("status"), str):
+        effect["operation_status"] = operation["status"]
+    if output.get("artifact_id"):
+        effect["artifact_returned"] = True
+    return effect
+
+
+def _change(old, new, index):
+    old_outcome = _outcome(old) if old is not None else None
+    new_outcome = _outcome(new) if new is not None else None
+    detail = {}
+    if old is None or new is None:
+        reason = "extra_tool_result" if old is None else "missing_tool_result"
+    elif old.get("tool") != new.get("tool"):
+        reason = "tool_changed"
+        detail = {"recorded_tool": old.get("tool"), "replayed_tool": new.get("tool")}
+    elif old_outcome != new_outcome:
+        reason = "tool_outcome_changed"
+        message = (new.get("error_details") or [{}])[0].get("message")
+        if message:
+            detail["message"] = str(message)[:300]
+    else:
+        old_effect, new_effect = _effect(old), _effect(new)
+        if old_effect == new_effect:
+            return None
+        reason = "tool_effect_changed"
+        detail = {"recorded_effect": old_effect, "replayed_effect": new_effect}
+    return {"index": index, "reason": reason, "recorded": old_outcome, "replayed": new_outcome,
+            "message": reason.replace("_", " "), **detail}
 
 
 def compare(round_folder: Path, out: Path) -> dict:
@@ -78,14 +122,8 @@ def compare(round_folder: Path, out: Path) -> dict:
         aligned = 0
         first_change = None
         for old, new in zip_longest(recorded, replayed):
-            old_outcome = _outcome(old) if old is not None else None
-            new_outcome = _outcome(new) if new is not None else None
-            if old_outcome != new_outcome:
-                message = "Replay ended before the recorded tool result."
-                if new is not None:
-                    message = str((new.get("error_details") or [{}])[0].get("message")
-                                  or new.get("output"))[:300]
-                first_change = {"recorded": old_outcome, "replayed": new_outcome, "message": message}
+            first_change = _change(old, new, aligned)
+            if first_change is not None:
                 break
             aligned += 1
         rows.append({
