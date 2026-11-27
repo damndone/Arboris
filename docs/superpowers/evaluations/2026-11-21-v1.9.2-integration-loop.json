@@ -16,6 +16,39 @@
     "five_ask_mock": {
       "path": "../v192-ae/local/a02-five-ask-offline-budget-0ed3dccf/mock-summary.json",
       "sha256": "783fb8431e75a6637c521b45bcf5c0918e1a5711fa3022402a0f25d640c09e53"
+    },
+    "five_ask_process_cuts": {
+      "candidate": "f2227c5282c5bc57d1ebe198d2de6c6faba31c81",
+      "scope": "mock transport and scorer, independent receiver",
+      "cuts": {
+        "before_send": {
+          "proof": {
+            "path": "local/coord-five-ask-wave/cuts/before_send/cut-proof.json",
+            "sha256": "557c8d9dac85e0e37c87d21b9ac769f3190be15ea78d1573dbce2ae0935fc189"
+          },
+          "deliveries": 5,
+          "unknown_requests": 0,
+          "scored_positions": 5
+        },
+        "after_send": {
+          "proof": {
+            "path": "local/coord-five-ask-wave/cuts/after_send/cut-proof.json",
+            "sha256": "71b8131cba1d058caf761376317a0a3bd4a37c0ad2fa517f9bf6f3b54396d90e"
+          },
+          "deliveries": 2,
+          "unknown_requests": 1,
+          "scored_positions": 1
+        },
+        "after_receipt": {
+          "proof": {
+            "path": "local/coord-five-ask-wave/cuts/after_receipt/cut-proof.json",
+            "sha256": "c12b444027dc184ba4b977683eaf3041114b5860267efa14298ff4efaed4daed"
+          },
+          "deliveries": 5,
+          "unknown_requests": 0,
+          "scored_positions": 5
+        }
+      }
     }
   },
   "replay": {
@@ -58,6 +91,18 @@
     "latest_offline_handoff": {
       "path": "../v192-ae/local/a01-five-failure-handoff-6e51e871/packets.json",
       "sha256": "4cc0e17d668de9be9b29a06f129c5f6ab4afb96c9ef7e378ca157d981b2a0666"
+    },
+    "five_position_product_regressions": {
+      "pytest": [
+        "tests/test_v192_agent_binding_ask_first_difference.py",
+        "tests/test_v192_agent_completion_ask_first_differences.py",
+        "tests/test_v192_agent_chain_ask_margins_owner.py"
+      ],
+      "cases": 6,
+      "evidence": {
+        "path": "local/coord-five-ask-wave/cases.log",
+        "sha256": "182932fbba5cd4a5ca1b5f004747aabd034e28d8146fd12daff20959c6e49698"
+      }
     }
   },
   "agent": {

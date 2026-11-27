@@ -1707,9 +1707,10 @@
    "commits": [
     "bb17a94f",
     "bf608d12",
-    "5bc6fb21"
+    "5bc6fb21",
+    "956f4af1"
    ],
-   "notes": "第一波开工前冻结文件划分。以下均取 AL 任务 allowed_paths 与此分工的交集。AL-2 独占 backend/workbench/llm/* 以及 backend/workbench/agent/ 下的 protocol.py、instructions.py、model.py、compaction.py、context.py、context_compiler.py、context_tools.py、context_tools_support/*、initial_plan_facts.py、turn_messages.py、core_parts/turn_loop.py、tools.py、tool_batches.py、planning/corrections.py、planning/provider_contract.py、contract_help.py、operation_handlers/proposal_arguments.py、operation_schemas.py、p7_option_vocabularies.py、p7_request_declarations.py、新增 request_*.py/prefetch_*.py/refusal_*.py/inference_protocol*.py/conclusion_wording*.py。AL-2 新测试仅 tests/test_v192_agent_{request,prefetch,refusal,reasoning,inference,conclusion}*.py，文档仅 *-agent-{request,prefetch,refusal,reasoning,inference,conclusion}*。AL-1 独占 AL 其余允许的生产文件，包括 core_parts/finish.py、orchestration_tools.py、toolsets.py（工具注册及旧 proposal_ref 兼容）、plans.py、plan_control.py、plan_preflight.py、completion*.py、chains.py、report_reviews.py、http/* 及 analysis_loop/* 中除 fingerprints.py 外的文件；新测试仅 tests/test_v192_agent_{binding,completion,chain,reviewer,planedit,starter}*.py，文档仅 *-agent-{binding,completion,chain,reviewer,planedit,starter}*。两条车道默认以新增断言文件交付；已有测试文件暂不分配，需要时先由协调者按文件登记唯一作者及理由。共用文件的接口由产权车道修改，另一方通过协调者转交；fingerprints.py 始终归 RD。A16 先定位请求入口，等 A01 固定回放与分类就绪后才实施；A14/A15 等 A11。 六车道的逐树原生构建已验证（78 项）。冻结日志工具 scripts/handoff_relog.py 已有合成检出回归测试；冻结时再记录正式证据。 A16 分工补记（2026-11-20）：已核对 AL-1 的未提交和已提交改动均未触碰 backend/workbench/egress.py。该文件整份转由 AL-2 唯一写入，仅供 A16 为需要的新只读工具登记内容类别；原结果恢复时继续按原工具类别走发出前的检查，获批范围和外发规则沿用现行设置。 tests/test_agent_run_operation_model_schema.py 归 AL-1（A11），AL-2 不改此文件。 tests/test_agent_routes.py 唯一作者为 AL-2，仅维护 A16 新只读工具的路由声明断言。 三任务后 a823f806 完整后端运行得到 13825 通过、494 失败、6 个设置错误、64 跳过、1 项预期失败。原始日志、38 个失败文件的分类和候选/冻结对照均保留在 local/handoff/2026-11-20-v1.9.2-codex/K01/backend-a823f806-01。已暂停无关合并，优先修复。主机对照确认本轮沙箱还受 Stata locale、嵌套 containment 与 Notebook 本地偏好锁影响。两批 R06 和 A11 工具声明已快进，K 分别验证 140、98、48 项。DID 首次提交与重跑共享能力目录仍需处理。 89a88ca3 上常规完整后端第二次运行已启动，使用宿主、有效 locale 和测试私有偏好目录。七个原本失败的 Stata/R、混合效应模型、Notebook 和本地计算代表用例已用此条件通过。A02 中断已单独留证。 第二轮后端全套 89a88ca3 共 14336 通过、1 失败、61 跳过、1 预期失败，完整原始日志在 local/handoff/2026-11-20-v1.9.2-codex/K01/backend-89a88ca3-02；至 8165ddf1 后端、测试、脚本及前端无变更。唯一剩余失败是 DID 新建模型参数多出只供重跑的版本号。继续暂停无关合并。AE 已在真实请求门停，已按波次补入独立 AD。 tests/test_agent_plan_run.py 唯一作者为 AL-2，仅限 A14 已登记的 Ask 首轮断言。 cbd2f418 的完整后端测试 14419 通过，61 跳过、1 项预期失败。A16/A13/A14 消费端合入后纠正两个跨包私有导入并重生成工具手册。data_core 注册获具体批准；集成树已实际构建和测试。 集成提交 0d2bce08 常规后端全量 14741 通过、61 跳过、1 项预期失败。 tests/test_agent_request_budget.py 唯一作者 AL-2：仅使既有在途请求超时演练定位到实际已发送的 SSE 注释，不改变生产预算或未知用量停止断言。 9b7e27d9 的完整后端回归 14773 通过、1 失败、61 跳过、1 预期失败。唯一失败是锁监督的进程组探针返回 EPERM 时异常退出；锁文件修复及能力清单两条断言待授权，暂停后续快进。B12 c45dcadf、C01 9ccec008、A15 9fd07610、A12 155a381a 已有车道证据。 2026-11-22 磁盘治理见 integration-disk-recovery.md。已核验 109 份历史文件，按卷实测空间区分文件级节约，压缩前置空间检查及先记账后替换纳入 lint。 2026-11-27：修复经批准的进程锁和导出清单阻塞，按波次快进。五项改进的证据与缺口见 integration-loop.json。 90d45c1c 全量回归发现两项导出目录与入口覆盖问题，经批准在 e5dc86ce 修正，专项 108 项通过、2 项跳过。 已保留旧候选 0ed3dccf；两文件的内容修复对应 d44cab25，A12 为功能任务，R01/R06 为路径归属。",
+   "notes": "第一波开工前冻结文件划分。以下均取 AL 任务 allowed_paths 与此分工的交集。AL-2 独占 backend/workbench/llm/* 以及 backend/workbench/agent/ 下的 protocol.py、instructions.py、model.py、compaction.py、context.py、context_compiler.py、context_tools.py、context_tools_support/*、initial_plan_facts.py、turn_messages.py、core_parts/turn_loop.py、tools.py、tool_batches.py、planning/corrections.py、planning/provider_contract.py、contract_help.py、operation_handlers/proposal_arguments.py、operation_schemas.py、p7_option_vocabularies.py、p7_request_declarations.py、新增 request_*.py/prefetch_*.py/refusal_*.py/inference_protocol*.py/conclusion_wording*.py。AL-2 新测试仅 tests/test_v192_agent_{request,prefetch,refusal,reasoning,inference,conclusion}*.py，文档仅 *-agent-{request,prefetch,refusal,reasoning,inference,conclusion}*。AL-1 独占 AL 其余允许的生产文件，包括 core_parts/finish.py、orchestration_tools.py、toolsets.py（工具注册及旧 proposal_ref 兼容）、plans.py、plan_control.py、plan_preflight.py、completion*.py、chains.py、report_reviews.py、http/* 及 analysis_loop/* 中除 fingerprints.py 外的文件；新测试仅 tests/test_v192_agent_{binding,completion,chain,reviewer,planedit,starter}*.py，文档仅 *-agent-{binding,completion,chain,reviewer,planedit,starter}*。两条车道默认以新增断言文件交付；已有测试文件暂不分配，需要时先由协调者按文件登记唯一作者及理由。共用文件的接口由产权车道修改，另一方通过协调者转交；fingerprints.py 始终归 RD。A16 先定位请求入口，等 A01 固定回放与分类就绪后才实施；A14/A15 等 A11。 六车道的逐树原生构建已验证（78 项）。冻结日志工具 scripts/handoff_relog.py 已有合成检出回归测试；冻结时再记录正式证据。 A16 分工补记（2026-11-20）：已核对 AL-1 的未提交和已提交改动均未触碰 backend/workbench/egress.py。该文件整份转由 AL-2 唯一写入，仅供 A16 为需要的新只读工具登记内容类别；原结果恢复时继续按原工具类别走发出前的检查，获批范围和外发规则沿用现行设置。 tests/test_agent_run_operation_model_schema.py 归 AL-1（A11），AL-2 不改此文件。 tests/test_agent_routes.py 唯一作者为 AL-2，仅维护 A16 新只读工具的路由声明断言。 三任务后 a823f806 完整后端运行得到 13825 通过、494 失败、6 个设置错误、64 跳过、1 项预期失败。原始日志、38 个失败文件的分类和候选/冻结对照均保留在 local/handoff/2026-11-20-v1.9.2-codex/K01/backend-a823f806-01。已暂停无关合并，优先修复。主机对照确认本轮沙箱还受 Stata locale、嵌套 containment 与 Notebook 本地偏好锁影响。两批 R06 和 A11 工具声明已快进，K 分别验证 140、98、48 项。DID 首次提交与重跑共享能力目录仍需处理。 89a88ca3 上常规完整后端第二次运行已启动，使用宿主、有效 locale 和测试私有偏好目录。七个原本失败的 Stata/R、混合效应模型、Notebook 和本地计算代表用例已用此条件通过。A02 中断已单独留证。 第二轮后端全套 89a88ca3 共 14336 通过、1 失败、61 跳过、1 预期失败，完整原始日志在 local/handoff/2026-11-20-v1.9.2-codex/K01/backend-89a88ca3-02；至 8165ddf1 后端、测试、脚本及前端无变更。唯一剩余失败是 DID 新建模型参数多出只供重跑的版本号。继续暂停无关合并。AE 已在真实请求门停，已按波次补入独立 AD。 tests/test_agent_plan_run.py 唯一作者为 AL-2，仅限 A14 已登记的 Ask 首轮断言。 cbd2f418 的完整后端测试 14419 通过，61 跳过、1 项预期失败。A16/A13/A14 消费端合入后纠正两个跨包私有导入并重生成工具手册。data_core 注册获具体批准；集成树已实际构建和测试。 集成提交 0d2bce08 常规后端全量 14741 通过、61 跳过、1 项预期失败。 tests/test_agent_request_budget.py 唯一作者 AL-2：仅使既有在途请求超时演练定位到实际已发送的 SSE 注释，不改变生产预算或未知用量停止断言。 9b7e27d9 的完整后端回归 14773 通过、1 失败、61 跳过、1 预期失败。唯一失败是锁监督的进程组探针返回 EPERM 时异常退出；锁文件修复及能力清单两条断言待授权，暂停后续快进。B12 c45dcadf、C01 9ccec008、A15 9fd07610、A12 155a381a 已有车道证据。 2026-11-22 磁盘治理见 integration-disk-recovery.md。已核验 109 份历史文件，按卷实测空间区分文件级节约，压缩前置空间检查及先记账后替换纳入 lint。 2026-11-27：修复经批准的进程锁和导出清单阻塞，按波次快进。五项改进的证据与缺口见 integration-loop.json。 90d45c1c 全量回归发现两项导出目录与入口覆盖问题，经批准在 e5dc86ce 修正，专项 108 项通过、2 项跳过。 已保留旧候选 0ed3dccf；两文件的内容修复对应 d44cab25，A12 为功能任务，R01/R06 为路径归属。 2026-11-27：恢复证据中零次重复必须是整数计数，两个未知处理结论须为布尔真。五问产品回归与三处进程中断已独立复验。",
    "test_changes": []
   },
   "A01": {
@@ -1736,9 +1737,10 @@
    "status": "in_progress",
    "commits": [
     "f25fe34f",
-    "13c772d0"
+    "13c772d0",
+    "7bf50550"
    ],
-   "notes": "已快进合入服务端提案绑定。集成冒烟 146 项通过，API 类型与手册重新生成后无差异。见 docs/superpowers/evaluations/2026-11-20-v1.9.2-agent-binding.md。原状态下逐条重放 7 个历史被拒调用，7 个均得到对应指纹的 Ask 确认卡，执行数为零。三题完整回放均读完 45 个回复：原录制 9 次拒绝，v1.9.1 同口径回放与候选均 11 次拒绝，发生错误轨迹变化的题数分别为 1/3 与 3/3。AE 正在检验跨项目提案身份映射；整题绑定拒绝清零与冻结日志仍待核实。基线留在集成树 local/a11-baseline-de0dfba3-20261120，候选及逐调用回执在 AL-1 工作树。 13c772d0 恢复公开 update_plan 模式与注册器一致，旧参数仍可调用。车道 115、K 48 项通过。AE 后续配对重放已在车道恢复 v1.9.1 的 39/39 原工具结果及 19/19 引用，三个题的首个分歧均为旧拒绝得到正常 Ask 确认，分歧后两个引用未能唯一配对；待合入 A01 补交。",
+   "notes": "已快进合入服务端提案绑定。集成冒烟 146 项通过，API 类型与手册重新生成后无差异。见 docs/superpowers/evaluations/2026-11-20-v1.9.2-agent-binding.md。原状态下逐条重放 7 个历史被拒调用，7 个均得到对应指纹的 Ask 确认卡，执行数为零。三题完整回放均读完 45 个回复：原录制 9 次拒绝，v1.9.1 同口径回放与候选均 11 次拒绝，发生错误轨迹变化的题数分别为 1/3 与 3/3。AE 正在检验跨项目提案身份映射；整题绑定拒绝清零与冻结日志仍待核实。基线留在集成树 local/a11-baseline-de0dfba3-20261120，候选及逐调用回执在 AL-1 工作树。 13c772d0 恢复公开 update_plan 模式与注册器一致，旧参数仍可调用。车道 115、K 48 项通过。AE 后续配对重放已在车道恢复 v1.9.1 的 39/39 原工具结果及 19/19 引用，三个题的首个分歧均为旧拒绝得到正常 Ask 确认，分歧后两个引用未能唯一配对；待合入 A01 补交。 2026-11-27：open.r1 的旧提案不能替代当前提案；新项目确认卡与操作记录已核对。",
    "test_changes": [
     {
      "path": "tests/test_agent_run_operation_model_schema.py",
@@ -1813,9 +1815,11 @@
     "2ce55da9",
     "58a63bd4",
     "cf2e8ee0",
-    "a731f37e"
+    "a731f37e",
+    "10edf46e",
+    "f2227c52"
    ],
-   "notes": "在冻结 v1.9.1 产品及已核身份的免费 NVIDIA 线路实际起了 4 个位置。36 笔准入、33 个 HTTP 200 有 usage（1375211 输入、19779 输出），3 笔无 tape/usage，0/4 位置有终态。可见 HTTP 区间峰值 4，已回执的滚动 60 秒最多 24 笔，0/33 已回执为 429。子代理交接后四个 worker 均退出，K 已用正式守卫封住原轮，未知保留。没有 8 并发准入，后续真实请求等待用户决定。集成树 local/handoff/2026-11-20-v1.9.2-codex/K01/a02-pilot-interruption.json；车道原根 local/agent-eval/v192-a02-four-5d733858a801-20261120，驱动 5d733858 待集成与离线复核。 恢复车道候选 be33e2ce，独立模拟接收端 52 笔，4/4 评分后二次启动新增 0 笔。旧实测轮保留。 用户明确授权 be33e2ce 四位新轮，已由独立 launchd 启动；原轮封存。 新轮已终结，95/95 回执 HTTP 200 并有用量，未知 0；Ask 3/3 评分，Auto 到 15 笔上限停止；四类失败自动离线复现。独立证据 K01/a02-live-independent-audit.json。旧轮的三笔未知独立保留，冻结证据待记。 宿主运行器、自动重放、归档核验和文档已快进合入。95 笔压缩录带经独立复核；压缩节省 18271044 字节。 2026-11-27 五问模拟账本已快进。32 次/位置、160 次/轮仅为模拟上限；旧四位置授权不可复用，位置已评分不重复，任一无回执未知会阻止全轮继续准入。",
+   "notes": "在冻结 v1.9.1 产品及已核身份的免费 NVIDIA 线路实际起了 4 个位置。36 笔准入、33 个 HTTP 200 有 usage（1375211 输入、19779 输出），3 笔无 tape/usage，0/4 位置有终态。可见 HTTP 区间峰值 4，已回执的滚动 60 秒最多 24 笔，0/33 已回执为 429。子代理交接后四个 worker 均退出，K 已用正式守卫封住原轮，未知保留。没有 8 并发准入，后续真实请求等待用户决定。集成树 local/handoff/2026-11-20-v1.9.2-codex/K01/a02-pilot-interruption.json；车道原根 local/agent-eval/v192-a02-four-5d733858a801-20261120，驱动 5d733858 待集成与离线复核。 恢复车道候选 be33e2ce，独立模拟接收端 52 笔，4/4 评分后二次启动新增 0 笔。旧实测轮保留。 用户明确授权 be33e2ce 四位新轮，已由独立 launchd 启动；原轮封存。 新轮已终结，95/95 回执 HTTP 200 并有用量，未知 0；Ask 3/3 评分，Auto 到 15 笔上限停止；四类失败自动离线复现。独立证据 K01/a02-live-independent-audit.json。旧轮的三笔未知独立保留，冻结证据待记。 宿主运行器、自动重放、归档核验和文档已快进合入。95 笔压缩录带经独立复核；压缩节省 18271044 字节。 2026-11-27 五问模拟账本已快进。32 次/位置、160 次/轮仅为模拟上限；旧四位置授权不可复用，位置已评分不重复，任一无回执未知会阻止全轮继续准入。 2026-11-27：五个位置分三轮 SIGKILL，逐次核对独立接收端、请求与评分，未知用量阻止整轮恢复。真实调用 0；详情见 a0-five-ask-process-cuts.md。",
    "test_changes": []
   },
   "B02": {
@@ -1839,9 +1843,10 @@
     "0304ffd1",
     "7b1ebb38",
     "1d465fab",
-    "1137ddf4"
+    "1137ddf4",
+    "b2639712"
    ],
-   "notes": "AL-1 开始服务端完成判定。8 个新增公开入口用例已有红证据；AL-1 负责完成/恢复/报告，AL-2 按既定文件产权在 core_parts/turn_loop.py 接入发布前的同步接口，避免重复写入。冻结评测按模型原话与服务端状态行分别报告。 AL-1 独立控制器 85fc3382、175 项专项通过；AL-2 所有的公共终态入口、回放与原状态验收仍待完成。 公共终态钩子已合入；当前仍需审阅全轨迹及原状态六截点。 旧磁带及恢复状态回归已修。0304ffd1 全测 14541 passed、3 个原始模型终态证据缺失失败，AL-1 正在修复。 7b1ebb38 整套后端 14544 passed、61 skipped、1 xfailed，已恢复合并。 绑定实际已投递建议、主模型、数据、因变量与事先理由；敏感性模型分开。K 对正式入口、历史恢复与审批回归 142 passed。",
+   "notes": "AL-1 开始服务端完成判定。8 个新增公开入口用例已有红证据；AL-1 负责完成/恢复/报告，AL-2 按既定文件产权在 core_parts/turn_loop.py 接入发布前的同步接口，避免重复写入。冻结评测按模型原话与服务端状态行分别报告。 AL-1 独立控制器 85fc3382、175 项专项通过；AL-2 所有的公共终态入口、回放与原状态验收仍待完成。 公共终态钩子已合入；当前仍需审阅全轨迹及原状态六截点。 旧磁带及恢复状态回归已修。0304ffd1 全测 14541 passed、3 个原始模型终态证据缺失失败，AL-1 正在修复。 7b1ebb38 整套后端 14544 passed、61 skipped、1 xfailed，已恢复合并。 绑定实际已投递建议、主模型、数据、因变量与事先理由；敏感性模型分开。K 对正式入口、历史恢复与审批回归 142 passed。 2026-11-27：三个具名 Ask 测试重现 update_plan 的首分歧，字段对应旧主模型和结果，拒绝时保留原计划。当前登记结果可保存。",
    "test_changes": []
   },
   "B04": {
@@ -1897,9 +1902,10 @@
     "49cead7e",
     "7ffccb2d",
     "9391dbf1",
-    "a1d7f799"
+    "a1d7f799",
+    "67d88880"
    ],
-   "notes": "RD 已开工，用户批准零外部依赖 native/data_core 用于已登记列的有效位图和行位置。 共享注册 e95b9579，允许范围的两笔 RD 提交已合入。集成实际 ABI+四格式及既有 Tabular/R 专项 28 项全部通过；原生构建 14 个变体 current。百万行性能与公开 Parquet 仍待验收。 已集成 SAV/ZSAV 和 DTA 投影的内嵌标签、缺失规则及显式覆盖。一次解码；Rust 计算有效位图与原行位置，pyreadstat 解码。 候选 c133b1ba（未合入）：离线注册 Parquet Arrow 布尔、带时区时间戳、时长及日期回归；19 项通过，车道 partial 0。 2026-11-27：注册 Parquet Arrow 布尔和时间类型的修复已合入。",
+   "notes": "RD 已开工，用户批准零外部依赖 native/data_core 用于已登记列的有效位图和行位置。 共享注册 e95b9579，允许范围的两笔 RD 提交已合入。集成实际 ABI+四格式及既有 Tabular/R 专项 28 项全部通过；原生构建 14 个变体 current。百万行性能与公开 Parquet 仍待验收。 已集成 SAV/ZSAV 和 DTA 投影的内嵌标签、缺失规则及显式覆盖。一次解码；Rust 计算有效位图与原行位置，pyreadstat 解码。 候选 c133b1ba（未合入）：离线注册 Parquet Arrow 布尔、带时区时间戳、时长及日期回归；19 项通过，车道 partial 0。 2026-11-27：注册 Parquet Arrow 布尔和时间类型的修复已合入。 2026-11-27：注册 Parquet 投影保留毫秒和纳秒时钟整数、逻辑类型及空值位置。UTF-8 集成专项 37 项通过。",
    "test_changes": [
     {
      "path": "tests/test_data_operation_registry.py",
@@ -1919,9 +1925,10 @@
     "5e90b10a",
     "ff110857",
     "91075125",
-    "d44cab25"
+    "d44cab25",
+    "1481caca"
    ],
-   "notes": "二元结果链已合入，集成专项 8 项通过。Auto 贯通、UI 编辑与真实往返目标仍待验收。 公开中英文 Ask 一张卡完成二元四步；Auto 高风险动作仍须按参数批准。任一模型步骤改参后原批准失效。 7c7de816 的 Auto 真入口在批准计划后直接写出 CSV，已复现。AL1/AL2 候选已改为逐次确认，191 项后端、89 项工具声明测试通过；两条能力清单精确断言的共享文件授权待答。 2026-11-27：导出数据和脚本经过逐次确认；ZIP 发布前验证本次实际消费来源，脚本语言与数据选项写入审计摘要。手动、竞态、失效及无关工件回归已通过。 已获批的共享解析函数 df6ece37 由 91075125 接入，配置与工作流日志的解析和摘要使用同一份输入。车道专项 224 项通过。",
+   "notes": "二元结果链已合入，集成专项 8 项通过。Auto 贯通、UI 编辑与真实往返目标仍待验收。 公开中英文 Ask 一张卡完成二元四步；Auto 高风险动作仍须按参数批准。任一模型步骤改参后原批准失效。 7c7de816 的 Auto 真入口在批准计划后直接写出 CSV，已复现。AL1/AL2 候选已改为逐次确认，191 项后端、89 项工具声明测试通过；两条能力清单精确断言的共享文件授权待答。 2026-11-27：导出数据和脚本经过逐次确认；ZIP 发布前验证本次实际消费来源，脚本语言与数据选项写入审计摘要。手动、竞态、失效及无关工件回归已通过。 已获批的共享解析函数 df6ece37 由 91075125 接入，配置与工作流日志的解析和摘要使用同一份输入。车道专项 224 项通过。 2026-11-27：specific.r1 的 Logit 与 Probit 均经两次单独确认，用历史运行号执行边际效应失败；改用当次拟合编号成功。",
    "test_changes": []
   },
   "A03": {
