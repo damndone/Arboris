@@ -49,6 +49,20 @@
           "scored_positions": 5
         }
       }
+    },
+    "five_ask_product_recovery": {
+      "result": {
+        "path": "../v192-ae/local/a02-five-product-f2a300a2/result.json",
+        "sha256": "56cb15d43e45dcc859e2ee1fabe10bffff390c7211716be2808ef309e218bfaf"
+      },
+      "frozen_grader": "de0dfba3bf3b3c4f92ffa75a43444e5decc4da98",
+      "candidate": "f2a300a267ca3706b0ae290ec3f45338694e62c1",
+      "protocol": "complete Ask with independent mock transport",
+      "exact_receipts_restored": 2,
+      "mock_deliveries": 104,
+      "real_requests": 0,
+      "scored_positions": 5,
+      "completed_markers": 0
     }
   },
   "replay": {
