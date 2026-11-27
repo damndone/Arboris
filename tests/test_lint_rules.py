@@ -280,3 +280,15 @@ def test_resource_loop_requires_observed_counters_and_quiet_host():
                     {"swap": None}, {"input_sha256": "unknown"}, {"bootstrap_ci": {}},
                     {"bootstrap_ci": {**row["bootstrap_ci"], "rss_bytes": [1.1, 0.9]}}):
         assert list(lint_rules.loop_evidence_errors({**pending, "resources": {**row, **changes}}))
+
+
+def test_recovery_claim_requires_measured_count_and_confirmed_unknown_handling():
+    pending = {stage: {"status": "pending", "reason": "awaiting measurement"}
+               for stage in ("replay", "agent", "resources", "coordination")}
+    row = dict(status="verified", evidence="drill.json",
+               interruptions=["before_send", "after_send", "after_receipt"],
+               duplicate_completed_requests=0, unknown_accounted=True, unknown_stops_admission=True)
+    assert not list(lint_rules.loop_evidence_errors({**pending, "recovery": row}))
+    for change in ({"duplicate_completed_requests": False}, {"duplicate_completed_requests": 0.0},
+                   {"unknown_accounted": "false"}, {"unknown_stops_admission": "false"}):
+        assert list(lint_rules.loop_evidence_errors({**pending, "recovery": {**row, **change}}))

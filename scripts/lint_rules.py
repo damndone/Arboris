@@ -531,8 +531,9 @@ def loop_evidence_errors(data: dict) -> Iterator[str]:
         try:
             if stage == "recovery":
                 valid = (set(row["interruptions"]) == {"before_send", "after_send", "after_receipt"}
-                         and row["duplicate_completed_requests"] == 0 and row["unknown_accounted"]
-                         and row["unknown_stops_admission"])
+                         and type(row["duplicate_completed_requests"]) is int
+                         and row["duplicate_completed_requests"] == 0
+                         and row["unknown_accounted"] is True and row["unknown_stops_admission"] is True)
             elif stage == "replay":
                 valid = (bool(row["replay_command"] and row["first_divergence"] and row["state_digest"])
                          and row["seconds_to_reproduce"] >= 0 and row["real_calls_for_fix"] >= 0)
