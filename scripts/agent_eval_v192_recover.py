@@ -305,6 +305,12 @@ def replay_failure(root, failure, output, fix_round=None):
     raise ValueError("a replay must not overwrite its source round")
 
 
+def storage(path):
+    stats = [p.stat() for p in path.rglob("*") if p.is_file() and not p.is_symlink()]
+    return {"files": len(stats), "logical_bytes": sum(s.st_size for s in stats),
+            "allocated_bytes": sum(s.st_blocks * 512 for s in stats)}
+
+
 def publish(journal, plan):
     from agent_eval.failure_cases import ToolMonitor, publish_bundles
     for name in POSITIONS:
@@ -336,10 +342,6 @@ def publish(journal, plan):
     if report["source_kind"] == "independent_mock":
         report["comparison"]["assessment"] = "offline_fixture"
     report["failures"] = publish_bundles(journal, replay_failure)
-    def storage(path):
-        stats = [p.stat() for p in path.rglob("*") if p.is_file() and not p.is_symlink()]
-        return {"files": len(stats), "logical_bytes": sum(s.st_size for s in stats),
-                "allocated_bytes": sum(s.st_blocks * 512 for s in stats)}
     report["growth_before_result"] = {"round": storage(journal.root),
                                       "positions": {n: storage(journal.directory(n)) for n in POSITIONS}}
     report["observed_at"] = time.time()

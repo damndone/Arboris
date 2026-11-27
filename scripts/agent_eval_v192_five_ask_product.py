@@ -28,6 +28,16 @@ def check_deliveries(state, rows):
     return actual
 
 
+def classify_terminal(name, record, score):
+    status = record.get("status")
+    if (record.get("name") != name or not score or score.get("task") != name or score.get("status") != status
+            or status not in {"ran", "harness_error"}):
+        raise ValueError("product and frozen scorer disagree on position or terminal status")
+    if status == "ran" and score.get("grader") != "v2":
+        raise ValueError("frozen scorer did not return a v2 grade for the completed product record")
+    return status, status == "ran"
+
+
 def run_position(journal, name, cut):
     import httpx
     from agent_eval.five_ask_recovery import _FiveAskFixtureGuard
@@ -53,6 +63,7 @@ def run_position(journal, name, cut):
         if hashlib.file_digest(stream, "sha256").hexdigest() != slot["data_sha256"]:
             raise ValueError("registered dataset changed")
     guard = _FiveAskFixtureGuard(journal, name, load_llm_config())
+    prefix_length = guard.remaining
     settle = guard.settle
 
     def after_receipt(key, usage):
@@ -72,6 +83,8 @@ def run_position(journal, name, cut):
             guard, "settle", after_receipt), provider_tape(directory / "provider_tape.jsonl", budget=guard):
         record = seeded_conversation(task, dataset, {"mode": "ask", "repeat": slot["repeat"], "name": name},
                                      run, directory / "seed")
+    save(run / "prefix.json", {"receipts_at_start": prefix_length,
+                               "exact_replies_restored": prefix_length - guard.remaining})
     save(run / "product-imports.json", imports(ROOT))
     if guard.remaining and not journal.state["blocked"]:
         journal.block("checkpoint_reply_prefix_unused", name)
@@ -98,8 +111,7 @@ def child(role, root, name, cut):
         from agent_eval_grade import grade_task
         directory = root / "tasks" / name
         score = grade_task(directory, grader="v2")
-        if not score or score.get("grader") != "v2":
-            raise ValueError("frozen v2 grader did not return a scored record")
+        classify_terminal(name, json.loads((directory / "record.json").read_bytes()), score)
         save(directory / "grade-imports.json", imports(FROZEN))
         save(directory / "score.json", score)
         check_checkout(checkout, expected)
@@ -122,7 +134,7 @@ def child(role, root, name, cut):
 
 def main():
     from agent_eval.five_ask_recovery import FiveAskMockJournal
-    from agent_eval_v192_ask_drill import check_checkout, save, worker_env
+    from agent_eval_v192_ask_drill import check_checkout, save
     from agent_eval_v192_ask_pair_plan import BASELINE, build_plan
     from agent_eval_v192_sentinel import DEFAULT_SOURCE
     parser = argparse.ArgumentParser(description=__doc__)
@@ -135,9 +147,33 @@ def main():
     plan = build_plan(args.candidate, DEFAULT_SOURCE)
     check_checkout(ROOT, plan["proposed_product_commit"])
     check_checkout(FROZEN, BASELINE)
-    if shutil.disk_usage(ROOT).free < plan["minimum_free_bytes_after_estimate"] + plan["provisional_disk_estimate_bytes"]:
+    free_start = shutil.disk_usage(ROOT).free
+    if free_start < plan["minimum_free_bytes_after_estimate"] + plan["provisional_disk_estimate_bytes"]:
         raise ValueError("projected drill growth would cross the floor")
     journal = FiveAskMockJournal.create(root, plan, source_kind="independent_mock")
+    save(root / "storage-start.json", {"volume_path": str(root), "device": root.stat().st_dev,
+                                      "observed_at": time.time(), "free_bytes": free_start})
+    try:
+        result = run_campaign(journal, plan)
+    finally:
+        from agent_eval_v192_recover import storage
+        usage = {"free_bytes_at_start": free_start, "free_bytes_at_end": shutil.disk_usage(root).free,
+                 "observed_at": time.time(), "before_summary_files": storage(root),
+                 "positions": {n: storage(journal.directory(n)) for n in journal.position_limits},
+                 "allocation_basis": "file st_blocks times 512; APFS clones may share blocks"}
+        save(root / "storage.json", usage)
+    result["storage"] = usage
+    save(root / "result.json", result)
+    print(json.dumps(result, indent=1))
+    if result["blocked"]:
+        return 86
+    return 0 if result["scored_positions"] == len(journal.position_limits) else 1
+
+
+def run_campaign(journal, plan):
+    from agent_eval_v192_ask_drill import save, worker_env
+    from agent_eval_v192_ask_pair_plan import BASELINE
+    root = journal.root
     save(root / "offline-provider.json", {"version": 1, "active_provider_id": "nvidia-nemotron-free",
          "providers": [{"id": "nvidia-nemotron-free", "name": "local fixture", "model": plan["model"],
                         "base_url": plan["provider_route"], "api_key": "fake",
@@ -187,7 +223,10 @@ def main():
                 break
             if code or finish(launch("grade", name)):
                 raise RuntimeError(f"product or frozen scorer failed for {name}; inspect worker logs")
-            journal.terminal(name, "ran", scored=True)
+            directory = journal.directory(name)
+            status, scored = classify_terminal(name, json.loads((directory / "record.json").read_bytes()),
+                                               json.loads((directory / "score.json").read_bytes()))
+            journal.terminal(name, status, scored=scored)
         with journal.owner():
             journal.reconcile()
         rows = [json.loads(line) for line in (root / "mailbox/deliveries.jsonl").read_text().splitlines()]
@@ -201,9 +240,12 @@ def main():
         result = {"candidate": plan["proposed_product_commit"], "frozen_grader": BASELINE, **journal.summary(),
                   "cut": target, "distinct_deliveries": len(counts), "receiver_sha256": hashlib.sha256(final_rows).hexdigest(),
                   "failures": journal.failures(), "estimated_bytes": plan["provisional_disk_estimate_bytes"]}
-        save(root / "result.json", result)
-        print(json.dumps(result, indent=1))
-        return 86 if result["blocked"] else 0
+        if not result["blocked"]:
+            restored = [json.loads(p.read_bytes()) for p in journal.directory(target).glob("generation-*/prefix.json")]
+            if restored != [{"receipts_at_start": 2, "exact_replies_restored": 2}]:
+                raise ValueError("restarted product did not consume both durable responses")
+            result["restored_prefix"] = restored[0]
+        return result
     finally:
         (root / "mailbox/shutdown").touch()
         finish(server)

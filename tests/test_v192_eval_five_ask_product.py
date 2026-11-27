@@ -12,3 +12,18 @@ def test_receiver_and_checkpoint_require_exactly_one_delivery_per_position_and_d
     for rows in ([], [row, row], [{**row, "position": "second"}]):
         with pytest.raises(ValueError, match="delivery"):
             check_deliveries(state, rows)
+
+
+@pytest.mark.parametrize("status,grader,scored", [("ran", "v2", True), ("harness_error", None, False)])
+def test_product_terminal_uses_record_and_frozen_score(status, grader, scored):
+    from agent_eval_v192_five_ask_product import classify_terminal
+    name = "binary_logit.open.r2"
+    record = {"name": name, "status": status}
+    score = {"task": name, "status": status, "grader": grader}
+    assert classify_terminal(name, record, score) == (status, scored)
+    for bad in ({**score, "task": "binary_logit.open.r3"}, {**score, "status": "other"}):
+        with pytest.raises(ValueError):
+            classify_terminal(name, record, bad)
+    if status == "ran":
+        with pytest.raises(ValueError):
+            classify_terminal(name, record, {**score, "grader": None})
