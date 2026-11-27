@@ -86,28 +86,33 @@ def valid_receipt(row, attempt):
 
 
 class RecoveryJournal:
+    schema = SCHEMA
+    position_limits = POSITIONS
+    source_kinds = {"independent_mock", "nvidia_free"}
     _change = RoundBudget._change
 
     def __init__(self, root):
         self.root = Path(root).resolve()
         self.path = self.root / "checkpoint.json"
         self.lock = FileLock(str(self.path) + ".lock")
-        if self.state.get("schema") != SCHEMA:
+        state = self.state
+        if (state.get("schema") != self.schema or state.get("source_kind") not in self.source_kinds
+                or set(state.get("positions", {})) != set(self.position_limits)):
             raise ValueError("a new-protocol checkpoint is required")
 
     @classmethod
     def create(cls, root, scope, *, source_kind):
         from workbench.artifacts import write_text_durable
-        if source_kind not in {"independent_mock", "nvidia_free"}:
+        if source_kind not in cls.source_kinds:
             raise ValueError("unknown request source")
         root = Path(root)
         root.mkdir(mode=0o700, parents=False, exist_ok=False)
-        state = {"schema": SCHEMA, "scope": scope, "scope_sha256": sha(canonical(scope)),
+        state = {"schema": cls.schema, "scope": scope, "scope_sha256": sha(canonical(scope)),
                  "source_kind": source_kind, "created_at": time.time(), "blocked": None,
-                 "campaign_generation": 0, "positions": {n: {"attempts": [], "terminal": None} for n in POSITIONS},
+                 "campaign_generation": 0, "positions": {n: {"attempts": [], "terminal": None} for n in cls.position_limits},
                  "last_send": 0, "not_before": 0, "failures": {}}
         write_text_durable(root / "checkpoint.json", json.dumps(state))
-        for name in POSITIONS:
+        for name in cls.position_limits:
             (root / "tasks" / name).mkdir(parents=True)
         return cls(root)
 
@@ -122,7 +127,7 @@ class RecoveryJournal:
             yield
 
     def directory(self, name):
-        if name not in POSITIONS:
+        if name not in self.position_limits:
             raise ValueError("position is outside the registered pilot")
         return self.root / "tasks" / name
 
@@ -148,7 +153,7 @@ class RecoveryJournal:
             attempts = state["positions"][name]["attempts"]
             if any(a["phase"] in ("admitted", "sent", "receipt") for a in attempts):
                 raise BudgetStop("unreconciled active reservation")
-            if len(attempts) >= POSITIONS[name]:
+            if len(attempts) >= self.position_limits[name]:
                 raise TaskStop("per-position admission cap reached")
             key = uuid4().hex
             attempts.append({"key": key, "body_sha256": sha(body), "request_json_sha256": sha(canonical(json.loads(body))),
@@ -353,6 +358,8 @@ class RecoveryGuard(PinnedNvidiaEvaluationGuard):
     overload_recovery = None
 
     def __init__(self, journal, name, config):
+        if journal.schema != SCHEMA:
+            raise ValueError("the provider guard requires the four-position pilot checkpoint")
         self.verify_config(config)
         if os.environ.get("WORKBENCH_EVAL_ACCEPT_UNKNOWN_USAGE") == "1":
             raise ValueError("unknown usage must stop the campaign")
