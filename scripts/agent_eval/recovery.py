@@ -357,9 +357,13 @@ class RecoveryGuard(PinnedNvidiaEvaluationGuard):
     serial_coordinator = None
     overload_recovery = None
 
-    def __init__(self, journal, name, config):
+    @staticmethod
+    def _check_checkpoint(journal):
         if journal.schema != SCHEMA:
             raise ValueError("the provider guard requires the four-position pilot checkpoint")
+
+    def __init__(self, journal, name, config):
+        self._check_checkpoint(journal)
         self.verify_config(config)
         if os.environ.get("WORKBENCH_EVAL_ACCEPT_UNKNOWN_USAGE") == "1":
             raise ValueError("unknown usage must stop the campaign")

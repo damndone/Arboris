@@ -318,3 +318,80 @@ def test_final_report_uses_frozen_metrics_for_every_position_even_with_no_receip
     assert result["comparison"]["assessment"] == "offline_fixture"
     assert result["real_requests_per_scorable_position"] == {"numerator":0,"denominator":0,"ratio":None}
     assert set(result["metrics"]) == set(POSITIONS)
+
+
+@pytest.mark.parametrize("cut,phase,unknown", [
+    ("before_send", "admitted", False),
+    ("after_send", "sent", True),
+    ("after_receipt", "receipt", False),
+])
+def test_five_ask_process_recovery(tmp_path, cut, phase, unknown):
+    from collections import Counter
+    import signal
+    from agent_eval.five_ask_recovery import FiveAskMockJournal
+    from agent_eval_v192_ask_pair_plan import CAP
+
+    worker_code = "from agent_eval.five_ask_recovery import drill_worker; import sys; sys.exit(drill_worker(*sys.argv[1:]))"
+    names = list(FiveAskMockJournal.position_limits)
+    done, interrupted = names[2:4]  # distinct repeats of binary_logit.open
+    plan = {"schema": "five-ask-offline-pair-plan/v1", "status": "proposed_only",
+            "authorized_new_requests": 0, "proposed_total_request_cap": len(names) * CAP,
+            "positions": [{"name": n, "proposed_request_cap": CAP} for n in names]}
+    evidence = os.environ.get("WORKBENCH_A02_FIVE_CUT_ROOT")
+    root = Path(evidence) / cut if evidence else tmp_path / cut
+    journal = FiveAskMockJournal.create(root, plan, source_kind="independent_mock")
+
+    def run_worker(name):
+        worker = child(worker_code, root, "none", name)
+        try:
+            return worker.wait(timeout=20)
+        finally:
+            if worker.poll() is None:
+                worker.kill()
+                worker.wait()
+
+    server = child(SERVICE, root)
+    proc = None
+    try:
+        assert run_worker(done) == 0
+        previous = journal.state["positions"][done]
+        proc = child(worker_code, root, cut, interrupted)
+        wait_for(root / ("cut-" + cut))
+        assert journal.state["positions"][interrupted]["attempts"][-1]["phase"] == phase
+        proc.kill()
+        assert proc.wait(timeout=5) == -signal.SIGKILL
+        ledger = root / "mock-count.jsonl"
+        before = ledger.read_bytes()
+        assert len(before.splitlines()) == (1 if cut == "before_send" else 2)
+        for name in [interrupted, *names]:
+            assert run_worker(name) == (86 if unknown else 0)
+        after = ledger.read_bytes()
+        rows = [json.loads(line) for line in after.splitlines()]
+        assert after.startswith(before)
+        positions = journal.state["positions"]
+        dispatched = [attempt["body_sha256"] for pos in positions.values()
+                      for attempt in pos["attempts"] if "sent_at" in attempt]
+        counts = Counter(row["body_sha256"] for row in rows)
+        assert counts == Counter(dispatched)
+        assert len(counts) == len(rows) == (2 if unknown else len(names))
+        assert positions[done] == previous
+        for filename in ("score", "record"):
+            digest = hashlib.sha256((journal.directory(done) / (filename + ".json")).read_bytes())
+            assert digest.hexdigest() == previous["terminal"][filename + "_sha256"]
+        state = journal.summary()
+        assert state["scored_positions"] == state["known_usage_requests"] == (1 if unknown else 5)
+        assert state["unknown_requests"] == int(unknown)
+        assert state["real_requests"] == state["duplicate_postscore_dispatches_in_journal"] == 0
+        if unknown:
+            assert state["blocked"] == "sent_without_receipt"
+        if evidence:
+            proof = {"cut": cut, "phase_before_kill": phase, "worker_exit": proc.returncode,
+                     "summary": state, "receiver_sha256": hashlib.sha256(after).hexdigest(),
+                     "deliveries_by_digest": counts, "preserved_terminal": previous["terminal"]}
+            (root / "cut-proof.json").write_text(json.dumps(proof, sort_keys=True) + "\n")
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        (root / "shutdown").touch()
+        server.wait(timeout=5)

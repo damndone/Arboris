@@ -19,6 +19,9 @@ def plan():
 
 def test_checkpoint_profiles_reject_cross_round_authority(tmp_path, plan):
     old = RecoveryJournal.create(tmp_path / "old", {"authorized": 111}, source_kind="independent_mock")
+    from agent_eval.five_ask_recovery import mock_transport
+    with pytest.raises(ValueError, match="independent mock checkpoint"):
+        mock_transport(old, NAMES[0], None)
     with pytest.raises(ValueError):
         FiveAskMockJournal(old.root)
     with pytest.raises(ValueError):
