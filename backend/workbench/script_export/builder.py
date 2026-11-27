@@ -1,7 +1,7 @@
 """Build an export from a closed path of completed, registered owner artifacts."""
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 import hashlib
 import io
 import json
@@ -9,7 +9,6 @@ import math
 from pathlib import Path
 import re
 import pandas as pd
-import yaml
 from scipy import stats
 from types import MappingProxyType
 from collections.abc import Mapping
@@ -20,10 +19,10 @@ import stat
 from ..api_errors import WorkbenchAPIError
 from ..repository.run_repository import read_artifacts_index
 from ..lineage.rerun_provenance import dataset_source
-from ..jsonl_store import jsonl_lines
+from ..jsonl_store import parse_jsonl
 from ..agent.workflow import WorkflowStep, WorkflowStepResult, WorkflowExecutionError
 from ..agent.postestimation_steps import _resolve_model_binding
-from ..config import WorkbenchConfig, load_config
+from ..config import load_config, parse_config
 from ..contracts.model.inference_kernel import kernel_relative_path, validate_inference_kernel
 from ..contracts.model.result_envelope_registry import declaration_for
 from ..contracts.model.script_inputs import SCRIPT_INPUT_OPTION_BINDINGS
@@ -124,27 +123,6 @@ def _schema_bytes(project, run_id, relative):
         raise
     except (OSError,ValueError) as exc:
         raise ScriptExportRefusal('EXPORT_PROVENANCE_UNAVAILABLE','Data schema cannot be read through its admitted owner directory') from exc
-
-
-def _workflow_states(raw):
-    # Match read_jsonl's UTF-8, universal-newline and interrupted-final-append semantics.
-    text = io.StringIO(raw.decode("utf-8"), newline=None).read()
-    lines = jsonl_lines(text, keepends=True)
-    states = []
-    for index, line in enumerate(lines):
-        if not line.strip():
-            continue
-        try:
-            value = json.loads(line)
-        except json.JSONDecodeError:
-            if index == len(lines) - 1 and not line.endswith("\n"):
-                break
-            raise
-        if not isinstance(value, dict):
-            refuse("Workflow JSONL record must be an object.")
-        if value.get("record_type") == "workflow_state":
-            states.append(value)
-    return states
 
 
 @dataclass(frozen=True)
@@ -466,12 +444,7 @@ class _Builder:
         digest = _digest(raw) if raw is not None else None
         if digest != self.approved_sources.digests[("project", "config.yml")]:
             refuse("Script ingestion configuration differs from its approval.")
-        value = yaml.safe_load(raw.decode("utf-8")) if raw is not None else None
-        if value is None:
-            return WorkbenchConfig()
-        if not isinstance(value, Mapping):
-            refuse("Script ingestion configuration must be a mapping.")
-        return WorkbenchConfig(**{f.name: value[f.name] for f in fields(WorkbenchConfig) if f.name in value})
+        return parse_config(raw or b"", path=path)
 
     def step_id(self, run_id, node_id):
         return "step_" + _digest(_json_bytes([run_id, node_id]))[:24]
@@ -874,7 +847,7 @@ class _Builder:
         workflow_digest = _digest(workflow_bytes)
         if self.approved_sources is not None and self.approved_sources.digests[("workflow", workflow_id)] != workflow_digest:
             refuse("Script workflow state differs from its approval.")
-        states = _workflow_states(workflow_bytes)
+        states = [item for item in parse_jsonl(workflow_bytes) if item.get("record_type") == "workflow_state"]
         if not states:
             refuse("Post-estimation has no durable execution state")
         state = states[-1]; executed = state["steps"][source["workflow_step_id"]]
