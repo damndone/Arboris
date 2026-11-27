@@ -10,7 +10,7 @@ from ..script_export.storage import publish_script_bundle
 import zipfile
 
 from ..egress import authorize_local_artifact_export, export_boundary
-from ..script_export.builder import build_script_plan
+from ..script_export.builder import build_script_plan, script_approval_sources
 from ..script_export.plan import ScriptExportRefusal
 from ..script_export.render import export_script, resolve_exporter
 from ..script_export.result_snapshot import ResultSnapshotRef
@@ -46,8 +46,8 @@ def _json(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False).encode()
 
 
-def _prepare(project_root, run_id, target, language, require_native):
-    built = build_script_plan(project_root, run_id, target)
+def _prepare(project_root, run_id, target, language, require_native, *, approved_sources=None):
+    built = build_script_plan(project_root, run_id, target, approved_sources=approved_sources)
     completed = set(); references = {}; files = dict(built.files)
     for step in built.plan.steps:
         declaration = resolve_exporter(step, language)
@@ -69,12 +69,23 @@ def _prepare(project_root, run_id, target, language, require_native):
 
 
 @export_boundary("script.export")
-def export_analysis_script(project_root: Path | str, run_id: str, target: str, language: str, *, require_native: bool = False):
+def export_analysis_script(project_root: Path | str, run_id: str, target: str, language: str, *, require_native: bool = False,
+                           approved_source_fingerprint: str | None = None):
     """Only local artifacts are returned; no script or data enters tool output."""
     if language not in {'stata', 'r', 'python'} or type(require_native) is not bool:
         raise ScriptExportRefusal('INVALID_EXPORT_INPUT', 'Invalid language or native requirement')
     project = Path(project_root).resolve()
-    files, summary, columns = _prepare(project, run_id, target, language, require_native)
+    def current_approved_sources():
+        sources = script_approval_sources(project, run_id, target)
+        if sources.fingerprint != approved_source_fingerprint:
+            raise ScriptExportRefusal("EXPORT_SOURCE_CHANGED", "The approved script export source changed.")
+        return sources
+
+    if approved_source_fingerprint is None:
+        files, summary, columns = _prepare(project, run_id, target, language, require_native)
+    else:
+        files, summary, columns = _prepare(project, run_id, target, language, require_native,
+                                          approved_sources=current_approved_sources())
     authorize_local_artifact_export(project, columns=columns, content_classes=('schema', 'metadata', 'model_result', 'rows'))
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
@@ -85,6 +96,8 @@ def export_analysis_script(project_root: Path | str, run_id: str, target: str, l
             archive.writestr(info, raw)
     raw = stream.getvalue(); digest = hashlib.sha256(raw).hexdigest()
     artifact_id = 'script_export_' + language + '_' + digest[:24]
+    if approved_source_fingerprint is not None:
+        current_approved_sources()
     publish_script_bundle(project, run_id, artifact_id, raw, digest)
     return {**summary, 'artifact_id': artifact_id, 'filename': 'analysis-' + language + '.zip', 'sha256': digest,
         'download_url': f'/runs/{run_id}/artifacts/{artifact_id}?' + urlencode({'project_root': str(project)}), 'bytes': len(raw)}
