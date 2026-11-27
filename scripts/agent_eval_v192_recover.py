@@ -165,9 +165,13 @@ def run_position(journal, name, config, generation):
 
 
 def conversation(name, run, *, seed, ready=None):
+    task, dataset, spec = pilot.position_input(pilot.DEFAULT_SOURCE, name, pilot.pins()[name])
+    return seeded_conversation(task, dataset, spec, run, seed, ready)
+
+
+def seeded_conversation(task, dataset, spec, run, seed, ready=None):
     from agent_eval.runner import Policy, run_conversation
     from agent_eval_run import TestClient, _seed, app, create_project
-    task, dataset, spec = pilot.position_input(pilot.DEFAULT_SOURCE, name, pilot.pins()[name])
     # Freeze one real seed/run identity per position. APFS clones preserve its registered bytes across restarts.
     seed_receipt = seed / "seed.json"
     if not seed_receipt.exists():

@@ -32,9 +32,9 @@ def fixture_response(tool_result):
     return "".join("data: " + json.dumps(p) + "\n\n" for p in packets) + "data: [DONE]\n\n"
 
 
-def serve(root):
+def serve(root, journal_type=RecoveryJournal):
     from workbench.artifacts import write_text_durable
-    if RecoveryJournal(root).state["source_kind"] != "independent_mock":
+    if journal_type(root).state["source_kind"] != "independent_mock":
         raise ValueError("mock receiver requires an isolated fixture")
     box = root / "mailbox"
     while not (box / "shutdown").exists():
@@ -50,12 +50,8 @@ def serve(root):
         time.sleep(.02)
 
 
-def mock_worker(root, name, cut, api):
+def mailbox_receiver(root, name):
     from workbench.artifacts import write_text_durable
-    from workbench.llm.config import load_llm_config
-    journal = RecoveryJournal(root)
-    if journal.state["source_kind"] != "independent_mock":
-        raise ValueError("mock process requires an independently marked fixture")
     box = root / "mailbox"
     def exchange(request):
         obj = json.loads(request.content)
@@ -70,6 +66,16 @@ def mock_worker(root, name, cut, api):
                 raise TimeoutError("independent fixture did not reply")
             time.sleep(.02)
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=reply.read_bytes())
+    return exchange
+
+
+def mock_worker(root, name, cut, api):
+    from workbench.artifacts import write_text_durable
+    from workbench.llm.config import load_llm_config
+    journal = RecoveryJournal(root)
+    if journal.state["source_kind"] != "independent_mock":
+        raise ValueError("mock process requires an independently marked fixture")
+    exchange = mailbox_receiver(root, name)
     def stop_after_receipt(guard, key, usage):
         write_text_durable(root / "cut-ready", key)
         while True:
