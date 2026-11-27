@@ -1,6 +1,7 @@
 """Run control for registered A/B windows and read-only accounting of finished windows."""
 from __future__ import annotations
 
+from collections import Counter
 import argparse
 import json
 import math
@@ -235,6 +236,7 @@ class Window:
                                                        self.reg["revisions"], traced=self.traced, delivery=delivery)
             return classify(calibration, pairs, traced=self.traced, evidence_errors=[*invalid, *errors])
         result, delivery = decision(False), decision(True)
+        result["journal_rows"] = len(runs)
         result["analysis_status"] = result["status"]
         result["requested_delivery"] = delivery
         result["status"] = combined([result["status"], delivery["status"]])
@@ -261,9 +263,11 @@ class Window:
         if self.ledger.is_file():
             # Recover any journaled failures/partial pairs even if the original driver exited early.
             try:
-                cases = {r["metadata"]["case"] for r in read_records(self.ledger)}
-                for case in cases - self.details["cases"].keys():
-                    self.case_result(case, [reason or "driver_stopped_before_case_decision"])
+                counts = Counter(r["metadata"]["case"] for r in read_records(self.ledger))
+                for case, count in counts.items():
+                    previous = self.details["cases"].get(case, {})
+                    if previous.get("journal_rows") != count:
+                        self.case_result(case, [reason or "driver_stopped_before_case_decision"])
             except (OSError, ValueError, TypeError, KeyError) as error:
                 self.details.update(invalid_evidence=True, journal_error=f"{type(error).__name__}: {error}")
         identity = {key: self.details.get(key) for key in ("schema_version", "registration", "build_and_source_sha256",
