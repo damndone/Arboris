@@ -216,6 +216,8 @@ PRESENTATION: Mapping[str, Presentation] = {
     "imputation.mice": P("missing", "Multiple imputation (MICE)", "Impute missing values by chained equations."),
     "missing_data.rubin_pool": P("missing", "Pool imputed results", "Combine estimates across imputations by Rubin's rules."),
     # Report & export
+    "export.dataset": P("share", "Export a selected dataset", "Review the export options and confirm to save the selected dataset."),
+    "export.analysis_script": P("share", "Export an analysis script", "Review the selected analysis and confirm to save its reproduction script as a ZIP."),
     "report.compose": P("share", "Compose a report", "Assemble completed steps into a report."),
     "table.export": P("share", "Export tables", "Selected result tables as an Excel workbook."),
     "data.export": P("share", "Export data", "Save the current dataset as a file."),
