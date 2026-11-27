@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 from dataclasses import dataclass
+from datetime import time
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping, Sequence
@@ -62,6 +63,12 @@ def _column(series, missing_codes, value_labels):
         # Arrow supplies the source time unit, including days for date32.
         temporal = series.array.__arrow_array__().to_numpy(zero_copy_only=False)
         values = temporal.view(np.int64)
+    elif isinstance(dtype, pd.ArrowDtype) and dtype.type is time:
+        # Python time objects truncate nanoseconds. Keep Arrow ticks since midnight.
+        clocks = series.array.__arrow_array__()
+        physical_type = "int32" if clocks.type.bit_width == 32 else "int64"
+        ticks = clocks.cast(physical_type).fill_null(0)
+        values = ticks.to_numpy().astype(np.int64, copy=False)
     elif dtype.kind == "b":
         values = series.to_numpy(dtype=np.bool_, na_value=False)
     elif pd.api.types.is_numeric_dtype(dtype):

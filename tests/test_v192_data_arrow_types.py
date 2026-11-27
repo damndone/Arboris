@@ -14,6 +14,8 @@ from workbench.data_v2 import read_registered_columns
     (pa.timestamp("us", tz="America/New_York"), [10, None, -2]),
     (pa.duration("ms"), [10, None, -2]),
     (pa.date32(), [1, None, -2]),
+    (pa.time32("ms"), [86_399_999, None, 0]),
+    (pa.time64("ns"), [86_399_999_999_999, None, 1]),
 ])
 def test_projected_arrow_scalars_retain_values_and_validity(tmp_path, arrow_type, raw):
     path = tmp_path / "typed.parquet"
