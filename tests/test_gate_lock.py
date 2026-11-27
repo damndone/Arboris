@@ -135,3 +135,23 @@ while not Path({str(release)!r}).exists(): time.sleep(.01)
     assert holder.returncode == 128 + signal.SIGTERM, (holder_stdout, holder_stderr)
     next_run = start(lock, "pass", tmp_path / "three")
     assert next_run.wait(timeout=5) == 0
+
+
+def test_permission_denied_probe_holds_lock_until_group_disappears(tmp_path, monkeypatch):
+    import runpy
+
+    run_locked = runpy.run_path(str(HELPER))["run_locked"]
+    lock = tmp_path / "lock"
+    attempts = []
+
+    def probe(group, sig):
+        assert sig == 0
+        attempts.append(group)
+        if len(attempts) == 1:
+            raise PermissionError
+        assert run_locked([sys.executable, "-c", "pass"], lock_path=lock) == 3
+        raise ProcessLookupError
+
+    monkeypatch.setattr(os, "killpg", probe)
+    assert run_locked([sys.executable, "-c", "raise SystemExit(7)"], lock_path=lock) == 7
+    assert len(attempts) == 2
