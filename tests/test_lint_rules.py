@@ -264,3 +264,19 @@ def test_compaction_lint_rejects_conditional_and_late_journal(tmp_path):
     )
     errors = list(lint_rules.compaction_guards_precede_mutation(tmp_path))
     assert sorted(error.line for error in errors) == [4, 6, 9]
+
+
+def test_resource_loop_requires_observed_counters_and_quiet_host():
+    pending = {stage: {"status": "pending", "reason": "waiting for measurements"}
+               for stage in ("recovery", "replay", "agent", "coordination")}
+    row = {"status": "verified", "evidence": {"path": "result.json"}, "baseline_samples": 5,
+           "alternating_pairs": 5, "noise_ratio": 0.01, "elapsed_ratio": 1.0, "rss_ratio": 1.0,
+           "run_bytes_ratio": 1.0, "engine": "linearmodels", "build": "build digest",
+           "input_sha256": "a" * 64, "swap": 0, "quiet_host": True, "undecided_reruns": 0,
+           "allocation_peak": 1024, "written_bytes": 512,
+           "bootstrap_ci": {"seconds": [0.9, 1.01], "rss_bytes": [1, 1.03], "run_bytes": [1, 1]}}
+    assert not list(lint_rules.loop_evidence_errors({**pending, "resources": row}))
+    for changes in ({"allocation_peak": None}, {"written_bytes": -1}, {"quiet_host": "false"},
+                    {"swap": None}, {"input_sha256": "unknown"}, {"bootstrap_ci": {}},
+                    {"bootstrap_ci": {**row["bootstrap_ci"], "rss_bytes": [1.1, 0.9]}}):
+        assert list(lint_rules.loop_evidence_errors({**pending, "resources": {**row, **changes}}))

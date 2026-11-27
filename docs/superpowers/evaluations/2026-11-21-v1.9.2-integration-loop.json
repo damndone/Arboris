@@ -50,19 +50,42 @@
         "real_calls_for_replay": 0,
         "real_calls_for_fix": null
       }
-    ]
+    ],
+    "latest_offline_handoff": {
+      "path": "../v192-ae/local/a01-five-failure-handoff-6e51e871/packets.json",
+      "sha256": "4cc0e17d668de9be9b29a06f129c5f6ab4afb96c9ef7e378ca157d981b2a0666"
+    }
   },
   "agent": {
     "status": "pending",
-    "reason": "Fixed tapes are available; a paired live five-position result is pending."
+    "reason": "五个位置已离线双复现，独立加载候选、冻结评分器。固定回执在新项目中含历史引用；真实计划前中位数、正确率和请求数仍待配对。",
+    "offline_drill": {
+      "path": "../v192-ae/local/a01-ask-drill-09d0c855-6e51e871/result.json",
+      "sha256": "fffa26f9a2b02b4a156067bfd9e5d8445a2172fb834c6dcb7669c900fcf51bd4"
+    },
+    "historical_preplan_requests": [
+      11,
+      4,
+      5,
+      3,
+      4
+    ]
   },
   "resources": {
     "status": "pending",
-    "reason": "Quiet profiling is available; the acceptance A/B allocation and write campaign is pending."
+    "reason": "历史 IV 的五次校准及五对对照均核验；RSS 噪声达到上限，结论未判定。当前候选仍需独占窗口测量。",
+    "historical_replay": {
+      "path": "local/coord-20261127/iv-historical-replay.json",
+      "sha256": "995a77a7b63d1abffad87cd8e05428649c0b6e0f4e7ea764532619a9f33d29cb"
+    }
   },
   "coordination": {
     "status": "pending",
-    "reason": "顾问、推断与方法选择的集成等待已登记。较早候选缺少完整起止时间。",
-    "daily_table": "local/handoff/2026-11-20-v1.9.2-codex/K01/2026-11-22-integration-waits.json"
+    "reason": "R03 本次通过检查到集成门开启的等待已实测；历史队列未观测时段保留未知。",
+    "daily_table": "docs/superpowers/evaluations/2026-11-27-v1.9.2-integration-waits.json",
+    "evidence": {
+      "path": "docs/superpowers/evaluations/2026-11-27-v1.9.2-integration-waits.json",
+      "sha256": "5c63d09a127c50ebabe6813d2f078153dde17b813c1462bea4efe3c6f355d136"
+    }
   }
 }

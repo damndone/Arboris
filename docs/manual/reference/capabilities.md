@@ -171,7 +171,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `resample.smote` | Resample prediction-training data with SMOTE. |
 | `resample.undersample` | Resample prediction-training data with Undersample. |
 
-## Operations (37)
+## Operations (39)
 
 | Id | What it does |
 |---|---|
@@ -191,6 +191,8 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `data.row_index` | Add a column holding each row's position in the dataset's current order (1, 2, ..., n). When the rows are already in time order and the data has no time column, use it as the time column of a time-series operation, and say in the answer that row order was taken as time. Example spec: {"output": "period"} |
 | `data.subset` | Subset rows and columns with closed comparison operators. Example spec: {"columns": ["id", "age"], "filters": [{"column": "age", "op": "between", "value": [25, 55]}]} |
 | `data.tsset` | Declare and stably order a time or panel-time index. Example spec: {"frequency": "Y", "time_column": "year"} |
+| `export.analysis_script` | Propose a script export in Ask or Auto (requires_confirmation), with the bundle written only after confirmation. Generate Stata, R or Python code for the completed path with source data, snapshots and numeric self-checks. require_native refuses if any step needs a snapshot. Report download metadata and every snapshot coverage reason from the completed export. Keep the bundle local. |
+| `export.dataset` | Propose a dataset export in Ask or Auto (requires_confirmation), with the file written only after confirmation. Export a raw, cleaned or derived dataset as SPSS, Stata, CSV or Excel. Choose variables, rows, Stata version, label and missing-code handling, and filename as requested. Report the download and every item in notes from the completed export, including labels or missing codes the format could not hold. |
 | `external.query` | Send reviewed query arguments to an admitted endpoint; never send data automatically. |
 | `graph.fork` | Create a new Chain branch from the current verified node. |
 | `iv.ar_confidence` | Compute the 95% Anderson-Rubin confidence set for a fixed native IV model. |

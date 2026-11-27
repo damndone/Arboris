@@ -490,6 +490,32 @@ def _paired_agent_measurements(row: dict) -> bool:
     return True
 
 
+def _observed_number(value) -> bool:
+    return type(value) in (int, float) and value >= 0 and (type(value) is int or math.isfinite(value))
+
+
+def _observed_counter(value) -> bool:
+    if isinstance(value, dict):
+        return (value.get("status") == "pass" and _observed_number(value.get("baseline_median"))
+                and _observed_number(value.get("candidate_median")))
+    return _observed_number(value)
+
+
+def _observed_resource_inputs(row: dict) -> bool:
+    intervals = row.get("bootstrap_ci")
+    if not isinstance(intervals, dict):
+        return False
+    for name in ("seconds", "rss_bytes", "run_bytes"):
+        ci = intervals.get(name)
+        if not (isinstance(ci, list) and len(ci) == 2 and all(map(_observed_number, ci)) and ci[0] <= ci[1]):
+            return False
+    digest = row.get("input_sha256")
+    return (row.get("quiet_host") is True and _observed_number(row.get("swap"))
+            and bool(row.get("engine") and row.get("build"))
+            and isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest)
+            and all(_observed_counter(row.get(key)) for key in ("allocation_peak", "written_bytes")))
+
+
 def loop_evidence_errors(data: dict) -> Iterator[str]:
     """A pending result stays pending until its stage-specific evidence is available."""
     for stage in ("recovery", "replay", "agent", "resources", "coordination"):
@@ -519,9 +545,8 @@ def loop_evidence_errors(data: dict) -> Iterator[str]:
                 valid = (row["baseline_samples"] >= 5 and row["alternating_pairs"] >= 5
                          and 0 <= row["noise_ratio"] < 0.05
                          and all(0 <= row[key] <= 1.05 for key in ("elapsed_ratio", "rss_ratio", "run_bytes_ratio"))
-                         and all(key in row for key in ("allocation_peak", "written_bytes", "bootstrap_ci",
-                                                        "engine", "build", "input_sha256", "swap", "quiet_host"))
-                         and row["quiet_host"] and row["undecided_reruns"] >= 0)
+                         and _observed_resource_inputs(row) and type(row["undecided_reruns"]) is int
+                         and row["undecided_reruns"] >= 0)
             else:
                 valid = all(row.get(key) for key in ("owner", "next_check", "affected_tasks", "authorization"))
                 valid = valid and all(row[key] >= 0 for key in ("code_wait_s", "host_wait_s", "decision_wait_s"))
