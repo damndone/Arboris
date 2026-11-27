@@ -1,7 +1,7 @@
 """Build an export from a closed path of completed, registered owner artifacts."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 import hashlib
 import io
 import json
@@ -9,6 +9,7 @@ import math
 from pathlib import Path
 import re
 import pandas as pd
+import yaml
 from scipy import stats
 from types import MappingProxyType
 from collections.abc import Mapping
@@ -16,12 +17,13 @@ from contextlib import ExitStack
 import os
 import stat
 
-from ..artifacts import read_json
+from ..api_errors import WorkbenchAPIError
+from ..repository.run_repository import read_artifacts_index
 from ..lineage.rerun_provenance import dataset_source
-from ..jsonl_store import read_jsonl
+from ..jsonl_store import jsonl_lines
 from ..agent.workflow import WorkflowStep, WorkflowStepResult, WorkflowExecutionError
 from ..agent.postestimation_steps import _resolve_model_binding
-from ..config import load_config
+from ..config import WorkbenchConfig, load_config
 from ..contracts.model.inference_kernel import kernel_relative_path, validate_inference_kernel
 from ..contracts.model.result_envelope_registry import declaration_for
 from ..contracts.model.script_inputs import SCRIPT_INPUT_OPTION_BINDINGS
@@ -29,7 +31,7 @@ from ..contracts.model.script_results import SCRIPT_RESULT_LAYOUTS, DEFAULT_SCRI
 from ..data_operation_registry import get_data_operation
 from ..data_operations import (_coerce_to_dtype, _schema_fingerprint, _schema_sidecar_path,
                                DataColumnCastSpecV1, DataColumnsCastSpecV1, DataCastItem)
-from ..graph_store import GraphStore
+from ..graph_store import GraphStore, graph_from_json
 from ..identity.root import open_validated_project_root
 from ..ingestion import _read_frame as read_ingested_frame
 from ..lineage.hashing import dag_hash
@@ -124,6 +126,175 @@ def _schema_bytes(project, run_id, relative):
         raise ScriptExportRefusal('EXPORT_PROVENANCE_UNAVAILABLE','Data schema cannot be read through its admitted owner directory') from exc
 
 
+def _workflow_states(raw):
+    # Match read_jsonl's UTF-8, universal-newline and interrupted-final-append semantics.
+    text = io.StringIO(raw.decode("utf-8"), newline=None).read()
+    lines = jsonl_lines(text, keepends=True)
+    states = []
+    for index, line in enumerate(lines):
+        if not line.strip():
+            continue
+        try:
+            value = json.loads(line)
+        except json.JSONDecodeError:
+            if index == len(lines) - 1 and not line.endswith("\n"):
+                break
+            raise
+        if not isinstance(value, dict):
+            refuse("Workflow JSONL record must be an object.")
+        if value.get("record_type") == "workflow_state":
+            states.append(value)
+    return states
+
+
+@dataclass(frozen=True)
+class ScriptApprovalSources:
+    fingerprint: str
+    digests: Mapping[tuple[str, ...], str | None]
+
+
+def script_approval_sources(project: Path, run_id: str, target: str) -> ScriptApprovalSources:
+    """Bind owner metadata and registered input generations without reading observation files."""
+    project = Path(project).resolve()
+    pending = [(run_id, target)]
+    owners = {}
+    visited = set()
+    digests = {}
+    generations = {}
+
+    def owned(path):
+        if path.resolve() != path:
+            refuse("Script approval source must remain within its registered owner.")
+        return path
+
+    def document(key, path):
+        path = owned(path)
+        if path.exists():
+            info = path.stat()
+            if not stat.S_ISREG(info.st_mode):
+                refuse("Script approval metadata must be a regular file.")
+            if path.name == "graph.json" and info.st_size > GraphStore.MAX_GRAPH_BYTES:
+                refuse("Script approval graph exceeds its size limit.")
+            generations[key] = [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+            raw = path.read_bytes()
+        else:
+            raw = None
+        digests[key] = _digest(raw) if raw is not None else None
+        return raw
+
+    document(("project", "config.yml"), project / "config.yml")
+    while pending:
+        owner, node_id = pending.pop()
+        if not isinstance(owner, str) or not _ID.fullmatch(owner) or owner in {".", ".."}:
+            refuse("Invalid script approval owner.")
+        if not isinstance(node_id, str) or not _ID.fullmatch(node_id):
+            refuse("Invalid script approval node.")
+        if (owner, node_id) in visited:
+            continue
+        visited.add((owner, node_id))
+        if len(visited) > 256:
+            refuse("Excessive script approval path.")
+        root = owned(project / "runs" / owner)
+        if owner not in owners:
+            if len(owners) >= 64:
+                refuse("Excessive script approval owner count.")
+            document((owner, "run_manifest.json"), root / "run_manifest.json")
+            graph = json.loads(document((owner, "graph.json"), root / "graph.json") or b"{}")
+            inputs = json.loads(document((owner, "run_inputs.json"), root / "run_inputs.json") or b"{}")
+            owned(root / "artifacts_index.json")
+            try:
+                records = read_artifacts_index(root)["artifacts"]
+            except WorkbenchAPIError as exc:
+                refuse(str(exc))
+            owners[owner] = graph.get("nodes", {}), inputs, records
+        nodes, inputs, records = owners[owner]
+        node = nodes.get(node_id, {})
+
+        def select(*, path=None, artifact_id=None, tabular=False):
+            matches = [r for r in records if (path is None or r.get("path") == path)
+                       and (artifact_id is None or r.get("artifact_id") == artifact_id)]
+            if not matches:
+                return None
+            if len(matches) != 1:
+                refuse("Ambiguous script approval artifact.")
+            entry = matches[0]
+            relative = entry["path"]
+            if not isinstance(relative, str) or not relative or Path(relative).is_absolute() or ".." in Path(relative).parts:
+                refuse("Invalid script approval artifact path.")
+            file = owned(root / relative)
+            key = (owner, entry["artifact_id"], relative)
+            info = file.stat()
+            digests[key] = entry["sha256"]
+            generations[key] = [entry, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+            if tabular:
+                sidecar = _schema_sidecar_path(file)
+                document((owner, sidecar.relative_to(root).as_posix()), sidecar)
+            return file
+
+        if node_id.startswith("artifact:"):
+            file = select(artifact_id=node_id.removeprefix("artifact:"))
+            if file is None:
+                refuse("Post-estimation export target is unavailable.")
+            payload = json.loads(_bound_bytes(root, file))
+            source, result = payload["source"], payload["result"]
+            workflow = source["workflow_id"]
+            if not isinstance(workflow, str) or not _ID.fullmatch(workflow):
+                refuse("Invalid workflow identity for script approval.")
+            document(("workflow", workflow), project / "workbench" / "workflows" / (workflow + ".jsonl"))
+            model_owner = source["model_run_id"]
+            pending.extend([(model_owner, "model:" + source["model_artifact_id"]), (model_owner, source["node_ref"])])
+            if result.get("restricted_model_run_id"):
+                pending.append((result["restricted_model_run_id"], "model:" + result["restricted"]["model_id"]))
+        elif node_id.startswith("model:"):
+            if not node.get("payload_ref"):
+                refuse("Model export payload is unavailable.")
+            packet = select(path=node["payload_ref"])
+            select(path=kernel_relative_path(node_id.removeprefix("model:")))
+            select(path="diagnostic_summary.json")
+            family = (inputs.get("executed_payload") or inputs.get("form") or {}).get("model_type")
+            declaration = declaration_for(family)
+            if declaration:
+                for path in [declaration.evidence_document, *declaration.sidecars.values()]:
+                    if path:
+                        select(path=path)
+            layout = SCRIPT_RESULT_LAYOUTS.get(family, DEFAULT_SCRIPT_RESULT_LAYOUT)
+            if layout.reference_field:
+                if packet is None:
+                    refuse("Model export references are unavailable.")
+                references = json.loads(_bound_bytes(root, packet))[layout.reference_field]
+                for role, path in references.items():
+                    if path.endswith(".json"):
+                        select(path=path, artifact_id=role)
+            pending.append((owner, "stage:cleaned"))
+        elif node_id == "stage:raw":
+            for record in records:
+                if record.get("artifact_type") == "raw_data":
+                    select(artifact_id=record["artifact_id"])
+            bridge = dataset_source(inputs)
+            if bridge:
+                pending.append((bridge["source_run_id"], bridge["op_node_id"]))
+            elif inputs.get("rerun_of"):
+                pending.append((inputs["rerun_of"], "stage:raw"))
+        elif node_id == "stage:cleaned":
+            if node.get("payload_ref"):
+                select(path=node["payload_ref"], tabular=True)
+            select(artifact_id="cleaning_actions")
+            pending.append((owner, "stage:raw"))
+        elif node.get("payload_ref"):
+            select(path=node["payload_ref"], tabular=True)
+            pending.append((owner, node["parent_stage_id"]))
+            for annotation in node.get("annotations", ()):
+                if annotation.get("type") == "data_operation":
+                    path = select(path=annotation["recipe_path"])
+                    if path is None:
+                        refuse("Dataset export recipe is unavailable.")
+                    spec = json.loads(_bound_bytes(root, path)).get("spec", {})
+                    if spec.get("secondary_run_id"):
+                        pending.append((spec["secondary_run_id"], spec["secondary_node_id"]))
+    identity = [[*key, value, generations.get(key)] for key, value in sorted(digests.items())]
+    return ScriptApprovalSources("script-export-v2:" + _digest(_json_bytes(identity)), MappingProxyType(digests))
+
+
 @dataclass(frozen=True)
 class BuiltScriptPlan:
     plan: ScriptPlan
@@ -210,7 +381,8 @@ def _export_covariance(executed, packet, form, kernel, layout, *, request_summar
 
 
 class _Builder:
-    def __init__(self, project, run_id):
+    def __init__(self, project, run_id, *, approved_sources=None):
+        self.approved_sources = approved_sources
         self.project = Path(project).resolve()
         self.run_id = run_id
         self.owners = {}; self.steps = []; self.sources = []; self.files = {}; self.frames = {}
@@ -225,7 +397,16 @@ class _Builder:
         root = (self.project / "runs" / run_id).resolve()
         if root.parent != (self.project / "runs").resolve():
             refuse("Owner run escapes project")
-        manifest = read_json(root / "run_manifest.json")
+        document_hashes = {}
+        def parsed_document(filename):
+            path = root / filename
+            if filename == "graph.json" and path.stat().st_size > GraphStore.MAX_GRAPH_BYTES:
+                refuse("Script lineage graph exceeds its size limit.")
+            raw = path.read_bytes()
+            document_hashes[filename] = _digest(raw)
+            return json.loads(raw)
+
+        manifest = parsed_document("run_manifest.json")
         if manifest.get("run_id") != run_id or manifest.get("status") != "completed":
             refuse("Script export requires an identified completed owner run")
         records = read_server_owned_run_artifacts(self.project, run_id, required=True)
@@ -233,17 +414,17 @@ class _Builder:
             identities = [item.get(field) for item in records]
             if any(not isinstance(item, str) or not item for item in identities) or len(identities) != len(set(identities)):
                 refuse("Duplicate or missing registered artifact identity")
-        inputs = read_json(root / "run_inputs.json")
+        inputs = parsed_document("run_inputs.json")
         if inputs.get("run_input_schema_version") != 1 or inputs.get("dag_hash") != dag_hash(inputs["upload"]["sha256"], inputs["form"]):
             refuse("Executed inputs do not match the recorded input hash")
-        graph = GraphStore(self.project / "runs").read(run_id)
+        graph = graph_from_json(parsed_document("graph.json"))
         if graph.run_id != run_id or not graph.nodes or graph.legacy:
             refuse("Owner has no complete executable lineage graph")
         # The artifact index is verified by the owner reader. Only consumed
         # records enter the path digest: registering an unrelated export must
         # not change the same completed analysis path's identity.
         for filename in ("run_manifest.json", "run_inputs.json", "graph.json"):
-            self.provenance.append([run_id, filename, _digest((root / filename).read_bytes())])
+            self.provenance.append([run_id, filename, document_hashes[filename]])
         self.owners[run_id] = root, records, inputs, graph
         return self.owners[run_id]
 
@@ -261,7 +442,11 @@ class _Builder:
         _, raw = self.record(run_id, path=path)
         frame = read_table(io.BytesIO(raw), suffix=Path(path).suffix)
         sidecar = _schema_sidecar_path(root / path)
-        schema_raw = _schema_bytes(self.project,run_id,sidecar.relative_to(root).as_posix())
+        relative = sidecar.relative_to(root).as_posix()
+        schema_raw = _schema_bytes(self.project, run_id, relative)
+        if self.approved_sources is not None:
+            if self.approved_sources.digests[(run_id, relative)] != (_digest(schema_raw) if schema_raw is not None else None):
+                refuse("The schema used for script export differs from its approval.")
         if schema_raw is not None:
             schema = json.loads(schema_raw)
             if not isinstance(schema.get("dtypes"), dict) or set(schema["dtypes"]) != set(frame.columns):
@@ -272,6 +457,21 @@ class _Builder:
                 refuse("Data schema conversion cannot be reproduced")
             self.provenance.append([run_id, sidecar.relative_to(root).as_posix(), _digest(schema_raw)])
         return frame
+
+    def ingestion_config(self):
+        path = self.project / "config.yml"
+        if self.approved_sources is None:
+            return load_config(path)
+        raw = path.read_bytes() if path.exists() else None
+        digest = _digest(raw) if raw is not None else None
+        if digest != self.approved_sources.digests[("project", "config.yml")]:
+            refuse("Script ingestion configuration differs from its approval.")
+        value = yaml.safe_load(raw.decode("utf-8")) if raw is not None else None
+        if value is None:
+            return WorkbenchConfig()
+        if not isinstance(value, Mapping):
+            refuse("Script ingestion configuration must be a mapping.")
+        return WorkbenchConfig(**{f.name: value[f.name] for f in fields(WorkbenchConfig) if f.name in value})
 
     def step_id(self, run_id, node_id):
         return "step_" + _digest(_json_bytes([run_id, node_id]))[:24]
@@ -339,7 +539,7 @@ class _Builder:
                     options["transpose"] = True
                 self.sources.append(ScriptSource(result, fmt, name, _digest(raw), options))
                 self.files[name] = raw
-                self.frames[result] = read_ingested_frame(_VerifiedSource(raw, record['path']), load_config(self.project / "config.yml"), options.get("sheet_name"), options.get("transpose", False))
+                self.frames[result] = read_ingested_frame(_VerifiedSource(raw, record['path']), self.ingestion_config(), options.get("sheet_name"), options.get("transpose", False))
                 self.source_columns.update(map(str, self.frames[result].columns))
                 if fmt == "xlsx":
                     # The bundle retains the entire original workbook, including
@@ -670,7 +870,11 @@ class _Builder:
         if not isinstance(workflow_id, str) or _ID.fullmatch(workflow_id) is None:
             refuse("Invalid workflow identity")
         state_path = self.project / "workbench" / "workflows" / (workflow_id + ".jsonl")
-        states = [item for item in read_jsonl(state_path) if item.get("record_type") == "workflow_state"]
+        workflow_bytes = state_path.read_bytes()
+        workflow_digest = _digest(workflow_bytes)
+        if self.approved_sources is not None and self.approved_sources.digests[("workflow", workflow_id)] != workflow_digest:
+            refuse("Script workflow state differs from its approval.")
+        states = _workflow_states(workflow_bytes)
         if not states:
             refuse("Post-estimation has no durable execution state")
         state = states[-1]; executed = state["steps"][source["workflow_step_id"]]
@@ -720,7 +924,7 @@ class _Builder:
                     refuse('Completed restricted model owner differs from its original compiled request')
         except WorkflowExecutionError as exc:
             refuse('Original compiled model binding is unavailable: '+str(exc))
-        self.provenance.append(["workflow", workflow_id, _digest(state_path.read_bytes())])
+        self.provenance.append(["workflow", workflow_id, workflow_digest])
         operation = result["operation"]
         if result.get("schema_version") != "workbench.postestimation.result/v1" or record["step"] != "postestimation." + operation:
             refuse("Post-estimation result operation differs from its recorded owner")
@@ -770,10 +974,17 @@ class _Builder:
         self.result_sources[step_id] = record, raw, "workbench.workflow.post-estimation/v1", _post_values
 
 
-def build_script_plan(project_root: Path, run_id: str, target: str) -> BuiltScriptPlan:
+def build_script_plan(project_root: Path, run_id: str, target: str, *,
+                      approved_sources: ScriptApprovalSources | None = None) -> BuiltScriptPlan:
     """Read only; callers cannot supply numbers, paths, parameters or projectors."""
     try:
-        return _Builder(project_root, run_id).build(target)
+        builder = _Builder(project_root, run_id, approved_sources=approved_sources)
+        built = builder.build(target)
+        if approved_sources is not None:
+            for *key, digest in builder.provenance:
+                if approved_sources.digests.get(tuple(key)) != digest:
+                    refuse("A consumed script export source differs from the approved source.")
+        return built
     except ScriptExportRefusal:
         raise
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
