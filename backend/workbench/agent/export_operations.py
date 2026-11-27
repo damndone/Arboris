@@ -49,6 +49,7 @@ def export_source(root, operation, run_id, node):
     """Use registered identities and file generations without reading observations."""
     from .context_compiler import registered_artifact_records
     from .plan_preflight import registered_workflow_source
+    from ..script_export.builder import script_approval_sources
 
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,199}", run_id):
         raise ValueError("Invalid export run identifier.")
@@ -82,6 +83,7 @@ def export_source(root, operation, run_id, node):
         path, digest = (run / entry["path"]).resolve(), entry.get("sha256")
         if not path.is_relative_to(run) or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
             raise ValueError("Script target has no verified identity.")
+        return artifact_id, script_approval_sources(Path(root), run_id, node).fingerprint
     generation = sha256(digest.encode("ascii"))
     for bound_path in [path, *associated_paths]:
         try:
@@ -139,7 +141,8 @@ def execute_export(root, record):
         outputs.update({k: report[k] for k in ("rows", "columns", "renamed")})
         outputs.update(notes=report["notes"][:40], notes_omitted=max(0, len(report["notes"]) - 40))
     else:
-        exported = export_analysis_script(root, run_id, node, **record.changes)
+        exported = export_analysis_script(root, run_id, node, **record.changes,
+                                          approved_source_fingerprint=record.preconditions["context_fingerprint"])
         outputs = {k: exported[k] for k in ("artifact_id", "filename", "language", "fully_native", "coverage",
                                              "required_packages", "sha256", "bytes")}
         outputs["download_url"] = f"/runs/{run_id}/artifacts/{exported['artifact_id']}"

@@ -1,5 +1,6 @@
 """orchestration audit: extracted behavior owner."""
 from __future__ import annotations
+import json
 from pathlib import Path
 from collections.abc import Mapping
 from typing import Any
@@ -63,6 +64,11 @@ def _record_operation_in_ledger(project_root: Any, record: OperationRecord) -> N
             "manual_operation_cli": "workbench data (CLI)",
         }
         source = manual_sources.get(metadata.get("role"), source)
+    summary = ""
+    if record.operation_id == "export.analysis_script":
+        summary = "Local " + record.changes["language"] + " script export"
+    elif record.operation_id == "export.dataset":
+        summary = json.dumps(record.changes, ensure_ascii=False, sort_keys=True)[:300]
     record_entry(
         project_root,
         LedgerEntry(
@@ -77,6 +83,7 @@ def _record_operation_in_ledger(project_root: Any, record: OperationRecord) -> N
             source=source,
             status="completed" if record.status == "completed" else "failed",
             steps=steps,
+            summary=summary,
             run_id=str(record.target.get("run_id") or "") or None,
             node_id=str(record.target.get("node_ref") or "") or None,
             produced_run_id=str(outputs.get("child_run_id") or outputs.get("run_id") or "") or None,
