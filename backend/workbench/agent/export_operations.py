@@ -9,6 +9,8 @@ import re
 from jsonschema import Draft202012Validator
 
 from ..contracts.common.errors import OperationValidationError
+from ..graph_model import NodeKind
+from ..graph_store import GraphStore
 from .context_tools_support.tool_specs import chain_tool_specs
 from .operation_definitions import OperationDefinition
 from .tools import ToolVisibleError
@@ -62,10 +64,21 @@ def export_source(root, operation, run_id, node):
         kind, _, artifact_id = node.partition(":")
         if kind not in {"model", "artifact"} or not artifact_id:
             raise ValueError("A script export requires a model or post-estimation target.")
-        matches = [r for r in registered_artifact_records(run) if r.get("artifact_id") == artifact_id]
+        records = registered_artifact_records(run)
+        if kind == "model":
+            graph = GraphStore(run.parent).read(run_id)
+            model = graph.nodes.get(node)
+            if (graph.run_id != run_id or graph.legacy or model is None
+                    or model.kind != NodeKind.MODEL or not model.payload_ref):
+                raise ValueError("Script target must identify a materialized model node.")
+            matches = [record for record in records if record.get("path") == model.payload_ref]
+        else:
+            matches = [record for record in records if record.get("artifact_id") == artifact_id
+                       and record.get("artifact_type") == "post_estimation"]
         if len(matches) != 1:
             raise ValueError("Script target must identify one registered artifact.")
         entry = matches[0]
+        artifact_id = entry["artifact_id"]
         path, digest = (run / entry["path"]).resolve(), entry.get("sha256")
         if not path.is_relative_to(run) or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
             raise ValueError("Script target has no verified identity.")
