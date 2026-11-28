@@ -32,6 +32,35 @@ class ReportExportError(ValueError):
     """A user-visible report export validation or materialisation error."""
 
 
+def _figure_caption(figure: dict, data: bytes, extension: str) -> str:
+    identity = figure["artifact_id"]
+    title = figure.get("chart_type") or identity
+    if title == identity:
+        title = "Coefficient plot" if identity == "coef_plot" else identity.replace("_", " ").capitalize()
+    description = ""
+    if extension == ".png":
+        from PIL import Image, UnidentifiedImageError
+
+        # Read the PNG text header only. Leave axis units and interval semantics
+        # unspecified when the registered image does not declare them.
+        try:
+            with Image.open(io.BytesIO(data), formats=["PNG"]) as image:
+                def metadata(key):
+                    value = image.info.get(key)
+                    if not isinstance(value, str):
+                        return ""
+                    value = " ".join("".join(c if c.isprintable() else " " for c in value).split())
+                    return value if len(value) <= 1500 else value[:1499] + "…"
+                title = metadata("Title") or title
+                description = metadata("Description")
+        except (UnidentifiedImageError, OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+            pass
+    source = f"Registered figure {identity}"
+    if figure.get("source_run_id"):
+        source += f" in run {figure['source_run_id']}"
+    return " — ".join(part for part in (title, description, source) if part)
+
+
 def _figure_assets(run_root: Path, figures: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     from .figure_plans import ensure_figures
 
@@ -61,7 +90,7 @@ def _figure_assets(run_root: Path, figures: list[dict[str, Any]]) -> dict[str, d
         data = path.read_bytes()
         assets[artifact_id] = {
             "artifact_id": artifact_id,
-            "caption": str(item.get("chart_type") or artifact_id),
+            "caption": _figure_caption(item, data, path.suffix.lower()),
             "path": path,
             "extension": path.suffix.lower().lstrip(".") or "bin",
             "mime": mime,
@@ -367,7 +396,7 @@ def _docx_paragraph_with_inline(
             )
             rels.append(relationship)
             media.append((filename, data))
-            runs.append(drawing)
+            runs.extend([drawing, "<w:r><w:br/></w:r>", _docx_run(asset["caption"]), "<w:r><w:br/></w:r>"])
         last = match.end()
     if last < len(text):
         runs.append(_docx_text_runs(text[last:]))

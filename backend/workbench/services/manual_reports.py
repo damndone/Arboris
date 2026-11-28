@@ -519,7 +519,7 @@ def export_manual_report(run_root: Path, report_id: str, format: str) -> tuple[b
     ) or "- The text shows no computed values."
     if len(record["facts"]) > len(shown):
         markdown += f"\n\n{len(record['facts']) - len(shown)} further computed facts were selected as evidence and are kept with this revision."
-    markdown += "\n\n" + "\n".join(f"[[fig:{f['artifact_id']}]]" for f in record["figures"])
+    markdown += "\n\n" + "\n\n".join(f"[[fig:{f['artifact_id']}]]" for f in record["figures"])
     markdown += "\n\n## Evidence limits\n\n" + "\n".join(f"- {item}" for item in record["limitations"])
     settings = analysis_disclosure.read_settings(run_root.parent.parent)
     if settings["include_in_exports"]:
@@ -542,4 +542,5 @@ def export_manual_report(run_root: Path, report_id: str, format: str) -> tuple[b
             target.write_bytes(data)
             pinned.append({"artifact_id": figure["artifact_id"], "artifact_type": "figure", "path": target.name})
         write_json(export_root / "artifacts_index.json", {"artifacts": pinned})
-        return export_report(export_root, markdown=markdown, figures=record["figures"], format=format)
+        figures = [dict(figure, source_run_id=record["run_id"]) for figure in record["figures"]]
+        return export_report(export_root, markdown=markdown, figures=figures, format=format)

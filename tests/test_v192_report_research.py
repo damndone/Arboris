@@ -47,3 +47,45 @@ def test_run_metrics_do_not_migrate_between_models(report_case):
     metrics = [fact for fact in snapshot["facts"] if fact["field"] == "metric/r_squared"]
     assert len(metrics) == 1 and metrics[0]["source"]["node_key"] == "run"
     assert metrics[0]["id"][:12] not in snapshot["text"]
+
+
+def test_registered_figure_captions_survive_html_and_word(report_case):
+    import pandas as pd
+    from PIL import Image, PngImagePlugin
+    from workbench.visualization import create_figures
+
+    from workbench.projects import create_run
+    client, project, _, model = report_case
+    run = create_run(project.root, mode="auto")
+    report_case = (client, project, run, model)
+    create_figures(pd.DataFrame(), run.root, numeric_columns=[], time_column=None,
+                   model_results=[("ols_1", model)])
+    path = run.root / "figures/annotated.png"
+    metadata = PngImagePlugin.PngInfo()
+    metadata.add_text("Title", "Daily concentration")
+    metadata.add_text("Description", "Concentration (mg/L). Bars show the interquartile range.")
+    Image.new("RGB", (30, 20), "white").save(path, pnginfo=metadata)
+    register_artifact(run.root, "annotated", path, "figure", "visualization", [])
+    snapshot = draft(report_case)
+    saved = post(report_case, request_for(snapshot, text="Author's original caption."))
+    assert saved.status_code == 200
+    url = f"/runs/{run.run_id}/manual-reports/mrpt_first/export"
+    for fmt in ("html", "docx"):
+        response = client.get(url, params={"project_root": str(project.root), "format": fmt})
+        assert response.status_code == 200
+        if fmt == "html":
+            from html import unescape
+            import re
+            captions = [unescape(value) for value in re.findall(r"<figcaption>(.*?)</figcaption>", response.text)]
+            assert "Author's original caption." in response.text
+        else:
+            with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+                root = ElementTree.fromstring(archive.read("word/document.xml"))
+            captions = ["".join(p.itertext()) for p in root.findall(".//{*}p") if p.find(".//{*}drawing") is not None]
+            assert "Author's original caption." in "".join(root.itertext())
+        assert len(captions) == 2
+        annotated, coefficient = captions
+        assert "Daily concentration" in annotated and "mg/L" in annotated and "interquartile range" in annotated
+        assert "Coefficient plot" in coefficient and "coef_plot" in coefficient
+        assert "confidence" not in coefficient.lower()
+        assert all(run.run_id in caption for caption in captions)
