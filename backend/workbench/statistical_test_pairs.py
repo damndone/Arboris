@@ -348,7 +348,7 @@ def _kruskal_wallis(
     if rank_kernel is None:
         statistic, p_value = stats.kruskal(*samples)
     else:
-        statistic, p_value = rank_kernel(samples)
+        statistic, p_value = rank_kernel(samples, kruskal_wallis=True)
     group_medians = {
         str(value): float(prepared.numeric(index).median())
         for index, value in enumerate(group_values)

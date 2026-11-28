@@ -30,6 +30,8 @@ def _library():
     lib.arboris_rank_correlations.argtypes = [_DOUBLE, _DOUBLE, _SIZE, _DOUBLE]
     lib.arboris_rank_correlations.restype = ctypes.c_int32
     lib.arboris_group_rank_test.argtypes = [_DOUBLE, _SIZE, ctypes.POINTER(_SIZE), _SIZE, _DOUBLE]
+    lib.arboris_kruskal_wallis.argtypes = lib.arboris_group_rank_test.argtypes
+    lib.arboris_kruskal_wallis.restype = ctypes.c_int32
     lib.arboris_type2_percentiles.restype = lib.arboris_group_rank_test.restype = ctypes.c_int32
     lib.arboris_chi_square.argtypes = [_COUNT, _SIZE, _SIZE, _DOUBLE]
     lib.arboris_chi_square.restype = ctypes.c_int32
@@ -63,15 +65,17 @@ def type2_percentiles(values, percentages):
     return result
 
 
-def rank_test(samples):
-    """Two-sided Mann–Whitney U for two groups, Kruskal–Wallis for three or more."""
+def rank_test(samples, *, kruskal_wallis=False):
+    """Use Kruskal–Wallis when requested or for three or more groups, else Mann–Whitney U."""
     groups = [_sample(sample) for sample in samples]
     sizes = np.array([group.size for group in groups], dtype=np.uintp)
     if len(groups) < 2 or not sizes.all() or int(sizes.sum()) > 1_000_000:
         raise ValueError("rank tests require nonempty groups and at most one million observations")
     data = np.concatenate(groups)
     result = np.empty(3)
-    status = _library().arboris_group_rank_test(
+    lib = _library()
+    kernel = lib.arboris_kruskal_wallis if kruskal_wallis else lib.arboris_group_rank_test
+    status = kernel(
         data.ctypes.data_as(_DOUBLE), data.size, sizes.ctypes.data_as(ctypes.POINTER(_SIZE)),
         len(groups), result.ctypes.data_as(_DOUBLE)
     )

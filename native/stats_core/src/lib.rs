@@ -70,6 +70,30 @@ pub unsafe extern "C" fn arboris_group_rank_test(
     groups: usize,
     out: *mut f64,
 ) -> i32 {
+    group_rank_test(data, n, sizes, groups, out, groups == 2)
+}
+
+/// # Safety
+/// Same buffer requirements as arboris_group_rank_test. Compute H even for two groups.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_kruskal_wallis(
+    data: *const f64,
+    n: usize,
+    sizes: *const usize,
+    groups: usize,
+    out: *mut f64,
+) -> i32 {
+    group_rank_test(data, n, sizes, groups, out, false)
+}
+
+unsafe fn group_rank_test(
+    data: *const f64,
+    n: usize,
+    sizes: *const usize,
+    groups: usize,
+    out: *mut f64,
+    mann_whitney: bool,
+) -> i32 {
     if data.is_null()
         || sizes.is_null()
         || out.is_null()
@@ -118,7 +142,7 @@ pub unsafe extern "C" fn arboris_group_rank_test(
     let count = n as u128;
     let mass = count * count * count - count;
     let correction = (mass - tie_mass) as f64 / mass as f64;
-    let result = if groups == 2 {
+    let result = if mann_whitney {
         let (a, b) = (sizes[0], sizes[1]);
         let u = (doubled[0] - (a as i64) * (a as i64 + 1)) as f64 / 2.;
         let ab = (a as f64) * (b as f64);
