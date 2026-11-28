@@ -38,7 +38,7 @@ def fit_linear_frame(data, *, y, regressors, analytic_weight=None):
     return _fit_frame(data, y, regressors, analytic_weight, moments=False)
 
 
-def _fit_frame(data, y, regressors, analytic_weight, *, moments):
+def _prepare_frame(data, y, regressors, analytic_weight=None):
     if isinstance(regressors, str):
         raise ValueError("regressors must be a sequence of column names")
     regressors = tuple(regressors)
@@ -70,14 +70,20 @@ def _fit_frame(data, y, regressors, analytic_weight, *, moments):
     design[0] = 1.
     design[1:] = values[:, 1:k].T
     outcome = np.ascontiguousarray(values[:, 0])
-    pointer = ctypes.POINTER(ctypes.c_double)
     weights = np.ascontiguousarray(values[:, -1]) if analytic_weight is not None else None
+    return names, positions, outcome, design, weights
+
+
+def _fit_frame(data, y, regressors, analytic_weight, *, moments):
+    names, positions, outcome, design, weights = _prepare_frame(data, y, regressors, analytic_weight)
+    k, n = design.shape
+    pointer = ctypes.POINTER(ctypes.c_double)
     beta = np.empty(k)
-    args = (len(values), k, outcome.ctypes.data_as(pointer), design.ctypes.data_as(pointer))
+    args = (n, k, outcome.ctypes.data_as(pointer), design.ctypes.data_as(pointer))
     if moments:
-        scores = np.empty((len(values), k))
+        scores = np.empty((n, k))
         bread = np.empty((k, k))
-        leverage = np.empty(len(values))
+        leverage = np.empty(n)
         status = library().arboris_estimation_ols_moments(
             *args, *(array.ctypes.data_as(pointer) for array in (beta, scores, bread, leverage)))
     else:
@@ -89,7 +95,7 @@ def _fit_frame(data, y, regressors, analytic_weight, *, moments):
         raise ValueError("linear design is rank deficient")
     if status:
         raise ArithmeticError("linear calculation produced a nonfinite result")
-    result = (names, positions, beta, len(values) - k)
+    result = (names, positions, beta, n - k)
     if moments:
         return OlsEstimatingEquations(*result, scores, bread, leverage)
     return LinearPointEstimate(*result)

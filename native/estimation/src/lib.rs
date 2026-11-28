@@ -405,3 +405,5 @@ unsafe fn linear(
         Err(_) => NUMERICAL_ERROR,
     }
 }
+
+mod poisson;
