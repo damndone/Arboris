@@ -39,6 +39,23 @@ def _reason(result):
                or first.get("message") or result.error or "")[:500]
 
 
+def _pending_card(core, result):
+    from .plan_preflight import PlanBindingError, resolve_proposal
+    from .plans import PlanError, PlanProposalRef
+
+    if not core._is_confirmation_ready(result):
+        return None
+    card = result.output["proposal"]
+    try:
+        ref = PlanProposalRef.from_dict({key: card.get(key) for key in ("proposal_id", "revision", "fingerprint")})
+        resolve_proposal(core.repository, core.session_id, ref)
+    except (PlanError, PlanBindingError):
+        # The WAL can replay a successful proposal receipt after the person has
+        # decided or revised it. Recheck delivery below without repeating the operation.
+        return None
+    return card
+
+
 async def advance_report(core, payload, entry, *, request_id, context_fingerprint, tool_context):
     command = core._active_command_id
     question = getattr(core, "_user_text", None)
@@ -57,8 +74,8 @@ async def advance_report(core, payload, entry, *, request_id, context_fingerprin
         result = await _call(core, "run_operation", {"request_ref": offers[0]["request_ref"]}, **args)
         if core._abort_requested:
             return core._persist_terminal_error("agent_timeout" if core._timeout_requested else "agent_aborted")
-        if core._is_confirmation_ready(result):
-            core._ready_proposal = result.output["proposal"]
+        if (card := _pending_card(core, result)) is not None:
+            core._ready_proposal = card
             core.events.emit(core.session_id, "turn_end", {"stop_reason": "proposal_ready"}, command_id=command)
             core.events.emit(core.session_id, "save_point", {"entry_id": entry.entry_id,
                              "context_fingerprint": context_fingerprint}, command_id=command)
