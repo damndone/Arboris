@@ -301,6 +301,19 @@
   white-space: pre-wrap;
 }
 
+.manual-reading table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.manual-reading th,
+.manual-reading td {
+  padding: 0.35em 0.6em;
+  border-bottom: 1px solid var(--separator);
+  text-align: start;
+  vertical-align: top;
+}
+
 .manual-reading__fact {
   margin: 4px 0;
 }

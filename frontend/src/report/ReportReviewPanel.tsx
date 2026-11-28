@@ -51,7 +51,7 @@ export function ReportReviewPanel({
   const [restoreError, setRestoreError] = useState<string | null>(null);
   // Nothing chosen, or the choice is gone: the newest version. An edit in progress stays on its own version.
   const selected: ReportVersion | null = versions.find((version) => version.key === selectedKey)
-    ?? (current && versions.find((version) => version.kind === "generated" && version.record.id === current.id && selectedKey === null && !versions[0]?.key.startsWith("written")))
+    ?? (current && versions.find((version) => version.kind === "generated" && version.record.id === current.id && (selectedKey === "generated" || (selectedKey === null && versions[0]?.kind !== "written"))))
     ?? versions[0] ?? null;
   const saved = selected && selected.kind !== "generated" ? selected : null;
   const isNewest = selected !== null && selected.key === versions[0]?.key;
@@ -60,6 +60,16 @@ export function ReportReviewPanel({
     if (selected?.kind === "generated" && selected.record.id !== current?.id) workspace.openReport(selected.record);
     // Deliberately partial dependency list: only a new choice opens a record
   }, [selected?.key]);
+  const selectVersion = (key: string) => {
+    const choice = versions.find((version) => version.key === key);
+    if (choice?.kind === "generated") {
+      workspace.openReport(choice.record);
+      // The composer and picker share a generated record, including its next revision.
+      setSelectedKey("generated");
+    } else {
+      setSelectedKey(key);
+    }
+  };
   const restore = async () => {
     if (!selected || !workspace.projectRoot || !workspace.activeRunId) return;
     setRestoreError(null);
@@ -98,7 +108,7 @@ export function ReportReviewPanel({
         <div className="report-review-panel__heading">
           <h2 className="report-review-panel__title">Report review</h2>
           {versions.length > 0 && selected && (
-            <ReportVersionPicker versions={versions} selected={selected.key} onSelect={setSelectedKey} />
+            <ReportVersionPicker versions={versions} selected={selected.key} onSelect={selectVersion} />
           )}
         </div>
         <PanelWindowControls

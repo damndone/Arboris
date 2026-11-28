@@ -118,6 +118,12 @@ function legacyFact(line: string, byId: Map<string, Fact>): Fact | null {
   return equal ? fact : null;
 }
 
+function tableCells(line: string): string[] {
+  const row = line.trim();
+  if (row.length < 2 || !row.startsWith("|") || !row.endsWith("|")) return [];
+  return row.slice(1, -1).split(/(?<!\\)\|/).map((cell) => cell.trim().replace(/\\\|/g, "|"));
+}
+
 /** Display only: source values, identities and saved prose remain untouched. */
 export function ReportReadingView({ text, facts }: { text: string; facts: Fact[] }) {
   const byId = new Map(facts.map((fact) => [fact.id, fact]));
@@ -134,8 +140,35 @@ export function ReportReadingView({ text, facts }: { text: string; facts: Fact[]
     paragraph = [];
   };
 
-  text.split("\n").forEach((raw, index) => {
-    const line = raw.trimEnd();
+  const lines = text.split("\n");
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index].trimEnd();
+    const header = tableCells(line);
+    if (header.length) {
+      const separator = tableCells(lines[index + 1] ?? "");
+      if (header.length === separator.length && separator.every((cell) => /^:?-{3,}:?$/.test(cell))) {
+        flushParagraph();
+        flushList();
+        const key = `table${index}`;
+        const rows: string[][] = [];
+        index++;
+        while (index + 1 < lines.length) {
+          const cells = tableCells(lines[index + 1]);
+          if (cells.length !== header.length) break;
+          rows.push(cells);
+          index++;
+        }
+        blocks.push(<div key={key} style={{ overflowX: "auto" }}>
+          <table>
+            <thead><tr>{header.map((cell, col) => <th scope="col" key={col}>{inline(cell, byId, `${key}-h${col}`)}</th>)}</tr></thead>
+            <tbody>{rows.map((cells, row) => <tr key={row}>
+              {cells.map((cell, col) => <td key={col}>{inline(cell, byId, `${key}-${row}-${col}`)}</td>)}
+            </tr>)}</tbody>
+          </table>
+        </div>);
+        continue;
+      }
+    }
     const fact = legacyFact(line, byId);
     if (fact) {
       flushParagraph();
@@ -156,7 +189,7 @@ export function ReportReadingView({ text, facts }: { text: string; facts: Fact[]
         flushList();
         blocks.push(item);
       }
-      return;
+      continue;
     }
     const heading = line.match(/^(#{1,4})\s+(.*)$/);
     if (heading) {
@@ -164,22 +197,22 @@ export function ReportReadingView({ text, facts }: { text: string; facts: Fact[]
       flushList();
       const Tag = (`h${Math.min(heading[1].length + 2, 6)}`) as "h3";
       blocks.push(<Tag key={index} data-level={heading[1].length}>{inline(heading[2], byId, `h${index}`)}</Tag>);
-      return;
+      continue;
     }
     const bullet = line.match(/^\s*[-*]\s+(.*)$/);
     if (bullet) {
       flushParagraph();
       list.push(<li key={index}>{inline(bullet[1], byId, `li${index}`)}</li>);
-      return;
+      continue;
     }
     if (!line.trim()) {
       flushParagraph();
       flushList();
-      return;
+      continue;
     }
     flushList();
     paragraph.push(line.trim());
-  });
+  }
   flushParagraph();
   flushList();
 

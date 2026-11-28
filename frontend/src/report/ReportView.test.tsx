@@ -3,7 +3,9 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { makeOwnerResolutionSeedFixture } from "../lineage/api/nodeOperationContext";
 import { loadAiActivity } from "../aiActivity/aiActivityLog";
-import { ReportViewContent } from "./ReportView";
+import { AgentSurfaceContext, type AgentSurfaceContextValue } from "../workbench/agent/AgentSurfaceContext";
+import { ReportGenerationError } from "./reportClient";
+import { ReportView as ProductionReportView, ReportViewContent } from "./ReportView";
 import { ReportWorkspaceProvider } from "./ReportWorkspaceContext";
 
 const mockForest = vi.hoisted(() => ({ current: null as unknown }));
@@ -108,6 +110,52 @@ describe("ReportView", () => {
     mockFigureArtifactsError.current = null;
     mockFigureContext.mockReset();
     mockArtifactJson.mockReset();
+  });
+
+  it("routes With AI generation and revision to the journal writer with the Agent mounted", async () => {
+    const sendPrompt = vi.fn();
+    const agent = { sendPrompt, sessionStatus: "idle", model: "model", modelOptions: [] } as unknown as AgentSurfaceContextValue;
+    mockGenerate.current
+      .mockResolvedValueOnce({ text: "# Original", model: "model" })
+      .mockRejectedValueOnce(new ReportGenerationError("LLM_RESPONSE_CONTRACT_INVALID", "Revision needs evidence", {
+        report_quality: { status: "needs_revision", missing_sections: ["Discussion"] },
+      }));
+    render(<AgentSurfaceContext.Provider value={agent}>
+      <ReportWorkspaceProvider projectRoot="/tmp/projA">
+        <ProductionReportView projectRoot="/tmp/projA" />
+        <ReportReviewPanel />
+      </ReportWorkspaceProvider>
+    </AgentSurfaceContext.Provider>);
+    fireEvent.click(screen.getByRole("button", { name: "With AI" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Evidence" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Include fact c1" }));
+    const generate = screen.getByRole("button", { name: "Generate report" });
+    await waitFor(() => expect(generate).toBeEnabled());
+    expect(mockGenerate.current).not.toHaveBeenCalled();
+    fireEvent.click(generate);
+    await waitFor(() => expect(mockGenerate.current).toHaveBeenCalledTimes(1));
+    const packet = mockGenerate.current.mock.calls[0][0];
+    expect(packet).toMatchObject({
+      reportStandard: "journal_full_v1", projectRoot: "/tmp/projA", scope: { run_id: "run_c" }, excludedFactIds: ["c1"],
+    });
+    expect(packet.facts.map((fact: { id: string }) => fact.id)).toEqual(["c2"]);
+    const revision = await screen.findByRole("textbox", { name: "Report revision instruction" });
+    fireEvent.change(revision, { target: { value: "Clarify the design limits" } });
+    fireEvent.click(screen.getByRole("button", { name: "Revise draft" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Missing sections: Discussion");
+    expect(mockGenerate.current.mock.calls[1][0]).toMatchObject({
+      reportStandard: "journal_full_v1", facts: packet.facts, figures: packet.figures,
+      instruction: expect.stringContaining("# Original"),
+    });
+    expect(revision).toHaveValue("Clarify the design limits");
+    const version = screen.getByRole("combobox", { name: "Report version" }) as HTMLSelectElement;
+    const previous = version.value;
+    fireEvent.change(version, { target: { value: previous } });
+    mockGenerate.current.mockResolvedValueOnce({ text: "# Revised", model: "model" });
+    fireEvent.click(screen.getByRole("button", { name: "Revise draft" }));
+    await waitFor(() => expect(screen.getByTestId("report-body")).toHaveTextContent("Revised"));
+    expect(version.options[version.selectedIndex].textContent).toMatch(/^Version 2/);
+    expect(sendPrompt).not.toHaveBeenCalled();
   });
 
   it("shows the deterministic fact table before any AI call", () => {

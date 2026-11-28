@@ -61,3 +61,13 @@ it("a marker may name its fact by a unique prefix, never an ambiguous one", asyn
   expect(resolveFact("f_abcdef12", byId)).toBeUndefined();
   expect(resolveFact("f_abc", byId)).toBeUndefined();
 });
+
+it("renders journal result tables with source-bound values and keeps surrounding prose", () => {
+  const text = ["Before", "| Term | p-value |", "| --- | ---: |", "| a\\|b | [[v:f_x]] |", "After | a sentence"].join("\n");
+  render(<ReportReadingView text={text} facts={[fact]} />);
+  expect(screen.getByRole("columnheader", { name: "p-value" })).toBeVisible();
+  expect(screen.getByRole("cell", { name: "a|b" })).toBeVisible();
+  expect(screen.getByRole("cell", { name: "< 0.001" }).firstChild).toHaveAttribute("title", expect.stringContaining("exact value 0"));
+  expect(screen.getByText("Before")).toBeVisible();
+  expect(screen.getByText("After | a sentence")).toBeVisible();
+});
