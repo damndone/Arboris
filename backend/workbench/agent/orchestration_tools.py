@@ -501,7 +501,7 @@ class OrchestrationTools:
                 proposal = bound_proposal or self.admit_operation_request(OperationRequest.from_arguments(arguments),
                     chain_id=operation_chain, session_id=session_id, command_id=command_id,
                     invocation=invocation, plan_only=True).proposal
-                plan_binding.remember_prepared(self.repository, proposal)
+                plan_binding.remember_prepared(self.repository, proposal, self.plan_store.current(session_id))
                 plan = plan_binding.bind_current(self.plan_store, proposal)
                 ref = PlanProposalRef.of(proposal)
                 step = next((s for s in plan.steps if s.proposal_ref == ref), None) if plan else None
@@ -615,6 +615,7 @@ class OrchestrationTools:
                 known_operations = self.known_plan_operations()
                 def revise(previous):
                     nonlocal preflight
+                    effective_completion = completion if completion is not None else previous.completion if previous else None
                     if "steps" not in arguments and previous is not None:
                         # Omitted steps are kept, as an omitted question or criteria are: an update
                         # that sent only its completion was refused and resent whole (2026-11-08).
@@ -622,14 +623,14 @@ class OrchestrationTools:
                     elif "steps" not in arguments:
                         raise plan_module.PlanError("steps are required for a new plan")
                     else:
-                        steps = plan_module.parse_steps(arguments.get("steps"), known_operations,
-                            previous_steps=previous.steps if previous else ())
-                    if previous is None and any(s.proposal_ref is None for s in steps):
-                        explicit = {s["step_id"] for s in arguments["steps"] if "proposal_ref" in s}
-                        steps = plan_binding.bind_steps(steps, plan_binding.prepared_on_branch(self.repository, session_id),
-                            source=(completion or {}).get("source"), excluded=explicit)
+                        previous_steps = previous.steps if previous else ()
+                        steps = plan_module.parse_steps(arguments["steps"], known_operations, previous_steps=previous_steps)
+                        existing_ids = {s.step_id for s in previous_steps}
+                        explicit = {s["step_id"].strip() for s in arguments["steps"] if "proposal_ref" in s}
+                        if any(s.step_id not in existing_ids and s.step_id not in explicit for s in steps):
+                            steps = plan_binding.bind_steps(steps, plan_binding.prepared_on_branch(self.repository, session_id, previous),
+                                source=(effective_completion or {}).get("source"), excluded=explicit, existing_ids=existing_ids)
                     if 'completion_evidence' in arguments:
-                        effective_completion = completion if completion is not None else previous.completion if previous else None
                         root = getattr(self.context_provider, 'project_root', self.repository.root.parent)
                         validate_completion_evidence(root, effective_completion, arguments['completion_evidence'])
                     requirements = self._bind_task_requirements(session_id, previous)

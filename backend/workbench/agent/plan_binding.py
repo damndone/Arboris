@@ -10,6 +10,7 @@ from .plans import PlanError, PlanProposalRef
 
 
 _PREPARED = "plan_step_prepared"
+_EXTENSION_PREPARED = "plan_extension_prepared"
 _OPEN = {"pending", "awaiting"}
 
 
@@ -76,7 +77,7 @@ def unique_open_step(steps, operations, *, excluded=()):
     return matches[0] if len(matches) == 1 else None
 
 
-def bind_steps(steps, proposals, *, source=None, excluded=()):
+def bind_steps(steps, proposals, *, source=None, excluded=(), existing_ids=()):
     """A binding is one-to-one in both directions; competing revisions remain unbound."""
     from .plan_preflight import operation_ids
 
@@ -94,25 +95,31 @@ def bind_steps(steps, proposals, *, source=None, excluded=()):
     for operations, matches in candidates.items():
         if len(matches) == 1:
             index = unique_open_step(steps, operations, excluded=excluded)
-            if index is not None:
+            if index is not None and steps[index].step_id not in existing_ids:
                 bound[index] = replace(steps[index], proposal_ref=PlanProposalRef.of(matches[0]))
     return tuple(bound)
 
 
-def remember_prepared(repository, proposal):
-    ref = PlanProposalRef.of(proposal)
-    repository.append_once(proposal.session_id, _PREPARED, ref.to_dict(), key=proposal.proposal_id, stage=_PREPARED)
+def remember_prepared(repository, proposal, plan):
+    ref = PlanProposalRef.of(proposal).to_dict()
+    kind = _EXTENSION_PREPARED if plan else _PREPARED
+    payload = {"plan_id": plan.plan_id, "version": plan.version, "proposal_ref": ref} if plan else ref
+    repository.append_once(proposal.session_id, kind, payload, key=proposal.proposal_id, stage=kind)
 
 
-def prepared_on_branch(repository, session_id):
+def prepared_on_branch(repository, session_id, plan):
     """Inspect only server preparation records on the current conversation branch."""
     from .plan_preflight import PlanBindingError, resolve_proposal
 
-    entries = repository.get_branch(session_id, payload_entry_types=frozenset({_PREPARED}))
+    kind = _EXTENSION_PREPARED if plan else _PREPARED
+    entries = repository.get_branch(session_id, payload_entry_types=frozenset({kind}))
     for entry in entries:
-        if entry.entry_type != _PREPARED or entry.session_id != session_id:
+        if entry.entry_type != kind or entry.session_id != session_id:
             continue
-        ref = PlanProposalRef.from_dict(entry.payload)
+        payload = entry.payload
+        if plan and (payload.get("plan_id"), payload.get("version")) != (plan.plan_id, plan.version):
+            continue
+        ref = PlanProposalRef.from_dict(payload["proposal_ref"] if plan else payload)
         if not entry.idempotency or entry.idempotency.get("key") != ref.proposal_id:
             continue
         try:
