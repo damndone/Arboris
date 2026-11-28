@@ -28,8 +28,9 @@ from ..artifacts import read_json, register_artifact, sha256_file, write_json
 from ..graph_store import GraphStore, graph_to_json
 from ..lineage.headset import forest_node_key
 from ..predictive_research.schema import default_v1_prediction_registry
-from .manual_report_text import agent_sample_size_error, draft_text, model_sample_size_bases, render_values, resolved_ids
+from .manual_report_text import agent_sample_size_error, model_sample_size_bases, render_values, resolved_ids
 from ..report_contract import validate_report_packet, validate_report_response
+from ..report_research import research_draft
 from ..report_export import export_report
 from ..egress import export_boundary
 from ..report_view_model import build_regression_table
@@ -232,7 +233,6 @@ def _figures(run_root: Path) -> list[dict]:
 def build_manual_report_draft(run_root: Path) -> dict:
     records = _source_records(run_root)
     models = _registered_models(run_root, records)
-    model_ids = {model["model_id"] for model in models}
     metrics = _registered_metrics(run_root, records)
     facts: list[dict] = []
     limits = [
@@ -281,16 +281,15 @@ def build_manual_report_draft(run_root: Path) -> dict:
             return projected
         return value if value is None or isinstance(value, (str, int, float, bool)) else None
 
+    if metrics:
+        limits.append("Diagnostic-summary metrics are recorded at run level. Model fit statistics come from each fitted model artifact.")
+        emit(metrics, "metric", node="run", ref="diagnostic_summary.json")
     for node_id, node in sorted(graph["nodes"].items()):
         key = forest_node_key(node_id, index)
         for decision in node.get("decision_points", []):
             emit(public_params(decision.get("selected")), f"decision/{decision['decision_id']}/selected", node=key, ref="graph.json")
             params = (decision.get("reason") or {}).get("chosen_params", {})
             emit(public_params(params), f"decision/{decision['decision_id']}/params", node=key, ref="graph.json")
-        stats = metrics if node_id.removeprefix("model:") in model_ids and node_id.startswith("model:") else {}
-        # Coefficients are projected separately below, including stored CIs.
-        emit({k: v for k, v in stats.items() if k not in {"coefficients", "diagnostic_artifacts"}},
-             "metric", node=key, ref="diagnostic_summary.json")
     for edge_id, edge in sorted(graph["edges"].items()):
         emit(public_params(edge.get("params", {})), f"param/{edge_id}",
              node=forest_node_key(edge["target_id"], index), ref="graph.json")
@@ -348,7 +347,7 @@ def build_manual_report_draft(run_root: Path) -> dict:
     fingerprint = _digest({"project": str(run_root.parent.parent.resolve()), **snapshot})
     # Reads like a results section; every number is a value marker bound to
     # its fact, so the prose can be rewritten without touching a number.
-    text = draft_text(facts, limits)
+    text = research_draft(facts, limits, snapshot["figures"])
     return {"schema_version": "workbench-manual-report-draft/v1", **snapshot,
             "source_fingerprint": fingerprint, "draft_origin": "deterministic", "title": "Analysis report", "text": text}
 

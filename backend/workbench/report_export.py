@@ -98,6 +98,12 @@ def _inline_text_html(text: str) -> str:
     return escaped
 
 
+def _table_cells(line: str) -> list[str]:
+    if len(line) < 2 or not line.startswith("|") or not line.endswith("|"):
+        return []
+    return [cell.strip().replace(r"\|", "|") for cell in re.split(r"(?<!\\)\|", line[1:-1])]
+
+
 def _blocks(markdown: str) -> list[tuple[str, Any]]:
     lines = markdown.replace("\r\n", "\n").split("\n")
     blocks: list[tuple[str, Any]] = []
@@ -117,7 +123,10 @@ def _blocks(markdown: str) -> list[tuple[str, Any]]:
             blocks.append(("list", current_list))
             current_list = None
 
-    for line in lines:
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        index += 1
         if fence is not None:
             if line.strip().startswith("```"):
                 blocks.append(("code", "\n".join(fence)))
@@ -131,6 +140,22 @@ def _blocks(markdown: str) -> list[tuple[str, Any]]:
             flush_list()
             fence = []
             continue
+        if stripped.startswith("|") and stripped.endswith("|") and index < len(lines):
+            header = _table_cells(stripped)
+            separator = _table_cells(lines[index].strip())
+            if len(header) == len(separator) and all(re.fullmatch(r":?-{3,}:?", cell) for cell in separator):
+                flush_paragraph()
+                flush_list()
+                index += 1
+                rows = [header]
+                while index < len(lines):
+                    cells = _table_cells(lines[index].strip())
+                    if len(cells) != len(header):
+                        break
+                    rows.append(cells)
+                    index += 1
+                blocks.append(("table", rows))
+                continue
         heading = _HEADING.match(stripped)
         if heading:
             flush_paragraph()
@@ -175,6 +200,11 @@ def render_report_html(markdown: str, assets: dict[str, dict[str, Any]]) -> str:
             body.append(f"<h{level}>{_inline_html(text, assets)}</h{level}>")
         elif kind == "paragraph":
             body.append(f"<p>{_inline_html(value, assets)}</p>")
+        elif kind == "table":
+            def row(cells, tag):
+                return "<tr>" + "".join(f"<{tag}>{_inline_text_html(cell)}</{tag}>" for cell in cells) + "</tr>"
+            body.append("<table><thead>" + row(value[0], "th") + "</thead><tbody>" +
+                        "".join(row(cells, "td") for cells in value[1:]) + "</tbody></table>")
         elif kind == "code":
             body.append(f"<pre><code>{html.escape(value)}</code></pre>")
         elif kind == "rule":
@@ -185,7 +215,7 @@ def render_report_html(markdown: str, assets: dict[str, dict[str, Any]]) -> str:
             body.append("<" + tag + ">" + "".join(f"<li>{_inline_html(item, assets)}</li>" for item in items) + f"</{tag}>")
     return """<!doctype html>
 <html><head><meta charset="utf-8"><title>Econometrics Workbench report</title>
-<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:900px;margin:32px auto;padding:0 24px;line-height:1.6;color:#202124}figure{margin:20px 0;break-inside:avoid}figure img{max-width:100%;height:auto}figcaption{color:#666;font-size:.9em}pre{background:#f4f4f4;padding:12px;overflow:auto}@media print{body{margin:0;max-width:none}figure{break-inside:avoid}}</style>
+<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:900px;margin:32px auto;padding:0 24px;line-height:1.6;color:#202124}figure{margin:20px 0;break-inside:avoid}figure img{max-width:100%;height:auto}figcaption{color:#666;font-size:.9em}table{border-collapse:collapse}th,td{padding:.3em .6em;text-align:left;border-bottom:1px solid #bbb}pre{background:#f4f4f4;padding:12px;overflow:auto}@media print{body{margin:0;max-width:none}figure{break-inside:avoid}}</style>
 </head><body>""" + "\n".join(body) + "</body></html>"
 
 
@@ -227,6 +257,11 @@ def render_report_tex(markdown: str, assets: dict[str, dict[str, Any]]) -> str:
             if last < len(value):
                 lines.append(_latex_text(value[last:]))
             lines.append("")
+        elif kind == "table":
+            lines.append(r"\begin{tabular}{" + "l" * len(value[0]) + "}")
+            for cells in value:
+                lines.append(" & ".join(_latex_text(cell) for cell in cells) + r" \\")
+            lines.append(r"\end{tabular}")
         elif kind == "code":
             lines.extend([r"\begin{verbatim}", value, r"\end{verbatim}"])
         elif kind == "rule":
@@ -367,6 +402,14 @@ def render_report_docx(markdown: str, assets: dict[str, dict[str, Any]]) -> byte
                     image_counter=image_counter,
                 )
             )
+        elif kind == "table":
+            grid = "<w:tblGrid>" + "<w:gridCol/>" * len(value[0]) + "</w:tblGrid>"
+            rows = []
+            for i, cells in enumerate(value):
+                header = "<w:trPr><w:tblHeader/></w:trPr>" if i == 0 else ""
+                contents = "".join("<w:tc>" + _docx_paragraph(cell) + "</w:tc>" for cell in cells)
+                rows.append("<w:tr>" + header + contents + "</w:tr>")
+            body.append("<w:tbl>" + grid + "".join(rows) + "</w:tbl>")
         elif kind == "code":
             body.append(_docx_paragraph(value))
         elif kind == "rule":
