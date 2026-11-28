@@ -53,3 +53,26 @@ def test_projected_source_uses_embedded_labels_from_a_single_decode(tmp_path, mo
         cleared = read_registered_columns(pinned, "raw", ["x"], labels={})
         assert dict(cleared.columns["x"].value_labels) == {}
         np.testing.assert_array_equal(cleared.sample(["x"])[0], [0, 1, 3, 4])
+
+
+@pytest.mark.parametrize("labels", [None, {}])
+def test_dta_all_missing_integer_projection_stays_numeric(tmp_path, labels):
+    path = tmp_path / "all_missing.dta"
+    frame = pd.DataFrame({name: pd.array([None, None], dtype=name)
+                          for name in ("Int8", "Int16", "Int32")})
+    frame.to_stata(path, write_index=False, version=118)
+    reference = pd.read_stata(path)
+    raw = path.read_bytes()
+
+    class Snapshot:
+        def read_lmm_analysis_source(self, *, artifact_id):
+            return {"artifact_id": artifact_id, "path": path.name,
+                    "sha256": hashlib.sha256(raw).hexdigest()}, raw
+
+    batch = read_registered_columns(Snapshot(), "raw", list(frame.columns), labels=labels)
+    for name in frame:
+        column = batch.columns[name]
+        assert column.logical_type == str(reference[name].dtype)
+        assert column.levels is None
+        np.testing.assert_equal(column.values, reference[name].to_numpy())
+        assert batch.sample([name])[0].size == 0

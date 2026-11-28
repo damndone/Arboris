@@ -76,7 +76,7 @@ def _read_native(path: Path | BinaryIO, fmt: str, **kwargs: Any) -> tuple[pd.Dat
         raise
 
 
-def _restore_numeric_columns(frame: pd.DataFrame) -> pd.DataFrame:
+def _restore_numeric_columns(frame: pd.DataFrame, *, stata_meta: Any = None) -> pd.DataFrame:
     """Give integer columns with missing values back their numeric dtype.
 
     pyreadstat returns a Stata integer column that has missing values as
@@ -89,7 +89,14 @@ def _restore_numeric_columns(frame: pd.DataFrame) -> pd.DataFrame:
         if series.dtype != object:
             continue
         values = series.dropna()
-        if len(values) and all(
+        if values.empty and stata_meta is not None:
+            # With no observations, use the declared integer storage and numeric
+            # display format. Stata also uses integers for formatted dates.
+            storage = stata_meta.readstat_variable_types.get(column)
+            display = stata_meta.original_variable_types.get(column) or ""
+            if storage in {"int8", "int16", "int32"} and re.match(r"%[-~]?\d", display):
+                frame[column] = pd.to_numeric(series)
+        elif len(values) and all(
             isinstance(value, (int, float)) and not isinstance(value, bool) for value in values
         ):
             frame[column] = pd.to_numeric(series)
@@ -129,11 +136,12 @@ def read_statistical_labels(path: Path, fmt: str) -> dict[str, Any]:
 
 
 def read_statistical_columns_with_labels(
-    path: BinaryIO, fmt: str, usecols: list[str]
+    path: BinaryIO, fmt: str, usecols: list[str], *, labels: dict[str, Any] | None = None
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Read projected raw columns and their declarations in the same decoder pass."""
     frame, meta = _read_native(path, fmt, apply_value_formats=False, usecols=usecols)
-    return _restore_numeric_columns(frame), _statistical_labels(meta, fmt)
+    frame = _restore_numeric_columns(frame, stata_meta=meta if fmt == "dta" else None)
+    return frame, _statistical_labels(meta, fmt) if labels is None else labels
 
 
 def _statistical_labels(meta: Any, fmt: str) -> dict[str, Any]:

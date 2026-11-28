@@ -147,8 +147,10 @@ def read_registered_columns(pinned, artifact_id: str, names: Sequence[str], *, l
     if suffix not in {".csv", ".parquet", ".pq", ".dta", ".sav", ".zsav"}:
         raise ValueError("unsupported registered source format")
     source = io.BytesIO(raw)
-    if labels is None and suffix in STATISTICAL_FORMATS:
-        frame, labels = read_statistical_columns_with_labels(source, STATISTICAL_FORMATS[suffix], list(names))
+    if suffix in STATISTICAL_FORMATS:
+        frame, labels = read_statistical_columns_with_labels(
+            source, STATISTICAL_FORMATS[suffix], list(names), labels=labels
+        )
     elif suffix in {".parquet", ".pq"}:
         frame = _read_parquet_projection(source, names)
     else:
