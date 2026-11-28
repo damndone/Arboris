@@ -89,3 +89,54 @@ def test_registered_figure_captions_survive_html_and_word(report_case):
         assert "Coefficient plot" in coefficient and "coef_plot" in coefficient
         assert "confidence" not in coefficient.lower()
         assert all(run.run_id in caption for caption in captions)
+
+
+def test_linear_association_requires_registered_plain_terms_and_family(report_case):
+    from workbench.services.manual_report_text import render_values
+
+    _, _, run, model = report_case
+    path = run.root / "model_results/ols_1.json"
+    model["coefficients"]["x"]["estimate"] = -1.25
+    model["coefficients"]["x"].update(ci_lower=-1.65, ci_upper=-.85)
+    for formula, family, admitted in [
+        ("Q('outcome') ~ Q('x')", "ols", True),
+        ("outcome ~ x * z", "ols", False),
+        ("outcome ~ np.log(x)", "ols", False),
+        ("np.log(outcome) ~ x", "ols", False),
+        ("outcome ~ x", "logit", False),
+        ("different ~ x", "ols", False),
+        ("outcome ~ x + absent", "ols", False),
+    ]:
+        model.update(formula=formula, model_type=family)
+        from workbench.artifact_index import artifact_index_transaction
+        with artifact_index_transaction(run.root) as index:
+            index["artifacts"] = [r for r in index["artifacts"] if r["artifact_id"] != "ols_1"]
+        write_json(path, model)
+        register_artifact(run.root, "ols_1", path, "model_result", "econometrics", [])
+        snap = draft(report_case)
+        body = render_values(snap["text"], {f["id"]: f for f in snap["facts"]})
+        assert ("one-unit increase" in body) == admitted
+        if admitted:
+            assert "lower" in body and "-1.25" in body and "one-unit increase in **x**" in body
+            assert "kWh" not in body and "degrees" not in body
+        assert "the reported interval for" not in body
+        assert "- **x**:" not in body
+
+
+def test_linear_slopes_condition_on_registered_other_term_and_link_explicit_units():
+    from workbench.report_research import _linear_associations
+
+    def fact(value, key):
+        return {"value": value, "id": key}
+
+    graph = {}
+    for term, role in [("daily", "outcome"), ("temp", "focal"), ("area", "covariates")]:
+        graph[f"param/e:role:{term}:{role}/role"] = fact(role, term)
+    graph["param/e:role:daily:outcome/unit"] = fact("kWh", "f_1234567890")
+    graph["param/e:role:temp:focal/unit"] = fact("°C", "f_2345678901")
+    model = {"model/model_type":fact("ols_robust", "family"), "inference/formula":fact("daily ~ temp + area", "formula")}
+    coefs = {"temp":{"estimate":fact(.65, "f_3456789012")}, "area":{"estimate":fact(.08, "f_4567890123")}}
+    temp, area = _linear_associations(model, graph, coefs)
+    assert "same value of **area**" in temp and "same value of **temp**" in area
+    assert "[[v:f_2345678901]]" in temp and "[[v:f_1234567890]]" in temp
+    assert "[[v:f_2345678901]]" not in area

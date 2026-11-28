@@ -23,10 +23,80 @@ def _table(columns, records):
             *[_row(_marker(record.get(key)) for key in keys) for record in records], ""]
 
 
+def _plain_column(expression):
+    # Admit only plain identifiers or the writer's literal Patsy Q wrapper.
+    match = re.fullmatch(r"""(?:([A-Za-z_]\w*)|Q\((['"])([A-Za-z_]\w*)\2\))""", expression.strip())
+    return (match[1] or match[3]) if match else None
+
+
+def _registered_design(graph):
+    designs = set()
+    roles = defaultdict(set)
+    for field, fact in graph.items():
+        role = re.fullmatch(r"param/e:role:(.+):([^/]+)/role", field)
+        if role and fact["value"] == role[2]:
+            if graph.get(field.removesuffix("role") + "dropped", {}).get("value") is not True:
+                roles[role[2]].add(role[1])
+        if field.endswith("/y") and isinstance(fact["value"], str):
+            prefix = field[:-2] + "/x/"
+            xs = [value["value"] for key, value in graph.items() if key.startswith(prefix)]
+            if xs and all(isinstance(x, str) for x in xs):
+                designs.add((fact["value"], frozenset(xs)))
+    if roles:
+        if len(roles["outcome"]) != 1:
+            return None
+        xs = set().union(*(roles[key] for key in ("focal", "covariates", "treatment", "explanatory_unspecified")))
+        designs.add((next(iter(roles["outcome"])), frozenset(xs)))
+    return next(iter(designs)) if len(designs) == 1 else None
+
+
+def _linear_associations(model, graph, coefficients):
+    if model.get("model/model_type", {}).get("value") not in {"ols", "ols_robust"}:
+        return []
+    formula = model.get("inference/formula", {}).get("value")
+    if not isinstance(formula, str) or formula.count("~") != 1:
+        return []
+    lhs, rhs = formula.split("~")
+    outcome = _plain_column(lhs)
+    predictors = [_plain_column(term) for term in rhs.split("+")]
+    if not outcome or None in predictors or len(set(predictors)) != len(predictors):
+        return []
+    if _registered_design(graph) != (outcome, set(predictors)):
+        return []
+    if set(coefficients) - {"Intercept"} != set(predictors):
+        return []
+    units = {}
+    for key, fact in graph.items():
+        role = re.fullmatch(r"param/e:role:([^:]+):([^/]+)/unit", key)
+        if not role or not isinstance(fact["value"], str) or not fact["value"].strip():
+            continue
+        prefix = key.removesuffix("unit")
+        if graph.get(prefix + "role", {}).get("value") == role[2] and not graph.get(prefix + "dropped", {}).get("value"):
+            # Multiple role records do not uniquely establish the unit.
+            units[role[1]] = "" if role[1] in units else f" ({_marker(fact)})"
+    lines = []
+    for term in predictors:
+        fact = coefficients[term].get("estimate")
+        if not fact or type(fact["value"]) not in (float, int):
+            continue
+        other = [name for name in predictors if name != term]
+        condition = ""
+        if len(other) == 1:
+            condition = f" at the same value of **{other[0]}**"
+        elif other:
+            condition = " with the other predictors held fixed"
+        change = fact["value"]
+        direction = "higher" if change > 0 else "lower"
+        comparison = f"a {direction} fitted mean" if change else "no change in the fitted mean"
+        lines.append(f"A one-unit increase in **{term}**{units.get(term, '')} is associated with {comparison} for **{outcome}**{units.get(outcome, '')}"
+                     f"{condition} (estimated change {_marker(fact)}).")
+    return lines
+
+
 def research_draft(facts, limitations, figures):
     models = defaultdict(dict)
     estimates = defaultdict(dict)
-    fit_fields = defaultdict(dict)
+    graph_heads = defaultdict(lambda: defaultdict(dict))
     tests = defaultdict(dict)
     pairs = defaultdict(lambda: defaultdict(dict))
     for fact in facts:
@@ -38,7 +108,7 @@ def research_draft(facts, limitations, figures):
             if match:
                 estimates[node, match[1]][match[2]] = fact
         if fact["source"]["result_ref"] == "graph.json" and field.startswith("param/"):
-            fit_fields[node.split("::")[-1]][field] = fact
+            graph_heads[node.split("::")[-1]][node][field] = fact
         match = re.fullmatch(r"statistical_evidence/results/(\d+)/(.+)", field)
         if match:
             tests[int(match[1])][match[2]] = fact
@@ -46,39 +116,45 @@ def research_draft(facts, limitations, figures):
             if pair:
                 pairs[int(match[1])][int(pair[1])][pair[2]] = fact
 
+    fit_fields = {key: next(iter(heads.values())) for key, heads in graph_heads.items() if len(heads) == 1}
     lines = ["## Research question and design", "",
              "Author to supply the research question, target population, data source and sampling design.", ""]
     for node, fields in models.items():
         formula = fields.get("inference/formula") or fields.get("inference/fixed_effects_formula")
         if formula:
             lines += [f"Recorded formula for {_marker(fields.get('model/id'))}: {_marker(formula)}.", ""]
-        for field, outcome in fit_fields[node].items():
+        for field, outcome in fit_fields.get(node, {}).items():
             if not field.endswith("/y"):
                 continue
             prefix = field[:-2] + "/x/"
-            predictors = [fact for key, fact in fit_fields[node].items() if key.startswith(prefix)]
+            predictors = [fact for key, fact in fit_fields.get(node, {}).items() if key.startswith(prefix)]
             sentence = f"The recorded outcome for {_marker(fields.get('model/id'))} is {_marker(outcome)}"
             if predictors:
                 sentence += ", with predictors " + ", ".join(_marker(fact) for fact in predictors)
             lines += [sentence + ".", ""]
-    lines += ["## Results", "", draft_text(facts, limitations).strip(), ""]
+    # The table below carries the coefficients. Preserve the estimator, sample,
+    # fit and registered workflow tests from the shared results narrative.
+    summary_facts = [fact for fact in facts if not fact["field"].startswith("coefficient/")]
+    lines += ["## Results", "", draft_text(summary_facts, limitations).strip(), ""]
     if estimates:
-        lines += ["### Coefficient table", "",
-                  "Each row gives the estimate for one term in its fitted model. Intervals and standard errors follow the saved fit.", "",
-                  _row(["Model", "Term", "Estimate", "SE", "CI lower", "CI upper", "p"]),
+        for node, model in models.items():
+            coefficients = {term: stats for (owner, term), stats in estimates.items() if owner == node}
+            associations = _linear_associations(model, fit_fields.get(node, {}), coefficients)
+            level = model.get("inference/confidence_level")
+            if level and level["value"] is not None:
+                lines += [f"Recorded confidence level for {_marker(model.get('model/id'))}: {_marker(level)}.", ""]
+            if associations:
+                if len(models) > 1:
+                    lines += [f"### Associations for {_marker(model.get('model/id'))}", ""]
+                lines += [*associations, ""]
+        lines += ["### Estimates", "",
+                  _row(["Model", "Term", "Estimate", "SE", "CI lower", "CI upper", "Test"]),
                   _row(["---"] * 7)]
         for (node, term), stats in estimates.items():
-            lines.append(_row([_marker(models[node].get("model/id")), term,
-                               *[_marker(stats.get(key)) for key in ("estimate", "std_error", "ci_lower", "ci_upper", "p_value")]]))
-        lines.append("")
-        for (node, term), stats in estimates.items():
-            lower, upper = stats.get("ci_lower"), stats.get("ci_upper")
-            if lower and upper and all(type(f["value"]) in (int, float) for f in (lower, upper)):
-                lo, hi = lower["value"], upper["value"]
-                if lo <= hi:
-                    position = "includes zero" if lo <= 0 <= hi else ("lies above zero" if lo > 0 else "lies below zero")
-                    lines.append(f"For {_marker(models[node].get('model/id'))}, the reported interval for **{term}** "
-                                 f"({_marker(lower)} to {_marker(upper)}) {position}.")
+            cells = [_marker(stats.get(key)) for key in ("estimate", "std_error", "ci_lower", "ci_upper")]
+            p_value = _marker(stats.get("p_value"))
+            cells.append("p " + p_value if p_value != "—" else p_value)
+            lines.append(_row([_marker(models[node].get("model/id")), term, *cells]))
         lines.append("")
     if tests:
         lines += ["### Registered statistical tests", "",
@@ -101,8 +177,8 @@ def research_draft(facts, limitations, figures):
                                      "effect_size/effect_size_name": "Effect measure", "effect_size/value": "Effect"}, comparisons))
     if figures:
         lines += ["", "### Figures", ""]
-        lines.extend(f"- {figure['artifact_id']} — author to describe the axes, units and pattern relevant to the research question."
-                     for figure in figures)
+        lines += ["See the registered figures below. Identify the panels most relevant to the research question "
+                  "and describe their axes, units and patterns.", ""]
     lines += ["", "## Interpretation and limitations", "",
               "Author to interpret the estimates on the scale of the fitted model and discuss whether their uncertainty allows substantively different conclusions.",
               "", "Describe how selection, measurement and possible confounding affect the interpretation and scope of the findings.", ""]
