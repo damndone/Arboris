@@ -3673,6 +3673,24 @@ export interface components {
             /** Risks */
             risks?: string[] | null;
         };
+        /** AgentReportIntent */
+        AgentReportIntent: {
+            /** Fact Ids */
+            fact_ids: string[];
+            /** Figure Ids */
+            figure_ids: string[];
+            /** Report Id */
+            report_id?: string | null;
+            /**
+             * Report Standard
+             * @constant
+             */
+            report_standard: "journal_full_v1";
+            /** Run Id */
+            run_id: string;
+            /** Source Fingerprint */
+            source_fingerprint: string;
+        };
         /** AgentRestoredFocus */
         AgentRestoredFocus: {
             /** Id */
@@ -3864,6 +3882,7 @@ export interface components {
             execution_policy?: "auto_read_only" | "proposal_only";
             /** Question */
             question: string;
+            report_intent?: components["schemas"]["AgentReportIntent"] | null;
         };
         /** AgentTurnStateResponse */
         AgentTurnStateResponse: {
