@@ -863,5 +863,10 @@ def _workflow_step_contract_request(arguments: dict[str, Any]) -> dict[str, Any]
             or named not in workflow_step_vocabulary()["step_operations"]):
         return arguments
     tool_note(f"{named} is a workflow step; read as operation.multi_step with step_operation_ids [{named}].")
-    return {**arguments, "operation_id": "operation.multi_step",
-            "step_operation_ids": [named, *(arguments.get("step_operation_ids") or ())]}
+    requested = arguments.get("step_operation_ids", [])
+    if isinstance(requested, str):
+        tool_note("step_operation_ids takes a list; the single value was used as a one-item list.")
+        requested = [requested]
+    if isinstance(requested, list) and named not in requested:
+        requested = [named, *requested]
+    return {**arguments, "operation_id": "operation.multi_step", "step_operation_ids": requested}
