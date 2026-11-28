@@ -118,6 +118,24 @@ def columns_from_registered_frame(pinned, artifact_id, frame, names: Sequence[st
     return _from_frame(record, frame, names, labels)
 
 
+def _read_parquet_projection(source, names):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    table = pq.read_table(source, columns=list(names), use_pandas_metadata=True)
+    if table.schema.pandas_metadata is not None:
+        return table.to_pandas()
+    # External files have no pandas dtype hints. Nullable integers otherwise
+    # become float64 before the estimator sees them, rounding wide IDs.
+    columns = {}
+    for name, column in zip(table.column_names, table.columns, strict=True):
+        if pa.types.is_integer(column.type) and column.null_count:
+            columns[name] = pd.Series(column, dtype=pd.ArrowDtype(column.type))
+        else:
+            columns[name] = column.to_pandas()
+    return pd.DataFrame(columns)
+
+
 def read_registered_columns(pinned, artifact_id: str, names: Sequence[str], *, labels=None):
     """Project one verified snapshot, using embedded declarations unless run labels are supplied."""
     _validate_names(names)
@@ -131,6 +149,8 @@ def read_registered_columns(pinned, artifact_id: str, names: Sequence[str], *, l
     source = io.BytesIO(raw)
     if labels is None and suffix in STATISTICAL_FORMATS:
         frame, labels = read_statistical_columns_with_labels(source, STATISTICAL_FORMATS[suffix], list(names))
+    elif suffix in {".parquet", ".pq"}:
+        frame = _read_parquet_projection(source, names)
     else:
         frame = read_table(source, suffix=suffix, usecols=list(names))
     return _from_frame(record, frame, names, labels)
