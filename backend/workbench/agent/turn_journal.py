@@ -56,9 +56,10 @@ def _runtime_contract_unchanged(state, core):
 
 
 class TurnJournal:
-    def __init__(self, store, repository, *, session_id, execution_mode="ask"):
+    def __init__(self, store, repository, *, session_id, execution_mode="ask", report_intent=None):
         self.store, self.repository = store, repository
         self.session_id, self.execution_mode = session_id, execution_mode
+        self.report_intent = report_intent
         self.record = None
         self.owner = "runtime_" + uuid4().hex
         self.started_at = None
@@ -90,6 +91,7 @@ class TurnJournal:
                                 text=text, continuation=continuation)
         entry = self.repository.append_once(self.session_id, "turn_input", {
             "command_id": command, "text": text, "continuation": continuation, "initial_checkpoint": initial,
+            **({"report_intent": self.report_intent} if self.report_intent is not None else {}),
         }, key=command, stage="turn_input")
         self.record = self.store.create(self.session_id, entry.entry_id, command_id=command, turn_id=turn_id,
             execution_mode=self.execution_mode,

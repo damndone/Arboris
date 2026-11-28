@@ -26,9 +26,20 @@ class AgentSessionCreateRequest(BaseModel):
     focus: AgentFocus | None = None
 
 
+class AgentReportIntent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    report_standard: Literal["journal_full_v1"]
+    run_id: str = Field(min_length=1, max_length=200)
+    source_fingerprint: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    fact_ids: list[str] = Field(max_length=300)
+    figure_ids: list[str] = Field(max_length=100)
+    report_id: str | None = Field(default=None, max_length=200)
+
+
 class AgentTurnRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    report_intent: AgentReportIntent | None = None
     question: str = Field(min_length=1, max_length=MAX_QUESTION_CHARS)
     execution_policy: Literal["auto_read_only", "proposal_only"] = "auto_read_only"
     # v1.9.1: "ask" every step, or "auto" within the approved plan.

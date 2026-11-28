@@ -179,6 +179,36 @@ async def continue_agent_turn(
     ))
 
 
+def _turn_report_intent(root, repository, session_id, metadata, body, *, continuation, resume_turn_id):
+    from ..agent.session import EntryRef
+    from ..agent.turn_store import TurnStore
+    if resume_turn_id:
+        turn = TurnStore(root).get(resume_turn_id)
+        entry = repository.get_entry(EntryRef(session_id, turn.input_entry_id))
+        if entry.entry_type != "turn_input" or entry.payload.get("command_id") != turn.command_id:
+            raise WorkbenchAPIError(status_code=409, code="REPORT_TURN_MISMATCH", message="The turn input changed.")
+        intent = entry.payload.get("report_intent")
+    elif continuation:
+        entry = next((e for e in reversed(repository.get_branch(session_id, payload_entry_types=frozenset({"turn_input"})))
+                      if e.entry_type == "turn_input" and e.session_id == session_id), None)
+        intent = entry.payload.get("report_intent") if entry else None
+    else:
+        intent = body.report_intent.model_dump() if body.report_intent else None
+    if intent is None:
+        return None
+    from ..agent.report_tools import validate_report_intent
+    from ..agent.tools import ToolVisibleError
+    from .agent_route_context import _authoritative_active_head
+    if metadata.get("role") != "chain":
+        raise WorkbenchAPIError(status_code=422, code="REPORT_CHAIN_REQUIRED", message="Select the report's run.")
+    _authoritative_active_head(root, chain_id=metadata["chain_id"], requested_active_head_run_id=intent["run_id"])
+    try:
+        validate_report_intent(root, intent)
+    except ToolVisibleError as exc:
+        raise WorkbenchAPIError(status_code=409, code="REPORT_INTENT_INVALID", message=str(exc)) from exc
+    return intent
+
+
 async def _run_reserved_agent_turn(
     root: Path,
     session_id: str,
@@ -206,6 +236,8 @@ async def _run_reserved_agent_turn(
         _tell_agent_finished_outcomes(root, session_id)
     from ..agent.startup_recovery import RecoveryProjectCatalog
     RecoveryProjectCatalog().remember(root)
+    report_intent = _turn_report_intent(root, repository, session_id, metadata, body,
+        continuation=continuation, resume_turn_id=resume_turn_id)
     config = _agent_llm_config()
     if not _agent_llm_configured(config):
         raise WorkbenchAPIError(
@@ -226,7 +258,7 @@ async def _run_reserved_agent_turn(
         model_name=config.model,
         model_config_identity=runtime_config_identity(config),
         turn_journal=TurnJournal(TurnStore(root), repository, session_id=session_id,
-                                 execution_mode=body.execution_mode or "ask"),
+                                 execution_mode=body.execution_mode or "ask", report_intent=report_intent),
     )
     tool_context: dict[str, Any] | None = None
     # One registry per turn: the protocol text and the orchestrator read the same
@@ -285,7 +317,8 @@ async def _run_reserved_agent_turn(
             root, orchestrator, proposal, actor
         )
         tool_context = {
-            "allowed_operations": operation_registry.chain_tool_operation_ids()
+            "allowed_operations": operation_registry.chain_tool_operation_ids(),
+            **({"report_intent": report_intent} if report_intent is not None else {})
         }
     else:
         provider = NodeOperationContextProvider(root)

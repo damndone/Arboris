@@ -52,6 +52,14 @@ def _report_store():
     return SimpleNamespace(list_ai_reports=list_ai_reports, resolve=_resolve_run_root, manual=manual_reports)
 
 
+def validate_report_intent(project_root, intent):
+    from .report_intent import selection
+    store = _report_store()
+    run = store.resolve(str(project_root), intent["run_id"])
+    selection(intent, store.manual.build_manual_report_draft(run),
+              store.manual.list_manual_reports(run), store.list_ai_reports(run))
+
+
 def report_read_tool(project_root, *, session_id: str) -> ToolDefinition:
     def read_reports(arguments: dict[str, Any], context) -> dict[str, Any]:
         if context.session_id != session_id:
@@ -62,12 +70,26 @@ def report_read_tool(project_root, *, session_id: str) -> ToolDefinition:
         generated = store.list_ai_reports(run_root)
         versions = sorted([*map(_version, written), *map(_generated, generated)],
                           key=lambda item: str(item["created_at"]), reverse=True)
+        intent = context.metadata.get("report_intent")
         wanted = arguments.get("report_id")
         chosen = next((r for r in [*written, *generated] if r.get("id") == wanted), None) if wanted else None
         if wanted and chosen is None:
             raise ToolVisibleError(f"REPORT_NOT_FOUND: no version {wanted} in this run.")
         draft = store.manual.build_manual_report_draft(run_root)
-        latest = chosen or (written[0] if written else (generated[-1] if generated else None))
+        if intent:
+            from ..report_quality import JOURNAL_MIN_CJK_CHARACTERS, JOURNAL_MIN_LATIN_WORDS, JOURNAL_REQUIRED_SECTIONS
+            from .report_intent import selection
+            if wanted and wanted != intent.get("report_id"):
+                raise ToolVisibleError("REPORT_VERSION_MISMATCH: read the version selected by the person.")
+            latest, evidence = selection(intent, draft, written, generated)
+            return {"report_standard": intent["report_standard"], "required_sections": list(JOURNAL_REQUIRED_SECTIONS),
+                    "minimum_latin_words": JOURNAL_MIN_LATIN_WORDS, "minimum_cjk_characters": JOURNAL_MIN_CJK_CHARACTERS,
+                    "text_omitted": max(0, len(latest["text"]) - _MAX_TEXT) if latest else 0,
+                    "report_id": intent.get("report_id"), "text": (latest["text"][:_MAX_TEXT] if latest else ""),
+                    "facts": [_fact(f) for f in evidence["facts"]], "figures": evidence["figures"],
+                    "limitations": draft["limitations"]}
+        newest_id = versions[0]["report_id"] if versions else None
+        latest = chosen or next((r for r in [*written, *generated] if r["id"] == newest_id), None)
         text = latest["text"] if latest else draft["text"]
         facts = sorted(draft["facts"], key=lambda fact: fact.get("field") not in _MODEL_BINDING_FIELDS)
         return {"versions": versions, "evidence_changed": bool(written) and written[0]["source_fingerprint"] != draft["source_fingerprint"],
@@ -114,15 +136,23 @@ def report_save_tool(project_root, *, session_id: str) -> ToolDefinition:
             written = store.manual.list_manual_reports(run_root)
             # A revision keeps its parent's evidence; after the evidence changes, a new report starts.
             parent = next((r for r in written if r["source_fingerprint"] == draft["source_fingerprint"]), None)
+            evidence = parent or draft
+            intent = context.metadata.get("report_intent")
+            if intent:
+                from .report_intent import selection, validate_text
+                chosen, evidence = selection(intent, draft, written, store.list_ai_reports(run_root))
+                parent = chosen if chosen and "source_fingerprint" in chosen else None
+                validate_text(arguments["text"], evidence)
             saved = store.manual.save_manual_report(run_root, store.manual.ManualReportRequest(
                 id=f"mrpt_{uuid4().hex}", source_fingerprint=draft["source_fingerprint"], title=arguments["title"],
                 text=arguments["text"], parent_report_id=parent["id"] if parent else None,
-                fact_ids=[fact["id"] for fact in (parent or draft)["facts"]],
-                figure_ids=[figure["artifact_id"] for figure in (parent or draft)["figures"]]), author="agent")
+                fact_ids=[fact["id"] for fact in evidence["facts"]],
+                figure_ids=[figure["artifact_id"] for figure in evidence["figures"]]), author="agent")
         except WorkbenchAPIError as exc:
             raise ToolVisibleError(f"{exc.code}: {exc.message}") from exc
         record = saved["record"]
-        return {"saved": True, "report_id": record["id"], "revision_number": record["revision_number"],
+        return {"saved": True, **({"report_standard": "journal_full_v1", "source_report_id": intent.get("report_id")} if intent else {}),
+                "report_id": record["id"], "revision_number": record["revision_number"],
                 "note": "The person sees this version in Report review; earlier versions stay available."}
 
     return ToolDefinition(

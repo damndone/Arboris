@@ -349,6 +349,14 @@ class TurnLoopMixin:
             content = provider_failure_message(detect_language(getattr(self, "_user_text", None)), str(error))
         elif finish_reason == "error" and content.strip() and error not in {"aborted", "tool_runtime_unavailable"}:
             content = f"{content}\n\n{interrupted_reply_note(detect_language(getattr(self, '_user_text', None)))}"
+        report_intent = (tool_context or {}).get("report_intent")
+        if report_intent and finish_reason == "stop" and not tool_calls:
+            from ..report_intent import has_saved_version
+            if not has_saved_version(self.repository, self.session_id, command_id, report_intent):
+                finish_reason, error = "error", "report_version_unverified"
+                content = ("本次请求没有已通过校验的报告保存回执。"
+                           if detect_language(getattr(self, "_user_text", None)) == "zh"
+                           else "No validated journal report was saved for this request.")
         completion_result = None
         completion_failure = None
         from ..completion import claims_completion, publication, enforce_request_scope
