@@ -11,7 +11,7 @@ from typing import Mapping, Sequence
 import numpy as np
 import pandas as pd
 
-from . import bitmaps
+from . import bitmaps, spss
 from ..services.completion_products import sample_metadata
 from ..tabular_io import STATISTICAL_FORMATS, read_statistical_columns_with_labels, read_table
 from ..user_missing import code_mask, normalize_user_missing
@@ -50,8 +50,12 @@ class RegisteredColumns:
         return _readonly(positions), sample_metadata(positions, self.row_count)
 
 
-def _column(series, missing_codes, value_labels):
+def _column(series, missing_codes, value_labels, physical=None):
     valid = series.notna()
+    if missing_codes and physical is not None:
+        numeric_codes = [code for code in missing_codes if not isinstance(code, str)]
+        valid &= ~code_mask(physical, numeric_codes)
+        missing_codes = [code for code in missing_codes if isinstance(code, str)]
     if missing_codes:
         valid &= ~code_mask(series, missing_codes)
     dtype = series.dtype
@@ -95,13 +99,15 @@ def _validate_names(names):
         raise ValueError("expected distinct column names")
 
 
-def _from_frame(record, frame, names, labels):
+def _from_frame(record, frame, names, labels, physical=None):
     if not frame.columns.is_unique:
         raise ValueError("ambiguous source column names")
     labels = labels or {}
     missing = normalize_user_missing(labels.get("user_missing_values", {}))
     value_labels = labels.get("value_labels", {})
-    columns = {name: _column(frame[name], missing.get(name), value_labels.get(name, {})) for name in names}
+    physical = physical or {}
+    columns = {name: _column(frame[name], missing.get(name), value_labels.get(name, {}), physical.get(name))
+               for name in names}
     return RegisteredColumns(record["artifact_id"], record["sha256"], len(frame), MappingProxyType(columns))
 
 
@@ -147,7 +153,10 @@ def read_registered_columns(pinned, artifact_id: str, names: Sequence[str], *, l
     if suffix not in {".csv", ".parquet", ".pq", ".dta", ".sav", ".zsav"}:
         raise ValueError("unsupported registered source format")
     source = io.BytesIO(raw)
-    if suffix in STATISTICAL_FORMATS:
+    physical = None
+    if suffix in {".sav", ".zsav"}:
+        frame, labels, physical = spss.read_projection(source, list(names), labels)
+    elif suffix in STATISTICAL_FORMATS:
         frame, labels = read_statistical_columns_with_labels(
             source, STATISTICAL_FORMATS[suffix], list(names), labels=labels
         )
@@ -155,4 +164,4 @@ def read_registered_columns(pinned, artifact_id: str, names: Sequence[str], *, l
         frame = _read_parquet_projection(source, names)
     else:
         frame = read_table(source, suffix=suffix, usecols=list(names))
-    return _from_frame(record, frame, names, labels)
+    return _from_frame(record, frame, names, labels, physical)
