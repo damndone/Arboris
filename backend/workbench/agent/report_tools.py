@@ -70,7 +70,7 @@ def report_read_tool(project_root, *, session_id: str) -> ToolDefinition:
         generated = store.list_ai_reports(run_root)
         versions = sorted([*map(_version, written), *map(_generated, generated)],
                           key=lambda item: str(item["created_at"]), reverse=True)
-        intent = context.metadata.get("report_intent")
+        intent = getattr(context, "metadata", {}).get("report_intent")
         wanted = arguments.get("report_id")
         chosen = next((r for r in [*written, *generated] if r.get("id") == wanted), None) if wanted else None
         if wanted and chosen is None:
@@ -137,7 +137,7 @@ def report_save_tool(project_root, *, session_id: str) -> ToolDefinition:
             # A revision keeps its parent's evidence; after the evidence changes, a new report starts.
             parent = next((r for r in written if r["source_fingerprint"] == draft["source_fingerprint"]), None)
             evidence = parent or draft
-            intent = context.metadata.get("report_intent")
+            intent = getattr(context, "metadata", {}).get("report_intent")
             if intent:
                 from .report_intent import selection, validate_text
                 chosen, evidence = selection(intent, draft, written, store.list_ai_reports(run_root))

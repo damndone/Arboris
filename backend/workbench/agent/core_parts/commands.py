@@ -74,7 +74,7 @@ class CommandMixin:
             finally:
                 self._end()
 
-    async def resume(self, turn_id, *, tool_context=None):
+    async def resume(self, turn_id, *, tool_context=None, restore_tool_context=None):
         """Continue an existing command, preserving its identity and budget."""
         journal = self.turn_journal
         if journal is None:
@@ -83,6 +83,8 @@ class CommandMixin:
             if self.command_check is not None:
                 self.command_check()
             record = journal.store.get(turn_id)
+            if restore_tool_context is not None:
+                tool_context = restore_tool_context(record)
             self._begin(AgentRunBudget.from_value(record.budget), command_id=record.command_id)
             try:
                 state, exhausted, cancelled = journal.recover(self, turn_id, guard)

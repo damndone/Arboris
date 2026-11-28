@@ -179,11 +179,13 @@ async def continue_agent_turn(
     ))
 
 
-def _turn_report_intent(root, repository, session_id, metadata, body, *, continuation, resume_turn_id):
+def _turn_report_intent(root, repository, session_id, metadata, body, *, continuation, resume_turn_id=None, resume_record=None):
     from ..agent.session import EntryRef
-    from ..agent.turn_store import TurnStore
-    if resume_turn_id:
-        turn = TurnStore(root).get(resume_turn_id)
+    if resume_record is not None or resume_turn_id is not None:
+        from ..agent.turn_store import TurnStore
+        turn = resume_record if resume_record is not None else TurnStore(root).get(resume_turn_id)
+        if turn.session_id != session_id:
+            raise WorkbenchAPIError(status_code=409, code="REPORT_TURN_MISMATCH", message="The turn belongs to another session.")
         entry = repository.get_entry(EntryRef(session_id, turn.input_entry_id))
         if entry.entry_type != "turn_input" or entry.payload.get("command_id") != turn.command_id:
             raise WorkbenchAPIError(status_code=409, code="REPORT_TURN_MISMATCH", message="The turn input changed.")
@@ -236,8 +238,8 @@ async def _run_reserved_agent_turn(
         _tell_agent_finished_outcomes(root, session_id)
     from ..agent.startup_recovery import RecoveryProjectCatalog
     RecoveryProjectCatalog().remember(root)
-    report_intent = _turn_report_intent(root, repository, session_id, metadata, body,
-        continuation=continuation, resume_turn_id=resume_turn_id)
+    report_intent = None if resume_turn_id is not None else _turn_report_intent(
+        root, repository, session_id, metadata, body, continuation=continuation)
     config = _agent_llm_config()
     if not _agent_llm_configured(config):
         raise WorkbenchAPIError(
@@ -331,7 +333,11 @@ async def _run_reserved_agent_turn(
         with egress_project(root):
             budget = turn_budget(body.execution_mode)
             if resume_turn_id is not None:
-                await agent.resume(resume_turn_id, tool_context=tool_context)
+                def restore_tool_context(record):
+                    intent = _turn_report_intent(root, repository, session_id, metadata, body,
+                                                 continuation=False, resume_record=record)
+                    return {**(tool_context or {}), "report_intent": intent} if intent is not None else tool_context
+                await agent.resume(resume_turn_id, tool_context=tool_context, restore_tool_context=restore_tool_context)
             elif continuation:
                 repository.append(session_id, "custom_message", {
                     "message_type": "agent_continuation",
