@@ -5,6 +5,7 @@ import argparse
 import base64
 from contextlib import contextmanager
 import hashlib
+import re
 import json
 import math
 from pathlib import Path
@@ -39,8 +40,11 @@ def specimen(artifact, term):
     if not all(isinstance(value, (float, int)) and math.isfinite(value) for value in (estimate, se)):
         raise ValueError("selected term needs a finite estimate and standard error")
     inputs = (run / "run_inputs.json").read_bytes()
+    digest = json.loads(inputs)["upload"]["sha256"]
+    if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+        raise ValueError("input needs a registered SHA-256")
     return dict(project=str(run.parent.parent), run=run.name, model=model["model_id"], term=term,
-                estimate=estimate, se=se, input_sha256=json.loads(inputs)["upload"]["sha256"],
+                estimate=estimate, se=se, input_sha256=digest,
                 run_inputs_sha256=hashlib.sha256(inputs).hexdigest(), result_sha256=hashlib.sha256(content).hexdigest())
 
 
@@ -48,12 +52,26 @@ class Page:
     def __init__(self, socket):
         self.socket = socket
         self.sequence = 0
+        self.requests = {}
 
     def command(self, method, **parameters):
         self.sequence += 1
         self.socket.send(json.dumps(dict(id=self.sequence, method=method, params=parameters)))
         while True:
             message = json.loads(self.socket.recv(timeout=10))
+            event = message.get("method", "")
+            if event.startswith("Network."):
+                data = message["params"]
+                request_id = data.get("requestId")
+                if event == "Network.requestWillBeSent":
+                    url = data["request"]["url"]
+                    if urlsplit(url).path.startswith("/api/runs/"):
+                        self.requests[request_id] = dict(url=url, start=data["timestamp"])
+                elif request_id in self.requests:
+                    if event == "Network.responseReceived":
+                        self.requests[request_id]["status"] = data["response"]["status"]
+                    elif event == "Network.loadingFinished":
+                        self.requests[request_id]["end"] = data["timestamp"]
             if message.get("id") == self.sequence:
                 if "error" in message:
                     raise RuntimeError(message["error"])
@@ -115,6 +133,8 @@ def measure(binary, folder, url, spec):
     with browser(binary, folder) as page:
         page.command("Emulation.setDeviceMetricsOverride", width=1440, height=1000, deviceScaleFactor=1, mobile=False)
         version = page.command("Browser.getVersion")["product"]
+        page.command("Network.enable")
+        page.command("Performance.enable")
         page.command("Page.navigate", url=url)
         until = time.monotonic() + 40
         while not page.evaluate("""document.querySelector('[data-testid="workspace-view-home"]')?.getAttribute('aria-selected') === 'true' &&
@@ -137,11 +157,14 @@ def measure(binary, folder, url, spec):
             time.sleep(.05)
         else:
             raise RuntimeError(f"coefficient and SE did not become readable; last state {state}")
-        resources = page.evaluate("""performance.getEntriesByType('resource').map(r => ({
-            url: r.name, start: r.startTime, end: r.responseEnd, status: r.responseStatus
-        }))""")
+        metrics = page.command("Performance.getMetrics")["metrics"]
+        navigation = next(m["value"] for m in metrics if m["name"] == "NavigationStart")
+        requests = [dict(url=row["url"], status=row["status"], start=(row["start"]-navigation)*1000,
+                         end=(row["end"]-navigation)*1000) for row in page.requests.values()
+                    if "end" in row and "status" in row]
+        record(folder/"run-requests.json", requests)
         receipts = {}
-        for row in resources:
+        for row in requests:
             parsed = urlsplit(row["url"])
             if (parse_qs(parsed.query).get("project_root") == [spec["project"]] and row["start"] >= state["start"]
                     and row["end"] <= state["ready"]["time"] and row["status"] == 200):
@@ -174,7 +197,9 @@ def main():
     spec = specimen(args.model_result, args.term)
     slug = base64.urlsafe_b64encode(spec["project"].encode()).decode().rstrip("=")
     url = args.origin.rstrip("/") + f"/p/{slug}/graph?" + urlencode(dict(run=spec["run"], view="home"))
+    hashes = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in [Path(__file__), OBSERVER]}
     record(args.out/"input.json", dict(spec=spec, url=url, viewport=[1440,1000], samples=args.samples,
+           driver_files_sha256=hashes,
            driver_commit=subprocess.check_output(["git","rev-parse","HEAD"], cwd=ROOT, text=True).strip()))
     for number in range(1, args.samples+1):
         require_space(args.out)
