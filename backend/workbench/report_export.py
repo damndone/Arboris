@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import html
 import io
+import json
 import mimetypes
 import re
 import zipfile
@@ -411,7 +412,7 @@ def _docx_paragraph_with_inline(
     return f"<w:p>{ppr}{''.join(runs)}</w:p>"
 
 
-def render_report_docx(markdown: str, assets: dict[str, dict[str, Any]]) -> bytes:
+def render_report_docx(markdown: str, assets: dict[str, dict[str, Any]], *, evidence_json: str = "") -> bytes:
     rels: list[str] = []
     media: list[tuple[str, bytes]] = []
     body: list[str] = []
@@ -495,11 +496,16 @@ def render_report_docx(markdown: str, assets: dict[str, dict[str, Any]]) -> byte
                       f'<w:pPr><w:keepNext/><w:spacing w:before="240" w:after="100"/><w:outlineLvl w:val="{level-1}"/></w:pPr>'
                       f'<w:rPr><w:b/><w:sz w:val="{size}"/></w:rPr></w:style>')
     styles.append("</w:styles>")
+    if evidence_json:
+        rels.append('<Relationship Id="rIdEvidence" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml" Target="../customXml/item1.xml"/>')
     document_rels = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + "".join(rels) + "</Relationships>"
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("[Content_Types].xml", content_types)
         archive.writestr("_rels/.rels", root_rels)
+        if evidence_json:
+            archive.writestr("customXml/item1.xml", '<evidence xmlns="urn:workbench:report:evidence-index:v1">' +
+                             xml_escape(evidence_json) + '</evidence>')
         archive.writestr("word/styles.xml", "".join(styles))
         archive.writestr("word/document.xml", document)
         archive.writestr("word/_rels/document.xml.rels", document_rels)
@@ -516,18 +522,20 @@ def export_report(
     figures: list[dict[str, Any]],
     format: str,
     appendix: str = "",
+    evidence_index: dict | None = None,
 ) -> tuple[bytes, str, str]:
     if format not in {"html", "docx", "tex", "pdf-print"}:
         raise ReportExportError(f"Unsupported report export format: {format}")
     # Keep stable citation identities in the export, while using the same
     # short reference everywhere a fact appears in the reading text.
-    references = {}
+    evidence_json = json.dumps(evidence_index, separators=(",", ":"), allow_nan=False) if evidence_index is not None else ""
+    references = {fact["id"]: int(number) for number, fact in evidence_index["facts"].items()} if evidence_index is not None else {}
     def reference(match):
         identity = match[1]
         number = references.setdefault(identity, len(references) + 1)
         return f"[{number}]"
     markdown = CITATION_MARKER.sub(reference, markdown)
-    if references:
+    if references and evidence_index is None:
         index = "## Citation identifiers\n\n" + "\n".join(
             f"- [{number}] {identity}" for identity, number in references.items()
         )
@@ -537,13 +545,19 @@ def export_report(
         markdown += "\n\n## Supporting material and provenance\n\n" + appendix
     if format in {"html", "pdf-print"}:
         filename = "report-print.html" if format == "pdf-print" else "report.html"
-        return render_report_html(markdown, assets, appendix=appendix if format == "html" else "").encode("utf-8"), "text/html", filename
+        page = render_report_html(markdown, assets, appendix=appendix if format == "html" else "")
+        if evidence_json:
+            meta = f'<meta name="workbench-evidence-index" content="{html.escape(evidence_json, quote=True)}">'
+            page = page.replace("</head>", meta + "</head>", 1)
+        return page.encode("utf-8"), "text/html", filename
     if format == "docx":
-        return render_report_docx(markdown, assets), "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "report.docx"
+        return render_report_docx(markdown, assets, evidence_json=evidence_json), "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "report.docx"
     tex = render_report_tex(markdown, assets)
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("report.tex", tex)
+        if evidence_json:
+            archive.writestr("evidence-index.json", evidence_json)
         for asset in assets.values():
             archive.writestr(f"figures/{asset['artifact_id']}.{asset['extension']}", asset["data"])
     return output.getvalue(), "application/zip", "report.tex.zip"

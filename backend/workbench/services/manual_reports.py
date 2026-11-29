@@ -28,7 +28,7 @@ from ..artifacts import read_json, register_artifact, sha256_file, write_json
 from ..graph_store import GraphStore, graph_to_json
 from ..lineage.headset import forest_node_key
 from ..predictive_research.schema import default_v1_prediction_registry
-from .manual_report_text import agent_sample_size_error, model_sample_size_bases, render_values, resolved_ids
+from .manual_report_text import agent_sample_size_error, format_fact_value, model_sample_size_bases, render_values, resolved_ids
 from ..report_contract import validate_report_packet, validate_report_response
 from ..report_research import research_draft
 from ..report_export import export_report
@@ -497,6 +497,31 @@ def _register_report(run_root: Path, path: Path, report_id: str) -> None:
         raise _error("MANUAL_REPORT_CONFLICT", "Stored report registration differs from the immutable revision.", 409)
 
 
+def _evidence_description(fact: dict) -> str:
+    field = fact["field"]
+    parts = field.split("/")
+    labels = {"estimate": "Estimate", "std_error": "Standard error", "ci_lower": "CI lower bound",
+              "ci_upper": "CI upper bound", "p_value": "p-value", "nobs": "Sample size",
+              "r_squared": "R²", "adjusted_r_squared": "Adjusted R²", "model_type": "Estimator"}
+    label = labels.get(parts[-1], parts[-1].replace("_", " ").capitalize())
+    if parts[0] == "coefficient" and len(parts) >= 3:
+        label = f"{'/'.join(parts[1:-1])} · {label}"
+    ref = fact["source"]["result_ref"]
+    if ref.startswith("model_results:"):
+        source = "Fitted model " + ref.removeprefix("model_results:")
+    else:
+        source = {"graph.json": "Analysis graph", "diagnostic_summary.json": "Run diagnostics",
+                  "family_evidence": "Model-family evidence",
+                  "statistical_tests/evidence.json": "Registered statistical test"}.get(ref, "Registered workflow result")
+    value = format_fact_value(fact)
+    if parts[-1] in {"p_value", "p_value_corrected"} and type(fact["value"]) is float and 0 < fact["value"] < .001:
+        value = f"{fact['value']:.4g}"
+    # Technical values can themselves be fingerprints. Their exact strings
+    # remain in the machine-readable mapping alongside the complete field path.
+    desc = f"{label}: {value} ({source})"
+    return re.sub(r"(?i)(?:sha256:|f_)?[a-f0-9]{64}", "registered identifier", " ".join(desc.split()))
+
+
 @export_boundary("report.export", run_root=True)
 def export_manual_report(run_root: Path, report_id: str, format: str) -> tuple[bytes, str, str]:
     entries = _read_artifacts_index(run_root).get("artifacts", [])
@@ -511,8 +536,15 @@ def export_manual_report(run_root: Path, report_id: str, format: str) -> tuple[b
     # The appendix lists the facts the text shows, with their exact stored
     # values and sources; the rest of the selected evidence is counted.
     shown_ids, _unknown = resolved_ids(record["text"], by_id)
-    cited = list(dict.fromkeys(shown_ids + [m.group(1) for m in re.finditer(r"\[\[c:([^\]]+)\]\]", record["text"])]))
+    citation_ids = re.findall(r"\[\[c:([^\]]+)\]\]", record["text"])
+    cited = list(dict.fromkeys([*citation_ids, *shown_ids]))
     shown = [by_id[fact_id] for fact_id in cited if fact_id in by_id]
+    evidence_index = {"schema_version": "workbench.report.evidence-index/v1",
+                      "report_id": record["id"], "run_id": record["run_id"],
+                      "source_fingerprint": record["source_fingerprint"],
+                      "facts": {str(i): fact for i, fact in enumerate(shown, start=1)},
+                      # Preserve the exact source keys that older HTML exports exposed.
+                      "source_keys": [f"{f['source']['result_ref']}; {f['id']}" for f in shown]}
     remaining = [f for f in record["figures"] if f"[[fig:{f['artifact_id']}]]" not in body]
     # A large diagnostic gallery belongs with the supporting material.
     primary = remaining if len(remaining) <= 2 else [f for f in remaining if f["artifact_id"] == "coef_plot"]
@@ -520,7 +552,7 @@ def export_manual_report(run_root: Path, report_id: str, format: str) -> tuple[b
         markdown += "\n\n## Figures\n\n" + "\n\n".join(f"[[fig:{f['artifact_id']}]]" for f in primary)
     appendix = "## Evidence behind the numbers\n\n"
     appendix += "\n".join(
-        f"- {fact['label']}: {fact['value']!r} ({fact['source']['result_ref']}; {fact['id']})" for fact in shown
+        f"- [{number}] {_evidence_description(fact)}" for number, fact in evidence_index["facts"].items()
     ) or "- The text shows no computed values."
     if len(record["facts"]) > len(shown):
         appendix += f"\n\n{len(record['facts']) - len(shown)} further computed facts were selected as evidence and are kept with this revision."
@@ -550,4 +582,5 @@ def export_manual_report(run_root: Path, report_id: str, format: str) -> tuple[b
             pinned.append({"artifact_id": figure["artifact_id"], "artifact_type": "figure", "path": target.name})
         write_json(export_root / "artifacts_index.json", {"artifacts": pinned})
         figures = [dict(figure, source_run_id=record["run_id"]) for figure in record["figures"]]
-        return export_report(export_root, markdown=markdown, figures=figures, format=format, appendix=appendix)
+        return export_report(export_root, markdown=markdown, figures=figures, format=format, appendix=appendix,
+                             evidence_index=evidence_index)

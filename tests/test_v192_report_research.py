@@ -227,3 +227,46 @@ def test_logit_default_reports_use_log_odds_and_nested_results_headings(report_c
     assert "log-odds" in page.split('<section id="abstract">',1)[1].split("</section>",1)[0]
     interpretation = vm["coefficient_interpretations"][0]["text"]
     assert "log-odds" in interpretation and "average change" not in interpretation
+
+
+def test_manual_evidence_index_is_lossless_but_ids_are_outside_reader_text(report_case):
+    import json
+    from html.parser import HTMLParser
+
+    snap = draft(report_case)
+    by_field = {fact["field"]:fact for fact in snap["facts"]}
+    effect = by_field["coefficient/x/estimate"]
+    p_value = by_field["coefficient/x/p_value"]
+    body = f"Effect [[v:{effect['id']}]]. Evidence [[c:{p_value['id']}]] and [[c:{effect['id']}]]."
+    saved = post(report_case, request_for(snap, text=body))
+    assert saved.status_code == 200
+    client, project, run, _ = report_case
+    route = f"/runs/{run.run_id}/manual-reports/mrpt_first/export"
+    def export(fmt):
+        response = client.get(route, params={"format":fmt,"project_root":str(project.root)})
+        assert response.status_code == 200
+        return response
+    class ReadPage(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.visible = []
+            self.index = None
+        def handle_data(self, value):
+            self.visible.append(value)
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            if tag == "meta" and attrs.get("name") == "workbench-evidence-index":
+                self.index = json.loads(attrs["content"])
+    page = ReadPage()
+    page.feed(export("html").text)
+    with zipfile.ZipFile(io.BytesIO(export("docx").content)) as archive:
+        document = ElementTree.fromstring(archive.read("word/document.xml"))
+        part = ElementTree.fromstring(archive.read("customXml/item1.xml"))
+        assert json.loads(part.text) == page.index
+        assert b"../customXml/item1.xml" in archive.read("word/_rels/document.xml.rels")
+    assert page.index["facts"] == {"1":p_value,"2":effect}
+    assert page.index["source_fingerprint"] == snap["source_fingerprint"]
+    for text in [" ".join(page.visible), "".join(document.itertext())]:
+        assert "Evidence [1] and [2]" in text
+        assert "Fitted model" in text and "Estimate" in text and "Evidence behind the numbers" in text
+        assert effect["id"] not in text and p_value["id"] not in text
