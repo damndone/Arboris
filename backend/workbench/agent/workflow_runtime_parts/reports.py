@@ -131,6 +131,7 @@ def _execute_workflow_report(
     }
     if selected:
         view_model['regression_table'] = regression_table
+        view_model['observed_probability_changes'] = selected['observed_probability_changes']
         view_model['facts'].extend([
             'Selected existing results are source-verified; identification, inference validity and report completeness are not certified by provenance.',
             'Coefficients retain the native model scale; Cox coefficients are log hazard coefficients, not hazard ratios.',

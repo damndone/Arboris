@@ -41,6 +41,42 @@ def validate_plan_report_sources(root, target, ordered_steps):
             read_review_receipts(root, target, review)
 
 
+_PROBABILITY_CHANGE_FIELDS = (
+    "schema_version", "operation", "model_run_id", "model_id", "model_type", "nobs",
+    "outcome", "outcome_label", "variable", "variable_label", "delta", "increment",
+    "scale", "estimate", "std_error", "covariance_estimator", "at",
+)
+
+
+def _selected_probability_change(products, ref, artifact, source, models):
+    from .completion_probability import _completed_contrast
+
+    wrapper = artifact.payload
+    owner, change = wrapper.get("source"), wrapper["result"]
+    if (wrapper.get("schema_version") != "workbench.workflow.post-estimation/v1"
+            or not isinstance(owner, dict) or artifact.inputs != (owner.get("artifact_id"),)
+            or change.get("schema_version") != "workbench.postestimation.result/v1"
+            or not all(isinstance(change.get(k), str) and change[k] for k in ("model_run_id", "model_id"))
+            or owner.get("model_run_id") != change["model_run_id"] or owner.get("model_artifact_id") != change["model_id"]):
+        raise WorkflowExecutionError("The selected discrete change lacks its recorded model or source binding.")
+    key = (change["model_run_id"], change["model_id"])
+    if models and key not in models:
+        return None
+    model = models.get(key)
+    if not models:
+        # A report can select the contrast alone. Verify its named fit through
+        # the same bounded product cache used for explicitly selected models.
+        model_ref = {"run_id": key[0], "artifact_id": key[1]}
+        model = products.model(model_ref, products.load(model_ref))
+        if not any(a.sha256 == source.sha256 for a in products.ancestors(model_ref)):
+            model = None
+    if (not model or model.get("model_type") != "logit" or model.get("model_id") != key[1]
+            or not _completed_contrast(products, ref, artifact, owner, change, {"sha256": source.sha256}, model)):
+        raise WorkflowExecutionError("The selected probability change differs from its fitted model or completed result receipt.")
+    return {**{k: change[k] for k in _PROBABILITY_CHANGE_FIELDS if type(change.get(k)) in (str, int, float)},
+            "source_run_id": ref["run_id"], "source_artifact_id": ref["artifact_id"]}
+
+
 def collect_report_sources(root, target, refs):
     products = _Products(root)
     source = products.load(target)
@@ -48,6 +84,8 @@ def collect_report_sources(root, target, refs):
         raise WorkflowExecutionError('Report source is unavailable or changed.')
     result = {'references': [], 'models': [], 'diagnostic_rows': [], 'omitted_diagnostic_fields': 0}
     evidence = []
+    selected_models = {}
+    changes = []
 
     def scalars(value, path='', depth=0):
         if isinstance(value, dict) and depth < 7:
@@ -73,6 +111,7 @@ def collect_report_sources(root, target, refs):
             model = products.model(ref, artifact)
             if model is None:
                 raise WorkflowExecutionError('A primary/sensitivity report reference is not a verified fitted model.')
+            selected_models[(ref['run_id'], ref['artifact_id'])] = model
             result['models'].append((f"{ref['run_id']}:{ref['artifact_id']}", {
                 **model, 'model_label': f"{ref['role']} — {model['model_type']} ({ref['run_id']})"}))
         else:
@@ -84,8 +123,20 @@ def collect_report_sources(root, target, refs):
                 raise WorkflowExecutionError('A diagnostic report reference is not registered diagnostic evidence.')
             payload = artifact.payload or {}
             values = payload.get('diagnostics', payload.get('result', payload))
+            if (artifact.artifact_type == "post_estimation" and isinstance(payload.get("result"), dict)
+                    and payload["result"].get("operation") == "discrete_change"):
+                changes.append((ref, artifact))
+                # The registered contrast has a dedicated bounded projection.
+                # Do not flatten arbitrary extra fields from its result into report prose.
+                values = {k: v for k, v in payload["result"].items()
+                          if k in _PROBABILITY_CHANGE_FIELDS and type(v) in (str, int, float)}
             evidence.append([{**identity, 'field': field, 'value': value if not isinstance(value, str) else value[:2000]}
                              for field, value in scalars(values)])
+    result['observed_probability_changes'] = []
+    for ref, artifact in changes:
+        change = _selected_probability_change(products, ref, artifact, source, selected_models)
+        if change is not None:
+            result['observed_probability_changes'].append(change)
     shares = _shares([len(rows) for rows in evidence], MAX_EVIDENCE_ROWS)
     for rows, share in zip(evidence, shares):
         result['diagnostic_rows'].extend(rows[:share])
