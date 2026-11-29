@@ -48,7 +48,8 @@ def compact_protocol(content):
 # Keep the argument structure for common control calls. Other callable entries
 # publish their top-level signature; inspect_request_details supplies every
 # registered nested constraint on demand without moving execution authority.
-_CONTROL = {"run_operation", "update_plan", "inspect_operation_contract", "calculate", "inspect_analysis_completion"}
+_CONTROL = {"run_operation", "update_plan", "inspect_operation_contract", "calculate", "inspect_analysis_completion",
+            "show_dataset_rows"}
 
 
 def request_tools(tools, expanded):
@@ -114,6 +115,60 @@ def _evidence_preview(output, depth=0):
     return preview
 
 
+def _selected(mapping, keys):
+    return {key: mapping[key] for key in keys if isinstance(key, str) and key in mapping}
+
+
+def _inspection_preview(output):
+    preview = _evidence_preview(output)
+    result = output.get("result_summary")
+    if isinstance(result, dict):
+        view = _selected(result, ("model_identity", "run_status", "trust_label"))
+        checks = [item for item in result["checks"] if isinstance(item, dict)
+                  and item.get("status") not in ("holds", "not_applicable")] if isinstance(result.get("checks"), list) else []
+        if checks:
+            view["checks"] = checks
+        if view and len(_json(view).encode()) <= 4096:
+            preview["result_summary"] = view
+
+    contract = output.get("contract")
+    if not isinstance(contract, dict):
+        return preview
+    view = _selected(contract, ("op_type", "schema_id", "family_switch_guidance", "family_switch_requirements"))
+    requirements = view.pop("family_switch_requirements", None)
+    if isinstance(requirements, dict) and len(requirements) <= 64:
+        # Many supported families share an identical rule. Group them without
+        # discarding either the family or its required and non-writable fields.
+        groups = {}
+        for family, rule in requirements.items():
+            if isinstance(rule, dict):
+                group = groups.setdefault(_json(rule), {"families": [], "requirements": rule})
+                group["families"].append(family)
+        view["family_switch_rules"] = list(groups.values())
+    vocabulary = contract.get("step_vocabulary")
+    if isinstance(vocabulary, dict):
+        selected = _selected(vocabulary, ("unknown_step_operation_ids",))
+        steps = vocabulary.get("step_operations")
+        if isinstance(steps, dict) and len(steps) <= 12:
+            selected["step_operations"] = {}
+            for operation, spec in steps.items():
+                if isinstance(spec, dict):
+                    step = _selected(spec, ("required", "optional", "field_enums"))
+                    fields = spec.get("fields")
+                    if isinstance(fields, dict):
+                        # Keep complete definitions for small contracts and the required
+                        # fields of larger ones. The reference still opens the exact spec.
+                        step["fields"] = fields if len(_json(fields).encode()) <= 1024 else _selected(
+                            fields, step["required"] if isinstance(step.get("required"), list) else ())
+                    selected["step_operations"][operation] = step
+        if selected:
+            view["step_vocabulary"] = selected
+    if view and len(_json(view).encode()) <= 4096:
+        preview["contract"] = view
+        preview.update(_selected(output, ("context_version", "owner_resolution")))
+    return preview
+
+
 def summarize_guarded(message, reference):
     """Only summarize guarded successes. Withheld notices and corrective feedback stay verbatim."""
     content = message.get("content")
@@ -137,8 +192,9 @@ def summarize_guarded(message, reference):
                 or output.get("recovery") or output.get("status") in {
                     "failed", "partial", "refused", "denied", "needs_target_decision"}):
             return message
-        summary.update(ok=True, error=None, output=_evidence_preview(output),
-                       available_fields=list(output)[:36])
+        preview = _inspection_preview(output)
+        summary.update(ok=True, error=None, output=preview,
+                       available_fields=[key for key in output if key not in preview][:36])
     else:
         return message
     compact = _json(summary)

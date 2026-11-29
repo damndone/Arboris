@@ -44,6 +44,8 @@ def correction_evidence(messages, *, project, config, can_read):
 
 
 def _design(facts):
+    from ..checks.context import families_serving, served_outcome_types
+
     model = facts.get("model", {})
     panel = facts.get("panel", {})
     columns = {item["name"]: item for item in facts["dataset"]["columns"]}
@@ -52,6 +54,11 @@ def _design(facts):
     if outcome.get("detected_type") and outcome.get("name") == model.get("outcome"):
         design["outcome_column"] = outcome["name"]
         design["outcome_type"] = outcome["detected_type"]
+        served = served_outcome_types(model.get("model_type", ""), model.get("model_id", ""))
+        if served is not None:
+            design["seed_family_serves_outcome"] = outcome["detected_type"] in served
+            if not design["seed_family_serves_outcome"]:
+                design["families_serving_outcome_type"] = list(families_serving(outcome["detected_type"]))
     group = model.get("cluster_col") or panel.get("entity_col")
     if group in columns:
         design["cluster_col"] = group
@@ -80,6 +87,12 @@ def project_guarded_prefetch(message):
         return message
     if design:
         facts["design"] = design
+        if design.get("seed_family_serves_outcome") is False:
+            packet["guidance"] = (packet.get("guidance", "") +
+                " The seed family does not serve its recorded outcome type. For a new estimate, if the "
+                "requested roles match, draft a plan using a registered family that serves the outcome. "
+                "Use operation IDs for plan steps; tools for reading and arithmetic are separate. "
+                "Clarify missing roles or units before interpreting the estimate.")
     advice = advise_design(facts)
     facts["design_advice"] = {key: advice[key] for key in ("candidates", "needs_confirmation")}
     return {**message, "content": json.dumps(packet, ensure_ascii=False, separators=(",", ":"), sort_keys=True)}
