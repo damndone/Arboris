@@ -25,6 +25,7 @@ from ..agent.postestimation_steps import _resolve_model_binding
 from ..config import load_config, parse_config
 from ..contracts.model.inference_kernel import kernel_relative_path, validate_inference_kernel
 from ..contracts.model.result_envelope_registry import declaration_for
+from ..contracts.model.result_versions import POISSON_HC0_POLICY, ResultVersionError, ResultVersions, VERSIONS_KEY
 from ..contracts.model.script_inputs import SCRIPT_INPUT_OPTION_BINDINGS
 from ..contracts.model.script_results import SCRIPT_RESULT_LAYOUTS, DEFAULT_SCRIPT_RESULT_LAYOUT
 from ..data_operation_registry import get_data_operation
@@ -317,7 +318,7 @@ def _post_values(payload):
     return values
 
 
-def _export_covariance(executed, packet, form, kernel, layout, *, request_summary=None):
+def _export_covariance(executed, packet, form, kernel, layout, *, request_summary=None, version_receipt=None):
     from ..contracts.model.execution_profile import family_takes_covariance
 
     summary = request_summary or {}
@@ -338,6 +339,22 @@ def _export_covariance(executed, packet, form, kernel, layout, *, request_summar
     if transport_default_only:
         executed = {**executed, "covariance": None}
     covariance = executed.get("covariance") or packet.get('covariance') or form.get('covariance') or None
+    if kernel.get("model_type") == "poisson" and (
+            kernel.get("covariance_estimator") == "HC0" or packet.get("covariance_estimator") == "HC0"
+            or isinstance(version_receipt, Mapping) and version_receipt.get("inference_policy_version") == POISSON_HC0_POLICY):
+        try:
+            selection = ResultVersions.for_result(version_receipt, packet)
+        except ResultVersionError as exc:
+            refuse(str(exc))
+        if (form.get("covariance") != "robust" or covariance != "robust"
+                or packet.get("covariance") not in (None, "robust")
+                or kernel.get("covariance_estimator") != "HC0"
+                or kernel.get("vcov_scope") != "full" or kernel.get("reference_distribution") != "z"
+                or kernel.get("weights") != "none" or packet.get("survey_design")
+                or selection.policy != POISSON_HC0_POLICY
+                or packet.get(VERSIONS_KEY) != version_receipt):
+            refuse("Poisson HC0 requires matching execution, version and inference-kernel evidence")
+        return "HC0"
     if covariance is None:
         if kernel["covariance_estimator"] in {"nonrobust", "unadjusted"}:
             covariance = "unadjusted"
@@ -715,7 +732,8 @@ class _Builder:
                 refuse('Model standard error and inference kernel disagree')
         evidence = packet.get('covariance_evidence') or {}
         covariance = _export_covariance(executed, packet, form, kernel, layout,
-            request_summary=inputs.get("contract_summary"))
+            request_summary=inputs.get("contract_summary"),
+            version_receipt=inputs.get(VERSIONS_KEY, {}).get(model_id))
         cluster = options.get('cluster') or executed.get('entity_col') or form.get('entity_col') or None
         if covariance == 'clustered' and evidence:
             if (evidence.get('cluster_variable') != cluster or evidence.get('cluster_count') != kernel['n_clusters']

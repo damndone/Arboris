@@ -323,7 +323,7 @@ def build_report_view_model(
         for model in regression_table["models"]:
             model_id = model["id"]
             if model_id in receipts:
-                versions[model_id] = ResultVersions.from_dict(receipts[model_id]).as_dict()
+                versions[model_id] = ResultVersions.from_dict(receipts[model_id], model_id=model_id).as_dict()
 
     return {
         "title": summary.get("model_identity", {}).get("model_label", "Econometrics Report"),

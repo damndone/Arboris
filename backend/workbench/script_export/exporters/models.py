@@ -238,7 +238,30 @@ def generalized(step,ctx,*,python_call,r_family,stata_command,glm=False,inverse_
 
 def logit(step,ctx):return generalized(step,ctx,python_call='logit',r_family='binomial(link="logit")',stata_command='logit',inverse_link='logit')
 def probit(step,ctx):return generalized(step,ctx,python_call='probit',r_family='binomial(link="probit")',stata_command='probit',inverse_link='probit')
-def poisson(step,ctx):return generalized(step,ctx,python_call='poisson',r_family='poisson(link="log")',stata_command='poisson')
+def poisson(step, ctx):
+    if step.parameters.get("covariance") != "HC0":
+        return generalized(step,ctx,python_call='poisson',r_family='poisson(link="log")',stata_command='poisson')
+    ctx.distributions[step.step_id] = "z"
+    p, data, result, lines = prepare(step, ctx)
+    equation = formula(p, ctx.language)
+    if ctx.language == "python":
+        lines += [f'wb_fit = smf.poisson({equation!r}, data={data}).fit(disp=False, tol=1e-12, cov_type="HC0", use_t=False)',
+                  f'{result} = wb_model(wb_fit, distribution="z", link="log")']
+    elif ctx.language == "r":
+        lines += [f'wb_fit <- glm({equation}, data={data}, family=poisson(), control=glm.control(epsilon=1e-14, maxit=100))',
+                  'wb_X <- model.matrix(wb_fit)', 'wb_mu <- fitted(wb_fit)',
+                  'wb_bread <- solve(crossprod(wb_X, wb_mu * wb_X))',
+                  'wb_scores <- wb_X * residuals(wb_fit, type="response")',
+                  'wb_cov <- wb_bread %*% crossprod(wb_scores) %*% wb_bread',
+                  f'{result} <- wb_model(wb_fit, wb_cov, aliases=wb_aliases)']
+    else:
+        lines += [f'poisson {equation}, vce(robust) tolerance(1e-14) ltolerance(1e-15) nrtolerance(1e-15)',
+                  '* Stata Poisson vce(robust) uses N/(N-1). Remove that factor for unit-scale HC0.',
+                  'matrix wb_cov = e(V)*((e(N)-1)/e(N))', 'matrix wb_beta = e(b)',
+                  'wb_repost wb_beta wb_cov']
+    return lines + model_checks(step, ctx, p, result)
+
+
 def negative_binomial(step,ctx):
     """Estimated-dispersion NB2 (dispersion mean) or NB1 (dispersion constant), observed information."""
     options=step.parameters.get('model_options',{})
