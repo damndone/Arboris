@@ -15,6 +15,7 @@ class WithinProjection:
     within: pd.DataFrame
     row_positions: np.ndarray
     sweeps: tuple[int, ...]
+    absorbed_columns: tuple[str, ...]
 
 
 def project_two_way_frame(data, *, columns, entity, time, max_sweeps=2000):
@@ -55,17 +56,42 @@ def project_two_way_frame(data, *, columns, entity, time, max_sweeps=2000):
 
     unit_codes, units = groups(entity)
     time_codes, periods = groups(time)
-    steps = np.empty(len(columns), dtype=np.uintp)
     codes = ctypes.POINTER(ctypes.c_size_t)
-    status = library().arboris_estimation_two_way_within(
-        n, len(columns), units, periods, limit, unit_codes.ctypes.data_as(codes),
-        time_codes.ctypes.data_as(codes), matrix.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        steps.ctypes.data_as(codes))
-    if status == 1:
-        raise ValueError("invalid dimensions, group codes, or nonfinite projection input")
-    if status == 4:
-        raise ArithmeticError("two-way within projection did not converge")
-    if status:
-        raise ArithmeticError("nonfinite within projection")
+    double = ctypes.POINTER(ctypes.c_double)
+    groups_ptr = (unit_codes.ctypes.data_as(codes), time_codes.ctypes.data_as(codes))
+    lib = library()
+
+    def project(values):
+        k = len(values)
+        steps = np.empty(k, dtype=np.uintp)
+        flags = np.empty(k, dtype=np.uint8)
+        status = lib.arboris_estimation_two_way_within(
+            n, k, units, periods, limit, *groups_ptr, values.ctypes.data_as(double),
+            steps.ctypes.data_as(codes), flags.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)))
+        if status == 1:
+            raise ValueError("invalid dimensions, group codes, or nonfinite projection input")
+        if status == 4:
+            raise ArithmeticError("two-way within projection did not converge")
+        if status:
+            raise ArithmeticError("nonfinite within projection")
+        return steps, flags
+
+    steps, flags = project(matrix)
+    for j in np.flatnonzero(flags == 1):
+        # Reuse the private column buffer so a failed cycle check or projection
+        # cannot overwrite the input frame or expose a partial result.
+        matrix[j] = data[columns[j]].iloc[take].to_numpy(dtype=np.float64)
+        status = lib.arboris_estimation_within_cycles(
+            n, units, periods, *groups_ptr, matrix[j].ctypes.data_as(double))
+        if status == 0:
+            flags[j] = 2
+        elif status == 5:
+            extra, residual_flags = project(matrix[j:j + 1])
+            if residual_flags[0]:
+                raise ArithmeticError(f"uncertain numerical rank for fixed-effect cycle contrasts of {columns[j]}")
+            steps[j] += extra[0]
+        else:
+            raise ArithmeticError(f"uncertain numerical rank after absorbing fixed effects for {columns[j]}")
     result = pd.DataFrame(matrix.T, columns=columns, index=data.index[take], copy=False)
-    return WithinProjection(result, positions, tuple(map(int, steps)))
+    absorbed = tuple(name for name, flag in zip(columns, flags) if flag == 2)
+    return WithinProjection(result, positions, tuple(map(int, steps)), absorbed)

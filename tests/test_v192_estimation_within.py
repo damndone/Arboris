@@ -60,3 +60,49 @@ def test_large_common_level_does_not_relax_convergence():
     frame["large"] = 1e15 + frame["small"]
     projection = project_two_way_frame(frame, columns=["small", "large"], entity="firm", time="year")
     np.testing.assert_allclose(projection.within["small"], projection.within["large"], rtol=0, atol=1e-10)
+
+
+@pytest.mark.parametrize("unit_scale", [1., 2.**-65, 2.**65])
+def test_two_way_alias_and_identifiable_cycle_at_different_units(unit_scale):
+    from workbench.estimation_v2.within import project_two_way_frame
+
+    rows = [(0, 0), (0, 1), (0, 3), (1, 0), (1, 2), (1, 3), (1, 4),
+            (2, 1), (2, 2), (2, 4), (3, 0), (3, 3), (3, 4)]
+    frame = pd.DataFrame(rows, columns=["g", "t"])
+    frame["y"] = np.arange(len(frame)) ** 2 % 13
+    frame["x"] = (7 * frame.g + 3 * frame.t) * unit_scale
+    # One observed cycle departs from exact additivity by a few binary64 ulps.
+    frame["pulse"] = np.zeros(len(frame))
+    frame.loc[6, "pulse"] = unit_scale * 2.**-46
+    frame["near"] = frame.x + frame.pulse
+    output = project_two_way_frame(frame, columns=["x", "y", "near", "pulse"], entity="g", time="t")
+    assert output.absorbed_columns == ("x",)
+    np.testing.assert_array_equal(output.within.x, np.zeros(len(frame)))
+    with pytest.raises(ValueError, match="rank deficient"):
+        fit_linear_frame(output.within, y="y", regressors=["x"])
+    # M_F (x + pulse) == M_F pulse; compare at the perturbation's own scale.
+    impulse = output.within.pulse / (unit_scale * 2.**-46)
+    np.testing.assert_allclose(output.within.near / (unit_scale * 2.**-46), impulse, rtol=0, atol=1e-12)
+    assert abs(impulse).max() > .25
+    fit = fit_linear_frame(output.within, y="y", regressors=["near"])
+    # Base R projection of the unit pulse and y gives slope 9 before rescaling.
+    assert fit.coefficients[1] * unit_scale * 2.**-46 == pytest.approx(9., abs=1e-12, rel=0)
+
+    frame["near"] = frame.x + frame.pulse * 2.**32
+    identifiable = project_two_way_frame(frame, columns=["y", "near"], entity="g", time="t")
+    slope = fit_linear_frame(identifiable.within, y="y", regressors=["near"]).coefficients[1]
+    assert slope * unit_scale / 2.**14 == pytest.approx(9., abs=1e-10, rel=0)
+
+
+def test_indeterminate_additive_roundoff_does_not_publish_partial_or_modify_source():
+    from workbench.estimation_v2.within import project_two_way_frame
+
+    rows = [(0, 0), (0, 1), (0, 3), (1, 0), (1, 2), (1, 3), (1, 4),
+            (2, 1), (2, 2), (2, 4), (3, 0), (3, 3), (3, 4)]
+    frame = pd.DataFrame(rows, columns=["g", "t"])
+    frame["x"] = frame.g * np.pi + frame.t * np.e
+    frame["y"] = np.arange(len(frame)) ** 2 % 13
+    before = frame.copy()
+    with pytest.raises(ArithmeticError, match="uncertain numerical rank"):
+        project_two_way_frame(frame, columns=["y", "x"], entity="g", time="t")
+    pd.testing.assert_frame_equal(frame, before)
