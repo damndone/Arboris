@@ -203,10 +203,17 @@ class CutPlan:
     previous_verified: bool
 
 
+def model_history_message(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Project a journal message without sending a local dictionary as conversation."""
+    if payload.get("role") == "assistant" and "early_probability_question" in payload:
+        return {"role": "assistant", "content": "Workbench asked the user to clarify the data definitions locally."}
+    return {key: value for key, value in payload.items() if key not in {"stop_reason", "command_id"}}
+
+
 def _entry_message(entry: SessionTreeEntry) -> dict[str, Any] | None:
     payload = entry.payload
     if entry.entry_type == "message" and isinstance(payload.get("content"), str):
-        return {key: value for key, value in payload.items() if key not in {"stop_reason", "command_id"}}
+        return model_history_message(payload)
     if entry.entry_type == "custom_message" and payload.get("audience", "model") == "model":
         content = payload.get("content")
         if isinstance(content, str):
@@ -288,8 +295,9 @@ def serialize_for_summary(entries: Sequence[SessionTreeEntry]) -> str:
     for entry in entries:
         payload = entry.payload
         if entry.entry_type == "message":
-            role = payload.get("role")
-            content = str(payload.get("content") or "")
+            message = model_history_message(payload)
+            role = message.get("role")
+            content = str(message.get("content") or "")
             if role == "user":
                 lines.append(f"[User]: {content}")
             elif role == "assistant":
@@ -297,7 +305,7 @@ def serialize_for_summary(entries: Sequence[SessionTreeEntry]) -> str:
                     continue
                 if content.strip():
                     lines.append(f"[Assistant]: {content}")
-                for call in payload.get("tool_calls") or []:
+                for call in message.get("tool_calls") or []:
                     arguments = call.get("arguments")
                     lines.append(f"[Assistant tool call]: {call.get('tool_id') or call.get('name')} {json.dumps(arguments, ensure_ascii=False) if arguments is not None else ''}".rstrip())
             elif role == "tool":

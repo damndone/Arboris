@@ -7,7 +7,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
-from .compaction import SUMMARY_NAME, UNVERIFIED_SUMMARY_NAME, is_standing, latest_compaction, live_start
+from .compaction import SUMMARY_NAME, UNVERIFIED_SUMMARY_NAME, is_standing, latest_compaction, live_start, model_history_message
 from .prefetch_design import PREFETCH_NAMES
 from .session import JsonlSessionRepository, SessionTreeEntry
 
@@ -84,11 +84,7 @@ class ContextBuilder:
                     and not include_failed_assistant_messages
                 ):
                     continue
-                messages.append({
-                    key: value
-                    for key, value in payload.items()
-                    if key not in {"stop_reason", "command_id"}
-                })
+                messages.append(model_history_message(payload))
                 source_entry_ids.append(entry.entry_id)
             elif entry.entry_type == "custom_message":
                 if payload.get("audience", "model") != "model":
