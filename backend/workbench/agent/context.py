@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from .compaction import SUMMARY_NAME, UNVERIFIED_SUMMARY_NAME, is_standing, latest_compaction, live_start
@@ -35,6 +35,7 @@ class ContextSnapshot:
     messages: list[dict[str, Any]]
     fingerprint: str
     source_entry_ids: list[str]
+    confirmed_fits: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 _CONTEXT_PAYLOAD_TYPES = frozenset({"message", "custom_message", "compaction"})
@@ -55,6 +56,7 @@ class ContextBuilder:
         include_failed_assistant_messages: bool = False,
         chronological_state: bool = False,
     ) -> ContextSnapshot:
+        confirmed_fits = {}
         messages: list[dict[str, Any]] = []
         source_entry_ids: list[str] = []
         shown_proposals: dict[str, dict[str, Any]] = {}
@@ -100,6 +102,12 @@ class ContextBuilder:
                     # message: providers with private reasoning refuse a second
                     # answer inside a turn that already used tools.
                     role = "user" if payload.get("model_role") == "user" else "system"
+                    if (entry.session_id == session_id and payload.get("message_type") == "agent_operation_result"
+                            and payload.get("name") == "workbench_operation_result"):
+                        from .request_details import confirmed_fit_preview
+                        preview = confirmed_fit_preview(payload.get("metadata"))
+                        if preview:
+                            confirmed_fits[entry.entry_id] = preview
                     content = _proposal_record_content(payload, content, shown_proposals)
                     if isinstance(payload.get("attachment"), dict) and payload["attachment"].get("kind") == "image":
                         messages.append({"role": role, "content": content, "name": payload.get("name"),
@@ -137,7 +145,8 @@ class ContextBuilder:
             )
         serialized = json.dumps(messages, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         fingerprint = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
-        return ContextSnapshot(messages=messages, fingerprint=fingerprint, source_entry_ids=source_entry_ids)
+        return ContextSnapshot(messages=messages, fingerprint=fingerprint, source_entry_ids=source_entry_ids,
+                               confirmed_fits=confirmed_fits)
 
 
 def project_published_contracts(snapshot: ContextSnapshot, tools: list[dict[str, Any]]) -> ContextSnapshot:
@@ -233,7 +242,7 @@ def project_published_contracts(snapshot: ContextSnapshot, tools: list[dict[str,
         return snapshot
     serialized = json.dumps(messages, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return ContextSnapshot(messages=messages, fingerprint=hashlib.sha256(serialized.encode()).hexdigest(),
-                           source_entry_ids=list(snapshot.source_entry_ids))
+                           source_entry_ids=list(snapshot.source_entry_ids), confirmed_fits=snapshot.confirmed_fits)
 
 
 # Proposal audit messages repeat the proposal the model already received in its

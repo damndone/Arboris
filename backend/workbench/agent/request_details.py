@@ -130,6 +130,46 @@ def requested_details(messages):
     return selected_tools, references, protocol
 
 
+def confirmed_fit_preview(facts):
+    """Address a produced model from its recorded outcome, before request egress filtering."""
+    if not isinstance(facts, dict) or facts.get("status") != "completed" or facts.get("error"):
+        return {}
+    head, owner = facts.get("conversation_head_run_id"), facts.get("produced_run_id")
+    nodes = facts.get("model_nodes")
+    if not (isinstance(head, str) and head and isinstance(owner, str) and owner
+            and isinstance(nodes, dict) and nodes):
+        return {}
+    models = {key: {"op_node_id": key} for key in nodes
+              if isinstance(key, str) and key.startswith("model:")}
+    if not models:
+        return {}
+    estimates = facts.get("model_estimates")
+    if isinstance(estimates, dict) and isinstance(estimates.get("models"), list):
+        for model in estimates["models"]:
+            if not isinstance(model, dict) or model.get("run_id") != owner:
+                continue
+            model_id, ref = model.get("model_id"), model.get("evidence_ref")
+            node = models.get(f"model:{model_id}")
+            if (node is not None and isinstance(ref, dict) and ref.get("binding_status") == "registered"
+                    and ref.get("run_id") == owner and ref.get("model_id") == model_id
+                    and ref.get("completion_ref") == {"run_id": owner, "artifact_id": ref.get("artifact_id")}
+                    and isinstance(ref.get("artifact_id"), str) and ref["artifact_id"]):
+                node["artifact_id"] = ref["artifact_id"]
+    result = {"status": "completed", "proposal_id": facts.get("proposal_id"),
+              "operation_id": facts.get("operation_id"),
+              "read_scope_at_confirmation": {"active_head_run_id": head, "owner_run_id": owner},
+              "models": list(models.values())[:8]}
+    if len(models) > 8:
+        result["additional_model_nodes"] = len(models) - 8
+    delivery = facts.get("delivery")
+    if (isinstance(delivery, dict) and isinstance(delivery.get("missing"), list) and delivery["missing"]
+            and all(isinstance(item, str) for item in delivery["missing"][:8])):
+        result["delivery"] = {"status": delivery.get("status"), "missing": delivery["missing"][:8]}
+        if len(delivery["missing"]) > 8:
+            result["delivery"]["additional_missing"] = len(delivery["missing"]) - 8
+    return result
+
+
 def request_messages(snapshot, repository, session_id, offered, requested):
     # The snapshot keeps its original contents for numerical grounding, validation and WAL repair.
     project_scope = str(repository.root.resolve())
@@ -150,6 +190,11 @@ def request_messages(snapshot, repository, session_id, offered, requested):
             reference = result_reference(project_scope, session_id, entry_id, name, content)
             if reference in requested:
                 missing.discard(reference)
+            elif entry_id in snapshot.confirmed_fits and name == STATE_NAME:
+                receipt = {**snapshot.confirmed_fits[entry_id], "result_ref": reference}
+                compact = json.dumps(receipt, ensure_ascii=False, separators=(",", ":"))
+                if len(compact.encode()) < len(content.encode()):
+                    message = {**message, "content": compact}
             else:
                 message = {**message, REQUEST_RESULT_REF: reference}
         messages.append(message)
