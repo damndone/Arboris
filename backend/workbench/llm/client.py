@@ -541,7 +541,8 @@ def _chat_request_payload(
         raise LLMUpstreamError(f"Data-sharing policy is invalid: {exc}") from exc
     if any(message.get("name") in {"workbench_data_prefetch", "workbench_initial_plan"} for message in guarded):
         from ..agent.prefetch_design import project_guarded_prefetch
-        guarded = [project_guarded_prefetch(message) for message in guarded]
+        offered_tools = {tool.get("function", {}).get("name") for tool in tools or ()}
+        guarded = [project_guarded_prefetch(message, offered_tools=offered_tools) for message in guarded]
     if any(message.get("attachment_image") for message in guarded):
         from ..agent.attachments import expand_images
         from ..egress import current_project

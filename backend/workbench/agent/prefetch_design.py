@@ -70,7 +70,7 @@ def _design(facts):
     return design
 
 
-def project_guarded_prefetch(message):
+def project_guarded_prefetch(message, *, offered_tools=frozenset()):
     """The raw packet stays in the branch; current egress governs every send."""
     if message.get("role") != "system" or message.get("name") not in PREFETCH_NAMES:
         return message
@@ -93,6 +93,20 @@ def project_guarded_prefetch(message):
                 "requested roles match, draft a plan using a registered family that serves the outcome. "
                 "Use operation IDs for plan steps; tools for reading and arithmetic are separate. "
                 "Clarify missing roles or units before interpreting the estimate.")
+    # A saved Ask packet can be replayed with narrower tools. Publish its address
+    # only when the current wire offers the named readers and the source is visible.
+    read = facts.pop("seed_summary_read", None)
+    read_tools = {"inspect_result_summary", "inspect_completed_operations", "inspect_operation_artifact"}
+    if read and message["name"] == "workbench_data_prefetch" and read_tools <= offered_tools:
+        node = facts.get("model", {}).get("node_ref")
+        owner = facts.get("source", {}).get("run_id")
+        if (isinstance(node, str) and node.startswith("model:") and isinstance(owner, str) and owner
+                and read == {"tool_id": "inspect_result_summary", "arguments": {
+                    "owner_run_id": owner, "op_node_id": node, "active_head_run_id": owner}}):
+            facts["seed_summary_read"] = read
+            packet["guidance"] = (packet.get("guidance", "") +
+                " Use seed_summary_read only if the seed summary is still needed. For an operation artifact, "
+                "use operation_record_id and one of its artifact_ids from the same inspect_completed_operations entry.")
     advice = advise_design(facts)
     facts["design_advice"] = {key: advice[key] for key in ("candidates", "needs_confirmation")}
     return {**message, "content": json.dumps(packet, ensure_ascii=False, separators=(",", ":"), sort_keys=True)}

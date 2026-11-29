@@ -381,6 +381,8 @@ def prefetch_message(orchestrator, chain_id: str, session_id: str, question: str
     if model:
         # The complete rerun examples serve Auto's bounded draft; Ask can inspect
         # a specific live contract when the analysis calls for that operation.
+        if scope := model.get("rerun_context_request"):
+            facts["seed_summary_read"] = {"tool_id": "inspect_result_summary", "arguments": scope}
         facts["model"] = {k: model[k] for k in ("node_ref", "model_type", "outcome", "predictors",
                                                  "observed_outcome", "covariance", "cluster_col") if k in model}
     return _facts_message(facts,
