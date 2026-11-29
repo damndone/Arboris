@@ -284,7 +284,23 @@ def _inspection_preview(output):
     return preview
 
 
-def summarize_guarded(message, reference):
+def _requested_coefficient_models(output):
+    # Keep the complete requested table or leave it behind the existing detail
+    # reference. A truncated table could omit a missing or unidentified term.
+    models = output.get("models")
+    if not isinstance(models, list) or not models or len(models) > 8:
+        return None
+    keys = ("run_id", "model_id", "model_type", "outcome", "by_group", "covariance",
+            "confidence_interval", "inference", "multiple_imputation", "coefficients",
+            "missing_terms", "omitted_terms", "evidence_ref")
+    if not all(isinstance(model, dict) and isinstance(model.get("coefficients"), list)
+               for model in models):
+        return None
+    rows = [_selected(model, keys) for model in models]
+    return rows if len(_json(rows).encode()) <= 2048 else None
+
+
+def summarize_guarded(message, reference, *, tool_id=None):
     """Only summarize guarded successes. Withheld notices and corrective feedback stay verbatim."""
     content = message.get("content")
     if not isinstance(content, str):
@@ -313,6 +329,10 @@ def summarize_guarded(message, reference):
         if proposal is not None and proposal.reference is None:
             return {**message, "content": _json({**payload, "output": {**output, "proposal_fields": proposal.fields}})}
         preview = _inspection_preview(output)
+        if tool_id == "inspect_project_model_coefficients":
+            models = _requested_coefficient_models(output)
+            if models is not None:
+                preview["models"] = models
         if proposal is not None:
             preview["proposal_fields"] = proposal.fields
         summary.update(ok=True, error=None, output=preview,

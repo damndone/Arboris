@@ -653,7 +653,7 @@ def guard_outgoing_messages(
             # Projection sees only currently admissible content. Withheld content,
             # protected field context and the source tool classification stay intact.
             from .agent.request_projection import summarize_guarded
-            outgoing = summarize_guarded(outgoing, request_ref)
+            outgoing = summarize_guarded(outgoing, request_ref, tool_id=tool_id)
         decision = "withheld_in_part" if protocols else "redacted" if columns else "sent"
         decisions.append(_Decision(index, role, content_class, decision, tool_id, columns, protocols))
         guarded.append(outgoing)
