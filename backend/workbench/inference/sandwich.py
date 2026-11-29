@@ -41,6 +41,10 @@ def _library():
         ctypes.c_size_t, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_size_t,
         _DOUBLE, _DOUBLE, _DOUBLE, _INT64, _DOUBLE,
     ]
+    lib.arboris_inference_hc0_from_design.argtypes = [
+        ctypes.c_size_t, ctypes.c_size_t, _DOUBLE, _DOUBLE, _DOUBLE, _DOUBLE,
+    ]
+    lib.arboris_inference_hc0_from_design.restype = ctypes.c_int32
     lib.arboris_inference_covariance.restype = ctypes.c_int32
     lib.arboris_inference_cluster_qr.argtypes = [
         ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_int32,
@@ -124,6 +128,34 @@ def sandwich_covariance(scores, inverse_bread, method, *, leverage=None, cluster
             2: "HC leverage correction is undefined",
             3: "cluster covariance needs at least two distinct clusters",
             4: "Bartlett HAC requires strictly increasing equally spaced time",
+            5: "sandwich calculation produced a nonfinite covariance",
+        }.get(status, "unknown inference error"))
+    return result
+
+
+def hc0_covariance_from_design(design, residuals, inverse_bread):
+    """HC0 for score_i = residual_i * x_i, in the fit's original row order.
+
+    Supply aligned, C-contiguous float64 arrays with shapes (k,n), (n,) and
+    (k,k). Each design row is one fitted parameter's observation vector.
+    """
+    for values, name in ((design, "design"), (residuals, "residuals"), (inverse_bread, "inverse bread")):
+        if not (isinstance(values, np.ndarray) and values.dtype == np.float64
+                and values.flags.c_contiguous and values.flags.aligned):
+            raise ValueError(f"{name} requires aligned C-contiguous float64 storage")
+    if design.ndim != 2:
+        raise ValueError("design must be a parameter-by-observation matrix")
+    k, n = design.shape
+    if not 0 < k < n or residuals.shape != (n,) or inverse_bread.shape != (k, k):
+        raise ValueError("inconsistent design, residual or inverse bread dimensions")
+    result = np.empty((k, k))
+    status = _library().arboris_inference_hc0_from_design(
+        n, k, design.ctypes.data_as(_DOUBLE), residuals.ctypes.data_as(_DOUBLE),
+        inverse_bread.ctypes.data_as(_DOUBLE), result.ctypes.data_as(_DOUBLE),
+    )
+    if status:
+        raise ValueError({
+            1: "invalid dimensions or nonfinite score or bread",
             5: "sandwich calculation produced a nonfinite covariance",
         }.get(status, "unknown inference error"))
     return result

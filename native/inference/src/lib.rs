@@ -135,7 +135,56 @@ pub unsafe extern "C" fn arboris_inference_covariance(
         }
         _ => return INVALID,
     }
-    let mut left = vec![0.; kk];
+    contract(k, bread, &mut meat, slice::from_raw_parts_mut(result, kk))
+}
+
+/// # Safety
+/// Inputs must be aligned, readable buffers: k*n design entries (one contiguous
+/// vector per parameter), n residuals, and k*k row-major inverse bread entries.
+/// Result must be a disjoint, aligned writable buffer of k*k entries.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_inference_hc0_from_design(
+    n: usize,
+    k: usize,
+    design: *const f64,
+    residuals: *const f64,
+    inverse_bread: *const f64,
+    result: *mut f64,
+) -> i32 {
+    if n <= k
+        || k == 0
+        || design.is_null()
+        || residuals.is_null()
+        || inverse_bread.is_null()
+        || result.is_null()
+    {
+        return INVALID;
+    }
+    let (Ok(nk), Ok(kk)) = (checked_count(n, k), checked_count(k, k)) else {
+        return INVALID;
+    };
+    let x = slice::from_raw_parts(design, nk);
+    let residuals = slice::from_raw_parts(residuals, n);
+    let bread = slice::from_raw_parts(inverse_bread, kk);
+    if !bread.iter().all(|v| v.is_finite()) {
+        return INVALID;
+    }
+    let mut meat = vec![0.; kk];
+    let mut score = vec![0.; k];
+    for (i, residual) in residuals.iter().enumerate() {
+        for (cell, column) in score.iter_mut().zip(x.chunks_exact(n)) {
+            *cell = residual * column[i];
+            if !cell.is_finite() {
+                return INVALID;
+            }
+        }
+        outer(&mut meat, &score, &score, 1.);
+    }
+    contract(k, bread, &mut meat, slice::from_raw_parts_mut(result, kk))
+}
+
+fn contract(k: usize, bread: &[f64], meat: &mut [f64], result: &mut [f64]) -> i32 {
+    let mut left = vec![0.; meat.len()];
     for i in 0..k {
         for j in 0..k {
             left[i * k + j] = (0..k).map(|l| bread[i * k + l] * meat[l * k + j]).sum();
@@ -151,7 +200,7 @@ pub unsafe extern "C" fn arboris_inference_covariance(
             meat[j * k + i] = cell;
         }
     }
-    std::ptr::copy_nonoverlapping(meat.as_ptr(), result, kk);
+    result.copy_from_slice(meat);
     0
 }
 

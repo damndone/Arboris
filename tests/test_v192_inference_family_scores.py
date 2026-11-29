@@ -74,6 +74,13 @@ def test_poisson_canonical_score_uses_model_information():
     scores = x * (count - mu)[:, None]
     compare("Poisson_HC0", sandwich_covariance(scores, np.linalg.inv(x.T @ (mu[:, None]*x)), "HC0"))
 
+    from workbench.inference import hc0_covariance_from_design
+    bread = np.linalg.inv(x.T @ (mu[:, None] * x))
+    actual = hc0_covariance_from_design(np.ascontiguousarray(x.T), count - mu, bread)
+    compare("Poisson_HC0", actual)
+    dense = sandwich_covariance(scores, bread, "HC0")
+    np.testing.assert_array_equal(actual.view(np.uint64), dense.view(np.uint64))
+
 
 @pytest.mark.parametrize("method", ["HC2", "HC3"])
 def test_full_dummy_fe_leverage(method):
