@@ -220,7 +220,7 @@ def test_paired_agent_claim_requires_observed_requests_and_elapsed_times():
                for stage in ("recovery", "replay", "resources", "coordination")}
     measured = {"status": "verified", "evidence": "paired-report", "measurement": "paired_live",
                 "ask_positions": 5, "median_preplan_requests": 2, "early_completions": 0,
-                "approval_errors": 0, "accuracy_delta": 0,
+                "approval_errors": 0, "accuracy_delta": 0, "paired_correct": [[True, True]] * 5,
                 "paired_requests": [[4, 2]] * 5, "paired_elapsed_seconds": [[30, 20]] * 5}
     assert list(lint_rules.loop_evidence_errors({**pending, "agent": measured})) == []
     for key in ("paired_requests", "paired_elapsed_seconds"):
@@ -236,7 +236,7 @@ def test_paired_live_claim_requires_two_measurements_for_every_position():
     names = ["a", "b", "c", "d", "e"]
     row = dict(status="verified", evidence="report", measurement="paired_live", ask_positions=5,
                median_preplan_requests=2, early_completions=0, approval_errors=0, accuracy_delta=0,
-               paired_requests={k: [4, 2] for k in names},
+               paired_requests={k: [4, 2] for k in names}, paired_correct={k: [False, False] for k in names},
                paired_elapsed_seconds={k: [30.5, 20] for k in reversed(names)})
     def errors(**changes):
         return list(lint_rules.loop_evidence_errors({**stages, "agent": {**row, **changes}}))
@@ -292,3 +292,20 @@ def test_recovery_claim_requires_measured_count_and_confirmed_unknown_handling()
     for change in ({"duplicate_completed_requests": False}, {"duplicate_completed_requests": 0.0},
                    {"unknown_accounted": "false"}, {"unknown_stops_admission": "false"}):
         assert list(lint_rules.loop_evidence_errors({**pending, "recovery": {**row, **change}}))
+
+
+def test_verified_paired_accuracy_uses_the_graded_result_of_each_arm():
+    stages = {key: {"status": "pending", "reason": "awaiting measurement"}
+              for key in ("recovery", "replay", "resources", "coordination")}
+    row = dict(status="verified", evidence="paired-report", measurement="paired_live", ask_positions=5,
+               median_preplan_requests=2, early_completions=0, approval_errors=0,
+               paired_requests=[[10, 5]] * 5, paired_elapsed_seconds=[[30, 20]] * 5, accuracy_delta=0.2)
+    outcomes = [[False, True], [True, True], [True, False], [False, True], [False, False]]
+    def errors(**changes):
+        return list(lint_rules.loop_evidence_errors({**stages, "agent": {**row, **changes}}))
+    assert not errors(paired_correct=outcomes)
+    assert errors()
+    assert errors(paired_correct=[[None, None]] * 5)
+    assert errors(paired_correct=[*outcomes[:-1], [None, False]])
+    assert errors(paired_correct=[[True, False]] * 5, accuracy_delta=0)
+    assert errors(paired_correct=outcomes, accuracy_delta=0)

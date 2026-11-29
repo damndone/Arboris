@@ -121,7 +121,7 @@
   },
   "agent": {
     "status": "pending",
-    "reason": "五个位置已离线双复现，独立加载候选、冻结评分器。固定回执在新项目中含历史引用；真实计划前中位数、正确率和请求数仍待配对。",
+    "reason": "五个 Ask 的恢复已经过离线验证；2ebef508 的住房题在第 3 笔保存计划，第 7 笔重估，16 笔用尽时仍未评分。五位置配对正确率及请求轮数待真实评分。",
     "offline_drill": {
       "path": "../v192-ae/local/a01-ask-drill-0ed3dccf-6e51e871/result.json",
       "sha256": "d83af89aa8a9f3f3d51351dcbfff2c424a5c50f7927ef74f2fa797f89c67ddbc"
@@ -132,7 +132,21 @@
       5,
       3,
       4
-    ]
+    ],
+    "latest_single_position": {
+      "candidate": "2ebef508a30c398af4d3f2efd319242674192939",
+      "position": "binary_logit.goal.r1",
+      "requests": 16,
+      "requests_before_first_plan": 2,
+      "confirmations": 2,
+      "scored": false,
+      "correct_family_and_estimate": null,
+      "terminal": "position_limit",
+      "evidence": {
+        "path": "local/agent-eval/v192-one-ask-goal-2ebef508a30c-live-01/result.json",
+        "sha256": "d4d3a9acecf3c2cd6c688dba29663b4752fdbe3e9abf21f0ee62c72a7d4fd953"
+      }
+    }
   },
   "resources": {
     "status": "pending",

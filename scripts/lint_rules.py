@@ -471,23 +471,33 @@ _LOOP_EVIDENCE = "docs/superpowers/evaluations/2026-11-21-v1.9.2-integration-loo
 def _paired_agent_measurements(row: dict) -> bool:
     requests = row.get("paired_requests")
     elapsed = row.get("paired_elapsed_seconds")
-    if isinstance(requests, dict) and isinstance(elapsed, dict) and requests.keys() == elapsed.keys():
-        positions = [(requests[key], elapsed[key]) for key in requests]
-    elif isinstance(requests, list) and isinstance(elapsed, list) and len(requests) == len(elapsed):
-        positions = list(zip(requests, elapsed))
+    correct = row.get("paired_correct")
+    series = (requests, elapsed, correct)
+    if all(isinstance(items, dict) for items in series):
+        if requests.keys() != elapsed.keys() or requests.keys() != correct.keys():
+            return False
+        positions = [(requests[key], elapsed[key], correct[key]) for key in requests]
+    elif all(isinstance(items, list) for items in series) and len(requests) == len(elapsed) == len(correct):
+        positions = list(zip(requests, elapsed, correct))
     else:
         return False
     if len(positions) != row["ask_positions"]:
         return False
-    for counts, times in positions:
-        if not all(isinstance(pair, list) and len(pair) == 2 for pair in (counts, times)):
+    change = 0
+    for counts, times, outcomes in positions:
+        if not all(isinstance(pair, list) and len(pair) == 2 for pair in (counts, times, outcomes)):
             return False
         if not all(type(value) is int and value >= 0 for value in counts):
             return False
-        if not all(type(value) in (int, float) and value >= 0 and
-                   (type(value) is int or math.isfinite(value)) for value in times):
+        if not all(_observed_number(value) for value in times):
             return False
-    return True
+        # The frozen driver records null when a position did not receive a grade.
+        if not all(type(value) is bool for value in outcomes):
+            return False
+        change += int(outcomes[1]) - int(outcomes[0])
+    delta = row.get("accuracy_delta")
+    return (type(delta) in (int, float) and -1 <= delta <= 1
+            and math.isclose(delta, change / len(positions), rel_tol=0, abs_tol=1e-12))
 
 
 def _observed_number(value) -> bool:
