@@ -16,7 +16,7 @@ from ..engine.inference_kernels import record_inference_kernel
 from ..postestimation.margins import marginal_effects
 from ._native import library
 from .linear import _prepare_frame
-from .poisson import _fit_arrays, _fit_moments
+from .poisson import _fit_arrays
 
 
 POISSON = model_family_contract("poisson")
@@ -105,17 +105,10 @@ def fit_poisson(ctx, env):
     if len(y) <= len(names):
         raise ValueError("Poisson inference needs positive residual degrees of freedom")
     env.checkpoint()
-    if a["_covariance"] == "robust":
-        fit = _fit_moments(names, rows, y, x)
-        beta = fit.coefficients
-        covariance = fit.hc0_covariance()
-        estimator = "HC0"
-    elif a["_covariance"] == "unadjusted":
-        covariance = np.empty((len(names), len(names)))
-        beta, _ = _fit_arrays(y, x, bread=covariance)
-        estimator = "nonrobust"
-    else:
+    if a["_covariance"] not in ("robust", "unadjusted"):
         raise ValueError("Unsupported native Poisson covariance")
+    inverse_bread = np.empty((len(names), len(names)))
+    beta, _ = _fit_arrays(y, x, bread=inverse_bread)
     mu = np.empty_like(y)
     stats = np.empty(3)
     pointer = ctypes.POINTER(ctypes.c_double)
@@ -124,9 +117,18 @@ def fit_poisson(ctx, env):
     if status:
         raise ArithmeticError("nonfinite Poisson likelihood or fitted means")
     ll, null_ll, deviance = map(float, stats)
+    residuals = y - mu
+    if a["_covariance"] == "robust":
+        from ..inference import hc0_covariance_from_design
+
+        covariance = hc0_covariance_from_design(x, residuals, inverse_bread)
+        estimator = "HC0"
+    else:
+        covariance = inverse_bread
+        estimator = "nonrobust"
     se = np.sqrt(np.diag(covariance))
     fitted = NativePoissonFit(CountDesign(y, x.T, names), beta, se, 2 * norm.sf(np.abs(beta / se)),
-                              mu, y - mu, ll, 1 - ll / null_ll, deviance)
+                              mu, residuals, ll, 1 - ll / null_ll, deviance)
     model_id = POISSON.expected_artifacts[0]
     kernel = build_inference_kernel(
         model_id=model_id, model_type=POISSON.family, param_names=names, params=beta, vcov=covariance,
