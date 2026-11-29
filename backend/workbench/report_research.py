@@ -70,6 +70,45 @@ def _count_ratio_rows(model, graph, coefficients):
     return rows
 
 
+def _count_finding(rows, graph):
+    outcome, predictors = _registered_design(graph)
+    # Rows already follow the fitted coefficient order. A recorded focal
+    # role takes precedence over that order; a column name implies no role.
+    def is_focal(term):
+        for role in ("focal", "treatment"):
+            prefix = f"param/e:role:{term}:{role}/"
+            if (graph.get(prefix + "role", {}).get("value") == role
+                    and not graph.get(prefix + "dropped", {}).get("value")):
+                return True
+        return False
+
+    term = next((name for name in rows if is_focal(name)), next(iter(rows)))
+    ratio, low, high, pct, pct_low, pct_high = rows[term]
+    controls = predictors - {term}
+    condition = ""
+    single_control = next(iter(controls)) if len(controls) == 1 else None
+    if single_control and single_control.isidentifier():
+        condition = f" at the same value of **{single_control}**"
+    elif controls:
+        condition = " with the other predictors held fixed"
+    if all((pct, pct_low, pct_high)):
+        sign = "+" if pct["value"] > 0 else ""
+        return (f"For a one-unit increase in **{term}**{condition}, the estimated change in the expected count "
+                f"of **{outcome}** was {sign}{_marker(pct)}% (95% CI {_marker(pct_low)}% to {_marker(pct_high)}%).")
+    return (f"A one-unit increase in **{term}**{condition} was associated with an expected count multiplier "
+            f"of {_marker(ratio)} for **{outcome}** (95% CI {_marker(low)} to {_marker(high)}).")
+
+
+def _count_interval_note(low, high):
+    if any(format_number(bound["value"]) == "1" for bound in (low, high)):
+        return ""
+    if high["value"] < 1:
+        return ", below 1"
+    if low["value"] > 1:
+        return ", above 1"
+    return ", includes 1"
+
+
 def _linear_associations(model, graph, coefficients):
     if model.get("model/model_type", {}).get("value") not in {"ols", "ols_robust"}:
         return []
@@ -296,12 +335,15 @@ def research_draft(facts, limitations, figures):
         label = _marker(model.get("model/model_type"))
         if len(models) > 1:
             label += f" ({_marker(model.get('model/id'))})"
+        if count_rows[node]:
+            abstract.append(_count_finding(count_rows[node], fit_fields[node]))
         nobs = model.get("model/nobs")
         basis = model.get("inference/nobs_basis", {}).get("value", "rows")
         count_label = {"rows": "observations", "units": "units"}.get(basis)
         if nobs and nobs["value"] is not None:
             count = f"{_marker(nobs)} {count_label}" if count_label else f"sample size {_marker(nobs)}"
-            abstract.append(f"The {label} model used {count}.")
+            link = " with a log link" if count_rows[node] else ""
+            abstract.append(f"The {label} model{link} used {count}.")
         elif model.get("model/model_type"):
             abstract.append(f"The fitted model was {_marker(model['model/model_type'])}.")
         if model.get("model/model_type", {}).get("value") == "logit":
@@ -309,25 +351,7 @@ def research_draft(facts, limitations, figures):
         coefficients = {term: stats for (owner, term), stats in estimates.items() if owner == node}
         findings = _linear_associations(model, fit_fields.get(node, {}), coefficients)
         if count_rows[node]:
-            abstract.append("With the log link, each ratio compares expected counts holding other predictors fixed. These adjusted associations alone cannot establish causality.")
-            for term, (ratio, low, high, pct, pct_low, pct_high) in list(count_rows[node].items())[:2]:
-                # IRRs in older drafts may already be rounded before display.
-                # A printed bound of 1 cannot establish which side it came from.
-                uncertainty = ""
-                if all(format_number(bound["value"]) != "1" for bound in (low, high)):
-                    if high["value"] < 1:
-                        uncertainty = " The IRR interval is below 1."
-                    elif low["value"] > 1:
-                        uncertainty = " The IRR interval is above 1."
-                    else:
-                        uncertainty = " The IRR interval includes 1 (no change)."
-                p_value = coefficients[term].get("p_value")
-                test = f", p {_marker(p_value)}" if p_value and p_value["value"] is not None else ""
-                relative = (f" The relative change in the expected count is {_marker(pct)}% "
-                            f"(95% CI {_marker(pct_low)}% to {_marker(pct_high)}%)."
-                            if all((pct, pct_low, pct_high)) else "")
-                abstract.append(f"A one-unit increase in **{term}** corresponds to an expected count multiplier of "
-                                f"{_marker(ratio)} (95% CI {_marker(low)} to {_marker(high)}{test}).{uncertainty}{relative}")
+            abstract.append("This fitted association alone cannot establish causality.")
         elif findings:
             abstract.extend(findings[:2])
         else:
@@ -412,7 +436,8 @@ def research_draft(facts, limitations, figures):
                 row.insert(0, _marker(models[node].get("model/id")))
             if has_counts:
                 ratio = count_rows[node].get(term)
-                row.append(f"{_marker(ratio[0])} ({_marker(ratio[1])} to {_marker(ratio[2])})" if ratio else "—")
+                row.append(f"{_marker(ratio[0])} ({_marker(ratio[1])} to {_marker(ratio[2])}"
+                           f"{_count_interval_note(ratio[1], ratio[2])})" if ratio else "—")
                 if has_percentages:
                     row.append(f"{_marker(ratio[3])}% ({_marker(ratio[4])}% to {_marker(ratio[5])}%)"
                                if ratio and all(ratio[3:]) else "—")

@@ -116,3 +116,41 @@ def test_unit_irr_and_percentage_ignore_mixed_display_scales_and_skip_only_unsup
     assert not view({**model, "confidence_level": .90})
     cells["age"]["source_id"] = cells["treatment"]["source_id"]
     assert set(view(model)) == {"treatment"}
+
+
+def test_count_abstract_leads_with_registered_focal_percent_or_fitted_order():
+    from hashlib import sha256
+    from workbench.report_research import research_draft
+    from workbench.services.manual_report_text import render_values
+
+    owner = {"run_id": "study", "node_key": "model:poisson_1", "result_ref": "model_results:poisson_1"}
+    fields = {"model/id": "poisson_1", "model/model_type": "poisson", "model/nobs": 90,
+              "param/fit/y": "count", "param/fit/x/0": "a", "param/fit/x/1": "b",
+              "param/e:role:count:outcome/role": "outcome",
+              "param/e:role:a:covariates/role": "covariates",
+              "param/e:role:b:focal/role": "focal"}
+    for term, pct in (("a", 10), ("b", -20)):
+        fields[f"coefficient/{term}/estimate"] = .1
+        fields.update({f"model/count_ratios/{term}/{key}": value for key, value in
+                       zip(("estimate", "lower", "upper", "percent_change", "percent_lower", "percent_upper"),
+                           (1 + pct / 100, .7, 1.3, pct, -30, 30))})
+
+    def abstract():
+        facts = [{"field": k, "id": "f_"+sha256(k.encode()).hexdigest(), "label": k, "value": v,
+                  "source": {**owner, "result_ref": "graph.json"} if k.startswith("param/") else owner}
+                 for k, v in fields.items()]
+        text = research_draft(facts, [], []).split("## Research question", 1)[0]
+        return render_values(text, {f["id"]: f for f in facts}).rstrip().splitlines()[2:]
+
+    lead, sample, caution = abstract()
+    assert "**b** at the same value of **a**" in lead and "-20%" in lead and "95% CI -30% to 30%" in lead
+    assert "90 observations" in sample and "causality" in caution
+    assert "multiplier" not in lead and "interval is" not in lead and "group" not in lead
+    for key in list(fields):
+        if key.startswith("param/e:role:"):
+            del fields[key]
+    assert "**a** at the same value of **b**" in abstract()[0] and "+10%" in abstract()[0]
+    for key in list(fields):
+        if "/percent_" in key:
+            del fields[key]
+    assert "multiplier of 1.1" in abstract()[0] and "95% CI" in abstract()[0]
