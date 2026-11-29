@@ -4,7 +4,9 @@ from __future__ import annotations
 from functools import lru_cache
 import hashlib
 import json
+from typing import NamedTuple
 
+from ..egress import REQUEST_RESULT_REF, REQUEST_TOOL_OUT_OF_SCOPE
 from .request_details import DETAIL_TOOL, STATE_NAME
 
 
@@ -146,6 +148,59 @@ def request_tools(tools, expanded):
     return result
 
 
+class _InspectedProposal(NamedTuple):
+    """Internal egress marker; the guard consumes it before sending or auditing the request."""
+
+    reference: str | None
+    fields: dict
+
+
+def inspected_proposal_fields(messages, tools):
+    """Attach the offered operation's address fields to its compact inspection receipt."""
+    inspected = []
+    for index in range(len(messages) - 1, -1, -1):
+        msg = messages[index]
+        if msg.get("role") == "assistant":
+            break
+        if (msg.get("role") == "tool" and msg.get("name") == "inspect_operation_contract"
+                and not msg.get(REQUEST_TOOL_OUT_OF_SCOPE)):
+            inspected.append(index)
+    if not inspected:
+        return messages
+    run_schema = next((tool["input_schema"] for tool in tools if tool.get("tool_id") == "run_operation"), {})
+    branches = {}
+    for branch in run_schema.get("oneOf", ()):
+        fields = branch.get("properties", {})
+        operation_id = fields.get("operation_id", {}).get("const")
+        if operation_id:
+            branches[operation_id] = fields
+    result = list(messages)
+    for index in inspected:
+        message = messages[index]
+        try:
+            receipt = json.loads(message["content"])
+        except (ValueError, TypeError):
+            continue
+        output = receipt.get("output") if isinstance(receipt, dict) and receipt.get("ok") is True else None
+        operation = output.get("operation") if isinstance(output, dict) else None
+        if not isinstance(operation, dict) or not isinstance(operation.get("operation_id"), str):
+            continue
+        fields = branches.get(operation["operation_id"])
+        if not fields or fields.get("operation_version", {}).get("const") not in (None, operation.get("operation_version")):
+            continue
+        address = {"operation_id": operation["operation_id"]}
+        for key in ("target", "preconditions"):
+            spec = fields.get(key, {})
+            if isinstance(spec.get("properties"), dict):
+                required = spec.get("required", [])
+                address[key] = {"required": required, "optional": [k for k in spec["properties"] if k not in required]}
+                if spec.get("additionalProperties") is not False:
+                    address[key]["additional_fields_allowed"] = True
+        if "target" in address and "preconditions" in address:
+            result[index] = {**message, REQUEST_RESULT_REF: _InspectedProposal(message.get(REQUEST_RESULT_REF), address)}
+    return result
+
+
 def _json(obj):
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
@@ -234,6 +289,9 @@ def summarize_guarded(message, reference):
     content = message.get("content")
     if not isinstance(content, str):
         return message
+    proposal = reference if isinstance(reference, _InspectedProposal) else None
+    if proposal is not None:
+        reference = proposal.reference
     summary = {"result_ref": reference, "detail": "inspect_request_details(references=[result_ref])"}
     if message.get("name") == STATE_NAME and message.get("role") == "system":
         first, _, _ = content.partition("\n")
@@ -252,7 +310,11 @@ def summarize_guarded(message, reference):
                 or output.get("recovery") or output.get("status") in {
                     "failed", "partial", "refused", "denied", "needs_target_decision"}):
             return message
+        if proposal is not None and proposal.reference is None:
+            return {**message, "content": _json({**payload, "output": {**output, "proposal_fields": proposal.fields}})}
         preview = _inspection_preview(output)
+        if proposal is not None:
+            preview["proposal_fields"] = proposal.fields
         summary.update(ok=True, error=None, output=preview,
                        available_fields=[key for key in output if key not in preview][:36])
     else:

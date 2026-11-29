@@ -160,7 +160,7 @@ class ModelRequest:
 def provider_request_parts(request: ModelRequest, *, reasoning_source):
     """Build the wire inputs that the provider client's egress check receives."""
     from .request_details import DETAIL_TOOL
-    from .request_projection import compact_protocol, request_tools
+    from .request_projection import compact_protocol, inspected_proposal_fields, request_tools
 
     messages, tools = request.messages, request.tools
     detail_tool_offered = any(tool.get("tool_id") == DETAIL_TOOL for tool in tools)
@@ -172,6 +172,7 @@ def provider_request_parts(request: ModelRequest, *, reasoning_source):
                     and m.get("role") == "system" else m
                     for m in messages]
     if detail_tool_offered:
+        messages = inspected_proposal_fields(messages, tools)
         tools = request_tools(tools, request.expanded_tool_schemas)
     return _to_openai_wire_messages(messages, reasoning_source=reasoning_source), _to_openai_tool_descriptors(tools)
 
