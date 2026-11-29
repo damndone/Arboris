@@ -1,5 +1,7 @@
 """Assemble an editable research draft from admitted report evidence."""
 from collections import defaultdict
+import hashlib
+import math
 import re
 
 from .report_view_model import logit_main_effects
@@ -100,6 +102,61 @@ def _linear_associations(model, graph, coefficients):
     return lines
 
 
+def _registered_changes(facts):
+    groups = defaultdict(dict)
+    for fact in facts:
+        source = fact["source"]
+        artifacts = source.get("artifact_ids", [])
+        if (fact["field"].startswith("post_estimation/") and source["node_key"].startswith("workflow:")
+                and source["result_ref"].startswith("workflow:") and len(artifacts) == 1):
+            groups[(source["run_id"], source["result_ref"], artifacts[0])][fact["field"].split("/", 1)[1]] = fact
+    return [g for g in groups.values() if all(g.get(key, {}).get("value") == value for key, value in (
+        ("operation", "discrete_change"), ("model_type", "logit"), ("scale", "response_probability"),
+        ("at", "observed_average")))]
+
+
+def probability_change_display_facts(facts, *, capacity):
+    """Bound display values to immutable raw evidence, after its fingerprint is made."""
+    derived = []
+    for group in _registered_changes(facts):
+        if len(derived) + 2 > capacity:
+            break
+        for key in ("estimate", "std_error"):
+            raw = group.get(key)
+            if not raw or type(raw["value"]) not in (int, float) or not math.isfinite(100 * raw["value"]):
+                continue
+            field = raw["field"] + "_percentage_points"
+            identity = hashlib.sha256((raw["id"] + ":percentage_points/v1").encode()).hexdigest()
+            derived.append({**raw, "id": "f_" + identity, "field": field,
+                            "label": raw["label"] + " (percentage points)", "value": 100 * raw["value"]})
+    return derived
+
+
+def _probability_changes(facts):
+    owners = set()
+    rows = []
+    abstract = []
+    for group in _registered_changes(facts):
+        required = ("model_id", "variable", "outcome", "delta", "estimate_percentage_points", "std_error_percentage_points", "nobs")
+        if any(group.get(field, {}).get("value") is None for field in required):
+            continue
+        model, variable, outcome, delta, estimate, se, nobs = [_marker(group[key]) for key in required]
+        if group.get("variable_label", {}).get("value"):
+            variable += " (" + _marker(group["variable_label"]) + ")"
+        if group.get("model_run_id", {}).get("value"):
+            owners.add((group["model_run_id"]["value"], group["model_id"]["value"]))
+        rows.append(_row([model, outcome, variable, delta, estimate, se, nobs]))
+        abstract.append(f"For {_marker(group['model_id'])}, shifting {variable} by {delta} in the units recorded in the data at each observed row "
+                        f"changed the average predicted probability of {outcome} by {estimate} percentage points "
+                        f"(SE {se} percentage points; {nobs} observations).")
+    if not rows:
+        return [], [], owners
+    return abstract, ["### Average probability change", "",
+                      _row(["Model", "Outcome", "Predictor", "Shift", "Change (percentage points)",
+                            "SE (percentage points)", "Observations"]), _row(["---"] * 7), *rows, "",
+                      "Confidence intervals for these changes were not recorded.", ""], owners
+
+
 def research_draft(facts, limitations, figures):
     models = defaultdict(dict)
     estimates = defaultdict(dict)
@@ -124,8 +181,11 @@ def research_draft(facts, limitations, figures):
                 pairs[int(match[1])][int(pair[1])][pair[2]] = fact
 
     fit_fields = {key: next(iter(heads.values())) for key, heads in graph_heads.items() if len(heads) == 1}
-    abstract = []
+    abstract, change_table, change_owners = _probability_changes(facts)
     for node, model in models.items():
+        identity = model.get("model/id", {})
+        if (identity.get("source", {}).get("run_id"), identity.get("value")) in change_owners:
+            continue
         label = _marker(model.get("model/model_type"))
         if len(models) > 1:
             label += f" ({_marker(model.get('model/id'))})"
@@ -163,7 +223,7 @@ def research_draft(facts, limitations, figures):
                 if stats.get("p_value", {}).get("value") is not None:
                     sentence += f", p {_marker(stats['p_value'])}"
                 abstract.append(sentence + ".")
-        if abstract:
+        if abstract and not change_table:
             break
     if not abstract and tests:
         for test in list(tests.values())[:2]:
@@ -192,7 +252,7 @@ def research_draft(facts, limitations, figures):
     # fit and registered workflow tests from the shared results narrative.
     summary_facts = [fact for fact in facts if not fact["field"].startswith("coefficient/")]
     model_sections = re.sub(r"(?m)^(#{2,3}) ", r"#\1 ", draft_text(summary_facts, limitations).strip())
-    lines += ["## Results", "", model_sections, ""]
+    lines += ["## Results", "", *change_table, model_sections, ""]
     if estimates:
         for node, model in models.items():
             level = model.get("inference/confidence_level")

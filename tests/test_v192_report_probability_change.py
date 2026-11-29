@@ -1,0 +1,104 @@
+from pathlib import Path
+
+import pandas as pd
+from fastapi.testclient import TestClient
+
+from workbench.agent.workflow import WorkflowExecutor, compile_workflow
+from workbench.agent.workflow_runtime import build_workflow_step_executor
+from fastapi import FastAPI
+from workbench.api_errors import register_error_handlers
+from workbench.http.manual_report_routes import router
+from workbench.orchestrator import run_workflow
+from workbench.projects import create_project
+
+
+def report_example(directory):
+    project = create_project(directory, "temperature_degc").root
+    frame = pd.read_csv(Path(__file__).parent / "fixtures/postestimation/data.csv")
+    frame = frame.rename(columns={"x1": "temperature_degc", "yb": "event"})
+    source = directory / "example.dta"
+    frame.to_stata(source, write_index=False,
+                   variable_labels={"temperature_degc": "Temperature (degrees C)", "event": "Event observed"})
+    fit = run_workflow(project, [source], mode="auto", model_type="logit", y="event", x=["temperature_degc","x2","x3"])
+    run_id = fit["run_id"]
+    plan = compile_workflow(workflow_id="wf-report-change",
+        target={"run_id": run_id, "node_ref": "stage:cleaned", "artifact_id": "cleaned_dataset"},
+        preconditions={"context_version":"node-operation-context/v1", "context_fingerprint":"sha256:report-change",
+                       "active_head_run_id":run_id, "owner_resolution":"single_candidate"},
+        available_columns=list(frame.columns), steps=[{"step_id":"change","operation_id":"postestimation.discrete_change",
+                    "spec":{"model_ref":"model:logit_1","variable":"temperature_degc","delta":1}}])
+    state = WorkflowExecutor(project).execute(plan, build_workflow_step_executor(project, plan))
+    assert state.status == "completed", state.steps["change"].error
+    route = f"/runs/{run_id}/manual-reports"
+    params = {"project_root":str(project)}
+    app = FastAPI()
+    register_error_handlers(app)
+    app.include_router(router)
+    with TestClient(app) as client:
+        response = client.get(route+"/draft", params=params)
+        assert response.status_code == 200, response.text
+        draft = response.json()
+        # Reconstruct the previous public snapshot exactly: display conversions
+        # were absent but every raw fact, figure and source was already present.
+        from workbench.services.manual_reports import _digest
+        legacy = {key: draft[key] for key in ("run_id", "facts", "figures", "limitations")}
+        legacy["facts"] = [f for f in draft["facts"] if not f["field"].endswith("_percentage_points")]
+        old_fingerprint = _digest({"project": str(project.resolve()), **legacy})
+        assert old_fingerprint == draft["source_fingerprint"]
+        old_request = {"id": "mrpt_legacy", "source_fingerprint": old_fingerprint,
+                       "title": "Legacy draft", "text": "Original interpretation.",
+                       "fact_ids": [f["id"] for f in legacy["facts"]], "figure_ids": []}
+        assert client.post(route, params=params, json=old_request).status_code == 200
+        revision = {**old_request, "id": "mrpt_legacy_edit", "parent_report_id": "mrpt_legacy",
+                    "text": "Updated interpretation."}
+        assert client.post(route, params=params, json=revision).status_code == 200
+        for item in (old_request, revision):
+            old_html = client.get(route + "/" + item["id"] + "/export", params={**params, "format": "html"})
+            assert old_html.status_code == 200 and item["text"] in old_html.text
+        record = client.post(route, params=params, json={"id":"mrpt_contrast","title":"Registered finite change",
+            "source_fingerprint":draft["source_fingerprint"],"text":draft["text"],
+            "fact_ids":[f["id"] for f in draft["facts"]],"figure_ids":[]})
+        assert record.status_code == 200, record.text
+        export = client.get(route+"/mrpt_contrast/export", params={**params,"format":"html"})
+        assert export.status_code == 200, export.text
+    (directory / "report.html").write_bytes(export.content)
+    return draft, export.text
+
+
+def test_registered_change_leads_manual_report(tmp_path):
+    draft, html = report_example(tmp_path)
+    abstract = html.split("Research question and design")[0]
+    assert "percentage points" in abstract and "14.3" in abstract
+    assert "temperature_degc" in abstract and "300 observations" in abstract
+    assert "units recorded in the data" in abstract and "degrees C" not in abstract
+    assert "1.917" in html and "Average probability change" in html
+
+    # An unrelated fit remains visible even if its model id matches a model
+    # in another owner's workflow. Only the exact contrast owner is summarized once.
+    from workbench.report_research import research_draft
+    from workbench.services.manual_report_text import render_values
+    from hashlib import sha256
+
+    other_source = {"run_id": draft["run_id"], "node_key": "model:ols_two", "result_ref": "model_results:ols_two"}
+    other = [{"id": "f_" + sha256(key.encode()).hexdigest(), "field": key, "source": other_source,
+              "value": value, "label": key} for key, value in
+             [("model/id", "ols_two"), ("model/model_type", "OLS"), ("model/nobs", 240)]]
+    facts = draft["facts"] + other
+    text = research_draft(facts, [], []).split("## Research question")[0]
+    body = render_values(text, {f["id"]: f for f in facts})
+    assert "ols_two" in body and "240 observations" in body
+    assert "log-odds" not in body
+
+
+def test_scale_conversion_requires_observed_probability_contrast():
+    from workbench.report_research import probability_change_display_facts
+    source = {"node_key": "workflow:contrast", "result_ref": "workflow:fit",
+              "artifact_ids": ["change"], "run_id": "demo"}
+    values = {"operation": "discrete_change", "model_type": "logit", "scale": "response_probability",
+              "at": "observed_average", "estimate": -0.1, "std_error": 0.0}
+    facts = [{"id": key, "field": "post_estimation/" + key, "label": key, "source": source,
+              "value": value} for key, value in values.items()]
+    assert [f["value"] for f in probability_change_display_facts(facts, capacity=2)] == [-10, 0]
+    assert probability_change_display_facts(facts, capacity=1) == []
+    facts[2]["value"] = "log_odds"
+    assert probability_change_display_facts(facts, capacity=2) == []
