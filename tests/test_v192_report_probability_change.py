@@ -170,3 +170,28 @@ def test_compose_selected_probability_change_is_first_in_abstract_and_tables(tmp
                       {"nobs": 0}, {"delta": float("nan")}, {"source_artifact_id": ""}):
         fallback = html(**overrides)
         assert "fitted coefficient" in fallback and 'id="observed-probability-changes"' not in fallback
+
+
+def test_composed_contrast_table_precedes_collapsed_source_details(tmp_path):
+    from workbench.reporting import render_html_report
+
+    (tmp_path / "artifacts_index.json").write_text('{"artifacts": []}')
+    change = dict(schema_version="workbench.postestimation.result/v1", operation="discrete_change",
+                  model_type="logit", scale="response_probability", at="observed_average",
+                  model_id="logit_1", model_run_id="source-fit-one", source_run_id="run",
+                  source_artifact_id="change", variable="x", outcome="y",
+                  estimate=.02, std_error=.01, delta=1., nobs=20)
+    data = {"facts": ["Verified source detail"], "observed_probability_changes":
+            [change, {**change, "model_run_id": "source-fit-two", "source_artifact_id": "second"}]}
+    html = render_html_report(data, tmp_path).read_text()
+    abstract, following = html.split('<section id="observed-probability-changes">')
+    assert "Verified source detail" not in abstract
+    assert abstract.count("fitted observations") == 1
+    table, details = following.split('<details id="facts">')
+    assert "<td>1</td><td>20</td>" in table
+    for ordinal in (1, 2):
+        assert f"Source {ordinal}" in table and f"Source {ordinal}" in details
+    for text in ("source-fit-one", "source-fit-two", "Verified source detail"):
+        assert text not in table and text in details.split("</details>")[0]
+    generic = render_html_report({"facts": data["facts"]}, tmp_path).read_text()
+    assert '<section id="facts">' in generic and '<details id="facts">' not in generic

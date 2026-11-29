@@ -46,9 +46,8 @@
       {% if view_model.critical_errors %}
       <p>The recorded blockers limit interpretation of the estimates in this report.</p>
       {% elif view_model.probability_change_rows %}
-      {% for row in view_model.probability_change_rows %}
-      <p>Across {{ row.nobs }} fitted observations, the average predicted probability of {{ row.outcome }} was {{ row.direction }} after shifting {{ row.variable }} by {{ row.shift }} at each observation and keeping the other predictors at their observed values (change {{ row.estimate }} percentage points, SE {{ row.se }} percentage points).</p>
-      {% endfor %}
+      {% set row = view_model.probability_change_rows[0] %}
+      <p>Across {{ row.nobs }} fitted observations{% if view_model.probability_change_rows|length > 1 %} for {{ row.model }} (Source 1){% endif %}, the average predicted probability of {{ row.outcome }} was {{ row.direction }} after shifting {{ row.variable }} by {{ row.shift }} at each observation and keeping the other predictors at their observed values (change {{ row.estimate }} percentage points, SE {{ row.se }} percentage points).</p>
       <p>This model-based association alone cannot establish a causal effect.</p>
       {% elif view_model.regression_table and view_model.regression_table.models %}
       {% set model = view_model.regression_table.models[0] %}
@@ -72,6 +71,28 @@
       {% endif %}
     </section>
 
+    {% if view_model.probability_change_rows %}
+    <section id="observed-probability-changes">
+      <h2>Average probability change</h2>
+      <table>
+        <thead><tr><th>Model</th><th>Modeled event</th><th>Predictor</th><th>Shift</th><th>Change (percentage points)</th><th>SE (percentage points)</th><th>Observations</th></tr></thead>
+        <tbody>{% for row in view_model.probability_change_rows %}
+          <tr data-source-run="{{ row.source_run }}" data-source-artifact="{{ row.artifact }}"><td>{{ row.model }}{% if view_model.probability_change_rows|length > 1 %}<br><small>Source {{ loop.index }}</small>{% endif %}</td><td>{{ row.outcome }}</td><td>{{ row.variable }}</td><td>{{ row.shift }}</td><td>{{ row.estimate }}</td><td>{{ row.se }}</td><td>{{ row.nobs }}</td></tr>
+        {% endfor %}</tbody>
+      </table>
+    </section>
+    <details id="facts">
+      <summary>Data and methods</summary>
+      <ul>
+        {% for row in view_model.probability_change_rows %}
+        <li>Source {{ loop.index }} · {{ row.model }} · fit run {{ row.fit_run }} · contrast {{ row.artifact }} in run {{ row.source_run }}</li>
+        {% endfor %}
+        {% for fact in view_model.facts %}
+        <li class="fact-item">{{ fact }}</li>
+        {% endfor %}
+      </ul>
+    </details>
+    {% else %}
     <section id="facts">
       <h2>Data and methods</h2>
       <ul>
@@ -79,17 +100,6 @@
         <li class="fact-item">{{ fact }}</li>
         {% endfor %}
       </ul>
-    </section>
-
-    {% if view_model.probability_change_rows %}
-    <section id="observed-probability-changes">
-      <h2>Average probability change</h2>
-      <table>
-        <thead><tr><th>Model</th><th>Modeled event</th><th>Predictor</th><th>Shift</th><th>Change (percentage points)</th><th>SE (percentage points)</th><th>Observations</th></tr></thead>
-        <tbody>{% for row in view_model.probability_change_rows %}
-          <tr data-source-run="{{ row.source_run }}" data-source-artifact="{{ row.artifact }}"><td>{{ row.model }} ({{ row.fit_run }})</td><td>{{ row.outcome }}</td><td>{{ row.variable }}</td><td>{{ row.shift }}</td><td>{{ row.estimate }}</td><td>{{ row.se }}</td><td>{{ row.nobs }}</td></tr>
-        {% endfor %}</tbody>
-      </table>
     </section>
     {% endif %}
 
