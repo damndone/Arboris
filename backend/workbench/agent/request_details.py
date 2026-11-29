@@ -194,7 +194,7 @@ def request_messages(snapshot, repository, session_id, offered, requested):
                 receipt = {**snapshot.confirmed_fits[entry_id], "result_ref": reference}
                 compact = json.dumps(receipt, ensure_ascii=False, separators=(",", ":"))
                 if len(compact.encode()) < len(content.encode()):
-                    message = {**message, "content": compact}
+                    message = {**message, REQUEST_RESULT_REF: receipt}
             else:
                 message = {**message, REQUEST_RESULT_REF: reference}
         messages.append(message)

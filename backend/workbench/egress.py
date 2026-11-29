@@ -535,6 +535,7 @@ _AUDIT_LOCK = threading.Lock()
 CONTEXT_PACKET_KEY = "context_packet"
 REQUEST_RESULT_REF = "_workbench_request_result_ref"
 REQUEST_TOOL_OUT_OF_SCOPE = "_workbench_tool_out_of_scope"
+_MODEL_ESTIMATES_LINE = "\nmodel_estimates: "
 
 
 def _protected_columns(policy, locality, payloads):
@@ -603,6 +604,18 @@ def guard_outgoing_messages(
             # Server-built JSON in them (Workbench context, Notebook evidence)
             # is still filtered below.
             content_class = "conversation" if role in {"user", "assistant"} else "workbench_state"
+        if role == "system" and message.get("name") == "workbench_operation_result":
+            # An expanded legacy confirmation embeds the model_estimates JSON
+            # in prose. It carries the same statistics as the coefficient reader.
+            if "workbench_state" not in allowed:
+                content_class = "workbench_state"
+            elif isinstance(content, str) and _MODEL_ESTIMATES_LINE in content:
+                content_class = "model_result"
+            if content_class not in allowed:
+                outgoing["content"] = _withheld_note("workbench_operation_result", content_class, None)
+                decisions.append(_Decision(index, role, content_class, "withheld"))
+                guarded.append(outgoing)
+                continue
         packet = outgoing.pop(CONTEXT_PACKET_KEY, None)
         if packet is not None:
             prose, prose_columns, _ = _filter(content, None, protected, allowed)
@@ -610,6 +623,22 @@ def guard_outgoing_messages(
                 json.dumps(packet, ensure_ascii=False), payload, protected, allowed)
             outgoing["content"] = (prose or "") + packet_text
             columns = tuple(sorted({*prose_columns, *columns}))
+        elif role == "system" and content_class == "model_result":
+            # Preserve the producer's prose, and redact the embedded JSON as
+            # structured evidence just like an ordinary model-result tool.
+            intro, _, rest = content.partition(_MODEL_ESTIMATES_LINE)
+            text, newline, tail = rest.partition("\n")
+            estimates = _expanded(_parse_json(text))
+            if not isinstance(estimates, Mapping):
+                outgoing["content"] = _withheld_note("workbench_operation_result", content_class, None)
+                decisions.append(_Decision(index, role, content_class, "withheld"))
+                guarded.append(outgoing)
+                continue
+            columns_for_fit = protected | _protected_columns(policy, locality, (estimates,))
+            values, fit_columns, protocols = _filter(text, estimates, columns_for_fit, allowed)
+            outgoing["content"], prose_columns, _ = _filter(
+                intro + _MODEL_ESTIMATES_LINE + values + newline + tail, None, columns_for_fit, allowed)
+            columns = tuple(sorted({*prose_columns, *fit_columns}))
         else:
             outgoing["content"], columns, protocols = _filter(content, payload, protected, allowed)
         reasoning = message.get("reasoning_content")
