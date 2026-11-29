@@ -7,6 +7,7 @@ including a fitted model's sample size. Other numbers must already be in this co
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -17,11 +18,11 @@ from .session import JsonlSessionRepository
 from .tools import ToolDefinition, ToolVisibleError
 from ..api_errors import WorkbenchAPIError
 
-_MARKER = re.compile(r"\[\[[^\]\n]*\]\]")
-_TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$", re.MULTILINE)
+_MARKER = re.compile(r"(?<!\[)\[\[(?:v|c|fig):[A-Za-z0-9._-]+\]\](?!\])")
+_TABLE_ROW = re.compile(r"^[ \t]*\|", re.MULTILINE)
 _RUN_ID = {"type": "string", "minLength": 1, "maxLength": 200, "description": "The run the report belongs to."}
 #: Enough to write from; the Agent can read any single result in full with its other tools.
-_MAX_FACTS = 300
+_MAX_FACTS = 64
 _MAX_TEXT = 40_000
 _MODEL_BINDING_FIELDS = {"model/id", "model/nobs", "inference/nobs_basis"}
 
@@ -38,9 +39,48 @@ def _generated(record: dict[str, Any]) -> dict[str, Any]:
 
 def _fact(fact: dict[str, Any]) -> dict[str, Any]:
     keys = ("id", "label", "value")
-    if fact.get("field") in _MODEL_BINDING_FIELDS:
+    if _fact_priority(fact) < 3:
         keys += ("field", "source")
     return {key: fact[key] for key in keys if key in fact}
+
+
+def _fact_priority(fact: dict[str, Any]) -> int:
+    field = fact.get("field", "")
+    if field in _MODEL_BINDING_FIELDS:
+        return 0
+    if field.startswith("post_estimation/") and field.count("/") == 1:
+        return 1
+    if field.startswith("coefficient/") and field.rsplit("/", 1)[-1] in {
+        "estimate", "std_error", "ci_lower", "ci_upper", "p_value",
+    }:
+        return 2
+    return 3
+
+
+def _table_evidence(text: str) -> tuple[str, set[str]]:
+    """Give the sample-size validator the row and column labels lost at pipe boundaries."""
+    if not _TABLE_ROW.search(text):
+        return "", set()
+    from ..report_export import _blocks
+    tables = [rows for kind, rows in _blocks(text) if kind == "table"]
+    if sum(len(rows) + 1 for rows in tables) != len(_TABLE_ROW.findall(text)):
+        raise ToolVisibleError("REPORT_TABLE_UNSUPPORTED: use matching pipe-delimited columns and a Markdown separator row.")
+    def count_label(cell):
+        label = cell.strip(" *_`")[-60:] + ": "
+        return label if numeric_grounding.report_sample_size_labels(label, len(label), len(label)) else ""
+
+    labeled_rows = []
+    integers = set()
+    for header, *rows in tables:
+        labels = [count_label(cell) for cell in header]
+        for row in rows:
+            integers.update(cell for cell in row if re.fullmatch(r"[+−-]?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)", cell))
+            row_label = count_label(row[0])
+            if row_label or any(labels):
+                labeled_rows.append(" | ".join(
+                    (label or (row_label if i else "")) + value
+                    for i, (label, value) in enumerate(zip(labels, row))))
+    return "\n".join(labeled_rows), integers
 
 
 def _report_store():
@@ -91,12 +131,15 @@ def report_read_tool(project_root, *, session_id: str) -> ToolDefinition:
         newest_id = versions[0]["report_id"] if versions else None
         latest = chosen or next((r for r in [*written, *generated] if r["id"] == newest_id), None)
         text = latest["text"] if latest else draft["text"]
-        facts = sorted(draft["facts"], key=lambda fact: fact.get("field") not in _MODEL_BINDING_FIELDS)
+        evidence = next((r for r in written if r["source_fingerprint"] == draft["source_fingerprint"]), draft)
+        if chosen and "source_fingerprint" in chosen:
+            evidence = chosen
+        facts = sorted(evidence["facts"], key=_fact_priority)
         return {"versions": versions, "evidence_changed": bool(written) and written[0]["source_fingerprint"] != draft["source_fingerprint"],
                 "report_id": latest.get("id") if latest else None, "title": (latest or draft).get("title"),
-                "text": text[:_MAX_TEXT], "text_omitted": max(0, len(text) - _MAX_TEXT),
                 "facts": [_fact(fact) for fact in facts[:_MAX_FACTS]],
                 "facts_omitted": max(0, len(facts) - _MAX_FACTS),
+                "text": text[:_MAX_TEXT], "text_omitted": max(0, len(text) - _MAX_TEXT),
                 "limitations": (latest or draft).get("limitations", draft["limitations"])}
 
     return ToolDefinition(
@@ -117,15 +160,14 @@ def report_save_tool(project_root, *, session_id: str) -> ToolDefinition:
         store = _report_store()
         run_root = store.resolve(str(project_root), arguments["run_id"])
         repository = JsonlSessionRepository(Path(project_root) / "workbench")
-        messages = [entry.payload for entry in repository.get_branch(session_id)
-                    if entry.entry_type in {"message", "custom_message"}]
+        message_types = frozenset({"message", "custom_message"})
+        messages = [entry.payload for entry in repository.get_branch(session_id, payload_entry_types=message_types)
+                    if entry.entry_type in message_types]
         prose = _MARKER.sub("", arguments["text"])
         if "[v:" in prose:
             raise ToolVisibleError("REPORT_MARKER_MALFORMED: a value marker has two brackets on each side, [[v:<fact id>]]. "
                                    "Nothing was saved.")
-        if _TABLE_ROW.search(prose):
-            raise ToolVisibleError("REPORT_TABLE_UNSUPPORTED: report text has headings, paragraphs and bullet lists; "
-                                   "write each estimate as a bullet. Nothing was saved.")
+        count_text, table_integers = _table_evidence(arguments["text"])
         findings = numeric_grounding.check(prose, messages)
         unverified = [finding.text for finding in findings if finding.kind != "group_comparison"]
         if unverified:
@@ -143,6 +185,20 @@ def report_save_tool(project_root, *, session_id: str) -> ToolDefinition:
                 chosen, evidence = selection(intent, draft, written, store.list_ai_reports(run_root))
                 parent = chosen if chosen and "source_fingerprint" in chosen else None
                 validate_text(arguments["text"], evidence)
+            if count_text:
+                from ..services.manual_report_text import agent_sample_size_error, model_sample_size_bases
+                bases = model_sample_size_bases(draft["facts"], run_root.name)
+                issue = agent_sample_size_error("", count_text, {f["id"]: f for f in evidence["facts"]},
+                                                run_root.name, bases, require_model_id=len(bases) > 1)
+                if issue:
+                    raise ToolVisibleError(f"REPORT_SAMPLE_SIZE_UNBOUND: {issue}")
+            if table_integers:
+                # A small integer in ordinary prose may just enumerate items. A numeric
+                # result cell, like a sample count, needs an observed value or a marker.
+                observed = numeric_grounding.evidence_from_messages(messages)
+                for literal in sorted(table_integers):
+                    if not observed.supports_integer(Decimal(literal.replace(",", "").replace("−", "-"))):
+                        raise ToolVisibleError(f"REPORT_NUMBER_UNVERIFIED: no result supports table value {literal[:80]}.")
             saved = store.manual.save_manual_report(run_root, store.manual.ManualReportRequest(
                 id=f"mrpt_{uuid4().hex}", source_fingerprint=draft["source_fingerprint"], title=arguments["title"],
                 text=arguments["text"], parent_report_id=parent["id"] if parent else None,
@@ -159,7 +215,7 @@ def report_save_tool(project_root, *, session_id: str) -> ToolDefinition:
         tool_id="save_report_version", version="v1", side_effect="report_version",
         scope_requirements=("project", "chain"), max_output_budget=2_000,
         description="Save report text as a new version of this run's report, when the person asks to write or revise it. "
-                    "Start from read_reports. Use headings, paragraphs and bullet lists, no tables. Show results through "
+                    "Start from read_reports. Use headings, paragraphs, bullets and rectangular Markdown tables. Show results through "
                     "[[v:<fact id>]] markers. For a sample size, put the fitted model's model/nobs marker in the body. "
                     "Use the recorded nobs_basis for its label, such as units for unit-based estimates. "
                     "With multiple models, put the corresponding model/id marker on the same line as each sample size. "

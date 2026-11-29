@@ -77,7 +77,11 @@ def test_a_number_from_nowhere_is_refused_and_nothing_is_saved(project):
 
 @pytest.mark.parametrize("text,code", [
     ("Effect [v:fact_1].", "REPORT_MARKER_MALFORMED"),
-    ("| a | b |\n|---|---|\n| [[v:fact_1]] | x |", "REPORT_TABLE_UNSUPPORTED")])
+    ("| a |\n|---|\n| [[v:fact_1]]] |", "REPORT_MARKER_MALFORMED"),
+    ("| a | b |\n|---|---|\n| [[v:fact_1]] |", "REPORT_TABLE_UNSUPPORTED"),
+    ("| a | b |\n|---|---|\n| 0.9876 | x |", "REPORT_NUMBER_UNVERIFIED"),
+    ("| N | b |\n|---|---|\n| [[v:fact_1]] | x |", "REPORT_SAMPLE_SIZE_UNBOUND"),
+    ("| a | b |\n|---|---|\n| Sample size | 17 |", "REPORT_SAMPLE_SIZE_UNBOUND")])
 def test_what_the_reader_would_see_as_raw_text_is_refused(project, text, code):
     with pytest.raises(ToolVisibleError, match=code):
         run(report_tools.report_save_tool(project.root, session_id="s"), {"run_id": "run_1", "title": "T", "text": text})
