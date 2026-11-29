@@ -114,6 +114,10 @@
           {% endfor %}
         </tbody>
       </table>
+      {% for model in view_model.regression_table.models if view_model.model_versions and model.id in view_model.model_versions %}
+      {% set receipt = view_model.model_versions[model.id] %}
+      <p><strong>{{ model.label }} ({{ model.id }})</strong> · Engine requested: {{ receipt.requested_engine_version }} · Numerical engine used: {{ receipt.numerical_engine_version }} · Inference policy: {{ receipt.inference_policy_version }}{% if receipt.engine_fallback_reason %} · Fallback reason: {{ receipt.engine_fallback_reason }}{% endif %}</p>
+      {% endfor %}
       {% set grouped = view_model.regression_table.models | selectattr("by_group") | list %}
       {% if grouped %}
       <p>Estimated separately for each group of {{ grouped[0].by_group.column }} ({{ grouped | length }} of {{ grouped[0].by_group.n_groups }} groups). Coefficients side by side are not a test of a difference between groups.{% for item in grouped[0].by_group.not_estimable or [] %} Group {{ item.key }} ({{ item.nobs }} rows) was not estimated: {{ item.reason }}{% endfor %}</p>

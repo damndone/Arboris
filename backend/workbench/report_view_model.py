@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from .artifacts import read_json, read_model_result_without_sample_rows
+from .contracts.model.result_versions import ResultVersions, VERSIONS_KEY
 from .formula_terms import categorical_level, interaction_factors, public_term
 from .narrative.render import render_template
 
@@ -312,6 +313,18 @@ def build_report_view_model(
             }
         )
 
+    # The estimation stage saves per-model receipts before rendering, including
+    # explicit v1 replays whose original model packet stays byte-identical.
+    versions = {}
+    if regression_table and (run_root / "run_inputs.json").is_file():
+        receipts = read_json(run_root / "run_inputs.json").get(VERSIONS_KEY, {})
+        if not isinstance(receipts, dict):
+            raise ValueError("RESULT_VERSIONS_INVALID: model receipts must be an object.")
+        for model in regression_table["models"]:
+            model_id = model["id"]
+            if model_id in receipts:
+                versions[model_id] = ResultVersions.from_dict(receipts[model_id]).as_dict()
+
     return {
         "title": summary.get("model_identity", {}).get("model_label", "Econometrics Report"),
         "facts": _build_facts_list(summary) + _survey_design_facts(run_root),
@@ -329,6 +342,7 @@ def build_report_view_model(
             else _load_if_exists(run_root / "statistical_tests" / "evidence.json")
         ),
         "regression_table": regression_table,
+        "model_versions": versions,
         "model_family_evidence": summary.get("model_family_evidence"),
         "exploration": exploration,
         "model_diagnostics": model_diag,
