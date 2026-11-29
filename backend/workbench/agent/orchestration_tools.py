@@ -746,8 +746,13 @@ class OrchestrationTools:
             if ({item["operation_id"] for item in denied_steps} == {"model.genesis"}
                     and not plan.completion and not any(step.proposal_ref for step in plan.steps)):
                 recovery = self._ask_plan_refit_recovery(chain_id, context.metadata)
+            method_guidance = None
+            if self.execution_mode == "ask" and plan.status in {"draft", "needs_approval"}:
+                from .completion_probability import draft_method_guidance
+                method_guidance = draft_method_guidance(plan, known_operations)
             return {
                 "saved": True,
+                **({"method_guidance": method_guidance} if method_guidance else {}),
                 **({"recovery": recovery} if recovery else {}),
                 **({"preflight": preflight} if preflight is not None else {}),
                 "plan": plan_tool_view(plan.to_dict()),

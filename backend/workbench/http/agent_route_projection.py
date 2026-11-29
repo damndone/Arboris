@@ -39,7 +39,16 @@ def _messages(repository: JsonlSessionRepository, session_id: str) -> list[dict[
         links = {}
     calls: dict[str, Any] = {}  # tool_call_id -> the call, for describing its result
     started: dict[str, Any] = {}  # tool_call_id -> when the tool began
+    last_candidate = None
     for entry in branch:
+        if entry.entry_type == "custom_message" and entry.payload.get("message_type") == "completion_recovery":
+            # A completion recovery withdraws this exact draft in the live event stream.
+            # Preserve that disposition when the person reopens even an interrupted turn.
+            if last_candidate and last_candidate[:3] == (
+                entry.session_id, entry.payload.get("command_id"), entry.payload.get("candidate_entry_id")
+            ):
+                last_candidate[3]["stop_reason"] = "revised"
+            continue
         if entry.entry_type == "tool_intent" and isinstance(entry.payload.get("tool_call"), dict):
             started[str(entry.payload["tool_call"].get("tool_call_id"))] = entry.created_at
             continue
@@ -102,6 +111,8 @@ def _messages(repository: JsonlSessionRepository, session_id: str) -> list[dict[
                 message[check] = entry.payload[check]
         # A legacy/corrupt entry must not make the whole session unreadable.
         message["navigation"] = [link.to_dict() for link in links.get(entry.entry_id) or ()]
+        if role == "assistant" and message["stop_reason"] == "stop":
+            last_candidate = (entry.session_id, entry.payload.get("command_id"), entry.entry_id, message)
         result.append(message)
     return result
 

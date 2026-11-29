@@ -35,6 +35,9 @@ def test_partial_final_retries_without_user_nudge_and_preserves_original_budget(
         assert any(m.get('name') == 'workbench_completion_recovery' for m in adapter.requests[-1].messages)
         assert len([e for e in repo.get_branch('session-a') if e.payload.get('role') == 'user']) == 1
         assert not store.list_active()
+        from workbench.http.agent_route_projection import _messages
+        stops = [(m['stop_reason'], m['content']) for m in _messages(repo, 'session-a') if m['role'] == 'assistant']
+        assert [reason for reason, _ in stops] == ['revised', 'stop']
         corrections = [e for e in repo.get_branch('session-a') if e.payload.get('message_type') == 'completion_recovery']
         assert len(corrections) == 1 and len(corrections[0].payload['content']) <= 6000
     asyncio.run(scenario())

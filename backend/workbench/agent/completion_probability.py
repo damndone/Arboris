@@ -71,6 +71,25 @@ def valid_changes(changes):
     return True
 
 
+def draft_method_guidance(plan, known_operations):
+    derivative, contrast = 'postestimation.margins', 'postestimation.discrete_change'
+    requirements = plan.task_requirements or {}
+    if (requirements.get('status') != 'verified' or contrast not in known_operations or
+            any(contrast in step.operation_ids for step in plan.steps)):
+        return None
+    steps = [step.step_id for step in plan.steps if derivative in step.operation_ids]
+    changes = [item for item in requirements.get('probability_changes', []) if item['kind'] == 'finite_change']
+    if not steps or not changes:
+        return None
+    return {'step_ids': steps, 'requested_changes': changes, 'operation_id': contrast,
+            'message': 'The person requested a finite change in predicted probability. Average marginal effects '
+                       'give a local derivative and may be retained as supplementary evidence. For a supported '
+                       'unweighted binary Logit fit, use postestimation.discrete_change inside operation.multi_step '
+                       'on the fitted dataset, averaging paired predictions over the observed estimation sample. '
+                       'Verify the predictor, outcome and recorded unit from the source before setting the signed '
+                       'delta; ask the person if the conversion is undocumented. Keep the chosen model and approvals.'}
+
+
 def missing_change(requirements, contract, evidence, products):
     changes = (requirements or {}).get('probability_changes')
     if not changes or not valid_changes(changes) or not contract:
