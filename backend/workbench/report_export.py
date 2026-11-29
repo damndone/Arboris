@@ -221,7 +221,7 @@ def _blocks(markdown: str) -> list[tuple[str, Any]]:
     return blocks
 
 
-def render_report_html(markdown: str, assets: dict[str, dict[str, Any]]) -> str:
+def _html_blocks(markdown: str, assets: dict[str, dict[str, Any]]) -> str:
     body: list[str] = []
     for kind, value in _blocks(markdown):
         if kind == "heading":
@@ -242,10 +242,17 @@ def render_report_html(markdown: str, assets: dict[str, dict[str, Any]]) -> str:
             list_kind, items = value
             tag = "ol" if list_kind == "ordered" else "ul"
             body.append("<" + tag + ">" + "".join(f"<li>{_inline_html(item, assets)}</li>" for item in items) + f"</{tag}>")
+    return "\n".join(body)
+
+
+def render_report_html(markdown: str, assets: dict[str, dict[str, Any]], *, appendix: str = "") -> str:
+    body = _html_blocks(markdown, assets)
+    if appendix:
+        body += '<details class="appendix"><summary>Supporting material and provenance</summary>' + _html_blocks(appendix, assets) + '</details>'
     return """<!doctype html>
 <html><head><meta charset="utf-8"><title>Econometrics Workbench report</title>
-<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:900px;margin:32px auto;padding:0 24px;line-height:1.6;color:#202124}figure{margin:20px 0;break-inside:avoid}figure img{max-width:100%;height:auto}figcaption{color:#666;font-size:.9em}table{border-collapse:collapse}th,td{padding:.3em .6em;text-align:left;border-bottom:1px solid #bbb}pre{background:#f4f4f4;padding:12px;overflow:auto}@media print{body{margin:0;max-width:none}figure{break-inside:avoid}}</style>
-</head><body>""" + "\n".join(body) + "</body></html>"
+<style>h1,h2{font-family:Georgia,serif;line-height:1.2}h1{font-size:2.3rem}h2{margin-top:1.6em}.appendix{margin-top:2em;border-top:1px solid #bbb;padding:1em 0;overflow-wrap:anywhere}.appendix summary{cursor:pointer;font-weight:bold}body{font-family:system-ui,-apple-system,sans-serif;max-width:900px;margin:32px auto;padding:0 24px;line-height:1.6;color:#202124}figure{margin:20px 0;break-inside:avoid}figure img{max-width:100%;height:auto}figcaption{color:#666;font-size:.9em}table{border-collapse:collapse}th,td{padding:.3em .6em;text-align:left;border-bottom:1px solid #bbb}pre{background:#f4f4f4;padding:12px;overflow:auto}@media print{body{margin:0;max-width:none}figure{break-inside:avoid}}</style>
+</head><body>""" + body + "</body></html>"
 
 
 def _latex_text(text: str) -> str:
@@ -473,17 +480,26 @@ def render_report_docx(markdown: str, assets: dict[str, dict[str, Any]]) -> byte
         '<Default Extension="png" ContentType="image/png"/>'
         '<Default Extension="jpg" ContentType="image/jpeg"/>'
         '<Default Extension="jpeg" ContentType="image/jpeg"/>'
+        '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
         '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
         '</Types>'
     )
     root_rels = ('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
                  '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
                  '</Relationships>')
+    rels.append('<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>')
+    styles = ['<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">']
+    for level, size in enumerate((36, 29, 25, 23), start=1):
+        styles.append(f'<w:style w:type="paragraph" w:styleId="Heading{level}"><w:name w:val="heading {level}"/>'
+                      f'<w:pPr><w:keepNext/><w:spacing w:before="240" w:after="100"/><w:outlineLvl w:val="{level-1}"/></w:pPr>'
+                      f'<w:rPr><w:b/><w:sz w:val="{size}"/></w:rPr></w:style>')
+    styles.append("</w:styles>")
     document_rels = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + "".join(rels) + "</Relationships>"
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("[Content_Types].xml", content_types)
         archive.writestr("_rels/.rels", root_rels)
+        archive.writestr("word/styles.xml", "".join(styles))
         archive.writestr("word/document.xml", document)
         archive.writestr("word/_rels/document.xml.rels", document_rels)
         for filename, data in media:
@@ -498,13 +514,16 @@ def export_report(
     markdown: str,
     figures: list[dict[str, Any]],
     format: str,
+    appendix: str = "",
 ) -> tuple[bytes, str, str]:
     if format not in {"html", "docx", "tex", "pdf-print"}:
         raise ReportExportError(f"Unsupported report export format: {format}")
     assets = _figure_assets(run_root, figures)
+    if appendix and format != "html":
+        markdown += "\n\n## Supporting material and provenance\n\n" + appendix
     if format in {"html", "pdf-print"}:
         filename = "report-print.html" if format == "pdf-print" else "report.html"
-        return render_report_html(markdown, assets).encode("utf-8"), "text/html", filename
+        return render_report_html(markdown, assets, appendix=appendix if format == "html" else "").encode("utf-8"), "text/html", filename
     if format == "docx":
         return render_report_docx(markdown, assets), "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "report.docx"
     tex = render_report_tex(markdown, assets)

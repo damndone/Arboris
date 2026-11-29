@@ -88,8 +88,14 @@ def _linear_associations(model, graph, coefficients):
         change = fact["value"]
         direction = "higher" if change > 0 else "lower"
         comparison = f"a {direction} fitted mean" if change else "no change in the fitted mean"
+        uncertainty = []
+        if all(coefficients[term].get(key, {}).get("value") is not None for key in ("ci_lower", "ci_upper")):
+            uncertainty.append(f"CI {_marker(coefficients[term]['ci_lower'])} to {_marker(coefficients[term]['ci_upper'])}")
+        if coefficients[term].get("p_value", {}).get("value") is not None:
+            uncertainty.append(f"p {_marker(coefficients[term]['p_value'])}")
+        details = ", ".join([f"estimated change {_marker(fact)}", *uncertainty])
         lines.append(f"A one-unit increase in **{term}**{units.get(term, '')} is associated with {comparison} for **{outcome}**{units.get(outcome, '')}"
-                     f"{condition} (estimated change {_marker(fact)}).")
+                     f"{condition} ({details}).")
     return lines
 
 
@@ -117,7 +123,44 @@ def research_draft(facts, limitations, figures):
                 pairs[int(match[1])][int(pair[1])][pair[2]] = fact
 
     fit_fields = {key: next(iter(heads.values())) for key, heads in graph_heads.items() if len(heads) == 1}
-    lines = ["## Research question and design", "",
+    abstract = []
+    for node, model in models.items():
+        label = _marker(model.get("model/model_type"))
+        if len(models) > 1:
+            label += f" ({_marker(model.get('model/id'))})"
+        nobs = model.get("model/nobs")
+        basis = model.get("inference/nobs_basis", {}).get("value", "rows")
+        count_label = {"rows": "observations", "units": "units"}.get(basis)
+        if nobs and nobs["value"] is not None:
+            count = f"{_marker(nobs)} {count_label}" if count_label else f"sample size {_marker(nobs)}"
+            abstract.append(f"The {label} model used {count}.")
+        elif model.get("model/model_type"):
+            abstract.append(f"The fitted model was {_marker(model['model/model_type'])}.")
+        coefficients = {term: stats for (owner, term), stats in estimates.items() if owner == node}
+        findings = _linear_associations(model, fit_fields.get(node, {}), coefficients)
+        if findings:
+            abstract.extend(findings[:2])
+        else:
+            rows = [(term, stats) for term, stats in coefficients.items()
+                    if term.lower() not in {"intercept", "const", "_cons"} and stats.get("estimate", {}).get("value") is not None]
+            for term, stats in rows[:2]:
+                sentence = f"The fitted coefficient for **{term}** was {_marker(stats['estimate'])}"
+                if all(stats.get(key, {}).get("value") is not None for key in ("ci_lower", "ci_upper")):
+                    sentence += f" (CI {_marker(stats['ci_lower'])} to {_marker(stats['ci_upper'])})"
+                if stats.get("p_value", {}).get("value") is not None:
+                    sentence += f", p {_marker(stats['p_value'])}"
+                abstract.append(sentence + ".")
+        if abstract:
+            break
+    if not abstract and tests:
+        for test in list(tests.values())[:2]:
+            details = [f"{label} {_marker(test[key])}" for key, label in (("statistic", "statistic"), ("p_value", "p"))
+                       if test.get(key, {}).get("value") is not None]
+            abstract.append(f"The registered {_marker(test.get('test_type'))} result" +
+                            (f" gives {', '.join(details)}." if details else " is reported below."))
+    if not abstract:
+        abstract.append("No fitted model or registered statistical test is available to summarize.")
+    lines = ["## Abstract", "", *abstract, "", "## Research question and design", "",
              "Author to supply the research question, target population, data source and sampling design.", ""]
     for node, fields in models.items():
         formula = fields.get("inference/formula") or fields.get("inference/fixed_effects_formula")
@@ -138,15 +181,9 @@ def research_draft(facts, limitations, figures):
     lines += ["## Results", "", draft_text(summary_facts, limitations).strip(), ""]
     if estimates:
         for node, model in models.items():
-            coefficients = {term: stats for (owner, term), stats in estimates.items() if owner == node}
-            associations = _linear_associations(model, fit_fields.get(node, {}), coefficients)
             level = model.get("inference/confidence_level")
             if level and level["value"] is not None:
                 lines += [f"Recorded confidence level for {_marker(model.get('model/id'))}: {_marker(level)}.", ""]
-            if associations:
-                if len(models) > 1:
-                    lines += [f"### Associations for {_marker(model.get('model/id'))}", ""]
-                lines += [*associations, ""]
         lines += ["### Estimates", "",
                   _row(["Model", "Term", "Estimate", "SE", "CI lower", "CI upper", "Test"]),
                   _row(["---"] * 7)]
@@ -175,10 +212,6 @@ def research_draft(facts, limitations, figures):
                                      "statistic": "Statistic", "ci_low": "CI lower", "ci_high": "CI upper",
                                      "p_value": "Adjusted p", "correction": "Correction",
                                      "effect_size/effect_size_name": "Effect measure", "effect_size/value": "Effect"}, comparisons))
-    if figures:
-        lines += ["", "### Figures", ""]
-        lines += ["See the registered figures below. Identify the panels most relevant to the research question "
-                  "and describe their axes, units and patterns.", ""]
     lines += ["", "## Interpretation and limitations", "",
               "Author to interpret the estimates on the scale of the fitted model and discuss whether their uncertainty allows substantively different conclusions.",
               "", "Describe how selection, measurement and possible confounding affect the interpretation and scope of the findings.", ""]

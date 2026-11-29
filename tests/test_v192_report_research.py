@@ -140,3 +140,46 @@ def test_linear_slopes_condition_on_registered_other_term_and_link_explicit_unit
     assert "same value of **area**" in temp and "same value of **temp**" in area
     assert "[[v:f_2345678901]]" in temp and "[[v:f_1234567890]]" in temp
     assert "[[v:f_2345678901]]" not in area
+
+
+def test_reader_opens_with_bound_results_and_separate_provenance(report_case):
+    from workbench.services.manual_report_text import render_values
+
+    snap = draft(report_case)
+    body = render_values(snap["text"], {f["id"]:f for f in snap["facts"]})
+    assert body.startswith("## Abstract")
+    abstract = body.split("\n## ", 1)[0]
+    assert all(t in abstract for t in ["24", "x", "1.25", "0.85", "1.65", "0.004"])
+    saved = post(report_case, request_for(snap, text=snap["text"]))
+    assert saved.status_code == 200
+    client, project, run, _ = report_case
+    route = f"/runs/{run.run_id}/manual-reports/mrpt_first/export"
+    html = client.get(route, params={"format":"html","project_root":str(project.root)}).text
+    assert "<details" in html and "Evidence behind the numbers" in html
+    assert "<h2>Abstract</h2>" in html and html.index("<h2>Abstract") < html.index("<table>")
+    docx = client.get(route, params={"format":"docx","project_root":str(project.root)})
+    with zipfile.ZipFile(io.BytesIO(docx.content)) as archive:
+        assert "word/styles.xml" in archive.namelist()
+
+
+def test_automatic_report_separates_sources_and_reports_stored_interval(report_case):
+    from workbench.reporting import render_html_report
+    from workbench.report_view_model import build_regression_table
+
+    _, _, run, model = report_case
+    source = "sha256:" + "ab" * 32
+    model["coefficients"]["x"]["source_id"] = source
+    table = build_regression_table([("ols_1", model)])
+    html = render_html_report({"title":"Run report","regression_table":table}, run.root).read_text()
+    assert '<section id="abstract">' in html
+    abstract = html.split('<section id="abstract">',1)[1].split("</section>",1)[0]
+    assert "1.25" in abstract and "0.85" in abstract and "0.004" in abstract
+    reg = html.split('<section id="regression-table"',1)[1].split("</section>",1)[0]
+    assert source not in reg and source in html
+    assert "95% CI" not in reg and "1.65" in reg
+
+
+def test_empty_draft_abstract_states_evidence_gap():
+    from workbench.report_research import research_draft
+    text = research_draft([],[],[])
+    assert text.startswith("## Abstract") and "No fitted model" in text.split("\n## ",1)[0]

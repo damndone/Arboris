@@ -513,17 +513,24 @@ def export_manual_report(run_root: Path, report_id: str, format: str) -> tuple[b
     shown_ids, _unknown = resolved_ids(record["text"], by_id)
     cited = list(dict.fromkeys(shown_ids + [m.group(1) for m in re.finditer(r"\[\[c:([^\]]+)\]\]", record["text"])]))
     shown = [by_id[fact_id] for fact_id in cited if fact_id in by_id]
-    markdown += "\n\n## Evidence behind the numbers\n\n"
-    markdown += "\n".join(
+    remaining = [f for f in record["figures"] if f"[[fig:{f['artifact_id']}]]" not in body]
+    # A large diagnostic gallery belongs with the supporting material.
+    primary = remaining if len(remaining) <= 2 else [f for f in remaining if f["artifact_id"] == "coef_plot"]
+    if primary:
+        markdown += "\n\n## Figures\n\n" + "\n\n".join(f"[[fig:{f['artifact_id']}]]" for f in primary)
+    appendix = "## Evidence behind the numbers\n\n"
+    appendix += "\n".join(
         f"- {fact['label']}: {fact['value']!r} ({fact['source']['result_ref']}; {fact['id']})" for fact in shown
     ) or "- The text shows no computed values."
     if len(record["facts"]) > len(shown):
-        markdown += f"\n\n{len(record['facts']) - len(shown)} further computed facts were selected as evidence and are kept with this revision."
-    markdown += "\n\n" + "\n\n".join(f"[[fig:{f['artifact_id']}]]" for f in record["figures"])
-    markdown += "\n\n## Evidence limits\n\n" + "\n".join(f"- {item}" for item in record["limitations"])
+        appendix += f"\n\n{len(record['facts']) - len(shown)} further computed facts were selected as evidence and are kept with this revision."
+    extra = [f for f in remaining if f not in primary]
+    if extra:
+        appendix += "\n\n## Supplementary figures\n\n" + "\n\n".join(f"[[fig:{f['artifact_id']}]]" for f in extra)
+    appendix += "\n\n## Evidence limits\n\n" + "\n".join(f"- {item}" for item in record["limitations"])
     settings = analysis_disclosure.read_settings(run_root.parent.parent)
     if settings["include_in_exports"]:
-        markdown += "\n\n" + analysis_disclosure.markdown(
+        appendix += "\n\n" + analysis_disclosure.markdown(
             analysis_disclosure.disclosure(run_root.parent.parent, run_root.name), detail=settings["detail"])
     # Pin actual bytes before invoking the existing renderer. A concurrent
     # file replacement cannot change a figure between hash check and export.
@@ -543,4 +550,4 @@ def export_manual_report(run_root: Path, report_id: str, format: str) -> tuple[b
             pinned.append({"artifact_id": figure["artifact_id"], "artifact_type": "figure", "path": target.name})
         write_json(export_root / "artifacts_index.json", {"artifacts": pinned})
         figures = [dict(figure, source_run_id=record["run_id"]) for figure in record["figures"]]
-        return export_report(export_root, markdown=markdown, figures=figures, format=format)
+        return export_report(export_root, markdown=markdown, figures=figures, format=format, appendix=appendix)
