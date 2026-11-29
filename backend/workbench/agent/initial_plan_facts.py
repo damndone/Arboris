@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Callable
 from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -71,6 +72,45 @@ def _registered_metadata(run: Path, records: list[dict], *, artifact_id: str, re
             or not isinstance(digest, str) or not isinstance(inputs, list) or input_id not in inputs):
         return {}
     return _read_metadata(run, ref, digest=digest)
+
+
+def _declared_labels(run: Path, records: list[dict], columns: list[dict], allowed: Callable[[str], bool]) -> dict:
+    selected = [column for column in columns if allowed(column["name"])]
+    if not selected:
+        return {}
+    ref = "diagnostic_summary.json"
+    matches = [r for r in records if r.get("artifact_id") == "diagnostic_summary" or r.get("path") == ref]
+    if len(matches) != 1:
+        return {}
+    record = matches[0]
+    if (record.get("artifact_id") != "diagnostic_summary" or record.get("path") != ref
+            or record.get("artifact_type") != "metadata" or not isinstance(record.get("sha256"), str)):
+        return {}
+    summary = _read_metadata(run, ref, digest=record["sha256"])
+    labels = summary.get("labels")
+    if summary.get("run_id") != run.name or not isinstance(labels, dict):
+        return {}
+    variables, values = labels.get("variable_labels"), labels.get("value_labels")
+    result = {}
+    remaining_bytes = 4096
+    for column in selected:
+        name = column["name"]
+        fields = {}
+        label = variables.get(name) if isinstance(variables, dict) else None
+        if _name(label):
+            fields["variable_label"] = label
+        mapping = values.get(name) if isinstance(values, dict) else None
+        if (isinstance(mapping, dict) and 0 < len(mapping) <= 12
+                and all(_name(k) and _name(v) for k, v in mapping.items())):
+            fields["value_labels"] = mapping
+        if not fields:
+            continue
+        entry = {"name": name, **fields}
+        size = len(json.dumps({name: entry}, ensure_ascii=False).encode("utf-8"))
+        if size <= remaining_bytes:
+            result[name] = entry
+            remaining_bytes -= size
+    return result
 
 
 def _count(value: object) -> bool:
@@ -219,9 +259,9 @@ def _model_facts(run: Path, graph: Graph, records: list[dict], source_id: str, c
 
 def initial_plan_facts(
     provider: NodeOperationContextProvider | None, *, owner_run_id: str, active_head_run_id: str,
-    forest_key: str | None = None,
+    forest_key: str | None = None, label_column_allowed: Callable[[str], bool] | None = None,
 ) -> dict[str, Any] | None:
-    """Project the selected active run's metadata without reading estimates or rows."""
+    """Project bounded metadata from the selected active run and its registered artifacts."""
     project_root = getattr(provider, "project_root", None)
     if (not isinstance(project_root, (str, Path)) or owner_run_id != active_head_run_id or not _name(owner_run_id)
             or owner_run_id.startswith(".") or "/" in owner_run_id or "\\" in owner_run_id):
@@ -267,6 +307,8 @@ def initial_plan_facts(
             _profile_column(name, columns[name], rows) for name in selected_columns
             if _name(name) and isinstance(columns.get(name), dict)
         ), _MAX_COLUMNS))
+        labels = (_declared_labels(run, records, public_columns, label_column_allowed)
+                  if label_column_allowed is not None else {})
     except (KeyError, OSError, TypeError, ValueError, RuntimeError):
         return None
     return {
@@ -275,13 +317,15 @@ def initial_plan_facts(
         "source": source.view(),
         "dataset": {"row_count": rows, "column_count": count, "columns": public_columns,
                     "columns_omitted": count - len(public_columns)},
+        **({"declared_labels": labels} if labels else {}),
         **({"panel": panel} if panel else {}),
         **({"design": design} if design else {}),
         **({"model": model} if model else {}),
     }
 
 
-def _bound_facts(orchestrator, chain_id: str, session_id: str, *, config, first_prefetch=False) -> dict | None:
+def _bound_facts(orchestrator, chain_id: str, session_id: str, *, config, first_prefetch=False,
+                 declared_labels=False) -> dict | None:
     from ..egress import EgressPolicyError, load_policy
     from .permission_config import permission_rules_document
 
@@ -339,6 +383,9 @@ def _bound_facts(orchestrator, chain_id: str, session_id: str, *, config, first_
             return None
     except EgressPolicyError:
         return None  # The provider's normal egress path reports the invalid policy.
+    if declared_labels:
+        locality = "local" if config is not None and config.data_location == "local" else "remote"
+        selection["label_column_allowed"] = lambda name: not policy.protected_column(name, locality=locality)
     facts = initial_plan_facts(orchestrator.context_provider, owner_run_id=head, active_head_run_id=head, **selection)
     if facts is None:
         return None
@@ -365,16 +412,18 @@ def _auto_plan_request(question: str) -> bool:
     return bool(_ANALYSIS_ACTION.search(question) and (FULL_ANALYSIS.search(question) or _FOLLOW_ON.search(question)))
 
 
-def prefetch_message(orchestrator, chain_id: str, session_id: str, question: str, *, config=None) -> str | None:
+def prefetch_message(orchestrator, chain_id: str, session_id: str, question: str, *, config=None,
+                     declared_labels=False) -> str | None:
     from .task_requirements import asks_to_finish
 
     if orchestrator.execution_mode == "auto" and _auto_plan_request(question):
         # The existing first-plan route already considered this request, even
         # when the bound profile was missing, invalid, or withheld.
         return None
-    if not (_ASK_ANALYSIS.search(question) or asks_to_finish(question)):
+    if not (declared_labels or _ASK_ANALYSIS.search(question) or asks_to_finish(question)):
         return None
-    facts = _bound_facts(orchestrator, chain_id, session_id, config=config, first_prefetch=True)
+    facts = _bound_facts(orchestrator, chain_id, session_id, config=config, first_prefetch=True,
+                         declared_labels=declared_labels)
     if facts is None:
         return None
     model = facts.get("model")
