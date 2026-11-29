@@ -30,6 +30,19 @@ def _unique_column_label(labels, name):
     return value
 
 
+def _binary_event_label(frame):
+    """Read the direct numeric response's two code labels from its Parquet schema."""
+    labels = frame.attrs.get("value_labels")
+    levels = labels.get(frame.columns[0]) if isinstance(labels, dict) else None
+    if not isinstance(levels, dict) or levels.keys() != {"0", "1"}:
+        return None
+    if any(not isinstance(label, str) or not label.strip() for label in levels.values()):
+        return None
+    if levels["0"].strip().casefold() == levels["1"].strip().casefold():
+        return None
+    return levels["1"]
+
+
 def logit_average_change(run_root, kernel, *, variable, increment):
     """Shift one raw numeric regressor on every estimation row, with equal weights."""
     if kernel.get("model_type") != "logit" or kernel.get("weights") != "none":
@@ -56,6 +69,9 @@ def logit_average_change(run_root, kernel, *, variable, increment):
     baseline = np.empty((1024, len(names)))
     baseline[:, 0] = 1.0
     pending = 0
+    first_batch = True
+    event_label = None
+    observed_codes = set()
 
     def accumulate(rows):
         changed = rows.copy()
@@ -68,7 +84,18 @@ def logit_average_change(run_root, kernel, *, variable, increment):
         np.add(total, block, out=total)
 
     def consume(frame):
-        nonlocal pending
+        nonlocal pending, first_batch, event_label
+        if first_batch:
+            event_label = _binary_event_label(frame)
+            first_batch = False
+        if event_label is not None:
+            response = frame.iloc[:, 0]
+            # The product Logit formula uses a numeric response unchanged.
+            # Exclude booleans, categorical codes, and any other encodings.
+            if response.dtype.kind in "iuf" and response.isin((0, 1)).all():
+                observed_codes.update(response.unique())
+            else:
+                event_label = None
         if list(frame.columns[1:]) != predictors:
             raise PostestimationRefusal("DESIGN_MISMATCH", "a direct additive numeric predictor is required")
         start = 0
@@ -93,7 +120,8 @@ def logit_average_change(run_root, kernel, *, variable, increment):
     if not np.isfinite(means).all() or not math.isfinite(variance) or variance < 0:
         raise PostestimationRefusal("UNDEFINED_AT_ESTIMATE", "the finite change or its delta-method variance is undefined")
 
-    return {"model_id": kernel["model_id"], "model_type": "logit", "nobs": nobs,
+    event = {"outcome_event_label": event_label} if event_label and observed_codes == {0, 1} else {}
+    return {**event, "model_id": kernel["model_id"], "model_type": "logit", "nobs": nobs,
             "outcome": outcome, "outcome_label": _unique_column_label(labels, outcome),
             "variable": variable, "variable_label": _unique_column_label(labels, variable),
             "increment": float(increment), "scale": "response_probability",

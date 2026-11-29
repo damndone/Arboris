@@ -137,3 +137,28 @@ def test_shift_is_bit_identical_across_reader_batch_boundaries(tmp_path, monkeyp
     index_path.write_text(json.dumps(index))
     with pytest.raises(PostestimationRefusal, match="ESTIMATION_DATA_CHANGED"):
         finite_change.logit_average_change(root, kernel, variable="x1", increment=-0.5)
+
+
+@pytest.mark.parametrize("levels,event", [
+    ({"0": "未续约", "1": "续约"}, "续约"),
+    ({"0": "续约", "1": "未续约"}, "未续约"),
+    ({"0": "yes", "1": " Yes "}, None),
+    ({"0": "续约"}, None),
+    ({"0": "未续约", "1": "续约", "1.0": "其他"}, None),
+    ({}, None),
+])
+def test_fixed_change_emits_only_unambiguous_numeric_event(tmp_path, levels, event):
+    from workbench.estimation_v2.finite_change import logit_average_change
+
+    project = create_project(tmp_path, "binary-event")
+    source = Path(__file__).parent / "fixtures/postestimation/data.csv"
+    run = run_workflow(project.root, [source], mode="auto", model_type="logit", y="yb",
+                       x=["x1", "x2", "x3"], labels={"value_labels": {"yb": levels}})
+    assert run["status"] == "completed", run
+    root = project.root / "runs" / run["run_id"]
+    result = logit_average_change(root, read_json(root / kernel_relative_path("logit_1")),
+                                  variable="x1", increment=1)
+    if event is None:
+        assert "outcome_event_label" not in result
+    else:
+        assert result["outcome_event_label"] == event
