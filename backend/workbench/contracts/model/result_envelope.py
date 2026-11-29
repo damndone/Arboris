@@ -138,7 +138,7 @@ def project_result_evidence(
         field: payload.get(field) for field in RESULT_ENVELOPE_FIELDS
     }
     if VERSIONS_KEY in payload:
-        projected.update(ResultVersions.from_dict(payload[VERSIONS_KEY]).as_dict())
+        projected.update(ResultVersions.for_result(payload[VERSIONS_KEY], payload).as_dict())
     if contract is not None:
         projected["result_shape"] = getattr(contract, "result_shape", None)
         projected["family"] = getattr(contract, "family", None)

@@ -94,7 +94,7 @@ def read_model_results(run_root: Path) -> list[dict]:
     for result in results:
         versions = result.get(VERSIONS_KEY, companion.get(result.get("model_id")))
         if versions is not None:
-            result.update(ResultVersions.from_dict(versions).as_dict())
+            result.update(ResultVersions.for_result(versions, result).as_dict())
     # ``exists()`` follows links and returns False for a dangling index
     # symlink.  A lexical entry is an untrusted versioned-result boundary and
     # must reach the pinned reader, which rejects it fail-closed.

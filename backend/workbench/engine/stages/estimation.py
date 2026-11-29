@@ -263,6 +263,7 @@ class EstimationStage:
         try:
             handler = resolve(resolve_ctx)
             family = model_type if model_type.startswith("glm:") else handler.model_type
+            requested_covariance = ctx.artifacts.get("_covariance")
             handler, versions = select_handler(handler, family, requested_engine, ctx)
             ctx.artifacts["_result_versions"] = versions
             frequency_weight = str(ctx.artifacts.get("_frequency_weight") or "").strip()
@@ -395,7 +396,10 @@ class EstimationStage:
                 # LMM's registered PacketEnvelope is its sole model-result source;
                 # never create a competing legacy ``model_results/*.json`` copy.
                 if handler.model_type != "linear_mixed_effects":
-                    result_versions = versions_after_fit(versions, primary)
+                    result_versions = versions_after_fit(
+                        versions, primary, family=handler.model_type, covariance=requested_covariance,
+                        kernel=recorded_inference_kernel(ctx, model_id),
+                    )
                     fit_packet = primary
                     primary = result_versions.stamp(fit_packet)
                     _write_model_result(run_root, model_id, primary, inputs=model_input_ids)
