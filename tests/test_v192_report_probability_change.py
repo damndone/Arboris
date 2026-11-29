@@ -102,3 +102,34 @@ def test_scale_conversion_requires_observed_probability_contrast():
     assert probability_change_display_facts(facts, capacity=1) == []
     facts[2]["value"] = "log_odds"
     assert probability_change_display_facts(facts, capacity=2) == []
+
+
+def test_registered_currency_and_outcome_describe_the_signed_change():
+    from workbench.report_research import probability_change_display_facts, research_draft
+    from workbench.services.manual_report_text import render_values
+
+    source = {"run_id": "run", "node_key": "workflow:change", "result_ref": "workflow:contrast",
+              "artifact_ids": ["verified-contrast"]}
+    values = dict(operation="discrete_change", model_type="logit", scale="response_probability",
+                  at="observed_average", model_id="logit_1", variable="spend_k", delta=10.0,
+                  outcome="renew_flag", outcome_label="合同是否续约", variable_label="年度服务投入（千元人民币）",
+                  estimate=0.0494783, std_error=0.0178374, nobs=384)
+
+    def report():
+        facts = [{"id": f"f_{i:010x}", "field": "post_estimation/" + key,
+                  "label": key, "value": value, "source": source} for i, (key, value) in enumerate(values.items())]
+        facts.extend(probability_change_display_facts(facts, capacity=10))
+        return render_values(research_draft(facts, [], []), {f["id"]: f for f in facts})
+
+    body = report()
+    abstract = body.split("## Research question")[0]
+    table = body.split("### Average probability change")[1].split("\n\n")[1]
+    for section in (abstract, table):
+        assert "10,000 yuan" in section and "合同是否续约" in section
+        assert "4.948" in section and "1.784" in section and "384" in section
+    assert "higher" in abstract and "causal" in abstract
+    values.update(delta=-10, estimate=-0.04)
+    assert "-10,000 yuan" in report() and "lower" in report()
+    values.update(variable_label="年度服务投入（预算）", outcome_label=None)
+    body = report()
+    assert "units recorded in the data" in body and "yuan" not in body

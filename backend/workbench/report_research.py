@@ -134,7 +134,8 @@ def _registered_changes(facts):
 def probability_change_display_facts(facts, *, capacity):
     """Bound display values to immutable raw evidence, after its fingerprint is made."""
     derived = []
-    for group in _registered_changes(facts):
+    groups = _registered_changes(facts)
+    for group in groups:
         if len(derived) + 2 > capacity:
             break
         for key in ("estimate", "std_error"):
@@ -145,10 +146,26 @@ def probability_change_display_facts(facts, *, capacity):
             identity = hashlib.sha256((raw["id"] + ":percentage_points/v1").encode()).hexdigest()
             derived.append({**raw, "id": "f_" + identity, "field": field,
                             "label": raw["label"] + " (percentage points)", "value": 100 * raw["value"]})
+    for group in groups:
+        if len(derived) >= capacity:
+            break
+        label = group.get("variable_label", {}).get("value")
+        # A name, an unspecified currency or an unrelated parenthetical is
+        # insufficient for a yuan conversion. Require the stated denomination.
+        match = re.fullmatch(r"[^()（）]+[（(](元|千元|万元)人民币[)）]", label.strip()) if isinstance(label, str) else None
+        delta = group.get("delta")
+        if not match or not delta or type(delta["value"]) not in (int, float):
+            continue
+        yuan = delta["value"] * {"元": 1, "千元": 1000, "万元": 10000}[match[1]]
+        if not math.isfinite(yuan):
+            continue
+        identity = hashlib.sha256((delta["id"] + ":" + label + ":yuan/v1").encode()).hexdigest()
+        derived.append({**delta, "id": "f_" + identity, "field": "post_estimation/delta_yuan",
+                        "label": "Shift in yuan", "value": yuan})
     return derived
 
 
-def _probability_changes(facts):
+def _probability_changes(facts, fit_fields):
     owners = set()
     rows = []
     abstract = []
@@ -159,12 +176,31 @@ def _probability_changes(facts):
         model, variable, outcome, delta, estimate, se, nobs = [_marker(group[key]) for key in required]
         if group.get("variable_label", {}).get("value"):
             variable += " (" + _marker(group["variable_label"]) + ")"
-        if group.get("model_run_id", {}).get("value"):
-            owners.add((group["model_run_id"]["value"], group["model_id"]["value"]))
-        rows.append(_row([model, outcome, variable, delta, estimate, se, nobs]))
-        abstract.append(f"For {_marker(group['model_id'])}, shifting {variable} by {delta} in the units recorded in the data at each observed row "
-                        f"changed the average predicted probability of {outcome} by {estimate} percentage points "
-                        f"(SE {se} percentage points; {nobs} observations).")
+        if group.get("outcome_label", {}).get("value"):
+            outcome = _marker(group["outcome_label"]) + f" ({outcome} = 1)"
+        else:
+            outcome += " = 1"
+        shift = (f"{_marker(group['delta_yuan'])} yuan" if group.get("delta_yuan")
+                 else f"{delta} in the units recorded in the data")
+        condition = "the remaining predictors held at their observed values"
+        run_id = group.get("model_run_id", {}).get("value")
+        if run_id:
+            owners.add((run_id, group["model_id"]["value"]))
+            graph = fit_fields.get("model:" + group["model_id"]["value"], {})
+            if graph and all(fact["source"]["run_id"] == run_id for fact in graph.values()):
+                design = _registered_design(graph)
+                term = group["variable"]["value"]
+                if design and design[0] == group["outcome"]["value"] and term in design[1]:
+                    controls = sorted(design[1] - {term})
+                    if len(controls) == 1 and _plain_column(controls[0]) == controls[0]:
+                        condition = f"**{controls[0]}** held at its observed value"
+        rows.append(_row([model, outcome, variable, shift, estimate, se, nobs]))
+        change = group["estimate_percentage_points"]["value"]
+        direction = "higher" if change > 0 else "lower" if change < 0 else "unchanged"
+        abstract.append(f"With a shift of {shift} in {variable} at each observed row and {condition}, "
+                        f"the average predicted probability of {outcome} was {direction} "
+                        f"(change {estimate} percentage points, SE {se} percentage points, {nobs} observations). "
+                        "This model-based association alone cannot establish a causal effect.")
     if not rows:
         return [], [], owners
     return abstract, ["### Average probability change", "",
@@ -200,7 +236,7 @@ def research_draft(facts, limitations, figures):
     count_rows = {node: _count_ratio_rows(model, fit_fields.get(node, {}),
                   {term: stats for (owner, term), stats in estimates.items() if owner == node})
                   for node, model in models.items()}
-    abstract, change_table, change_owners = _probability_changes(facts)
+    abstract, change_table, change_owners = _probability_changes(facts, fit_fields)
     for node, model in models.items():
         identity = model.get("model/id", {})
         if (identity.get("source", {}).get("run_id"), identity.get("value")) in change_owners:
