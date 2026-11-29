@@ -267,7 +267,7 @@ def test_natural_language_reachability_guard_pins_current_truth() -> None:
         len(report.reachable),
         len(report.exempt),
         len(report.gaps),
-    ) == (183, 7, 174, 181, 2, 0)  # v1.9.2: individually confirmed dataset and script exports.
+    ) == (184, 7, 175, 182, 2, 0)  # Includes the registered finite probability contrast.
     [ar] = [item for item in report.composition_reachable if item.capability_id == "iv.ar_confidence"]
     assert ar.composition_reachable_by == ("iv.ar_confidence",)
     assert ar.directly_reachable_by == ()
