@@ -54,7 +54,7 @@ def limit_reason(sample, baseline, budget):
         return "volume_growth_limit"
 
 
-def guarded_observe(command, out, engine, baseline, *, budget=BUDGET):
+def guarded_observe(command, out, engine, baseline, *, budget=BUDGET, monitor=None):
     worker = None
     group_finished = False
     result = {"command": command, "exit_code": None, "budget_bytes": budget, "baseline": baseline}
@@ -79,7 +79,8 @@ def guarded_observe(command, out, engine, baseline, *, budget=BUDGET):
                 result["stop_reason"] = reason or "disk_reserve"
             else:
                 with (out / f"{engine}.stdout").open("x") as stdout, (out / f"{engine}.stderr").open("x") as stderr:
-                    worker = subprocess.Popen(command, cwd=out, stdout=stdout, stderr=stderr, start_new_session=True)
+                    launch = monitor.popen if monitor is not None else subprocess.Popen
+                    worker = launch(command, cwd=out, stdout=stdout, stderr=stderr, start_new_session=True)
                 while True:
                     group = group_resources(worker.pid)
                     group_finished = group["leader_exited"] and not group["active_children"]
