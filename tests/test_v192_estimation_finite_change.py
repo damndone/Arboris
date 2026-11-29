@@ -57,3 +57,13 @@ def test_logit_shift_refuses_invalid_input(fitted, variable, increment, code):
 
     with pytest.raises(ValueError, match=code):
         logit_average_change(*fitted, variable=variable, increment=increment)
+
+
+def test_missing_native_build_names_rebuild_command(fitted, tmp_path, monkeypatch):
+    from workbench import native_build
+    from workbench.estimation_v2.finite_change import library, logit_average_change
+
+    library.cache_clear()
+    monkeypatch.setattr(native_build, "default_output", lambda module: tmp_path)
+    with pytest.raises(native_build.NativeBuildError, match="native/estimation/build.py"):
+        logit_average_change(*fitted, variable="x1", increment=1)

@@ -5,6 +5,7 @@ from numbers import Real
 
 import numpy as np
 
+from ..native_build import NativeBuildError
 from ..postestimation.comparison_data import completed_model_sample
 from ..postestimation.core import PostestimationRefusal, coefficient_covariance_block
 from ._native import library
@@ -29,7 +30,10 @@ def logit_average_change(run_root, kernel, *, variable, increment):
     total = np.zeros(len(names) + 1)
     block = np.empty_like(total)
     pointer = ctypes.POINTER(ctypes.c_double)
-    paired = library().arboris_logit_paired_change
+    try:
+        paired = library().arboris_logit_paired_change
+    except OSError as exc:
+        raise NativeBuildError("cannot load the estimation library; rebuild with native/estimation/build.py") from exc
     nobs = len(sample)
     if not nobs:
         raise PostestimationRefusal("SAMPLE_UNVERIFIED", "the estimation sample is empty")
