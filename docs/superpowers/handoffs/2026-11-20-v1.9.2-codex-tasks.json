@@ -1769,6 +1769,10 @@
     {
      "path": "tests/test_agent_request_budget.py",
      "reason": "用已接收首个 SSE 注释的客观信号触发在途取消，避免装载时 50ms 在发出之前耗尽；保留真实准入、未知用量、sent 标记及暂停断言。"
+    },
+    {
+     "path": "tests/test_v192_agent_prefetch_inspection.py",
+     "reason": "冻结 v1.9.1 测试输入改从独立历史记录还原，消除从当前步骤清单倒推旧协议造成的漂移；保留既有黄金哈希和项目规则断言，并覆盖两条实测历史协议。"
     }
    ]
   },
