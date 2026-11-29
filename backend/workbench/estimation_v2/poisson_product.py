@@ -1,4 +1,4 @@
-"""Product adapter for explicitly pinned, model-based, independent-count Poisson."""
+"""Product adapter for explicitly pinned independent-count Poisson."""
 import ctypes
 import hashlib
 import json
@@ -16,7 +16,7 @@ from ..engine.inference_kernels import record_inference_kernel
 from ..postestimation.margins import marginal_effects
 from ._native import library
 from .linear import _prepare_frame
-from .poisson import _fit_arrays
+from .poisson import _fit_arrays, _fit_moments
 
 
 POISSON = model_family_contract("poisson")
@@ -24,7 +24,8 @@ POISSON = model_family_contract("poisson")
 
 def resolve_poisson(ctx):
     a = ctx.artifacts
-    if (ctx.requested_model_type != POISSON.family or a.get("_covariance") != "unadjusted" or ctx.exposure_col):
+    if (ctx.requested_model_type != POISSON.family or ctx.exposure_col
+            or a.get("_covariance") not in ("unadjusted", "robust")):
         return None
     if any(a.get(key) for key in ("_by_group_request", "_imputation_request", "_frequency_weight",
                                    "_analysis_weight", "_sampling_weight", "_entity_col", "_time_col",
@@ -104,8 +105,17 @@ def fit_poisson(ctx, env):
     if len(y) <= len(names):
         raise ValueError("Poisson inference needs positive residual degrees of freedom")
     env.checkpoint()
-    covariance = np.empty((len(names), len(names)))
-    beta, _ = _fit_arrays(y, x, bread=covariance)
+    if a["_covariance"] == "robust":
+        fit = _fit_moments(names, rows, y, x)
+        beta = fit.coefficients
+        covariance = fit.hc0_covariance()
+        estimator = "HC0"
+    elif a["_covariance"] == "unadjusted":
+        covariance = np.empty((len(names), len(names)))
+        beta, _ = _fit_arrays(y, x, bread=covariance)
+        estimator = "nonrobust"
+    else:
+        raise ValueError("Unsupported native Poisson covariance")
     mu = np.empty_like(y)
     stats = np.empty(3)
     pointer = ctypes.POINTER(ctypes.c_double)
@@ -121,11 +131,13 @@ def fit_poisson(ctx, env):
     kernel = build_inference_kernel(
         model_id=model_id, model_type=POISSON.family, param_names=names, params=beta, vcov=covariance,
         reference_distribution="z", df_resid=fitted.df_resid, df_method="asymptotic",
-        loglik=ll, nobs=fitted.nobs, covariance_estimator="nonrobust",
+        loglik=ll, nobs=fitted.nobs, covariance_estimator=estimator,
         estimation_sample_fingerprint=_sample_fingerprint(frame.index, rows),
     )
     result = normalize_statsmodels_result(fitted, model_id)
     result.update(engine="arboris-estimation", model_type=POISSON.family)
+    if estimator == "HC0":
+        result["covariance_estimator"] = estimator
     effects = marginal_effects(kernel, dict(zip(names, x)), inverse_link="log", variables=names[1:])["effects"]
     result["marginal_effects"] = [
         {"term": e["variable"], "index": e["variable"], "dy/dx": e["estimate"], "Std. Err.": e["std_error"],

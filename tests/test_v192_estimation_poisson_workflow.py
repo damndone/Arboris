@@ -1,4 +1,4 @@
-"""Public opt-in Poisson with the recorded v1 model-based inference policy."""
+"""Public opt-in Poisson with model-based and independent unit-scale HC0 inference."""
 import json
 
 import numpy as np
@@ -67,7 +67,7 @@ def test_public_poisson_model_covariance_matches_r(tmp_path):
 
 
 @pytest.mark.parametrize("engine,covariance,status", [
-    ("", "unadjusted", "completed"), ("v2", "robust", "failed"), ("v2", "", "failed")])
+    ("", "unadjusted", "completed"), ("v2", "HC1", "failed"), ("v2", "", "failed")])
 def test_public_poisson_engine_boundary(tmp_path, engine, covariance, status):
     result, run = fit_workflow(tmp_path, engine=engine, covariance=covariance)
     assert result["status"] == status
@@ -110,13 +110,15 @@ def test_public_multivariable_poisson_against_r(tmp_path):
     ("_frequency_weight", "frequency"), ("_sampling_weight", "pw"), ("_analysis_weight", "aw"),
     ("_survey_psu_col", "psu"), ("_categorical_vars", {"x"}), ("_by_group_request", {"column": "g"}),
     ("_imputation_request", {"method": "mice"}), ("_model_options", {"family": "poisson"}),
+    ("_entity_col", "cluster"), ("_time_col", "period"),
 ])
-def test_poisson_opt_in_declines_unsupported_design(field, value):
+@pytest.mark.parametrize("covariance", ["unadjusted", "robust"])
+def test_poisson_opt_in_declines_unsupported_design(field, value, covariance):
     from types import SimpleNamespace
     from workbench.estimation_v2 import FITTER_RESOLVERS
 
     context = SimpleNamespace(requested_model_type="poisson", exposure_col=None, artifacts={
-        "_estimation_engine": "v2", "_covariance": "unadjusted", "_poisson_x": ["x"], field: value})
+        "_estimation_engine": "v2", "_covariance": covariance, "_poisson_x": ["x"], field: value})
     assert FITTER_RESOLVERS["poisson"](context) is None
 
 
@@ -127,3 +129,51 @@ def test_public_sample_identity_matches_existing_contract_across_batches():
     index = pd.Index([f'井"{i}' for i in range(2060)])
     rows = np.arange(1, 2060, 2)
     assert _sample_fingerprint(index, rows) == estimation_rows_fingerprint(index.take(rows))
+
+
+def test_explicit_poisson_hc0_packet_and_margins_match_base_r():
+    from types import SimpleNamespace
+
+    import pandas as pd
+    from workbench.engine.inference_kernels import recorded_inference_kernel
+    from workbench.estimation_v2.poisson_product import resolve_poisson
+
+    frame = pd.DataFrame({"x": [-2, -1, 0, 0, 1, 3] * 10, "y": [0, 0, 1, 5, 0, 0] * 10})
+    ctx = SimpleNamespace(requested_model_type="poisson", exposure_col=None,
+                          data=SimpleNamespace(frame=frame), artifacts={
+                              "_covariance": "robust", "_normalized_y": "y", "_poisson_x": ["x"]})
+    fitter = resolve_poisson(ctx)
+    assert fitter is not None
+    model_id, model, _ = fitter(ctx, SimpleNamespace(checkpoint=lambda: None))
+    kernel = recorded_inference_kernel(ctx, model_id)
+    assert model["covariance_estimator"] == kernel["covariance_estimator"] == "HC0"
+    assert kernel["vcov_scope"] == "full"
+    # Independent base R glm sandwich from the final fitted means and unscaled observation scores.
+    # Delta gradient of beta_x * mean(mu): c(0, mean(mu)) + beta_x * colMeans(X * mu).
+    np.testing.assert_allclose(kernel["params"], [.005723482654912713, -.06935929219862043], rtol=0, atol=1e-10)
+    np.testing.assert_allclose(kernel["vcov"], [[.05555215540523107, -.0011317022502931847],
+                                                [-.0011317022502931847, .006840605586010064]], rtol=0, atol=1e-10)
+    np.testing.assert_allclose([model["coefficients"][name]["std_error"] for name in kernel["param_names"]],
+                               [.23569504747709713, .08270795358373984], rtol=0, atol=1e-10)
+    effect, = model["marginal_effects"]
+    np.testing.assert_allclose([effect["dy/dx"], effect["Std. Err."]], [-.06935929219862044, .08523402553104287],
+                               rtol=0, atol=1e-10)
+
+
+def test_public_poisson_robust_persists_hc0_and_versions(tmp_path):
+    result, run = fit_workflow(tmp_path, engine="v2", covariance="robust")
+    assert result["status"] == "completed", (run / "errors.json").read_text()
+    model = json.loads((run / "model_results/poisson_1.json").read_text())
+    kernel = json.loads((run / "model_results/inference_kernels/poisson_1.json").read_text())
+    receipt = {"requested_engine_version": "v2", "numerical_engine_version": "v2",
+               "inference_policy_version": "v2"}
+    assert model["estimation_engine_versions"] == receipt
+    assert json.loads((run / "run_inputs.json").read_text())["estimation_engine_versions"]["poisson_1"] == receipt
+    assert model["engine"] == "arboris-estimation"
+    assert model["covariance_estimator"] == kernel["covariance_estimator"] == "HC0"
+    assert kernel["estimation_sample_fingerprint"] == estimation_rows_fingerprint(range(60))
+    assert kernel["vcov_scope"] == "full"
+    assert kernel["vcov"][0][1] == pytest.approx(-.0011317022502931847, rel=0, abs=1e-10)
+    assert model["coefficients"]["x"]["std_error"] == pytest.approx(.08270795358373984, rel=0, abs=1e-10)
+    effect, = model["marginal_effects"]
+    assert effect["Std. Err."] == pytest.approx(.08523402553104287, rel=0, abs=1e-10)

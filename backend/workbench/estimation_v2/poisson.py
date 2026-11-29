@@ -41,13 +41,19 @@ def fit_poisson_frame(data, *, y, regressors):
 
 def _fit_frame(data, y, regressors, *, moments):
     names, positions, outcome, design, _ = _prepare_frame(data, y, regressors)
-    k, n = design.shape
-    scores = np.empty((n, k)) if moments else None
-    bread = np.empty((k, k)) if moments else None
-    beta, iterations = _fit_arrays(outcome, design, scores=scores, bread=bread)
     if moments:
-        return PoissonEstimatingEquations(names, positions, beta, n - k, iterations, scores, bread)
+        return _fit_moments(names, positions, outcome, design)
+    k, n = design.shape
+    beta, iterations = _fit_arrays(outcome, design)
     return PoissonPointEstimate(names, positions, beta, n - k, iterations)
+
+
+def _fit_moments(names, positions, outcome, design):
+    k, n = design.shape
+    scores = np.empty((n, k))
+    bread = np.empty((k, k))
+    beta, iterations = _fit_arrays(outcome, design, scores=scores, bread=bread)
+    return PoissonEstimatingEquations(names, positions, beta, n - k, iterations, scores, bread)
 
 
 def _fit_arrays(outcome, design, *, scores=None, bread=None):
