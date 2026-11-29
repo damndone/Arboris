@@ -61,8 +61,8 @@ def _table_evidence(text: str) -> tuple[str, set[str]]:
     """Give the sample-size validator the row and column labels lost at pipe boundaries."""
     if not _TABLE_ROW.search(text):
         return "", set()
-    from ..report_export import _blocks
-    tables = [rows for kind, rows in _blocks(text) if kind == "table"]
+    from ..report_export import report_markdown_tables
+    tables = report_markdown_tables(text)
     if sum(len(rows) + 1 for rows in tables) != len(_TABLE_ROW.findall(text)):
         raise ToolVisibleError("REPORT_TABLE_UNSUPPORTED: use matching pipe-delimited columns and a Markdown separator row.")
     def count_label(cell):
