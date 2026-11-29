@@ -42,17 +42,27 @@ def fit_poisson_frame(data, *, y, regressors):
 def _fit_frame(data, y, regressors, *, moments):
     names, positions, outcome, design, _ = _prepare_frame(data, y, regressors)
     k, n = design.shape
+    scores = np.empty((n, k)) if moments else None
+    bread = np.empty((k, k)) if moments else None
+    beta, iterations = _fit_arrays(outcome, design, scores=scores, bread=bread)
+    if moments:
+        return PoissonEstimatingEquations(names, positions, beta, n - k, iterations, scores, bread)
+    return PoissonPointEstimate(names, positions, beta, n - k, iterations)
+
+
+def _fit_arrays(outcome, design, *, scores=None, bread=None):
+    k, n = design.shape
     coefficients = np.empty(k)
     iterations = ctypes.c_size_t()
     pointer = ctypes.POINTER(ctypes.c_double)
     args = (
         n, k, outcome.ctypes.data_as(pointer), design.ctypes.data_as(pointer),
         coefficients.ctypes.data_as(pointer), ctypes.byref(iterations))
-    if moments:
-        scores = np.empty((n, k))
-        bread = np.empty((k, k))
+    if scores is not None:
         status = library().arboris_estimation_poisson_moments(
             *args, scores.ctypes.data_as(pointer), bread.ctypes.data_as(pointer))
+    elif bread is not None:
+        status = library().arboris_estimation_poisson_information(*args, bread.ctypes.data_as(pointer))
     else:
         status = library().arboris_estimation_poisson(*args)
     if status == 1:
@@ -63,6 +73,4 @@ def _fit_frame(data, y, regressors, *, moments):
         raise ValueError("positive-count design cannot certify a finite maximum")
     if status:
         raise ArithmeticError("Poisson scoring failed to reach a finite converged estimate")
-    if moments:
-        return PoissonEstimatingEquations(names, positions, coefficients, n - k, iterations.value, scores, bread)
-    return PoissonPointEstimate(names, positions, coefficients, n - k, iterations.value)
+    return coefficients, iterations.value

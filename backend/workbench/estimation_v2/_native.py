@@ -34,6 +34,10 @@ def library():
     lib.arboris_estimation_poisson.restype = ctypes.c_int32
     lib.arboris_estimation_poisson_moments.argtypes = [*lib.arboris_estimation_poisson.argtypes, double, double]
     lib.arboris_estimation_poisson_moments.restype = ctypes.c_int32
+    lib.arboris_estimation_poisson_information.argtypes = [*lib.arboris_estimation_poisson.argtypes, double]
+    lib.arboris_estimation_poisson_information.restype = ctypes.c_int32
+    lib.arboris_poisson_fit_statistics.argtypes = [ctypes.c_size_t] * 2 + [double] * 5
+    lib.arboris_poisson_fit_statistics.restype = ctypes.c_int32
     lib.arboris_logit_paired_change.argtypes = [ctypes.c_size_t] * 2 + [double] * 4
     lib.arboris_logit_paired_change.restype = ctypes.c_int32
     return lib
