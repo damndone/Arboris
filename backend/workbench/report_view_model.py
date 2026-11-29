@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from .artifacts import read_json, read_model_result_without_sample_rows
+from .formula_terms import categorical_level, interaction_factors, public_term
 from .narrative.render import render_template
 
 
@@ -166,6 +167,27 @@ def regression_table_export_rows(
     return export_rows
 
 
+def logit_main_effects(terms, predictors):
+    """Recognize plain main effects and treatment contrasts in the fitted design."""
+    declared = set(predictors)
+    if not declared:
+        return {}
+    effects = {}
+    for term in terms:
+        if term in {"Intercept", "const", "_cons"}:
+            continue
+        if len(interaction_factors(term)) > 1:
+            return {}
+        contrast = categorical_level(term)
+        column, level = contrast if contrast else (public_term(term), None)
+        if column not in declared:
+            # Interactions and transformed terms can change the interpretation
+            # of the other main effects, too.
+            return {}
+        effects[term] = (column, level)
+    return effects
+
+
 def build_report_view_model(
     summary: dict[str, Any],
     run_root: Path,
@@ -199,6 +221,10 @@ def build_report_view_model(
         return result
 
     coeff_rows = summary.get("coefficients_summary", {}).get("rows", [])
+    identity = summary.get("model_identity", {})
+    is_logit = identity.get("model_family") == "logit"
+    effects = logit_main_effects((row.get("variable", "") for row in coeff_rows),
+                                 identity.get("x_variables") or []) if is_logit else {}
     coeff_views: list[dict] = []
     for row in coeff_rows:
         guide = row.get("interpretation_guide", "standard")
@@ -209,9 +235,18 @@ def build_report_view_model(
         elif tk in ("coef_continuous_association",) and row.get("level"):
             # Has a level → likely categorical, don't use continuous text
             tk = "coef_categorical"
-        if summary.get("model_identity", {}).get("model_family") == "logit":
+        if is_logit:
             term = row.get("variable", "")
-            text = f"The fitted coefficient for {term} on the log-odds scale is {_format_estimate(row.get('estimate'))}."
+            estimate = _format_estimate(row.get("estimate"))
+            column, level = effects.get(term, (None, None))
+            if level is not None:
+                text = (f"At the same values of the other predictors, {column} = {level} differs from "
+                        f"the fitted reference category by {estimate} in log-odds.")
+            elif column is not None and tk == "coef_continuous_association":
+                text = (f"Holding the other predictors fixed, a one-unit increase in {column} "
+                        f"is associated with a change of {estimate} in log-odds.")
+            else:
+                text = f"The fitted coefficient for {term} on the log-odds scale is {estimate}."
             if guide == "warn_joint":
                 text += " Interpret this term jointly with its related predictor."
         elif tk:

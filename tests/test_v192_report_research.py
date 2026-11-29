@@ -270,3 +270,23 @@ def test_manual_evidence_index_is_lossless_but_ids_are_outside_reader_text(repor
         assert "Evidence [1] and [2]" in text
         assert "Fitted model" in text and "Estimate" in text and "Evidence behind the numbers" in text
         assert effect["id"] not in text and p_value["id"] not in text
+
+
+def test_logit_main_effects_discriminate_continuous_contrasts_and_interactions(tmp_path):
+    from workbench.report_view_model import build_report_view_model
+
+    rows = [{"variable":"size","estimate":-.34,"template_key":"coef_continuous_association"},
+            {"variable":"C(Q('region'))[T.West]","level":"West","estimate":.72,"template_key":"coef_categorical"}]
+    summary = {"model_identity":{"model_family":"logit","x_variables":["size","region"]},
+               "coefficients_summary":{"rows":rows}}
+    def explanations():
+        return [r["text"] for r in build_report_view_model(summary,tmp_path)["coefficient_interpretations"]]
+    continuous, categorical = explanations()
+    assert "one-unit increase in size" in continuous and "-0.3400" in continuous and "log-odds" in continuous
+    assert "West" in categorical and "reference category" in categorical and "log-odds" in categorical
+    assert "reference category (1)" not in categorical and "one-unit increase" not in categorical
+    rows.append({"variable":"size:C(Q('region'))[T.West]","estimate":.11})
+    assert all("one-unit increase" not in s for s in explanations())
+    assert all("log-odds" in s for s in explanations())
+    rows[-1]["variable"] = "C(Q('region'))[T.West]:C(Q('region'))[T.North]"
+    assert all("one-unit increase" not in s for s in explanations())

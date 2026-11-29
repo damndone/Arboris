@@ -2,6 +2,7 @@
 from collections import defaultdict
 import re
 
+from .report_view_model import logit_main_effects
 from .services.manual_report_text import draft_text, short_id
 
 
@@ -145,8 +146,18 @@ def research_draft(facts, limitations, figures):
         else:
             rows = [(term, stats) for term, stats in coefficients.items()
                     if term.lower() not in {"intercept", "const", "_cons"} and stats.get("estimate", {}).get("value") is not None]
+            design = _registered_design(fit_fields.get(node, {}))
+            effects = (logit_main_effects(coefficients, design[1]) if design and
+                       model.get("model/model_type", {}).get("value") == "logit" else {})
             for term, stats in rows[:2]:
                 sentence = f"The fitted coefficient for **{term}** was {_marker(stats['estimate'])}"
+                column, level = effects.get(term, (None, None))
+                if level is not None:
+                    sentence = (f"With the other predictors held fixed, the estimated log-odds difference for "
+                                f"**{column} = {level}** versus the fitted reference category was {_marker(stats['estimate'])}")
+                elif column is not None:
+                    sentence = (f"With the other predictors held fixed, the estimated change in log-odds "
+                                f"per additional unit of **{column}** was {_marker(stats['estimate'])}")
                 if all(stats.get(key, {}).get("value") is not None for key in ("ci_lower", "ci_upper")):
                     sentence += f" (CI {_marker(stats['ci_lower'])} to {_marker(stats['ci_upper'])})"
                 if stats.get("p_value", {}).get("value") is not None:
