@@ -43,9 +43,13 @@ def validate_plan_report_sources(root, target, ordered_steps):
 
 _PROBABILITY_CHANGE_FIELDS = (
     "schema_version", "operation", "model_run_id", "model_id", "model_type", "nobs",
-    "outcome", "outcome_label", "variable", "variable_label", "delta", "increment",
+    "outcome", "outcome_label", "outcome_event_label", "variable", "variable_label", "delta", "increment",
     "scale", "estimate", "std_error", "covariance_estimator", "at",
 )
+
+
+def _probability_change_scalars(change):
+    return {k: change[k] for k in _PROBABILITY_CHANGE_FIELDS if type(change.get(k)) in (str, int, float)}
 
 
 def _selected_probability_change(products, ref, artifact, source, models):
@@ -73,7 +77,7 @@ def _selected_probability_change(products, ref, artifact, source, models):
     if (not model or model.get("model_type") != "logit" or model.get("model_id") != key[1]
             or not _completed_contrast(products, ref, artifact, owner, change, {"sha256": source.sha256}, model)):
         raise WorkflowExecutionError("The selected probability change differs from its fitted model or completed result receipt.")
-    return {**{k: change[k] for k in _PROBABILITY_CHANGE_FIELDS if type(change.get(k)) in (str, int, float)},
+    return {**_probability_change_scalars(change),
             "source_run_id": ref["run_id"], "source_artifact_id": ref["artifact_id"]}
 
 
@@ -128,8 +132,7 @@ def collect_report_sources(root, target, refs):
                 changes.append((ref, artifact))
                 # The registered contrast has a dedicated bounded projection.
                 # Do not flatten arbitrary extra fields from its result into report prose.
-                values = {k: v for k, v in payload["result"].items()
-                          if k in _PROBABILITY_CHANGE_FIELDS and type(v) in (str, int, float)}
+                values = _probability_change_scalars(payload["result"])
             evidence.append([{**identity, 'field': field, 'value': value if not isinstance(value, str) else value[:2000]}
                              for field, value in scalars(values)])
     result['observed_probability_changes'] = []

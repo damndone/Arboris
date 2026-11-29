@@ -48,3 +48,11 @@ def test_composed_probability_change_keeps_its_source_and_execution_commitment(f
     with pytest.raises(WorkflowExecutionError, match="completed result receipt"):
         changes([post, model])
     assert changes([model]) == []
+
+
+def test_probability_projection_keeps_the_optional_event_and_excludes_unregistered_fields():
+    from workbench.agent.report_sources import _probability_change_scalars
+    assert _probability_change_scalars({"outcome_event_label": "续约", "other": "private", "rows": [1]}) == {
+        "outcome_event_label": "续约"}
+    assert _probability_change_scalars({"outcome_event_label": ["legacy"]}) == {}
+    assert _probability_change_scalars({}) == {}
