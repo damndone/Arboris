@@ -38,13 +38,17 @@ def host_snapshot(out):
         return {**raw, "errors": [f"{type(error).__name__}: {error}"]}
 
 
+def swap_used_bytes(text):
+    swap = re.search(r"\bused\s*=\s*([\d.]+)([BKMG])\b", text)
+    if not swap:
+        raise ValueError("unrecognized_sysctl_swapusage")
+    return int(float(swap[1]) * 1024 ** "BKMG".index(swap[2]))
+
+
 def host_values(out, raw):
     page_size = int(re.search(r"page size of (\d+) bytes", raw["vm_stat"])[1])
     def pages(name):
         return page_size * int(re.search(rf"^{name}:\s+(\d+)\.", raw["vm_stat"], re.M)[1])
-    swap = re.search(r"\bused\s*=\s*([\d.]+)([BKMG])\b", raw["swap"])
-    if not swap:
-        raise ValueError("unrecognized_sysctl_swapusage")
     free = [shutil.disk_usage(out).free, *[int(raw[k].splitlines()[-1].split()[3]) * 1024
                                           for k in ("data_volume", "vm_volume")]]
     processes, observed_self = [], False
@@ -60,7 +64,7 @@ def host_values(out, raw):
     if not observed_self or not processes:
         raise ValueError("incomplete_cpu_process_snapshot")
     busiest = max(processes, key=lambda row: row["cpu_percent"])
-    return {"free_bytes": min(free), "swap_used_bytes": int(float(swap[1]) * 1024 ** "BKMG".index(swap[2])),
+    return {"free_bytes": min(free), "swap_used_bytes": swap_used_bytes(raw["swap"]),
             "free_memory_bytes": pages("Pages free"), "compressor_bytes": pages("Pages occupied by compressor"),
             "highest_cpu_process": busiest, "max_external_cpu_percent": busiest["cpu_percent"]}
 

@@ -15,6 +15,7 @@ import time
 
 from perf_evidence import require_space
 from perf_host import require_idle
+from perf_v192_cross_guard import guarded_observe, host_resources
 
 ROOT = Path(__file__).resolve().parents[1]
 SMOKE = ROOT / "tests/fixtures/v186_families/families.csv"
@@ -179,16 +180,19 @@ def main():
     roles = [item["kwargs"]["y"], *item["kwargs"]["x"]]
     if len(roles) < 2 or len(set(roles)) != len(roles):
         parser.error("requires a dependent variable and distinct predictors")
-    require_space(args.out)
-    if args.manifest:
-        require_idle()
+    if not args.manifest:
+        require_space(args.out)
     args.out.mkdir(parents=True, exist_ok=False)
     scripts = [Path(__file__).resolve(), Path(__file__).with_suffix(".R" if args.reference == "r" else ".do").resolve()]
+    if args.manifest:
+        scripts.extend(Path(__file__).with_name(name) for name in (
+            "perf_v192_cross_guard.py", "perf_v192_resource_window.py", "perf_host.py", "perf_evidence.py"))
     report = dict(driver_sha256={path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in scripts},
                   scope="diagnostic OLS", inference=args.inference, status="failed", input=item, runs={},
                   absolute_tolerance=TOLERANCE,
                   commit=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip())
     try:
+        baseline = host_resources(args.out) if args.manifest else None
         commands = {"arboris": [sys.executable, str(Path(__file__).resolve()), "_worker",
                                 args.inference, str(source), *roles],
                     args.reference: reference_command(args.reference, args.inference, source, roles, args.out)}
@@ -197,10 +201,14 @@ def main():
                 raise ValueError("input changed before worker")
             if args.manifest:
                 require_idle()
-            free = require_space(args.out)
-            observation = observe(commands[name], args.out, name)
+                observation = guarded_observe(commands[name], args.out, name, baseline)
+            else:
+                free = require_space(args.out)
+                observation = observe(commands[name], args.out, name)
+                observation["free_before_bytes"] = free
             report["runs"][name] = observation
-            observation["free_before_bytes"] = free
+            if observation.get("stop_reason"):
+                raise RuntimeError(f"{name}: {observation['stop_reason']}")
             if observation["exit_code"]:
                 raise RuntimeError(f"{name} worker exited {observation['exit_code']}")
             stdout = (args.out / f"{name}.stdout").read_text()
