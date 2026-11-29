@@ -185,7 +185,7 @@ def missing_change(requirements, contract, evidence, products):
                 + ', '.join(sorted(variables)) + '. Inspect postestimation.margins for the existing binary fit.'), None
     return None
 
-def _completed_contrast(products, ref, artifact, origin, result, source, model):
+def _completed_contrast(products, ref, artifact, origin, result, source, model, active_dependency=None):
     from .workflow import WorkflowStateStore
 
     estimate, error = result.get('estimate'), result.get('std_error')
@@ -200,7 +200,12 @@ def _completed_contrast(products, ref, artifact, origin, result, source, model):
     try:
         state = WorkflowStateStore(products.runs.parent, origin['workflow_id'], create=False).current()
         step = state.steps[origin['workflow_step_id']] if state else None
-        return bool(step and state.status == 'completed' and step.status == 'completed'
+        if active_dependency:
+            admitted = state and state.status == "running" and active_dependency == (
+                origin["workflow_id"], state.plan_fingerprint, origin["workflow_step_id"], artifact.sha256)
+        else:
+            admitted = state and state.status == "completed"
+        return bool(step and admitted and step.status == 'completed'
                     and step.fingerprint == origin['workflow_step_fingerprint']
                     and step.result_fingerprint == artifact.sha256 and ref['artifact_id'] in step.artifact_ids)
     except (OSError, ValueError, KeyError, TypeError):

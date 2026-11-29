@@ -37,7 +37,7 @@ def _run_schema(operation_schema):
             changes = properties["changes"]
             changes.pop("required", None)
             changes["oneOf"] = [{"required": ["steps"]}, {"required": ["playbook"]}]
-            changes["properties"]["playbook"] = {
+            binary = {
                 "type": "object", "required": ["id", "outcome", "predictors"],
                 "properties": {"id": {"const": "binary_response"},
                                "outcome": {"type": "string", "minLength": 1},
@@ -45,6 +45,12 @@ def _run_schema(operation_schema):
                                               "items": {"type": "string", "minLength": 1}}},
                 "additionalProperties": False,
                 "description": "Fit logit and probit, compute average marginal effects, and compose one report."}
+            existing = {"type": "object", "required": ["id", "model_ref", "variable", "delta"],
+                        "properties": {"id": {"const": "logit_change_report"}, "model_ref": {"type": "string"},
+                                       "variable": {"type": "string"}, "delta": {"type": "number"}},
+                        "additionalProperties": False,
+                        "description": "Use the selected fitted Logit and confirmed signed change in recorded units to report the observed-average probability difference."}
+            changes["properties"]["playbook"] = {"oneOf": [binary, existing]}
     schema["oneOf"].append({"type": "object", "required": ["plan_step_id"],
         "properties": {"plan_step_id": plan_step}, "additionalProperties": False})
     return schema

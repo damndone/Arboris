@@ -443,6 +443,12 @@ class OrchestrationTools:
                 arguments = resolve_completion_request(self, session_id=session_id, request_ref=arguments["request_ref"])
                 bound_target, bound_preconditions = dict(arguments["target"]), dict(arguments["preconditions"])
             operation_id = str(arguments["operation_id"])
+            contrast_digest = None
+            playbook = arguments.get("changes", {}).get("playbook", {})
+            if operation_id == "operation.multi_step" and playbook.get("id") == "logit_change_report":
+                prefetch = getattr(_agent, "_probability_prefetch", None)
+                arguments = expand_workflow_playbook(arguments, packet=prefetch[1] if prefetch else None)
+                contrast_digest = arguments["preconditions"]["source_artifact_fingerprint"]
             if bound_proposal is not None:
                 operation_chain = bound_proposal.chain_id
             else:
@@ -453,6 +459,8 @@ class OrchestrationTools:
                 operation_chain = self._operation_chain(session_id, arguments["target"])
                 if plan_only:
                     arguments = self._bind_plan_workflow_source(expand_workflow_playbook(arguments), session_id, operation_chain)
+                    if contrast_digest and arguments["preconditions"]["source_artifact_fingerprint"] != contrast_digest:
+                        raise ToolVisibleError("The selected contrast source changed.")
                 else:
                     arguments = self._canonicalize_proposal_arguments(
                         operation_id, arguments, session_id=session_id, chain_id=operation_chain,
@@ -548,6 +556,8 @@ class OrchestrationTools:
                     if current_plan is None or current_plan.status in {"draft", "needs_approval"}:
                         return dict(_AUTO_WORKFLOW_PLAN_REQUIRED)
                 source_sha = self._preflight_workflow_columns(arguments)
+                if contrast_digest and source_sha != contrast_digest:
+                    raise ToolVisibleError("The selected contrast source changed.")
                 if source_sha is not None:
                     preconditions["source_artifact_fingerprint"] = source_sha
                 self._preflight_pack_steps(arguments)

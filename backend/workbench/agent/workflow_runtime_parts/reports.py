@@ -61,10 +61,25 @@ def _execute_workflow_report(
     }
     selected = None
     regression_table = None
-    if step is not None and step.spec.get('result_refs'):
+    refs = list(step.spec.get("result_refs", [])) if step else []
+    active_dependencies = {}
+    for prior_step in draft.steps:
+        if (step is None or prior_step.operation_id != "postestimation.discrete_change"
+                or prior_step.step_id not in step.depends_on or prior_step.step_id not in step.spec.get("required_steps", ())):
+            continue
+        result = previous.get(prior_step.step_id)
+        if not result or len(result.artifact_ids) != 1 or not result.result_fingerprint:
+            raise WorkflowExecutionError("The selected comparison has no completed result receipt.")
+        artifact_id = result.artifact_ids[0]
+        run_id = draft.target["run_id"]
+        active_dependencies[(run_id, artifact_id)] = (
+            draft.workflow_id, draft.plan_fingerprint, prior_step.step_id, result.result_fingerprint)
+        if not any(ref["run_id"] == run_id and ref["artifact_id"] == artifact_id for ref in refs):
+            refs.append({"run_id": run_id, "artifact_id": artifact_id, "role": "diagnostic"})
+    if refs:
         from ..report_sources import collect_report_sources
         from ...report_view_model import build_regression_table, regression_table_export_rows
-        selected = collect_report_sources(root, draft.target, step.spec['result_refs'])
+        selected = collect_report_sources(root, draft.target, refs, active_dependencies=active_dependencies)
         collection['result_sources'] = selected['references']
         regression_table = build_regression_table(selected['models'])
     curve = None

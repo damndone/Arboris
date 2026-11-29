@@ -52,7 +52,7 @@ def _probability_change_scalars(change):
     return {k: change[k] for k in _PROBABILITY_CHANGE_FIELDS if type(change.get(k)) in (str, int, float)}
 
 
-def _selected_probability_change(products, ref, artifact, source, models):
+def _selected_probability_change(products, ref, artifact, source, models, active_dependency=None):
     from .completion_probability import _completed_contrast
 
     wrapper = artifact.payload
@@ -65,6 +65,8 @@ def _selected_probability_change(products, ref, artifact, source, models):
         raise WorkflowExecutionError("The selected discrete change lacks its recorded model or source binding.")
     key = (change["model_run_id"], change["model_id"])
     if models and key not in models:
+        if active_dependency:
+            raise WorkflowExecutionError("The selected comparison belongs to a different fit.")
         return None
     model = models.get(key)
     if not models:
@@ -75,13 +77,14 @@ def _selected_probability_change(products, ref, artifact, source, models):
         if not any(a.sha256 == source.sha256 for a in products.ancestors(model_ref)):
             model = None
     if (not model or model.get("model_type") != "logit" or model.get("model_id") != key[1]
-            or not _completed_contrast(products, ref, artifact, owner, change, {"sha256": source.sha256}, model)):
+            or not _completed_contrast(products, ref, artifact, owner, change, {"sha256": source.sha256}, model, active_dependency)):
         raise WorkflowExecutionError("The selected probability change differs from its fitted model or completed result receipt.")
     return {**_probability_change_scalars(change),
             "source_run_id": ref["run_id"], "source_artifact_id": ref["artifact_id"]}
 
 
-def collect_report_sources(root, target, refs):
+def collect_report_sources(root, target, refs, *, active_dependencies=None):
+    active_dependencies = active_dependencies or {}
     products = _Products(root)
     source = products.load(target)
     if source is None or source.artifact_type not in {'raw_data', 'processed_data', 'derived_data'}:
@@ -109,6 +112,10 @@ def collect_report_sources(root, target, refs):
         artifact = products.load(ref)
         if artifact is None or not any(a.sha256 == source.sha256 for a in products.ancestors(ref)):
             raise WorkflowExecutionError('A selected report result is unavailable, changed, or bound to another source.')
+        dependency = active_dependencies.get((ref["run_id"], ref["artifact_id"]))
+        if dependency and (artifact.sha256 != dependency[3] or artifact.artifact_type != "post_estimation"
+                           or (artifact.payload or {}).get("result", {}).get("operation") != "discrete_change"):
+            raise WorkflowExecutionError("The selected comparison artifact differs from its receipt.")
         identity = {key: ref[key] for key in ['run_id', 'artifact_id', 'role']}
         result['references'].append({**identity, 'sha256': artifact.sha256})
         if ref['role'] in {'primary', 'sensitivity'}:
@@ -129,15 +136,15 @@ def collect_report_sources(root, target, refs):
             values = payload.get('diagnostics', payload.get('result', payload))
             if (artifact.artifact_type == "post_estimation" and isinstance(payload.get("result"), dict)
                     and payload["result"].get("operation") == "discrete_change"):
-                changes.append((ref, artifact))
+                changes.append((ref, artifact, dependency))
                 # The registered contrast has a dedicated bounded projection.
                 # Do not flatten arbitrary extra fields from its result into report prose.
                 values = _probability_change_scalars(payload["result"])
             evidence.append([{**identity, 'field': field, 'value': value if not isinstance(value, str) else value[:2000]}
                              for field, value in scalars(values)])
     result['observed_probability_changes'] = []
-    for ref, artifact in changes:
-        change = _selected_probability_change(products, ref, artifact, source, selected_models)
+    for ref, artifact, dependency in changes:
+        change = _selected_probability_change(products, ref, artifact, source, selected_models, dependency)
         if change is not None:
             result['observed_probability_changes'].append(change)
     shares = _shares([len(rows) for rows in evidence], MAX_EVIDENCE_ROWS)

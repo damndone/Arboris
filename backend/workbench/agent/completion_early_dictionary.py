@@ -97,6 +97,12 @@ def first_contrast(core, text):
         # Attribute the conversion to both columns; if either becomes protected,
         # the existing egress walker withholds the nested value on replay.
         facts['probability_change'] = {variable: {outcome: {'delta': str(delta)}}}
+        model = facts.get("model", {})
+        if (model.get("model_type") == "logit" and model.get("outcome") == outcome
+                and variable in model.get("predictors", ())):
+            packet["guidance"] += (" If you select this fitted Logit and need a report, run_operation "
+                                   "operation.multi_step accepts changes.playbook with id logit_change_report, "
+                                   "model_ref, variable and signed delta. Both steps appear for confirmation.")
         return {'packet': json.dumps(packet, ensure_ascii=False, sort_keys=True, separators=(',', ':'))}
     # Do not expose raw labels or positive-level values in model guidance.
     if not _only_contrast(text, request):
