@@ -680,6 +680,18 @@ Nonparametric method (typed adapter).
 | `column_bindings` | yes | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method; each is checked against the method's contract. |
 
+## `postestimation.discrete_change`
+
+Average the change in predicted response probability after adding a finite numeric delta to one regressor on every observed estimation row of an unweighted binary Logit model. Returns a paired probability difference and its delta-method standard error. Offered for: logit, the families where it has been checked against a reference implementation; for any other family say it is not offered yet because that check is missing, not because the model cannot. Plan the workflow on the dataset node the model was estimated from (its parent stage, such as stage:cleaned), not on the model node; name the model in model_ref.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `model_ref` | yes | Model node to read, as shown in the graph (`model:logit_1`, or its forest key); the model must belong to `model_run_id`, or to the workflow's target run when that is omitted. For a model fitted earlier in this same plan, use `step:<step_id>:<branch_id>`; the named producer declares that branch, and its dependency is added automatically. Do not guess a future run id or model node id. |
+| `model_run_id` |  | Run that owns `model_ref`; omit it for the workflow's target run. |
+| `variable` | yes | Raw numeric predictor entering the fitted model as a direct additive term. |
+| `delta` | yes | Amount added to that predictor, in the source column's own units. |
+| `at` |  | Evaluation population: `observed_average` (default and only supported value). |
+
 ## `postestimation.lincom`
 
 Estimate a linear combination of a completed model's coefficients, with its standard error, test and confidence interval. Offered for: did, glm:binomial, glm:negative_binomial, glm:poisson, iv_2sls, linear_mixed_effects, logit, multinomial_logit, negative_binomial, ols, ordinal_logit, panel_ols, poisson, probit, the families where it has been checked against a reference implementation; for any other family say it is not offered yet because that check is missing, not because the model cannot. Plan the workflow on the dataset node the model was estimated from (its parent stage, such as stage:cleaned), not on the model node; name the model in model_ref.

@@ -171,7 +171,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `resample.smote` | Resample prediction-training data with SMOTE. |
 | `resample.undersample` | Resample prediction-training data with Undersample. |
 
-## Operations (39)
+## Operations (40)
 
 | Id | What it does |
 |---|---|
@@ -204,6 +204,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `model.rerun` | Change the current model parameters and rerun. |
 | `model.white_test` | Run White's test for heteroskedasticity on a completed OLS branch. |
 | `operation.multi_step` | Compile and execute a multi-step statistical workflow with one confirmation and auditable per-step artifacts. |
+| `postestimation.discrete_change` | Average the change in predicted response probability after adding a finite numeric delta to one regressor on every observed estimation row of an unweighted binary Logit model. Returns a paired probability difference and its delta-method standard error. |
 | `postestimation.lincom` | Estimate a linear combination of a completed model's coefficients, with its standard error, test and confidence interval. |
 | `postestimation.lr` | Likelihood-ratio test of a restricted model nested in a fuller one. Both must be estimated on the same rows with model-based (not robust or clustered) variance. If the user's original model has robust, clustered or design-based variance, explain that LR uses the model likelihood and requires two new fits with model-based variance; keep the original model and actively offer a Wald test using its original covariance as an alternative. Do not automatically add a Wald step merely because the user asks you to offer that option; include it only when execution of Wald is requested. Fit both branches and then reference them in one plan with one confirmation. |
 | `postestimation.margins` | Marginal effects of regressors on the predicted outcome: averaged over the estimation sample (`at: average`) or at the regressors' means (`at: means`). |
