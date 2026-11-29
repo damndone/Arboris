@@ -42,7 +42,21 @@ def compact_protocol(content):
     if not content.startswith("Arboris Agent workflow protocol (agent/v1, selected-chain scope):"):
         return content
     detailed, compact = _catalog()
-    return compact + content[len(detailed):] if detailed and content.startswith(detailed) else content
+    if detailed is None:
+        return content
+    if content.startswith(detailed):
+        return compact + content[len(detailed):]
+    # v1.9.1 published the same workflow rules and step IDs, before two
+    # optional engine selectors were added to the generated field signatures.
+    # Match only the exact released prefix. Custom or unreviewed text stays whole.
+    prefix, separator, suffix = content.partition("- The currently registered executable operation ids are: ")
+    if (separator and hashlib.sha256(prefix.encode()).hexdigest() ==
+            "f82bec98eb4b77d1b3dd314cd667b34282ed30f257c8d35a8c2e180b4f68b2eb"):
+        legacy_ids = [line[4:].partition(" -> ")[0] for line in prefix.splitlines()
+                      if line.startswith("  - ") and " -> " in line]
+        brief = _CHAIN_GUIDE + "Registered workflow step IDs: " + ", ".join(legacy_ids) + ".\n"
+        return brief + separator + suffix
+    return content
 
 
 # Keep the argument structure for common control calls. Other callable entries
@@ -50,6 +64,50 @@ def compact_protocol(content):
 # registered nested constraint on demand without moving execution authority.
 _CONTROL = {"run_operation", "update_plan", "inspect_operation_contract", "calculate", "inspect_analysis_completion",
             "show_dataset_rows"}
+
+
+def _operation_forms(schema):
+    """Keep top-level invocation forms exact while nested specs remain available by lookup."""
+    compact = {k: v for k, v in schema.items() if k not in {"oneOf", "description"}}
+    operations = []
+    references = []
+    for branch in schema["oneOf"]:
+        fields = branch.get("properties", {})
+        required = branch.get("required", [])
+        if branch.get("additionalProperties") is not False:
+            return schema
+        operation = fields.get("operation_id", {}).get("const")
+        if operation and "operation_id" in required:
+            operations.append((operation, fields, required))
+        elif len(fields) == 1 and list(fields) == required:
+            references.append(required[0])
+        else:
+            return schema
+    registered = compact["properties"].get("operation_id", {}).get("enum", [])
+    if (not operations or set(registered) != {name for name, _, _ in operations}
+            or any(required != operations[0][2] for _, _, required in operations)):
+        return schema
+    # Common field names and required keys are declared once. Restrict fields
+    # present in only some operations to their registered discriminators.
+    full = {"required": operations[0][2], "properties": {name: False for name in references}}
+    conditions = []
+    for field in sorted(compact["properties"].keys() - set(references) - {"operation_id"}):
+        allowed = [name for name, fields, _ in operations if field in fields]
+        if len(allowed) < len(operations):
+            conditions.append({"if": {"required": [field]},
+                               "then": {"properties": {"operation_id": {"enum": allowed}}}})
+        constants = {}
+        for operation, fields, _ in operations:
+            prop = fields.get(field, {})
+            if "const" in prop and prop.get("const") != compact["properties"][field].get("const"):
+                constants.setdefault(prop["const"], []).append(operation)
+        for value, names in constants.items():
+            conditions.append({"if": {"properties": {"operation_id": {"enum": names}}},
+                               "then": {"properties": {field: {"const": value}}}})
+    if conditions:
+        full["allOf"] = conditions
+    compact["anyOf"] = [full, *({"required": [field], "maxProperties": 1} for field in references)]
+    return compact
 
 
 def request_tools(tools, expanded):
@@ -68,7 +126,7 @@ def request_tools(tools, expanded):
         if len(description) > 150:
             description = ""
         if name == "run_operation" and "oneOf" in schema:
-            compact = {k: v for k, v in schema.items() if k not in {"oneOf", "description"}}
+            compact = _operation_forms(schema)
         elif name == "update_plan":
             compact = {**schema, "properties": {k: ({"type": "object"} if k in {"completion", "completion_evidence"}
                                                      else v) for k, v in properties.items()}}

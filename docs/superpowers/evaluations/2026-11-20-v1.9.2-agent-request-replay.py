@@ -20,7 +20,7 @@ from workbench.agent.operations import OperationRegistry
 from workbench.agent.toolsets import build_chain_tool_registry
 from workbench.agent.request_details import DETAIL_TOOL, request_messages
 from workbench.agent.session import JsonlSessionRepository
-from workbench.egress import egress_project, policy_path
+from workbench.egress import egress_project, guard_outgoing_messages, policy_path
 from workbench.llm.client import _chat_request_payload
 from workbench.llm.config import LLMConfig
 
@@ -34,6 +34,16 @@ def body(messages, tools, original, source, *, reviewer=False):
         # effort follows that field on the actual serialized HTTP body.
         controls = {"max_tokens": original["max_tokens"]}
     return _chat_request_payload(messages, config, tools, model_config=controls, stream=original["stream"])
+
+
+def historical_body(messages, tools, original, source):
+    payload = body(messages, tools, original, source)
+    if any(m.get("name") == "workbench_initial_plan" for m in messages):
+        # The pinned v1.9.1 client guarded the WAL note but did not derive
+        # v1.9.2 design advice. Verify that original view against its wire hash.
+        payload["messages"] = guard_outgoing_messages(messages, base_url=source["base_url"],
+                                                       provider_id=source["provider_id"], model=source["model"])
+    return payload
 
 
 def current_tools(project, repo, session):
@@ -137,7 +147,7 @@ def run_position(source, pin, root):
                         continue
                     published = project_published_contracts(snapshot, tools)
                     source_messages = _to_openai_wire_messages(published.messages, reasoning_source=original_source)
-                    baseline = body(source_messages, old.get("tools"), old, original_source)
+                    baseline = historical_body(source_messages, old.get("tools"), old, original_source)
                     if a01.digest(wire(baseline)) == row["request_sha256"]:
                         next_entry = i + 1
                         break
