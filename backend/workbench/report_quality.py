@@ -9,6 +9,7 @@ strings.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import re
@@ -421,11 +422,7 @@ def validate_report_quality(
                 violations.append(ReportQualityViolation("numeric_value_mismatch",
                     f"{number} does not match the cited fact {marker}.", marker))
         if usable:
-            primary = {key for key, fact in usable.items() if _principal_result(fact)}
-            if not primary:
-                primary = {key for key, fact in usable.items() if type(fact.get("value")) in (float, int)
-                           and re.search(r"(?:^statistical_evidence/results/\d+/statistic$|^post_estimation[/:].*[/:]statistic$|^ts:forecast:conditional_(?:mean|variance|volatility)$)",
-                                         str(fact.get("field") or ""))}
+            primary = {fact["id"] for fact in principal_result_facts(usable.values())}
             displayed = {marker for number, marker, op in _number_citations(section_bodies.get("Results", ""))
                          if marker in primary and not op and _supports_literal(number, usable[marker], op)}
             if primary and not displayed:
@@ -749,9 +746,21 @@ def _contains_any_term(text: str, terms: tuple[str, ...]) -> bool:
     return False
 
 
+def principal_result_facts(facts: Iterable[dict]) -> tuple[dict, ...]:
+    """Select principal numeric evidence in packet order for prompting and validation."""
+    estimates, alternatives = [], []
+    for fact in facts:
+        if type(fact.get("value")) not in (int, float):
+            continue
+        if _principal_result(fact):
+            estimates.append(fact)
+        elif re.fullmatch(r"statistical_evidence/results/\d+/statistic|post_estimation[/:].*[/:]statistic"
+                          r"|ts:forecast:conditional_(?:mean|variance|volatility)", str(fact.get("field") or "")):
+            alternatives.append(fact)
+    return tuple(estimates or alternatives)
+
+
 def _principal_result(fact: dict) -> bool:
-    if type(fact.get("value")) not in (int, float):
-        return False
     field = str(fact.get("field") or "")
     return (field.startswith(("coef:", "ts:parameter:")) or field.endswith(("/estimate", "/effect_size/value"))
             or (not field and str(fact.get("label") or "").casefold() in {"estimate", "effect size"}))
@@ -933,6 +942,7 @@ __all__ = [
     "ReportQualityResult",
     "ReportQualityStatus",
     "ReportQualityViolation",
+    "principal_result_facts",
     "validate_report_quality",
     "validate_report_response_quality",
 ]

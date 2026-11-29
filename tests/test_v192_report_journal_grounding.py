@@ -75,3 +75,16 @@ def test_direct_save_and_archived_export_use_the_same_evidence_gate(tmp_path):
                          json={"report_id":payload["id"],"markdown":false,"figures":[]})
     assert export.status_code == 422 and "numeric_value_mismatch" in export.text
     assert original == (run.root/"reports/ai_report_rpt_preserved.json").read_bytes()
+
+
+def test_principal_results_keep_input_order_and_prefer_estimates():
+    from workbench.report_quality import principal_result_facts
+    estimate = {"id":"slope","field":"coef:x","value":0.25}
+    second = {"id":"second","field":"coefficient/y/estimate","value":-0.5}
+    stat = {"id":"test","field":"statistical_evidence/results/0/statistic","value":3.2}
+    forecast = {"id":"forecast","field":"ts:forecast:conditional_variance","value":.04}
+    missing = {"id":"unavailable","field":"coef:z","value":None}
+    sample = {"id":"size","field":"model/nobs","value":24}
+    assert principal_result_facts(iter([forecast, second, missing, stat, sample, estimate])) == (second, estimate)
+    assert principal_result_facts(iter([forecast, missing, sample, stat])) == (forecast, stat)
+    assert principal_result_facts([sample]) == ()
