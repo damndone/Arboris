@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 import httpx
 
 from ..egress import EgressPolicyError, guard_outgoing_messages
+from .gemini import GeminiToolContinuation, collect_signature
 from .config import LLMConfig
 from .provider_store import REASONING_EFFORTS, default_efforts, takes_reasoning_effort
 
@@ -28,6 +29,8 @@ _client_factory: Callable[[LLMConfig], httpx.Client] = lambda config: httpx.Clie
 _async_client_factory: Callable[[LLMConfig], httpx.AsyncClient] = (
     lambda config: httpx.AsyncClient(timeout=config.timeout_s)
 )
+
+_product_async_client_factory = _async_client_factory
 
 
 class LLMRequestBudgetExceeded(RuntimeError):
@@ -323,6 +326,7 @@ async def async_stream_chat_completion(
     *,
     tools: list[dict[str, Any]] | None = None,
     model_config: Mapping[str, Any] | None = None,
+    tool_continuation: GeminiToolContinuation | None = None,
     check_request_budget: Callable[[], None] | None = None,
     on_request_start: Callable[[], None] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
@@ -336,6 +340,15 @@ async def async_stream_chat_completion(
 
     if not config.is_configured():
         raise LLMNotConfiguredError(config.configuration_error_message())
+    client_factory = _async_client_factory
+    if tool_continuation is not None:
+        if tool_continuation.config is not config or client_factory is not _product_async_client_factory:
+            tool_continuation.clear()
+            tool_continuation = None
+        else:
+            messages = tool_continuation.project(messages)
+    remaining_signature_bytes = (tool_continuation.max_signature_bytes - tool_continuation.signature_bytes
+                                 if tool_continuation is not None else 0)
     request_payload = _chat_request_payload(
         messages,
         config,
@@ -352,7 +365,7 @@ async def async_stream_chat_completion(
     tail_deadline: float | None = None
     tail_lines = 0
     try:
-        async with _async_client_factory(config) as client:
+        async with client_factory(config) as client:
             client.event_hooks["request"].append(_agent_request_hook)
             if check_request_budget is not None:
                 check_request_budget()
@@ -428,6 +441,9 @@ async def async_stream_chat_completion(
                     candidate_model = payload.get("model")
                     if isinstance(candidate_model, str) and candidate_model:
                         model = candidate_model
+                        if tool_continuation is not None and model != config.model:
+                            tool_continuation.clear()
+                            tool_continuation = None
                     content = delta.get("content")
                     if isinstance(content, str) and content:
                         yield {"type": "text_delta", "delta": content}
@@ -458,7 +474,11 @@ async def async_stream_chat_completion(
                                     or bool(raw_tool_call.get("id")) and raw_tool_call.get("id") != previous.get("tool_call_id")
                                     or bool(function.get("name")) and function.get("name") != previous.get("tool_id")
                                 )
-                        _merge_stream_tool_call(tool_fragments, raw_tool_call)
+                        if tool_continuation is None:
+                            _merge_stream_tool_call(tool_fragments, raw_tool_call)
+                        else:
+                            remaining_signature_bytes -= _merge_stream_tool_call(
+                                tool_fragments, raw_tool_call, signature_budget=remaining_signature_bytes)
                     if raw_tool_calls and (nvidia_tail or any(
                         _is_json_argument_prefix(str(fragment.get("arguments", "")))
                         for fragment in tool_fragments.values()
@@ -482,7 +502,13 @@ async def async_stream_chat_completion(
                             if tail_deadline is None:
                                 tail_deadline = asyncio.get_running_loop().time() + config.timeout_s
                             continue
-                        for tool_call in _complete_stream_tool_calls(tool_fragments):
+                        completed_calls = _complete_stream_tool_calls(tool_fragments)
+                        if tool_continuation is not None:
+                            if completed_calls and finish_reason == "stop":
+                                finish_reason = "tool_calls"
+                            signatures = tool_fragments if finish_reason == "tool_calls" else {}
+                            tool_continuation.remember(completed_calls, signatures)
+                        for tool_call in completed_calls:
                             yield {"type": "tool_call", "tool_call": tool_call}
                         yield {
                             "type": "done",
@@ -607,13 +633,16 @@ def agent_reasoning_effort(config: LLMConfig | None = None) -> str:
 def _merge_stream_tool_call(
     fragments: dict[int, dict[str, Any]],
     raw_tool_call: Any,
-) -> None:
+    *,
+    signature_budget: int | None = None,
+) -> int:
     if not isinstance(raw_tool_call, dict):
         raise LLMUpstreamError("LLM provider returned an unexpected streaming response shape")
     index = raw_tool_call.get("index")
     if isinstance(index, bool) or not isinstance(index, int) or index < 0:
         raise LLMUpstreamError("LLM provider returned an unexpected streaming response shape")
     fragment = fragments.setdefault(index, {"arguments": ""})
+    size = collect_signature(fragment, raw_tool_call, signature_budget) if signature_budget is not None else 0
     tool_call_id = raw_tool_call.get("id")
     if tool_call_id is not None:
         if not isinstance(tool_call_id, str) or not tool_call_id:
@@ -632,6 +661,7 @@ def _merge_stream_tool_call(
         if not isinstance(arguments, str):
             raise LLMUpstreamError("LLM provider returned an unexpected streaming response shape")
         fragment["arguments"] = f"{fragment.get('arguments', '')}{arguments}"
+    return size
 
 
 def _is_json_argument_prefix(raw_arguments: str) -> bool:

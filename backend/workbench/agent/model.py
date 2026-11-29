@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import asyncio
 from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 from urllib.parse import urlparse
@@ -21,6 +23,7 @@ from workbench.llm.client import (
     provider_stream_wait_s,
 )
 from workbench.llm.config import LLMConfig
+from workbench.llm.gemini import GeminiToolContinuation, supports_tool_signatures
 
 
 _TRANSIENT_UPSTREAM_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
@@ -164,6 +167,39 @@ class ModelRequest:
     on_request_start: Callable[[], None] | None = field(default=None, repr=False, compare=False)
     expanded_tool_schemas: frozenset[str] = frozenset()
     full_workflow_protocol: bool = False
+
+
+@dataclass(frozen=True)
+class GeminiToolRequest(ModelRequest):
+    continuation: GeminiToolContinuation | None = field(default=None, repr=False, compare=False)
+
+
+_active_tool_continuation = ContextVar("agent_tool_continuation", default=None)
+
+
+@contextmanager
+def tool_continuation_scope(adapter, *, owner, repository, session, command, ordinary):
+    """Share private tool metadata only within recursive steps of one live Core command."""
+    current = _active_tool_continuation.get()
+    eligible = (ordinary and command and type(adapter) is OpenAICompatibleModelAdapter
+                and supports_tool_signatures(adapter.config))
+    if current is not None and current[0][0] is owner:
+        same_scope = current[0] == (owner, repository, session, command, adapter)
+        if eligible and same_scope and current[1].config is adapter.config:
+            yield current[1]
+            return
+        current[1].clear()
+    if not eligible:
+        yield None
+        return
+    identity = (owner, repository, session, command, adapter)
+    continuation = GeminiToolContinuation(adapter.config)
+    token = _active_tool_continuation.set((identity, continuation))
+    try:
+        yield continuation
+    finally:
+        continuation.clear()
+        _active_tool_continuation.reset(token)
 
 
 def provider_request_parts(request: ModelRequest, *, reasoning_source):
@@ -423,6 +459,8 @@ class OpenAICompatibleModelAdapter:
                 if request.check_request_budget is not None or request.on_request_start is not None:
                     request_config.update(check_request_budget=request.check_request_budget,
                                           on_request_start=request.on_request_start)
+                if isinstance(request, GeminiToolRequest):
+                    request_config["tool_continuation"] = request.continuation
                 stream = async_stream_chat_completion(
                     wire_messages,
                     self.config,

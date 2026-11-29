@@ -8,7 +8,7 @@ from typing import Any
 from uuid import uuid4
 
 from .. import method_check, numeric_grounding
-from ..model import LLMRequestBudgetExceeded, ModelRequest, ModelStreamEvent
+from ..model import GeminiToolRequest, LLMRequestBudgetExceeded, ModelRequest, ModelStreamEvent, tool_continuation_scope
 from ..prefetch_design import PREFETCH_NAMES, correction_evidence, observe_design_delivery
 from ..request_details import DETAIL_TOOL, request_messages, requested_details
 from ..phases import PhaseStep
@@ -49,6 +49,12 @@ class TurnLoopMixin:
         append_user: bool,
         tool_context: dict[str, Any] | None = None,
     ) -> str:
+        with tool_continuation_scope(self.adapter, owner=self, repository=self.repository, session=self.session_id,
+                                     command=self._active_command_id, ordinary=self._core_phase is None) as continuation:
+            return await self._run_turn_step(text, append_user=append_user, tool_context=tool_context,
+                                             continuation=continuation)
+
+    async def _run_turn_step(self, text, *, append_user, tool_context, continuation) -> str:
         repair = getattr(self, "_resume_repair", None)
         if repair is not None:
             self._resume_repair = None
@@ -187,7 +193,9 @@ class TurnLoopMixin:
         named_choice = getattr(self.adapter, "supports_named_tool_choice", None)
         if initial_plan_tool is not None and callable(named_choice) and named_choice():
             model_config = {"tool_choice": {"type": "function", "function": {"name": "update_plan"}}}
-        request = ModelRequest(
+        request_type = GeminiToolRequest if continuation is not None else ModelRequest
+        request = request_type(
+            **({"continuation": continuation} if continuation is not None else {}),
             request_id=uuid4().hex,
             messages=phase_request.messages if phase_request is not None else normal_messages,
             tools=phase_request.tools if phase_request is not None else normal_tools,
