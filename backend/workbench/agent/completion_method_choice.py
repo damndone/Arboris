@@ -48,6 +48,12 @@ def bind_declarations(orchestrator, session, arguments):
         if reasons:
             raise ToolVisibleError("No delivered design candidates were verified for this source.")
         return arguments
+    if arguments["operation_id"] == "model.rerun" and len(reasons) == 1:
+        # The canonical rerun target names one model. Some providers repeat its
+        # node as a workflow branch with a descriptive step label.
+        item = reasons[0]
+        if item.get("branch_id") == target.get("node_ref") and target.get("node_ref"):
+            reasons = [{"reason": item["reason"]}]
     seen = set()
     for item in reasons:
         key = (item.get("step_id"), item.get("branch_id"))
@@ -62,7 +68,7 @@ def bind_declarations(orchestrator, session, arguments):
             if len(branches) != 1 or branches[0]["outcome"] != receipt["advice"]["outcome"]:
                 raise ToolVisibleError("Name the model.genesis step and branch for the advised outcome.")
         elif arguments["operation_id"] != "model.rerun" or key != (None, None):
-            raise ToolVisibleError("Independent model.rerun reasons have no workflow step or branch.")
+            raise ToolVisibleError("Independent model.rerun targets one model. Send one method_choice_reasons item with only reason; omit step_id and branch_id.")
     declaration = {"request_id": receipt["request_id"], "advice_sha256": receipt["advice_sha256"],
                    "operation_id": arguments["operation_id"], "target": target,
                    "changes_sha256": sha256_canonical(arguments["changes"]), "reasons": reasons}

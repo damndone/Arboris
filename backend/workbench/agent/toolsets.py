@@ -26,7 +26,7 @@ def _run_schema(operation_schema):
         "type": "object", "required": ["reason"], "additionalProperties": False,
         "properties": {"step_id": plan_step, "branch_id": plan_step,
                        "reason": {"type": "string", "minLength": 1, "maxLength": 1000}}},
-        "description": "Explain a departure from design advice before fitting. Identify the workflow step and model branch."}
+        "description": "Explain a departure from design advice before fitting. For model.rerun supply one item with only reason. For a workflow identify its model.genesis step_id and branch_id."}
     schema["properties"].update(prepare_only=prepare, plan_step_id=plan_step, method_choice_reasons=reasons)
     for branch in schema["oneOf"]:
         properties = branch["properties"]
