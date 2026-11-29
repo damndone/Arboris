@@ -40,7 +40,7 @@ def _library():
 
 def _sample(values):
     source = np.asarray(values)
-    if source.ndim != 1 or source.dtype.kind not in "iuf" or source.dtype.itemsize > 8:
+    if source.ndim != 1 or source.dtype.kind not in "biuf" or source.dtype.itemsize > 8:
         raise ValueError("numeric vector of at most 64-bit elements required")
     if source.dtype.kind in "iu" and source.size and (
         int(source.min()) < -(2**53) or int(source.max()) > 2**53
