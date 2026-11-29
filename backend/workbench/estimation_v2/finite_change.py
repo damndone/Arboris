@@ -5,8 +5,8 @@ from numbers import Real
 
 import numpy as np
 
-from ..postestimation.comparison_data import _executed_sample
-from ..postestimation.core import PostestimationRefusal, _coefficients
+from ..postestimation.comparison_data import completed_model_sample
+from ..postestimation.core import PostestimationRefusal, coefficient_covariance_block
 from ._native import library
 
 
@@ -18,13 +18,13 @@ def logit_average_change(run_root, kernel, *, variable, increment):
         raise PostestimationRefusal("INVALID_SPEC", "increment must be a finite number")
     if kernel.get("vcov_scope") != "full":
         raise PostestimationRefusal("COVARIANCE_NOT_STORED", "the full coefficient covariance is required")
-    _, sample, _ = _executed_sample(run_root, kernel)
+    _, sample, _ = completed_model_sample(run_root, kernel)
     # The executed sample contains the response followed by the recorded raw predictors.
     predictors = list(sample.columns[1:])
     names = kernel["param_names"]
     if names != ["Intercept", *predictors] or variable not in predictors:
         raise PostestimationRefusal("DESIGN_MISMATCH", "a direct additive numeric predictor is required")
-    beta, vcov = _coefficients(kernel, names, "finite probability change")
+    beta, vcov = coefficient_covariance_block(kernel, names, "finite probability change")
     shift_column = names.index(variable)
     total = np.zeros(len(names) + 1)
     block = np.empty_like(total)
