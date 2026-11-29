@@ -155,6 +155,30 @@ class _InspectedProposal(NamedTuple):
     fields: dict
 
 
+def _edited_contract_operations(messages):
+    """Only bridge adjacent single calls: contract inspection, then a saved draft."""
+    if len(messages) < 4:
+        return None
+    for call, result, name in ((messages[-4], messages[-3], "inspect_operation_contract"),
+                               (messages[-2], messages[-1], "update_plan")):
+        calls = call.get("tool_calls") or []
+        if (call.get("role") != "assistant" or not isinstance(calls, list) or len(calls) != 1
+                or not isinstance(calls[0], dict) or calls[0].get("tool_id") != name
+                or result.get("role") != "tool" or result.get("name") != name
+                or calls[0].get("tool_call_id") != result.get("tool_call_id") or result.get(REQUEST_TOOL_OUT_OF_SCOPE)):
+            return None
+    try:
+        receipt = json.loads(messages[-1]["content"])
+        output = receipt["output"]
+        plan = output["plan"]
+        if receipt["ok"] is True and output["saved"] is True and plan["status"] == "draft":
+            return {operation for step in plan["steps"] if step.get("status") == "pending"
+                    for operation in step.get("operation_ids", []) if isinstance(operation, str)}
+    except (AttributeError, KeyError, TypeError, ValueError):
+        pass
+    return None
+
+
 def inspected_proposal_fields(messages, tools):
     """Attach the offered operation's address fields to its compact inspection receipt."""
     inspected = []
@@ -165,8 +189,12 @@ def inspected_proposal_fields(messages, tools):
         if (msg.get("role") == "tool" and msg.get("name") == "inspect_operation_contract"
                 and not msg.get(REQUEST_TOOL_OUT_OF_SCOPE)):
             inspected.append(index)
+    pending = None
     if not inspected:
-        return messages
+        pending = _edited_contract_operations(messages)
+        if not pending:
+            return messages
+        inspected = [len(messages) - 3]
     run_schema = next((tool["input_schema"] for tool in tools if tool.get("tool_id") == "run_operation"), {})
     branches = {}
     for branch in run_schema.get("oneOf", ()):
@@ -185,6 +213,8 @@ def inspected_proposal_fields(messages, tools):
         operation = output.get("operation") if isinstance(output, dict) else None
         if not isinstance(operation, dict) or not isinstance(operation.get("operation_id"), str):
             continue
+        if pending is not None and operation["operation_id"] not in pending:
+            continue
         fields = branches.get(operation["operation_id"])
         if not fields or fields.get("operation_version", {}).get("const") not in (None, operation.get("operation_version")):
             continue
@@ -197,6 +227,8 @@ def inspected_proposal_fields(messages, tools):
                 if spec.get("additionalProperties") is not False:
                     address[key]["additional_fields_allowed"] = True
         if "target" in address and "preconditions" in address:
+            if "plan_step_id" in run_schema.get("properties", {}) and "plan_step_id" not in fields:
+                address["omit_from_full_proposal"] = ["plan_step_id"]
             result[index] = {**message, REQUEST_RESULT_REF: _InspectedProposal(message.get(REQUEST_RESULT_REF), address)}
     return result
 
@@ -300,6 +332,22 @@ def _requested_coefficient_models(output):
     return rows if len(_json(rows).encode()) <= 2048 else None
 
 
+def _inspected_proposal_address(fields, output):
+    # Bind only the input fields the registered rerun proposal requests. The
+    # server derives its own current fingerprint and node hash at proposal time.
+    if (fields["operation_id"] != "model.rerun" or set(fields["target"]["required"]) != {"run_id", "node_ref"}
+            or fields["preconditions"]["required"] != ["active_head_run_id"]):
+        return fields
+    node = output.get("node")
+    if (not isinstance(node, dict) or node.get("kind") != "model" or node.get("id") != output.get("op_node_id")
+            or not all(isinstance(output.get(key), str) and output[key]
+                       for key in ("owner_run_id", "op_node_id", "active_head_run_id"))):
+        return fields
+    return {**fields, "inspected_address": {
+        "target": {"run_id": output["owner_run_id"], "node_ref": output["op_node_id"]},
+        "preconditions": {"active_head_run_id": output["active_head_run_id"]}}}
+
+
 def summarize_guarded(message, reference, *, tool_id=None):
     """Only summarize guarded successes. Withheld notices and corrective feedback stay verbatim."""
     content = message.get("content")
@@ -326,15 +374,17 @@ def summarize_guarded(message, reference, *, tool_id=None):
                 or output.get("recovery") or output.get("status") in {
                     "failed", "partial", "refused", "denied", "needs_target_decision"}):
             return message
-        if proposal is not None and proposal.reference is None:
-            return {**message, "content": _json({**payload, "output": {**output, "proposal_fields": proposal.fields}})}
+        if proposal is not None:
+            fields = _inspected_proposal_address(proposal.fields, output)
+            if proposal.reference is None:
+                return {**message, "content": _json({**payload, "output": {**output, "proposal_fields": fields}})}
         preview = _inspection_preview(output)
         if tool_id == "inspect_project_model_coefficients":
             models = _requested_coefficient_models(output)
             if models is not None:
                 preview["models"] = models
         if proposal is not None:
-            preview["proposal_fields"] = proposal.fields
+            preview["proposal_fields"] = fields
         summary.update(ok=True, error=None, output=preview,
                        available_fields=[key for key in output if key not in preview][:36])
     else:
