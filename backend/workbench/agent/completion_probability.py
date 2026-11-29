@@ -15,7 +15,7 @@ _INTERVENTION_ZH = r'提高|降低|增加|减少|减去'
 _CONDITIONAL_ZH = re.compile(
     rf'(?:如果|若)(?:将|把)?(?:每户|每人|所有人的)?\s*(?P<variable>\w{{1,100}}?)\s*(?:都)?'
     rf'(?P<direction>{_INTERVENTION_ZH})\s*(?P<amount>{_INCREMENT})\s*'
-    r'(?P<unit>[^\W\d_]{1,16})\s*[，,]\s*(?:平均而言\s*[，,]\s*)?(?:平均预测的)?'
+    r'(?P<unit>[^\W\d_]{1,16})\s*[，,]\s*(?:平均而言\s*[，,]\s*)?(?:平均(?:预测的?)?)?'
     r'(?P<outcome>\w{1,100}?)(?:的)?概率(?:会)?(?:变化|改变|增加|降低|提高|下降)多少(?:个百分点)?[？?。]?')
 _FINITE_EN = re.compile(
     rf'\bhow much (?:does|would|will) (?:the )?probability\b[^.!?;\n]{{0,100}}?'
@@ -29,8 +29,15 @@ def requested_change(text, *, unquoted):
     if match := _AVERAGE.fullmatch(question):
         return {'kind': 'average_derivative', 'variable': match[1]}
     conditional = _CONDITIONAL_ZH.fullmatch(unquoted.strip())
+    if not conditional and not re.search(r'(?:不要|不用|无需|别|不必|不应)(?:再)?(?:计算|估计|回答)|只(?:需)?翻译', unquoted):
+        # A direct question may be embedded in a longer report request. Require
+        # a question boundary and explicit imperative, not a hypothetical example.
+        clauses = re.findall(r'(?:回答|计算|估计|说明|分析)[：:]\s*((?:如果|若)[^。！？?；;\n]{1,350}[？?])', unquoted)
+        if len(clauses) == 1 and len(re.findall(r'如果|若', unquoted)) == 1:
+            conditional = _CONDITIONAL_ZH.fullmatch(clauses[0])
     if conditional and len(conditional['amount']) <= 24:
         fields = conditional.groupdict()
+        fields['variable'] = re.sub(r'^每[份个笔条位家名项宗次][^的，。]{1,16}的', '', fields['variable'])
         subject = fields['variable']
         if (re.search(r'(?:不|勿|别|未|没|没有|无需|不用)(?:将|把|$)', subject)
                 or re.search(rf'(?:{_INTERVENTION_ZH})\d', subject)):
@@ -150,7 +157,7 @@ def missing_change(requirements, contract, evidence, products):
             if finite_changes and _completed_contrast(products, ref, artifact, origin, result, source, model):
                 unmatched = []
                 for item in finite_changes:
-                    unknown = _unverified_contrast_fields(item, result)
+                    unknown = _unverified_contrast_fields(item, _event_definition(products, source, result, item))
                     if unknown == []:
                         continue
                     unmatched.append(item)
@@ -210,6 +217,35 @@ def _label(label):
 _YUAN = {'元': 1, '千元': 1000, '万元': 10000}
 
 
+def yuan_scale(unit):
+    if not isinstance(unit, str):
+        return None
+    denominated = re.fullmatch(r'(?:人民币)?(元|千元|万元)(?:人民币)?', unit.strip())
+    return _YUAN[denominated[1]] if denominated else None
+
+
+def _event_definition(products, source, result, item):
+    """An explicit positive value label identifies the event, even if its column label is a question."""
+    requested, outcome = item.get('outcome'), result.get('outcome')
+    if not requested or requested == outcome or not isinstance(outcome, str) or not outcome:
+        return result
+    artifact = products.load({'run_id': source['run_id'], 'artifact_id': 'diagnostic_summary'})
+    if not artifact or artifact.artifact_type != 'metadata':
+        return result
+    summary = artifact.payload or {}
+    if summary.get('run_id') != source['run_id'] or not isinstance(summary.get('labels'), dict):
+        return result
+    values = summary['labels'].get('value_labels')
+    levels = values.get(outcome) if isinstance(values, dict) else None
+    if not isinstance(levels, dict) or not levels:
+        return result
+    positive = [code for code, label in levels.items() if label == requested]
+    if positive == ['1']:
+        return {**result, 'outcome_label': requested}
+    # A present map cannot be overridden by a coincidental column title.
+    return {**result, 'outcome': None}
+
+
 def _unverified_contrast_fields(item, result):
     """Empty means matched, None means incompatible; named fields need human interpretation."""
     variable_name, column_unit = _label(result.get('variable_label'))
@@ -235,16 +271,16 @@ def _unverified_contrast_fields(item, result):
     unit = item['unit']
     if unit.lower() in ('unit', 'units') or unit == '单位' or unit == column_unit:
         return unknown if amount == delta else None
-    if unit not in _YUAN:
+    if yuan_scale(unit) is None:
         return None
-    yuan = amount * _YUAN[unit]
+    yuan = amount * yuan_scale(unit)
     if column_unit is None:
         # Only request clarification if a supported denomination could reconcile
         # the signed registered increment. Never select that denomination here.
         if any(yuan == delta * scale for scale in _YUAN.values()):
             return [*unknown, 'unit']
         return None
-    return unknown if column_unit in _YUAN and yuan == delta * _YUAN[column_unit] else None
+    return unknown if yuan_scale(column_unit) and yuan == delta * yuan_scale(column_unit) else None
 
 
 def contrast_clarification(details, language):

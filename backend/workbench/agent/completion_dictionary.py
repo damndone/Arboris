@@ -2,7 +2,7 @@
 import re
 from decimal import Decimal
 
-from .completion_probability import _YUAN, contrast_clarification
+from .completion_probability import _YUAN, contrast_clarification, yuan_scale
 from .session import EntryRef
 
 
@@ -19,7 +19,7 @@ def one_sentence_request(text):
         r'[。.!！]?', text.strip(), re.I) is not None
 
 
-def prior_check(repository, session_id, ref, *, resume_command=None, allow_verified=False):
+def prior_check(repository, session_id, ref, *, resume_command=None, allow_verified=False, allow_early=False):
     # The first dialogue message is the reply's addressee. A fork, another user
     # message, or an unrelated assistant answer breaks the exchange.
     for _ in range(40):
@@ -32,6 +32,8 @@ def prior_check(repository, session_id, ref, *, resume_command=None, allow_verif
                 continue
             if entry.payload.get('role') == 'assistant' and entry.payload.get('stop_reason') == 'stop':
                 check = entry.payload.get('completion_check') or {}
+                if allow_early and entry.payload.get('early_probability_question'):
+                    return {'early_probability_question': entry.payload['early_probability_question']}
                 if (check.get('missing') == ['question:requested_probability_change'] or
                         allow_verified and check.get('status') == 'requirements_met' and check.get('user_probability_definition')):
                     return check
@@ -107,10 +109,19 @@ def apply_dictionary(check, plan, products, evidence, latest):
         source, entry, repository = original
     if not possible_reply(entry.payload['content']):
         return
-    prior = prior_check(repository, entry.session_id, entry.parent_ref)
+    prior = prior_check(repository, entry.session_id, entry.parent_ref, allow_early=True)
     details = check['probability_change_clarification']
-    if (not prior or any(prior.get(key) != check[key] for key in
-                         ('verified_manifest_sha256', 'review_plan_basis_sha256'))
+    if early := prior.get('early_probability_question'):
+        # The question predates the fit. Verify the same dataset, the person's
+        # original target, and the independently verified result's actual columns.
+        registered = early['source']
+        if (any(registered.get(k) != plan.completion['source'].get(k) for k in ('run_id', 'artifact_id', 'sha256'))
+                or [early['request']] != plan.task_requirements.get('probability_changes')
+                or any(details[k] not in early['columns'] for k in ('variable', 'outcome'))
+                or any(s.get('kind') != 'user_message' for s in plan.task_requirements.get('sources', []))):
+            return
+    elif (not prior or any(prior.get(key) != check[key] for key in
+                           ('verified_manifest_sha256', 'review_plan_basis_sha256'))
             or prior.get('criteria_verification', {}).get('plan_id') != plan.plan_id):
         return
     facts = dictionary_fields(entry.payload['content'], details)
@@ -125,7 +136,7 @@ def apply_dictionary(check, plan, products, evidence, latest):
         # A reply may restate known column meanings but cannot override registered units.
         from .completion_probability import _label
         _, unit = _label(result.get('variable_label'))
-        if _YUAN.get(unit) != facts['unit']:
+        if yuan_scale(unit) != facts['unit']:
             check['probability_dictionary_conflict'] = {'column': result['variable'], 'registered_unit': unit}
             check['next_step'] = 'The supplied unit conflicts with the registered column definition. Resolve its source first.'
             return
@@ -144,7 +155,7 @@ def apply_dictionary(check, plan, products, evidence, latest):
     del check['probability_change_clarification']
     if 'unit' in details['fields']:
         direction = -1 if request['direction'].lower() in ('decrease', '减少', '降低') else 1
-        requested_yuan = Decimal(request['amount']) * _YUAN.get(request['unit'], 0) * direction
+        requested_yuan = Decimal(request['amount']) * (yuan_scale(request['unit']) or 0) * direction
         if Decimal(str(result['delta'])) * values['unit']['value'] != requested_yuan:
             check['next_step'] = 'The user-defined scale requires a different increment. Keep this contrast partial.'
             return
@@ -216,7 +227,7 @@ def is_dictionary_turn(core, text):
     return all(prior.get(key) == current.get(key) for key in ('verified_manifest_sha256', 'review_plan_basis_sha256'))
 
 
-async def answer_dictionary_turn(core, text, tool_context):
+async def answer_dictionary_turn(core, text, tool_context, *, early=None):
     """Record this local person/assistant exchange through the ordinary durable command journal."""
     command = core._active_command_id
     core.events.emit(core.session_id, 'agent_start', {'phase': 'turn', 'command_id': command}, command_id=command)
@@ -228,9 +239,11 @@ async def answer_dictionary_turn(core, text, tool_context):
         core.repository.append(core.session_id, 'message', {'role': 'user', 'content': text, 'command_id': command})
     check = core.completion_check()
     from .turn_messages import detect_language
-    content = local_answer(check, detect_language(text), one_sentence=one_sentence_request(text))
+    content = early['response'] if early else local_answer(check, detect_language(text), one_sentence=one_sentence_request(text))
     payload = {'role': 'assistant', 'content': content, 'stop_reason': 'stop', 'command_id': command,
                'completion_check': check}
+    if early:
+        payload['early_probability_question'] = {key: early[key] for key in ('request', 'source', 'columns')}
     core.events.emit(core.session_id, 'message_start', {'role': 'assistant', 'request_id': command}, command_id=command)
     core._prepare_completion_candidate(payload, model_text='')
     fingerprint = check.get('verified_manifest_sha256')

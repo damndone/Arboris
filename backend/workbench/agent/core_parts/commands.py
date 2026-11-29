@@ -335,7 +335,16 @@ class CommandMixin:
             if next_append_user and is_dictionary_turn(self, next_text):
                 last_response = await answer_dictionary_turn(self, next_text, tool_context)
             else:
-                last_response = await self._run_turn(next_text, append_user=next_append_user, tool_context=tool_context)
+                from ..completion_early_dictionary import first_contrast
+                contrast = first_contrast(self, next_text) if next_append_user else None
+                if contrast and "response" in contrast:
+                    last_response = await answer_dictionary_turn(self, next_text, tool_context, early=contrast)
+                else:
+                    self._probability_prefetch = (next_text, contrast["packet"]) if contrast else None
+                    try:
+                        last_response = await self._run_turn(next_text, append_user=next_append_user, tool_context=tool_context)
+                    finally:
+                        self._probability_prefetch = None
             if self._abort_requested:
                 break
             if self._steer_queue:

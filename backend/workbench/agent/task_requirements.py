@@ -30,7 +30,7 @@ def asks_to_finish(text: str) -> bool:
     return any(not _NEGATED_FINISH.search(request[:match.start()]) for match in FINISH_REQUEST.finditer(request))
 
 
-def _probability_change(text):
+def probability_change(text):
     # Column identifiers are often written as inline code. Keep an identifier
     # while still excluding quoted sentences and other inline examples.
     named = re.sub(r'`([A-Za-z_][A-Za-z_0-9]{0,199})`', r'\1', text)
@@ -131,7 +131,7 @@ class RequirementBinder:
                 if target not in bindings:
                     bindings.append(target)
             changes = list(value['probability_changes'])
-            change = _probability_change(text)
+            change = probability_change(text)
             if change and change not in changes:
                 changes.append(change)
             provenance = {'kind': 'user_message', 'session_id': entry.session_id,
@@ -159,7 +159,7 @@ def human_revision(repository, session_id, question, *, plan_id, version, change
     """Called exclusively by the human plan-control route, never update_plan."""
     source = {'kind': 'human_plan_edit', 'plan_id': plan_id, 'plan_version': version,
               'sha256': sha256_canonical(changes)}
-    change = _probability_change(question)
+    change = probability_change(question)
     return {'version': VERSION, 'status': 'verified',
             'scope': 'analysis' if FULL_ANALYSIS.search(question) else 'question',
             'estimands': sorted(requested_targets(question)),

@@ -630,8 +630,18 @@ class WorkbenchOrchestrator(OrchestrationWorkflows, OrchestrationProposals, Orch
             raise ValueError("registered session must be a matching chain session")
         self._register_session(chain_id, session_id, agent)
         from . import initial_plan_facts
-        agent.first_turn_prefetch = lambda question: initial_plan_facts.prefetch_message(
-            self, chain_id, session_id, question, config=getattr(agent.adapter, "config", None))
+        def initial_facts(question, **selection):
+            return initial_plan_facts.prefetch_message(self, chain_id, session_id, question,
+                config=getattr(agent.adapter, "config", None), **selection)
+
+        def first_turn_prefetch(question):
+            current = getattr(agent, "_probability_prefetch", None)
+            if current and current[0] == question:
+                return current[1]
+            return initial_facts(question)
+
+        agent.probability_prefetch = lambda question: initial_facts(question, declared_labels=True) if self.execution_mode == "ask" else None
+        agent.first_turn_prefetch = first_turn_prefetch
         if self.execution_mode == "auto":
             agent.initial_plan_context = lambda question: initial_plan_facts.initial_plan_message(
                 self, chain_id, session_id, question, config=getattr(agent.adapter, "config", None))
