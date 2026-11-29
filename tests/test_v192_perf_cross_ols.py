@@ -31,3 +31,39 @@ def test_registration_requires_unchanged_unweighted_source(tmp_path):
     source.write_text("y,x\n1,2\n3,4\n")
     with pytest.raises(ValueError, match="source changed"):
         registration(manifest)
+
+
+def test_hc3_reference_requires_all_standard_errors():
+    from perf_v192_cross_ols import read_reference
+
+    with pytest.raises(ValueError, match="external result fields"):
+        read_reference("12\t11\t9\t0\t0\tStata MP 18\nIntercept\t1\n", "hc3")
+    parsed = read_reference("12\t11\t9\t0\t0\tStata MP 18\nIntercept\t1\t.1\nx\t2\t.2\n", "hc3")
+    candidate = {**parsed, "standard_errors": {"Intercept": .1, "x": .3}}
+    errors = compare({"arboris": candidate, "stata": parsed}, 12, ["x"], "stata", "standard_errors")
+    assert errors["x"] == pytest.approx(.1)
+
+
+def test_pin_only_device_change_checks_digest_and_preserves_source(tmp_path):
+    import hashlib
+
+    from perf_v192_cross_ols import pin_registration
+
+    data = tmp_path / "ols.csv"
+    data.write_bytes(b"y,x\n1,2\n")
+    before = identity(data)
+    old = {**before, "device": 0}
+    item = dict(case="ols", kwargs={"model_type": "ols", "y": "y", "x": ["x"]},
+                source=str(data), source_stat=old, sha256=hashlib.sha256(data.read_bytes()).hexdigest())
+    manifest = tmp_path / "original.json"
+    manifest.write_text(json.dumps(item))
+    pin_registration(manifest, tmp_path / "new")
+    pinned = registration(tmp_path / "new/source.json")
+    assert pinned["source_stat"] == before
+    assert pinned["original_source_stat"] == old
+    assert json.loads(manifest.read_text()) == item
+    item["sha256"] = "b" * 64
+    manifest.write_text(json.dumps(item))
+    with pytest.raises(ValueError, match="digest"):
+        pin_registration(manifest, tmp_path / "bad")
+    assert not (tmp_path / "bad").exists()
