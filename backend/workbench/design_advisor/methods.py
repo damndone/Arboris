@@ -15,11 +15,14 @@ _GUIDANCE = {
     ),
     "poisson": (
         ("Nonnegative event counts have a correctly specified conditional mean and exposure.",),
-        ("Check the observation window, exposure offset, extra zeros and overdispersion.",),
+        ("Check the observation window, exposure offset and extra zeros. Use the marginal variance-to-mean ratio only as a screen.",
+         "Inspect the fitted Poisson Pearson chi-square / residual df or a recorded dispersion check. "
+         "Overdispersion can understate model-based standard errors. Verify which covariance was used."),
     ),
     "negative_binomial": (
         ("Counts have a log-linked conditional mean and a justified dispersion model.",),
-        ("Check the exposure offset, overdispersion and fit against Poisson.",),
+        ("Check the exposure offset and compare fit with Poisson on the same sample. "
+         "Interpret count contrasts as associations unless the study design supports a causal interpretation.",),
     ),
     "ordinal_logit": (
         ("Outcome levels have a substantively meaningful order.", "The category cutoffs share a common slope."),

@@ -52,6 +52,24 @@ def test_same_pin_without_outcome_measurement_does_not_guess_from_ols_or_two_cod
     assert families(result) == [] and result["needs_confirmation"]
 
 
+def test_count_advice_reaches_first_turn_with_fit_and_interpretation_checks():
+    from workbench.agent.prefetch_design import project_guarded_prefetch
+
+    data = facts("count")
+    data["schema"] = "workbench.initial_plan_facts.v1"
+    context = {"protocol_version": "initial-plan-facts/v1", "observations": data}
+    message = {"role": "system", "name": "workbench_initial_plan",
+               "content": json.dumps({"context": context})}
+    packet = json.loads(project_guarded_prefetch(message)["content"])
+    candidates = packet["context"]["observations"]["design_advice"]["candidates"]
+    assert candidates == advise(data)["candidates"]
+    assert [item["family"] for item in candidates] == ["poisson", "negative_binomial"]
+    guidance = " ".join(line for item in candidates for line in item["checks"]).lower()
+    for term in ("marginal", "screen", "fitted", "pearson", "residual df",
+                 "model-based standard errors", "association", "causal", "design"):
+        assert term in guidance
+
+
 @pytest.mark.parametrize("bad", ["missing_source", "invalid_digest", "absent_outcome", "all_missing", "constant"])
 def test_no_affected_fit_for_unbound_source_or_unusable_outcome(bad):
     data = facts()
