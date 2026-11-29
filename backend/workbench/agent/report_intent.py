@@ -31,11 +31,12 @@ def validate_text(text, selected):
         identity = resolve(match.group(1), by_id)
         if not identity:
             raise ToolVisibleError("REPORT_SELECTION_INVALID: a displayed value is outside the selected evidence.")
-        return f"[[c:{identity}]]"
-    # Displayed values are rendered from registered facts on export. For the
-    # quality validator each value marker is also a citation to that same fact.
+        value = by_id[identity]["value"]
+        marker = f"[[c:{identity}]]"
+        return f"{value} {marker}" if type(value) in (int, float) else marker
+    # Validate numerical claims against their registered values before export formatting.
     quality = validate_report_quality(VALUE_MARKER.sub(citation, text), fact_ids=frozenset(by_id),
-        figure_ids=frozenset(f["artifact_id"] for f in selected["figures"]),
+        fact_table=tuple(selected["facts"]), figure_ids=frozenset(f["artifact_id"] for f in selected["figures"]),
         report_standard="journal_full_v1", require_figure_markers=False)
     if not quality.is_exportable:
         issues = list(dict.fromkeys(v.code + ": " + v.message for v in quality.violations))
