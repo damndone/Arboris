@@ -62,3 +62,33 @@ def test_completed_contrast_export(contrast, language, monkeypatch):
     invalid_plan = replace(plan, steps=(*plan.steps[:-1], invalid_step))
     with pytest.raises(ScriptExportRefusal, match="observed estimation rows"):
         export_script(invalid_plan, language, require_native=True)
+
+    if delta == 1 and language == "python":
+        _check_selectable_export(*owner)
+
+
+def _check_selectable_export(project, run_id, artifact_target):
+    import io
+    import json
+    import zipfile
+
+    from fastapi.testclient import TestClient
+    from workbench.app import app
+
+    route = f"/runs/{run_id}/script-export"
+    with TestClient(app) as client:
+        targets = client.get(route + "/targets", params={"project_root": str(project), "model_target": "model:logit_1"})
+        assert targets.status_code == 200, targets.text
+        selected = [item["target"] for item in targets.json()["targets"]
+                    if item["label"] == "Model and average probability change" and item["target"] == artifact_target]
+        assert selected == [artifact_target], targets.json()
+        exported = client.post(route, params={"project_root": str(project)},
+                               json={"target": selected[0], "language": "python", "require_native": True})
+        assert exported.status_code == 200, exported.text
+        download = client.get(exported.json()["download_url"])
+        assert download.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(download.content)) as archive:
+        assert "analysis.py" in archive.namelist()
+        step = json.loads(archive.read("plan.json"))["steps"][-1]
+        assert step["operation"] == "postestimation.discrete_change"
+        assert step["parameters"]["delta"] == 1
