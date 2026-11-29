@@ -2049,9 +2049,11 @@
     "700c8056",
     "102309b9",
     "f5cd4a3f",
-    "a4cb8ad9"
+    "a4cb8ad9",
+    "fed3cac5",
+    "56d3389a"
    ],
-   "notes": " 2026-11-28：科研预填引用注册结果，HTML/DOCX 导出可读表格，模型拟合值须有归属。 2026-11-28：HTML 与 DOCX 逐图标注来源；标题与说明仅展示，不作为统计事实。 可验证的加性 OLS 默认解释方向与大小；公式含变换、交互或变量归属不明时不作线性解释。 摘要与估计表先行，区分 Logit 对数优势尺度和 OLS，HTML/Word 短引用及来源附录，期刊数字按引用值校验。 见 docs/superpowers/evaluations/2026-11-28-v1.9.2-integration-reader-and-ask.md。"
+   "notes": " 2026-11-28：科研预填引用注册结果，HTML/DOCX 导出可读表格，模型拟合值须有归属。 2026-11-28：HTML 与 DOCX 逐图标注来源；标题与说明仅展示，不作为统计事实。 可验证的加性 OLS 默认解释方向与大小；公式含变换、交互或变量归属不明时不作线性解释。 摘要与估计表先行，区分 Logit 对数优势尺度和 OLS，HTML/Word 短引用及来源附录，期刊数字按引用值校验。 见 docs/superpowers/evaluations/2026-11-28-v1.9.2-integration-reader-and-ask.md。 21 项完整值与来源在 HTML/Word 嵌入记录逐项一致，可见长事实 ID 为零；Logit 连续/分类与交互复验。全量见 local/reader-wave/retest/result.json。"
   }
  }
 }
