@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,14 @@ _DEFAULT_SIGNIFICANCE_LEVELS: dict[str, float] = {
 }
 
 
+def additive_count_terms(terms):
+    """A unit slope may only be read for a plain column unaffected by other terms."""
+    names = {term for term in terms if isinstance(term, str) and term.isidentifier()}
+    related = {name for term in terms if isinstance(term, str) and not term.isidentifier()
+               for name in re.findall(r"\w+", term)}
+    return names - related - {"Intercept", "const", "_cons"}
+
+
 def _count_ratio_view(model):
     # This fitted policy uses a log link, numeric additive predictors and
     # two-sided 95% normal intervals. Older packets can lack that provenance.
@@ -33,18 +42,32 @@ def _count_ratio_view(model):
     if not isinstance(ratios, Mapping) or not isinstance(coefficients, Mapping):
         return {}
     validated = {}
+    terms = additive_count_terms(coefficients)
     for term, cell in coefficients.items():
-        if term == "Intercept":
+        if term not in terms or not isinstance(ratios.get(term), Mapping) or not isinstance(cell, Mapping):
             continue
-        record = ratios.get(term)
-        if not isinstance(record, Mapping) or not isinstance(cell, Mapping):
-            return {}
-        values = [record.get(key) for key in ("irr", "irr_ci_lower", "irr_ci_upper")]
-        if (any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0 for v in values)
-                or not values[1] <= values[0] <= values[2]
-                or any(record.get(key) != cell.get(key) for key in ("irr", "irr_ci_lower", "irr_ci_upper"))):
-            return {}
-        validated[term] = dict(zip(("estimate", "lower", "upper"), values))
+        # The retained IRR display may rescale a small slope by 100 while
+        # leaving its limits per unit. Use the same logged slope and limits.
+        if cell.get("source_id") != f"model_results.{model['model_id']}.coefficients.{term}":
+            continue
+        logs = [cell.get(key) for key in ("estimate", "ci_lower", "ci_upper")]
+        se = cell.get("std_error")
+        if (any(type(v) not in (int, float) or not math.isfinite(v) for v in [*logs, se])
+                or se < 0 or not logs[1] <= logs[0] <= logs[2]):
+            continue
+        radius = 1.959963984540054 * se  # two-sided 95% normal interval of this policy
+        if not all(math.isclose(bound, expected, rel_tol=1e-12, abs_tol=1e-14)
+                   for bound, expected in zip(logs[1:], (logs[0] - radius, logs[0] + radius))):
+            continue
+        try:
+            irr = [math.exp(v) for v in logs]
+            percentages = [100 * math.expm1(v) for v in logs]
+        except OverflowError:
+            continue
+        if min(irr) <= 0 or not all(math.isfinite(v) for v in percentages):
+            continue
+        validated[term] = dict(zip(("estimate", "lower", "upper", "percent_change", "percent_lower", "percent_upper"),
+                                   [*irr, *percentages]))
     return validated
 
 

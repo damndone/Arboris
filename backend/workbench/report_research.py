@@ -5,7 +5,7 @@ import math
 import re
 import sys
 
-from .report_view_model import logit_main_effects
+from .report_view_model import additive_count_terms, logit_main_effects
 from .services.manual_report_text import draft_text, format_number, short_id
 
 
@@ -56,17 +56,17 @@ def _registered_design(graph):
 
 def _count_ratio_rows(model, graph, coefficients):
     design = _registered_design(graph)
-    terms = set(coefficients) - {"Intercept"}
-    if not design or not terms or terms != design[1] or any(_plain_column(term) != term for term in terms):
+    if not design:
         return {}
+    terms = additive_count_terms(coefficients) & additive_count_terms(design[1])
     rows = {}
     for term in coefficients:
         if term not in terms:
             continue
-        values = [model.get(f"model/count_ratios/{term}/{field}") for field in ("estimate", "lower", "upper")]
-        if not all(values):
-            return {}
-        rows[term] = values
+        values = [model.get(f"model/count_ratios/{term}/{field}") for field in
+                  ("estimate", "lower", "upper", "percent_change", "percent_lower", "percent_upper")]
+        if all(values[:3]):
+            rows[term] = values
     return rows
 
 
@@ -309,22 +309,25 @@ def research_draft(facts, limitations, figures):
         coefficients = {term: stats for (owner, term), stats in estimates.items() if owner == node}
         findings = _linear_associations(model, fit_fields.get(node, {}), coefficients)
         if count_rows[node]:
-            abstract.append("With the log link, each ratio compares expected counts holding other predictors fixed.")
-            for term, (ratio, low, high) in list(count_rows[node].items())[:2]:
-                # IRRs are rounded in the retained packet and again for display.
+            abstract.append("With the log link, each ratio compares expected counts holding other predictors fixed. These adjusted associations alone cannot establish causality.")
+            for term, (ratio, low, high, pct, pct_low, pct_high) in list(count_rows[node].items())[:2]:
+                # IRRs in older drafts may already be rounded before display.
                 # A printed bound of 1 cannot establish which side it came from.
                 uncertainty = ""
                 if all(format_number(bound["value"]) != "1" for bound in (low, high)):
                     if high["value"] < 1:
-                        uncertainty = " The interval is below 1."
+                        uncertainty = " The IRR interval is below 1."
                     elif low["value"] > 1:
-                        uncertainty = " The interval is above 1."
+                        uncertainty = " The IRR interval is above 1."
                     else:
-                        uncertainty = " The interval includes 1 (no change)."
+                        uncertainty = " The IRR interval includes 1 (no change)."
                 p_value = coefficients[term].get("p_value")
                 test = f", p {_marker(p_value)}" if p_value and p_value["value"] is not None else ""
+                relative = (f" The relative change in the expected count is {_marker(pct)}% "
+                            f"(95% CI {_marker(pct_low)}% to {_marker(pct_high)}%)."
+                            if all((pct, pct_low, pct_high)) else "")
                 abstract.append(f"A one-unit increase in **{term}** corresponds to an expected count multiplier of "
-                                f"{_marker(ratio)} (95% CI {_marker(low)} to {_marker(high)}{test}).{uncertainty}")
+                                f"{_marker(ratio)} (95% CI {_marker(low)} to {_marker(high)}{test}).{uncertainty}{relative}")
         elif findings:
             abstract.extend(findings[:2])
         else:
@@ -390,7 +393,10 @@ def research_draft(facts, limitations, figures):
         if show_model:
             columns.insert(0, "Model")
         if has_counts:
-            columns.append("Expected count ratio (IRR and 95% CI)")
+            columns.append("Expected count ratio for one unit (IRR and 95% CI)")
+        has_percentages = any(all(values[3:]) for rows in count_rows.values() for values in rows.values())
+        if has_percentages:
+            columns.append("Relative change for one unit (% and 95% CI)")
         lines += ["### Estimates", "", _row(columns), _row(["---"] * len(columns))]
         rows = estimates.items()
         if only_counts:
@@ -407,6 +413,9 @@ def research_draft(facts, limitations, figures):
             if has_counts:
                 ratio = count_rows[node].get(term)
                 row.append(f"{_marker(ratio[0])} ({_marker(ratio[1])} to {_marker(ratio[2])})" if ratio else "—")
+                if has_percentages:
+                    row.append(f"{_marker(ratio[3])}% ({_marker(ratio[4])}% to {_marker(ratio[5])}%)"
+                               if ratio and all(ratio[3:]) else "—")
             lines.append(_row(row))
         lines.append("")
     if tests:

@@ -80,3 +80,39 @@ def test_count_interval_rounded_to_one_has_no_direction_claim():
         text = render_values(abstract, {f["id"]:f for f in facts}).lower()
         assert "95% ci" in text and "multiplier" in text
         assert all(claim not in text for claim in ("includes 1", "above 1", "below 1"))
+
+
+def test_unit_irr_and_percentage_ignore_mixed_display_scales_and_skip_only_unsupported_terms():
+    from math import exp, expm1
+    import pytest
+
+    def cell(term, beta, se):
+        radius = 1.959963984540054 * se
+        return {"estimate": beta, "std_error": se, "ci_lower": beta - radius, "ci_upper": beta + radius,
+                "source_id": f"model_results.poisson_1.coefficients.{term}"}
+
+    cells = {term: cell(term, beta, .02) for term, beta in (
+        ("Intercept", -.3), ("treatment", .46), ("age", .0092), ("group", .17), ("modifier", .15),
+        ("group:modifier", .02), ("broken", .4))}
+    cells["broken"]["ci_upper"] = 1.5
+    model = {"model_id": "poisson_1", "model_type": "poisson", "engine": "arboris-estimation",
+             "covariance_estimator": "HC0", "coefficients": cells,
+             "irr": {term: {"irr": round(exp(v["estimate"] * 100), 4),
+                            "irr_ci_lower": round(exp(v["ci_lower"]), 4),
+                            "irr_ci_upper": round(exp(v["ci_upper"]), 4)} for term, v in cells.items()},
+             "estimation_engine_versions": {"requested_engine_version": "v2", "numerical_engine_version": "v2",
+                                            "inference_policy_version": "v2"}}
+
+    def view(packet):
+        return build_regression_table([("poisson_1", packet)])["models"][0].get("count_ratios", {})
+
+    projected = view(model)
+    assert set(projected) == {"treatment", "age"}
+    for term, row in projected.items():
+        logs = [cells[term][key] for key in ("estimate", "ci_lower", "ci_upper")]
+        assert [row[k] for k in ("estimate", "lower", "upper")] == pytest.approx([exp(v) for v in logs])
+        assert [row[k] for k in ("percent_change", "percent_lower", "percent_upper")] == pytest.approx(
+            [100 * expm1(v) for v in logs])
+    assert not view({**model, "confidence_level": .90})
+    cells["age"]["source_id"] = cells["treatment"]["source_id"]
+    assert set(view(model)) == {"treatment"}
