@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import html
+import hashlib
 import io
 import json
 import mimetypes
@@ -541,7 +542,6 @@ def export_report(
         raise ReportExportError(f"Unsupported report export format: {format}")
     # Keep stable citation identities in the export, while using the same
     # short reference everywhere a fact appears in the reading text.
-    evidence_json = json.dumps(evidence_index, separators=(",", ":"), allow_nan=False) if evidence_index is not None else ""
     references = {fact["id"]: int(number) for number, fact in evidence_index["facts"].items()} if evidence_index is not None else {}
     def reference(match):
         identity = match[1]
@@ -554,6 +554,18 @@ def export_report(
         )
         appendix = index + ("\n\n" + appendix if appendix else "")
     assets = _figure_assets(run_root, figures)
+    evidence_json = ""
+    if evidence_index is not None:
+        if assets:
+            # Identify the exact file delivered alongside the numeric fact index.
+            # The manual report service already pins selected bytes to the saved revision.
+            figure_index = {
+                identity: {"source_run_id": evidence_index["run_id"], "media_type": asset["mime"],
+                           "sha256": hashlib.sha256(asset["data"]).hexdigest(), "bytes": len(asset["data"])}
+                for identity, asset in assets.items()
+            }
+            evidence_index = {**evidence_index, "figures": figure_index}
+        evidence_json = json.dumps(evidence_index, separators=(",", ":"), allow_nan=False)
     if appendix and format != "html":
         markdown += "\n\n## Supporting material and provenance\n\n" + appendix
     if format in {"html", "pdf-print"}:
