@@ -5,7 +5,7 @@ import math
 import re
 
 from .report_view_model import logit_main_effects
-from .services.manual_report_text import draft_text, short_id
+from .services.manual_report_text import draft_text, format_number, short_id
 
 
 def _marker(fact):
@@ -223,16 +223,20 @@ def research_draft(facts, limitations, figures):
         if count_rows[node]:
             abstract.append("With the log link, each ratio compares expected counts holding other predictors fixed.")
             for term, (ratio, low, high) in list(count_rows[node].items())[:2]:
-                # The registered ratios are rounded for display. Use their
-                # endpoints conservatively when summarizing uncertainty.
-                uncertainty = ("the interval is below 1" if high["value"] < 1 else
-                               "the interval is above 1" if low["value"] > 1 else
-                               "the interval includes 1 (no change)")
+                # IRRs are rounded in the retained packet and again for display.
+                # A printed bound of 1 cannot establish which side it came from.
+                uncertainty = ""
+                if all(format_number(bound["value"]) != "1" for bound in (low, high)):
+                    if high["value"] < 1:
+                        uncertainty = " The interval is below 1."
+                    elif low["value"] > 1:
+                        uncertainty = " The interval is above 1."
+                    else:
+                        uncertainty = " The interval includes 1 (no change)."
                 p_value = coefficients[term].get("p_value")
                 test = f", p {_marker(p_value)}" if p_value and p_value["value"] is not None else ""
                 abstract.append(f"A one-unit increase in **{term}** corresponds to an expected count multiplier of "
-                                f"{_marker(ratio)} (95% CI {_marker(low)} to {_marker(high)}{test}). "
-                                f"{uncertainty.capitalize()}.")
+                                f"{_marker(ratio)} (95% CI {_marker(low)} to {_marker(high)}{test}).{uncertainty}")
         elif findings:
             abstract.extend(findings[:2])
         else:

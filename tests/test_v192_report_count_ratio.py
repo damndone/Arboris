@@ -50,3 +50,33 @@ def test_manual_count_ratios_match_the_saved_intervals(tmp_path):
     unmatched = [f for f in draft["facts"] if f["source"]["result_ref"] != "graph.json"]
     generic = research_draft(unmatched, [], [])
     assert "one-unit increase" not in generic and "IRR and 95% CI" not in generic
+
+
+def test_count_interval_rounded_to_one_has_no_direction_claim():
+    import math
+    from hashlib import sha256
+    from workbench.report_research import research_draft
+    from workbench.services.manual_report_text import render_values
+
+    for lower, upper in ((.998, .99996), (1.00004, 1.002), (1.0004, 1.002)):
+        # First two lose the distinction in the saved four-decimal IRR.
+        # The third loses it in the final four-significant-digit display.
+        log_low, log_high = math.log(lower), math.log(upper)
+        beta = (log_low + log_high) / 2
+        se = (log_high - log_low) / (2 * 1.959963984540054)
+        p = math.erfc(abs(beta / se) / math.sqrt(2))
+        assert p < .05
+        fields = {"model/id":"poisson_1", "model/model_type":"poisson",
+                  "coefficient/x/estimate":beta, "coefficient/x/p_value":p,
+                  "coefficient/x/ci_lower":log_low, "coefficient/x/ci_upper":log_high,
+                  "model/count_ratios/x/estimate":round(math.exp(beta), 4),
+                  "model/count_ratios/x/lower":round(lower, 4), "model/count_ratios/x/upper":round(upper, 4),
+                  "param/fit/y":"y", "param/fit/x/0":"x"}
+        source = {"run_id":"counts","node_key":"model:poisson_1","result_ref":"model_results:poisson_1"}
+        facts = [{"id":"f_"+sha256(key.encode()).hexdigest(), "field":key, "label":key, "value":value,
+                  "source":{**source,"result_ref":"graph.json"} if key.startswith("param/") else source}
+                 for key, value in fields.items()]
+        abstract = research_draft(facts, [], []).split("## Research question")[0]
+        text = render_values(abstract, {f["id"]:f for f in facts}).lower()
+        assert "95% ci" in text and "multiplier" in text
+        assert all(claim not in text for claim in ("includes 1", "above 1", "below 1"))
