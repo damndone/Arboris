@@ -562,6 +562,8 @@ def run_named_statistical_test(
         binary_groups = set(binary)
         for outcome in numeric:
             for group in categorical:
+                if numerical_engine_version == "v2" and outcome == group:
+                    continue
                 test = _mann_whitney_u if group in binary_groups else _kruskal_wallis
                 row = test(frame, outcome, group, rank_kernel=rank_kernel)
                 if row is not None:
