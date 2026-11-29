@@ -194,7 +194,8 @@ def build_chain_tool_registry(
             description=(
                 "Write or revise the analysis plan: the research question, the judgement criteria fixed "
                 "before any result is seen, and typed steps (workflow operation ids, dependencies, expected "
-                "outputs, statuses). In Auto mode the person approves it once and planned steps then run "
+                "outputs, statuses). Define success by the deliverable, scale, units and comparison the person requested. "
+                "In Auto mode the person approves it once and planned steps then run "
                 "without a card. For full analysis, bind textual promises in completion.requirements to exact "
                 "registered step specifications; attach original producer records and artifact refs in "
                 "completion_evidence.requirements. To check an exact step before approval, first call "

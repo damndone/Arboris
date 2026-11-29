@@ -171,7 +171,11 @@ def parse_steps(raw: Any, known_operations: set[str], *, previous_steps: tuple[P
         unknown = [op for op in operations if op not in known_operations]
         if unknown:
             raise PlanError(f"step {step_id}: unknown operation ids {unknown}; use workflow step ids from "
-                            "inspect_operation_contract (operation.multi_step) or a registered operation")
+                            "inspect_operation_contract (operation.multi_step) or a registered operation. "
+                            "Re-read the original user request before revising the plan. Preserve its deliverable, "
+                            "outcome scale, units and comparison increment. Choose a supported calculation that "
+                            "answers that question; the rejected draft may have chosen the wrong method. "
+                            "If the requested comparison is unsupported, explain what remains unavailable.")
         status = str(item.get("status") or "pending")
         if status not in STEP_STATUSES:
             raise PlanError(f"step {step_id}: status must be one of {STEP_STATUSES}")
