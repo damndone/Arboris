@@ -67,3 +67,34 @@ def test_missing_native_build_names_rebuild_command(fitted, tmp_path, monkeypatc
     monkeypatch.setattr(native_build, "default_output", lambda module: tmp_path)
     with pytest.raises(native_build.NativeBuildError, match="native/estimation/build.py"):
         logit_average_change(*fitted, variable="x1", increment=1)
+
+
+def test_unlabeled_predictor_preserves_original_units(fitted):
+    from workbench.estimation_v2.finite_change import logit_average_change
+
+    result = logit_average_change(*fitted, variable="x2", increment=10000)
+    assert result["outcome"] == "yb"
+    assert result["outcome_label"] is None
+    assert result["variable_label"] is None
+    assert result["increment"] == 10000
+
+
+@pytest.mark.parametrize("other_label,expected", [
+    (" 收入 ", None), ("收入(元)", None), ("家庭规模", "收入（千元）"),
+])
+def test_only_unique_source_labels_accompany_column_names(tmp_path, other_label, expected):
+    from workbench.estimation_v2.finite_change import logit_average_change
+
+    project = create_project(tmp_path, "duplicate-labels")
+    source = Path(__file__).parent / "fixtures/postestimation/data.csv"
+    run = run_workflow(project.root, [source], mode="auto", model_type="logit", y="yb",
+                       x=["x1", "x2", "x3"],
+                       labels={"variable_labels": {"yb": "参加培训", "x1": "收入（千元）",
+                                                   "x2": other_label, "x3": "其他列标签"}})
+    assert run["status"] == "completed", run
+    root = project.root / "runs" / run["run_id"]
+    result = logit_average_change(root, read_json(root / kernel_relative_path("logit_1")),
+                                  variable="x1", increment=1)
+    assert (result["outcome"], result["outcome_label"]) == ("yb", "参加培训")
+    assert (result["variable"], result["variable_label"]) == ("x1", expected)
+    assert "其他列标签" not in result.values()

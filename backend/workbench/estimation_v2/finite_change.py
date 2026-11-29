@@ -1,6 +1,7 @@
 """Average additive shifts in response probability for a completed Logit fit."""
 import ctypes
 import math
+import re
 from numbers import Real
 
 import numpy as np
@@ -11,6 +12,24 @@ from ..postestimation.core import PostestimationRefusal, coefficient_covariance_
 from ._native import library
 
 
+def _unique_column_label(labels, name):
+    """Keep a source label only when its concept identifies exactly one column."""
+    value = labels.get(name) if isinstance(labels, dict) else None
+    if not isinstance(value, str) or not value.strip():
+        return None
+
+    def concept(label):
+        return re.sub(r"\s*[(（][^()（）]+[)）]$", "", label.strip()).strip()
+
+    term = concept(value)
+    if not term or any(
+        column != name and isinstance(other, str) and concept(other) == term
+        for column, other in labels.items()
+    ):
+        return None
+    return value
+
+
 def logit_average_change(run_root, kernel, *, variable, increment):
     """Shift one raw numeric regressor on every estimation row, with equal weights."""
     if kernel.get("model_type") != "logit" or kernel.get("weights") != "none":
@@ -19,7 +38,7 @@ def logit_average_change(run_root, kernel, *, variable, increment):
         raise PostestimationRefusal("INVALID_SPEC", "increment must be a finite number")
     if kernel.get("vcov_scope") != "full":
         raise PostestimationRefusal("COVARIANCE_NOT_STORED", "the full coefficient covariance is required")
-    _, sample, _ = completed_model_sample(run_root, kernel)
+    outcome, sample, _ = completed_model_sample(run_root, kernel)
     # The executed sample contains the response followed by the recorded raw predictors.
     predictors = list(sample.columns[1:])
     names = kernel["param_names"]
@@ -56,7 +75,11 @@ def logit_average_change(run_root, kernel, *, variable, increment):
     variance = float(gradient @ vcov @ gradient)
     if not np.isfinite(means).all() or not math.isfinite(variance) or variance < 0:
         raise PostestimationRefusal("UNDEFINED_AT_ESTIMATE", "the finite change or its delta-method variance is undefined")
+    labels = sample.attrs.get("variable_labels")
+
     return {"model_id": kernel["model_id"], "model_type": "logit", "nobs": nobs,
-            "variable": variable, "increment": float(increment), "scale": "response_probability",
+            "outcome": outcome, "outcome_label": _unique_column_label(labels, outcome),
+            "variable": variable, "variable_label": _unique_column_label(labels, variable),
+            "increment": float(increment), "scale": "response_probability",
             "estimate": float(means[0]), "std_error": math.sqrt(variance),
             "covariance_estimator": kernel["covariance_estimator"]}
