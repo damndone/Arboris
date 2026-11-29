@@ -111,6 +111,8 @@ PRESENTATION: Mapping[str, Presentation] = {
     "postestimation.wald": P("check", "Wald test", "Jointly test restrictions on a model's coefficients."),
     "postestimation.lincom": P("check", "Linear combination", "Estimate a sum or difference of coefficients with its standard error."),
     "postestimation.nlcom": P("check", "Nonlinear combination", "A smooth function of coefficients, by the delta method."),
+    "postestimation.discrete_change": P("check", "Finite probability change",
+        "Average the change in predicted probability after shifting a Logit predictor."),
     "postestimation.margins": P("check", "Marginal effects", "How the predicted outcome changes with each regressor."),
     "postestimation.lr": P("check", "Likelihood-ratio test", "Compare a restricted model with the fuller one it is nested in."),
     "model.joint_f_test": P("check", "Joint F-test", "Whether groups of OLS terms are jointly zero."),

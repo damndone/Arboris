@@ -85,6 +85,20 @@ STEP_SHAPES: Mapping[str, tuple[str, Mapping[str, str], tuple[str, ...], Mapping
             "restricted_model_ref": "string", "restricted_model_run_id": "string",
         },
     ),
+    "discrete_change": (
+        "Average the change in predicted response probability after adding a finite numeric "
+        "delta to one regressor on every observed estimation row of an unweighted binary Logit "
+        "model. Returns a paired probability difference and its delta-method standard error.",
+        {
+            "model_ref": MODEL_REF,
+            "model_run_id": MODEL_RUN,
+            "variable": "Raw numeric predictor entering the fitted model as a direct additive term.",
+            "delta": "Amount added to that predictor, in the source column's own units.",
+            "at": "Evaluation population: `observed_average` (default and only supported value).",
+        },
+        ("model_ref", "variable", "delta"),
+        {"model_ref": "string", "model_run_id": "string", "variable": "string", "delta": "number", "at": "string"},
+    ),
     "margins": (
         "Marginal effects of regressors on the predicted outcome: averaged over the estimation "
         "sample (`at: average`) or at the regressors' means (`at: means`).",
