@@ -1,6 +1,7 @@
 """Explicit probability-scale questions and their registered post-estimation evidence."""
 import math
 import re
+from decimal import Decimal
 
 
 # Bind a stated quantity, not a model family inferred from the topic. Limit each
@@ -21,7 +22,22 @@ def requested_change(text, *, unquoted):
         return {'kind': 'average_derivative', 'variable': match[1]}
     match = _FINITE_ZH.search(unquoted) or _FINITE_EN.search(unquoted)
     if match and len(match['amount']) <= 24:
-        return {'kind': 'finite_change', **match.groupdict()}
+        # Missing or ambiguous names leave the requirement open. Never infer
+        # a variable from a sole model coefficient or a column-name suffix.
+        before, after = unquoted[:match.start()], unquoted[match.end():]
+        if match.re is _FINITE_EN:
+            outcome = re.search(r'probability of (.+?) change ', match[0], re.I)
+            variable = re.fullmatch(r' in ([A-Za-z_][A-Za-z_0-9 ]{0,99})[?.!]?', after.strip('\r\n'), re.I)
+        else:
+            subject = re.split(r'说明|估计|计算|请问|[。！？；，,]', before)[-1].strip()
+            variable = re.fullmatch(r'([\w]{1,100})', subject)
+            outcome = re.search(r'[，,]\s*([\w ]{1,100}?)的概率', match[0])
+        if _FINITE_ZH.search(after) or _FINITE_EN.search(after):
+            # More than one contrast in this clause has no unique binding.
+            variable = None
+        return {'kind': 'finite_change', **match.groupdict(),
+                'variable': variable[1].strip() if variable else None,
+                'outcome': outcome[1].strip() if outcome else None}
     return None
 
 
@@ -35,6 +51,18 @@ def valid_changes(changes):
             fields = {'variable'}
         elif item.get('kind') == 'finite_change':
             fields = {'amount', 'unit', 'direction'}
+            if (not isinstance(item.get('amount'), str) or len(item['amount']) > 24
+                    or not re.fullmatch(_INCREMENT, item['amount'])
+                    or not isinstance(item.get('direction'), str)
+                    or item['direction'].lower() not in ('increase', 'decrease', '增加', '减少', '提高', '降低')):
+                return False
+            # Legacy user-bound records retained the increment alone. They
+            # cannot certify a named variable/outcome without a new binding.
+            if 'variable' in item or 'outcome' in item:
+                if not all(name in item and (item[name] is None or isinstance(item[name], str)
+                           and 0 < len(item[name]) <= 200) for name in ('variable', 'outcome')):
+                    return False
+                item = {key: value for key, value in item.items() if key not in {'variable', 'outcome'}}
         else:
             return False
         if item.keys() != fields | {'kind'} or any(
@@ -47,14 +75,8 @@ def missing_change(requirements, contract, evidence, products):
     changes = (requirements or {}).get('probability_changes')
     if not changes or not valid_changes(changes) or not contract:
         return None
-    if finite := next((item for item in changes if item['kind'] == 'finite_change'), None):
-        # The registered margins operation produces a derivative. It has no
-        # scenario increment or pair of response predictions to verify.
-        return ('The requested finite change in probability is still unverified. Keep the stated increment '
-                f"({finite['direction']} {finite['amount']} {finite['unit']}). Report an available local marginal "
-                'effect only as an approximation, and disclose '
-                'the missing finite contrast. Do not repeatedly refit to obtain it.')
-    variables = {item['variable'] for item in changes}
+    finite_changes = [item for item in changes if item['kind'] == 'finite_change']
+    variables = {item['variable'] for item in changes if item['kind'] == 'average_derivative'}
     source = contract['source']
     for ref in evidence.get('results', []):
         artifact = products.load(ref)
@@ -67,8 +89,7 @@ def missing_change(requirements, contract, evidence, products):
             continue
         if (wrapper.get('schema_version') != 'workbench.workflow.post-estimation/v1'
                 or result.get('schema_version') != 'workbench.postestimation.result/v1'
-                or result.get('operation') != 'margins' or result.get('at') != 'average'
-                or result.get('scale') != 'response' or result.get('model_type') not in {'logit', 'probit'}
+                or result.get('model_type') not in {'logit', 'probit'}
                 or not isinstance(result.get('model_run_id'), str) or not isinstance(result.get('model_id'), str)
                 or result.get('model_run_id') != origin.get('model_run_id')
                 or result.get('model_id') != origin.get('model_artifact_id')
@@ -80,13 +101,74 @@ def missing_change(requirements, contract, evidence, products):
             continue
         if not any(a.sha256 == source['sha256'] for a in products.ancestors(model_ref)):
             continue
-        if not isinstance(result.get('effects'), list):
+        if result.get('operation') == 'discrete_change':
+            primary = evidence.get('models') or []
+            if primary and any(primary[0].get(key) != value for key, value in model_ref.items()):
+                continue
+            if finite_changes and _completed_contrast(products, ref, artifact, origin, result, source, model):
+                finite_changes = [item for item in finite_changes if not _matches_contrast(item, result)]
+            continue
+        if (result.get('operation') != 'margins' or result.get('at') != 'average'
+                or result.get('scale') != 'response' or not isinstance(result.get('effects'), list)):
             continue
         variables.difference_update(row.get('variable') for row in result.get('effects', [])
                                     if isinstance(row, dict) and isinstance(row.get('variable'), str)
                                     and type(row.get('estimate')) in (int, float)
                                     and math.isfinite(row['estimate']))
+    if finite_changes:
+        item = finite_changes[0]
+        return ('Bind a source-matched postestimation.discrete_change result for the requested finite probability '
+                f"change ({item['direction']} {item['amount']} {item['unit']}). Verify the outcome, predictor "
+                'and increment in the recorded column units. An average derivative is a local approximation. '
+                'If the conversion is undocumented, report the unknown unit and the conditional estimate.')
     if variables:
         return ('Bind a source-matched average marginal effect on the probability scale for '
                 + ', '.join(sorted(variables)) + '. Inspect postestimation.margins for the existing binary fit.')
     return None
+
+def _completed_contrast(products, ref, artifact, origin, result, source, model):
+    from .workflow import WorkflowStateStore
+
+    estimate, error = result.get('estimate'), result.get('std_error')
+    if (result.get('model_type') != 'logit' or result.get('scale') != 'response_probability'
+            or result.get('at') != 'observed_average' or result.get('nobs') != model.get('nobs')
+            or type(estimate) not in (int, float) or not -1 <= estimate <= 1
+            or type(error) not in (int, float) or not math.isfinite(error) or error < 0
+            or type(result.get('delta')) not in (int, float) or not math.isfinite(result['delta'])
+            or result['delta'] != result.get('increment') or origin.get('run_id') != ref['run_id']
+            or origin.get('sha256') != source['sha256']):
+        return False
+    try:
+        state = WorkflowStateStore(products.runs.parent, origin['workflow_id'], create=False).current()
+        step = state.steps[origin['workflow_step_id']] if state else None
+        return bool(step and state.status == 'completed' and step.status == 'completed'
+                    and step.fingerprint == origin['workflow_step_fingerprint']
+                    and step.result_fingerprint == artifact.sha256 and ref['artifact_id'] in step.artifact_ids)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _label(label):
+    if not isinstance(label, str):
+        return None, None
+    match = re.fullmatch(r'([^()（）]{1,120}?)\s*[(（]([^()（）]{1,24})[)）]', label.strip())
+    return (match[1].strip(), match[2].strip()) if match else (label.strip(), None)
+
+
+def _matches_contrast(item, result):
+    variable_name, column_unit = _label(result.get('variable_label'))
+    outcome_name, _ = _label(result.get('outcome_label'))
+    if (not item.get('variable') or item['variable'] not in (result.get('variable'), variable_name)
+            or not item.get('outcome') or item['outcome'] not in (result.get('outcome'), outcome_name)):
+        return False
+    delta = Decimal(item['amount'])
+    unit = item['unit']
+    if unit.lower() not in ('unit', 'units') and unit != '单位' and unit != column_unit:
+        # Only explicit denominations of the same currency establish this ratio.
+        yuan = {'元': 1, '千元': 1000, '万元': 10000}
+        if unit not in yuan or column_unit not in yuan:
+            return False
+        delta = delta * yuan[unit] / yuan[column_unit]
+    if item['direction'].lower() in ('decrease', '减少', '降低'):
+        delta = -delta
+    return Decimal(str(result['delta'])) == delta

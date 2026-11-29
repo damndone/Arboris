@@ -251,7 +251,9 @@ def execute_postestimation_step(root: Path, target_run_id: str, step: Any, *, pr
     run_root, model_id = _resolve_model_binding(root, target_run_id, step, "model_ref", previous or {})
     run_id = run_root.name
     kernels = [_load_kernel(run_root, model_id)]
-    context: dict[str, Any] = {}
+    # The finite contrast reads the completed owner's verified estimation sample.
+    # A client cannot supply a path or substitute the workflow target for that owner.
+    context: dict[str, Any] = {"run_root": run_root} if operation == "discrete_change" else {}
     try:
         if operation == "lr":
             restricted_root, restricted_id = _resolve_model_binding(root, target_run_id, step, "restricted_model_ref", previous or {})

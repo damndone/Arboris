@@ -30,6 +30,13 @@ def asks_to_finish(text: str) -> bool:
     return any(not _NEGATED_FINISH.search(request[:match.start()]) for match in FINISH_REQUEST.finditer(request))
 
 
+def _probability_change(text):
+    # Column identifiers are often written as inline code. Keep an identifier
+    # while still excluding quoted sentences and other inline examples.
+    named = re.sub(r'`([A-Za-z_][A-Za-z_0-9]{0,199})`', r'\1', text)
+    return requested_change(text, unquoted=_QUOTED_TEXT.sub(' ', named))
+
+
 def _empty():
     return {'version': VERSION, 'status': 'unverified', 'scope': 'question',
             'estimands': [], 'target_bindings': [], 'probability_changes': [], 'sources': [], 'cursor': None,
@@ -88,13 +95,15 @@ class RequirementBinder:
                 value = _empty()
             else:
                 value['target_bindings'] = []
-        if 'probability_changes' not in value:
+        old_contrast = any(item.get('kind') == 'finite_change' and 'variable' not in item
+                           for item in value.get('probability_changes', []))
+        if 'probability_changes' not in value or old_contrast:
             # Rebuild user-message snapshots once from their original branch.
             # A recorded human edit remains the authority after a restart.
             if all(isinstance(source, dict) and source.get('kind') == 'user_message' for source in value['sources']):
                 value = _empty()
             else:
-                value['probability_changes'] = []
+                value.setdefault('probability_changes', [])
         head = _leaf(self.repository, session_id)
         current, pending, visited = head, [], set()
         stop = value.get('cursor')
@@ -122,7 +131,7 @@ class RequirementBinder:
                 if target not in bindings:
                     bindings.append(target)
             changes = list(value['probability_changes'])
-            change = requested_change(text, unquoted=_QUOTED_TEXT.sub(' ', text))
+            change = _probability_change(text)
             if change and change not in changes:
                 changes.append(change)
             provenance = {'kind': 'user_message', 'session_id': entry.session_id,
@@ -150,7 +159,7 @@ def human_revision(repository, session_id, question, *, plan_id, version, change
     """Called exclusively by the human plan-control route, never update_plan."""
     source = {'kind': 'human_plan_edit', 'plan_id': plan_id, 'plan_version': version,
               'sha256': sha256_canonical(changes)}
-    change = requested_change(question, unquoted=_QUOTED_TEXT.sub(' ', question))
+    change = _probability_change(question)
     return {'version': VERSION, 'status': 'verified',
             'scope': 'analysis' if FULL_ANALYSIS.search(question) else 'question',
             'estimands': sorted(requested_targets(question)),
