@@ -196,6 +196,11 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
                     result["next_step"] = ("Disclose that the selected primary fit has no verified pre-fit justification "
                                            "for departing from the delivered design advice. A later explanation cannot "
                                            "establish a prior reason. Do not refit simply to create that record.")
+    if (result.get('probability_change_clarification') and session_id
+            and result['missing'] == ['question:requested_probability_change']):
+        from .completion_dictionary import apply_dictionary
+        latest = _latest_user_request(project_root, session_id, plan.task_requirements)
+        apply_dictionary(result, plan, products, evidence, latest)
     return result, evidence
 
 

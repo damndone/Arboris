@@ -331,11 +331,11 @@ class CommandMixin:
         next_text = text
         next_append_user = append_user
         while next_text is not None or not next_append_user:
-            last_response = await self._run_turn(
-                next_text,
-                append_user=next_append_user,
-                tool_context=tool_context,
-            )
+            from ..completion_dictionary import answer_dictionary_turn, is_dictionary_turn
+            if next_append_user and is_dictionary_turn(self, next_text):
+                last_response = await answer_dictionary_turn(self, next_text, tool_context)
+            else:
+                last_response = await self._run_turn(next_text, append_user=next_append_user, tool_context=tool_context)
             if self._abort_requested:
                 break
             if self._steer_queue:
