@@ -240,13 +240,14 @@ def _check_overdispersion(fitted: Any, diag: dict[str, Any]) -> None:
             elif overdispersion > 2.0:
                 od["warning"] = (
                     f"Severe overdispersion detected (ratio={overdispersion:.2f}). "
-                    f"Poisson model is unreliable. Consider Negative Binomial "
-                    f"or robust standard errors."
+                    "Conventional model-based standard errors can be too small when "
+                    "the conditional variance exceeds the Poisson mean."
                 )
             elif overdispersion > 1.5:
                 od["warning"] = (
                     f"Moderate overdispersion detected (ratio={overdispersion:.2f}). "
-                    f"Consider Negative Binomial or robust standard errors."
+                    "Conventional model-based standard errors can be too small when "
+                    "the conditional variance exceeds the Poisson mean."
                 )
 
         diag["overdispersion"] = od
