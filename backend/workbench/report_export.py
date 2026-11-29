@@ -224,6 +224,11 @@ def _blocks(markdown: str) -> list[tuple[str, Any]]:
     return blocks
 
 
+def report_markdown_tables(markdown: str) -> list[list[list[str]]]:
+    """Return the header and data rows of each table in report export order."""
+    return [rows for kind, rows in _blocks(markdown) if kind == "table"]
+
+
 def _html_blocks(markdown: str, assets: dict[str, dict[str, Any]]) -> str:
     body: list[str] = []
     for kind, value in _blocks(markdown):
