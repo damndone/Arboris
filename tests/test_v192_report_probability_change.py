@@ -133,3 +133,40 @@ def test_registered_currency_and_outcome_describe_the_signed_change():
     values.update(variable_label="年度服务投入（预算）", outcome_label=None)
     body = report()
     assert "units recorded in the data" in body and "yuan" not in body
+
+
+def test_compose_selected_probability_change_is_first_in_abstract_and_tables(tmp_path):
+    from workbench.reporting import render_html_report
+
+    (tmp_path / "artifacts_index.json").write_text('{"artifacts": []}')
+    change = dict(schema_version="workbench.postestimation.result/v1", operation="discrete_change",
+                  model_type="logit", scale="response_probability", at="observed_average",
+                  model_id="logit_1", model_run_id="fit", source_run_id="contrast-run",
+                  source_artifact_id="change", variable="spend_k", variable_label="支出（千元人民币）",
+                  outcome="flag", outcome_label="是否续约", outcome_event_label="续约",
+                  estimate=.0494783, std_error=.0178374, delta=10., nobs=384)
+    table = {"models": [{"id": "fit", "label": "Selected model", "model_type": "logit"}],
+             "rows": [{"term": "x", "label": "x", "models": {"fit": {"estimate": .03}}}],
+             "significance": {"legend": ""}}
+
+    def html(**overrides):
+        data = {"observed_probability_changes": [{**change, **overrides}], "regression_table": table}
+        return render_html_report(data, tmp_path).read_text()
+
+    result = html()
+    before_coefficients = result.split('<section id="regression-table"')[0]
+    abstract, contrast = before_coefficients.split('<section id="observed-probability-changes"')
+    for part in [abstract, contrast]:
+        for value in ["+10,000 yuan", "+4.948", "1.784", "384", "续约", "flag = 1"]:
+            assert value in part
+    assert "higher" in abstract and "causal effect" in abstract
+    assert "<td>+4.948</td>" in contrast and "<td>1.784</td>" in contrast
+    assert "fitted coefficient" not in abstract and "Selected model" in result
+    assert "lower" in html(estimate=-.01, outcome_event_label=None)
+    legacy = html(outcome_event_label=None)
+    assert "flag = 1" in legacy and "是否续约" not in legacy
+    assert "recorded units" in html(variable_label="expense")
+    for overrides in ({"scale": "log_odds"}, {"estimate": True}, {"std_error": -1},
+                      {"nobs": 0}, {"delta": float("nan")}, {"source_artifact_id": ""}):
+        fallback = html(**overrides)
+        assert "fitted coefficient" in fallback and 'id="observed-probability-changes"' not in fallback

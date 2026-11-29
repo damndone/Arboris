@@ -3,6 +3,7 @@ from collections import defaultdict
 import hashlib
 import math
 import re
+import sys
 
 from .report_view_model import logit_main_effects
 from .services.manual_report_text import draft_text, format_number, short_id
@@ -131,6 +132,62 @@ def _registered_changes(facts):
         ("at", "observed_average")))]
 
 
+def _yuan_shift(label, delta):
+    # Require the currency and the unit to be recorded together in the label.
+    match = re.fullmatch(r"[^()（）]+[（(](元|千元|万元)人民币[)）]", label.strip()) if isinstance(label, str) else None
+    if match and type(delta) in (int, float):
+        yuan = delta * {"元": 1, "千元": 1000, "万元": 10000}[match[1]]
+        if abs(yuan) <= sys.float_info.max:
+            return yuan
+    return None
+
+
+def _display_label(change, key):
+    value = change.get(key)
+    return value.strip() if isinstance(value, str) else ""
+
+
+def composed_probability_rows(changes):
+    """Present the typed, selected results already admitted by report composition."""
+    rows = []
+    if not isinstance(changes, list) or len(changes) > 24:
+        return rows
+    for change in changes:
+        if not isinstance(change, dict) or any(change.get(k) != v for k, v in (
+            ("schema_version", "workbench.postestimation.result/v1"), ("operation", "discrete_change"),
+            ("model_type", "logit"), ("scale", "response_probability"), ("at", "observed_average"),
+        )):
+            continue
+        if any(not isinstance(change.get(key), str) or not change[key].strip()
+               for key in ("source_run_id", "source_artifact_id", "model_run_id", "model_id", "variable", "outcome")):
+            continue
+        estimate, se, delta = (change.get(key) for key in ("estimate", "std_error", "delta"))
+        nobs = change.get("nobs")
+        if (type(nobs) is not int or nobs <= 0 or
+                any(type(x) not in (float, int) or not abs(x) <= sys.float_info.max for x in (estimate, se, delta)) or
+                abs(estimate) > 1 or se < 0 or se > sys.float_info.max / 100):
+            continue
+        variable = change["variable"]
+        variable_label = _display_label(change, "variable_label")
+        if variable_label:
+            variable += f" ({variable_label})"
+        outcome = change["outcome"] + " = 1"
+        event = _display_label(change, "outcome_event_label")
+        if event:
+            outcome = f"{event} ({outcome})"
+        yuan = _yuan_shift(variable_label, delta)
+        shift = yuan if yuan is not None else delta
+        rows.append({
+            "model": change["model_id"], "fit_run": change["model_run_id"], "variable": variable, "outcome": outcome,
+            "shift": ("+" if shift > 0 else "") + format_number(shift) + (" yuan" if yuan is not None else " recorded units"),
+            "estimate": ("+" if estimate > 0 else "") + format_number(100 * estimate),
+            "se": format_number(100 * se), "nobs": nobs,
+            "direction": "higher" if estimate > 0 else "lower" if estimate < 0 else "unchanged",
+            "source_run": change["source_run_id"], "artifact": change["source_artifact_id"],
+        })
+    return rows
+
+
 def probability_change_display_facts(facts, *, capacity):
     """Bound display values to immutable raw evidence, after its fingerprint is made."""
     derived = []
@@ -150,14 +207,9 @@ def probability_change_display_facts(facts, *, capacity):
         if len(derived) >= capacity:
             break
         label = group.get("variable_label", {}).get("value")
-        # A name, an unspecified currency or an unrelated parenthetical is
-        # insufficient for a yuan conversion. Require the stated denomination.
-        match = re.fullmatch(r"[^()（）]+[（(](元|千元|万元)人民币[)）]", label.strip()) if isinstance(label, str) else None
         delta = group.get("delta")
-        if not match or not delta or type(delta["value"]) not in (int, float):
-            continue
-        yuan = delta["value"] * {"元": 1, "千元": 1000, "万元": 10000}[match[1]]
-        if not math.isfinite(yuan):
+        yuan = _yuan_shift(label, delta["value"]) if delta else None
+        if yuan is None:
             continue
         identity = hashlib.sha256((delta["id"] + ":" + label + ":yuan/v1").encode()).hexdigest()
         derived.append({**delta, "id": "f_" + identity, "field": "post_estimation/delta_yuan",

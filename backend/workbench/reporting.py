@@ -10,8 +10,13 @@ from .artifacts import register_artifact, write_text_durable
 
 
 def _normalize_to_view_model(data: dict[str, Any]) -> dict[str, Any]:
+    changes = []
+    if data.get("observed_probability_changes"):
+        from .report_research import composed_probability_rows
+
+        changes = composed_probability_rows(data["observed_probability_changes"])
     if "critical_errors" in data:
-        return data
+        return {**data, "probability_change_rows": changes} if changes else data
     return {
         "title": data.get("title", "Econometrics Report"),
         "facts": data.get("facts", []),
@@ -45,6 +50,7 @@ def _normalize_to_view_model(data: dict[str, Any]) -> dict[str, Any]:
         "statistical_tests": data.get("statistical_tests"),
         "statistical_evidence": data.get("statistical_evidence"),
         "regression_table": data.get("regression_table"),
+        "probability_change_rows": changes,
         "model_family_evidence": data.get("model_family_evidence"),
         "model_diagnostics": data.get("diagnostics", {}),
         "model_quality": None,

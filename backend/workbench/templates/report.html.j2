@@ -45,6 +45,11 @@
       <h2>Abstract</h2>
       {% if view_model.critical_errors %}
       <p>The recorded blockers limit interpretation of the estimates in this report.</p>
+      {% elif view_model.probability_change_rows %}
+      {% for row in view_model.probability_change_rows %}
+      <p>Across {{ row.nobs }} fitted observations, the average predicted probability of {{ row.outcome }} was {{ row.direction }} after shifting {{ row.variable }} by {{ row.shift }} at each observation and keeping the other predictors at their observed values (change {{ row.estimate }} percentage points, SE {{ row.se }} percentage points).</p>
+      {% endfor %}
+      <p>This model-based association alone cannot establish a causal effect.</p>
       {% elif view_model.regression_table and view_model.regression_table.models %}
       {% set model = view_model.regression_table.models[0] %}
       <p>{{ model.label }}{% if model.nobs is number %} (sample size {{ model.nobs }}){% endif %}.</p>
@@ -75,6 +80,18 @@
         {% endfor %}
       </ul>
     </section>
+
+    {% if view_model.probability_change_rows %}
+    <section id="observed-probability-changes">
+      <h2>Average probability change</h2>
+      <table>
+        <thead><tr><th>Model</th><th>Modeled event</th><th>Predictor</th><th>Shift</th><th>Change (percentage points)</th><th>SE (percentage points)</th><th>Observations</th></tr></thead>
+        <tbody>{% for row in view_model.probability_change_rows %}
+          <tr data-source-run="{{ row.source_run }}" data-source-artifact="{{ row.artifact }}"><td>{{ row.model }} ({{ row.fit_run }})</td><td>{{ row.outcome }}</td><td>{{ row.variable }}</td><td>{{ row.shift }}</td><td>{{ row.estimate }}</td><td>{{ row.se }}</td><td>{{ row.nobs }}</td></tr>
+        {% endfor %}</tbody>
+      </table>
+    </section>
+    {% endif %}
 
     {% if view_model.regression_table and view_model.regression_table.rows %}
     <section id="regression-table" aria-label="Regression Table">
