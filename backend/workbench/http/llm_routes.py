@@ -64,7 +64,7 @@ from ..report_contract import (
     validate_report_packet,
     validate_report_response,
 )
-from ..report_quality import ReportQualityResult, validate_report_response_quality
+from ..report_quality import ReportQualityResult, principal_result_facts, validate_report_response_quality
 from .responses.llm import ChatReply, DiscoveredModels, LlmConfig, ProviderList, PublicProvider
 from .typed_routes import TypedAPIRoute
 
@@ -229,10 +229,17 @@ _REPORT_JOURNAL_PROMPT_ADDENDUM = (
     "must state the research question, data/sample, "
     "method, principal result, and limitation. Use the literal phrases "
     "'research question' and 'limitation' in the Abstract. Keep every section substantive; "
-    "the body floor is approximately 1,200 non-whitespace Chinese characters or "
+    "open the Abstract with the principal conclusion in the outcome's units and its scope. "
+    "When registered results are available, include a Markdown table in Results. For a fitted model, "
+    "use the variable or contrast as the row and show the estimate, standard error, confidence interval "
+    "and p-value wherever the packet supplies them. For non-model results use the registered statistic "
+    "and its units. Omit unavailable columns; never calculate or invent missing cells. Cite each "
+    "numeric value immediately inside its own cell. Explain the main comparison in prose. "
+    "The body floor is approximately 1,200 non-whitespace Chinese characters or "
     "700 English words. When Results cites multiple findings, split it into at "
     "least two titled subsections. Each principal finding must include a claim, "
-    "evidence citation, conditional interpretation, and a limitation or "
+    "the registered principal estimate in Results when available, its exact value immediately followed by its "
+    "fact citation, conditional interpretation, and a limitation or "
     "implication. Diagnostics must say what was performed, not performed, or "
     "unavailable. Use conditional association language unless a causal design "
     "is explicitly present in the packet. Explain missing evidence in "
@@ -1013,7 +1020,13 @@ def _llm_chat(request: AskAIChatRequest) -> ChatReply:
         except ReportContractError as first_error:
             report_quality = getattr(first_error, "quality", None)
             citation_hint = _report_citation_hint(report_contract)
-            correction_prompt = _REPORT_CORRECTION_PROMPT + citation_hint
+            principal_packet = _report_correction_evidence(request.packet, report_contract)
+            principal_hint = (
+                "In Results, explain a principal finding and copy its value with its attached citation "
+                "from the correction evidence below. Omit any withheld values. "
+                if principal_packet else ""
+            )
+            correction_prompt = _REPORT_CORRECTION_PROMPT + citation_hint + principal_hint
             forbidden_numeric_tokens = _forbidden_numeric_tokens(
                 first_error.violations
             )
@@ -1028,6 +1041,7 @@ def _llm_chat(request: AskAIChatRequest) -> ChatReply:
                 *messages,
                 {
                     "role": "user",
+                    **principal_packet,
                     "content": correction_prompt
                     + "; ".join(first_error.violations)[:1_000],
                 },
@@ -1046,22 +1060,28 @@ def _llm_chat(request: AskAIChatRequest) -> ChatReply:
                 )
             except ReportContractError as second_error:
                 final_error = second_error
-                failed_quality = getattr(second_error, "quality", None) or report_quality
+                second_quality = getattr(second_error, "quality", None)
+                failed_quality = second_quality or report_quality
                 second_forbidden_numeric_tokens = _forbidden_numeric_tokens(
                     second_error.violations
                 )
                 retry_count = 1
                 if (
                     report_contract.report_standard == JOURNAL_FULL_REPORT_STANDARD
-                    and second_forbidden_numeric_tokens
+                    and (second_forbidden_numeric_tokens or principal_packet and any(
+                        issue.code in {"numeric_value_mismatch", "principal_result_missing"}
+                        for issue in getattr(second_quality, "violations", ())
+                    ))
                 ):
                     retry_count = 2
                     final_retry_messages = [
                         *messages,
                         {
                             "role": "user",
+                            **principal_packet,
                             "content": (
-                                _REPORT_NUMERIC_FREE_CORRECTION_PROMPT
+                                ((_REPORT_CORRECTION_PROMPT + principal_hint) if principal_packet
+                                 else _REPORT_NUMERIC_FREE_CORRECTION_PROMPT)
                                 + citation_hint
                                 + "; ".join(second_error.violations)[:1_000]
                             ),
@@ -1408,6 +1428,21 @@ def _forbidden_numeric_tokens(violations: tuple[str, ...]) -> tuple[str, ...]:
     )
 
 
+def _report_correction_evidence(packet: dict, contract: ReportPacketContract) -> dict:
+    if contract.report_standard != JOURNAL_FULL_REPORT_STANDARD:
+        return {}
+    # Keep copyable values in their original attributed fact records, under
+    # the same structured egress filter as the first request.
+    facts = principal_result_facts(
+        fact for fact in packet["fact_table"] if fact["id"] not in contract.excluded_fact_ids
+    )
+    if not facts:
+        return {}
+    return {CONTEXT_PACKET_KEY: {"fact_table": [
+        {**fact, "value": f"{fact['value']} [[c:{fact['id']}]]"} for fact in facts[:8]
+    ]}}
+
+
 def _report_citation_hint(contract: ReportPacketContract) -> str:
     """Give corrective calls copy-safe markers without weakening validation."""
 
@@ -1420,6 +1455,6 @@ def _report_citation_hint(contract: ReportPacketContract) -> str:
         "Valid citation markers for this packet are: "
         + markers
         + ". Digits inside these citation marker IDs are exempt from the "
-        "no-numeric-prose rule; keep the marker exact and attach it to the "
+        "numeric checks on prose; keep the marker exact and attach it to the "
         "claim supported by that fact. "
     )
