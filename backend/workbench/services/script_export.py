@@ -26,7 +26,8 @@ def list_script_export_targets(project_root, run_id, model_target):
     model_id = model_target.removeprefix('model:')
     root = Path(project_root).resolve() / 'runs' / run_id
     labels = {'wald':'Wald test', 'lincom':'linear combination', 'nlcom':'nonlinear combination',
-              'lr':'likelihood-ratio test', 'margins':'marginal effects'}
+              'lr':'likelihood-ratio test', 'margins':'marginal effects',
+              'discrete_change':'average probability change'}
     targets = [{'target':model_target, 'label':'Model only'}]
     for record in read_server_owned_run_artifacts(Path(project_root), run_id, required=True):
         if record['artifact_type'] != 'post_estimation':
