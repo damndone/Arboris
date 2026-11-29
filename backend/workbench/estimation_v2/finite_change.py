@@ -7,7 +7,7 @@ from numbers import Real
 import numpy as np
 
 from ..native_build import NativeBuildError
-from ..postestimation.comparison_data import completed_model_sample
+from ..postestimation.comparison_data import visit_completed_model_sample
 from ..postestimation.core import PostestimationRefusal, coefficient_covariance_block
 from ._native import library
 
@@ -38,11 +38,9 @@ def logit_average_change(run_root, kernel, *, variable, increment):
         raise PostestimationRefusal("INVALID_SPEC", "increment must be a finite number")
     if kernel.get("vcov_scope") != "full":
         raise PostestimationRefusal("COVARIANCE_NOT_STORED", "the full coefficient covariance is required")
-    outcome, sample, _ = completed_model_sample(run_root, kernel)
-    # The executed sample contains the response followed by the recorded raw predictors.
-    predictors = list(sample.columns[1:])
     names = kernel["param_names"]
-    if names != ["Intercept", *predictors] or variable not in predictors:
+    predictors = names[1:]
+    if names[:1] != ["Intercept"] or variable not in predictors:
         raise PostestimationRefusal("DESIGN_MISMATCH", "a direct additive numeric predictor is required")
     beta, vcov = coefficient_covariance_block(kernel, names, "finite probability change")
     shift_column = names.index(variable)
@@ -53,29 +51,47 @@ def logit_average_change(run_root, kernel, *, variable, increment):
         paired = library().arboris_logit_paired_change
     except OSError as exc:
         raise NativeBuildError("cannot load the estimation library; rebuild with native/estimation/build.py") from exc
-    nobs = len(sample)
-    if not nobs:
-        raise PostestimationRefusal("SAMPLE_UNVERIFIED", "the estimation sample is empty")
-    for start in range(0, nobs, 1024):
-        stop = min(start + 1024, nobs)
-        baseline = np.empty((stop - start, len(names)))
-        baseline[:, 0] = 1
-        for j, name in enumerate(predictors, 1):
-            baseline[:, j] = sample[name].iloc[start:stop]
-        changed = baseline.copy()
+    # Accumulate the same 1024 complete rows per native call regardless of the
+    # physical Parquet batch boundaries, preserving the original summation order.
+    baseline = np.empty((1024, len(names)))
+    baseline[:, 0] = 1.0
+    pending = 0
+
+    def accumulate(rows):
+        changed = rows.copy()
         changed[:, shift_column] += increment
-        status = paired(len(baseline), len(names), baseline.ctypes.data_as(pointer),
+        status = paired(len(rows), len(names), rows.ctypes.data_as(pointer),
                         changed.ctypes.data_as(pointer), beta.ctypes.data_as(pointer),
                         block.ctypes.data_as(pointer))
         if status:
             raise PostestimationRefusal("UNDEFINED_AT_ESTIMATE", "the paired designs have nonfinite predictions or gradients")
-        total += block
+        np.add(total, block, out=total)
+
+    def consume(frame):
+        nonlocal pending
+        if list(frame.columns[1:]) != predictors:
+            raise PostestimationRefusal("DESIGN_MISMATCH", "a direct additive numeric predictor is required")
+        start = 0
+        while start < len(frame):
+            count = min(len(frame) - start, len(baseline) - pending)
+            for j, name in enumerate(predictors, 1):
+                baseline[pending:pending + count, j] = frame[name].iloc[start:start + count]
+            pending += count
+            start += count
+            if pending == len(baseline):
+                accumulate(baseline)
+                pending = 0
+
+    outcome, labels, nobs = visit_completed_model_sample(run_root, kernel, consume)
+    if not nobs:
+        raise PostestimationRefusal("SAMPLE_UNVERIFIED", "the estimation sample is empty")
+    if pending:
+        accumulate(baseline[:pending])
     means = total / nobs
     gradient = means[1:]
     variance = float(gradient @ vcov @ gradient)
     if not np.isfinite(means).all() or not math.isfinite(variance) or variance < 0:
         raise PostestimationRefusal("UNDEFINED_AT_ESTIMATE", "the finite change or its delta-method variance is undefined")
-    labels = sample.attrs.get("variable_labels")
 
     return {"model_id": kernel["model_id"], "model_type": "logit", "nobs": nobs,
             "outcome": outcome, "outcome_label": _unique_column_label(labels, outcome),

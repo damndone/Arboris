@@ -98,3 +98,42 @@ def test_only_unique_source_labels_accompany_column_names(tmp_path, other_label,
     assert (result["outcome"], result["outcome_label"]) == ("yb", "参加培训")
     assert (result["variable"], result["variable_label"]) == ("x1", expected)
     assert "其他列标签" not in result.values()
+
+
+def test_shift_is_bit_identical_across_reader_batch_boundaries(tmp_path, monkeypatch):
+    import json
+    from workbench.estimation_v2 import finite_change
+    from workbench.postestimation import PostestimationRefusal
+
+    source = tmp_path / "batch-input.csv"
+    rng = np.random.default_rng(702)
+    np.savetxt(source, np.column_stack([rng.binomial(1, 0.45, 1403), rng.normal(size=1403)]),
+               delimiter=",", header="yb,x1", comments="")
+    project = create_project(tmp_path, "multi-batch")
+    run = run_workflow(project.root, [source], mode="auto", model_type="logit", y="yb", x=["x1"])
+    assert run["status"] == "completed", run
+    root = project.root / "runs" / run["run_id"]
+    kernel = read_json(root / kernel_relative_path("logit_1"))
+    assert kernel["nobs"] == 1403
+    expected = finite_change.logit_average_change(root, kernel, variable="x1", increment=-0.5)
+    original = finite_change.visit_completed_model_sample
+
+    def split_batches(root, kernel, consume):
+        def split(frame):
+            for start in range(0, len(frame), 11):
+                consume(frame.iloc[start:start + 11])
+        return original(root, kernel, split)
+
+    monkeypatch.setattr(finite_change, "visit_completed_model_sample", split_batches)
+    assert finite_change.logit_average_change(root, kernel, variable="x1", increment=-0.5) == expected
+
+    # The reader has already visited 1403 rows (including a full native
+    # reduction block) when its final digest check detects this mismatch.
+    index_path = root / "artifacts_index.json"
+    index = read_json(index_path)
+    dataset, = (item for item in index["artifacts"]
+                if item["artifact_type"] == "processed_data" and item["path"].endswith(".parquet"))
+    dataset["sha256"] = "0" * 64
+    index_path.write_text(json.dumps(index))
+    with pytest.raises(PostestimationRefusal, match="ESTIMATION_DATA_CHANGED"):
+        finite_change.logit_average_change(root, kernel, variable="x1", increment=-0.5)
