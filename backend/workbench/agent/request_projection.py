@@ -114,7 +114,7 @@ def _operation_forms(schema):
     return compact
 
 
-def request_tools(tools, expanded):
+def request_tools(tools, expanded, *, completion_recovery=False):
     result = []
     for tool in tools:
         name = tool.get("tool_id")
@@ -132,8 +132,9 @@ def request_tools(tools, expanded):
         if name == "run_operation" and "oneOf" in schema:
             compact = _operation_forms(schema)
         elif name == "update_plan":
-            compact = {**schema, "properties": {k: ({"type": "object"} if k in {"completion", "completion_evidence"}
-                                                     else v) for k, v in properties.items()}}
+            hidden = {"completion"} if completion_recovery else {"completion", "completion_evidence"}
+            compact = {**schema, "properties": {k: {"type": "object"} if k in hidden else v
+                                                 for k, v in properties.items()}}
         elif name in _CONTROL:
             compact = schema
         else:

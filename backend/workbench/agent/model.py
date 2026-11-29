@@ -182,7 +182,9 @@ def provider_request_parts(request: ModelRequest, *, reasoning_source):
                     for m in messages]
     if detail_tool_offered:
         messages = inspected_proposal_fields(messages, tools)
-        tools = request_tools(tools, request.expanded_tool_schemas)
+        user_message = next((m for m in reversed(messages) if m.get("role") == "user"), {})
+        tools = request_tools(tools, request.expanded_tool_schemas,
+                              completion_recovery=user_message.get("name") == "workbench_completion_recovery")
     return _to_openai_wire_messages(messages, reasoning_source=reasoning_source), _to_openai_tool_descriptors(tools)
 
 
