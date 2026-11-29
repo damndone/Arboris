@@ -249,14 +249,35 @@ class RegistrationMixin:
         ) -> dict[str, Any]:
             if context.session_id != session_id:
                 raise ValueError("tool session is outside the registered chain scope")
+            owner = arguments["owner_run_id"]
+            if "active_head_run_id" in arguments:
+                head = self._tool_active_head(chain_id, arguments["active_head_run_id"], owner)
+            else:
+                from ..chains import ChainStore
+                from ..session import JsonlSessionRepository
+                from ..tools import tool_note
+
+                root = self.project_root / "workbench"
+                try:
+                    session = JsonlSessionRepository(root, create=False).get_metadata(session_id)
+                    chain = ChainStore(root, create=False).get(chain_id)
+                except KeyError:
+                    session, chain = {}, {}
+                head = chain.get("active_head_run_id")
+                if (session.get("role") != "chain" or session.get("chain_id") != chain_id
+                        or chain.get("chain_id") != chain_id or chain.get("agent_session_id") != session_id
+                        or chain.get("status") != "active" or not head or owner != head):
+                    raise ToolVisibleError("Supply active_head_run_id explicitly when the owner is not "
+                                           "bound to this session's current managed chain head.")
+                tool_note(f"Used this chain's active_head_run_id {head} for its current owner.")
             return self.inspect_completed_operations(
                 InspectCompletedOperationsRequest(
                     request_id=str(
                         arguments.get("request_id") or "inspect-completed-operations"
                     ),
-                    owner_run_id=str(arguments["owner_run_id"]),
+                    owner_run_id=owner,
                     op_node_id=self._tool_node_id(arguments),
-                    active_head_run_id=self._tool_active_head(chain_id, str(arguments["active_head_run_id"]), arguments.get("owner_run_id")),
+                    active_head_run_id=head,
                 ),
                 chain_id=chain_id,
                 session_id=session_id,
