@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from math import sqrt
 from typing import Any
 
 V1 = "v1"
@@ -76,3 +77,33 @@ class ResultVersions:
         if self.requested in (V1, LEGACY_FAST):
             return result
         return {**result, VERSIONS_KEY: self.as_dict()}
+
+
+def poisson_versions_after_fit(versions: ResultVersions, result: Mapping[str, Any], covariance: str | None,
+                               kernel: Mapping[str, Any] | None) -> ResultVersions:
+    robust = covariance == "robust"
+    estimator = "HC0" if robust else "nonrobust"
+    if (covariance not in ("robust", "unadjusted") or not kernel
+            or (kernel.get("model_id"), kernel.get("model_type"), kernel.get("vcov_scope"),
+                kernel.get("reference_distribution"), kernel.get("covariance_estimator"))
+            != ("poisson_1", "poisson", "full", "z", estimator)
+            or (not robust and result.get("covariance_estimator") not in (None, "nonrobust"))):
+        raise ResultVersionError("INFERENCE_POLICY_EVIDENCE_MISMATCH",
+                                 "Poisson inference kernel disagrees with the requested covariance.")
+    if robust:
+        # record_inference_kernel validated the dimensions. Require the
+        # same estimates and standard errors in the human-facing packet.
+        terms = result.get("coefficients")
+        names = kernel["param_names"]
+        if (not isinstance(terms, Mapping) or set(terms) != set(names)
+                or kernel["vcov_param_names"] != names or "coef_vcov" not in kernel["interfaces"]
+                or any(not isinstance(terms[name], Mapping)
+                       or terms[name].get("estimate") != kernel["params"][i]
+                       or kernel["vcov"][i][i] < 0
+                       or terms[name].get("std_error") != sqrt(kernel["vcov"][i][i])
+                       for i, name in enumerate(names))):
+            raise ResultVersionError("INFERENCE_POLICY_EVIDENCE_MISMATCH",
+                                     "Poisson coefficients or standard errors disagree with its HC0 kernel.")
+        selection = replace(versions, policy=POISSON_HC0_POLICY)
+        return ResultVersions.for_result(selection.as_dict(), result)
+    return versions

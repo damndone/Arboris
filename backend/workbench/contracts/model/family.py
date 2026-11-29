@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 
 from ..common.errors import OperationValidationError
 from .execution_profile import ols_request_covariance, panel_request_covariance
+from .result_versions import ResultVersions, poisson_versions_after_fit
 from .result_shapes import (
     ResultShapeError,
     get_result_shape,
@@ -96,6 +97,11 @@ class ModelFamilyContract:
     #: one (``<artifact>.<part>``). Empty means the primary expected artifact
     #: as a ``model_result``.
     published_artifacts: tuple[tuple[str, str], ...] = ()
+    # A declared default requires request-specific v2 admission, including
+    # when the native registration has no resolver for this family.
+    v2_resolver_default_covariance: str | None = None
+    v2_result_versions: Callable[[ResultVersions, Mapping[str, Any], str | None, Mapping[str, Any] | None],
+                                 ResultVersions] | None = None
 
     @property
     def published_artifact_types(self) -> dict[str, str]:
@@ -614,6 +620,8 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
     ),
     "poisson": ModelFamilyContract(
         family="poisson",
+        v2_resolver_default_covariance="unspecified",
+        v2_result_versions=poisson_versions_after_fit,
         survey_glm_family="poisson",
         allows_weights=("sampling",),
         required_spec_fields=(),
@@ -713,6 +721,7 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
     ),
     "iv_2sls": ModelFamilyContract(
         family="iv_2sls",
+        v2_resolver_default_covariance="robust",
         required_spec_fields=(),
         required_spec_field_mode="all",
         forbidden_spec_fields=("entity_col", "time_col"),
