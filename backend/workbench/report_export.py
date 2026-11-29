@@ -22,6 +22,7 @@ from xml.sax.saxutils import escape as xml_escape
 from .artifacts import read_json
 from .egress import export_boundary
 
+CITATION_MARKER = re.compile(r"\[\[c:([A-Za-z0-9][A-Za-z0-9._-]*)\]\]")
 FIGURE_MARKER = re.compile(r"\[\[fig:([A-Za-z0-9._-]+)\]\]")
 _HEADING = re.compile(r"^(#{1,4})\s+(.*)$")
 _BULLET = re.compile(r"^[-*]\s+(.*)$")
@@ -518,6 +519,19 @@ def export_report(
 ) -> tuple[bytes, str, str]:
     if format not in {"html", "docx", "tex", "pdf-print"}:
         raise ReportExportError(f"Unsupported report export format: {format}")
+    # Keep stable citation identities in the export, while using the same
+    # short reference everywhere a fact appears in the reading text.
+    references = {}
+    def reference(match):
+        identity = match[1]
+        number = references.setdefault(identity, len(references) + 1)
+        return f"[{number}]"
+    markdown = CITATION_MARKER.sub(reference, markdown)
+    if references:
+        index = "## Citation identifiers\n\n" + "\n".join(
+            f"- [{number}] {identity}" for identity, number in references.items()
+        )
+        appendix = index + ("\n\n" + appendix if appendix else "")
     assets = _figure_assets(run_root, figures)
     if appendix and format != "html":
         markdown += "\n\n## Supporting material and provenance\n\n" + appendix

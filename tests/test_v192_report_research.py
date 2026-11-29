@@ -183,3 +183,22 @@ def test_empty_draft_abstract_states_evidence_gap():
     from workbench.report_research import research_draft
     text = research_draft([],[],[])
     assert text.startswith("## Abstract") and "No fitted model" in text.split("\n## ",1)[0]
+
+
+def test_cited_fact_ids_read_as_compact_references_in_html_and_word(report_case):
+    _, _, run, _ = report_case
+    from workbench.report_export import export_report
+
+    fact_id = "f_" + "ab12" * 16
+    source = f"# Findings\n\nThe estimate is 1.25 [[c:{fact_id}]].\n\n| Estimate |\n| --- |\n| 1.25 [[c:{fact_id}]] |"
+    page = export_report(run.root, markdown=source, figures=[], format="html")[0].decode()
+    reader, appendix = page.split("<details", 1)
+    assert fact_id not in reader and "[[c:" not in reader
+    assert reader.count("[1]") == 2 and appendix.count(fact_id) == 1
+    doc = export_report(run.root, markdown=source, figures=[], format="docx")[0]
+    with zipfile.ZipFile(io.BytesIO(doc)) as archive:
+        xml = ElementTree.fromstring(archive.read("word/document.xml"))
+    texts = "".join(xml.itertext())
+    reader, appendix = texts.split("Supporting material and provenance", 1)
+    assert fact_id not in reader and reader.count("[1]") == 2
+    assert appendix.count(fact_id) == 1
