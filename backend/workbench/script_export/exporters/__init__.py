@@ -107,6 +107,7 @@ SPECS = (
     native('model.panel_ols',models.panel_ols,panel_capability),native('model.did',models.did,panel_capability),
     native('postestimation.wald',postestimation.wald),native('postestimation.lincom',postestimation.lincom),ExporterSpec('postestimation.nlcom',{l:LanguageExporter(postestimation.nlcom,'native_with_equivalence_note','Delta-method estimate and covariance; inference uses the fitted residual or cluster df, including t inference after Stata nlcom.') for l in LANGUAGES}),
     native('postestimation.lr',postestimation.lr),native('postestimation.margins',postestimation.margins),
+    native("postestimation.discrete_change", postestimation.discrete_change),
     snapshot('model.anova','ANOVA sums-of-squares and post-hoc export are not validated.'),
     snapshot('model.cs_did','Cohort ATT and bootstrap inference require the Workbench estimator.'),
     snapshot('model.sa_did','Interaction-weighted cohort aggregation and bootstrap inference require the Workbench estimator.'),

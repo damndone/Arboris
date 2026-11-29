@@ -914,7 +914,8 @@ class _Builder:
             refuse("Post-estimation model identity differs from its kernel")
         parameters = {"models": [model_step]}
         fields = {"wald": ("constraints",), "lincom": ("terms", "constant"),
-            "nlcom": ("expression",), "margins": ("at",), "lr": ()}
+            "nlcom": ("expression",), "margins": ("at",), "lr": (),
+            "discrete_change": ("variable", "delta", "at")}
         if operation not in fields:
             refuse("Recorded post-estimation has no export parameter adapter")
         for field in fields[operation]:
@@ -927,7 +928,7 @@ class _Builder:
             parameters["models"].append(self.model(result["restricted_model_run_id"], "model:" + result["restricted"]["model_id"]))
             assert_lr_comparable(self.owner(run_id)[0], self.kernels[model_step],
                 self.owner(result["restricted_model_run_id"])[0], self.kernels[parameters["models"][1]])
-        context = {}
+        context = {"run_root": self.owner(run_id)[0]} if operation == "discrete_change" else {}
         if OPERATIONS[operation].needs_estimation_data:
             declaration = declaration_for(self.kernels[model_step]["model_type"])
             context = {"design": estimation_design(self.owner(run_id)[0], self.kernels[model_step]),
