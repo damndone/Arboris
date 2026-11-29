@@ -1,4 +1,4 @@
-"""Unweighted, intercept-inclusive Poisson point estimates with a log link."""
+"""Unweighted, intercept-inclusive Poisson estimates and estimating equations with a log link."""
 import ctypes
 from dataclasses import dataclass
 
@@ -13,16 +13,48 @@ class PoissonPointEstimate(LinearPointEstimate):
     iterations: int
 
 
+@dataclass(frozen=True)
+class PoissonEstimatingEquations(PoissonPointEstimate):
+    scores: np.ndarray
+    inverse_bread: np.ndarray
+
+    def model_covariance(self):
+        """Inverse Poisson information, with dispersion fixed at one."""
+        return self.inverse_bread
+
+    def hc0_covariance(self):
+        """Unadjusted sandwich using per-observation Poisson scores."""
+        from ..inference import sandwich_covariance
+
+        return sandwich_covariance(self.scores, self.inverse_bread, "HC0")
+
+
+def fit_poisson_inference_frame(data, *, y, regressors):
+    """Return point estimates, scores and inverse total information for the same fit."""
+    return _fit_frame(data, y, regressors, moments=True)
+
+
 def fit_poisson_frame(data, *, y, regressors):
     """Fit on complete model rows with a certified finite coefficient solution."""
+    return _fit_frame(data, y, regressors, moments=False)
+
+
+def _fit_frame(data, y, regressors, *, moments):
     names, positions, outcome, design, _ = _prepare_frame(data, y, regressors)
     k, n = design.shape
     coefficients = np.empty(k)
     iterations = ctypes.c_size_t()
     pointer = ctypes.POINTER(ctypes.c_double)
-    status = library().arboris_estimation_poisson(
+    args = (
         n, k, outcome.ctypes.data_as(pointer), design.ctypes.data_as(pointer),
         coefficients.ctypes.data_as(pointer), ctypes.byref(iterations))
+    if moments:
+        scores = np.empty((n, k))
+        bread = np.empty((k, k))
+        status = library().arboris_estimation_poisson_moments(
+            *args, scores.ctypes.data_as(pointer), bread.ctypes.data_as(pointer))
+    else:
+        status = library().arboris_estimation_poisson(*args)
     if status == 1:
         raise ValueError("Poisson requires nonnegative integer counts and finite predictors")
     if status == 2:
@@ -31,4 +63,6 @@ def fit_poisson_frame(data, *, y, regressors):
         raise ValueError("positive-count design cannot certify a finite maximum")
     if status:
         raise ArithmeticError("Poisson scoring failed to reach a finite converged estimate")
+    if moments:
+        return PoissonEstimatingEquations(names, positions, coefficients, n - k, iterations.value, scores, bread)
     return PoissonPointEstimate(names, positions, coefficients, n - k, iterations.value)

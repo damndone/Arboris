@@ -1,9 +1,14 @@
-use super::{factor, solve, INVALID, NUMERICAL_ERROR};
+use super::{factor, inverse_bread, solve, Moments, INVALID, NUMERICAL_ERROR};
 use std::slice;
 
 const FINITE_MAXIMUM_UNCERTIFIED: i32 = 4;
 
-fn fit(y: &[f64], x: &[f64], k: usize) -> Result<(Vec<f64>, usize), i32> {
+fn fit(
+    y: &[f64],
+    x: &[f64],
+    k: usize,
+    moments: Option<Moments<'_>>,
+) -> Result<(Vec<f64>, usize), i32> {
     let n = y.len();
     if y.iter()
         .any(|v| !v.is_finite() || *v < 0. || v.fract() != 0.)
@@ -98,6 +103,31 @@ fn fit(y: &[f64], x: &[f64], k: usize) -> Result<(Vec<f64>, usize), i32> {
             }
         }
         if max_change <= 1e-12 {
+            if let Some(moments) = moments {
+                // The last Newton update has already been applied. Reuse the
+                // workspace for the information and scores at the returned beta.
+                for (i, score) in moments.scores.chunks_exact_mut(k).enumerate() {
+                    let eta: f64 = (0..k).map(|j| x[j * n + i] * beta[j]).sum();
+                    let mean = eta.exp();
+                    let root = mean.sqrt();
+                    if !mean.is_finite() || mean == 0. {
+                        return Err(NUMERICAL_ERROR);
+                    }
+                    for j in 0..k {
+                        let value = x[j * n + i];
+                        design[j][i] = value * root;
+                        score[j] = value * (y[i] - mean);
+                        if !design[j][i].is_finite() || !score[j].is_finite() {
+                            return Err(NUMERICAL_ERROR);
+                        }
+                    }
+                }
+                let (order, scales) = factor(&mut design, &mut [])?;
+                inverse_bread(&design, &order, &scales, moments.inverse_bread);
+                if !moments.inverse_bread.iter().all(|v| v.is_finite()) {
+                    return Err(NUMERICAL_ERROR);
+                }
+            }
             return Ok((beta, iteration));
         }
     }
@@ -116,6 +146,38 @@ pub unsafe extern "C" fn arboris_estimation_poisson(
     out: *mut f64,
     iterations: *mut usize,
 ) -> i32 {
+    poisson(n, k, y, x, out, iterations, None)
+}
+
+/// # Safety
+/// As for arboris_estimation_poisson; scores and bread must additionally
+/// provide n*k and k*k writable, disjoint row-major doubles respectively.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_estimation_poisson_moments(
+    n: usize,
+    k: usize,
+    y: *const f64,
+    x: *const f64,
+    out: *mut f64,
+    iterations: *mut usize,
+    scores: *mut f64,
+    bread: *mut f64,
+) -> i32 {
+    if scores.is_null() || bread.is_null() {
+        return INVALID;
+    }
+    poisson(n, k, y, x, out, iterations, Some((scores, bread)))
+}
+
+unsafe fn poisson(
+    n: usize,
+    k: usize,
+    y: *const f64,
+    x: *const f64,
+    out: *mut f64,
+    iterations: *mut usize,
+    outputs: Option<(*mut f64, *mut f64)>,
+) -> i32 {
     let Some(nx) = n.checked_mul(k) else {
         return INVALID;
     };
@@ -130,7 +192,16 @@ pub unsafe extern "C" fn arboris_estimation_poisson(
         return INVALID;
     }
     match std::panic::catch_unwind(|| {
-        fit(slice::from_raw_parts(y, n), slice::from_raw_parts(x, nx), k)
+        let moments = outputs.map(|(scores, bread)| Moments {
+            scores: slice::from_raw_parts_mut(scores, nx),
+            inverse_bread: slice::from_raw_parts_mut(bread, k * k),
+        });
+        fit(
+            slice::from_raw_parts(y, n),
+            slice::from_raw_parts(x, nx),
+            k,
+            moments,
+        )
     }) {
         Ok(Ok((beta, it))) => {
             std::ptr::copy_nonoverlapping(beta.as_ptr(), out, k);
