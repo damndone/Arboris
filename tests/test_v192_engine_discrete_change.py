@@ -35,6 +35,17 @@ def owner(tmp_path_factory):
     return root, read_json(root / kernel_relative_path("logit_1"))
 
 
+def test_projected_visit_reads_the_completed_model_owner(owner):
+    from workbench.postestimation.comparison_data import visit_completed_model_sample
+
+    root, kernel = owner
+    columns = set()
+    outcome, labels, nobs = visit_completed_model_sample(root, kernel, lambda frame: columns.add(tuple(frame.columns)))
+    assert (outcome, nobs) == ("yb", kernel["nobs"])
+    assert columns == {("yb", "x1", "x2", "x3")}
+    assert isinstance(labels, dict)
+
+
 @pytest.mark.parametrize(("delta", "estimate", "std_error"), [
     (1, 0.14300969380761860, 0.01917449920282335),
     (-0.5, -0.08298604819255670, 0.01259964621104803),

@@ -21,7 +21,7 @@ from .core import MODEL_BASED_COVARIANCES, PostestimationRefusal
 from .estimation_data import _dataset_path
 
 
-def _bound_bytes(root: Path, path: Path) -> bytes:
+def _registered_digest(root: Path, path: Path) -> str:
     try:
         relative = path.resolve().relative_to(root.resolve()).as_posix()
     except ValueError as exc:
@@ -30,34 +30,41 @@ def _bound_bytes(root: Path, path: Path) -> bytes:
     matches = [item for item in index.get('artifacts', []) if item.get('path') == relative]
     if len(matches) != 1 or not isinstance(matches[0].get('sha256'), str):
         raise PostestimationRefusal('ESTIMATION_DATA_UNAVAILABLE', 'the estimation artifact has no unique recorded hash')
-    raw = path.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != matches[0]['sha256']:
+    return matches[0]['sha256']
+
+
+def _bound_bytes(root: Path, path: Path, *, limit: int | None = None) -> bytes:
+    digest = _registered_digest(root, path)
+    with path.open("rb") as stream:
+        raw = stream.read() if limit is None else stream.read(limit + 1)
+    if limit is not None and len(raw) > limit:
+        raise PostestimationRefusal("ESTIMATION_DATA_UNAVAILABLE", "model metadata exceeds the projected reader limit")
+    if hashlib.sha256(raw).hexdigest() != digest:
         raise PostestimationRefusal('ESTIMATION_DATA_CHANGED', 'the recorded estimation artifact changed after fitting')
     return raw
 
 
-def assert_completed_kernel(root: Path, kernel: Mapping) -> None:
+def assert_completed_kernel(root: Path, kernel: Mapping, *, limit: int | None = None) -> None:
     """Bind a kernel to an unchanged registered artifact of a completed run."""
     if read_json(root / 'run_manifest.json').get('status') != 'completed':
         raise PostestimationRefusal('MODEL_NOT_COMPLETED', 'post-estimation requires a completed owner run')
-    recorded_kernel = json.loads(_bound_bytes(root, root / kernel_relative_path(kernel['model_id'])))
+    recorded_kernel = json.loads(_bound_bytes(root, root / kernel_relative_path(kernel['model_id']), limit=limit))
     if recorded_kernel != kernel:
         raise PostestimationRefusal('MODEL_BINDING_CHANGED', 'the inference kernel changed while resolving its owner')
 
 
-def completed_model_sample(root: Path, kernel: Mapping):
-    assert_completed_kernel(root, kernel)
-    packet = json.loads(_bound_bytes(root, root / 'model_results' / f"{kernel['model_id']}.json"))
+def _sample_columns(root: Path, kernel: Mapping, *, limit: int | None = None):
+    assert_completed_kernel(root, kernel, limit=limit)
+    packet = json.loads(_bound_bytes(root, root / 'model_results' / f"{kernel['model_id']}.json", limit=limit))
     if packet.get('model_id') != kernel['model_id']:
         raise PostestimationRefusal('MODEL_BINDING_CHANGED', 'the result artifact identity does not match the inference kernel')
-    identity = json.loads(_bound_bytes(root, root / 'diagnostic_summary.json')).get('model_identity', {})
+    identity = json.loads(_bound_bytes(root, root / 'diagnostic_summary.json', limit=limit)).get('model_identity', {})
     predictors = identity.get('x_variables')
     if not isinstance(predictors, list) or not all(isinstance(name, str) for name in predictors):
         raise PostestimationRefusal('ESTIMATION_DATA_UNAVAILABLE', 'the actual model inputs cannot be verified for LR')
     outcome = identity.get('y_variable')
     if not isinstance(outcome, str) or not outcome:
         raise PostestimationRefusal('ESTIMATION_DATA_UNAVAILABLE', 'the actual response cannot be verified for LR')
-    frame = pd.read_parquet(io.BytesIO(_bound_bytes(root, _dataset_path(root))))
     columns = list(dict.fromkeys([outcome, *predictors]))
     weights = packet.get('weights')
     if isinstance(weights, Mapping) and kernel.get('weights') != 'none':
@@ -65,6 +72,27 @@ def completed_model_sample(root: Path, kernel: Mapping):
         if not isinstance(column, str) or not column:
             raise PostestimationRefusal('ESTIMATION_DATA_UNAVAILABLE', 'the actual weight column cannot be verified for LR')
         columns.append(column)
+    return outcome, columns, packet
+
+
+def visit_completed_model_sample(root: Path, kernel: Mapping, consume):
+    """Visit complete cases in owner order. Consume must keep interim results private until return."""
+    from .parquet_sample import visit_parquet_sample
+
+    outcome, columns, _ = _sample_columns(root, kernel, limit=16 * 2**20)
+    path = _dataset_path(root)
+    try:
+        labels, nobs = visit_parquet_sample(path, _registered_digest(root, path), columns, kernel, consume)
+    except PostestimationRefusal:
+        raise
+    except (OSError, ValueError) as exc:
+        raise PostestimationRefusal("ESTIMATION_DATA_UNAVAILABLE", "the completed model's projected sample cannot be read") from exc
+    return outcome, labels, nobs
+
+
+def completed_model_sample(root: Path, kernel: Mapping):
+    outcome, columns, packet = _sample_columns(root, kernel)
+    frame = pd.read_parquet(io.BytesIO(_bound_bytes(root, _dataset_path(root))))
     if any(column not in frame.columns for column in columns):
         raise PostestimationRefusal('ESTIMATION_DATA_UNAVAILABLE', 'the executed response or inputs are unavailable for LR')
     sample = frame[columns].dropna()
