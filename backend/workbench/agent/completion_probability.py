@@ -9,6 +9,14 @@ from decimal import Decimal
 # turn into an execution requirement.
 _INCREMENT = r'[0-9]+(?:\.[0-9]+)?'
 _FINITE_ZH = re.compile(rf'每(?P<direction>增加|减少|提高|降低)\s*(?P<amount>{_INCREMENT})\s*(?P<unit>[^，,。！？；\s]{{1,16}})[，,\s]+[^。！？；\n]{{0,70}}?概率(?:会)?(?:变化|改变|增加|降低|提高|下降)(?:了)?多少')
+# A standalone conditional must name both the intervention and the probability
+# question. The direction belongs to the intervention, never the outcome verb.
+_INTERVENTION_ZH = r'提高|降低|增加|减少|减去'
+_CONDITIONAL_ZH = re.compile(
+    rf'(?:如果|若)(?:将|把)?(?:每户|每人|所有人的)?\s*(?P<variable>\w{{1,100}}?)\s*(?:都)?'
+    rf'(?P<direction>{_INTERVENTION_ZH})\s*(?P<amount>{_INCREMENT})\s*'
+    r'(?P<unit>[^\W\d_]{1,16})\s*[，,]\s*(?:平均而言\s*[，,]\s*)?(?:平均预测的)?'
+    r'(?P<outcome>\w{1,100}?)(?:的)?概率(?:会)?(?:变化|改变|增加|降低|提高|下降)多少(?:个百分点)?[？?。]?')
 _FINITE_EN = re.compile(
     rf'\bhow much (?:does|would|will) (?:the )?probability\b[^.!?;\n]{{0,100}}?'
     rf'\bchange (?:for|with|after) (?:a |an )?(?P<amount>{_INCREMENT})[- ](?P<unit>\w{{1,24}}) (?P<direction>increase|decrease)\b', re.I)
@@ -20,6 +28,20 @@ def requested_change(text, *, unquoted):
     question = text.strip()
     if match := _AVERAGE.fullmatch(question):
         return {'kind': 'average_derivative', 'variable': match[1]}
+    conditional = _CONDITIONAL_ZH.fullmatch(unquoted.strip())
+    if conditional and len(conditional['amount']) <= 24:
+        fields = conditional.groupdict()
+        subject = fields['variable']
+        if (re.search(r'(?:不|勿|别|未|没|没有|无需|不用)(?:将|把|$)', subject)
+                or re.search(rf'(?:{_INTERVENTION_ZH})\d', subject)):
+            return None
+        # Compound and referential phrases cannot establish a column name.
+        for role in ('variable', 'outcome'):
+            if re.search(r'[和与或及]', fields[role]) or fields[role] in {'它', '该变量', '这个变量', '该指标'}:
+                fields[role] = None
+        if fields['direction'] == '减去':
+            fields['direction'] = '减少'
+        return {'kind': 'finite_change', **fields}
     match = _FINITE_ZH.search(unquoted) or _FINITE_EN.search(unquoted)
     if match and len(match['amount']) <= 24:
         # Missing or ambiguous names leave the requirement open. Never infer
