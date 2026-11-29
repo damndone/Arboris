@@ -30,7 +30,7 @@ from ..lineage.headset import forest_node_key
 from ..predictive_research.schema import default_v1_prediction_registry
 from .manual_report_text import agent_sample_size_error, format_fact_value, model_sample_size_bases, render_values, resolved_ids
 from ..report_contract import validate_report_packet, validate_report_response
-from ..report_research import research_draft
+from ..report_research import probability_change_display_facts, research_draft
 from ..report_export import export_report
 from ..egress import export_boundary
 from ..report_view_model import build_regression_table
@@ -345,6 +345,7 @@ def build_manual_report_draft(run_root: Path) -> dict:
 
     snapshot = {"run_id": run_root.name, "facts": facts, "figures": _figures(run_root), "limitations": limits}
     fingerprint = _digest({"project": str(run_root.parent.parent.resolve()), **snapshot})
+    facts.extend(probability_change_display_facts(facts, capacity=MAX_FACTS - len(facts)))
     # Reads like a results section; every number is a value marker bound to
     # its fact, so the prose can be rewritten without touching a number.
     text = research_draft(facts, limits, snapshot["figures"])
