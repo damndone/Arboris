@@ -82,20 +82,42 @@ def test_row_inspection_publishes_integer_bounds_in_the_wire_schema(tmp_path, mo
     assert schema["properties"]["offset"]["type"] == "integer"
 
 
-def test_released_protocol_keeps_short_view_and_exact_project_rules():
+@pytest.mark.parametrize(("version", "prefix_sha256"), [
+    ("v1.9.1", "f82bec98eb4b77d1b3dd314cd667b34282ed30f257c8d35a8c2e180b4f68b2eb"),
+    ("737d6df7", "0f7beeca30aa8861e02787ab29ab74453a16005f5d54869321ae039f5c1c39e5"),
+])
+def test_released_protocol_keeps_short_view_and_exact_project_rules(version, prefix_sha256):
+    import gzip
     from hashlib import sha256
+    from pathlib import Path
+    from workbench.agent.request_projection import compact_protocol
+
+    evidence = Path(__file__).resolve().parents[1] / "docs/superpowers/evaluations"
+    fixture = evidence / "2026-11-29-v1.9.2-agent-request-historical-protocols.json.gz"
+    with gzip.open(fixture, "rt", encoding="utf-8") as stream:
+        prefix = json.load(stream)[version]
+    assert sha256(prefix.encode()).hexdigest() == prefix_sha256
+    suffix = ("- The currently registered executable operation ids are: model.rerun.\n"
+              "Project rule: 保留审批和估计对象。\n")
+    result = compact_protocol(prefix + suffix)
+    assert result.endswith(suffix) and len(result.encode()) < 10_000
+    index = result.split("Registered workflow step IDs: ", 1)[1].split(".\n", 1)[0]
+    ids = [line.strip()[2:].split(" -> ", 1)[0] for line in prefix.splitlines()
+           if line.startswith("  - ") and " -> " in line]
+    assert index.split(", ") == ids
+    assert "postestimation.discrete_change" not in ids
+    edited = prefix.replace("read-only recovery hint", "human-approved recovery hint", 1) + suffix
+    assert compact_protocol(edited) == edited
+
+
+def test_current_short_protocol_includes_discrete_change():
     from workbench.agent.operations import OperationRegistry
     from workbench.agent.protocol import chain_agent_protocol
     from workbench.agent.request_projection import compact_protocol
 
-    current = chain_agent_protocol(OperationRegistry())
-    legacy = current.replace('paired_columns?, numerical_engine_version?: "v1"|"v2"', 'paired_columns?')
-    prefix = legacy.partition("- The currently registered executable operation ids are: ")[0]
-    assert sha256(prefix.encode()).hexdigest() == "f82bec98eb4b77d1b3dd314cd667b34282ed30f257c8d35a8c2e180b4f68b2eb"
-    custom = "\nRequire the analyst's explicit choice of population."
-    assert compact_protocol(legacy + custom) == compact_protocol(current) + custom
-    edited = legacy.replace("read-only recovery hint", "human-approved recovery hint", 1)
-    assert compact_protocol(edited + custom) == edited + custom
+    current = compact_protocol(chain_agent_protocol(OperationRegistry()))
+    index = current.split("Registered workflow step IDs: ", 1)[1].split(".\n", 1)[0]
+    assert "postestimation.discrete_change" in index.split(", ")
 
 
 def test_run_operation_wire_preserves_the_registered_invocation_forms(tmp_path, monkeypatch):

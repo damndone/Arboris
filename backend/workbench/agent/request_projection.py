@@ -46,12 +46,14 @@ def compact_protocol(content):
         return content
     if content.startswith(detailed):
         return compact + content[len(detailed):]
-    # v1.9.1 published the same workflow rules and step IDs, before two
-    # optional engine selectors were added to the generated field signatures.
-    # Match only the exact released prefix. Custom or unreviewed text stays whole.
+    # These saved built-ins predate the discrete-change step. The v1.9.1
+    # signatures also predate two optional engine selectors. Read each approved
+    # prefix's own step IDs and preserve the complete registry/project suffix.
     prefix, separator, suffix = content.partition("- The currently registered executable operation ids are: ")
-    if (separator and hashlib.sha256(prefix.encode()).hexdigest() ==
-            "f82bec98eb4b77d1b3dd314cd667b34282ed30f257c8d35a8c2e180b4f68b2eb"):
+    if separator and hashlib.sha256(prefix.encode()).hexdigest() in {
+        "f82bec98eb4b77d1b3dd314cd667b34282ed30f257c8d35a8c2e180b4f68b2eb",  # v1.9.1
+        "0f7beeca30aa8861e02787ab29ab74453a16005f5d54869321ae039f5c1c39e5",  # eea03302 / 737d6df7
+    }:
         legacy_ids = [line[4:].partition(" -> ")[0] for line in prefix.splitlines()
                       if line.startswith("  - ") and " -> " in line]
         brief = _CHAIN_GUIDE + "Registered workflow step IDs: " + ", ".join(legacy_ids) + ".\n"
