@@ -1,0 +1,52 @@
+"""The hand-written research draft uses the retained count model's own intervals."""
+import json
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from workbench.http.manual_report_routes import router
+from workbench.orchestrator import run_workflow
+from workbench.projects import create_project
+from workbench.report_view_model import build_regression_table
+
+
+def test_manual_count_ratios_match_the_saved_intervals(tmp_path):
+    root = create_project(tmp_path, "counts").root
+    source = tmp_path / "counts.csv"
+    rows = zip([11, 5, 3, 2, 18, 3, 2, 1, 5, 27] * 6, [0, 1, 1, 0, 0, 1, 1, 0, 1, 0] * 6,
+               [-3, -2, -1, 1, 0, 1, 2, 3, 4, 5] * 6)
+    source.write_text("id,y,z,x\n" + "".join(f"{i},{y},{z},{x}\n" for i, (y,z,x) in enumerate(rows)))
+    fit = run_workflow(root, [source], mode="auto", model_type="poisson", y="y", x=["z","x"],
+                       estimation_engine="v2", covariance="robust")
+    assert fit["status"] == "completed"
+    app = FastAPI()
+    app.include_router(router)
+    api = TestClient(app)
+    route = f"/runs/{fit['run_id']}/manual-reports"
+    params = {"project_root": str(root)}
+    draft = api.get(route + "/draft", params=params).json()
+    fact_ids = [f["id"] for f in draft["facts"]]
+    saved = api.post(route, params=params, json={"id":"mrpt_counts", "title":draft["title"],
+        "source_fingerprint":draft["source_fingerprint"], "text":draft["text"], "fact_ids":fact_ids,
+        "figure_ids":[f["artifact_id"] for f in draft["figures"]]})
+    assert saved.status_code == 200, saved.text
+    out = api.get(route + "/mrpt_counts/export", params={**params, "format":"html"})
+    assert out.status_code == 200
+    article = out.text.split("Registered statistical tests")[0]
+    for text in ("log link", "expected count", "IRR and 95% CI", "0.3159", "0.2355", "0.4237", "1.073", "0.9959", "1.156",
+                 "95% CI", "includes 1", "below 1", "Log-count coefficient"):
+        assert text in article
+    first_table = article.split("<tbody>", 1)[1].split("</tbody>", 1)[0]
+    assert first_table.index("<td>z</td>") < first_table.index("<td>Intercept</td>")
+    model_path = root / "runs" / fit["run_id"] / "model_results/poisson_1.json"
+    packet = json.loads(model_path.read_bytes())
+    for invalid in [{**packet, "irr": {}}, {**packet, "model_type": "logit"},
+                    {**packet, "estimation_engine_versions": {}}]:
+        assert "count_ratios" not in build_regression_table([("poisson_1", invalid)])["models"][0]
+
+    from workbench.report_research import research_draft
+    # Without the matching graph design, ratios must not be assigned to a
+    # one-unit additive change. Keep the evidence-bound coefficient summary.
+    unmatched = [f for f in draft["facts"] if f["source"]["result_ref"] != "graph.json"]
+    generic = research_draft(unmatched, [], [])
+    assert "one-unit increase" not in generic and "IRR and 95% CI" not in generic

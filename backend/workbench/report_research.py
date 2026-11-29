@@ -53,6 +53,22 @@ def _registered_design(graph):
     return next(iter(designs)) if len(designs) == 1 else None
 
 
+def _count_ratio_rows(model, graph, coefficients):
+    design = _registered_design(graph)
+    terms = set(coefficients) - {"Intercept"}
+    if not design or not terms or terms != design[1] or any(_plain_column(term) != term for term in terms):
+        return {}
+    rows = {}
+    for term in coefficients:
+        if term not in terms:
+            continue
+        values = [model.get(f"model/count_ratios/{term}/{field}") for field in ("estimate", "lower", "upper")]
+        if not all(values):
+            return {}
+        rows[term] = values
+    return rows
+
+
 def _linear_associations(model, graph, coefficients):
     if model.get("model/model_type", {}).get("value") not in {"ols", "ols_robust"}:
         return []
@@ -181,6 +197,9 @@ def research_draft(facts, limitations, figures):
                 pairs[int(match[1])][int(pair[1])][pair[2]] = fact
 
     fit_fields = {key: next(iter(heads.values())) for key, heads in graph_heads.items() if len(heads) == 1}
+    count_rows = {node: _count_ratio_rows(model, fit_fields.get(node, {}),
+                  {term: stats for (owner, term), stats in estimates.items() if owner == node})
+                  for node, model in models.items()}
     abstract, change_table, change_owners = _probability_changes(facts)
     for node, model in models.items():
         identity = model.get("model/id", {})
@@ -201,7 +220,20 @@ def research_draft(facts, limitations, figures):
             abstract.append("Coefficients describe the log-odds of the modeled event. The corresponding probability change depends on the starting probability.")
         coefficients = {term: stats for (owner, term), stats in estimates.items() if owner == node}
         findings = _linear_associations(model, fit_fields.get(node, {}), coefficients)
-        if findings:
+        if count_rows[node]:
+            abstract.append("With the log link, each ratio compares expected counts holding other predictors fixed.")
+            for term, (ratio, low, high) in list(count_rows[node].items())[:2]:
+                # The registered ratios are rounded for display. Use their
+                # endpoints conservatively when summarizing uncertainty.
+                uncertainty = ("the interval is below 1" if high["value"] < 1 else
+                               "the interval is above 1" if low["value"] > 1 else
+                               "the interval includes 1 (no change)")
+                p_value = coefficients[term].get("p_value")
+                test = f", p {_marker(p_value)}" if p_value and p_value["value"] is not None else ""
+                abstract.append(f"A one-unit increase in **{term}** corresponds to an expected count multiplier of "
+                                f"{_marker(ratio)} (95% CI {_marker(low)} to {_marker(high)}{test}). "
+                                f"{uncertainty.capitalize()}.")
+        elif findings:
             abstract.extend(findings[:2])
         else:
             rows = [(term, stats) for term, stats in coefficients.items()
@@ -258,14 +290,32 @@ def research_draft(facts, limitations, figures):
             level = model.get("inference/confidence_level")
             if level and level["value"] is not None:
                 lines += [f"Recorded confidence level for {_marker(model.get('model/id'))}: {_marker(level)}.", ""]
-        lines += ["### Estimates", "",
-                  _row(["Model", "Term", "Estimate", "SE", "CI lower", "CI upper", "Test"]),
-                  _row(["---"] * 7)]
-        for (node, term), stats in estimates.items():
-            cells = [_marker(stats.get(key)) for key in ("estimate", "std_error", "ci_lower", "ci_upper")]
+        has_counts = any(count_rows.values())
+        only_counts = has_counts and all(count_rows.values())
+        show_model = not only_counts or len(models) > 1
+        columns = (["Term", "Log-count coefficient", "SE", "95% CI", "p"] if only_counts else
+                   ["Term", "Estimate", "SE", "CI lower", "CI upper", "Test"])
+        if show_model:
+            columns.insert(0, "Model")
+        if has_counts:
+            columns.append("Expected count ratio (IRR and 95% CI)")
+        lines += ["### Estimates", "", _row(columns), _row(["---"] * len(columns))]
+        rows = estimates.items()
+        if only_counts:
+            rows = sorted(rows, key=lambda item: item[0][1] == "Intercept")
+        for (node, term), stats in rows:
+            estimate, error, low, high = [_marker(stats.get(key)) for key in ("estimate", "std_error", "ci_lower", "ci_upper")]
             p_value = _marker(stats.get("p_value"))
-            cells.append("p " + p_value if p_value != "—" else p_value)
-            lines.append(_row([_marker(models[node].get("model/id")), term, *cells]))
+            if only_counts:
+                row = [term, estimate, error, f"{low} to {high}", p_value]
+            else:
+                row = [term, estimate, error, low, high, "p " + p_value if p_value != "—" else p_value]
+            if show_model:
+                row.insert(0, _marker(models[node].get("model/id")))
+            if has_counts:
+                ratio = count_rows[node].get(term)
+                row.append(f"{_marker(ratio[0])} ({_marker(ratio[1])} to {_marker(ratio[2])})" if ratio else "—")
+            lines.append(_row(row))
         lines.append("")
     if tests:
         lines += ["### Registered statistical tests", "",

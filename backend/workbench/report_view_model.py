@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from .artifacts import read_json, read_model_result_without_sample_rows
-from .contracts.model.result_versions import ResultVersions, VERSIONS_KEY
+from .contracts.model.result_versions import POISSON_HC0_POLICY, ResultVersionError, ResultVersions, VERSIONS_KEY
 from .formula_terms import categorical_level, interaction_factors, public_term
 from .narrative.render import render_template
 
@@ -16,6 +16,36 @@ _DEFAULT_SIGNIFICANCE_LEVELS: dict[str, float] = {
     "**": 0.05,
     "*": 0.1,
 }
+
+
+def _count_ratio_view(model):
+    # This fitted policy uses a log link, numeric additive predictors and
+    # two-sided 95% normal intervals. Older packets can lack that provenance.
+    receipt = model.get(VERSIONS_KEY)
+    if (not isinstance(receipt, Mapping) or receipt.get("inference_policy_version") != POISSON_HC0_POLICY
+            or model.get("confidence_level") not in (None, .95, 95)):
+        return {}
+    try:
+        ResultVersions.for_result(receipt, model)
+    except ResultVersionError:
+        return {}
+    ratios, coefficients = model.get("irr"), model.get("coefficients")
+    if not isinstance(ratios, Mapping) or not isinstance(coefficients, Mapping):
+        return {}
+    validated = {}
+    for term, cell in coefficients.items():
+        if term == "Intercept":
+            continue
+        record = ratios.get(term)
+        if not isinstance(record, Mapping) or not isinstance(cell, Mapping):
+            return {}
+        values = [record.get(key) for key in ("irr", "irr_ci_lower", "irr_ci_upper")]
+        if (any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0 for v in values)
+                or not values[1] <= values[0] <= values[2]
+                or any(record.get(key) != cell.get(key) for key in ("irr", "irr_ci_lower", "irr_ci_upper"))):
+            return {}
+        validated[term] = dict(zip(("estimate", "lower", "upper"), values))
+    return validated
 
 
 def build_regression_table(
@@ -64,6 +94,9 @@ def build_regression_table(
                 "by_group": model_result.get("by_group"),
             }
         )
+        count_ratios = _count_ratio_view(model_result)
+        if count_ratios:
+            model_views[-1]["count_ratios"] = count_ratios
         coefficients = model_result.get("coefficients", {})
         if not isinstance(coefficients, Mapping):
             continue
