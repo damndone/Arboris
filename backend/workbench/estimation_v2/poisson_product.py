@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.stats import norm
 
+from ..contracts.model.family import model_family_contract
 from ..contracts.model.inference_kernel import (
     MAX_FULL_VCOV_PARAMS, build_inference_kernel,
 )
@@ -18,9 +19,12 @@ from .linear import _prepare_frame
 from .poisson import _fit_arrays
 
 
+POISSON = model_family_contract("poisson")
+
+
 def resolve_poisson(ctx):
     a = ctx.artifacts
-    if (ctx.requested_model_type != "poisson" or a.get("_covariance") != "unadjusted" or ctx.exposure_col):
+    if (ctx.requested_model_type != POISSON.family or a.get("_covariance") != "unadjusted" or ctx.exposure_col):
         return None
     if any(a.get(key) for key in ("_by_group_request", "_imputation_request", "_frequency_weight",
                                    "_analysis_weight", "_sampling_weight", "_entity_col", "_time_col",
@@ -113,15 +117,15 @@ def fit_poisson(ctx, env):
     se = np.sqrt(np.diag(covariance))
     fitted = NativePoissonFit(CountDesign(y, x.T, names), beta, se, 2 * norm.sf(np.abs(beta / se)),
                               mu, y - mu, ll, 1 - ll / null_ll, deviance)
-    model_id = "poisson_1"
+    model_id = POISSON.expected_artifacts[0]
     kernel = build_inference_kernel(
-        model_id=model_id, model_type="poisson", param_names=names, params=beta, vcov=covariance,
+        model_id=model_id, model_type=POISSON.family, param_names=names, params=beta, vcov=covariance,
         reference_distribution="z", df_resid=fitted.df_resid, df_method="asymptotic",
         loglik=ll, nobs=fitted.nobs, covariance_estimator="nonrobust",
         estimation_sample_fingerprint=_sample_fingerprint(frame.index, rows),
     )
     result = normalize_statsmodels_result(fitted, model_id)
-    result.update(engine="arboris-estimation", model_type="poisson")
+    result.update(engine="arboris-estimation", model_type=POISSON.family)
     effects = marginal_effects(kernel, dict(zip(names, x)), inverse_link="log", variables=names[1:])["effects"]
     result["marginal_effects"] = [
         {"term": e["variable"], "index": e["variable"], "dy/dx": e["estimate"], "Std. Err.": e["std_error"],
