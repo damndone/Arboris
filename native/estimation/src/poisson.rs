@@ -3,8 +3,6 @@ use std::slice;
 
 const FINITE_MAXIMUM_UNCERTIFIED: i32 = 4;
 
-// A full-rank positive-count subdesign excludes every recession direction.
-// If it is rank deficient, refuse conservatively; some such MLEs do exist.
 fn fit(y: &[f64], x: &[f64], k: usize) -> Result<(Vec<f64>, usize), i32> {
     let n = y.len();
     if y.iter()
@@ -14,7 +12,22 @@ fn fit(y: &[f64], x: &[f64], k: usize) -> Result<(Vec<f64>, usize), i32> {
     {
         return Err(INVALID);
     }
-    if y.contains(&0.) {
+    let has_zeros = y.contains(&0.);
+    if has_zeros && k == 2 {
+        // Profiling out the intercept equates the count-weighted predictor
+        // mean to the model mean. A finite slope exists exactly when that
+        // target lies strictly inside the predictor range. Check support
+        // directly so rounding a weighted mean cannot hide an interior point.
+        let predictor = &x[n..];
+        let low = predictor.iter().copied().fold(f64::INFINITY, f64::min);
+        let high = predictor.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let positive = || predictor.iter().zip(y).filter(|(_, count)| **count > 0.);
+        if !positive().any(|(&v, _)| v > low) || !positive().any(|(&v, _)| v < high) {
+            return Err(FINITE_MAXIMUM_UNCERTIFIED);
+        }
+    } else if has_zeros {
+        // For higher dimensions, full positive-count rank is sufficient.
+
         let positive = y.iter().filter(|v| **v > 0.).count();
         if positive < k {
             return Err(FINITE_MAXIMUM_UNCERTIFIED);
