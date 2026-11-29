@@ -136,7 +136,7 @@ def fit_poisson(ctx, env):
         loglik=ll, nobs=fitted.nobs, covariance_estimator=estimator,
         estimation_sample_fingerprint=_sample_fingerprint(frame.index, rows),
     )
-    result = normalize_statsmodels_result(fitted, model_id)
+    result = normalize_statsmodels_result(fitted, model_id, unit_irr=True)
     result.update(engine="arboris-estimation", model_type=POISSON.family)
     if estimator == "HC0":
         result["covariance_estimator"] = estimator
