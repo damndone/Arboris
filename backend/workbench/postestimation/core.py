@@ -47,7 +47,7 @@ def _require_interface(kernel: Mapping[str, Any], interface: str, operation: str
         )
 
 
-def _coefficients(kernel: Mapping[str, Any], names: Sequence[str], operation: str) -> tuple[np.ndarray, np.ndarray]:
+def coefficient_covariance_block(kernel: Mapping[str, Any], names: Sequence[str], operation: str) -> tuple[np.ndarray, np.ndarray]:
     """The estimates and covariance block of the named parameters."""
     _require_interface(kernel, "coef_vcov", operation)
     known = list(kernel["param_names"])
@@ -71,6 +71,9 @@ def _coefficients(kernel: Mapping[str, Any], names: Sequence[str], operation: st
     vcov = np.asarray(kernel["vcov"], dtype=float)
     index = [covered.index(name) for name in names]
     return beta, vcov[np.ix_(index, index)]
+
+
+_coefficients = coefficient_covariance_block
 
 
 def _uses_t(kernel: Mapping[str, Any]) -> bool:
@@ -143,7 +146,7 @@ def wald_test(kernel: Mapping[str, Any], constraints: Sequence[Mapping[str, Any]
             raise PostestimationRefusal("INVALID_SPEC", "a constraint's value must be a finite number")
         parsed.append((_terms(constraint.get("terms"), "a Wald constraint"), float(value)))
     names = list(dict.fromkeys(name for terms, _ in parsed for name in terms))
-    beta, vcov = _coefficients(kernel, names, "a Wald test")
+    beta, vcov = coefficient_covariance_block(kernel, names, "a Wald test")
     restriction = np.array([[terms.get(name, 0.0) for name in names] for terms, _ in parsed])
     target = np.array([value for _, value in parsed])
     q = len(parsed)
@@ -211,7 +214,7 @@ def lincom(
     if isinstance(constant, bool) or not isinstance(constant, (int, float)) or not math.isfinite(constant):
         raise PostestimationRefusal("INVALID_SPEC", "the constant must be a finite number")
     names = list(weights)
-    beta, vcov = _coefficients(kernel, names, "lincom")
+    beta, vcov = coefficient_covariance_block(kernel, names, "lincom")
     vector = np.array([weights[name] for name in names])
     estimate = float(vector @ beta + constant)
     std_error = float(math.sqrt(max(float(vector @ vcov @ vector), 0.0)))
@@ -318,7 +321,7 @@ def nlcom(kernel: Mapping[str, Any], expression: str, *, level: float = 0.95) ->
     parsed = _Expression(expression, list(kernel.get("param_names") or []))
     if not parsed.used:
         raise PostestimationRefusal("INVALID_EXPRESSION", "the expression does not use any parameter")
-    beta, vcov = _coefficients(kernel, parsed.used, "nlcom")
+    beta, vcov = coefficient_covariance_block(kernel, parsed.used, "nlcom")
     point = dict(zip(parsed.used, beta))
     estimate = parsed.evaluate(point)
     if not math.isfinite(estimate):

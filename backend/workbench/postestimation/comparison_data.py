@@ -45,7 +45,7 @@ def assert_completed_kernel(root: Path, kernel: Mapping) -> None:
         raise PostestimationRefusal('MODEL_BINDING_CHANGED', 'the inference kernel changed while resolving its owner')
 
 
-def _executed_sample(root: Path, kernel: Mapping):
+def completed_model_sample(root: Path, kernel: Mapping):
     assert_completed_kernel(root, kernel)
     packet = json.loads(_bound_bytes(root, root / 'model_results' / f"{kernel['model_id']}.json"))
     if packet.get('model_id') != kernel['model_id']:
@@ -73,6 +73,9 @@ def _executed_sample(root: Path, kernel: Mapping):
     return outcome, sample, packet
 
 
+_executed_sample = completed_model_sample
+
+
 def assert_lr_comparable(full_root: Path, full: Mapping, restricted_root: Path, restricted: Mapping) -> None:
     """Prove same response/data and owner-defined likelihood before consuming LR."""
     # Keep the primitive's original family/variance/weight refusal reasons.
@@ -82,8 +85,8 @@ def assert_lr_comparable(full_root: Path, full: Mapping, restricted_root: Path, 
     ):
         return
     try:
-        full_y, full_data, full_packet = _executed_sample(full_root, full)
-        restricted_y, restricted_data, restricted_packet = _executed_sample(restricted_root, restricted)
+        full_y, full_data, full_packet = completed_model_sample(full_root, full)
+        restricted_y, restricted_data, restricted_packet = completed_model_sample(restricted_root, restricted)
     except (OSError, ValueError, KeyError) as exc:
         if isinstance(exc, PostestimationRefusal):
             raise
