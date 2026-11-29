@@ -11,7 +11,15 @@ def possible_reply(text):
             and re.search(r'表示|单位|[=:：]|means|unit', text, re.I) is not None)
 
 
-def prior_check(repository, session_id, ref, *, resume_command=None):
+def one_sentence_request(text):
+    return re.fullmatch(
+        r'(?:请?(?:把|将)?(?:刚才(?:的|同一(?:个)?)?|上面的?|上述|这个|该|同一(?:个)?)结果'
+        r'(?:整理|概括|总结|改写|做|写|改|压缩)成一句(?:话|报告)|'
+        r'(?:please )?(?:summari[sz]e|rephrase|restate) (?:that|the same|this|the previous) result in (?:one|a single) sentence)'
+        r'[。.!！]?', text.strip(), re.I) is not None
+
+
+def prior_check(repository, session_id, ref, *, resume_command=None, allow_verified=False):
     # The first dialogue message is the reply's addressee. A fork, another user
     # message, or an unrelated assistant answer breaks the exchange.
     for _ in range(40):
@@ -24,7 +32,8 @@ def prior_check(repository, session_id, ref, *, resume_command=None):
                 continue
             if entry.payload.get('role') == 'assistant' and entry.payload.get('stop_reason') == 'stop':
                 check = entry.payload.get('completion_check') or {}
-                if check.get('missing') == ['question:requested_probability_change']:
+                if (check.get('missing') == ['question:requested_probability_change'] or
+                        allow_verified and check.get('status') == 'requirements_met' and check.get('user_probability_definition')):
                     return check
             break
         ref = entry.parent_ref
@@ -80,6 +89,22 @@ def apply_dictionary(check, plan, products, evidence, latest):
     if not latest:
         return
     source, entry, repository = latest
+    if one_sentence_request(entry.payload['content']):
+        # The previous assistant receipt selects the original person on this branch.
+        # Reapply their actual disclosure against today's registered plan and result.
+        from .delivery import verified_user_request
+        prior = prior_check(repository, entry.session_id, entry.parent_ref, allow_verified=True)
+        definition = prior.get('user_probability_definition') or {}
+        if (prior.get('status') != 'requirements_met' or
+                any(prior.get(k) != check[k] for k in ('verified_manifest_sha256', 'review_plan_basis_sha256')) or
+                prior.get('criteria_verification', {}).get('plan_id') != plan.plan_id or
+                definition.get('dataset_ref') != plan.completion['source'] or
+                [definition.get('result_ref')] != evidence['results']):
+            return
+        original = verified_user_request(repository, entry.session_id, definition['source'])
+        if not original:
+            return
+        source, entry, repository = original
     if not possible_reply(entry.payload['content']):
         return
     prior = prior_check(repository, entry.session_id, entry.parent_ref)
@@ -127,7 +152,7 @@ def apply_dictionary(check, plan, products, evidence, latest):
                  next_step='Report the verified contrast with the column definitions attributed to this user.')
 
 
-def local_answer(check, language):
+def local_answer(check, language, *, one_sentence=False):
     zh = language == 'zh'
     definition = check.get('user_probability_definition')
     conflict = check.get('probability_dictionary_conflict')
@@ -145,6 +170,15 @@ def local_answer(check, language):
                 '需要按正确增量重新提出计算，并沿用原审批流程。' if zh else
                 'The scale you supplied requires a different increment. A new contrast needs its own proposal and approval.')
     d = definition
+    if one_sentence:
+        variable, outcome = d['columns']['requested_variable'], d['columns']['requested_outcome']
+        if zh:
+            return (f"按你在本会话中补充的数据定义，{variable}{d['direction']} {d['amount']} {d['unit']}时，"
+                    f"“{outcome}”的平均预测概率变化为 {100*d['estimate']:+.3f} 个百分点"
+                    f"（Logit，标准误 {100*d['std_error']:.3f} 个百分点，样本数 {d['nobs']}）。")
+        return (f"Using the definitions you supplied, a {d['direction']} of {d['amount']} {d['unit']} in "
+                f"{variable} changes the mean predicted probability of {outcome} by {100*d['estimate']:+.3f} "
+                f"percentage points (Logit, SE {100*d['std_error']:.3f} percentage points, N = {d['nobs']}).")
     if not zh:
         return (f"| Predictor change | Mean probability change (percentage points) | Standard error (percentage points) | N |\n"
                 f"|---|---:|---:|---:|\n| {d['direction']} {d['amount']} {d['unit']} | "
@@ -161,14 +195,21 @@ def local_answer(check, language):
 
 
 def is_dictionary_turn(core, text):
-    if not core.completion_check or not core.completion_reports_enabled or not possible_reply(text):
+    restatement = one_sentence_request(text) or re.fullmatch(r'(?:继续|接着|continue|resume)[。.!！]?', text.strip(), re.I)
+    if not core.completion_check or not core.completion_reports_enabled or not (restatement or possible_reply(text)):
         return False
     leaf = core.repository.get_metadata(core.session_id).get('leaf_entry_id')
     if not leaf:
         return False
-    prior = prior_check(core.repository, core.session_id, EntryRef(core.session_id, leaf),
+    prior = prior_check(core.repository, core.session_id, EntryRef(core.session_id, leaf), allow_verified=bool(restatement),
                         resume_command=core._active_command_id if getattr(core, '_resume_input', None) else None)
     pending = prior.get('probability_change_clarification') or (prior.get('user_probability_definition') or {}).get('columns')
+    if restatement:
+        if not prior:
+            return False
+        current = core.completion_check()
+        return (current.get('status') == 'requirements_met' and bool(current.get('user_probability_definition'))
+                and all(prior.get(k) == current.get(k) for k in ('verified_manifest_sha256', 'review_plan_basis_sha256')))
     if not pending or not dictionary_fields(text, pending):
         return False
     current = core.completion_check()
@@ -187,7 +228,7 @@ async def answer_dictionary_turn(core, text, tool_context):
         core.repository.append(core.session_id, 'message', {'role': 'user', 'content': text, 'command_id': command})
     check = core.completion_check()
     from .turn_messages import detect_language
-    content = local_answer(check, detect_language(text))
+    content = local_answer(check, detect_language(text), one_sentence=one_sentence_request(text))
     payload = {'role': 'assistant', 'content': content, 'stop_reason': 'stop', 'command_id': command,
                'completion_check': check}
     core.events.emit(core.session_id, 'message_start', {'role': 'assistant', 'request_id': command}, command_id=command)

@@ -256,14 +256,21 @@ def _computed_question_request(result, requirements, products, project_root, ses
 
 def _latest_user_request(project_root, session_id, requirements):
     from pathlib import Path
-    from ..canonical import sha256_canonical
-    from .session import EntryRef, JsonlSessionRepository
+    from .session import JsonlSessionRepository
 
-    question = requirements.get('latest_request') or {}
+    if not session_id:
+        return None
+    repository = JsonlSessionRepository(Path(project_root) / 'workbench', create=False)
+    return verified_user_request(repository, session_id, requirements.get('latest_request') or {})
+
+
+def verified_user_request(repository, session_id, question):
+    from ..canonical import sha256_canonical
+    from .session import EntryRef
+
     if not session_id or question.get('kind') != 'user_message' or question.get('session_id') != session_id:
         return None
     try:
-        repository = JsonlSessionRepository(Path(project_root) / 'workbench', create=False)
         entry = repository.get_entry(EntryRef(session_id, question['entry_id']))
     except (OSError, ValueError, KeyError, TypeError):
         return None
