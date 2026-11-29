@@ -191,6 +191,29 @@ class OrchestrationPermissions:
         return denied
 
 
+    def _ask_plan_refit_recovery(self, chain_id, metadata):
+        """Project the declared workflow member through the normal denial policy."""
+        if not all("v1" in self.operation_registry.versions(op) for op in ("operation.multi_step", "model.rerun")):
+            return None
+        allowed_operations = metadata.get("allowed_operations", None)
+        if "allowed_operations" in metadata and not allowed_operations:
+            return None
+        try:
+            head = self._resolve_chain_head(chain_id, None)
+        except (OSError, ValueError):
+            return None
+        if not head:
+            return None
+        denial = self._operation_policy_denial({
+            "operation_id": "operation.multi_step", "target": {"run_id": head},
+            "changes": {"steps": [{"operation_id": "model.genesis"}]},
+        }, allowed_operations=allowed_operations)
+        recovery = (denial or {}).get("recovery")
+        if recovery and recovery.get("model_nodes"):
+            return recovery
+        return None
+
+
     def _auto_plan_report_recovery(self, operation, *, plan, session_id, plan_source_verified=False):
         """Check a report that would receive credit under the approved analysis plan."""
         if self.execution_mode != "auto" or plan is None or not plan.completion:

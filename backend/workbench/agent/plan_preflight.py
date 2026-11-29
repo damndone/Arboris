@@ -394,10 +394,11 @@ def check_step(root: Path, repository, session_id: str, step: PlanStep, *, regis
             **({"source": source.view()} if source is not None else {})}
 
 
-def check_plan(root, repository, session_id: str, plan: Plan, *, registry=None) -> dict[str, Any]:
+def check_plan(root, repository, session_id: str, plan: Plan, *, registry=None, rules=None) -> dict[str, Any]:
     """Evaluate one version against current policy with a shared source-frame cache."""
     root = Path(root)
-    rules = project_permission_rules(root)
+    if rules is None:
+        rules = project_permission_rules(root)
     cache = {}
     if registry is None and (rules.deny or any(step.proposal_ref is not None for step in plan.steps)):
         registry = OperationRegistry()

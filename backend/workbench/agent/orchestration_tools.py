@@ -585,6 +585,7 @@ class OrchestrationTools:
             if context.session_id != session_id:
                 raise ValueError("tool session is outside the registered chain scope")
             preflight = None
+            denied_steps = []
             try:
                 completion = arguments.get("completion")
                 if completion is not None:
@@ -614,7 +615,7 @@ class OrchestrationTools:
                     arguments = {**arguments, "completion": completion}
                 known_operations = self.known_plan_operations()
                 def revise(previous):
-                    nonlocal preflight
+                    nonlocal preflight, denied_steps
                     effective_completion = completion if completion is not None else previous.completion if previous else None
                     if "steps" not in arguments and previous is not None:
                         # Omitted steps are kept, as an omitted question or criteria are: an update
@@ -689,11 +690,16 @@ class OrchestrationTools:
                     if not plan.question:
                         raise plan_module.PlanError("question is required")
                     has_bound_steps = any(step.proposal_ref is not None for step in plan.steps)
-                    if self.execution_mode == "auto" or has_bound_steps:
+                    ask_rules = self.permission_rules if self.execution_mode == "ask" else None
+                    if self.execution_mode == "auto" or has_bound_steps or (ask_rules and ask_rules.deny):
                         report = check_plan(self.data_operation_project_root or self.repository.root.parent,
-                                            self.repository, session_id, plan, registry=self.operation_registry)
+                                            self.repository, session_id, plan, registry=self.operation_registry,
+                                            rules=ask_rules if not has_bound_steps else None)
                         checks = [(step["step_id"], check) for step in report["steps"] for check in step["checks"]
                                   if check["status"] == "blocked"]
+                        denied_steps = [{"step_id": step_id, "code": check["code"], "operation_id": check["operation_id"],
+                                         "message": check["message"]} for step_id, check in checks
+                                        if check["code"] == PROJECT_OPERATION_DENIED]
                         if self.execution_mode == "auto":
                             if any(check["code"] == WORKFLOW_STEP_OPERATIONS_REQUIRED for _, check in checks):
                                 raise plan_module.PlanError(
@@ -702,17 +708,16 @@ class OrchestrationTools:
                                     "use the operation_ids returned by run_operation with prepare_only. "
                                     "Project rules apply to each step."
                                 )
-                            denied = [check["operation_id"] for _, check in checks
-                                      if check["code"] == PROJECT_OPERATION_DENIED]
-                            if denied:
-                                operations = ", ".join(dict.fromkeys(denied))
+                            if denied_steps:
+                                operations = ", ".join(dict.fromkeys(item["operation_id"] for item in denied_steps))
                                 raise plan_module.PlanError(
                                     f"The current project rules deny the planned operations: {operations}. "
                                     "Revise the plan around an allowed method only if it answers the question."
                                 )
-                        if has_bound_steps:
-                            preflight = {"status": report["status"], "blockers": [
-                                {"step_id": step_id, "message": check["message"]} for step_id, check in checks[:5]]}
+                        if denied_steps or has_bound_steps:
+                            other_blockers = [{"step_id": step_id, "message": check["message"]}
+                                              for step_id, check in checks if check["code"] != PROJECT_OPERATION_DENIED]
+                            preflight = {"status": report["status"], "blockers": denied_steps + other_blockers[:5]}
                     if (previous is not None and previous.approved_version is not None
                             and plan.question != previous.question):
                         from ..analysis_ledger import record_plan_event_once
@@ -737,8 +742,13 @@ class OrchestrationTools:
             needs_person = (self.execution_mode == "auto" and plan.status in {"draft", "needs_approval"}
                             and (preflight is None or preflight["status"] != "blocked"))
             reopened = plan.status == "needs_approval" and plan.approved_version is not None
+            recovery = None
+            if ({item["operation_id"] for item in denied_steps} == {"model.genesis"}
+                    and not plan.completion and not any(step.proposal_ref for step in plan.steps)):
+                recovery = self._ask_plan_refit_recovery(chain_id, context.metadata)
             return {
                 "saved": True,
+                **({"recovery": recovery} if recovery else {}),
                 **({"preflight": preflight} if preflight is not None else {}),
                 "plan": plan_tool_view(plan.to_dict()),
                 "update_hint": "For step updates, send plan.steps; plan.step_state is read-only audit evidence.",
@@ -748,6 +758,9 @@ class OrchestrationTools:
                     "once approved: to record progress, send update_plan without them.")} if reopened else {}),
                 **({"requires_confirmation": True, "awaiting": "plan_approval"} if needs_person else {}),
                 "guidance": (
+                    "Revise the listed steps before proposing them. Project policy denies these operations; "
+                    "person approval cannot override the denial. Choose an allowed method only if it answers the question."
+                    if denied_steps else
                     "The plan contains a blocked parameter or source check. Correct the exact proposal and "
                     "update its binding before requesting plan approval."
                     if preflight and preflight["status"] == "blocked" else
