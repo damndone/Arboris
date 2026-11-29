@@ -13,6 +13,7 @@ from ..egress import authorize_local_artifact_export, export_boundary
 from ..script_export.builder import build_script_plan, script_approval_sources
 from ..script_export.plan import ScriptExportRefusal
 from ..script_export.render import export_script, resolve_exporter
+from ..script_export.replication_readme import replication_readme
 from ..script_export.result_snapshot import ResultSnapshotRef
 from ..postestimation.comparison_data import _bound_bytes
 from ..services.server_run_artifacts import read_server_owned_run_artifacts
@@ -60,6 +61,7 @@ def _prepare(project_root, run_id, target, language, require_native, *, approved
             files[name] = raw
     exported = export_script(built.plan, language, require_native=require_native, result_snapshots=references)
     files[exported.filename] = exported.text.encode()
+    files['README.md'] = replication_readme(built.plan, exported)
     files['plan.json'] = _json(built.plan.to_dict())
     coverage = [{'step_id': item.step_id, 'operation': item.operation, 'status': item.status, 'note': item.note} for item in exported.coverage]
     summary = {'run_id': run_id, 'target': target, 'language': language, 'fully_native': exported.fully_native,
