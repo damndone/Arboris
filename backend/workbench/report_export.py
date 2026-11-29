@@ -363,9 +363,22 @@ def _docx_image_run(
         'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" '
         f'Target="media/{filename}"/>'
     )
+    # Fit the original figure inside the existing six-by-four-inch frame.
+    cx, cy = 5486400, 3657600
+    if asset["extension"] in {"png", "jpg", "jpeg"}:
+        from PIL import Image
+
+        try:
+            with Image.open(io.BytesIO(asset["data"]), formats=["PNG", "JPEG"]) as image:
+                width, height = image.size
+            scale = min(cx / width, cy / height)
+            cx, cy = max(1, round(width * scale)), max(1, round(height * scale))
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+            # Preserve the legacy layout for unreadable registered image headers.
+            pass
     drawing = (
         f"<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">"
-        f"<wp:extent cx=\"5486400\" cy=\"3657600\"/>"
+        f"<wp:extent cx=\"{cx}\" cy=\"{cy}\"/>"
         f"<wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/>"
         f"<wp:docPr id=\"{image_index}\" name=\"Picture {image_index}\"/>"
         f"<wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect=\"1\"/></wp:cNvGraphicFramePr>"
@@ -373,7 +386,7 @@ def _docx_image_run(
         f"<pic:pic><pic:nvPicPr><pic:cNvPr id=\"{image_index}\" name=\"{xml_escape(filename)}\"/>"
         f"<pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"{rid}\"/>"
         f"<a:stretch><a:fillRect/></a:stretch></pic:blipFill>"
-        f"<pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"5486400\" cy=\"3657600\"/></a:xfrm>"
+        f"<pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>"
         f"<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr>"
         f"</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"
     )
