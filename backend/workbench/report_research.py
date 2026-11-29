@@ -136,6 +136,8 @@ def research_draft(facts, limitations, figures):
             abstract.append(f"The {label} model used {count}.")
         elif model.get("model/model_type"):
             abstract.append(f"The fitted model was {_marker(model['model/model_type'])}.")
+        if model.get("model/model_type", {}).get("value") == "logit":
+            abstract.append("Coefficients describe the log-odds of the modeled event. The corresponding probability change depends on the starting probability.")
         coefficients = {term: stats for (owner, term), stats in estimates.items() if owner == node}
         findings = _linear_associations(model, fit_fields.get(node, {}), coefficients)
         if findings:
@@ -178,7 +180,8 @@ def research_draft(facts, limitations, figures):
     # The table below carries the coefficients. Preserve the estimator, sample,
     # fit and registered workflow tests from the shared results narrative.
     summary_facts = [fact for fact in facts if not fact["field"].startswith("coefficient/")]
-    lines += ["## Results", "", draft_text(summary_facts, limitations).strip(), ""]
+    model_sections = re.sub(r"(?m)^(#{2,3}) ", r"#\1 ", draft_text(summary_facts, limitations).strip())
+    lines += ["## Results", "", model_sections, ""]
     if estimates:
         for node, model in models.items():
             level = model.get("inference/confidence_level")

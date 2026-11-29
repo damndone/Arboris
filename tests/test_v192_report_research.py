@@ -202,3 +202,28 @@ def test_cited_fact_ids_read_as_compact_references_in_html_and_word(report_case)
     reader, appendix = texts.split("Supporting material and provenance", 1)
     assert fact_id not in reader and reader.count("[1]") == 2
     assert appendix.count(fact_id) == 1
+
+
+def test_logit_default_reports_use_log_odds_and_nested_results_headings(report_case):
+    from workbench.report_view_model import build_report_view_model, build_regression_table
+    from workbench.reporting import render_html_report
+    from workbench.artifact_index import artifact_index_transaction
+
+    _, _, run, model = report_case
+    model["model_type"] = "logit"
+    path = run.root / "model_results/ols_1.json"
+    with artifact_index_transaction(run.root) as index:
+        index["artifacts"] = [r for r in index["artifacts"] if r["artifact_id"] != "ols_1"]
+    write_json(path, model)
+    register_artifact(run.root, "ols_1", path, "model_result", "econometrics", [])
+    text = draft(report_case)["text"]
+    assert "log-odds" in text.split("## Research",1)[0]
+    assert "## Results\n\n### logit" in text
+
+    summary = {"model_identity":{"model_family":"logit","model_label":"Logistic regression","y_variable":"event"},
+               "coefficients_summary":{"rows":[{"variable":"x","estimate":1.25,"template_key":"coef_continuous_association"}]}}
+    vm = build_report_view_model(summary,run.root,regression_table=build_regression_table([("ols_1",model)]))
+    page = render_html_report(vm,run.root).read_text()
+    assert "log-odds" in page.split('<section id="abstract">',1)[1].split("</section>",1)[0]
+    interpretation = vm["coefficient_interpretations"][0]["text"]
+    assert "log-odds" in interpretation and "average change" not in interpretation

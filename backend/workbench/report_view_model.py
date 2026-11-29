@@ -209,7 +209,12 @@ def build_report_view_model(
         elif tk in ("coef_continuous_association",) and row.get("level"):
             # Has a level → likely categorical, don't use continuous text
             tk = "coef_categorical"
-        if tk:
+        if summary.get("model_identity", {}).get("model_family") == "logit":
+            term = row.get("variable", "")
+            text = f"The fitted coefficient for {term} on the log-odds scale is {_format_estimate(row.get('estimate'))}."
+            if guide == "warn_joint":
+                text += " Interpret this term jointly with its related predictor."
+        elif tk:
             try:
                 text = render_template(tk, {
                     "variable": row.get("display_name", row.get("variable", "")),
