@@ -77,6 +77,7 @@ def missing_change(requirements, contract, evidence, products):
         return None
     finite_changes = [item for item in changes if item['kind'] == 'finite_change']
     variables = {item['variable'] for item in changes if item['kind'] == 'average_derivative'}
+    clarification = None
     source = contract['source']
     for ref in evidence.get('results', []):
         artifact = products.load(ref)
@@ -106,7 +107,17 @@ def missing_change(requirements, contract, evidence, products):
             if primary and any(primary[0].get(key) != value for key, value in model_ref.items()):
                 continue
             if finite_changes and _completed_contrast(products, ref, artifact, origin, result, source, model):
-                finite_changes = [item for item in finite_changes if not _matches_contrast(item, result)]
+                unmatched = []
+                for item in finite_changes:
+                    unknown = _unverified_contrast_fields(item, result)
+                    if unknown == []:
+                        continue
+                    unmatched.append(item)
+                    if (unknown and len(changes) == 1 and len(evidence.get('results', [])) == 1
+                            and type(result.get('nobs')) is int and result['nobs'] > 0):
+                        clarification = {'fields': unknown, 'variable': result['variable'], 'outcome': result['outcome'],
+                                         'requested_variable': item['variable'], 'requested_outcome': item['outcome']}
+                finite_changes = unmatched
             continue
         if (result.get('operation') != 'margins' or result.get('at') != 'average'
                 or result.get('scale') != 'response' or not isinstance(result.get('effects'), list)):
@@ -120,10 +131,10 @@ def missing_change(requirements, contract, evidence, products):
         return ('Bind a source-matched postestimation.discrete_change result for the requested finite probability '
                 f"change ({item['direction']} {item['amount']} {item['unit']}). Verify the outcome, predictor "
                 'and increment in the recorded column units. An average derivative is a local approximation. '
-                'If the conversion is undocumented, report the unknown unit and the conditional estimate.')
+                'If the conversion is undocumented, report the unknown unit and the conditional estimate.'), clarification
     if variables:
         return ('Bind a source-matched average marginal effect on the probability scale for '
-                + ', '.join(sorted(variables)) + '. Inspect postestimation.margins for the existing binary fit.')
+                + ', '.join(sorted(variables)) + '. Inspect postestimation.margins for the existing binary fit.'), None
     return None
 
 def _completed_contrast(products, ref, artifact, origin, result, source, model):
@@ -155,20 +166,58 @@ def _label(label):
     return (match[1].strip(), match[2].strip()) if match else (label.strip(), None)
 
 
-def _matches_contrast(item, result):
+_YUAN = {'元': 1, '千元': 1000, '万元': 10000}
+
+
+def _unverified_contrast_fields(item, result):
+    """Empty means matched, None means incompatible; named fields need human interpretation."""
     variable_name, column_unit = _label(result.get('variable_label'))
     outcome_name, _ = _label(result.get('outcome_label'))
-    if (not item.get('variable') or item['variable'] not in (result.get('variable'), variable_name)
-            or not item.get('outcome') or item['outcome'] not in (result.get('outcome'), outcome_name)):
-        return False
-    delta = Decimal(item['amount'])
-    unit = item['unit']
-    if unit.lower() not in ('unit', 'units') and unit != '单位' and unit != column_unit:
-        # Only explicit denominations of the same currency establish this ratio.
-        yuan = {'元': 1, '千元': 1000, '万元': 10000}
-        if unit not in yuan or column_unit not in yuan:
-            return False
-        delta = delta * yuan[unit] / yuan[column_unit]
+    unknown = []
+    for role, label in (('variable', variable_name), ('outcome', outcome_name)):
+        requested, actual = item.get(role), result.get(role)
+        if not requested or not isinstance(actual, str) or not actual:
+            return None
+        if requested in (actual, label):
+            continue
+        # An explicit field name or conflicting label is a different target.
+        # An untranslated description of an unlabelled identifier requires a dictionary.
+        if (label or not actual.isascii() or not actual.isidentifier()
+                or (requested.isascii() and requested.isidentifier())):
+            return None
+        unknown.append(role)
+
+    amount = Decimal(item['amount'])
     if item['direction'].lower() in ('decrease', '减少', '降低'):
-        delta = -delta
-    return Decimal(str(result['delta'])) == delta
+        amount = -amount
+    delta = Decimal(str(result['delta']))
+    unit = item['unit']
+    if unit.lower() in ('unit', 'units') or unit == '单位' or unit == column_unit:
+        return unknown if amount == delta else None
+    if unit not in _YUAN:
+        return None
+    yuan = amount * _YUAN[unit]
+    if column_unit is None:
+        # Only request clarification if a supported denomination could reconcile
+        # the signed registered increment. Never select that denomination here.
+        if any(yuan == delta * scale for scale in _YUAN.values()):
+            return [*unknown, 'unit']
+        return None
+    return unknown if column_unit in _YUAN and yuan == delta * _YUAN[column_unit] else None
+
+
+def contrast_clarification(details, language):
+    variable, outcome = details['variable'], details['outcome']
+    zh = language == 'zh'
+    questions = []
+    if 'variable' in details['fields']:
+        name = details['requested_variable']
+        questions.append(f'{variable} 是否表示“{name}”' if zh else f'whether {variable} represents “{name}”')
+    if 'unit' in details['fields']:
+        questions.append(f'{variable} 的一个原始单位表示多少元' if zh else f'how many yuan one recorded unit of {variable} represents')
+    if 'outcome' in details['fields']:
+        name = details['requested_outcome']
+        questions.append(f'{outcome} 取 1 是否表示“{name}”' if zh else f'whether {outcome} = 1 represents “{name}”')
+    if zh:
+        return '请确认 ' + '、'.join(questions) + '。'
+    return 'Please confirm ' + ' and '.join(questions) + '.'

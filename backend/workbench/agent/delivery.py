@@ -85,7 +85,13 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
     elif NOT_SERVED in result['missing'] and result.get('outcome_not_served'):
         result['next_step'] = not_served_step(result['outcome_not_served'])
     elif probability_gap:
-        result['next_step'] = probability_gap
+        result['next_step'], clarification = probability_gap
+        if (clarification and result.get('scope') == 'question' and not bound['dropped']
+                and result['missing'] == ['question:requested_probability_change']):
+            from .completion_probability import contrast_clarification
+            result['probability_change_clarification'] = clarification
+            result['next_step'] = ('The verified contrast is in recorded units. Report it conditionally. '
+                                   + contrast_clarification(clarification, 'en'))
     elif result['status'] == 'requirements_met':
         # In the paid fix2 round (iv_weak, Auto) the Agent met every requirement and still
         # would not call the analysis complete, reading not_certified as unfinished.

@@ -912,6 +912,11 @@ def partial_notice(result, language):
     completion tool and the recovery message; ids reach the reader as message sources.
     """
     zh = language == 'zh'
+    if (result['missing'] == ['question:requested_probability_change']
+            and result.get('probability_change_clarification')):
+        from .completion_probability import contrast_clarification
+        intro = '**部分完成，还缺：**' if zh else '**Partially complete, still missing:**'
+        return intro + '\n\n' + contrast_clarification(result['probability_change_clarification'], language)
     missing = list(dict.fromkeys(_missing_label(item, language) for item in result['missing']))
     lines = ['**部分完成，还缺：**' if zh else '**Partially complete, still missing:**']
     lines += ['- ' + item for item in missing[:8]]
