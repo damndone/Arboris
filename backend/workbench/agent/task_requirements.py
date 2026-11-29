@@ -9,6 +9,7 @@ from copy import deepcopy
 import re
 
 from ..canonical import sha256_canonical
+from .completion_probability import requested_change, valid_changes
 from .completion_targets import requested_outcomes, requested_targets, requested_targets_unbound
 from .session import EntryRef
 
@@ -31,7 +32,7 @@ def asks_to_finish(text: str) -> bool:
 
 def _empty():
     return {'version': VERSION, 'status': 'unverified', 'scope': 'question',
-            'estimands': [], 'target_bindings': [], 'sources': [], 'cursor': None,
+            'estimands': [], 'target_bindings': [], 'probability_changes': [], 'sources': [], 'cursor': None,
             'request_chain_sha256': None, 'latest_request': None}
 
 
@@ -48,6 +49,7 @@ def _valid(value):
                     and (target['treatment'] is None or isinstance(target['treatment'], str)
                          and 0 < len(target['treatment']) <= 200)
                     for target in value.get('target_bindings', []))
+            and valid_changes(value.get('probability_changes', []))
             and isinstance(value.get('sources'), list) and len(value['sources']) <= 8
             and (value['status'] != 'verified' or (bool(value['sources'])
                  and isinstance(value.get('request_chain_sha256'), str)
@@ -58,7 +60,7 @@ def _valid(value):
 def signature(value):
     """Cursor-only advances do not create another persisted plan snapshot."""
     return sha256_canonical({k: v for k, v in (value or {}).items()
-                             if k != 'cursor' and (k != 'target_bindings' or v)})
+                             if k != 'cursor' and (k not in {'target_bindings', 'probability_changes'} or v)})
 
 
 def _leaf(repository, session_id):
@@ -86,6 +88,13 @@ class RequirementBinder:
                 value = _empty()
             else:
                 value['target_bindings'] = []
+        if 'probability_changes' not in value:
+            # Rebuild user-message snapshots once from their original branch.
+            # A recorded human edit remains the authority after a restart.
+            if all(isinstance(source, dict) and source.get('kind') == 'user_message' for source in value['sources']):
+                value = _empty()
+            else:
+                value['probability_changes'] = []
         head = _leaf(self.repository, session_id)
         current, pending, visited = head, [], set()
         stop = value.get('cursor')
@@ -112,6 +121,10 @@ class RequirementBinder:
             for target in requested_outcomes(text):
                 if target not in bindings:
                     bindings.append(target)
+            changes = list(value['probability_changes'])
+            change = requested_change(text, unquoted=_QUOTED_TEXT.sub(' ', text))
+            if change and change not in changes:
+                changes.append(change)
             provenance = {'kind': 'user_message', 'session_id': entry.session_id,
                 'entry_id': entry.entry_id, 'sha256': sha256_canonical(text)}
             # A changed question can keep the same scope/estimand vocabulary.
@@ -119,9 +132,11 @@ class RequirementBinder:
             value['request_chain_sha256'] = sha256_canonical([value['request_chain_sha256'], provenance])
             value['latest_request'] = provenance
             if (value['status'] == 'verified' and scope == value['scope']
-                    and estimands == value['estimands'] and bindings == value['target_bindings']):
+                    and estimands == value['estimands'] and bindings == value['target_bindings']
+                    and changes == value['probability_changes']):
                 continue
-            value.update(status='verified', scope=scope, estimands=estimands, target_bindings=bindings)
+            value.update(status='verified', scope=scope, estimands=estimands, target_bindings=bindings,
+                         probability_changes=changes)
             if len(value['sources']) == 8:
                 value['sources'][-1] = provenance
             else:
@@ -135,10 +150,12 @@ def human_revision(repository, session_id, question, *, plan_id, version, change
     """Called exclusively by the human plan-control route, never update_plan."""
     source = {'kind': 'human_plan_edit', 'plan_id': plan_id, 'plan_version': version,
               'sha256': sha256_canonical(changes)}
+    change = requested_change(question, unquoted=_QUOTED_TEXT.sub(' ', question))
     return {'version': VERSION, 'status': 'verified',
             'scope': 'analysis' if FULL_ANALYSIS.search(question) else 'question',
             'estimands': sorted(requested_targets(question)),
             'target_bindings': requested_outcomes(question),
+            'probability_changes': [change] if change else [],
             'sources': [source], 'latest_request': source, 'request_chain_sha256': sha256_canonical(source),
             'cursor': _leaf(repository, session_id)}
 

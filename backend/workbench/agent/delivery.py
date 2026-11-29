@@ -46,7 +46,13 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
     selected_primaries = []
     result = evaluate(project_root, plan.completion if plan else None, evidence, suggest=suggest, options=True,
                       _products=products, _selected_primaries=selected_primaries)
+    probability_gap = None
     if plan is not None:
+        from .completion_probability import missing_change
+        probability_gap = missing_change(plan.task_requirements, plan.completion, evidence, products)
+        if probability_gap:
+            result['status'] = 'partial'
+            result['missing'].append('question:requested_probability_change')
         result = enforce(result, plan.task_requirements)
         if plan.completion and plan.completion.get('scope', 'analysis') == 'analysis' and plan.delivery_request_sha256:
             result['analysis_request_sha256'] = [plan.delivery_request_sha256]
@@ -78,6 +84,8 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
         result['next_step'] = _NO_CONTRACT_STEP
     elif NOT_SERVED in result['missing'] and result.get('outcome_not_served'):
         result['next_step'] = not_served_step(result['outcome_not_served'])
+    elif probability_gap:
+        result['next_step'] = probability_gap
     elif result['status'] == 'requirements_met':
         # In the paid fix2 round (iv_weak, Auto) the Agent met every requirement and still
         # would not call the analysis complete, reading not_certified as unfinished.

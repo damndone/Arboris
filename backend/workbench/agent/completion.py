@@ -709,6 +709,9 @@ def _missing_label(code, language):
         'target:computed_estimand_not_bound': (
             'No result estimates the causal quantity you asked for with its variables.',
             '还没有结果估计出你要求的因果目标量。'),
+        'question:requested_probability_change': (
+            'The probability change you requested has no matching verified result.',
+            '你要求的概率变化尚无相符的已核验结果。'),
         'question:computed_source_bound_result': (
             'This answer is not yet tied to a result computed from this dataset.',
             '这个回答还没有对应到一个从这份数据算出来的结果。'),
