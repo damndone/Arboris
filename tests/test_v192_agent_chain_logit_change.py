@@ -148,3 +148,24 @@ def test_ask_approved_existing_fit_publishes_its_own_comparison(tmp_path, shorth
     valid[(run, comparison)] = (state["workflow_id"], state["plan_fingerprint"], "comparison", digest)
     with pytest.raises(WorkflowExecutionError, match="completed result receipt"):
         collect_report_sources(root, source, [ref], active_dependencies=valid)
+
+
+@pytest.mark.parametrize("variable", [["dose"], {"name": "dose"}])
+def test_existing_logit_rejects_non_string_predictor(variable):
+    args = {"target": {"run_id": "run", "node_ref": "stage:cleaned"},
+            "changes": {"playbook": {"id": "logit_change_report", "model_ref": "model:existing",
+                                     "variable": variable, "delta": 1}}}
+    observations = {"model": {"node_ref": "model:existing", "model_type": "logit", "predictors": ["dose"]},
+                    "source": args["target"]}
+    with pytest.raises(OperationValidationError, match="predictor"):
+        expand_workflow_playbook(args, packet=json.dumps({"context": {"observations": observations}}))
+
+
+@pytest.mark.parametrize("reference", [{}, {"distribution": "z"}, {"distribution": "t", "df": 12}])
+def test_report_projects_only_registered_probability_interval_scalars(reference):
+    from workbench.agent.report_sources import _probability_change_scalars
+
+    registered = {"estimate": .02, "std_error": .01}
+    if reference:
+        registered.update(ci_lower=-.003, ci_upper=.043, level=.95, interval_method="pointwise_delta_wald", **reference)
+    assert _probability_change_scalars({**registered, "rows": [1, 2, 3]}) == registered

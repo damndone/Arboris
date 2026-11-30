@@ -17,6 +17,8 @@ def _existing_logit_report(arguments, playbook, packet):
             or target.get("run_id") != source.get("run_id") or target.get("node_ref") not in (source.get("node_ref"), ref)
             or target.get("artifact_id") not in (None, source.get("artifact_id"))):
         raise OperationValidationError("Select the source-bound fitted Logit. If a fit is needed, request model.rerun separately.")
+    if not isinstance(variable, str):
+        raise OperationValidationError("Select a predictor by its recorded column name.")
     signed = facts.get("probability_change", {}).get(variable, {}).get(model.get("outcome"), {}).get("delta")
     if (variable not in model.get("predictors", ()) or signed is None or type(delta) not in (int, float)
             or not Decimal(str(delta)).is_finite() or Decimal(str(delta)) != Decimal(signed) or delta == 0):

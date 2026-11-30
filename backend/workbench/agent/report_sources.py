@@ -45,6 +45,7 @@ _PROBABILITY_CHANGE_FIELDS = (
     "schema_version", "operation", "model_run_id", "model_id", "model_type", "nobs",
     "outcome", "outcome_label", "outcome_event_label", "variable", "variable_label", "delta", "increment",
     "scale", "estimate", "std_error", "covariance_estimator", "at",
+    "ci_lower", "ci_upper", "level", "interval_method", "distribution", "df",
 )
 
 
