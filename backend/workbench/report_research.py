@@ -186,6 +186,27 @@ def _display_label(change, key):
     return value.strip() if isinstance(value, str) else ""
 
 
+def _has_probability_interval(values):
+    if values.get("interval_method") != "pointwise_delta_wald":
+        return False
+    fields = ("ci_lower", "ci_upper", "level", "estimate", "std_error")
+    lower, upper, level, estimate, se = (values.get(key) for key in fields)
+    if any(type(v) not in (float, int) or not abs(v) <= sys.float_info.max / 100
+           for v in (lower, upper, level, estimate, se)):
+        return False
+    if not (0 < level < 1 and lower <= estimate <= upper and se > 0):
+        return False
+    df = values.get("df")
+    if values.get("distribution") == "t":
+        return type(df) in (float, int) and 0 < df <= sys.float_info.max
+    return values.get("distribution") == "z" and df is None
+
+
+def _interval_text(level, lower, upper, distribution, df):
+    reference = f"t, df {df}" if distribution == "t" else "z"
+    return f"{level}% pointwise delta-Wald CI ({reference}) {lower} to {upper} percentage points"
+
+
 def composed_probability_rows(changes):
     """Present the typed, selected results already admitted by report composition."""
     rows = []
@@ -216,8 +237,14 @@ def composed_probability_rows(changes):
             outcome = f"{event} ({outcome})"
         yuan = _yuan_shift(variable_label, delta)
         shift = yuan if yuan is not None else delta
+        interval = ""
+        if _has_probability_interval(change):
+            displayed = [format_number(100 * change[k]) for k in ("level", "ci_lower", "ci_upper")]
+            df = format_number(change["df"]) if change["distribution"] == "t" else ""
+            interval = _interval_text(*displayed, change["distribution"], df)
         rows.append({
-            "model": change["model_id"], "fit_run": change["model_run_id"], "variable": variable, "outcome": outcome,
+            "interval": interval, "model": change["model_id"], "fit_run": change["model_run_id"],
+            "variable": variable, "outcome": outcome,
             "shift": ("+" if shift > 0 else "") + format_number(shift) + (" yuan" if yuan is not None else " recorded units"),
             "estimate": ("+" if estimate > 0 else "") + format_number(100 * estimate),
             "se": format_number(100 * se), "nobs": nobs,
@@ -253,6 +280,17 @@ def probability_change_display_facts(facts, *, capacity):
         identity = hashlib.sha256((delta["id"] + ":" + label + ":yuan/v1").encode()).hexdigest()
         derived.append({**delta, "id": "f_" + identity, "field": "post_estimation/delta_yuan",
                         "label": "Shift in yuan", "value": yuan})
+    for group in groups:
+        if len(derived) + 3 > capacity:
+            break
+        if not _has_probability_interval({key: fact["value"] for key, fact in group.items()}):
+            continue
+        for key, suffix in (("level", "_percent"), ("ci_lower", "_percentage_points"), ("ci_upper", "_percentage_points")):
+            raw = group[key]
+            identity = hashlib.sha256((raw["id"] + ":" + suffix + "/v1").encode()).hexdigest()
+            derived.append({**raw, "id": "f_" + identity, "field": raw["field"] + suffix,
+                            "label": raw["label"] + (" (%)" if key == "level" else " (percentage points)"),
+                            "value": 100 * raw["value"]})
     return derived
 
 
@@ -285,19 +323,32 @@ def _probability_changes(facts, fit_fields):
                     controls = sorted(design[1] - {term})
                     if len(controls) == 1 and _plain_column(controls[0]) == controls[0]:
                         condition = f"**{controls[0]}** held at its observed value"
-        rows.append(_row([model, outcome, variable, shift, estimate, se, nobs]))
+        interval = ""
+        interval_fields = ("level_percent", "ci_lower_percentage_points", "ci_upper_percentage_points")
+        if all(key in group for key in interval_fields) and _has_probability_interval(
+                {key: fact["value"] for key, fact in group.items()}):
+            interval = _interval_text(*(_marker(group[key]) for key in interval_fields),
+                                      group["distribution"]["value"], _marker(group.get("df")))
+        rows.append([model, outcome, variable, shift, estimate, se, nobs, interval])
         change = group["estimate_percentage_points"]["value"]
         direction = "higher" if change > 0 else "lower" if change < 0 else "unchanged"
+        interval_clause = f"{interval}, " if interval else ""
         abstract.append(f"With a shift of {shift} in {variable} at each observed row and {condition}, "
                         f"the average predicted probability of {outcome} was {direction} "
-                        f"(change {estimate} percentage points, SE {se} percentage points, {nobs} observations). "
+                        f"(change {estimate} percentage points, SE {se} percentage points, "
+                        f"{interval_clause}{nobs} observations). "
                         "This model-based association alone cannot establish a causal effect.")
     if not rows:
         return [], [], owners
-    return abstract, ["### Average probability change", "",
-                      _row(["Model", "Outcome", "Predictor", "Shift", "Change (percentage points)",
-                            "SE (percentage points)", "Observations"]), _row(["---"] * 7), *rows, "",
-                      "Confidence intervals for these changes were not recorded.", ""], owners
+    columns = ["Model", "Outcome", "Predictor", "Shift", "Change (percentage points)",
+               "SE (percentage points)", "Observations"]
+    has_interval = any(row[-1] for row in rows)
+    if has_interval:
+        columns.append("Pointwise confidence interval")
+    table = [_row(row[:-1] + ([row[-1] or "—"] if has_interval else [])) for row in rows]
+    notes = [] if has_interval else ["A pointwise confidence interval is unavailable for these changes.", ""]
+    return abstract, ["### Average probability change", "", _row(columns), _row(["---"] * len(columns)),
+                      *table, "", *notes], owners
 
 
 def research_draft(facts, limitations, figures):

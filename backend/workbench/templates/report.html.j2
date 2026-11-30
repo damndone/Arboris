@@ -47,7 +47,7 @@
       <p>The recorded blockers limit interpretation of the estimates in this report.</p>
       {% elif view_model.probability_change_rows %}
       {% set row = view_model.probability_change_rows[0] %}
-      <p>Across {{ row.nobs }} fitted observations{% if view_model.probability_change_rows|length > 1 %} for {{ row.model }} (Source 1){% endif %}, the average predicted probability of {{ row.outcome }} was {{ row.direction }} after shifting {{ row.variable }} by {{ row.shift }} at each observation and keeping the other predictors at their observed values (change {{ row.estimate }} percentage points, SE {{ row.se }} percentage points).</p>
+      <p>Across {{ row.nobs }} fitted observations{% if view_model.probability_change_rows|length > 1 %} for {{ row.model }} (Source 1){% endif %}, the average predicted probability of {{ row.outcome }} was {{ row.direction }} after shifting {{ row.variable }} by {{ row.shift }} at each observation and keeping the other predictors at their observed values (change {{ row.estimate }} percentage points, SE {{ row.se }} percentage points{% if row.interval %}, {{ row.interval }}{% endif %}).</p>
       <p>This model-based association alone cannot establish a causal effect.</p>
       {% elif view_model.regression_table and view_model.regression_table.models %}
       {% set model = view_model.regression_table.models[0] %}
@@ -74,10 +74,11 @@
     {% if view_model.probability_change_rows %}
     <section id="observed-probability-changes">
       <h2>Average probability change</h2>
+      {% set has_interval = view_model.probability_change_rows|selectattr("interval")|list|length > 0 %}
       <table>
-        <thead><tr><th>Model</th><th>Modeled event</th><th>Predictor</th><th>Shift</th><th>Change (percentage points)</th><th>SE (percentage points)</th><th>Observations</th></tr></thead>
+        <thead><tr><th>Model</th><th>Modeled event</th><th>Predictor</th><th>Shift</th><th>Change (percentage points)</th><th>SE (percentage points)</th><th>Observations</th>{% if has_interval %}<th>Pointwise confidence interval</th>{% endif %}</tr></thead>
         <tbody>{% for row in view_model.probability_change_rows %}
-          <tr data-source-run="{{ row.source_run }}" data-source-artifact="{{ row.artifact }}"><td>{{ row.model }}{% if view_model.probability_change_rows|length > 1 %}<br><small>Source {{ loop.index }}</small>{% endif %}</td><td>{{ row.outcome }}</td><td>{{ row.variable }}</td><td>{{ row.shift }}</td><td>{{ row.estimate }}</td><td>{{ row.se }}</td><td>{{ row.nobs }}</td></tr>
+          <tr data-source-run="{{ row.source_run }}" data-source-artifact="{{ row.artifact }}"><td>{{ row.model }}{% if view_model.probability_change_rows|length > 1 %}<br><small>Source {{ loop.index }}</small>{% endif %}</td><td>{{ row.outcome }}</td><td>{{ row.variable }}</td><td>{{ row.shift }}</td><td>{{ row.estimate }}</td><td>{{ row.se }}</td><td>{{ row.nobs }}</td>{% if has_interval %}<td>{{ row.interval or "—" }}</td>{% endif %}</tr>
         {% endfor %}</tbody>
       </table>
     </section>

@@ -43,6 +43,7 @@ def report_example(directory):
         from workbench.services.manual_reports import _digest
         legacy = {key: draft[key] for key in ("run_id", "facts", "figures", "limitations")}
         legacy["facts"] = [f for f in draft["facts"] if not f["field"].endswith("_percentage_points")]
+        legacy["facts"] = [f for f in legacy["facts"] if f["field"] != "post_estimation/level_percent"]
         old_fingerprint = _digest({"project": str(project.resolve()), **legacy})
         assert old_fingerprint == draft["source_fingerprint"]
         old_request = {"id": "mrpt_legacy", "source_fingerprint": old_fingerprint,
@@ -195,3 +196,44 @@ def test_composed_contrast_table_precedes_collapsed_source_details(tmp_path):
         assert text not in table and text in details.split("</details>")[0]
     generic = render_html_report({"facts": data["facts"]}, tmp_path).read_text()
     assert '<section id="facts">' in generic and '<details id="facts">' not in generic
+
+
+def test_manual_and_composed_contrast_use_only_complete_registered_intervals(tmp_path):
+    from workbench.report_research import probability_change_display_facts, research_draft
+    from workbench.reporting import render_html_report
+    from workbench.services.manual_report_text import render_values
+
+    (tmp_path / "artifacts_index.json").write_text('{"artifacts":[]}')
+    source = {"node_key": "workflow:change", "result_ref": "workflow:contrast",
+              "artifact_ids": ["change"], "run_id": "run"}
+    change = dict(schema_version="workbench.postestimation.result/v1", operation="discrete_change",
+                  model_type="logit", scale="response_probability", at="observed_average",
+                  model_id="logit_1", model_run_id="run", source_run_id="run", source_artifact_id="change",
+                  variable="x", outcome="y", delta=10, estimate=.0494783, std_error=.0178374, nobs=384)
+    interval = dict(ci_lower=.014518, ci_upper=.084439, level=.95,
+                    interval_method="pointwise_delta_wald", distribution="z")
+
+    def sections(**fields):
+        raw = {**change, **fields}
+        facts = [{"id": f"f_{i:010x}", "field": "post_estimation/" + key, "label": key,
+                  "source": source, "value": value} for i, (key, value) in enumerate(raw.items())]
+        facts.extend(probability_change_display_facts(facts, capacity=20))
+        manual = render_values(research_draft(facts, [], []), {f["id"]: f for f in facts})
+        html = render_html_report({"observed_probability_changes": [raw]}, tmp_path).read_text()
+        abstract, table = html.split('<section id="observed-probability-changes">')
+        return (manual.split("## Research question")[0],
+                manual.split("### Average probability change")[1].split("\n\n")[1],
+                abstract, table.split("</table>")[0])
+
+    for section in sections(**interval):
+        assert "95%" in section and "1.452 to 8.444" in section and "pointwise delta-Wald" in section
+    for section in sections(**{**interval, "ci_lower": -.003, "ci_upper": .085,
+                               "distribution": "t", "df": 7, "level": .90}):
+        assert "90%" in section and "-0.3 to 8.5" in section and "t, df 7" in section
+        assert "95%" not in section
+    for fields in ({}, {"ci_lower": None}, {"ci_upper": -0.2}, {"distribution": "t"},
+                   {"interval_method": "unknown"}, {"level": True}, {"df": 10}, {"distribution": None}):
+        data = {**interval, **fields} if fields else {}
+        for section in sections(**data):
+            assert "pointwise delta-Wald" not in section
+            assert "1.784" in section
