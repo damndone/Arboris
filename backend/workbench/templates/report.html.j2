@@ -17,6 +17,11 @@
       .fact-item { margin: 2px 0; }
       table { border-collapse: collapse; width: 100%; }
       th, td { border: 1px solid #ddd; padding: 6px; text-align: left; }
+      @media print {
+        #research-specifications { overflow: visible; }
+        #analysis-history-records::details-content { display: block; content-visibility: visible; }
+        #analysis-history-records tr { break-inside: avoid; }
+      }
       th { background: #f5f5f5; }
       #regression-table caption { text-align: left; font-weight: 600; padding-bottom: .4rem; }
       #regression-table caption, #regression-table th { overflow-wrap: anywhere; }
@@ -266,10 +271,12 @@
     </section>
     {% endif %}
 
+    {% if view_model.causal_caution %}
     <section id="causal-caution">
       <h2>Causal Caution</h2>
       <p>{{ view_model.causal_caution }}</p>
     </section>
+    {% endif %}
 
     {% if view_model.descriptive_stats %}
     <section id="table-1" aria-label="Table 1 descriptive statistics">
@@ -287,9 +294,21 @@
 
     {% if view_model.research_specifications %}
     <section id="research-specifications">
-      <p>Labels describe Workbench's observed order on the same original data. They do not certify external preregistration or scientific validity. Unknown historical evidence stays exploratory / unverified.</p>
+      <h2>Analysis history for these data</h2>
+      <p>This history includes recorded steps on the same source data, including earlier runs when their source can be matched. An entry may belong to a different analysis from the results presented here.</p>
+      <p>Pre-specified steps: {{ view_model.research_specifications.pre_specified|length }}.
+        Exploratory steps: {{ view_model.research_specifications.exploratory|length }}.
+        Unverified classifications: {{ view_model.history_summary.unverified }}.</p>
+      <p>Workbench classifies a step as pre-specified when its records show the criteria were fixed before related results. External preregistration and scientific validity require separate evidence.</p>
+      {% if view_model.history_summary.exceptions %}
+      <ul>{% for (status, title), count in view_model.history_summary.exceptions.items() %}
+        <li>{{ status }} · {{ title }} ({{ count }})</li>
+      {% endfor %}</ul>
+      {% endif %}
+      <details id="analysis-history-records">
+      <summary>Inspect recorded steps and classification evidence</summary>
       {% for key, title in [('pre_specified', 'Pre-specified analyses'), ('exploratory', 'Exploratory analyses')] %}
-      <h2>{{ title }}</h2>
+      <h3>{{ title }}</h3>
       {% if view_model.research_specifications[key] %}
       <table><thead><tr><th>Step / operation</th><th>Status</th><th>Question</th><th>Classification evidence</th><th>Source / execution</th></tr></thead>
       <tbody>{% for row in view_model.research_specifications[key] %}
@@ -297,6 +316,7 @@
       {% endfor %}</tbody></table>
       {% else %}<p>No analyses with this classification are recorded.</p>{% endif %}
       {% endfor %}
+      </details>
     </section>
     {% endif %}
 

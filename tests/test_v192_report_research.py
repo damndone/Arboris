@@ -318,3 +318,35 @@ def test_regression_column_headers_group_models_and_preserve_source_labels(tmp_p
             assert section.count('scope="colgroup"') == 2 and section.count('colspan="4"') == 2
             for label in ("Model 1", "Model 2", "Sensitivity (adjusted)"):
                 assert label in section and label in sources
+
+
+def test_analysis_history_keeps_failures_and_uncertainty_visible_and_ids_in_details(tmp_path):
+    from workbench.reporting import render_html_report
+
+    (tmp_path / "artifacts_index.json").write_text('{"artifacts":[]}')
+    row = {"operation_id": "postestimation.discrete_change", "step_id": "compare-private-step",
+           "record_id": "private-operation-id", "run_id": "private-run-id", "question_id": None,
+           "status": "failed", "verification": "unverified", "reason": "criteria_not_fixed"}
+    pre = {**row, "status": "completed", "verification": "verified",
+           "specification_event_id": "private-event-id", "reason": "fixed_before_related_results"}
+    data = {"research_specifications": {"pre_specified": [pre], "exploratory": [row]},
+            "causal_caution": "A causal effect cannot be established.", "critical_errors": [],
+            "cautions": [{"text": "Sensitivity remains uncertain."}]}
+
+    def sections():
+        doc = render_html_report(data, tmp_path).read_text()
+        assert data["causal_caution"] in doc
+        history = doc.split('<section id="research-specifications">')[1].split("</section>")[0]
+        return history.split('<details id="analysis-history-records">')
+
+    summary, details = sections()
+    for text in ("same source data", "Pre-specified steps: 1", "Exploratory steps: 1",
+                 "Unverified classifications: 1", "Failed", "Finite probability change"):
+        assert text in summary
+    for text in ("compare-private-step", "private-operation-id", "private-run-id", "private-event-id",
+                 "criteria_not_fixed", "Unassigned"):
+        assert text not in summary and text in details
+    data["research_specifications"] = {"pre_specified": [], "exploratory": [{**row, "status": "refused"}]}
+    summary, _ = sections()
+    assert "Pre-specified steps: 0" in summary and "Refused" in summary
+    assert "Unverified classifications: 1" in summary

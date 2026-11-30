@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +10,25 @@ from . import native_io
 from .artifacts import register_artifact, write_text_durable
 
 
+def _history_summary(sections):
+    from .services.operation_presentation import operation_title
+
+    exceptions = Counter()
+    unverified = 0
+    for classification in ("pre_specified", "exploratory"):
+        for row in sections.get(classification, ()):
+            if row.get("verification") not in {"verified", "not_prespecified"}:
+                unverified += 1
+            status = row.get("status") or "unknown"
+            if status != "completed":
+                title = operation_title(row.get("operation_id", "")) or "Analysis step"
+                exceptions[status.capitalize(), title] += 1
+    return {"unverified": unverified, "exceptions": exceptions}
+
+
 def _normalize_to_view_model(data: dict[str, Any]) -> dict[str, Any]:
+    if data.get("research_specifications"):
+        data = {**data, "history_summary": _history_summary(data["research_specifications"])}
     changes = []
     if data.get("observed_probability_changes"):
         from .report_research import composed_probability_rows
@@ -46,6 +65,7 @@ def _normalize_to_view_model(data: dict[str, Any]) -> dict[str, Any]:
         "specification_curve": data.get("specification_curve"),
         "research_review": data.get("research_review"),
         "research_specifications": data.get("research_specifications"),
+        "history_summary": data.get("history_summary"),
         "research_review_rows": data.get("research_review_rows"),
         "statistical_tests": data.get("statistical_tests"),
         "statistical_evidence": data.get("statistical_evidence"),
