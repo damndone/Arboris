@@ -35,6 +35,38 @@ def test_logit_finite_change_r_oracle(fitted, increment, estimate, se):
     assert out["nobs"] == fitted[1]["nobs"]
     if increment == 0:
         assert out["estimate"] == out["std_error"] == 0
+        assert "ci_lower" not in out and "ci_upper" not in out
+    else:
+        # qnorm(.975) with the independent R point estimate and delta SE above.
+        half_width = 1.959963984540054 * se
+        np.testing.assert_allclose([out["ci_lower"], out["ci_upper"]],
+                                   [estimate - half_width, estimate + half_width],
+                                   rtol=0, atol=1e-10)
+        assert out["level"] == 0.95
+        assert out["interval_method"] == "pointwise_delta_wald"
+        assert out["distribution"] == "z" and "df" not in out
+
+
+def test_student_interval_uses_kernel_df():
+    from workbench.estimation_v2.finite_change import _pointwise_interval
+
+    result = _pointwise_interval({"reference_distribution": "t", "df_resid": 4}, -0.1, 0.02)
+    # qt(.975, 4) = 2.77644510519779.
+    np.testing.assert_allclose([result["ci_lower"], result["ci_upper"]],
+                               [-0.1555289021039558, -0.0444710978960442],
+                               rtol=0, atol=1e-10)
+    assert result["distribution"] == "t" and result["df"] == 4
+
+
+@pytest.mark.parametrize("kernel", [
+    {}, {"reference_distribution": "unknown"},
+    *[{"reference_distribution": "t", "df_resid": df}
+      for df in (None, 0, -1, "4", True, 10**400, float("inf"), float("nan"))],
+])
+def test_interval_requires_registered_reference(kernel):
+    from workbench.estimation_v2.finite_change import _pointwise_interval
+
+    assert _pointwise_interval(kernel, -0.1, 0.02) == {}
 
 
 def test_logit_finite_change_refuses_foreign_coefficients(fitted):

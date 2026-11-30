@@ -2,13 +2,14 @@
 import ctypes
 import math
 import re
+import sys
 from numbers import Real
 
 import numpy as np
 
 from ..native_build import NativeBuildError
 from ..postestimation.comparison_data import visit_completed_model_sample
-from ..postestimation.core import PostestimationRefusal, coefficient_covariance_block
+from ..postestimation.core import PostestimationRefusal, _single_inference, coefficient_covariance_block
 from ._native import library
 
 
@@ -41,6 +42,26 @@ def _binary_event_label(frame):
     if levels["0"].strip().casefold() == levels["1"].strip().casefold():
         return None
     return levels["1"]
+
+
+def _pointwise_interval(kernel, estimate, std_error):
+    distribution = kernel.get("reference_distribution")
+    if std_error == 0 or distribution not in ("z", "t"):
+        return {}
+    reference = {"distribution": distribution}
+    if distribution == "t":
+        df = kernel.get("df_resid")
+        if (isinstance(df, bool) or not isinstance(df, (int, float))
+                or not 0 < df <= sys.float_info.max):
+            return {}
+        reference["df"] = df
+
+    inference = _single_inference(kernel, estimate, std_error, level=0.95)
+    lower, upper = inference["ci"]
+    if not math.isfinite(lower) or not math.isfinite(upper):
+        return {}
+    return {**reference, "ci_lower": lower, "ci_upper": upper, "level": inference["level"],
+            "interval_method": "pointwise_delta_wald"}
 
 
 def logit_average_change(run_root, kernel, *, variable, increment):
@@ -121,9 +142,11 @@ def logit_average_change(run_root, kernel, *, variable, increment):
         raise PostestimationRefusal("UNDEFINED_AT_ESTIMATE", "the finite change or its delta-method variance is undefined")
 
     event = {"outcome_event_label": event_label} if event_label and observed_codes == {0, 1} else {}
-    return {**event, "model_id": kernel["model_id"], "model_type": "logit", "nobs": nobs,
+    estimate, std_error = float(means[0]), math.sqrt(variance)
+    interval = _pointwise_interval(kernel, estimate, std_error)
+    return {**event, **interval, "model_id": kernel["model_id"], "model_type": "logit", "nobs": nobs,
             "outcome": outcome, "outcome_label": _unique_column_label(labels, outcome),
             "variable": variable, "variable_label": _unique_column_label(labels, variable),
             "increment": float(increment), "scale": "response_probability",
-            "estimate": float(means[0]), "std_error": math.sqrt(variance),
+            "estimate": estimate, "std_error": std_error,
             "covariance_estimator": kernel["covariance_estimator"]}
