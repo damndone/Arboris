@@ -9,7 +9,7 @@ import numpy as np
 
 from ..native_build import NativeBuildError
 from ..postestimation.comparison_data import visit_completed_model_sample
-from ..postestimation.core import PostestimationRefusal, _single_inference, coefficient_covariance_block
+from ..postestimation.core import PostestimationRefusal, single_inference, coefficient_covariance_block
 from ._native import library
 
 
@@ -56,7 +56,7 @@ def _pointwise_interval(kernel, estimate, std_error):
             return {}
         reference["df"] = df
 
-    inference = _single_inference(kernel, estimate, std_error, level=0.95)
+    inference = single_inference(kernel, estimate, std_error, level=0.95)
     lower, upper = inference["ci"]
     if not math.isfinite(lower) or not math.isfinite(upper):
         return {}
