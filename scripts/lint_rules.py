@@ -7,6 +7,7 @@ catch gets a regression test instead. Run: `.venv/bin/python scripts/lint_rules.
 
 from __future__ import annotations
 
+import argparse
 import ast
 import hashlib
 import json
@@ -679,7 +680,39 @@ def run(root: Path = ROOT) -> list[Violation]:
     return [violation for rule in RULES for violation in rule.check(root)]
 
 
+def unattributed_lane_commits(root: Path, base: str, tip: str) -> list[str]:
+    """Read the actual Git trailers on the commits proposed for fast-forward."""
+    refs = [subprocess.check_output(
+        ["git", "rev-parse", "--verify", "--end-of-options", ref + "^{commit}"],
+        cwd=root, text=True,
+    ).strip() for ref in (base, tip)]
+    subprocess.run(["git", "merge-base", "--is-ancestor", *refs], cwd=root, check=True)
+    records = subprocess.check_output(
+        ["git", "log", "--format=%H%x09%(trailers:key=Co-Authored-By,valueonly,separator=%x20)",
+         "..".join(refs)], cwd=root, text=True,
+    )
+    missing = []
+    for line in records.splitlines():
+        sha, _, trailer = line.partition("\t")
+        if sha and not trailer.strip():
+            missing.append(sha)
+    return missing
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--lane-range", nargs=2, metavar=("BASE", "TIP"),
+                        help="check the handoff co-authorship trailers before a lane fast-forward")
+    args = parser.parse_args()
+    if args.lane_range:
+        try:
+            missing = unattributed_lane_commits(ROOT, *args.lane_range)
+        except subprocess.CalledProcessError:
+            parser.error("BASE and TIP must identify commits that allow a fast-forward")
+        for sha in missing:
+            print(f"{sha}: missing Co-Authored-By trailer")
+        print(f"{len(missing)} incoming commit(s) missing a co-author trailer")
+        sys.exit(bool(missing))
     found = run()
     for violation in found:
         print(violation)

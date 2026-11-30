@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,23 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import lint_rules  # noqa: E402
+
+
+def test_candidate_lint_checks_git_trailers_only_in_the_incoming_range(tmp_path):
+    def git(*args):
+        return subprocess.check_output(["git", "-c", "user.name=Test Author", "-c",
+            "user.email=test@example.invalid", "-c", "commit.gpgsign=false", *args],
+            cwd=tmp_path, text=True).strip()
+
+    git("init", "--quiet")
+    git("commit", "--allow-empty", "-qm", "Baseline without a trailer")
+    base = git("rev-parse", "HEAD")
+    git("commit", "--allow-empty", "-qm", "Subject mentions Co-Authored-By without a trailer")
+    missing = git("rev-parse", "HEAD")
+    git("commit", "--allow-empty", "-qm", "Signed lane work", "-m",
+        "Co-Authored-By: Second Author <second@example.invalid>")
+    assert lint_rules.unattributed_lane_commits(tmp_path, base, "HEAD") == [missing]
+    assert lint_rules.unattributed_lane_commits(tmp_path, missing, "HEAD") == []
 
 
 def test_the_repository_has_no_lint_violations():
