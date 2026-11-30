@@ -76,6 +76,7 @@ class Pressure:
         self.env.update(PYTHONPATH=f"{ROOT}/backend:{ROOT}", LC_ALL="en_US.UTF-8", LANG="en_US.UTF-8",
                         WORKBENCH_LLM_CONFIG_PATH=str(out / "offline-provider.json"),
                         WORKBENCH_AGENT_RECOVERY_DIR=str(out / "agent-recovery"),
+                        WORKBENCH_DOMAIN_MEMORY_ROOT=str(out / "domain-memory"),
                         WORKBENCH_EGRESS_AUDIT_DIR=str(out / "egress-audit"),
                         WORKBENCH_ALLOWED_ORIGINS=UI, VITE_API_PROXY_TARGET=API)
         (out / "offline-provider.json").write_text(

@@ -21,6 +21,7 @@ SELF = Path(__file__).resolve()
 ROOT = SELF.parents[1]
 sys.path.insert(0, str(SELF.parent))
 from agent_eval_v192_ask_pair_plan import BASELINE, DENY, build_plan
+from agent_eval_v192_state import worker_state_dirs
 from agent_eval_v192_sentinel import DEFAULT_SOURCE, replay_position
 
 
@@ -43,7 +44,7 @@ def deny_network(event, args):
 def worker_env(root):
     return {"PATH": os.defpath, "LC_ALL": "en_US.UTF-8", "LANG": "en_US.UTF-8",
             "WORKBENCH_LLM_CONFIG_PATH": str(root / "offline-provider.json"),
-            "WORKBENCH_AGENT_RECOVERY_DIR": str(root / "recovery"), "WORKBENCH_EVAL_RETRY_DELAYS_S": "0"}
+            **worker_state_dirs(root), "WORKBENCH_EVAL_RETRY_DELAYS_S": "0"}
 
 
 def save(path, obj):

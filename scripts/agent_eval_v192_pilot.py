@@ -412,7 +412,8 @@ def verify_worker_scope(root, source, name):
 
 
 def worker(root, name, source):
-    os.environ["WORKBENCH_AGENT_RECOVERY_DIR"] = str(root / "tasks" / name / "recovery")
+    from agent_eval_v192_state import worker_state_dirs
+    os.environ.update(worker_state_dirs(root / "tasks" / name))
     from agent_eval.recorder import provider_tape
     from agent_eval.runner import Policy, run_conversation
     from agent_eval_run import TestClient, _seed, app, create_project

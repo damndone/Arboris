@@ -170,6 +170,8 @@ def conversation(name, run, *, seed, ready=None):
 
 
 def seeded_conversation(task, dataset, spec, run, seed, ready=None):
+    from agent_eval_v192_state import worker_state_dirs
+    os.environ.update(worker_state_dirs(run))
     from agent_eval.runner import Policy, run_conversation
     from agent_eval_run import TestClient, _seed, app, create_project
     # Freeze one real seed/run identity per position. APFS clones preserve its registered bytes across restarts.
@@ -191,7 +193,6 @@ def seeded_conversation(task, dataset, spec, run, seed, ready=None):
     if spec["mode"] == "auto":
         policy = Policy(mode="auto", language=task.language, execution_policy="auto_read_only", max_nudges=2, max_wall_s=1200)
     start = time.monotonic()
-    os.environ["WORKBENCH_AGENT_RECOVERY_DIR"] = str(run / "recovery")
     with TestClient(app, base_url="http://127.0.0.1", raise_server_exceptions=False) as client:
         if ready:
             ready()
