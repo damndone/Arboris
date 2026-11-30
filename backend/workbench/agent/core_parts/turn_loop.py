@@ -107,6 +107,21 @@ class TurnLoopMixin:
                     "name": "workbench_data_prefetch", "content": content,
                     "metadata": {"source_run_id": source["run_id"]},
                 }, key=command_id, stage="first_turn_prefetch")
+        if not append_user and active_phase is None and self._steps_used == 0 and can_read_prefetch:
+            refit = getattr(self, "_probability_prefetch", None)
+            if refit:
+                packet = json.loads(refit[1])
+                facts = packet["context"]["observations"]
+                if facts.get("refit_read_scope") and facts.get("probability_change"):
+                    # The initial packet already contains the profile and dictionary.
+                    # Only the newly bound contrast and fit need to travel again.
+                    packet["context"]["observations"] = {k: facts[k] for k in (
+                        "schema", "content_role", "source", "model", "refit_read_scope", "probability_change")}
+                    self.repository.append_once(self.session_id, "custom_message", {
+                        "message_type": "agent_refit_prefetch", "audience": "model", "name": "workbench_data_prefetch",
+                        "content": json.dumps(packet, ensure_ascii=False, separators=(",", ":"), sort_keys=True),
+                        "metadata": {"source_run_id": facts["source"]["run_id"]},
+                    }, key=command_id, stage="refit_prefetch")
         detail_view = active_phase is None and initial_plan_tool is None and DETAIL_TOOL in available
         build_options = {"chronological_state": True} if detail_view else {}
         context = self.context_builder.build(self.session_id, **build_options)

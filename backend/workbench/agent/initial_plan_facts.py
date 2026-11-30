@@ -440,6 +440,101 @@ def prefetch_message(orchestrator, chain_id: str, session_id: str, question: str
         "Inspect only missing facts. Confirm the requested roles, identification and approval before execution.")
 
 
+def admitted_refit_contrast(orchestrator, chain_id, session_id, *, config):
+    """Rebind a recent confirmed refit to the exact question and source that requested it."""
+    from ..egress import EgressPolicyError, load_policy
+    from .operation_outcome import produced_run
+    from .session import EntryRef
+
+    repo = orchestrator.repository
+    root = getattr(orchestrator.context_provider, "project_root", None)
+    if (root is None or Path(root).resolve() != repo.root.parent.resolve()
+            or orchestrator.execution_mode != "ask" or config is None
+            or orchestrator.operation_denied("operation.multi_step")):
+        return None
+    try:
+        policy = load_policy(root)
+        allowed = policy.allowed_classes(provider_id=config.provider_id, locality=config.data_location)
+        if not {"metadata", "workbench_state"} <= allowed:
+            return None
+        session = repo.get_metadata(session_id)
+        if session.get("role") != "chain" or session.get("chain_id") != chain_id:
+            return None
+        head = orchestrator._resolve_chain_head(chain_id, None)
+        dialogue = [e for e in repo.get_branch(session_id, payload_entry_types=frozenset())
+                    if e.session_id == session_id and e.entry_type in {"custom_message", "message"}]
+        def payload(e):
+            return repo.get_entry(EntryRef(session_id, e.entry_id)).payload
+
+        if dialogue and payload(dialogue[-1]).get("message_type") == "agent_continuation":
+            dialogue.pop()
+        if not dialogue or dialogue[-1].entry_type != "custom_message":
+            return None
+        result = payload(dialogue[-1])
+        if result.get("message_type") != "agent_operation_result" or result.get("name") != "workbench_operation_result":
+            return None
+        receipt = result.get("metadata") or {}
+        if (receipt.get("operation_id") != "model.rerun" or receipt.get("status") != "completed"
+                or not head or head != receipt.get("conversation_head_run_id")):
+            return None
+        record = orchestrator.operation_store.get(receipt["operation_record_id"])
+        owner = produced_run(record.to_dict())
+        if (not owner or owner == head or owner != receipt.get("produced_run_id") or record.status != "completed"
+                or record.actor_type != "user" or record.confirmation.get("status") != "confirmed"
+                or record.proposal_id != receipt.get("proposal_id") or record.operation_id != "model.rerun"
+                or record.agent_session_id != session_id or record.chain_id != chain_id
+                or record.target.get("run_id") != head or record.preconditions.get("active_head_run_id") != head):
+            return None
+        # Inspect only the latest user turn and its registered first packet.
+        # A later user request or focus change invalidates the older research target.
+        seed = None
+        question = None
+        for entry in reversed(dialogue[:-1]):
+            identity = entry.idempotency or {}
+            if entry.entry_type == "custom_message":
+                if identity.get("stage") == "first_turn_prefetch":
+                    if identity.get("key") != record.command_id:
+                        return None
+                    initial = payload(entry)
+                    if initial.get("name") != "workbench_data_prefetch":
+                        return None
+                    seed = json.loads(initial["content"])["context"]["observations"]
+                elif not identity and payload(entry).get("message_type") == "agent_focus":
+                    return None
+            elif identity.get("stage") == "initial_user" or not identity:
+                message = payload(entry)
+                if message.get("role") == "user":
+                    if not record.command_id or message.get("command_id") != record.command_id:
+                        return None
+                    question = message.get("content")
+                    break
+        if (not question or not seed or not seed.get("probability_change")
+                or seed["source"]["run_id"] != head or seed["model"]["node_ref"] != record.target.get("node_ref")):
+            return None
+        # Inspect the child's own registered graph and dictionary. Keep its local
+        # graph root separate from the still-active head of the conversation.
+        nodes = receipt.get("model_nodes")
+        if not isinstance(nodes, dict) or len(nodes) != 1:
+            return None
+        node, stamp = next(iter(nodes.items()))
+        if not isinstance(stamp, dict) or not isinstance(stamp.get("node_hash"), str):
+            return None
+        facts = initial_plan_facts(orchestrator.context_provider, owner_run_id=owner, active_head_run_id=owner,
+            forest_key=stamp["node_hash"] + "::" + node,
+            label_column_allowed=lambda name: not policy.protected_column(name, locality=config.data_location))
+        if not facts or facts["source"]["sha256"] != seed["source"]["sha256"]:
+            return None
+        model = facts.get("model", {})
+        if (model.get("model_type") != "logit" or node != model.get("node_ref")
+                or model["outcome"] != seed["model"]["outcome"] or model["predictors"] != seed["model"]["predictors"]):
+            return None
+        facts["model"] = {k: model[k] for k in ("node_ref", "model_type", "outcome", "predictors")}
+        facts["refit_read_scope"] = {"owner_run_id": owner, "active_head_run_id": head, "op_node_id": node}
+        return question, _facts_message(facts, "Use the confirmed refit and its recorded read scope.")
+    except (KeyError, OSError, ValueError, TypeError, EgressPolicyError):
+        return None
+
+
 def initial_plan_message(orchestrator, chain_id: str, session_id: str, question: str, *, config=None) -> str | None:
     if not _auto_plan_request(question):
         return None

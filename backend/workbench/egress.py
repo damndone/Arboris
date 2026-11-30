@@ -699,6 +699,11 @@ def _withhold_evidence(value: Any, allowed: frozenset[str], withheld: set[str]) 
     protocol = value.get("protocol_version")
     if isinstance(protocol, str) and "observations" in value:
         content_class = EVIDENCE_PROTOCOL_CLASSES.get(protocol, "unclassified")
+        observations = value["observations"]
+        if (protocol == _INITIAL_PLAN_FACTS_PROTOCOL and isinstance(observations, Mapping)
+                and "refit_read_scope" in observations and "workbench_state" not in allowed):
+            # A continued contrast binds metadata to a confirmed operation.
+            content_class = "workbench_state"
         if content_class not in allowed:
             withheld.add(protocol)
             kept = {key: item for key, item in value.items() if key not in {"observations", "metrics"}}
