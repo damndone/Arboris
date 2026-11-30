@@ -92,7 +92,8 @@ def _identity(kernel: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _single_inference(kernel: Mapping[str, Any], estimate: float, std_error: float, level: float) -> dict[str, Any]:
+def single_inference(kernel: Mapping[str, Any], estimate: float, std_error: float, level: float) -> dict[str, Any]:
+    """Compute a scalar Wald test and interval using the fitted kernel's reference distribution."""
     if not 0 < level < 1:
         raise PostestimationRefusal("INVALID_LEVEL", "the confidence level must be between 0 and 1")
     if not math.isfinite(std_error) or std_error <= 0:
@@ -120,6 +121,9 @@ def _single_inference(kernel: Mapping[str, Any], estimate: float, std_error: flo
         "level": level,
         "ci": [float(estimate - critical * std_error), float(estimate + critical * std_error)],
     }
+
+
+_single_inference = single_inference
 
 
 def _terms(terms: Any, operation: str) -> dict[str, float]:
@@ -223,7 +227,7 @@ def lincom(
         **_identity(kernel),
         "terms": weights,
         "constant": float(constant),
-        **_single_inference(kernel, estimate, std_error, level),
+        **single_inference(kernel, estimate, std_error, level),
     }
 
 
@@ -343,7 +347,7 @@ def nlcom(kernel: Mapping[str, Any], expression: str, *, level: float = 0.95) ->
         "operation": "nlcom",
         **_identity(kernel),
         "expression": expression.strip(),
-        **_single_inference(kernel, estimate, std_error, level),
+        **single_inference(kernel, estimate, std_error, level),
         "warnings": [],
     }
     # The delta method is a linearisation. Where one standard error away the
