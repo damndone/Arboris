@@ -18,6 +18,8 @@ def test_incomplete_rectangle_matches_explicit_dummy_projection():
     frame = grunfeld_panel()
     columns = ["invest", "value", "capital"]
     result = project_two_way_frame(frame, columns=columns, entity="firm", time="year")
+    # Base R qr(model.matrix(~ factor(firm) + factor(year), data=frame))$rank.
+    assert (result.n_entities, result.n_periods, result.n_components, result.absorbed_rank) == (5, 5, 1, 9)
     assert all(n > 2 for n in result.sweeps)
     expected = pd.get_dummies(frame[["firm", "year"]].astype(str), dtype=float).to_numpy()
     source = frame[columns].to_numpy()
@@ -50,6 +52,19 @@ def test_absorbed_and_missing_rows_preserve_sample_identity():
     assert list(result.within.index) == [8] * 5
     with pytest.raises(ValueError, match="rank deficient"):
         fit_linear_frame(result.within.assign(z=np.arange(5.)), y="z", regressors=["y"])
+
+
+def test_selected_graph_rank_with_duplicate_singleton_and_excluded_bridge():
+    from workbench.estimation_v2.within import project_two_way_frame
+
+    # Two duplicate observations in component 1, one singleton in component 2.
+    # The last rows would connect the components and add levels if selected.
+    frame = pd.DataFrame({"g": [0, 0, 0, 1, 1, 2, 2, 3], "t": [0, 0, 1, 0, 1, 2, 1, 3],
+                          "y": [1., 2., 3., 8., 5., 4., np.nan, np.nan]})
+    result = project_two_way_frame(frame, columns=["y"], entity="g", time="t")
+    np.testing.assert_array_equal(result.row_positions, np.arange(6))
+    # Base R qr(model.matrix(~ factor(g) + factor(t), data=na.omit(frame)))$rank = 4.
+    assert (result.n_entities, result.n_periods, result.n_components, result.absorbed_rank) == (3, 3, 2, 4)
 
 
 def test_large_common_level_does_not_relax_convergence():

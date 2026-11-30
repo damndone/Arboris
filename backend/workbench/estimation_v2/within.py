@@ -16,6 +16,14 @@ class WithinProjection:
     row_positions: np.ndarray
     sweeps: tuple[int, ...]
     absorbed_columns: tuple[str, ...]
+    n_entities: int
+    n_periods: int
+    n_components: int
+
+    @property
+    def absorbed_rank(self) -> int:
+        """Rank of the two sets of dummies, including their shared intercept."""
+        return self.n_entities + self.n_periods - self.n_components
 
 
 def project_two_way_frame(data, *, columns, entity, time, max_sweeps=2000):
@@ -94,4 +102,8 @@ def project_two_way_frame(data, *, columns, entity, time, max_sweeps=2000):
             raise ArithmeticError(f"uncertain numerical rank after absorbing fixed effects for {columns[j]}")
     result = pd.DataFrame(matrix.T, columns=columns, index=data.index[take], copy=False)
     absorbed = tuple(name for name, flag in zip(columns, flags) if flag == 2)
-    return WithinProjection(result, positions, tuple(map(int, steps)), absorbed)
+    components = ctypes.c_size_t()
+    status = lib.arboris_estimation_two_way_components(n, units, periods, *groups_ptr, ctypes.byref(components))
+    if status:
+        raise ValueError("invalid group codes for fixed-effect rank")
+    return WithinProjection(result, positions, tuple(map(int, steps)), absorbed, units, periods, components.value)

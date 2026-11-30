@@ -140,6 +140,82 @@ fn exact_add(a: f64, b: f64) -> Result<f64, i32> {
     }
 }
 
+// Join two distinct roots by height. Return the root that became a child.
+fn join(a: usize, b: usize, parent: &mut [usize], height: &mut [u8]) -> usize {
+    if height[a] < height[b] {
+        parent[a] = b;
+        a
+    } else {
+        parent[b] = a;
+        if height[a] == height[b] {
+            height[a] += 1;
+        }
+        b
+    }
+}
+
+fn component_root(mut v: usize, parent: &mut [usize]) -> usize {
+    if parent[v] == usize::MAX {
+        parent[v] = v;
+    }
+    while parent[v] != v {
+        parent[v] = parent[parent[v]];
+        v = parent[v];
+    }
+    v
+}
+
+/// Count components of the observed bipartite incidence graph without storing edges.
+/// # Safety
+/// Each dense code buffer holds n readable entries. components owns one writable usize.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_estimation_two_way_components(
+    n: usize,
+    entities: usize,
+    periods: usize,
+    entity: *const usize,
+    time: *const usize,
+    components: *mut usize,
+) -> i32 {
+    let Some(vertices) = entities.checked_add(periods) else {
+        return INVALID;
+    };
+    if entities == 0
+        || periods == 0
+        || entities > n
+        || periods > n
+        || n > isize::MAX as usize / size_of::<usize>()
+        || vertices > isize::MAX as usize / size_of::<usize>()
+        || entity.is_null()
+        || time.is_null()
+        || components.is_null()
+    {
+        return INVALID;
+    }
+    let mut parent = vec![usize::MAX; vertices];
+    let mut height = vec![0; vertices];
+    let mut count = vertices;
+    for (&u, &t) in slice::from_raw_parts(entity, n)
+        .iter()
+        .zip(slice::from_raw_parts(time, n))
+    {
+        if u >= entities || t >= periods {
+            return INVALID;
+        }
+        let a = component_root(u, &mut parent);
+        let b = component_root(entities + t, &mut parent);
+        if a != b {
+            join(a, b, &mut parent, &mut height);
+            count -= 1;
+        }
+    }
+    if parent.contains(&usize::MAX) {
+        return INVALID;
+    }
+    *components = count;
+    0
+}
+
 // offset[v] is the potential of v minus its parent's potential.
 fn locate(mut v: usize, parent: &[usize], offset: &[f64]) -> Result<(usize, f64), i32> {
     let mut delta = 0.;
@@ -199,16 +275,8 @@ pub unsafe extern "C" fn arboris_estimation_within_cycles(
                 *value = diff;
                 nonzero |= diff != 0.;
             } else {
-                if height[a] < height[b] {
-                    parent[a] = b;
-                    offset[a] = diff;
-                } else {
-                    parent[b] = a;
-                    offset[b] = -diff;
-                    if height[a] == height[b] {
-                        height[a] += 1;
-                    }
-                }
+                let child = join(a, b, &mut parent, &mut height);
+                offset[child] = if child == a { diff } else { -diff };
                 *value = 0.;
             }
         }
