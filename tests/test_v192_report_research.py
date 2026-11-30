@@ -290,3 +290,31 @@ def test_logit_main_effects_discriminate_continuous_contrasts_and_interactions(t
     assert all("log-odds" in s for s in explanations())
     rows[-1]["variable"] = "C(Q('region'))[T.West]:C(Q('region'))[T.North]"
     assert all("one-unit increase" not in s for s in explanations())
+
+
+def test_regression_column_headers_group_models_and_preserve_source_labels(tmp_path):
+    from workbench.reporting import render_html_report
+    from workbench.report_view_model import build_regression_table
+
+    run = "20261130_182634_137552_1c73f94e"
+    (tmp_path / "artifacts_index.json").write_text('{"artifacts":[]}')
+    packet = {"model_type": "logit", "model_label": f"primary — logit ({run})",
+              "coefficients": {"x": {"estimate": .1, "std_error": .01, "p_value": .006,
+                                     "ci_lower": .08, "ci_upper": .12}}}
+    models = [(run + ":logit_1", packet)]
+    for count in (1, 2):
+        if count == 2:
+            models.append((run + ":logit_2", {**packet, "model_label": "Sensitivity (adjusted)"}))
+        table = build_regression_table(models)
+        html = render_html_report({"regression_table": table}, tmp_path).read_text()
+        section = html.split('<section id="regression-table"')[1].split("</section>")[0]
+        sources = html.split('<details id="coefficient-sources">')[1].split("</details>")[0]
+        assert run not in section
+        assert section.count("primary — logit") == 1
+        assert "primary — logit" in sources and run + ":logit_1" in sources
+        for caption in ("Estimate", "Std. error", "p-value", "Confidence interval"):
+            assert section.count(">" + caption + "</th>") == count
+        if count == 2:
+            assert section.count('scope="colgroup"') == 2 and section.count('colspan="4"') == 2
+            for label in ("Model 1", "Model 2", "Sensitivity (adjusted)"):
+                assert label in section and label in sources
