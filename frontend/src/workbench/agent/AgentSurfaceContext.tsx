@@ -1,3 +1,4 @@
+import { useDraftActions } from "../../lineage/drafts/DraftActionsContext";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ApiError } from "../../api";
@@ -246,12 +247,19 @@ export function AgentSurfaceProvider({
     && !forest.forest.nodes.find((node) => node.nodeKey === selectedKey)?.runs.includes(activeRunForFocus)
     ? activeRunForFocus
     : null;
+  const drafts = useDraftActions()?.registry;
+  const shellDraftId = runId.startsWith("draft:") ? runId.slice(6) : null;
+  const draftId = selectedNode?.isDraft ? selectedNode.draftId
+    : !selectedKey && drafts?.size === 1 ? shellDraftId : null;
+  const draftEntry = shellDraftId && draftId && !declaredFocus && !searchParams.get("agent_session")
+    ? drafts?.get(draftId) : null;
+  const genesisDraft = draftEntry?.draftHash && !draftEntry.sourceNodeHash ? draftEntry : null;
   const resolvedFocus = useMemo(
     () => resolveFocus(
-      focusFromWorkbench({ projectRoot, declared: declaredFocus, selectedKey, staleSelectionRunId }),
+      genesisDraft ? { kind: "project", id: projectRoot } : focusFromWorkbench({ projectRoot, declared: declaredFocus, selectedKey, staleSelectionRunId }),
       { projectRoot, activeRunId: activeRunForFocus, forest: forest?.forest ?? null },
     ),
-    [activeRunForFocus, declaredFocus, forest, projectRoot, selectedKey, staleSelectionRunId],
+    [activeRunForFocus, declaredFocus, forest, genesisDraft, projectRoot, selectedKey, staleSelectionRunId],
   );
   const scopeRunId = resolvedFocus.runId || runId;
   const scopedForestNodeKey = resolvedFocus.nodeKey;
@@ -261,7 +269,10 @@ export function AgentSurfaceProvider({
   const isGlobalScope = resolvedFocus.role === "main";
   const contextPacket = useMemo<AgentContextPacket>(() => {
     if (isGlobalScope && forest) {
-      return boundedGlobalProjectContext(projectRoot, forest);
+      const packet = boundedGlobalProjectContext(projectRoot, genesisDraft ? { ...forest, activeRunId: null } : forest);
+      if (genesisDraft) return { ...packet, genesis_draft: { draft_id: genesisDraft.draftId, draft_hash: genesisDraft.draftHash },
+        context_fingerprint: `${packet.context_fingerprint}:draft:${genesisDraft.draftId}:${genesisDraft.draftHash}` };
+      return packet;
     }
     if (forest && scopedForestNodeKey) {
       const resolved = resolveNodeOperationContext({
@@ -273,7 +284,7 @@ export function AgentSurfaceProvider({
       if (resolved.ok) return buildAskAIContextPacket(resolved.context);
     }
     return fallbackProjectContext(scopeRunId, selectedKey);
-  }, [forest, isGlobalScope, projectRoot, scopeRunId, scopedForestNodeKey, selectedKey]);
+  }, [forest, genesisDraft, isGlobalScope, projectRoot, scopeRunId, scopedForestNodeKey, selectedKey]);
 
   const contextFingerprint = typeof contextPacket.context_fingerprint === "string"
     && contextPacket.context_fingerprint
@@ -564,7 +575,7 @@ export function AgentSurfaceProvider({
   const linkedNode = linkedTarget && forest?.forest.nodes.find(node =>
     node.opNodeId === linkedTarget.node_ref && node.runs.includes(String(linkedTarget.run_id)),
   );
-  const scopeLabel = linkedSessionId
+  const scopeLabel = genesisDraft ? "Uploaded draft · awaiting first fit" : linkedSessionId
     ? linkedNode ? linkedNode.title : "Linked Agent session"
     : isGlobalScope && resolvedFocus.focus.kind === "project"
     ? `Global Agent · ${forest?.forest.familyRunCount ?? 0} runs · ${forest?.forest.familyCount ?? 0} families`
@@ -789,7 +800,7 @@ export function AgentSurfaceProvider({
           focus: {
             kind: resolvedFocus.focus.kind,
             id: resolvedFocus.focus.id,
-            ...(resolvedFocus.runId ? { run_id: resolvedFocus.runId } : {}),
+            ...(!genesisDraft && resolvedFocus.runId ? { run_id: resolvedFocus.runId } : {}),
             label: scopeLabel,
           },
         });

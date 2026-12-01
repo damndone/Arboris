@@ -1,3 +1,4 @@
+import { DraftActionsProvider } from "../../lineage/drafts/DraftActionsContext";
 import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -950,6 +951,27 @@ describe("AgentSurfaceProvider", () => {
       context_packet: expect.objectContaining({ packet_version: "agent-context/v1" }),
     })));
     await waitFor(() => expect(screen.getByText("已检查 active head。")).toBeInTheDocument());
+  });
+
+  it("sends the preview draft identity with the first question from the empty project", async () => {
+    mocks.workbenchState.selectedKey = null;
+    mocks.forest.current = { forest: {schemaVersion: 4, legacy: false, nodes: [], edges: [], heads: [], familyCount: 0, familyRunCount: 0},
+      activeRunId: "draft:preview", setActiveRunId: vi.fn() };
+    const registry = new Map([["preview", {draftId: "preview", draftHash: "abc", draft: null,
+      validation: null, lifecycleState: "draft" as const, sourceNodeHash: null, sourceOpNodeId: null, modelType: null}]]);
+    render(<MemoryRouter><DraftActionsProvider value={{registry, busy: false, onForkDraft: vi.fn(), onPatch: vi.fn(),
+      onValidate: vi.fn(), onExecute: vi.fn(), onDiscard: vi.fn(), onEnsureLoaded: vi.fn()}}>
+      <AgentSurfaceProvider projectRoot="/proj" runId="draft:preview"><AgentColumnComposer /></AgentSurfaceProvider>
+    </DraftActionsProvider></MemoryRouter>);
+    expect(await screen.findByText("Uploaded draft · awaiting first fit", {exact: false})).toBeVisible();
+    const box = screen.getByRole("textbox");
+    fireEvent.change(box, {target: {value: "Fit my uploaded data"}});
+    fireEvent.submit(box.closest("form")!);
+    await waitFor(() => expect(mocks.createAgentSession).toHaveBeenCalledWith("/proj", expect.objectContaining({
+      role: "main", run_id: undefined, focus: {kind: "project", id: "/proj", label: "Uploaded draft · awaiting first fit"},
+      context_packet: expect.objectContaining({genesis_draft: {draft_id: "preview", draft_hash: "abc"},
+        project_overview: expect.objectContaining({active_head_run_id: null})}),
+    })));
   });
 
   it("creates a project-scoped Main Agent when no graph node is selected", async () => {

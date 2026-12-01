@@ -75,7 +75,7 @@ export const MAX_GLOBAL_PROJECT_RUNS = 200;
 
 export function boundedGlobalProjectContext(
   projectRoot: string,
-  forest: { forest: ForestViewModel; activeRunId: string },
+  forest: { forest: ForestViewModel; activeRunId: string | null },
 ): AgentContextPacket {
   const view = forest.forest;
   const nodes = view.nodes.slice(0, MAX_GLOBAL_PROJECT_NODES).map((node) => ({
