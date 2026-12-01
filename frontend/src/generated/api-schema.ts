@@ -3634,7 +3634,7 @@ export interface components {
         /** AgentProposalConfirmRequest */
         AgentProposalConfirmRequest: {
             /** Active Head Run Id */
-            active_head_run_id: string;
+            active_head_run_id?: string | null;
             /** Confirmed Payload Hash */
             confirmed_payload_hash?: string | null;
             /** Fingerprint */

@@ -51,8 +51,10 @@ Tool-result content classes, including historical persisted tool names. Retired 
 | `inspect_result_summary` | `model_result` |
 | `inspect_statistical_evidence` | `model_result` |
 | `inspect_time_series_summary` | `aggregate` |
+| `inspect_uploaded_draft` | `metadata` |
 | `list_project_datasets` | `metadata` |
 | `plan_analysis` | `workbench_state` |
+| `propose_uploaded_fit` | `workbench_state` |
 | `read_project_conversation` | `workbench_state` |
 | `read_reports` | `model_result` |
 | `request_notebook_inspections` | `aggregate` |
