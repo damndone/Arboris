@@ -55,16 +55,22 @@ def _delta(request, column_unit):
     return None
 
 
-def first_contrast(core, text):
+def first_contrast(core, text, *, after_refit=False):
     """The only input here is the current command and a policy-scoped, registered chain packet."""
-    read = getattr(core, 'probability_prefetch', None)
+    read = getattr(core, 'refit_probability_prefetch' if after_refit else 'probability_prefetch', None)
     if (read is None or core._core_phase is not None or core._steps_used or not text or
             not {'inspect_data_schema', 'inspect_node_context'} <= {tool.get('tool_id') for tool in core.tools}):
         return None
     request = probability_change(text)
     if not request or request['kind'] != 'finite_change' or not request['variable'] or not request['outcome']:
         return None
-    content = read(text)
+    if after_refit:
+        receipt = read()
+        if not receipt or receipt[0] != text:
+            return None
+        content = receipt[1]
+    else:
+        content = read(text)
     if content is None:
         return None
     packet = json.loads(content)
@@ -103,7 +109,11 @@ def first_contrast(core, text):
             packet["guidance"] += (" If you select this fitted Logit and need a report, run_operation "
                                    "operation.multi_step accepts changes.playbook with id logit_change_report, "
                                    "model_ref, variable and signed delta. Both steps appear for confirmation.")
+        elif after_refit:
+            return None
         return {'packet': json.dumps(packet, ensure_ascii=False, sort_keys=True, separators=(',', ':'))}
+    if after_refit:
+        return None
     # Do not expose raw labels or positive-level values in model guidance.
     if not _only_contrast(text, request):
         facts['probability_change_needs'] = [field for field, missing in (

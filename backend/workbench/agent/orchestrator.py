@@ -641,6 +641,9 @@ class WorkbenchOrchestrator(OrchestrationWorkflows, OrchestrationProposals, Orch
             return initial_facts(question)
 
         agent.probability_prefetch = lambda question: initial_facts(question, declared_labels=True) if self.execution_mode == "ask" else None
+        agent.refit_probability_prefetch = lambda: initial_plan_facts.admitted_refit_contrast(
+            self, chain_id, session_id, config=getattr(agent.adapter, "config", None)
+        ) if self.execution_mode == "ask" else None
         agent.first_turn_prefetch = first_turn_prefetch
         if self.execution_mode == "auto":
             agent.initial_plan_context = lambda question: initial_plan_facts.initial_plan_message(
