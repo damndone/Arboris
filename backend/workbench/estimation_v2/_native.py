@@ -44,6 +44,8 @@ def library():
     codes = ctypes.POINTER(size)
     lib.arboris_estimation_two_way_within.argtypes = [size] * 5 + [codes, codes, double, codes, ctypes.POINTER(ctypes.c_uint8)]
     lib.arboris_estimation_two_way_within.restype = ctypes.c_int32
+    lib.arboris_estimation_within_slopes.argtypes = [size] * 3 + [double] * 5
+    lib.arboris_estimation_within_slopes.restype = ctypes.c_int32
     lib.arboris_estimation_two_way_components.argtypes = [size] * 3 + [codes] * 3
     lib.arboris_estimation_two_way_components.restype = ctypes.c_int32
     lib.arboris_estimation_within_cycles.argtypes = [size] * 3 + [codes, codes, double]

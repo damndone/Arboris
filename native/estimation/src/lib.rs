@@ -290,7 +290,53 @@ pub unsafe extern "C" fn arboris_estimation_ols_moments(
         x,
         std::ptr::null(),
         out,
-        Some((scores, bread, leverage)),
+        Some(LinearInference::Scores(scores, bread, leverage)),
+    )
+}
+
+enum LinearInference {
+    Scores(*mut f64, *mut f64, *mut f64),
+    Homoskedastic {
+        residual_df: usize,
+        slope_ranges: *const f64,
+        covariance: *mut f64,
+    },
+}
+
+/// # Safety
+/// Supply aligned, disjoint buffers for within-transformed X (n*k column-major),
+/// y (n), original slope ranges (k), coefficients (k), and slope covariance (k*k).
+#[no_mangle]
+pub unsafe extern "C" fn arboris_estimation_within_slopes(
+    n: usize,
+    k: usize,
+    absorbed_rank: usize,
+    y: *const f64,
+    x: *const f64,
+    slope_ranges: *const f64,
+    out: *mut f64,
+    covariance: *mut f64,
+) -> i32 {
+    if slope_ranges.is_null()
+        || covariance.is_null()
+        || absorbed_rank == 0
+        || k >= n
+        || absorbed_rank >= n - k
+    {
+        return INVALID;
+    }
+    linear(
+        n,
+        k,
+        y,
+        x,
+        std::ptr::null(),
+        out,
+        Some(LinearInference::Homoskedastic {
+            residual_df: n - k - absorbed_rank,
+            slope_ranges,
+            covariance,
+        }),
     )
 }
 
@@ -336,7 +382,7 @@ unsafe fn linear(
     x: *const f64,
     weights: *const f64,
     out: *mut f64,
-    moments: Option<(*mut f64, *mut f64, *mut f64)>,
+    moments: Option<LinearInference>,
 ) -> i32 {
     let Some(nx) = n.checked_mul(k) else {
         return INVALID;
@@ -376,7 +422,7 @@ unsafe fn linear(
         if !beta.iter().all(|v| v.is_finite()) {
             return Err(NUMERICAL_ERROR);
         }
-        if let Some((scores, bread, leverage)) = moments {
+        if let Some(LinearInference::Scores(scores, bread, leverage)) = moments {
             let scores = slice::from_raw_parts_mut(scores, nx);
             let bread = slice::from_raw_parts_mut(bread, k * k);
             let leverage = slice::from_raw_parts_mut(leverage, n);
@@ -394,6 +440,42 @@ unsafe fn linear(
                 .chain(leverage.iter())
                 .all(|v| v.is_finite())
             {
+                return Err(NUMERICAL_ERROR);
+            }
+        }
+        if let Some(LinearInference::Homoskedastic {
+            residual_df,
+            slope_ranges,
+            covariance,
+        }) = moments
+        {
+            // solve() only overwrites the first k transformed responses; the
+            // remaining Q' y coordinates have squared norm equal to the RSS.
+            let residual_norm = rhs[0][k..].iter().fold(0.0_f64, |norm, &v| norm.hypot(v));
+            let sigma = residual_norm / (residual_df as f64).sqrt();
+            let cov = slice::from_raw_parts_mut(covariance, k * k);
+            inverse_bread(&design, &order, &scales, cov);
+            let ranges = slice::from_raw_parts(slope_ranges, k);
+            for (j, &span) in ranges.iter().enumerate() {
+                // 1/sqrt(bread[j,j]) is the norm remaining after projecting
+                // slope j on all other slopes. Compare it with a roundoff
+                // threshold in the original units, before absorption.
+                let noise = span * (f64::EPSILON * n as f64) * (n as f64).sqrt();
+                let diagonal = cov[j * k + j];
+                if diagonal <= 0.0 || !diagonal.is_finite() {
+                    return Err(NUMERICAL_ERROR);
+                }
+                if !noise.is_finite() || diagonal.sqrt() * noise >= 1.0 {
+                    return Err(6);
+                }
+            }
+            for v in cov.iter_mut() {
+                *v = (*v * sigma) * sigma;
+                if !v.is_finite() {
+                    return Err(NUMERICAL_ERROR);
+                }
+            }
+            if residual_norm > 0.0 && (0..k).any(|j| cov[j * k + j] <= 0.0) {
                 return Err(NUMERICAL_ERROR);
             }
         }

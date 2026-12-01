@@ -121,3 +121,51 @@ def test_indeterminate_additive_roundoff_does_not_publish_partial_or_modify_sour
     with pytest.raises(ArithmeticError, match="uncertain numerical rank"):
         project_two_way_frame(frame, columns=["y", "x"], entity="g", time="t")
     pd.testing.assert_frame_equal(frame, before)
+
+
+def test_grunfeld_homoskedastic_slopes_match_dummy_lm():
+    from workbench.estimation_v2.within import fit_two_way_homoskedastic_frame
+
+    fit = fit_two_way_homoskedastic_frame(grunfeld_panel(), y="invest", regressors=["value", "capital"],
+                                          entity="firm", time="year")
+    assert fit.names == ("value", "capital")
+    assert fit.residual_df == 9 and fit.absorbed_rank == 9
+    np.testing.assert_array_equal(fit.row_positions, np.arange(20))
+    np.testing.assert_allclose(fit.coefficients, [.057637094688403369, -.352507337454928016], atol=1e-10, rtol=0)
+    np.testing.assert_allclose(fit.covariance, [[.00064450430012396827, .0011040098832277182],
+                                                [.0011040098832277182, .0893941442628406885]], atol=1e-10, rtol=0)
+    np.testing.assert_allclose(fit.standard_errors, np.sqrt([.00064450430012396827, .0893941442628406885]),
+                               atol=1e-10, rtol=0)
+    np.testing.assert_allclose(fit.confidence_intervals, [[.00020750891956889533, .11506668045723784],
+                                                         [-1.0288663942615983, .32385171935174228]], atol=1e-10, rtol=0)
+
+
+def test_disconnected_homoskedastic_fit_uses_selected_graph_and_rejects_invalid_inference():
+    from workbench.estimation_v2.within import fit_two_way_homoskedastic_frame
+
+    frame = pd.DataFrame({"g": [0, 0, 0, 1, 1, 2, 2, 2], "t": [0, 0, 1, 0, 1, 2, 2, 1],
+                          "x": [1., 4., 2., 3., 8., 1., 3., np.nan], "y": [1, 2, 3, 8, 5, 4, 7, 99]})
+    fit = fit_two_way_homoskedastic_frame(frame, y="y", regressors=["x"], entity="g", time="t")
+    np.testing.assert_array_equal(fit.row_positions, np.arange(7))
+    assert fit.residual_df == 2 and fit.absorbed_rank == 4
+    np.testing.assert_allclose(fit.coefficients, [-.16981132075471686], atol=1e-10, rtol=0)
+    np.testing.assert_allclose(fit.covariance, [[.34171413314346766]], atol=1e-10, rtol=0)
+    np.testing.assert_allclose(fit.confidence_intervals, [[-2.6849837628705773, 2.3453611213611438]],
+                               atol=1e-10, rtol=0)
+    with pytest.raises(ValueError, match="residual degrees of freedom"):
+        fit_two_way_homoskedastic_frame(frame.iloc[[0, 1, 2]], y="y", regressors=["x"], entity="g", time="t")
+    with pytest.raises(ValueError, match="rank deficient"):
+        fit_two_way_homoskedastic_frame(frame.assign(x2=2*frame.x), y="y",
+                                        regressors=["x", "x2"], entity="g", time="t")
+
+
+def test_joint_alias_hidden_by_large_time_effect_cannot_produce_slope_intervals():
+    from workbench.estimation_v2.within import fit_two_way_homoskedastic_frame
+
+    rng = np.random.default_rng(0)
+    frame = pd.DataFrame({"g": rng.integers(0, 8, 50), "t": rng.integers(0, 8, 50),
+                          "x": rng.integers(0, 13, 50), "y": rng.uniform(size=50)})
+    # Exact integer identity on these rows: z - x is wholly a time effect.
+    frame["z"] = frame.x + 2**30 * frame.t
+    with pytest.raises(ValueError, match="rank"):
+        fit_two_way_homoskedastic_frame(frame, y="y", regressors=["x", "z"], entity="g", time="t")
