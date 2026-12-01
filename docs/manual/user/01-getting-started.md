@@ -2,12 +2,17 @@
 
 ## Starting Arboris
 
-Arboris is a backend server and a web interface, both on your own computer.
+Start the local backend and web interface together from the project checkout.
 
 ```bash
-./scripts/run-local-contained.sh        # backend on http://127.0.0.1:8000
-cd frontend && npm run dev               # interface on http://localhost:5173
+.venv/bin/python scripts/run_local_demo.py
 ```
+
+Open the loopback URL printed after **Arboris ready**. The launcher verifies
+both processes and checks the API through the frontend port. Keep the terminal
+open during the demo. Ctrl+C stops both servers. To choose other ports, pass
+`--api-port 8190 --ui-port 5190`. The backend can also run on its own with
+`./scripts/run-local-contained.sh`.
 
 `run-local-contained.sh` starts the backend in the profile that allows
 sandboxed code (`code.execute`) and linear mixed models; the plain
