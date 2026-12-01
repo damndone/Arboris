@@ -251,7 +251,14 @@ class AgentToolActivity(TypedDict):
     seconds: float | None
 
 
+class AgentSavedReport(TypedDict):
+    run_id: str
+    artifact_id: str
+    sha256: str
+
+
 class AgentMessage(TypedDict):
+    saved_report: NotRequired[AgentSavedReport]
     entry_id: str
     #: When the entry was written (UTC, ISO 8601).
     at: str

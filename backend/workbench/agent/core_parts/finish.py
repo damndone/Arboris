@@ -212,6 +212,8 @@ class FinishMixin:
             from ..research_review import continue_after_review
             return await continue_after_review(self, payload, entry, command_id=command_id,
                 context_fingerprint=context_fingerprint, tool_context=tool_context)
+        from ..completion_saved_report import published_report
+        report = published_report(payload)
         content, finish_reason = payload["content"], payload["stop_reason"]
         error = payload.get("error")
         tool_calls = {str(call.get("tool_call_id", "")): call for call in payload.get("tool_calls", [])}
@@ -237,6 +239,7 @@ class FinishMixin:
                 "content": content,
                 "stop_reason": finish_reason,
                 "error": error,
+                **({"saved_report": report} if report else {}),
             },
             command_id=command_id,
         )

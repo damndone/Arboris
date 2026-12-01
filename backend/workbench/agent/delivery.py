@@ -201,6 +201,10 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
         from .completion_dictionary import apply_dictionary
         latest = _latest_user_request(project_root, session_id, plan.task_requirements)
         apply_dictionary(result, plan, products, evidence, latest)
+    if session_id and plan and result.get('scope') == 'question' and result['status'] == 'requirements_met':
+        from .completion_saved_report import question_report
+        if report := question_report(project_root, session_id, plan, evidence, products):
+            result['saved_question_report'] = report
     return result, evidence
 
 

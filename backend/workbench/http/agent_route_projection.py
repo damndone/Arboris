@@ -29,6 +29,7 @@ _CUSTOM_MESSAGE = frozenset({"custom_message"})
 
 
 def _messages(repository: JsonlSessionRepository, session_id: str) -> list[dict[str, Any]]:
+    from ..agent.completion_saved_report import published_report
     result: list[dict[str, Any]] = []
     attachments: list[dict[str, Any]] = []  # shown on the message they came with
     projector = AgentNavigationProjector(repository.root.parent)
@@ -48,6 +49,7 @@ def _messages(repository: JsonlSessionRepository, session_id: str) -> list[dict[
                 entry.session_id, entry.payload.get("command_id"), entry.payload.get("candidate_entry_id")
             ):
                 last_candidate[3]["stop_reason"] = "revised"
+                last_candidate[3].pop("saved_report", None)
             continue
         if entry.entry_type == "tool_intent" and isinstance(entry.payload.get("tool_call"), dict):
             started[str(entry.payload["tool_call"].get("tool_call_id"))] = entry.created_at
@@ -91,6 +93,8 @@ def _messages(repository: JsonlSessionRepository, session_id: str) -> list[dict[
             "stop_reason": entry.payload.get("stop_reason"),
             "error": entry.payload.get("error"),
         }
+        if report := published_report(entry.payload):
+            message["saved_report"] = report
         for call in entry.payload.get("tool_calls") or ():
             if isinstance(call, dict):
                 calls[str(call.get("tool_call_id"))] = call
