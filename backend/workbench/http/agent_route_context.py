@@ -308,6 +308,9 @@ def _refresh_main_context(
     told when); the newest one is last, and says it supersedes the others.
     """
 
+    if "genesis_draft" in packet:
+        from ..agent.genesis_upload import canonical_packet
+        packet = canonical_packet(repository.root.parent, packet)
     serialized, fingerprint = _context_serialized(packet)
     # Compare what the Agent was told, not the packet's declared fingerprint:
     # the panel derives that from family heads only, so a new run inside an

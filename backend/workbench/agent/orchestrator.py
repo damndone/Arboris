@@ -228,7 +228,8 @@ class WorkbenchOrchestrator(OrchestrationWorkflows, OrchestrationProposals, Orch
         fork_id = execution.get("fork_id") or bindings.get("fork_id")
         if not isinstance(child_chain_id, str) or not child_chain_id:
             from .export_operations import EXPORT_OPERATIONS
-            if record.operation_id in _DATA_CHILD_NODE_OPERATIONS or record.operation_id in EXPORT_OPERATIONS:
+            from .genesis_upload import is_bound
+            if is_bound(record) or record.operation_id in _DATA_CHILD_NODE_OPERATIONS or record.operation_id in EXPORT_OPERATIONS:
                 return OperationEffect(
                     outputs=effect.outputs,
                     diff_ref=effect.diff_ref,
@@ -368,13 +369,15 @@ class WorkbenchOrchestrator(OrchestrationWorkflows, OrchestrationProposals, Orch
             record.operation_id,
             record.operation_version,
         )
-        try:
-            current_active_head_run_id = self._resolve_chain_head(
-                record.chain_id,
-                current_active_head_run_id,
-            )
-        except ChainHeadConflict as exc:
-            raise ProposalStaleError(str(exc)) from exc
+        from .genesis_upload import is_bound
+        if not is_bound(record):
+            try:
+                current_active_head_run_id = self._resolve_chain_head(
+                    record.chain_id,
+                    current_active_head_run_id,
+                )
+            except ChainHeadConflict as exc:
+                raise ProposalStaleError(str(exc)) from exc
         if definition.requires_risk_authorization:
             if (risk_authorization_id is None) != (risk_authorization_token is None):
                 raise RiskAuthorizationRequired(

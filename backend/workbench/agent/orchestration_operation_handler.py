@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 from ..data_operations import preview_data_column_cast, preview_data_columns_cast
 from .chains import RerunExecutor
+from .genesis_upload import is_bound as is_uploaded_fit
 from .export_operations import EXPORT_OPERATIONS, execute_export, export_source
 from .execution import ChainExecutionLease, OperationEffect, execution_key
 from .operations import OperationRecord
@@ -75,6 +76,9 @@ class _OrchestratorOperationHandler:
             current_context_fingerprint=self.current_context_fingerprint,
             current_active_head_run_id=self.current_active_head_run_id,
         )
+        if is_uploaded_fit(record):
+            from .genesis_upload import binding
+            self.upload_fit = binding(self.orchestrator.repository, record.agent_session_id, record)
         if self.executor_key in EXPORT_OPERATIONS:
             head = self.orchestrator.chain_store.resolve_active_head(record.chain_id, requested_active_head_run_id=None)
             if head != record.preconditions["active_head_run_id"]:
@@ -115,8 +119,8 @@ class _OrchestratorOperationHandler:
     ) -> ChainExecutionLease:
         lease = ChainExecutionLease(
             self.orchestrator.repository.root,
-            chain_id=record.chain_id,
-            active_head_run_id=str(record.preconditions["active_head_run_id"]),
+            chain_id=(f"upload:{record.preconditions['genesis_draft']['draft_id']}" if is_uploaded_fit(record) else record.chain_id),
+            active_head_run_id=("" if is_uploaded_fit(record) else str(record.preconditions["active_head_run_id"])),
             execution_key=execution_key,
         )
         lease.acquire()
@@ -132,7 +136,7 @@ class _OrchestratorOperationHandler:
         lease.release()
 
     async def prepare(self, record, *, execution_key, failpoint) -> OperationEffect:
-        if self.executor_key in EXPORT_OPERATIONS:
+        if is_uploaded_fit(record) or self.executor_key in EXPORT_OPERATIONS:
             return OperationEffect(status="submitted")
         if self.executor_key == "model.rerun":
             return await self.orchestrator._prepare_rerun_effect(
@@ -184,6 +188,9 @@ class _OrchestratorOperationHandler:
         raise ValueError(f"no executor registered for {self.executor_key}")
 
     async def execute(self, record, *, execution_key, failpoint) -> OperationEffect:
+        if is_uploaded_fit(record):
+            from .genesis_upload import execute_fit
+            return await asyncio.to_thread(execute_fit, Path(self.project_root), record, self.upload_fit, execution_key)
         if self.executor_key in EXPORT_OPERATIONS:
             if record.execution.get("export_result"):
                 return self._export_receipt(record)
@@ -269,6 +276,8 @@ class _OrchestratorOperationHandler:
         return OperationEffect(outputs=result, bindings={"artifact_id": result["artifact_id"]}, verification={"passed": True})
 
     async def reconcile(self, record, *, execution_key, failpoint) -> OperationEffect:
+        if is_uploaded_fit(record):
+            return await self.execute(record, execution_key=execution_key, failpoint=failpoint)
         if self.executor_key in EXPORT_OPERATIONS:
             return self._export_receipt(record)
         if self.executor_key == "model.rerun":

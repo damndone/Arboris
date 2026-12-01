@@ -71,7 +71,7 @@ class AgentProposalConfirmRequest(BaseModel):
 
     revision: int = Field(gt=0)
     fingerprint: str = Field(min_length=1)
-    active_head_run_id: str = Field(min_length=1)
+    active_head_run_id: str | None = Field(default=None, min_length=1)
     confirmed_payload_hash: str | None = Field(default=None, min_length=1)
     # v1.9.1 "don't ask again in this conversation": later proposals of the
     # same permission class run without a card. Never covers the safety floor.

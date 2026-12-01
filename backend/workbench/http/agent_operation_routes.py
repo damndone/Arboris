@@ -49,7 +49,9 @@ def get_agent_operation_projection(
             message="Agent operation projection was not found.",
             details={"record_id": record_id},
         ) from exc
-    if record.agent_session_id != session_id or not session_owns_chain(repository, session_id=session_id, chain_id=record.chain_id):
+    from ..agent.genesis_upload import is_bound
+    main_upload = is_bound(record) and metadata["role"] == "main" and record.chain_id == f"project:{root}"
+    if record.agent_session_id != session_id or (not main_upload and not session_owns_chain(repository, session_id=session_id, chain_id=record.chain_id)):
         raise WorkbenchAPIError(
             status_code=404,
             code="AGENT_NAVIGATION_NOT_FOUND",
@@ -260,18 +262,27 @@ async def confirm_agent_proposal(
         session_id=session_id,
         chain_id=metadata.get("chain_id") if metadata["role"] == "chain" else None,
     )
-    authoritative_active_head_run_id = _authoritative_active_head(
-        root,
-        chain_id=str(proposal.chain_id),
-        requested_active_head_run_id=body.active_head_run_id,
-    )
+    from ..agent.genesis_upload import binding as draft_binding, is_bound as is_draft_fit
     from .notebook_runtime import notebook_service_from_state
     notebook_service = notebook_service_from_state(root, request.app.state)
-    current_context_fingerprint = _current_proposal_context_fingerprint(
-        root,
-        proposal,
-        active_head_run_id=authoritative_active_head_run_id, notebook_service=notebook_service,
-    )
+    if is_draft_fit(proposal):
+        if body.active_head_run_id is not None or body.grant_session:
+            raise WorkbenchAPIError(status_code=409, code="AGENT_GENESIS_SCOPE",
+                                    message="Confirm this selected upload individually without a run head.")
+        try:
+            draft_binding(repository, session_id, proposal)
+        except (ValueError, KeyError, OSError) as exc:
+            raise WorkbenchAPIError(status_code=409, code="AGENT_PROPOSAL_STALE", message=str(exc)) from exc
+        authoritative_active_head_run_id = None
+        current_context_fingerprint = proposal.preconditions["context_fingerprint"]
+    else:
+        if not body.active_head_run_id:
+            raise WorkbenchAPIError(status_code=422, code="AGENT_ACTIVE_HEAD_REQUIRED",
+                                    message="This proposal requires an active run head.")
+        authoritative_active_head_run_id = _authoritative_active_head(
+            root, chain_id=str(proposal.chain_id), requested_active_head_run_id=body.active_head_run_id)
+        current_context_fingerprint = _current_proposal_context_fingerprint(
+            root, proposal, active_head_run_id=authoritative_active_head_run_id, notebook_service=notebook_service)
     orchestrator = WorkbenchOrchestrator(
         repository,
         events,

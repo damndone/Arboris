@@ -318,8 +318,13 @@ async def _run_reserved_agent_turn(
         orchestrator.read_only_runner = lambda proposal, actor=None: _run_read_only_proposal(
             root, orchestrator, proposal, actor
         )
+        allowed_operations = operation_registry.chain_tool_operation_ids()
+        if metadata["role"] == "main":
+            from ..agent.genesis_upload import selection
+            if selection(repository, session_id):
+                allowed_operations = [*allowed_operations, "model.genesis"]
         tool_context = {
-            "allowed_operations": operation_registry.chain_tool_operation_ids(),
+            "allowed_operations": allowed_operations,
             **({"report_intent": report_intent} if report_intent is not None else {})
         }
     else:

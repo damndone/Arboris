@@ -401,7 +401,8 @@ class OrchestrationTools:
 
         if self.repository.get_metadata(session_id)["role"] == "main":
             source_tools = {"list_project_datasets", "inspect_data_schema", "inspect_node_context", "inspect_operation_contract"}
-            context_tools = (*self.context_provider.global_tool_definitions(session_id=session_id),
+            from .genesis_upload import tools_for
+            context_tools = (*tools_for(self, session_id), *self.context_provider.global_tool_definitions(session_id=session_id),
                              *(tool for tool in context_tools if tool.tool_id in source_tools))
 
         async def run_operation(arguments: dict[str, Any], context) -> dict[str, Any]:

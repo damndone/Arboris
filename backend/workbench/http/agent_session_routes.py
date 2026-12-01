@@ -52,6 +52,9 @@ def create_agent_session(
         except WorkbenchAPIError as exc:
             if exc.code != "AGENT_CHAIN_NOT_MANAGED":
                 raise
+    if body.role == "main" and "genesis_draft" in body.context_packet:
+        from ..agent.genesis_upload import canonical_packet
+        body.context_packet = canonical_packet(root, body.context_packet)
     repository.create_session(session_id, chain_id=chain_id, role=body.role)
     if body.role == "chain" and active_head_run_id:
         _ensure_chain_scope(

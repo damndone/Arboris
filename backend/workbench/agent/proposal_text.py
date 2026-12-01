@@ -166,6 +166,9 @@ def proposal_lines(proposal: Mapping[str, Any], labels: Labels | None = None) ->
         return ["Run the proposed code on a copy of the data"]
     if operation_id == "model.genesis":
         model_params = changes.get("model_params")
+        if (proposal.get("preconditions") or {}).get("genesis_draft") and isinstance(model_params, Mapping):
+            return ["Fit the selected uploaded draft: " + str(model_params.get("model_type")),
+                    *(f"{key}: {value}" for key, value in model_params.items() if key != "model_type")]
         if isinstance(model_params, Mapping) and model_params.get("estimation_engine") == "fast":
             return [operation_id + _EXPERIMENTAL_FAST_NOTICE]
     return [operation_id or "operation"]

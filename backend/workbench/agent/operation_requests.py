@@ -86,7 +86,11 @@ def admit(
 ) -> OperationReceipt:
     """Validate scope and the declaration before persisting the original records."""
 
-    if not session_owns_chain(repository, session_id=session_id, chain_id=chain_id):
+    from .genesis_upload import is_bound, selection
+    if is_bound(request):
+        if chain_id != f"project:{repository.root.parent}" or selection(repository, session_id) != request.preconditions["genesis_draft"]:
+            raise ValueError("proposal must match this session's selected project draft")
+    elif not session_owns_chain(repository, session_id=session_id, chain_id=chain_id):
         raise ValueError("proposal session must be a matching chain session")
     definition = operation_registry.require(request.operation_id, request.operation_version)
     validate(request, definition)

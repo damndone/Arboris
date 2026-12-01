@@ -23,7 +23,8 @@ def _session_grants(repository: Any, session_id: str):
 def _session_grant_class(repository, registry, proposal, metadata):
     from ..agent import permissions
 
-    if metadata.get("execution_mode") == "auto":
+    from ..agent.genesis_upload import is_bound
+    if is_bound(proposal) or metadata.get("execution_mode") == "auto":
         return None
     request = permissions.request_for_proposal(repository, registry, proposal)
     cls = request.permission_class
