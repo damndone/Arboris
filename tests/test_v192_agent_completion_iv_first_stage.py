@@ -57,3 +57,23 @@ def test_first_stage_table_binds_the_statistic_to_its_numeric_cell():
         # Isolate the reference-family guard from the general numeric check.
         from workbench.agent.completion_iv_claims import first_stage_conflict
         assert first_stage_conflict(table, saved) is None, table
+
+
+def test_exhausted_publication_uses_the_registered_diagnostic_or_withholds_the_statistic():
+    from workbench.agent.completion_iv_claims import corrected_first_stage
+    saved = messages()
+    source = json.loads(saved[-1]["content"])
+    source["output"]["result_summary"]["iv_diagnostics"] = {
+        "status": "available", "identification": "just", "source": {"model_id": "iv", "run_id": "r"},
+        "weak_instruments": {**source["output"]["result_summary"]["checks"][0]["evidence"],
+                             "first_stage_f": None, "threshold": None, "caution_threshold": None}}
+    saved[-1] = {**saved[-1], "content": json.dumps(source)}
+    comparison = "| Model | OLS | IV |\n|---|---|---|\n| Outcome | wages | wages |"
+    invalid = "## Comparison\n\n" + comparison + "\n\n## Diagnostic\n\n| First-stage F | 30.42 |"
+    output, missing = corrected_first_stage(invalid, saved, "en")
+    assert not missing and comparison in output and "| First-stage F |" not in output
+    assert all(x in output for x in ("Wald χ²(1) = 30.420000", "No first-stage F", "threshold", "exactly identified"))
+    assert not check(output, saved)
+    unavailable, missing = corrected_first_stage(invalid, saved[:-1], "en")
+    assert missing and "could not be verified" in unavailable and "30.42" not in unavailable and comparison in unavailable
+    assert corrected_first_stage(invalid, messages("partial_f", "F(1,300)"), "en") is None

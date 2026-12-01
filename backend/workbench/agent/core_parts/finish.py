@@ -379,6 +379,30 @@ class FinishMixin:
     def _has_step_left(self) -> bool:
         return self._budget.max_steps is None or self._steps_used < self._budget.max_steps
 
+    def _final_numeric_content(self, content, findings, *, evidence, language, from_image, command_id):
+        from ..completion_iv_claims import corrected_first_stage
+
+        if not from_image and self._numeric_repairs_left == 0:
+            replacement = corrected_first_stage(content, evidence, language)
+            if replacement is not None:
+                self.repository.append_once(self.session_id, "custom_message", {
+                    "message_type": "withdrawn_iv_diagnostic", "audience": "audit",
+                    "command_id": command_id, "content": content,
+                    "findings": [finding.to_dict() for finding in findings],
+                }, key=command_id, stage=f"iv_diagnostic:{self._steps_used}")
+                content, unavailable = replacement
+                findings = numeric_grounding.check(content, evidence)
+                if unavailable:
+                    label = "第一阶段诊断未核实" if language == "zh" else "Unverified first-stage diagnostic"
+                    # The visible notice already explains the missing evidence.
+                    marker = numeric_grounding.Finding(label)
+                    if not findings:
+                        return content, (marker,)
+                    findings = (*findings, marker)
+        if findings:
+            content += "\n\n" + numeric_grounding.unverified_note(findings, language, image=from_image)
+        return content, findings
+
     async def _withdraw_draft(
         self,
         content: str,

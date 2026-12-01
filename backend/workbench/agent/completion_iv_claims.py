@@ -1,5 +1,6 @@
 """Check a named first-stage F claim against the selected IV fit's diagnostic."""
 import json
+import math
 import re
 
 
@@ -56,10 +57,10 @@ def _first_stage(messages, target):
         source = diagnostic.get("source") or {}
         if (diagnostic.get("status") == "available" and source.get("run_id") == target[0]
                 and source.get("model_id") == target[1].removeprefix("model:")):
-            return diagnostic.get("weak_instruments")
+            return diagnostic
         for item in summary.get("checks") or ():
             if item.get("check_id") == "iv.first_stage_strength":
-                return item.get("evidence")
+                return {"weak_instruments": item.get("evidence")}
     return None
 
 
@@ -103,23 +104,79 @@ def _table_claim(reply):
     return None
 
 
-def first_stage_conflict(reply, messages):
+def _attribution(reply):
     claim = next((m for m in _CLAIM.finditer(reply)
                   if not _NEGATED.search(reply[max(0, m.start()-20):m.start()])
                   and not re.match(r"\s*(?:的?\s*(?:阈值|门槛|基准)|(?:benchmark|threshold))", reply[m.end():], re.I)), None)
-    attributed = claim[0] if claim else _table_claim(reply)
+    return claim[0] if claim else _table_claim(reply)
+
+
+def _unassessed_wald(diagnostic):
+    return (diagnostic.get("test") == "wald_chi2" and diagnostic.get("first_stage_f") is None
+            and diagnostic.get("strength_certified") is False and diagnostic.get("verdict") == "unassessed"
+            and re.fullmatch(r"chi2\(\d+\)", str(diagnostic.get("reference_distribution")))
+            and type(diagnostic.get("first_stage_statistic")) in (float, int)
+            and math.isfinite(diagnostic["first_stage_statistic"]))
+
+
+def first_stage_conflict(reply, messages):
+    attributed = _attribution(reply)
     if not attributed:
         return None
     target = _scope(messages)
     if not target or not all(isinstance(field, str) and field for field in target):
         return None
-    diagnostic = _first_stage(messages, target)
-    if not diagnostic:
-        return attributed, "Read inspect_result_summary for the selected IV model before attributing an F statistic or strength threshold."
-    if (diagnostic.get("test") == "wald_chi2" and diagnostic.get("first_stage_f") is None
-            and diagnostic.get("strength_certified") is False and diagnostic.get("verdict") == "unassessed"
-            and re.fullmatch(r"chi2\(\d+\)", str(diagnostic.get("reference_distribution")))
-            and type(diagnostic.get("first_stage_statistic")) in (float, int)):
+    diagnostic = (_first_stage(messages, target) or {}).get("weak_instruments") or {}
+    if _unassessed_wald(diagnostic):
         return attributed, (f"Wald {diagnostic['reference_distribution']} = {diagnostic['first_stage_statistic']:.6g}; "
-                          "no first-stage F was reported and instrument strength is not certified.")
-    return None
+                            "no first-stage F was reported and instrument strength is not certified.")
+    reported = diagnostic.get("first_stage_f")
+    if type(reported) in (float, int) and math.isfinite(reported):
+        return None
+    if diagnostic.get("test") == "partial_f" and re.fullmatch(r"F\(.*\)", str(diagnostic.get("reference_distribution")), re.I):
+        return None
+    return attributed, "Read inspect_result_summary for the selected IV model before attributing an F statistic or strength threshold."
+
+
+def corrected_first_stage(reply, messages, language):
+    """Substitute the selected model's diagnostic after the model's correction was exhausted."""
+    if not first_stage_conflict(reply, messages):
+        return None
+    diagnostic = _first_stage(messages, _scope(messages)) or {}
+    weak = diagnostic.get("weak_instruments") or {}
+    zh = language == "zh"
+    verified = bool(_unassessed_wald(weak))
+    if verified:
+        df = re.fullmatch(r"chi2\((\d+)\)", weak["reference_distribution"])[1]
+        statistic = f"Wald χ²({df}) = {weak['first_stage_statistic']:.6f}"
+        facts = ([f"第一阶段联合检验为 {statistic}。", "模型未报告第一阶段 F。"]
+                 if zh else [f"The first-stage joint test gives {statistic}. ", "No first-stage F was reported. "])
+        if "threshold" in weak and weak["threshold"] is None and "caution_threshold" in weak and weak["caution_threshold"] is None:
+            facts.append("未登记适用的强度阈值。" if zh else "No applicable strength threshold was registered. ")
+        facts.append("工具强度未认证。" if zh else "Instrument strength is uncertified. ")
+        if diagnostic.get("identification") == "just":
+            facts.append("模型恰好识别。" if zh else "The model is exactly identified.")
+            if (diagnostic.get("overidentification") or {}).get("applicable") is False:
+                facts.append("超识别检验不适用。" if zh else " The overidentification test is inapplicable.")
+        notice = "".join(facts).strip()
+    else:
+        notice = "第一阶段诊断缺少可核实的所选模型回执。" if zh else "The first-stage diagnostic could not be verified for the selected model."
+
+    # A column heading can label values several lines later, and a conclusion
+    # can depend on a rejected value in the preceding paragraph.
+    retained = []
+    inserted = False
+    for section in re.split(r"(?m)(?=^#{1,6}\s)", reply):
+        if not section.strip():
+            continue
+        if _attribution(section):
+            for block in re.split(r"\n\s*\n", section):
+                if (re.search(r"\bOLS\b", block, re.I) and re.search(r"\b(?:IV|2SLS)\b", block, re.I)
+                        and not re.search(_STAGE, block, re.I) and not _attribution(block)):
+                    retained.append(block.strip())
+            if not inserted:
+                retained.append(notice)
+                inserted = True
+        elif verified or not re.search(_STAGE, section, re.I):
+            retained.append(section.strip())
+    return ("\n\n".join(retained) if inserted else notice), not verified
