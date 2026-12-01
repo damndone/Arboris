@@ -572,14 +572,18 @@ class OrchestrationTools:
             if server_report and (pending := plan_binding.pending_report(self.repository, session_id, arguments)):
                 return {"requires_confirmation": True, "proposal": pending.to_dict(),
                         "confirmation_reason": "This report already awaits your confirmation."}
+            if previous := self.prior_fit_result(request, session_id, operation_chain):
+                return previous
             receipt = self.admit_operation_request(
                 request,
                 chain_id=operation_chain,
                 session_id=session_id,
                 command_id=command_id,
-                invocation=invocation,
+                invocation=invocation, allowed_operations=allowed_operations,
             )
             proposal = receipt.proposal
+            if previous := self.confirmed_fit_receipt(proposal):
+                return previous
             outcome = await self._run_or_await_confirmation(proposal, session_id=session_id, server_report=server_report)
             if outcome.get("requires_confirmation"):
                 plan_binding.bind_current(self.plan_store, proposal)

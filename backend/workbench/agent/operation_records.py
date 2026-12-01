@@ -130,6 +130,10 @@ class OperationRecordStore:
             self.records_dir.mkdir(parents=True, exist_ok=True)
         self._lock = RLock()
 
+    def for_confirmation(self, confirmation):
+        record_id = self._record_id(confirmation, command_id=confirmation.command_id)
+        return self.get(record_id) if self._path(record_id).is_file() else None
+
     def create_pending(
         self,
         confirmation: ProposalConfirmation,

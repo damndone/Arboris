@@ -83,6 +83,7 @@ def admit(
     events: AgentEventStream,
     invocation: ProposalInvocation | None = None,
     plan_only: bool = False,
+    fit_scope: str | None = None,
 ) -> OperationReceipt:
     """Validate scope and the declaration before persisting the original records."""
 
@@ -110,8 +111,9 @@ def admit(
         proposal_id=proposal_id,
         **({"invocation": invocation} if invocation is not None else {}),
         **({"plan_only": True} if plan_only else {}),
+        **({"fit_scope": fit_scope} if fit_scope is not None else {}),
     )
-    if not plan_only:
+    if not plan_only and (fit_scope is None or proposal_store.latest_status(proposal.proposal_id) == "pending"):
         publish(proposal, repository=repository, events=events, invocation=invocation)
     return OperationReceipt(proposal=proposal)
 
@@ -123,6 +125,8 @@ def publish(proposal: ProposalRevision, *, repository: JsonlSessionRepository,
     session_id, command_id = proposal.session_id, proposal.command_id
     proposal_content = bounded_audit_content(proposal.to_dict())
     publication_key = invocation.invocation_id if invocation else None
+    if proposal.proposal_id.startswith("proposal_fit_"):
+        publication_key = proposal.proposal_id
     if activation:
         publication_key = f"plan_activation:{proposal.proposal_id}:{proposal.revision}:{proposal.fingerprint}"
     append = repository.append_once if publication_key else repository.append

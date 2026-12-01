@@ -15,14 +15,19 @@ def test_main_reviews_verified_upload_without_a_placeholder_run(tmp_path):
     root = create_project(tmp_path, "uploads").root
     params = {"project_root": str(root)}
     fit = {"model_type": "ols", "y": "wage", "x": ["school"], "covariance": "robust"}
-    calls = iter([("inspect_uploaded_draft", {}), ("propose_uploaded_fit", {"model_params": {**fit, "y": ["wage"]}}),
-                  ("propose_uploaded_fit", {"model_params": fit})])
+    calls = [("inspect_uploaded_draft", {}), ("propose_uploaded_fit", {"model_params": {**fit, "y": ["wage"]}}),
+                  ("propose_uploaded_fit", {"model_params": fit})]
 
     class Select:
         config = _config()
 
         async def stream(self, request):
-            tool, args = next(calls)
+            selected = calls.pop(0) if calls and request.tools else None
+            if selected is None:
+                yield ModelStreamEvent.text_delta(request.request_id, "The approved wage model is available.")
+                yield ModelStreamEvent.done(request.request_id, "stop")
+                return
+            tool, args = selected
             yield ModelStreamEvent.tool_call_delta(request.request_id, {"tool_id": tool, "tool_call_id": tool, "arguments": args})
             yield ModelStreamEvent.done(request.request_id, "tool_calls")
 
@@ -66,4 +71,12 @@ def test_main_reviews_verified_upload_without_a_placeholder_run(tmp_path):
         run = root / "runs" / record["outputs"]["run_id"]
         assert (run / "model_results/ols_1.json").is_file()
         assert c.post(url, params=params, json=approved).json()["operation"]["record_id"] == record["record_id"]
+        calls.append(("propose_uploaded_fit", {"model_params": fit}))
+        repeated = asyncio.run(run_headless(root, "Check the identical fit again.", session_id=session, mode="ask",
+                                            execution_policy="proposal_only", on_event=lambda _: None))
+        assert not repeated["pending_proposals"]
+        messages = c.get(f"/agent/sessions/{session}", params=params).json()["messages"]
+        receipt = json.loads(next(m["content"] for m in reversed(messages) if m["name"] == "propose_uploaded_fit"))["output"]
+        assert receipt["executed"] and receipt["reused"] and receipt["operation"]["record_id"] == record["record_id"]
+        assert receipt["operation"]["run_id"] == run.name
         assert len(list((root / "runs").glob("*/run_manifest.json"))) == 1

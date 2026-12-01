@@ -268,11 +268,28 @@ class OrchestrationProposals:
         proposal_id: str | None = None,
         invocation: ProposalInvocation | None = None,
         plan_only: bool = False,
+        allowed_operations=None,
     ) -> OperationReceipt:
         """Admit a typed request under a server-selected Chain session."""
 
         if session_id is None:
             session_id, _agent = self._chain(chain_id)
+        fit_scope = None
+        from .proposals import is_single_fit
+        if not plan_only and is_single_fit(request.operation_id, request.changes, request.preconditions):
+            from ..canonical import sha256_canonical
+            from .permissions import Rules
+            rules = self.permission_rules or Rules()
+            def ordered(entries):
+                return sorted((r.permission_class.value, r.operation_id or "") for r in entries)
+            plan = self._current_plan(session_id)
+            fit_scope = sha256_canonical({
+                "mode": self.execution_mode, "policy": self.execution_policy,
+                "rules": {name: ordered(getattr(rules, name)) for name in ("allow", "ask", "deny")},
+                "grants": ordered(self.session_grants.entries if self.session_grants else []),
+                "allowed_operations": sorted(allowed_operations) if allowed_operations is not None else None,
+                "plan": [plan.plan_id, plan.approved_version, plan.allowed_classes, plan.delivery_request_sha256] if plan else None,
+            })
         return operation_requests.admit(
             request,
             chain_id=chain_id,
@@ -284,9 +301,76 @@ class OrchestrationProposals:
             proposal_store=self.proposal_store,
             events=self.events,
             invocation=invocation,
-            plan_only=plan_only,
+            plan_only=plan_only, fit_scope=fit_scope,
         )
 
+
+    def prior_fit_result(self, request, session_id, chain_id):
+        """Read a completed pre-index fit from this session's real approval and operation."""
+        from .chains import session_owns_chain
+        from .proposals import is_single_fit
+        from ..operation_approvals import OperationApprovalStore
+        if (not is_single_fit(request.operation_id, request.changes, request.preconditions)
+                or not session_owns_chain(self.repository, session_id=session_id, chain_id=chain_id)):
+            return None
+        operation_requests.validate(request, self.operation_registry.require(request.operation_id, request.operation_version))
+        entries = self.repository.get_branch(session_id, payload_entry_types=frozenset({"custom_message"}))
+        for entry in reversed(entries):
+            payload = entry.payload
+            if entry.entry_type != "custom_message" or payload.get("message_type") != "operation_confirmation":
+                continue
+            confirmed = payload.get("confirmation") or {}
+            proposal_id = confirmed.get("proposal_id")
+            if (not proposal_id or proposal_id.startswith("proposal_fit_") or confirmed.get("chain_id") != chain_id
+                    or confirmed.get("session_id") != session_id
+                    or any(confirmed.get(k) != getattr(request, k) for k in
+                           ("operation_id", "operation_version", "target", "preconditions", "changes"))):
+                continue
+            proposal = self.proposal_store.latest_revision(proposal_id)
+            confirmation = self.proposal_store.latest_confirmation(proposal_id)
+            if (not confirmation or not proposal.has_valid_fingerprint() or confirmation.to_dict() != confirmed
+                    or confirmation.fingerprint != proposal.fingerprint or confirmation.status != "confirmed"):
+                continue
+            record = self.operation_store.for_confirmation(confirmation)
+            approval = OperationApprovalStore(self.operation_store.root).existing(confirmation)
+            if (record and record.record_id == payload.get("operation_record_id") and record.confirmation == confirmed
+                    and record.agent_session_id == session_id and record.chain_id == chain_id
+                    and all(getattr(record, k) == getattr(request, k) for k in
+                            ("operation_id", "operation_version", "target", "preconditions", "changes"))
+                    and record.effect_status == "committed" and record.status == "completed" and record.verification.get("passed")
+                    and approval and approval.get("status") == "claimed" and approval.get("started_at")
+                    and approval.get("approval_id") == record.execution.get("approval_id")
+                    and approval.get("execution_key") == record.execution.get("execution_key")
+                    and approval.get("fingerprint") == record.proposal_fingerprint):
+                return self._fit_result(record)
+        return None
+
+    @staticmethod
+    def _fit_result(record):
+        branches = [{k: branch[k] for k in ("branch_id", "model_id", "run_id") if k in branch}
+                    for step in record.outputs.get("workflow_state", {}).get("steps", {}).values()
+                    for branch in step.get("model_branches", [])]
+        run_ids = {branch["run_id"] for branch in branches if branch.get("run_id")}
+        run_id = record.outputs.get("run_id") or record.outputs.get("target_run_id")
+        if not run_id and len(run_ids) == 1:
+            run_id = run_ids.pop()
+        return {"proposal_id": record.proposal_id, "executed": record.status == "completed",
+                "operation": {"record_id": record.record_id, "status": record.status,
+                              "run_id": run_id,
+                              "model_branches": branches, "error": record.error}, "reused": True,
+                "guidance": "Read the registered result of this approved fit using its operation record."}
+
+    def confirmed_fit_receipt(self, proposal):
+        if not proposal.proposal_id.startswith("proposal_fit_"):
+            return None
+        confirmation = self.proposal_store.latest_confirmation(proposal.proposal_id)
+        if not confirmation or confirmation.status != "confirmed" or confirmation.fingerprint != proposal.fingerprint:
+            return None
+        record = self.operation_store.for_confirmation(confirmation)
+        if record is None:
+            return {"proposal_id": proposal.proposal_id, "executed": False, "status": "confirmed",
+                    "guidance": "This fit is approved and awaits its execution record."}
+        return self._fit_result(record)
 
     def revise_proposal(
         self,

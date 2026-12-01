@@ -150,8 +150,8 @@ def tools_for(orchestrator, session_id):
         invocation = (ProposalInvocation(meta["invocation_id"], meta["provider_step"], meta["tool_call_id"])
                       if meta.get("invocation_id") else None)
         receipt = orchestrator.admit_operation_request(request, session_id=session_id, chain_id=f"project:{root}",
-                                                     command_id=meta.get("command_id"), invocation=invocation)
-        return {"requires_confirmation": True, "proposal": receipt.proposal.to_dict()}
+                                                     command_id=meta.get("command_id"), invocation=invocation, allowed_operations=allowed)
+        return orchestrator.confirmed_fit_receipt(receipt.proposal) or {"requires_confirmation": True, "proposal": receipt.proposal.to_dict()}
 
     from ..contracts.model.genesis_schema import model_genesis_parameters
     fields = model_genesis_parameters()["fields"]

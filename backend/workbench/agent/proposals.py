@@ -288,6 +288,16 @@ class ProposalDecision:
         )
 
 
+def is_single_fit(operation_id, changes, preconditions):
+    if operation_id == "model.genesis":
+        return isinstance(preconditions.get("genesis_draft"), dict)
+    steps = changes.get("steps")
+    return (operation_id == "operation.multi_step" and isinstance(steps, list)
+            and len(steps) == 1 and isinstance(steps[0], dict)
+            and steps[0].get("operation_id") == "model.genesis"
+            and bool(preconditions.get("source_artifact_fingerprint")))
+
+
 class ProposalStore:
     """Project-local append-only proposal and confirmation store."""
 
@@ -305,6 +315,27 @@ class ProposalStore:
         with self._lock, _exclusive_jsonl_lock(self.proposals_dir / "creation"):
             yield
 
+    def _fit_slot(self, request, scope):
+        """Find a stable review identity while the ordinary creation lock is held."""
+        if (request.get("plan_only") or request.get("proposal_id") or
+                not is_single_fit(request["operation_id"], request["changes"], request["preconditions"])):
+            return None, None
+        identity = {key: request[key] for key in (
+            "session_id", "chain_id", "operation_id", "operation_version", "target", "preconditions",
+            "changes", "evidence_refs", "risks")}
+        key = _prepared_digest([identity, scope])
+        while True:
+            proposal_id = "proposal_fit_" + key
+            if not self._path(proposal_id).exists():
+                return proposal_id, None
+            prior = self.latest_revision(proposal_id)
+            if (prior.revision == 1 and prior.has_valid_fingerprint()
+                    and self.latest_status(proposal_id) in {"pending", "confirmed"}
+                    and all(prior.to_dict()[field] == value for field, value in identity.items())):
+                return proposal_id, prior
+            # Declines, edits and stale proposals keep their original audit trail.
+            key = _prepared_digest([key, prior.fingerprint, prior.revision])
+
     def create(
         self,
         *,
@@ -321,16 +352,20 @@ class ProposalStore:
         command_id: str | None = None,
         proposal_id: str | None = None,
         plan_only: bool = False,
+        fit_scope: str | None = None,
     ) -> ProposalRevision:
         evidence_refs, expected_effect, risks = tuple(evidence_refs), tuple(expected_effect), tuple(risks)
-        proposal_id = proposal_id or identity_value(
-            owner="agent.proposal.create", slot="proposal_id",
-            inputs={"session_id": session_id, "chain_id": chain_id, "operation_id": operation_id,
-                    "operation_version": operation_version, "command_id": command_id, "target": target,
-                    "preconditions": preconditions, "changes": changes, "evidence_refs": list(evidence_refs),
-                    "expected_effect": list(expected_effect), "risks": list(risks)},
-            create=lambda: f"proposal_{uuid4().hex}")
+        request = dict(session_id=session_id, chain_id=chain_id, operation_id=operation_id,
+                       operation_version=operation_version, command_id=command_id, target=target,
+                       preconditions=preconditions, changes=changes, evidence_refs=list(evidence_refs),
+                       expected_effect=list(expected_effect), risks=list(risks))
         with self._creation_lock():
+            slot, prior = self._fit_slot({**request, "proposal_id": proposal_id, "plan_only": plan_only}, fit_scope)
+            if prior is not None:
+                return prior
+            proposal_id = proposal_id or slot or identity_value(
+                owner="agent.proposal.create", slot="proposal_id", inputs=request,
+                create=lambda: f"proposal_{uuid4().hex}")
             path = self._path(proposal_id)
             if path.exists():
                 raise ProposalConfirmationError(f"proposal already exists: {proposal_id}")
@@ -370,6 +405,7 @@ class ProposalStore:
         command_id: str | None = None,
         proposal_id: str | None = None,
         plan_only: bool = False,
+        fit_scope: str | None = None,
     ) -> ProposalRevision:
         """Commit one prepared first revision, or verify its pending replay.
 
@@ -384,6 +420,7 @@ class ProposalStore:
             "evidence_refs": list(evidence_refs), "expected_effect": list(expected_effect),
             "risks": list(risks),
             **({"plan_only": True} if plan_only else {}),
+            **({"fit_scope": fit_scope} if fit_scope is not None else {}),
         }
         request = json.loads(_canonical_prepared(request))
         key = hashlib.sha256(invocation.invocation_id.encode("utf-8")).hexdigest()
@@ -394,6 +431,12 @@ class ProposalStore:
                 if len(records) != 1:
                     raise ProposalAdmissionConflict("prepared proposal must contain one record")
                 row = records[0]
+                # Old prepared invocations predate fit indexing. Recover their exact
+                # request in place; dispatch still enforces the current policy.
+                if ("fit_scope" in request and "fit_scope" not in (row.get("request") or {})
+                        and not str((row.get("revision") or {}).get("proposal_id", "")).startswith("proposal_fit_")
+                        and is_single_fit(operation_id, changes, preconditions)):
+                    request.pop("fit_scope")
                 if (set(row) != {"schema_version", "invocation", "request", "request_sha256",
                                  "revision", "revision_sha256"}
                         or row["schema_version"] != "agent.prepared_proposal.v1"
@@ -406,12 +449,14 @@ class ProposalStore:
                     raise ProposalAdmissionConflict("prepared proposal request or scope conflict")
                 proposal = self._verified_prepared_revision(row["revision"], request)
             else:
-                revision_request = {**request, "proposal_id": proposal_id or identity_value(
+                slot, prior = self._fit_slot(request, fit_scope)
+                revision_request = {**request, "proposal_id": slot or proposal_id or identity_value(
                     owner="agent.proposal.prepare", slot="proposal_id",
                     inputs={"invocation": invocation.to_dict(), "request": request},
                     create=lambda: f"proposal_{uuid4().hex}")}
                 self._path(revision_request["proposal_id"])
-                proposal = self._build_revision(**revision_request, revision=1)
+                revision_request.pop("fit_scope", None)
+                proposal = prior or self._build_revision(**revision_request, revision=1)
                 row = {"schema_version": "agent.prepared_proposal.v1", "invocation": invocation.to_dict(),
                        "request": request, "request_sha256": _prepared_digest(
                            {"invocation": invocation.to_dict(), "request": request}),
@@ -420,9 +465,18 @@ class ProposalStore:
             path = self._path(proposal.proposal_id)
             if path.exists():
                 records = _read_complete_records(path)
-                if _canonical_prepared(records[0]) != _canonical_prepared(proposal.to_dict()):
-                    raise ProposalAdmissionConflict("prepared proposal first revision conflict")
-                if len(records) != 1:
+                committed = records[0]
+                if _canonical_prepared(committed) != _canonical_prepared(proposal.to_dict()):
+                    # A different invocation may have committed the same fit after
+                    # the original writer saved its prepared row and stopped.
+                    if not proposal.proposal_id.startswith("proposal_fit_"):
+                        raise ProposalAdmissionConflict("prepared proposal first revision conflict")
+                    proposal = self._verified_prepared_revision(committed, request)
+                    if committed["proposal_id"] != path.stem:
+                        raise ProposalAdmissionConflict("prepared proposal first revision conflict")
+                confirmed_fit = (proposal.proposal_id.startswith("proposal_fit_") and self.latest_status(proposal.proposal_id) == "confirmed"
+                                 and self.latest_revision(proposal.proposal_id) == proposal)
+                if len(records) != 1 and not confirmed_fit:
                     raise ProposalAdmissionNeedsReconciliation("proposal admission needs_reconciliation")
             else:
                 append_jsonl_atomic(path, proposal.to_dict())
@@ -440,9 +494,15 @@ class ProposalStore:
             datetime.fromisoformat(proposal.created_at)
             for name in ("session_id", "chain_id", "command_id", "operation_id", "operation_version",
                          "target", "preconditions", "changes"):
+                if name == "command_id" and proposal.proposal_id.startswith("proposal_fit_") and is_single_fit(
+                        proposal.operation_id, proposal.changes, proposal.preconditions):
+                    continue
                 if _canonical_prepared(value[name]) != _canonical_prepared(request[name]):
                     raise ValueError("invalid prepared revision scope")
             for name in ("evidence_refs", "expected_effect", "risks"):
+                if name == "expected_effect" and proposal.proposal_id.startswith("proposal_fit_") and is_single_fit(
+                        proposal.operation_id, proposal.changes, proposal.preconditions):
+                    continue
                 if value[name] != [str(item) for item in request[name]]:
                     raise ValueError("invalid prepared revision sequence")
             if not proposal.has_valid_fingerprint():
