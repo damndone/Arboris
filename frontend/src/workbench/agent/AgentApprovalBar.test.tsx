@@ -57,6 +57,19 @@ describe("AgentApprovalBar", () => {
     expect(screen.getByRole("button", { name: "Confirm proposal iv" })).toBeEnabled();
   });
 
+  test("shows the first IV fit against the selected draft before any run exists", () => {
+    const first = proposal("first", { operation_id: "model.genesis", target: {dataset_source_id: "draft_1"},
+      preconditions: {genesis_draft: {draft_id: "draft_1", draft_hash: "abc"}},
+      changes: {model_params: {model_type: "iv_2sls", y: "wage", x: ["experience"], iv_endog: ["education"],
+        iv_instruments: ["distance"], covariance: "robust"}} });
+    render(<AgentApprovalBar proposals={[first]} projectRoot="/proj" />);
+    expect(screen.getByText("Details").closest("details")).not.toHaveAttribute("open");
+    const summary = screen.getByLabelText("Uploaded IV specification");
+    for (const value of ["draft_1", "wage", "education", "distance", "experience", "robust"]) {
+      expect(summary).toHaveTextContent(value);
+    }
+  });
+
   test("scopes an explicit session grant to the current revision and its server-authorized class", async () => {
     const eligible = proposal("p1", {session_grant_class: "derive"});
     const view = render(<AgentApprovalBar proposals={[eligible]} projectRoot="/proj" />);
