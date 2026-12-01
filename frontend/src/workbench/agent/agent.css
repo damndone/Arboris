@@ -1371,3 +1371,8 @@ a.wb-agent-attachment-file:hover { color: var(--label); }
 
 .agt-plan { list-style: none; margin: 4px 0 2px; padding: 0 0 0 18px; color: var(--label-secondary); }
 .agt-plan li[data-status="done"] { color: var(--label-tertiary); }
+
+.wb-agent-iv-spec { margin: 4px 0; font-size: 12px; }
+.wb-agent-iv-spec > div { display: grid; grid-template-columns: 8em minmax(0, 1fr); gap: 4px; }
+.wb-agent-iv-spec dt { color: var(--label-secondary); }
+.wb-agent-iv-spec dd { margin: 0; overflow-wrap: anywhere; }

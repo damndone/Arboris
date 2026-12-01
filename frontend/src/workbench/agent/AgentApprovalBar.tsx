@@ -7,6 +7,7 @@
 // keeps a receipt where they happened.
 
 import { useEffect, useRef, useState } from "react";
+import { IVProposalSummary } from "./IVProposalSummary";
 import { ProposalFields } from "./ProposalFields";
 import { useAgentSurfaceOptional } from "./AgentSurfaceContext";
 import type { AgentProposal } from "./agentTypes";
@@ -151,6 +152,7 @@ export function AgentApprovalBar({ proposals, projectRoot }: { proposals: AgentP
           Parameters were revised. The Agent rationale below describes the original proposal; review the current parameter summary before confirming.
         </p>
       )}
+      <IVProposalSummary proposal={proposal} />
       <details className="wb-agent-approval__details" open={isEditing || undefined}>
         <summary>Details</summary>
         {steps.length > 0 ? (

@@ -44,6 +44,19 @@ describe("AgentApprovalBar", () => {
     surface.abortTurn = vi.fn().mockResolvedValue(undefined);
   });
 
+  test("shows the IV parameters before confirmation while details are collapsed", () => {
+    const iv = proposal("iv", { target: {run_id: "schooling", artifact_id: "cleaned_dataset"},
+      changes: {steps: [{operation_id: "model.genesis", spec: {model_family: "iv_2sls",
+        iv_endog: ["education"], iv_instruments: ["near_college"],
+        branches: [{outcome: "log_wage", predictors: ["mother_educ", "experience"], covariance: "robust"}]}}]} });
+    render(<AgentApprovalBar proposals={[iv]} projectRoot="/proj" />);
+    expect(screen.getByText("Details").closest("details")).not.toHaveAttribute("open");
+    for (const text of ["schooling / cleaned_dataset", "log_wage", "education", "near_college", "mother_educ, experience", "robust"]) {
+      expect(screen.getByText(text)).toBeVisible();
+    }
+    expect(screen.getByRole("button", { name: "Confirm proposal iv" })).toBeEnabled();
+  });
+
   test("scopes an explicit session grant to the current revision and its server-authorized class", async () => {
     const eligible = proposal("p1", {session_grant_class: "derive"});
     const view = render(<AgentApprovalBar proposals={[eligible]} projectRoot="/proj" />);
