@@ -346,17 +346,38 @@ def _requested_coefficient_models(output):
 def _inspected_proposal_address(fields, output):
     # Bind only the input fields the registered rerun proposal requests. The
     # server derives its own current fingerprint and node hash at proposal time.
-    if (fields["operation_id"] != "model.rerun" or set(fields["target"]["required"]) != {"run_id", "node_ref"}
-            or fields["preconditions"]["required"] != ["active_head_run_id"]):
+    operation = fields["operation_id"]
+    required_pins = set(fields["preconditions"]["required"])
+    if operation == "operation.multi_step":
+        contract = output.get("contract", {})
+        vocabulary = contract.get("step_vocabulary", {}) if isinstance(contract, dict) else {}
+        steps = vocabulary.get("step_operations", {}) if isinstance(vocabulary, dict) else {}
+        genesis = steps.get("model.genesis", {}) if isinstance(steps, dict) else {}
+        types = genesis.get("field_types", {}) if isinstance(genesis, dict) else {}
+        if isinstance(types, dict) and all(types.get(k) == "list" for k in ("iv_endog", "iv_instruments", "branches")):
+            fields = {**fields, "iv_workflow_fields": {
+                "changes": "JSON object", "changes.steps": "array of workflow steps",
+                "changes.steps[].operation_id": "model.genesis",
+                "changes.steps[].spec.model_family": "iv_2sls",
+                "changes.steps[].spec.iv_endog": "array of column names",
+                "changes.steps[].spec.iv_instruments": "array of column names",
+                "changes.steps[].spec.branches[].branch_id": "string",
+                "changes.steps[].spec.branches[].outcome": "column name",
+                "changes.steps[].spec.branches[].predictors": "array of exogenous control column names"}}
+        allowed_nodes = {"model", "dataset_stage"}
+        pins = {"active_head_run_id", "context_version", "context_fingerprint", "owner_resolution"}
+    elif operation == "model.rerun":
+        allowed_nodes, pins = {"model"}, {"active_head_run_id"}
+    else:
         return fields
     node = output.get("node")
-    if (not isinstance(node, dict) or node.get("kind") != "model" or node.get("id") != output.get("op_node_id")
-            or not all(isinstance(output.get(key), str) and output[key]
-                       for key in ("owner_run_id", "op_node_id", "active_head_run_id"))):
+    if (set(fields["target"]["required"]) != {"run_id", "node_ref"} or required_pins != pins
+            or not isinstance(node, dict) or node.get("kind") not in allowed_nodes or node.get("id") != output.get("op_node_id")
+            or not all(isinstance(output.get(key), str) and output[key] for key in {"owner_run_id", "op_node_id", *pins})):
         return fields
     return {**fields, "inspected_address": {
         "target": {"run_id": output["owner_run_id"], "node_ref": output["op_node_id"]},
-        "preconditions": {"active_head_run_id": output["active_head_run_id"]}}}
+        "preconditions": {key: output[key] for key in fields["preconditions"]["required"]}}}
 
 
 def summarize_guarded(message, reference, *, tool_id=None):

@@ -38,13 +38,36 @@ def workflow_input_detail(message, arguments):
     """Locate the rejected input on the submitted workflow without choosing data."""
     missing_columns = message == "data.subset spec is missing required field(s): columns"
     source_fault = re.match(r"^workflow step (\S+) does not declare a source, so it reads the original table;", message)
-    if not (missing_columns or source_fault):
+    iv_type = re.fullmatch(r"model\.genesis field (iv_endog|iv_instruments) must be a list", message)
+    if not (missing_columns or source_fault or iv_type):
         return None
     if not isinstance(arguments, dict) or arguments.get("operation_id") != "operation.multi_step":
         return None
     changes = arguments.get("changes")
     steps = changes.get("steps") if isinstance(changes, dict) else None
     if not isinstance(steps, list):
+        return None
+    if iv_type:
+        field = iv_type.group(1)
+        for i, step in enumerate(steps):
+            if not isinstance(step, dict) or step.get("operation_id") != "model.genesis":
+                continue
+            spec = step.get("spec")
+            if not isinstance(spec, dict) or spec.get("model_family") != "iv_2sls":
+                continue
+            prefix = f"arguments.changes.steps[{i}].spec"
+            locations = [(prefix, spec)]
+            if isinstance(spec.get("branches"), list):
+                locations.extend((f"{prefix}.branches[{j}]", branch) for j, branch in enumerate(spec["branches"])
+                                 if isinstance(branch, dict))
+            for location, holder in locations:
+                if field in holder and not isinstance(holder[field], list):
+                    actual = {str: "string", dict: "object", bool: "boolean", int: "integer",
+                              float: "number", type(None): "null"}.get(type(holder[field]), "unknown")
+                    return {"path": f"{location}.{field}", "expected_type": "array", "actual_type": actual,
+                            "message": f"Supply an array of column names at {prefix}.{field}. Keep the outcome and "
+                                       "exogenous predictors inside spec.branches[].",
+                            "retry_hint": workflow_step_hint("model.genesis")}
         return None
     if source_fault:
         matches = [(i, step) for i, step in enumerate(steps)

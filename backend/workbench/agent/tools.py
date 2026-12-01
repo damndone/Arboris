@@ -1032,6 +1032,7 @@ class ToolRegistry:
                                           and isinstance(arguments.get("changes"), str))
         if isinstance(arguments, dict):
             arguments = _decode_encoded_fields(definition, _split_leaked_markers(arguments))
+        submitted = arguments
         arguments = _drop_unused_read_identity(definition, arguments)
         if definition.normalize is not None and isinstance(arguments, dict):
             arguments = definition.normalize(arguments)
@@ -1178,7 +1179,7 @@ class ToolRegistry:
                 ok=False,
                 error=type(exc).__name__,
                 error_details=(
-                    [_input_fault_detail(str(exc), operation_arguments=tool_call.get("arguments")
+                    [_input_fault_detail(str(exc), operation_arguments=submitted
                                          if tool_id == "run_operation" else None)] if input_fault else None
                 ),
                 error_id=error_id,
