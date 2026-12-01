@@ -271,13 +271,17 @@ def _inspection_preview(output):
     preview = _evidence_preview(output)
     result = output.get("result_summary")
     if isinstance(result, dict):
-        view = _selected(result, ("model_identity", "run_status", "trust_label"))
+        view = _selected(result, ("model_identity", "run_status", "trust_label", "iv_diagnostics"))
         checks = [item for item in result["checks"] if isinstance(item, dict)
                   and item.get("status") not in ("holds", "not_applicable")] if isinstance(result.get("checks"), list) else []
         if checks:
             view["checks"] = checks
         if view and len(_json(view).encode()) <= 4096:
             preview["result_summary"] = view
+        elif "iv_diagnostics" in view:
+            bounded = _selected(view, ("model_identity", "iv_diagnostics"))
+            if len(_json(bounded).encode()) <= 4096:
+                preview["result_summary"] = bounded
 
     contract = output.get("contract")
     if not isinstance(contract, dict):
@@ -330,7 +334,13 @@ def _requested_coefficient_models(output):
                for model in models):
         return None
     rows = [_selected(model, keys) for model in models]
-    return rows if len(_json(rows).encode()) <= 2048 else None
+    if len(_json(rows).encode()) > 2048:
+        return None
+    for row, model in zip(rows, models):
+        iv = model.get("iv_diagnostics")
+        if isinstance(iv, dict) and len(_json(iv).encode()) <= 1536:
+            row["iv_diagnostics"] = iv
+    return rows
 
 
 def _inspected_proposal_address(fields, output):

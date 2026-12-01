@@ -1,0 +1,49 @@
+"""Model-bound public fields of the persisted IV diagnostic, in producer units."""
+from ...canonical import sha256_canonical
+from ..bounds import _bounded_numeric_fields
+from ..context_compiler import read_completion_artifact
+
+
+def selected_iv_diagnostics(run_root, model_id, *, model=None, companion=None):
+    unavailable = {"status": "unavailable"}
+    model = model or read_completion_artifact(run_root, model_id)
+    companion = companion or read_completion_artifact(run_root, f"{model_id}.completion")
+    if (not model or model.artifact_type != "model_result" or not model.payload
+            or model.payload.get("model_id") != model_id or model.payload.get("model_type") != "iv_2sls"
+            or not companion or companion.artifact_type != "analysis_completion_evidence"
+            or not companion.payload or not {model_id, "iv_diagnostics"}.issubset(companion.inputs)):
+        return unavailable
+    packet = companion.payload
+    hashes = packet.get("diagnostic_artifact_sha256")
+    if (packet.get("contract") not in {"analysis-completion.evidence.v1", "analysis-completion.evidence.v2"}
+            or packet.get("status") != "complete" or packet.get("model_id") != model_id
+            or packet.get("model_type") != "iv_2sls"
+            or packet.get("model_payload_sha256") != sha256_canonical(model.payload)
+            or not isinstance(hashes, dict)):
+        return unavailable
+    doc = read_completion_artifact(run_root, "iv_diagnostics")
+    if (not doc or doc.artifact_type != "model_diagnostic" or not doc.payload
+            or hashes.get("iv_diagnostics") != doc.sha256):
+        return unavailable
+    weak = doc.payload.get("weak_instruments")
+    if not isinstance(weak, dict):
+        return unavailable
+    numerics = ("first_stage_statistic", "first_stage_f", "threshold", "caution_threshold")
+    first = _bounded_numeric_fields(weak, fields=numerics,
+                                    string_fields=("test", "covariance", "reference_distribution", "verdict"))
+    for key in numerics:
+        if key in weak and weak[key] is None:
+            first[key] = None
+    if isinstance(weak.get("strength_certified"), bool):
+        first["strength_certified"] = weak["strength_certified"]
+    result = {"status": "available", "source": {"run_id": run_root.name, "model_id": model_id,
+              "artifact_id": doc.artifact_id, "sha256": doc.sha256}, "weak_instruments": first,
+              **_bounded_numeric_fields(doc.payload, fields=(), string_fields=("identification",))}
+    for key in ("endogeneity", "overidentification"):
+        section = doc.payload.get(key)
+        if isinstance(section, dict):
+            result[key] = _bounded_numeric_fields(section, fields=("statistic", "pvalue", "df"),
+                                                  string_fields=("test", "reference_distribution", "verdict"))
+            if isinstance(section.get("applicable"), bool):
+                result[key]["applicable"] = section["applicable"]
+    return result

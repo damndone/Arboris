@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from collections.abc import Mapping
 from typing import Any
+from .iv_diagnostics import selected_iv_diagnostics
 from ...artifacts import read_json
 from ...contracts.common.envelope import ContractError
 from ..chains import ChainHeadConflict, ChainStore
@@ -382,7 +383,13 @@ class NodeToolsMixin:
                     value = {"model_id": model_id, "source": {"run_id": request.owner_run_id, "artifact_id": artifact_id},
                              "status": "unavailable", "reason": "Registered diagnostic exceeds the bounded read limit or could not be verified for this model; use explicit artifact inspection."}
                     payload = artifact.payload if artifact is not None else None
-                    if (artifact is not None and artifact.artifact_type == kind and isinstance(payload, dict)
+                    if (kind == "analysis_completion_evidence" and isinstance(payload, dict)
+                            and models[0].get("model_type") == "iv_2sls" and "contract" in payload):
+                        iv = selected_iv_diagnostics(run_root, model_id, model=model, companion=artifact)
+                        if iv["status"] == "available":
+                            value.update(status="available", source=iv["source"], summary={"iv": iv})
+                            value.pop("reason")
+                    elif (artifact is not None and artifact.artifact_type == kind and isinstance(payload, dict)
                             and payload.get("model_id") == model_id
                             and (kind != "analysis_completion_evidence" or payload.get("model_payload_sha256") == model_sha)):
                         value.update(status="available", source={**value["source"], "sha256": artifact.sha256},
@@ -541,6 +548,8 @@ class NodeToolsMixin:
             provenance = engine_provenance(selected) if selected is not None else None
             if provenance is not None:
                 result_summary = {"engine_provenance": {"model_id": model_id, **provenance}, **result_summary}
+            if selected is not None and selected.get("model_type") == "iv_2sls":
+                result_summary = {"iv_diagnostics": selected_iv_diagnostics(run_root, model_id), **result_summary}
             result_summary = {"model_scope": scope, **result_summary}
         omitted_sections = ["raw_model_results"]
         if result_summary["coefficient_rows_omitted"]:

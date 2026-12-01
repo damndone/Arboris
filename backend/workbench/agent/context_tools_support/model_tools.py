@@ -19,6 +19,7 @@ from .coefficients import (
     _public_requested_model_coefficients,
     _run_term_labeler,
 )
+from .iv_diagnostics import selected_iv_diagnostics
 from .figures import (
     _bounded_model_figure_numeric_source,
 )
@@ -67,6 +68,8 @@ class ModelToolsMixin:
                     run_root=run_root,
                 )
                 if public_model is not None:
+                    if public_model["model_type"] == "iv_2sls":
+                        public_model["iv_diagnostics"] = selected_iv_diagnostics(run_root, public_model["model_id"])
                     models.append(public_model)
         return {
             "models": models,
