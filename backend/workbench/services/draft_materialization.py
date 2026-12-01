@@ -905,6 +905,7 @@ def create_genesis_draft(
     exploration_context: Mapping[str, Any] | None = None,
     notebook_provenance: Mapping[str, str] | None = None,
     draft_id: str | None = None,
+    persist: bool = True,
 ) -> StoredDraft:
     """Create one parentless, upload-bound genesis Draft without executing it."""
 
@@ -988,6 +989,8 @@ def create_genesis_draft(
     provenance = _provenance_payload(notebook_provenance)
     if provenance is not None:
         draft["notebook_provenance"] = provenance
+    if not persist:
+        return StoredDraft(draft=draft, draft_hash=compute_executable_draft_hash(draft))
     try:
         return PipelineDraftStore(root).create(draft)
     except Exception as exc:
