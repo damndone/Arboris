@@ -214,6 +214,7 @@ export function AgentSurfaceProvider({
   const [providers, setProviders] = useState<LlmProvider[]>([]);
   const [llmConfig, setLlmConfig] = useState<LlmConfigInfo | null>(null);
   const [capabilityCatalog, setCapabilityCatalog] = useState<AgentCapabilityCatalog | null>(null);
+  const completedTurnVersion = useRef(0);
   const activeTurnControllerRef = useRef<AbortController | null>(null);
   const activeTurnSessionIdRef = useRef<string | null>(null);
   const confirmationControllerRef = useRef<AbortController | null>(null);
@@ -475,8 +476,9 @@ export function AgentSurfaceProvider({
         // use their existing projections without downloading the full history.
         if (events?.some(event => !["message_update", "provider_step"].includes(event.event_type))) refreshPending = true;
         if (refreshPending) {
+          const version = completedTurnVersion.current;
           const result = await getAgentSession(projectRoot, sessionId);
-          if (!cancelled && currentSessionRef.current === sessionId && activeScopeRef.current === sessionScope) {
+          if (!cancelled && version === completedTurnVersion.current && currentSessionRef.current === sessionId && activeScopeRef.current === sessionScope) {
             setMessages(result.messages);setProposals(result.proposals ?? []);setSessionStatus(result.status ?? "idle");
             refreshPending = false;
           }
@@ -717,6 +719,7 @@ export function AgentSurfaceProvider({
         execution_mode:executionMode,execution_policy:executionPolicy,...(isGlobalScope ? {context_packet:contextPacket} : {}),
       },controller.signal);
       if (activeScopeRef.current !== scope || currentSessionRef.current !== sessionId || controller.signal.aborted) return;
+      completedTurnVersion.current += 1;
       setMessages(result.session.messages);setServerContext(result.session.context ?? null);
       setChapters(result.session.chapters ?? []);setProposals(result.session.proposals ?? []);setSessionStatus(result.status ?? "idle");
       if (result.session.execution_mode) setSessionMode(result.session.execution_mode);
@@ -824,6 +827,7 @@ export function AgentSurfaceProvider({
         (attachments ?? []).map((item) => item.attachment_id),
       );
       if (activeScopeRef.current !== requestScope || activeTurnControllerRef.current !== controller || controller.signal.aborted) return;
+      completedTurnVersion.current += 1;
       setMessages(result.session.messages);
       setServerContext(result.session.context ?? null);
       setChapters(result.session.chapters ?? []);
@@ -916,6 +920,7 @@ export function AgentSurfaceProvider({
     setError(null);
     const ownsSession = () => activeScopeRef.current === requestScope && currentSessionRef.current === sessionId;
     try {
+      let firstFitRun: string | null = null;
       for (const proposal of batch) {
         if (controller.signal.aborted || !ownsSession()) return;
         const latest = latestProposalsRef.current.find(item => item.proposal_id === proposal.proposal_id);
@@ -929,10 +934,14 @@ export function AgentSurfaceProvider({
           ? proposalHead
           : typeof activeHead === "string" && activeHead ? activeHead
           : forest?.activeRunId ?? runId;
+        const draftPin = proposal.preconditions.genesis_draft;
+        const firstFit = proposal.operation_id === "model.genesis" && draftPin !== null && typeof draftPin === "object"
+          && "draft_id" in draftPin && typeof draftPin.draft_id === "string" && draftPin.draft_id === proposal.target.dataset_source_id
+          && "draft_hash" in draftPin && typeof draftPin.draft_hash === "string" && draftPin.draft_hash.length > 0;
         const result = await confirmAgentProposal(projectRoot, sessionId, proposalId, {
           revision: proposal.revision,
           fingerprint: proposal.fingerprint,
-          active_head_run_id: activeHeadRunId,
+          ...(!firstFit && { active_head_run_id: activeHeadRunId }),
           ...(options?.grantSession && { grant_session: true }),
         });
         if (!ownsSession()) return;
@@ -974,8 +983,21 @@ export function AgentSurfaceProvider({
           setError(`Operation ${proposalId} ${operation.status}. Remaining proposals were not run.`);
           return;
         }
+        if (firstFit) firstFitRun = operation.target_run_id;
       }
       if (!controller.signal.aborted && ownsSession()) await runContinuation();
+      if (firstFitRun && !controller.signal.aborted && ownsSession()) {
+        const fittedRun = firstFitRun;
+        setSearchParams(current => {
+          const next = new URLSearchParams(current);
+          next.set("run", fittedRun);
+          next.set("view", "table");
+          next.set("agent_session", sessionId);
+          next.delete("focus");
+          return next;
+        }, { replace: true });
+        forest?.refetch?.();
+      }
     } catch (requestError) {
       if (!ownsSession()) return;
       setError(requestError instanceof Error ? requestError.message : "Proposal confirmation failed");
@@ -983,7 +1005,7 @@ export function AgentSurfaceProvider({
       if (confirmationControllerRef.current === controller) confirmationControllerRef.current = null;
       if (ownsSession()) setConfirmationBusyId(null);
     }
-  }, [capabilityCatalog, confirmationBusyId, contextPacket, forest?.activeRunId, projectRoot, proposals, refreshNavigation, runContinuation, runId, sessionId, sessionScope]);
+  }, [capabilityCatalog, confirmationBusyId, contextPacket, forest, setSearchParams, projectRoot, proposals, refreshNavigation, runContinuation, runId, sessionId, sessionScope]);
   const confirmProposal = useCallback((proposalId: string, options?: { grantSession: true }) =>
     confirmProposals([proposalId], options), [confirmProposals]);
 

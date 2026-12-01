@@ -1507,6 +1507,26 @@ describe("AgentSurfaceProvider", () => {
     expect(screen.getByTestId("agent-operation-diff")).toHaveTextContent("covariance");
   });
 
+  it("keeps the completed turn's approval when an older running session read arrives afterwards", async () => {
+    let finishTurn!: (value: unknown) => void;
+    let finishRead!: (value: unknown) => void;
+    mocks.sendAgentTurn.mockImplementation(() => new Promise(resolve => { finishTurn = resolve; }));
+    mocks.getAgentEvents.mockResolvedValue({ events: [{ seq: 1, event_type: "turn_start", payload: {}, command_id: "q" }] });
+    mocks.getAgentSession.mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }));
+    let finishProjection!: (value: unknown) => void;
+    mocks.getAgentSessionProjection.mockImplementationOnce(() => new Promise(resolve => { finishProjection = resolve; }));
+    mount();
+    fireEvent.change(screen.getByRole("textbox", {name: "Ask Agent"}), {target: {value: "Review fit"}});
+    fireEvent.click(screen.getByRole("button", {name: "Send to Agent"}));
+    await waitFor(() => expect(finishRead).toBeTypeOf("function"));
+    await act(async () => finishTurn({status: "idle", session: session("agent_chain_new", [], [pendingProposal])}));
+    const confirm = () => screen.getByRole("button", {name: "Confirm proposal proposal-1"});
+    expect(confirm()).toBeInTheDocument();
+    await act(async () => finishRead({...session("agent_chain_new"), status: "running"}));
+    expect(confirm()).toBeInTheDocument();
+    await act(async () => finishProjection({projection: {links: []}}));
+  });
+
   it("replays durable events and exposes the latest event cursor", async () => {
     sessionStorage.setItem(
       "workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone",
@@ -1633,6 +1653,18 @@ describe("AgentSurfaceProvider", () => {
     expect(await screen.findByTestId("agent-proposal-proposal-1")).toHaveTextContent("Approved");
     expect(screen.queryByRole("button", { name: "Confirm proposal proposal-1" })).toBeNull();
   });
+
+  it("confirms a bound uploaded fit using only its proposal revision and fingerprint", async () => {
+    window.localStorage.setItem("workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone", "upload-session");
+    const first = { ...pendingProposal, operation_id: "model.genesis", target: { dataset_source_id: "draft-a" },
+      preconditions: { genesis_draft: { draft_id: "draft-a", draft_hash: "selected-hash" } } };
+    mocks.getAgentSession.mockResolvedValue(session("upload-session", [], [first]));
+    mount();
+    fireEvent.click(await screen.findByRole("button", {name: "Confirm proposal proposal-1"}));
+    await waitFor(() => expect(mocks.confirmAgentProposal).toHaveBeenCalledWith("/proj", "upload-session", "proposal-1",
+      {revision: 1, fingerprint: "fingerprint-1"}));
+  });
+
 
   it("continues exactly once after a successful confirmation in both Ask and Auto", async () => {
     for (const mode of ["ask", "auto"]) {
