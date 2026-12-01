@@ -2146,7 +2146,12 @@
     "26ac70a4",
     "834037e4"
    ],
-   "test_changes": [],
+   "test_changes": [
+    {
+     "path": "frontend/src/workbench/agent/AgentSurfaceContext.test.tsx",
+     "reason": "从已有 react-router 测试导入中增加 useLocation，读取确认后真实结果页 URL，新增慢解读、停止与切换项目回归。保留既有路由断言与测试。"
+    }
+   ],
    "status": "in_progress",
    "notes": "AU 候选 199889ad，现有绑定支持的时间显示通过测试；完整起止与剩余用时以及 A15 文案待接入。 已合入运行/等待步骤、绑定到确认记录的计时和六种有真实记录的双语拒绝说明。无依据的时间不显示；完整产品路径仍待浏览器验收。 Chrome 147 使用合成项目与计划实测折叠时显示运行步骤、展开显示状态。全应用验收仍待。 从最终聊天消息打开登记报告，校验 SHA-256，重开后仍可从同处打开。Chrome 两次确认 12,874 字节一致，旧会话无伪报告入口。"
   },
