@@ -15,6 +15,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import re
 from typing import Literal
 
+from .report_probability_claims import probability_claim_violations
 from .report_contract import (
     JOURNAL_FULL_REPORT_STANDARD,
     ReportContractError,
@@ -414,6 +415,8 @@ def validate_report_quality(
 
         usable = {fact["id"]: fact for fact in fact_table
                   if fact["id"] in normalized_fact_ids and fact["id"] not in normalized_excluded_ids}
+        for code, message in probability_claim_violations(normalized_text, usable.values()):
+            violations.append(ReportQualityViolation(code, message))
         for number, marker, operator in _number_citations(normalized_text):
             if marker is None:
                 violations.append(ReportQualityViolation("numeric_citation_missing",
