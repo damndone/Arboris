@@ -763,6 +763,7 @@ def principal_result_facts(facts: Iterable[dict]) -> tuple[dict, ...]:
 def _principal_result(fact: dict) -> bool:
     field = str(fact.get("field") or "")
     return (field.startswith(("coef:", "ts:parameter:")) or field.endswith(("/estimate", "/effect_size/value"))
+            or re.fullmatch(r"post_estimation:[^:]+:estimate", field) is not None
             or (not field and str(fact.get("label") or "").casefold() in {"estimate", "effect size"}))
 
 

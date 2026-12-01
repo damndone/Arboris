@@ -88,3 +88,16 @@ def test_principal_results_keep_input_order_and_prefer_estimates():
     assert principal_result_facts(iter([forecast, second, missing, stat, sample, estimate])) == (second, estimate)
     assert principal_result_facts(iter([forecast, missing, sample, stat])) == (forecast, stat)
     assert principal_result_facts([sample]) == ()
+
+
+def test_journal_requires_selected_post_estimation_estimate_in_results():
+    selected = _journal_packet()
+    selected["fact_table"] = [
+        {"id": "c1", "field": "post_estimation:compare:estimate", "value": 0.05},
+        {"id": "c2", "field": "post_estimation:compare:std_error", "value": 0.01},
+    ]
+    contract = validate_report_packet(selected)
+    valid = _complete_report().replace("2.0 [[c:c1]]", "0.05 [[c:c1]]")
+    assert check(valid, contract).is_exportable
+    omitted = valid.replace("estimate 0.05 [[c:c1]]", "uncertainty 0.01 [[c:c2]]")
+    assert "principal_result_missing" in [v.code for v in check(omitted, contract).violations]
