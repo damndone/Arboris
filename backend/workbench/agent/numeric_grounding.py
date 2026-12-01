@@ -291,6 +291,59 @@ def has_report_sample_size_literal(text: str) -> bool:
     return any(report_sample_size_labels(text, match.start(), match.end()) for match in _REPLY_NUMBER.finditer(text))
 
 
+_POINT_UNIT = re.compile(r"^\s*(?:个百分点|percentage[ -]points?\b)", re.I)
+
+
+def _probability_claim(reply, messages):
+    """Directional wording applies only to the one recorded effect of this question."""
+    if not re.search(r"个百分点|percentage[ -]points?", reply, re.I):
+        return None
+    effects = {}
+    for message in reversed(messages):
+        if message.get("role") == "user" and not message.get("name"):
+            break
+        if message.get("role") != "system" or message.get("name") != "workbench":
+            continue
+        content = message.get("content")
+        if not isinstance(content, str) or '"post_estimation_results"' not in content:
+            continue
+        try:
+            receipt = json.loads(content)
+        except ValueError:
+            continue
+        if not isinstance(receipt, dict) or receipt.get("status") != "completed":
+            continue
+        outputs = receipt.get("outputs")
+        products = outputs.get("post_estimation_results") if isinstance(outputs, dict) else None
+        if not isinstance(products, list):
+            continue
+        for item in products:
+            if (isinstance(item, dict) and item.get("operation_id") == "postestimation.discrete_change"
+                    and item.get("artifact_type") == "post_estimation"
+                    and isinstance(item.get("run_id"), str) and isinstance(item.get("artifact_id"), str)):
+                effects[item.get("run_id"), item["artifact_id"]] = item.get("result")
+    else:
+        return None
+    if len(effects) != 1:
+        return None
+    result = next(iter(effects.values()))
+    if (not isinstance(result, dict) or result.get("operation") != "discrete_change"
+            or result.get("scale") != "response_probability" or type(result.get("estimate")) not in (float, int)):
+        return None
+    estimate = _decimal(str(result["estimate"]))
+    names = [re.escape(n) for n in (result.get("outcome_event_label"), result.get("outcome"))
+             if isinstance(n, str) and 0 < len(n) <= 120]
+    if estimate is None or not names:
+        return None
+    event = "(?:" + "|".join(names) + ")"
+    subject = (rf"(?:平均|预测|估计的)*{event}(?:的)?概率"
+               rf"|(?:the )?(?:average )?(?:predicted )?(?:probability of {event}|{event} probability)")
+    wording = re.compile(rf"(?:^|[，,。.!?;；：:\n])\s*(?:{subject})\s*"
+                         r"(?:(?P<down>下降|降低|减少|fell|decreased|declined|dropped)"
+                         r"|提高|上升|增加|rose|increased)(?:了| by)?\s*(?:约|大约|approximately|about)?\s*$", re.I)
+    return wording, estimate * 100
+
+
 def check(reply: str, messages: Sequence[Mapping[str, Any]]) -> tuple[Finding, ...]:
     """The decimal numbers in ``reply`` that no given number supports."""
 
@@ -298,12 +351,24 @@ def check(reply: str, messages: Sequence[Mapping[str, Any]]) -> tuple[Finding, .
     if not tokens:
         return ()
     evidence = evidence_from_messages(messages)
+    probability = _probability_claim(reply, messages)
     findings: list[Finding] = []
     seen: set[str] = set()
     for match in tokens:
         text = match.group("number")
         value = _reply_value(match)
-        if value is None or text in seen:
+        if value is None:
+            continue
+        if probability and text[0].isdigit() and _POINT_UNIT.match(reply[match.end():match.end() + 24]):
+            wording, estimate_pp = probability
+            phrase = wording.search(reply, max(0, match.start() - 220), match.start())
+            if phrase:
+                signed = -value if phrase["down"] else value
+                if not _rounds_to(estimate_pp, Decimal(1).scaleb(value.as_tuple().exponent), signed):
+                    expected = f"{estimate_pp:+.{max(0, -value.as_tuple().exponent)}f} pp"
+                    findings.append(Finding(phrase[0].lstrip("，,。. !?;；：:\n") + text, (expected,)))
+                continue
+        if text in seen:
             continue
         scientific = bool(match.group("superscript") or match.group("exponent") or "e" in match.group("mantissa").lower())
         integer = not scientific and "." not in text

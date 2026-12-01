@@ -82,6 +82,12 @@ def candidate_content(payload):
 def decide(payload, language, *, current_request=True, await_review=False, review_blocked=False):
     """Render only a checked stop. Re-rendering on review or restart preserves original marker evidence."""
     check = payload.get("completion_check") or {}
+    unverified_answer = check.get("scope") == "question" and bool(payload.get("numeric_check"))
+    if unverified_answer:
+        check = {**check, "status": "partial",
+                 "missing": list(dict.fromkeys([*check.get("missing", []), "question:answer_numbers_unverified"])),
+                 "next_step": "Correct the final answer using the verified results."}
+        payload["completion_check"] = check
     old = payload.get("analysis_completion") or {}
     state = {key: old[key] for key in ("model_marker", "model_response_sha256") if key in old}
     content = candidate_content(payload).rstrip()
@@ -104,7 +110,7 @@ def decide(payload, language, *, current_request=True, await_review=False, revie
     else:
         status = "partial" if current_request else "out_of_scope"
         if check.get("scope") == "question":
-            status = "question"
+            status = "partial" if unverified_answer else "question"
         if payload.get("numeric_check") or payload.get("method_check") or payload.get("error") or review_blocked:
             wording = "交付状态待核验" if language == "zh" else "delivery status unverified"
             content = qualify_completion_claims(content, wording)
