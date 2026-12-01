@@ -1,7 +1,7 @@
 import { DraftActionsProvider } from "../../lineage/drafts/DraftActionsContext";
 import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentPanel } from "./AgentPanel";
 import { AgentComposer } from "./AgentComposer";
@@ -1652,6 +1652,55 @@ describe("AgentSurfaceProvider", () => {
     // A decided proposal leaves the approval bar; the conversation keeps a receipt.
     expect(await screen.findByTestId("agent-proposal-proposal-1")).toHaveTextContent("Approved");
     expect(screen.queryByRole("button", { name: "Confirm proposal proposal-1" })).toBeNull();
+  });
+
+  it("opens the fitted result before commentary and keeps it when commentary is stopped", async () => {
+    const first = {...pendingProposal, operation_id: "model.genesis", preconditions: {genesis_draft: {draft_id: "d", draft_hash: "h"}},
+      target: {dataset_source_id: "d"}};
+    localStorage.setItem("workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone", "upload-session");
+    mocks.getAgentSession.mockResolvedValue(session("upload-session", [], [first]));
+    mocks.confirmAgentProposal.mockResolvedValue({proposal: {...first, status: "confirmed"},
+      operation: {record_id: "r", operation_id: "model.genesis", status: "completed", outputs: {target_run_id: "fitted-run"}}});
+    let finish!: (response: unknown) => void;
+    mocks.continueAgentTurn.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    function Location() {
+      const agent = useAgentSurface();
+      return <><output data-testid="result-location">{useLocation().search}</output>
+        <button onClick={() => void agent.abortTurn()}>Stop commentary</button></>;
+    }
+    render(<MemoryRouter><AgentSurfaceProvider projectRoot="/proj" runId="run-a">
+      <AgentPanel projectRoot="/proj" runId="run-a" /><Location />
+    </AgentSurfaceProvider></MemoryRouter>);
+    fireEvent.click(await screen.findByRole("button", {name: "Confirm proposal proposal-1"}));
+    await waitFor(() => expect(mocks.continueAgentTurn).toHaveBeenCalledTimes(1));
+    const result = screen.getByTestId("result-location");
+    expect(result).toHaveTextContent("view=table");
+    expect(result).toHaveTextContent("run=fitted-run");
+    expect(result).toHaveTextContent("agent_session=upload-session");
+    fireEvent.click(screen.getByText("Stop commentary"));
+    await act(async () => finish({status: "idle", session: session("upload-session")}));
+    expect(result).toHaveTextContent("run=fitted-run");
+    expect(mocks.confirmAgentProposal).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a late first-fit receipt from navigating a different project", async () => {
+    const first = {...pendingProposal, operation_id: "model.genesis", preconditions: {genesis_draft: {draft_id: "d", draft_hash: "h"}},
+      target: {dataset_source_id: "d"}};
+    localStorage.setItem("workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone", "upload-session");
+    mocks.getAgentSession.mockResolvedValue(session("upload-session", [], [first]));
+    let complete!: (response: unknown) => void;
+    mocks.confirmAgentProposal.mockImplementation(() => new Promise(resolve => { complete = resolve; }));
+    function Url() { return <output data-testid="result-location">{useLocation().search}</output>; }
+    const tree = (root: string) => <MemoryRouter><AgentSurfaceProvider projectRoot={root} runId="run-a">
+      <AgentPanel projectRoot={root} runId="run-a" /><Url />
+    </AgentSurfaceProvider></MemoryRouter>;
+    const view = render(tree("/proj"));
+    fireEvent.click(await screen.findByRole("button", {name: "Confirm proposal proposal-1"}));
+    view.rerender(tree("/other-project"));
+    await act(async () => complete({proposal: {...first, status: "confirmed"},
+      operation: {record_id: "r", operation_id: "model.genesis", status: "completed", outputs: {target_run_id: "first-project-run"}}}));
+    expect(screen.getByTestId("result-location")).toBeEmptyDOMElement();
+    expect(mocks.continueAgentTurn).not.toHaveBeenCalled();
   });
 
   it("confirms a bound uploaded fit using only its proposal revision and fingerprint", async () => {

@@ -109,6 +109,10 @@ export interface AgentSurfaceContextValue {
   capabilityCatalog?: AgentCapabilityCatalog | null;
 }
 
+// Materializing the first run remounts the workspace. Consume the one pending
+// commentary only in its destination project, run, and approving conversation.
+let firstFitCommentary: { projectRoot: string; sessionId: string; run: string } | null = null;
+
 export const AgentSurfaceContext = createContext<AgentSurfaceContextValue | null>(null);
 
 export function useAgentSurface(): AgentSurfaceContextValue {
@@ -218,7 +222,7 @@ export function AgentSurfaceProvider({
   const activeTurnControllerRef = useRef<AbortController | null>(null);
   const activeTurnSessionIdRef = useRef<string | null>(null);
   const confirmationControllerRef = useRef<AbortController | null>(null);
-  useEffect(() => () => { confirmationControllerRef.current?.abort(); }, []);
+  useEffect(() => () => { currentSessionRef.current = null; confirmationControllerRef.current?.abort(); }, []);
 
   const selectedKey = workbench.state.selectedKey;
   const graphNodes = Array.isArray(graphModel?.nodes) ? graphModel.nodes : [];
@@ -731,6 +735,20 @@ export function AgentSurfaceProvider({
       if(activeScopeRef.current===scope && currentSessionRef.current===sessionId){setIsSubmitting(false);setActiveTurnStartedAt(null);void refreshTurnState();void refreshPlan();}
     }
   }, [projectRoot,sessionId,sessionScope,isSubmitting,sessionStatus,durableTurns,executionMode,executionPolicy,isGlobalScope,contextPacket,refreshNavigation,replayEvents,refreshTurnState,refreshPlan]);
+  useEffect(() => {
+    const pending = firstFitCommentary;
+    if (!pending) return;
+    if (pending.projectRoot !== projectRoot) {
+      firstFitCommentary = null;
+      return;
+    }
+    if (pending.sessionId !== linkedSessionId || pending.run !== searchParams.get("run")) return;
+    // The result URL restores the approving session before its next turn starts.
+    if (sessionId === linkedSessionId && currentSessionRef.current === sessionId) {
+      firstFitCommentary = null;
+      void runContinuation();
+    }
+  }, [projectRoot, linkedSessionId, searchParams, sessionId, runContinuation]);
   const continueTurn = useCallback(() => runContinuation(),[runContinuation]);
   const resumeTurn = useCallback((turnId: string) => runContinuation(turnId),[runContinuation]);
 
@@ -920,7 +938,6 @@ export function AgentSurfaceProvider({
     setError(null);
     const ownsSession = () => activeScopeRef.current === requestScope && currentSessionRef.current === sessionId;
     try {
-      let firstFitRun: string | null = null;
       for (const proposal of batch) {
         if (controller.signal.aborted || !ownsSession()) return;
         const latest = latestProposalsRef.current.find(item => item.proposal_id === proposal.proposal_id);
@@ -955,7 +972,6 @@ export function AgentSurfaceProvider({
         setActiveOperation(operation);
         // Keep the real approval/initial operation receipt, but Stop or a
         // closed surface ends observation; it does not cancel the operation.
-        if (controller.signal.aborted) return;
         while (!TERMINAL_OPERATION_STATUSES.has(operation.status)) {
           if (controller.signal.aborted || !ownsSession()) return;
           await new Promise<void>((resolve) => {
@@ -977,27 +993,29 @@ export function AgentSurfaceProvider({
           operation = toOperationStatus(reconciled.operation);
           setActiveOperation(operation);
         }
+        if (firstFit && operation.status === "completed" && operation.target_run_id) {
+          const run = operation.target_run_id;
+          if (!controller.signal.aborted) firstFitCommentary = { projectRoot, sessionId, run };
+          setSearchParams(current => {
+            const next = new URLSearchParams(current);
+            next.set("run", run);
+            next.set("view", "table");
+            next.set("agent_session", sessionId);
+            next.delete("focus");
+            return next;
+          }, { replace: true });
+          forest?.refetch?.();
+          return;
+        }
+        if (controller.signal.aborted) return;
         await refreshNavigation(sessionId, requestScope);
         if (!ownsSession()) return;
         if (operation.status !== "completed") {
           setError(`Operation ${proposalId} ${operation.status}. Remaining proposals were not run.`);
           return;
         }
-        if (firstFit) firstFitRun = operation.target_run_id;
       }
       if (!controller.signal.aborted && ownsSession()) await runContinuation();
-      if (firstFitRun && !controller.signal.aborted && ownsSession()) {
-        const fittedRun = firstFitRun;
-        setSearchParams(current => {
-          const next = new URLSearchParams(current);
-          next.set("run", fittedRun);
-          next.set("view", "table");
-          next.set("agent_session", sessionId);
-          next.delete("focus");
-          return next;
-        }, { replace: true });
-        forest?.refetch?.();
-      }
     } catch (requestError) {
       if (!ownsSession()) return;
       setError(requestError instanceof Error ? requestError.message : "Proposal confirmation failed");
