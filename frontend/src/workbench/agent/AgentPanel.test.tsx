@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { createHash, webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { AgentPanel, toolStatusLine } from "./AgentPanel";
 import {
@@ -1604,5 +1605,59 @@ describe("Agent recorded usage", () => {
     const thinking = screen.getByTestId("agent-thinking");
     expect(thinking).not.toHaveAttribute("open");
     expect(thinking).toHaveTextContent("Check the residuals first.");
+  });
+});
+
+describe("saved reports in the conversation", () => {
+  const html = "<h1>OLS report β</h1>";
+  const ref = { run_id: "source-run", artifact_id: "workflow_report_example_html",
+    sha256: createHash("sha256").update(html).digest("hex") };
+  const panel = (refValue?: typeof ref) => {
+    const message = agentMessageFixture({
+      entry_id: "saved-reply", role: "assistant", content: "Report at https://example.invalid/fake",
+      stop_reason: "stop", saved_report: refValue,
+    });
+    return <AgentSurfaceContext.Provider value={value({ messages: [message] })}>
+      <AgentPanel runId="other-active-run" projectRoot="/project one" /></AgentSurfaceContext.Provider>;
+  };
+
+  it("opens the message's registered HTML after delivery and after the transcript is restored", async () => {
+    const fetchReport = vi.fn(async (_url: string) => new Response(html));
+    vi.stubGlobal("fetch", fetchReport);
+    vi.stubGlobal("crypto", webcrypto);
+    try {
+      const first = render(panel());
+      expect(screen.queryByRole("button", { name: "Open saved report" })).toBeNull();
+      first.rerender(panel(ref));
+      const open = async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Open saved report" }));
+        await waitFor(() => expect(screen.getByRole("dialog", { name: "Saved report" }).querySelector("iframe")).toHaveAttribute("srcdoc", html));
+        expect(screen.getByRole("dialog", { name: "Saved report" }).querySelector("iframe")).toHaveAttribute("sandbox", "");
+        expect(String(fetchReport.mock.lastCall?.[0])).toContain("/runs/source-run/artifacts/workflow_report_example_html?project_root=%2Fproject%20one");
+      };
+      await open();
+      first.unmount();
+      render(panel(JSON.parse(JSON.stringify(ref))));
+      await open();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("withholds changed bytes and ignores incomplete or path-shaped references", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("changed")));
+    vi.stubGlobal("crypto", webcrypto);
+    try {
+      const view = render(panel({ ...ref, run_id: ".." }));
+      expect(screen.queryByRole("button", { name: "Open saved report" })).toBeNull();
+      view.rerender(panel({ ...ref, sha256: "" }));
+      expect(screen.queryByRole("button", { name: "Open saved report" })).toBeNull();
+      view.rerender(panel(ref));
+      fireEvent.click(screen.getByRole("button", { name: "Open saved report" }));
+      await screen.findByText(/no longer matches/);
+      expect(screen.getByRole("dialog", { name: "Saved report" }).querySelector("iframe")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

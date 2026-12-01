@@ -6,7 +6,7 @@ import { buildTurns, duration, messageTime } from "./transcript/turns";
 import { MessageActions } from "./transcript/MessageActions";
 import { useAgentSurface } from "./AgentSurfaceContext";
 import { agentAuditExportUrl } from "./agentApi";
-import { AgentAttachmentLink, AgentAuditLink } from "./AgentFileViewer";
+import { AgentAttachmentLink, AgentAuditLink, AgentSavedReport } from "./AgentFileViewer";
 import { AgentComposer } from "./AgentComposer";
 import { agentTurnActive } from "./AgentRunControls";
 import type { AgentMessage, AgentNavigationRef } from "./agentTypes";
@@ -471,6 +471,7 @@ export function AgentPanel({
               </p>
             )}
             {renderMarkdown(message.content)}
+            <AgentSavedReport message={message} projectRoot={projectRoot} />
           </div>
         ) : (
           <span className="wb-agent-terminal-content wb-agent-terminal-plain">

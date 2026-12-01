@@ -4,15 +4,26 @@
 
 import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { artifactDownloadUrl } from "../../api";
 import type { AgentMessage } from "./agentTypes";
 
 type Attachment = NonNullable<AgentMessage["attachments"]>[number];
 type Content = "image" | "text" | "page";
 
-function AgentFileViewer({ title, url, downloadUrl, downloadName = title, content, onClose }: { title: string; url: string; downloadUrl: string; downloadName?: string; content: Content; onClose: () => void }) {
+type ViewerProps = {
+  title: string;
+  url: string;
+  content: Content;
+  downloadUrl?: string;
+  downloadName?: string;
+  expectedHash?: string;
+  onClose: () => void;
+};
+
+function AgentFileViewer({ title, url, downloadUrl, downloadName = title, content, expectedHash, onClose }: ViewerProps) {
   const closeButton = useRef<HTMLButtonElement>(null);
   const [text, setText] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [error, setError] = useState("");
 
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
@@ -33,11 +44,23 @@ function AgentFileViewer({ title, url, downloadUrl, downloadName = title, conten
     if (content === "image") return undefined;
     const request = new AbortController();
     fetch(url, { signal: request.signal })
-      .then((response) => (response.ok ? response.text() : Promise.reject(new Error(String(response.status)))))
-      .then(setText)
-      .catch(() => { if (!request.signal.aborted) setFailed(true); });
+      .then(async (response) => {
+        if (!response.ok) throw new Error();
+        if (!expectedHash) return response.text();
+        const bytes = await response.arrayBuffer();
+        const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+        if (Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("") !== expectedHash) {
+          if (!request.signal.aborted) setError("This report no longer matches the saved version.");
+          return null;
+        }
+        return new TextDecoder().decode(bytes);
+      })
+      .then(value => { if (!request.signal.aborted) setText(value); })
+      .catch(() => {
+        if (!request.signal.aborted) setError("This file could not be loaded.");
+      });
     return () => request.abort();
-  }, [content, url]);
+  }, [content, url, expectedHash]);
 
   return createPortal(
     <div className="wb-file-viewer" role="dialog" aria-modal="true" aria-label={title} data-testid="agent-file-viewer"
@@ -45,13 +68,13 @@ function AgentFileViewer({ title, url, downloadUrl, downloadName = title, conten
       <div className="wb-file-viewer__card">
         <header className="wb-file-viewer__head">
           <span className="wb-file-viewer__title" title={title}>{title}</span>
-          <a href={downloadUrl} download={downloadName}>Download</a>
+          {downloadUrl && <a href={downloadUrl} download={downloadName}>Download</a>}
           <button ref={closeButton} type="button" aria-label="Close" onClick={onClose}>×</button>
         </header>
         {content === "image" && <div className="wb-file-viewer__image"><img src={url} alt={title} /></div>}
-        {content === "page" && text !== null && !failed && <iframe className="wb-file-viewer__frame" srcDoc={text} title={title} sandbox="" />}
-        {(content === "text" || text === null || failed) && content !== "image" && (
-          <pre className="wb-file-viewer__text">{failed ? "This file could not be loaded." : text ?? "Loading…"}</pre>
+        {content === "page" && text !== null && !error && <iframe className="wb-file-viewer__frame" srcDoc={text} title={title} sandbox="" />}
+        {(content === "text" || text === null || error) && content !== "image" && (
+          <pre className="wb-file-viewer__text">{error || (text ?? "Loading…")}</pre>
         )}
       </div>
     </div>,
@@ -96,4 +119,20 @@ export function AgentAuditLink({ url, title, className, children }: { url: strin
       {open && <AgentFileViewer title="Agent audit" content="page" url={url} downloadUrl={url} downloadName="agent-audit.html" onClose={() => setOpen(false)} />}
     </>
   );
+}
+
+/** Use only the server-projected artifact identity. Older messages have no reference. */
+export function AgentSavedReport({ message, projectRoot }: { message: AgentMessage; projectRoot: string }) {
+  const [open, setOpen] = useState(false);
+  if (!message.saved_report) return null;
+  const { run_id, artifact_id, sha256 } = message.saved_report;
+  const safeId = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$/;
+  if (typeof run_id !== "string" || !safeId.test(run_id) || typeof artifact_id !== "string" || !safeId.test(artifact_id)
+    || typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256)) return null;
+  const url = artifactDownloadUrl(projectRoot, run_id, artifact_id);
+  return <>
+    <button type="button" className="wb-agent-message-link" onClick={() => setOpen(true)}>Open saved report</button>
+    {open && <AgentFileViewer key={url + sha256} title="Saved report" content="page" url={url}
+      expectedHash={sha256} onClose={() => setOpen(false)} />}
+  </>;
 }
