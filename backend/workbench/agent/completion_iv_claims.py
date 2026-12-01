@@ -63,22 +63,63 @@ def _first_stage(messages, target):
     return None
 
 
+_STAGE_F_CELL = re.compile(rf"{_STAGE}\s*(?:的\s*)?(?:partial\s+)?{_F}", re.I)
+_BARE_F_CELL = re.compile(rf"(?:partial\s+)?{_F}", re.I)
+_STAGE_TITLE = re.compile(rf"{_STAGE}\s*(?:diagnostics?|results?|regression|statistics?|诊断|结果|回归|统计量)?", re.I)
+_TABLE_NUMBER = re.compile(r"[+−-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
+_BENCHMARK = re.compile(r"threshold|benchmark|cut[ -]?off|critical value|阈值|门槛|基准|临界值", re.I)
+_SEPARATOR = re.compile(r":?-{3,}:?")
+
+
+def _table_claim(reply):
+    if "|" not in reply or "f" not in reply.lower():
+        return None
+    previous = headers = ()
+    stage_title = False
+    for line in reply.splitlines():
+        if "|" not in line:
+            previous = headers = ()
+            if line.strip():
+                stage_title = bool(_STAGE_TITLE.fullmatch(line.strip(" #*:\t：")))
+            continue
+        cells = [cell.strip().strip("*`_").strip() for cell in line.strip().strip("|").split("|")]
+        if all(_SEPARATOR.fullmatch(cell) for cell in cells):
+            headers = previous if len(previous) == len(cells) else ()
+            continue
+        stage_row = stage_title or any(_STAGE_TITLE.fullmatch(cell) for cell in cells)
+        for index, value in enumerate(cells):
+            if not _TABLE_NUMBER.fullmatch(value):
+                continue
+            labels = []
+            column = headers[index] if len(headers) == len(cells) else ""
+            if index and not _BENCHMARK.search(column):
+                labels.append(cells[index - 1])
+            if column:
+                labels.append(column)
+            for label in labels:
+                if _STAGE_F_CELL.fullmatch(label) or (stage_row and _BARE_F_CELL.fullmatch(label)):
+                    return f"{label} = {value}"
+        previous = cells
+    return None
+
+
 def first_stage_conflict(reply, messages):
     claim = next((m for m in _CLAIM.finditer(reply)
                   if not _NEGATED.search(reply[max(0, m.start()-20):m.start()])
                   and not re.match(r"\s*(?:的?\s*(?:阈值|门槛|基准)|(?:benchmark|threshold))", reply[m.end():], re.I)), None)
-    if not claim:
+    attributed = claim[0] if claim else _table_claim(reply)
+    if not attributed:
         return None
     target = _scope(messages)
     if not target or not all(isinstance(field, str) and field for field in target):
         return None
     diagnostic = _first_stage(messages, target)
     if not diagnostic:
-        return claim[0], "Read inspect_result_summary for the selected IV model before attributing an F statistic or strength threshold."
+        return attributed, "Read inspect_result_summary for the selected IV model before attributing an F statistic or strength threshold."
     if (diagnostic.get("test") == "wald_chi2" and diagnostic.get("first_stage_f") is None
             and diagnostic.get("strength_certified") is False and diagnostic.get("verdict") == "unassessed"
             and re.fullmatch(r"chi2\(\d+\)", str(diagnostic.get("reference_distribution")))
             and type(diagnostic.get("first_stage_statistic")) in (float, int)):
-        return claim[0], (f"Wald {diagnostic['reference_distribution']} = {diagnostic['first_stage_statistic']:.6g}; "
+        return attributed, (f"Wald {diagnostic['reference_distribution']} = {diagnostic['first_stage_statistic']:.6g}; "
                           "no first-stage F was reported and instrument strength is not certified.")
     return None

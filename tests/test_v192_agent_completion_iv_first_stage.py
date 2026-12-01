@@ -6,7 +6,7 @@ from workbench.agent.numeric_grounding import check
 def messages(test="wald_chi2", distribution="chi2(1)"):
     target = {"owner_run_id": "r", "op_node_id": "model:iv"}
     packet = {"operation_target": target, "node_summary": {"params": {"model_type": "iv_2sls"}}}
-    diagnostic = {"first_stage_statistic": 30.42, "test": test, "reference_distribution": distribution,
+    diagnostic = {"first_stage_statistic": 30.42, "first_stage_f": 30.42 if test == "partial_f" else None, "test": test, "reference_distribution": distribution,
                   "strength_certified": False, "verdict": "unassessed" if test == "wald_chi2" else "caution"}
     output = {**target, "result_summary": {"checks": [{"check_id": "iv.first_stage_strength", "evidence": diagnostic}]}}
     return [{"role": "system", "name": "workbench_context", "content": "Workbench\n" + json.dumps(packet)},
@@ -33,3 +33,27 @@ def test_wrong_check_owner_cannot_supply_the_selected_models_f():
     finding, = check("第一阶段 F = 30.42。", [*selected[:-1], {**selected[-1], "content": json.dumps(other)}])
     assert "inspect_result_summary" in finding.closest[0]
     assert not check("第一阶段 F=10 的阈值不适用。", selected)
+
+
+def test_first_stage_table_binds_the_statistic_to_its_numeric_cell():
+    saved = messages()
+    for table in (
+        "| 第一阶段 F 统计量 | 30.42 |",
+        "| First-stage F | 30.42 |",
+        "| Model | First-stage F | Wald χ² |\n|---|---:|---:|\n| IV | 30.42 | — |",
+        "First-stage diagnostics\n\n| F | p |\n|---:|---:|\n| 30.42 | — |",
+        "| Stage | F |\n|---|---:|\n| 第一阶段 | 30.42 |",
+    ):
+        assert check(table, saved), table
+        assert not check(table, messages("partial_f", "F(1,300)")), table
+    for table in (
+        "| Model | First-stage F | Wald χ² |\n|---|---:|---:|\n| IV | — | 30.42 |",
+        "| 第一阶段 F 统计量 | 未报告 |\n| Wald χ² | 30.42 |",
+        "| First-stage F threshold | 10 |",
+        "| Test | Conventional threshold |\n|---|---:|\n| First-stage F | 10 |",
+        "| Full model F | 30.42 |",
+        "| Model | F |\n|---|---:|\n| outcome | 30.42 |",
+    ):
+        # Isolate the reference-family guard from the general numeric check.
+        from workbench.agent.completion_iv_claims import first_stage_conflict
+        assert first_stage_conflict(table, saved) is None, table
