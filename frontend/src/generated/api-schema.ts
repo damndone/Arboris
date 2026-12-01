@@ -3420,6 +3420,7 @@ export interface components {
              * @enum {string}
              */
             role: "user" | "assistant" | "tool" | "summary";
+            saved_report?: components["schemas"]["AgentSavedReport"];
             /** Stop Reason */
             stop_reason: string | null;
         };
@@ -3713,6 +3714,15 @@ export interface components {
         AgentResumeRequest: {
             /** Turn Id */
             turn_id: string;
+        };
+        /** AgentSavedReport */
+        AgentSavedReport: {
+            /** Artifact Id */
+            artifact_id: string;
+            /** Run Id */
+            run_id: string;
+            /** Sha256 */
+            sha256: string;
         };
         /** AgentSession */
         AgentSession: {
