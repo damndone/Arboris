@@ -336,7 +336,7 @@ class CommandMixin:
                 last_response = await answer_dictionary_turn(self, next_text, tool_context)
             else:
                 from ..completion_early_dictionary import first_contrast
-                question = next_text if next_append_user else self._user_text
+                question = next_text if next_append_user else getattr(self, "_user_text", None)
                 contrast = first_contrast(self, question, after_refit=not next_append_user)
                 if contrast and "response" in contrast:
                     last_response = await answer_dictionary_turn(self, next_text, tool_context, early=contrast)
