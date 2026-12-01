@@ -4,6 +4,7 @@ from __future__ import annotations
 from functools import lru_cache
 import hashlib
 import json
+import re
 from typing import NamedTuple
 
 from ..egress import REQUEST_RESULT_REF, REQUEST_TOOL_OUT_OF_SCOPE
@@ -114,7 +115,7 @@ def _operation_forms(schema):
     return compact
 
 
-def request_tools(tools, expanded, *, completion_recovery=False):
+def request_tools(tools, expanded, *, completion_recovery=False, question=None):
     result = []
     for tool in tools:
         name = tool.get("tool_id")
@@ -140,6 +141,16 @@ def request_tools(tools, expanded, *, completion_recovery=False):
             description = "Compare saved run_ids[], terms[]; IV diagnostics."
         elif name in _CONTROL:
             compact = schema
+            if (name == "inspect_operation_contract" and isinstance(question, str)
+                    and re.search(r"\b(?:2sls|two[- ]stage least squares)\b|两阶段最小二乘|二阶段最小二乘",
+                                  question, re.I | re.ASCII)
+                    and not re.search(r"\bgmm\b|generalized method of moments|广义矩", question, re.I | re.ASCII)):
+                description = (
+                    'For a requested 2SLS fit, inspect the selected registered source with '
+                    'operation_id="operation.multi_step" and step_operation_ids=["model.genesis"]. '
+                    'Use the returned inspected_address and iv_workflow_fields for one model.genesis step '
+                    'with model_family="iv_2sls". iv.gmm fits GMM.'
+                )
         else:
             # A generic object still accepts every previously actionable call.
             # Indicate required fields and simple scalar/array types directly.
