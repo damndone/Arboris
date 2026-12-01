@@ -347,9 +347,12 @@ def _probability_claim(reply, messages):
 def check(reply: str, messages: Sequence[Mapping[str, Any]]) -> tuple[Finding, ...]:
     """The decimal numbers in ``reply`` that no given number supports."""
 
+    from .completion_iv_claims import first_stage_conflict
+    iv = first_stage_conflict(reply or "", messages)
+    iv_findings = (Finding(iv[0], (iv[1],)),) if iv else ()
     tokens = list(_REPLY_NUMBER.finditer(reply or ""))
     if not tokens:
-        return ()
+        return iv_findings
     evidence = evidence_from_messages(messages)
     probability = _probability_claim(reply, messages)
     findings: list[Finding] = []
@@ -386,7 +389,7 @@ def check(reply: str, messages: Sequence[Mapping[str, Any]]) -> tuple[Finding, .
             continue
         seen.add(text)
         findings.append(Finding(text, evidence.closest(-value if opposite else value)))
-    return tuple(findings) + group_comparison_findings(reply, messages)
+    return tuple(findings) + iv_findings + group_comparison_findings(reply, messages)
 
 
 # --- group comparisons -------------------------------------------------------
