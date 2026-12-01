@@ -47,3 +47,15 @@ def selected_iv_diagnostics(run_root, model_id, *, model=None, companion=None):
             if isinstance(section.get("applicable"), bool):
                 result[key]["applicable"] = section["applicable"]
     return result
+
+
+def iv_coefficient_inference(run_root, model_id):
+    """The fitted coefficients' covariance and reference use their own registered kernel."""
+    doc = read_completion_artifact(run_root, f"inference_kernel_{model_id}")
+    if (not doc or doc.artifact_type != "inference_kernel" or model_id not in doc.inputs or not doc.payload
+            or doc.payload.get("contract") != "workbench.inference_kernel.v1"
+            or doc.payload.get("model_type") != "iv_2sls" or doc.payload.get("model_id") != model_id):
+        return None
+    return {**_bounded_numeric_fields(doc.payload, fields=(),
+                                      string_fields=("covariance_estimator", "reference_distribution", "df_method")),
+            "source": {"run_id": run_root.name, "artifact_id": doc.artifact_id, "sha256": doc.sha256}}

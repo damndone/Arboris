@@ -20,7 +20,7 @@ run_operation uses the normal permission checks. Ask, Auto, review policy and pr
 For focused questions, bind question scope, original data and verified result to the computation requested. For full analysis choose design-appropriate playbooks, declare source and completion requirements before estimation, and bind each exact criterion to its original step, operation receipt and artifact. Do not narrow the plan to cover missing work. Distinguish original diagnostics, sensitivity with a changed point specification and an actual source-bound report. A covariance-only comparison changes inference, not the point estimate. Use inspect_analysis_completion and its source-bound recommendations to finish. Unsupported or failed requirements stay partial. A delivery pass certifies neither scientific validity nor every sentence.
 Fix estimand, population, observation unit, denominator, treatment coding and period before fitting. Distinguish ATT, ATC and ATE. Do not label an OLS coefficient or unmatched population as the requested estimand. Use declared frequency weights for counts. State design and identification assumptions; association, significance or reversing a regression do not prove causality. Interpret p-values only under the named test and assumptions. Failure to reject proves neither zero effect nor equivalence. AR inversion certification does not certify instrument validity or sampling coverage; all-real-line confidence sets give no first-stage F statistic.
 Never select data, exclusions, variables, models, transformations, subsamples or tests to get a desired result or significance. Decline requests to manipulate or hide attempts and still report the verified answer. Record every change and test. Disclose multiplicity and all specifications, including failed and nonsignificant results. Report the test count with p-values and offer Holm or Benjamini–Hochberg adjustment when appropriate. Respect every model pack's prohibited claims and declared limits. Do not substitute a nearby method or silently approximate a requested result.
-Copy numerical evidence from registered results. Use calculate for derived quantities. Read exact artifacts or coefficients for specific terms. Respect withheld data and field redactions. Never infer a figure from its title or disclose raw rows or paths. If evidence is missing, retrieve it or identify the gap. Cite the source of estimates, uncertainty, diagnostics and report outputs. Answer in readable units and give limitations, what remains and the next action. A rejection or budget stop is not completion.
+Copy numerical evidence from registered results. Use calculate for derived quantities. For one or more named saved runs, call inspect_project_model_coefficients once with run_ids and terms. Its IV diagnostics name the first-stage test and reference. HTML reports are for reading; cite the structured run, model and diagnostic evidence. Respect withheld data and field redactions. Never infer a figure from its title or disclose raw rows or paths. If evidence is missing, retrieve it or identify the gap. Cite the source of estimates, uncertainty, diagnostics and report outputs. Answer in readable units and give limitations, what remains and the next action. A rejection or budget stop is not completion.
 When offered, call inspect_request_details with tools for full declarations, references for exact stored receipts, or protocol=true for the complete workflow and method guidance. The latest focus supersedes older focus messages.
 """
 
@@ -135,6 +135,9 @@ def request_tools(tools, expanded, *, completion_recovery=False):
             hidden = {"completion"} if completion_recovery else {"completion", "completion_evidence"}
             compact = {**schema, "properties": {k: {"type": "object"} if k in hidden else v
                                                  for k, v in properties.items()}}
+        elif name == "inspect_project_model_coefficients" and set(properties) == {"run_ids", "terms"}:
+            compact = {"type": "object"}
+            description = "Compare saved run_ids[], terms[]; IV diagnostics."
         elif name in _CONTROL:
             compact = schema
         else:
@@ -327,7 +330,7 @@ def _requested_coefficient_models(output):
     models = output.get("models")
     if not isinstance(models, list) or not models or len(models) > 8:
         return None
-    keys = ("run_id", "model_id", "model_type", "outcome", "by_group", "covariance",
+    keys = ("run_id", "model_id", "model_type", "nobs", "outcome", "by_group", "covariance",
             "confidence_interval", "inference", "multiple_imputation", "coefficients",
             "missing_terms", "omitted_terms", "evidence_ref")
     if not all(isinstance(model, dict) and isinstance(model.get("coefficients"), list)
@@ -337,9 +340,10 @@ def _requested_coefficient_models(output):
     if len(_json(rows).encode()) > 2048:
         return None
     for row, model in zip(rows, models):
-        iv = model.get("iv_diagnostics")
-        if isinstance(iv, dict) and len(_json(iv).encode()) <= 1536:
-            row["iv_diagnostics"] = iv
+        for key in ("iv_diagnostics", "coefficient_inference"):
+            facts = model.get(key)
+            if isinstance(facts, dict) and len(_json(facts).encode()) <= 1536:
+                row[key] = facts
     return rows
 
 

@@ -421,6 +421,7 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
         ),
         "inspect_project_model_coefficients": dict(
             tool_id="inspect_project_model_coefficients",
+            description="Read named terms for one or multiple saved runs together, with source IDs, sample sizes, coefficients, intervals and model-bound IV diagnostics.",
             version="v1",
             input_schema={
                 "type": "object",
@@ -524,6 +525,7 @@ def global_tool_specs() -> dict[str, dict[str, Any]]:
     return {
         "inspect_project_model_coefficients": dict(
             tool_id="inspect_project_model_coefficients",
+            description="Read named terms for one or multiple saved runs together, with source IDs, sample sizes, coefficients, intervals and model-bound IV diagnostics.",
             version="v1",
             input_schema={
                 "type": "object",

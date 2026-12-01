@@ -1,6 +1,9 @@
 """Model tools: bounded read-only context projection."""
 
 from __future__ import annotations
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+from pathlib import Path
 import math
 from typing import Any
 from ...lineage.run_inputs import read_run_inputs
@@ -19,7 +22,7 @@ from .coefficients import (
     _public_requested_model_coefficients,
     _run_term_labeler,
 )
-from .iv_diagnostics import selected_iv_diagnostics
+from .iv_diagnostics import iv_coefficient_inference, selected_iv_diagnostics
 from .figures import (
     _bounded_model_figure_numeric_source,
 )
@@ -42,6 +45,27 @@ from .summaries import (
 
 
 
+def _read_requested_models(run_root: Path, terms: tuple[str, ...]) -> list[dict[str, Any]]:
+    models = []
+    labeler = _run_term_labeler(run_root)
+    for result in [*read_model_results(run_root), *_lmm_published_results(run_root)]:
+        public_model = _public_requested_model_coefficients(
+            run_id=run_root.name,
+            result=result,
+            requested_terms=terms,
+            labeler=labeler,
+            run_root=run_root,
+        )
+        if public_model is not None:
+            if public_model["model_type"] == "iv_2sls":
+                public_model["iv_diagnostics"] = selected_iv_diagnostics(run_root, public_model["model_id"])
+                kernel = iv_coefficient_inference(run_root, public_model["model_id"])
+                if kernel is not None:
+                    public_model["coefficient_inference"] = kernel
+            models.append(public_model)
+    return models
+
+
 class ModelToolsMixin:
     def inspect_project_model_coefficients(
         self,
@@ -55,22 +79,18 @@ class ModelToolsMixin:
         question.  Missing terms remain visible rather than being inferred.
         """
 
-        models: list[dict[str, Any]] = []
-        for run_id in request.run_ids:
-            run_root = self._project_run_root(run_id)
-            labeler = _run_term_labeler(run_root)
-            for result in [*read_model_results(run_root), *_lmm_published_results(run_root)]:
-                public_model = _public_requested_model_coefficients(
-                    run_id=run_id,
-                    result=result,
-                    requested_terms=request.terms,
-                    labeler=labeler,
-                    run_root=run_root,
-                )
-                if public_model is not None:
-                    if public_model["model_type"] == "iv_2sls":
-                        public_model["iv_diagnostics"] = selected_iv_diagnostics(run_root, public_model["model_id"])
-                    models.append(public_model)
+        roots = [self._project_run_root(run_id) for run_id in request.run_ids]
+        if any(root.name != run_id for root, run_id in zip(roots, request.run_ids)):
+            raise ToolVisibleError("PROJECT_RUN_ID_INVALID: a requested run resolves to another run.")
+        if len(roots) <= 1:
+            models = _read_requested_models(roots[0], request.terms) if roots else []
+        else:
+            # Validate the full batch first. Workers share no mutable result or session
+            # state. Preserve the caller's context and the requested order independently.
+            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="coefficient-read") as pool:
+                futures = [pool.submit(copy_context().run, _read_requested_models, root, request.terms)
+                           for root in roots]
+                models = [model for future in futures for model in future.result()]
         return {
             "models": models,
             "omitted_sections": ["raw_model_results", "raw_rows"],
