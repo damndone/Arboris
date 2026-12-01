@@ -423,7 +423,10 @@ class TurnLoopMixin:
                 )
             if numeric_findings:
                 language = detect_language(getattr(self, "_user_text", None))
-                content = f"{content}\n\n{numeric_grounding.unverified_note(numeric_findings, language, image=from_image)}"
+                content, numeric_findings = self._final_numeric_content(
+                    content, numeric_findings, evidence=evidence, language=language,
+                    from_image=from_image, command_id=command_id,
+                )
         payload: dict[str, Any] = {
             "role": "assistant",
             "content": content,
