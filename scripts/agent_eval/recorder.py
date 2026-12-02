@@ -455,7 +455,8 @@ def provider_tape(path: Path, *, mode: str = "record", budget=None, answered_onl
     if pinned:
         llm_client._client_factory = budget.reject_sync_client
     stream_original = model_original = adapter_original = None
-    if mode == "record" and getattr(budget, "serial_coordinator", None) is not None:
+    if mode == "record" and (getattr(budget, "serial_coordinator", None) is not None
+                             or getattr(budget, "pace_before_adapter", False)):
         from workbench.agent import model as agent_model
         from workbench.llm.client import provider_stream_wait_s
         from .budget import RETRY_DELAYS_S

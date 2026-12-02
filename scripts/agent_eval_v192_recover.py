@@ -17,12 +17,16 @@ import time
 from unittest.mock import patch
 from uuid import uuid4
 
-if __name__ == "__main__":
+PUBLIC_QR = "--public-qr" in sys.argv
+if __name__ == "__main__" and PUBLIC_QR:
+    product = Path(__file__).resolve().parents[1]
+    sys.path[:0] = [str(product / "backend"), str(product / "scripts")]
+if __name__ == "__main__" and not PUBLIC_QR:
     frozen = Path(__file__).resolve().parents[2] / "eval-v191-frozen"
     sys.path[:0] = [str(frozen / "backend"), str(frozen / "scripts")]
 import agent_eval_v192_pilot as pilot
 
-if __name__ == "__main__":
+if __name__ == "__main__" and not PUBLIC_QR:
     pilot.bind_frozen_product()
     # Reimport the driver dependencies it initially bound before choosing the frozen tree.
     import importlib
@@ -38,12 +42,12 @@ SELF = Path(__file__).resolve()
 CLI = "scripts/agent_eval_v192_recover.py"
 
 
-def launch_agent(root, candidate, action):
+def launch_agent(root, candidate, action, *, public_qr=False):
     token = uuid4().hex
     return {"Label": "local.arboris.a02." + token, "RunAtLoad": True, "KeepAlive": False,
             "ProcessType": "Background", "WorkingDirectory": str(ROOT),
             "ProgramArguments": [sys.executable, str(SELF), "_own", "--out", str(root), "--action", action,
-                                 "--candidate", candidate],
+                                 "--candidate", candidate, *(["--public-qr"] if public_qr else [])],
             "StandardOutPath": str(root / ("owner-" + token + ".log")),
             "StandardErrorPath": str(root / ("owner-" + token + ".log"))}
 
@@ -79,6 +83,17 @@ def host_preflight(root, candidate):
 
 
 def preflight_existing(journal, candidate):
+    if PUBLIC_QR:
+        from agent_eval import public_qr as qr
+        from workbench.llm.config import load_llm_config
+        from agent_eval.budget import PinnedNvidiaEvaluationGuard
+        bound = qr.plan(journal.root, candidate)
+        config = load_llm_config()
+        PinnedNvidiaEvaluationGuard.verify_config(config)
+        stored = journal.state["scope"]
+        if qr.approval(bound, Path(stored["approval_path"]), config.api_key) != stored:
+            raise ValueError("public QR approval or candidate binding changed")
+        return bound, config
     plan, config = host_preflight(journal.root, candidate)
     stored = journal.state
     expected = scope(plan, config.api_key, stored["scope"]["account_salt"], stored["scope"].get("repair_state_digest"))
@@ -90,16 +105,30 @@ def preflight_existing(journal, candidate):
 @contextmanager
 def vacant_workers(journal):
     with ExitStack() as stack:
-        for name in POSITIONS:
+        for name in journal.position_limits:
             stack.enter_context(FileLock(str(journal.directory(name) / "worker.lock"), timeout=0))
         yield
 
 
-def schedule(root, candidate, action, repair_source=None, failure=None):
+def schedule(root, candidate, action, repair_source=None, failure=None, *, approval=None):
     # launchd gets one foreground owner. KeepAlive=false leaves recovery an explicit command.
     if sys.platform != "darwin" or not shutil.which("launchctl"):
         raise ValueError("the standalone pilot requires the user launchd domain")
-    plan, config = host_preflight(root, candidate)
+    if PUBLIC_QR:
+        from agent_eval import public_qr as qr
+        from agent_eval.budget import PinnedNvidiaEvaluationGuard
+        from workbench.llm.config import load_llm_config
+        if repair_source or failure:
+            raise ValueError("a public QR slot cannot use a dev pilot repair scope")
+        plan = qr.plan(root, candidate)
+        if action == "start":
+            if approval is None:
+                raise ValueError("public QR start requires its explicit authorization")
+            config = load_llm_config()
+            PinnedNvidiaEvaluationGuard.verify_config(config)
+            registered_scope = qr.approval(plan, approval, config.api_key)
+    else:
+        plan, config = host_preflight(root, candidate)
     repair_digest = None
     if repair_source or failure:
         if action != "start" or not repair_source or not failure:
@@ -109,18 +138,21 @@ def schedule(root, candidate, action, repair_source=None, failure=None):
             raise ValueError("repair source checkpoint changed")
         repair_digest = packet["state_digest"]
     if action == "start":
-        journal = RecoveryJournal.create(root, scope(plan, config.api_key, secrets.token_hex(32), repair_digest),
-                                         source_kind="nvidia_free")
+        if PUBLIC_QR:
+            journal = qr.QRJournal.create(root, registered_scope, source_kind="nvidia_free")
+        else:
+            journal = RecoveryJournal.create(root, scope(plan, config.api_key, secrets.token_hex(32), repair_digest),
+                                             source_kind="nvidia_free")
         pilot.dump(root / "preflight.json", plan)
     else:
-        journal = RecoveryJournal(root)
+        journal = open_journal(root)
         preflight_existing(journal, candidate)
     with journal.owner(), vacant_workers(journal):
-        if not journal.reconcile() or all(journal.completed(n) for n in POSITIONS):
+        if not journal.reconcile() or all(journal.completed(n) for n in journal.position_limits):
             publish(journal, plan)
             print(json.dumps(journal.summary()))
             return 86 if journal.state["blocked"] else 0
-        job = launch_agent(root, candidate, action)
+        job = launch_agent(root, candidate, action, public_qr=PUBLIC_QR)
         plist = root / (job["Label"] + ".plist")
         with plist.open("xb") as stream:
             plistlib.dump(job, stream)
@@ -208,14 +240,28 @@ def seeded_conversation(task, dataset, spec, run, seed, ready=None, *, source_pr
             "status": "harness_error" if any(t["status"] == "transport_error" for t in results["turns"]) else "ran"}
 
 
+def open_journal(root):
+    if PUBLIC_QR:
+        from agent_eval.public_qr import QRJournal
+        return QRJournal(root)
+    return RecoveryJournal(root)
+
+
 def worker(root, candidate, name, generation):
-    journal = RecoveryJournal(root)
+    journal = open_journal(root)
     with FileLock(str(journal.directory(name) / "worker.lock"), timeout=0):
         state = journal.state
         if (state["campaign_generation"] != generation or state["owner_pid"] != os.getppid()
                 or state["blocked"] or journal.completed(name)):
             return 86
         _, config = preflight_existing(journal, candidate)
+        if PUBLIC_QR:
+            from agent_eval.public_qr_turns import run_position as run_qr
+            try:
+                run_qr(journal, config)
+            except BudgetStop:
+                return 86
+            return 0
         try:
             run_position(journal, name, config, generation)
         except TaskStop:
@@ -241,7 +287,7 @@ def worker(root, candidate, name, generation):
 
 
 def supervise(root, candidate, action):
-    journal = RecoveryJournal(root)
+    journal = open_journal(root)
     if os.getppid() != 1 or os.environ.get("XPC_SERVICE_NAME") != journal.state.get("scheduled_job"):
         raise ValueError("only the scheduled one-shot launchd job may own this live round")
     with FileLock(str(root.parent / ".v192-a02-provider-owner.lock"), timeout=0), FileLock(str(root / "owner.lock"), timeout=10):
@@ -263,7 +309,8 @@ def supervise(root, candidate, action):
             for name in names:
                 with (journal.directory(name) / f"worker-{generation}.log").open("x") as log:
                     child[name] = subprocess.Popen([sys.executable, str(SELF), "_worker", "--out", str(root),
-                        "--position", name, "--generation", str(generation), "--candidate", candidate],
+                        "--position", name, "--generation", str(generation), "--candidate", candidate,
+                        *(["--public-qr"] if PUBLIC_QR else [])],
                         cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
             while child:
                 for name, proc in list(child.items()):
@@ -286,7 +333,7 @@ def supervise(root, candidate, action):
             with vacant_workers(journal):
                 journal.reconcile()
             publish(journal, plan)
-    return 86 if journal.state["blocked"] or not all(journal.completed(n) for n in POSITIONS) else 0
+    return 86 if journal.state["blocked"] or not all(journal.completed(n) for n in journal.position_limits) else 0
 
 
 @contextmanager
@@ -300,7 +347,7 @@ def offline():
 
 def replay_failure(root, failure, output, fix_round=None):
     from agent_eval.failure_cases import replay
-    journal = RecoveryJournal(root)
+    journal = open_journal(root)
     if not output.resolve().is_relative_to(root.resolve()) or output.resolve().is_relative_to(root.resolve() / "replays"):
         if shutil.disk_usage(next(p for p in (output, *output.parents) if p.exists())).free < pilot.FLOOR_BYTES + 32_000_000:
             raise ValueError("not enough storage above the floor for the failure replay")
@@ -316,6 +363,11 @@ def storage(path):
 
 
 def publish(journal, plan):
+    if PUBLIC_QR:
+        result = journal.summary()
+        result.update(candidate=plan["git_head"], position=plan["position"], storage=storage(journal.root))
+        pilot.dump(journal.root / "result.json", result)
+        return
     from agent_eval.failure_cases import ToolMonitor, publish_bundles
     for name in POSITIONS:
         if not journal.completed(name):
@@ -357,12 +409,14 @@ def publish(journal, plan):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("start", "resume", "status", "replay", "diagnose", "probe-product",
+    parser.add_argument("command", choices=("start", "resume", "status", "replay", "diagnose", "probe-product", "prepare-qr",
                                             "_own", "_worker", "_probe_server", "_probe_worker"))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--candidate")
     parser.add_argument("--action", choices=("start", "resume"))
-    parser.add_argument("--position", choices=POSITIONS)
+    parser.add_argument("--public-qr", action="store_true", help="select the registered QR368 Ask on the current product")
+    parser.add_argument("--approval", type=Path, help="explicit public QR authorization for a new live root")
+    parser.add_argument("--position", choices=["qrdata.368.r1"] if PUBLIC_QR else POSITIONS)
     parser.add_argument("--generation", type=int)
     parser.add_argument("--failure")
     parser.add_argument("--evidence-out", type=Path)
@@ -371,6 +425,16 @@ def main():
     parser.add_argument("--cut", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     root = args.out.resolve()
+    if PUBLIC_QR and args.command not in {"prepare-qr","start","resume","_own","_worker","status","diagnose"}:
+        parser.error("this command is outside the registered public QR profile")
+    if args.command == "prepare-qr":
+        from agent_eval import public_qr as qr
+        if not PUBLIC_QR:
+            parser.error("select --public-qr for a QR preflight")
+        with offline():
+            bound = qr.plan(root,args.candidate)
+        print(json.dumps({"plan":bound,"scope_sha256":sha(canonical(bound)),"authorized_requests":0},indent=2))
+        return 0
     if args.command in {"probe-product", "_probe_worker", "_probe_server"}:
         from agent_eval import recovery_drill
         if args.command == "_probe_server":
@@ -383,7 +447,7 @@ def main():
         print(json.dumps(result, indent=2))
         return 0 if result["scored_positions"] == len(POSITIONS) and result["duplicate_completed_requests"] == 0 else 86
     if args.command in {"start", "resume"}:
-        return schedule(root, args.candidate, args.command, args.repair_source, args.failure)
+        return schedule(root, args.candidate, args.command, args.repair_source, args.failure, approval=args.approval)
     if args.command == "_own":
         return supervise(root, args.candidate, args.action)
     if args.command == "_worker":
@@ -393,7 +457,7 @@ def main():
             parser.error("--failure and a new --evidence-out directory are required")
         print(json.dumps(replay_failure(root, args.failure, args.evidence_out.resolve(), args.fix_round), indent=2))
         return 0
-    journal = RecoveryJournal(root)
+    journal = open_journal(root)
     if args.command == "diagnose":
         with journal.owner(), vacant_workers(journal), offline():
             journal.reconcile()

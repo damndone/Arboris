@@ -88,6 +88,7 @@ def valid_receipt(row, attempt):
 class RecoveryJournal:
     schema = SCHEMA
     position_limits = POSITIONS
+    minimum_interval = INTERVAL
     source_kinds = {"independent_mock", "nvidia_free"}
     _change = RoundBudget._change
 
@@ -176,7 +177,7 @@ class RecoveryJournal:
                 if item["phase"] != "admitted":
                     raise BudgetStop("request was already dispatched")
                 now = time.time()
-                delay = max(state["last_send"] + INTERVAL, state["not_before"]) - now
+                delay = max(state["last_send"] + self.minimum_interval, state["not_before"]) - now
                 if delay <= 0:
                     item.update(phase="sent", sent_at=now)
                     state["last_send"] = now
