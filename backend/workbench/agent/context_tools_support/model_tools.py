@@ -22,6 +22,7 @@ from .coefficients import (
     _public_requested_model_coefficients,
     _run_term_labeler,
 )
+from .did_inference import did_inference_view, with_saved_did_covariance
 from .iv_diagnostics import iv_coefficient_inference, selected_iv_diagnostics
 from .figures import (
     _bounded_model_figure_numeric_source,
@@ -49,6 +50,9 @@ def _read_requested_models(run_root: Path, terms: tuple[str, ...]) -> list[dict[
     models = []
     labeler = _run_term_labeler(run_root)
     for result in [*read_model_results(run_root), *_lmm_published_results(run_root)]:
+        staggered = result.get("model_type") in {"cs_did", "sa_did"}
+        if staggered:
+            result = with_saved_did_covariance(run_root, result)
         public_model = _public_requested_model_coefficients(
             run_id=run_root.name,
             result=result,
@@ -57,6 +61,10 @@ def _read_requested_models(run_root: Path, terms: tuple[str, ...]) -> list[dict[
             run_root=run_root,
         )
         if public_model is not None:
+            if staggered:
+                facts = did_inference_view(public_model["inference"], result.get("warnings"))
+                if facts:
+                    public_model["coefficient_inference"] = facts
             if public_model["model_type"] == "iv_2sls":
                 public_model["iv_diagnostics"] = selected_iv_diagnostics(run_root, public_model["model_id"])
                 kernel = iv_coefficient_inference(run_root, public_model["model_id"])
