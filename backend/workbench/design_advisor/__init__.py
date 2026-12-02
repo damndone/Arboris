@@ -142,13 +142,13 @@ def advise_design(facts: Mapping) -> dict:
         return result
     if _two_period_comparison(design, columns, outcome, dataset.get("row_count"), facts.get("panel")):
         confirm.append(
-            "Confirm the continuous outcome, treated/control groups and pre/post coding from the question; clarify missing roles. "
-            "Proceed only if all four group-period cells contain nonmissing outcomes in the analysis sample. "
-            "For repeated cross-sections, compute (treated post minus pre) minus (control post minus pre). "
-            "Equivalently, for unweighted means and confirmed 0/1 coding, if allowed, use the data.feature_recipe "
-            "interaction and model.genesis OLS with an intercept, both indicators and their product. "
-            "The product coefficient gives the contrast without a unit ID. Check sample composition and the "
-            "sampling design before reporting uncertainty. One pre-period cannot establish parallel trends."
+            "Confirm the continuous outcome and indicators (treated=1, post=1). If permitted, propose one "
+            "operation.multi_step. Use two statistical.explore summarize steps, each filtering one period, with the outcome "
+            "in selected_columns, group_by set to the group, and group_values listing both codes. Then use data.feature_recipe "
+            "for group × post and model.genesis OLS on both indicators and their product with an intercept. "
+            "Require nonmissing n > 0 and a mean in all four cells. Check the product coefficient against treated "
+            "minus control changes in unweighted means. One pre-period cannot verify parallel trends. Assess "
+            "composition and sampling before inference."
         )
         return result
     if (not result["outcome"] or not _usable_column(columns.get(outcome))
