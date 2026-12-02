@@ -322,11 +322,16 @@ class PipelineDraftStore:
             )
             if model_node is None:
                 raise ValueError("MISSING_MODEL_NODE")
-            model_node["params"] = params
-            param_checks = _validate_params(model_node)
-            if param_checks:
-                codes = ", ".join(item["code"] for item in param_checks)
-                raise DraftValidationFailure(codes)
+            if (draft.get("created_from") or {}).get("source_type") == "genesis":
+                pending = _configure_genesis_model(draft, model_node, params, replace=True)
+                model_node["status"] = "pending" if pending else "configured"
+                draft["status"] = "draft"
+            else:
+                model_node["params"] = params
+                param_checks = _validate_params(model_node)
+                if param_checks:
+                    codes = ", ".join(item["code"] for item in param_checks)
+                    raise DraftValidationFailure(codes)
             draft["updated_at"] = utc_now()
             PipelineDraftV1(**draft)
             self._write_atomic(self._path(draft_id), draft)
@@ -380,75 +385,7 @@ class PipelineDraftStore:
             if node["node_type"] != "model":
                 node["params"] = {**node.get("params", {}), **params}
             if node["node_type"] == "model":
-                current_type = str(
-                    node.get("params", {}).get("model_type")
-                    or node.get("model_type")
-                    or "auto"
-                )
-                next_type = str(params.get("model_type") or current_type)
-                selection_only = next_type != current_type and set(params) == {"model_type"}
-                if next_type != current_type:
-                    # Selecting a new family is an explicit semantic reset: old
-                    # family-only fields must not leak into the new closed
-                    # schema, and the server never silently filters them.
-                    node["params"] = dict(params)
-                else:
-                    node["params"] = {**node.get("params", {}), **params}
-                node["model_type"] = next_type
-                from ..services.draft_materialization import _genesis_model_editor_schema
-
-                source_upload = next(
-                    (
-                        n.get("upload", {})
-                        for n in draft["graph"]["nodes"]
-                        if n.get("node_type") == "input.upload"
-                    ),
-                    {},
-                )
-                upload_sha256 = source_upload.get("sha256")
-                if not selection_only and "model_options" in node["params"]:
-                    from ..services.draft_materialization import (
-                        bind_genesis_recipe_server_owned_options,
-                    )
-
-                    try:
-                        node["params"]["model_options"] = bind_genesis_recipe_server_owned_options(
-                            next_type,
-                            node["params"]["model_options"],
-                            upload_sha256=upload_sha256,
-                        )
-                    except ValueError as exc:
-                        raise DraftValidationFailure(str(exc)) from exc
-
-                table = next(
-                    (n for n in draft["graph"]["nodes"] if n.get("node_id") == "table_1"),
-                    {},
-                )
-                table_columns = tuple(
-                    str(column)
-                    for column in (table.get("columns") or [])
-                    if isinstance(column, str) and column
-                )
-                schema_id, editable_schema = _genesis_model_editor_schema(
-                    next_type,
-                    table_columns,
-                )
-                node["schema_id"] = schema_id
-                node["editable_schema"] = editable_schema
-                node["editable_schema_hash"] = schema_hash(editable_schema)
-                checks = (
-                    []
-                    if selection_only
-                    else _validate_genesis_model_params(
-                        node,
-                        table_columns,
-                        server_owned_values=_genesis_server_owned_values(draft),
-                    )
-                )
-                if checks:
-                    message = ", ".join(item["message"] if item["code"].startswith("ESTIMATION_ENGINE_")
-                                        else item["code"] for item in checks)
-                    raise DraftValidationFailure(message)
+                selection_only = _configure_genesis_model(draft, node, params, replace=False)
             node["status"] = "pending" if node["node_type"] == "model" and selection_only else "configured"
             if node["node_type"] == "table":
                 model = next(
@@ -769,6 +706,78 @@ def _validate_control_value(
             )
         )
     return checks
+
+
+def _configure_genesis_model(draft, node, params, *, replace):
+    """Bind and validate a model edit against its selected family and upload."""
+    current_type = str(
+        node.get("params", {}).get("model_type")
+        or node.get("model_type")
+        or "auto"
+    )
+    next_type = str(params.get("model_type") or current_type)
+    selection_only = next_type != current_type and set(params) == {"model_type"}
+    if replace or next_type != current_type:
+        # A full editor replacement or a new family discards prior fields.
+        node["params"] = dict(params)
+    else:
+        node["params"] = {**node.get("params", {}), **params}
+    node["model_type"] = next_type
+    from ..services.draft_materialization import _genesis_model_editor_schema
+
+    source_upload = next(
+        (
+            n.get("upload", {})
+            for n in draft["graph"]["nodes"]
+            if n.get("node_type") == "input.upload"
+        ),
+        {},
+    )
+    upload_sha256 = source_upload.get("sha256")
+    if not selection_only and "model_options" in node["params"]:
+        from ..services.draft_materialization import (
+            bind_genesis_recipe_server_owned_options,
+        )
+
+        try:
+            node["params"]["model_options"] = bind_genesis_recipe_server_owned_options(
+                next_type,
+                node["params"]["model_options"],
+                upload_sha256=upload_sha256,
+            )
+        except ValueError as exc:
+            raise DraftValidationFailure(str(exc)) from exc
+
+    table = next(
+        (n for n in draft["graph"]["nodes"] if n.get("node_id") == "table_1"),
+        {},
+    )
+    table_columns = tuple(
+        str(column)
+        for column in (table.get("columns") or [])
+        if isinstance(column, str) and column
+    )
+    schema_id, editable_schema = _genesis_model_editor_schema(
+        next_type,
+        table_columns,
+    )
+    node["schema_id"] = schema_id
+    node["editable_schema"] = editable_schema
+    node["editable_schema_hash"] = schema_hash(editable_schema)
+    checks = (
+        []
+        if selection_only
+        else _validate_genesis_model_params(
+            node,
+            table_columns,
+            server_owned_values=_genesis_server_owned_values(draft),
+        )
+    )
+    if checks:
+        message = ", ".join(item["message"] if item["code"].startswith("ESTIMATION_ENGINE_")
+                            else item["code"] for item in checks)
+        raise DraftValidationFailure(message)
+    return selection_only
 
 
 def _validate_genesis_object_value(

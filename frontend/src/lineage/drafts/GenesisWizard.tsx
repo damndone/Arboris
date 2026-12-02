@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   createGenesisDraft,
   executePipelineDraft,
@@ -151,6 +151,10 @@ function serverControls(node: PipelineDraftNode | null): GenesisServerControl[] 
   ) as GenesisServerControl[];
 }
 
+function isDidFamily(modelType: string) {
+  return modelType === "did" || modelType === "cs_did" || modelType === "sa_did";
+}
+
 function capabilityEntry(capabilities: Capabilities | null | undefined, modelType: string) {
   return capabilities?.model_types?.find((entry) => entry.key === modelType);
 }
@@ -274,6 +278,12 @@ export function GenesisWizard({
   });
   const [y, setY] = useState("");
   const [x, setX] = useState("");
+  const xFromPreview = useRef(false);
+  const optionalDidX = isDidFamily(modelType);
+  const didTreatment = modelType !== "did" || didRole.mode === "cohort" ? didRole.cohort
+    : didRole.mode === "status" ? didRole.status : didRole.treat && didRole.post;
+  const didRolesConfigured = Boolean(didRole.entity && didRole.time && didTreatment);
+
   const [focal, setFocal] = useState<string[]>([]);
   const [validation, setValidation] = useState<DraftValidationResult | null>(null);
 
@@ -331,6 +341,7 @@ export function GenesisWizard({
     setSheetName(nextPreview.selectedSheet);
     if (overwriteModel) {
       setY(nextPreview.suggestedY ?? "");
+      xFromPreview.current = true;
       setX(nextPreview.suggestedX.join(", "));
       setFocal([]);
     }
@@ -448,7 +459,10 @@ export function GenesisWizard({
             ...ivInstruments.filter((col) => !modelX.includes(col)),
           ]
         : modelX;
-    if (uiX.length > 0) setX(uiX.join(", "));
+    if (uiX.length > 0 || Array.isArray(modelParams.x) || isDidFamily(savedType)) {
+      xFromPreview.current = false;
+      setX(uiX.join(", "));
+    }
     if (savedType === "did" || savedType === "cs_did" || savedType === "sa_did") {
       setDidRole((current) => ({
         mode:
@@ -672,7 +686,7 @@ export function GenesisWizard({
     const isSaDid = modelType === "sa_did";
     const isDcdh = modelType === "dcdh";
     const usesCsParams = isCsDid || isSaDid;
-    const usesDidRoles = isDID || isCsDid || isSaDid;
+    const usesDidRoles = optionalDidX;
     const didRoleCols = usesDidRoles
       ? [
           didRole.entity,
@@ -824,6 +838,10 @@ export function GenesisWizard({
     const currentModel = findNode(draft, "model");
     const currentType =
       firstString(currentModel?.params.model_type) || currentModel?.model_type || "auto";
+    if (xFromPreview.current && isDidFamily(nextType) !== optionalDidX) {
+      setX(isDidFamily(nextType) ? "" : (preview?.suggestedX ?? []).join(", "));
+      setFocal([]);
+    }
     setModelType(nextType);
     setValidation(null);
     setError(null);
@@ -855,6 +873,7 @@ export function GenesisWizard({
   }
 
   function setXSelection(column: string, checked: boolean) {
+    xFromPreview.current = false;
     const current = xColumns;
     if (checked) {
       if (!current.includes(column)) setX([...current, column].join(", "));
@@ -891,7 +910,10 @@ export function GenesisWizard({
         setError("Complete the required fields in the server-owned model schema.");
         return;
       }
-    } else if (!y.trim() || (modelType !== "linear_mixed_effects" && xColumns.length === 0)) {
+    } else if (optionalDidX && (!y.trim() || !didRolesConfigured)) {
+      setError("Choose an outcome, entity, time and treatment definition.");
+      return;
+    } else if (!y.trim() || (!optionalDidX && modelType !== "linear_mixed_effects" && xColumns.length === 0)) {
       setError("Choose a y and at least one x.");
       return;
     }
@@ -1017,7 +1039,7 @@ export function GenesisWizard({
         : usesGenericRecipeEditor
           ? genericRecipeConfigured
         : y.trim() &&
-          (modelType === "linear_mixed_effects" ? lmmRolesConfigured : xColumns.length > 0)),
+          (modelType === "linear_mixed_effects" ? lmmRolesConfigured : optionalDidX ? didRolesConfigured : xColumns.length > 0)),
   );
   const canRun = Boolean(draftId && modelConfigured);
   const activeV186ModelOptions = isV186ModelType(modelType)
@@ -1367,7 +1389,7 @@ export function GenesisWizard({
             <input
               aria-label="independent variables"
               value={x}
-              onChange={(event) => setX(event.target.value)}
+              onChange={(event) => { xFromPreview.current = false; setX(event.target.value); }}
               placeholder="x1, x2"
             />
           </label>}

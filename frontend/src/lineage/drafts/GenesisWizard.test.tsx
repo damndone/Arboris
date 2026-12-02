@@ -19,6 +19,9 @@ vi.mock("../../capabilities/useCapabilities", () => ({
           { key: "estimation_engine", kind: "select", label: "Estimation engine (experimental; resource acceptance pending)",
             options: ["reference", "fast"], value: "reference" },
         ] },
+        { key: "did", label: "TWFE DID", group: "DID" },
+        { key: "cs_did", label: "CS DID", group: "DID" },
+        { key: "sa_did", label: "SA DID", group: "DID" },
         { key: "dcdh", label: "DCDH DID", group: "DID" },
         {
           key: "time_series.arma_garch",
@@ -1241,5 +1244,39 @@ describe("GenesisWizard exposes the v1.8.7 declarations", () => {
       expect(screen.getByLabelText("ANOVA settings")).toBeInTheDocument();
     });
     expect((screen.getByLabelText("ANOVA sums of squares") as HTMLSelectElement).value).toBe("");
+  });
+});
+
+describe("staggered DID panel roles", () => {
+  it.each(["did", "cs_did", "sa_did"])("saves %s without preview-selected controls", async (family) => {
+    const names = ["state", "year", "first_treated_year", "policy_intensity", "outcome"];
+    const panel = { ...preview(), suggestedY: "outcome", suggestedX: names.slice(1, 4),
+      columns: names.map(name => ({ ...preview().columns[0], name })) };
+    vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([]);
+    vi.spyOn(api, "previewFile").mockResolvedValue(panel);
+    vi.spyOn(api, "uploadDataset").mockResolvedValue({ sha256: sha, filename: "cs_did_staggered.csv" });
+    vi.spyOn(api, "createGenesisDraft").mockResolvedValue(draftResponse("first"));
+    const patch = vi.spyOn(api, "patchDraftNode").mockResolvedValue(draftResponse("table", "configured"));
+    render(<GenesisWizard projectRoot="/proj" onClose={() => {}} />);
+    fireEvent.change(screen.getByLabelText("Dataset file"), {
+      target: { files: [new File([names.join(",")], "cs_did_staggered.csv")] },
+    });
+    fireEvent.click(await screen.findByTestId("genesis-save-table"));
+    const selector = await screen.findByLabelText("model type");
+    const x = screen.getByLabelText("independent variables");
+    expect(x).toHaveValue("year, first_treated_year, policy_intensity");
+    fireEvent.change(selector, { target: { value: family } });
+    expect(x).toHaveValue("");
+    const save = screen.getByTestId("genesis-save-model");
+    expect(save).toBeDisabled();
+    for (const [role, value] of [["entity", "state"], ["time", "year"], ["cohort", "first_treated_year"]]) {
+      fireEvent.change(screen.getByLabelText("did-" + role), { target: { value } });
+    }
+    expect(save).toBeEnabled();
+    fireEvent.click(save);
+    await waitFor(() => expect(patch).toHaveBeenCalledWith("/proj", "draft_g1", "model_1", {
+      params: expect.objectContaining({ model_type: family, y: "outcome", x: [], entity_col: "state", time_col: "year",
+        [family === "did" ? "did_cohort_col" : "cohort_col"]: "first_treated_year" }),
+    }));
   });
 });
