@@ -206,38 +206,88 @@
     "ba6be710",
     "ec4792b6"
    ],
-   "notes": "Public prompt replays the recorded REPORT_NOT_FOUND, unavailable receipt and SKILL_NOT_FOUND. Failed reads retain their receipts. Independent runnable steps continue, including verified CS and SA proposals sharing the same source and operation. The exhausted step retains its failure and budget across restart. 9 focused cases pass."
+   "notes": "Public prompt replays the recorded REPORT_NOT_FOUND, unavailable receipt and SKILL_NOT_FOUND. Failed reads retain their receipts. Independent runnable steps continue, including verified CS and SA proposals sharing the same source and operation. The exhausted step retains its failure and budget across restart. 9 focused cases pass.",
+   "evidence": [
+    "local/handoff/2026-12-02-v1.9.2-agent-findings-codex/F01/acceptance.log",
+    "local/handoff/2026-12-02-v1.9.2-agent-findings-codex/original-p0-receipts.json"
+   ]
   },
   "F02": {
    "status": "done",
    "commits": [
-    "3932e301"
+    "3932e301",
+    "4bed946e"
    ],
-   "notes": "The actual upload-tool declaration uses the Genesis editor controls for all 23 model families. Unknown families and invalid covariance receive corrective choices. Source columns remain available through scoped upload inspection. Six focused cases pass; an actual first-fit proposal can be confirmed and reused."
+   "notes": "The actual upload-tool declaration uses the Genesis editor controls for all 23 model families. Unknown families and invalid covariance receive corrective choices. Source columns remain available through scoped upload inspection. Six focused cases pass; an actual first-fit proposal can be confirmed and reused. Manual editing and the upload tool now use one public schema accessor on the draft service; no additional private package import is needed.",
+   "evidence": [
+    "local/handoff/2026-12-02-v1.9.2-agent-findings-codex/F02/acceptance.log",
+    "local/handoff/2026-12-02-v1.9.2-agent-findings-codex/original-p0-receipts.json"
+   ]
   },
   "F03": {
    "status": "done",
    "commits": [
-    "7245efca"
+    "7245efca",
+    "17de1ff0"
    ],
-   "notes": "The local public tool registry replayed ten context-tool refusals and the operation containing an unexpected plan_id. Missing dataset identifiers, Notebook vs draft identifiers, missing coefficient names and plan selector shapes have actionable corrections. The covers array contains integer criterion indices."
+   "notes": "The local public tool registry replayed ten context-tool refusals and the operation containing an unexpected plan_id. Missing dataset identifiers, Notebook vs draft identifiers, missing coefficient names and plan selector shapes have actionable corrections. The covers array contains integer criterion indices. Chain and project tools each declare an 8,192-byte output budget at registration. Separate regression: the isolated 9a5be6c2 baseline still collapses several required-property messages in the generic validation_details tool. Its implementation and pre-existing test are unchanged by F; release integration 8f00456e fixes it. Thirteen of fourteen earlier full-suite failures pass in the final focused replay.",
+   "evidence": [
+    "local/handoff/2026-12-02-v1.9.2-agent-findings-codex/F03/acceptance.log",
+    "local/handoff/2026-12-02-v1.9.2-agent-findings-codex/original-p0-receipts.json",
+    "local/handoff/2026-12-02-v1.9.2-agent-findings-codex/full-a333a2d5/result.json",
+    "local/handoff/2026-12-02-v1.9.2-agent-findings-codex/final-regression-replay.log"
+   ]
   },
   "F04": {
-   "status": "in_progress"
+   "status": "done",
+   "commits": [
+    "83bf74b6"
+   ],
+   "notes": "Three DID families save without x on the recorded panel. The public editor supports clearing covariates, rejects a stale draft with 409, and preserves the OLS regressor requirement. The Wizard does not suggest role columns. The authorized HTTP and generated type commits 5c86edae and 349fa25c describe the three existing role metadata fields.",
+   "evidence": [
+    "local/handoff/2026-12-02-v1.9.2-agent-findings-codex/F04/acceptance.log",
+    "local/handoff/2026-12-02-v1.9.2-agent-findings-codex/F05/frontend-final.log"
+   ]
   },
   "F05": {
-   "status": "in_progress"
+   "status": "done",
+   "commits": [
+    "e4e5f71d"
+   ],
+   "notes": "The Auto action on a collapsed plan explicitly approves and starts the first runnable step. One approved six-step plan executes its first table once. Ask and project rules preserve separate approval; the visible action prevents repeated clicks from submitting twice. The approved shared button and tests are in 7292374b.",
+   "evidence": [
+    "local/handoff/2026-12-02-v1.9.2-agent-findings-codex/F05/acceptance.log",
+    "local/handoff/2026-12-02-v1.9.2-agent-findings-codex/F05/frontend-final.log"
+   ]
   },
   "F06": {
-   "status": "open"
+   "status": "done",
+   "commits": [
+    "efd0037d",
+    "a333a2d5",
+    "cc3e6e9d"
+   ],
+   "notes": "Original registered CS and SA results both use clustered influence functions over 12 states. Read-only evidence now discloses their respective single-cohort event times (-6,-5,5,6) and (-7,-6,3). New model cards receive the estimator evidence directly via approved assembly commit 73d9b7fd; legacy results are read without rewriting them. cc3e6e9d preserves the difference between the fitted grouping and the generic covariance input when reproducing the result in an export.",
+   "evidence": [
+    "local/handoff/2026-12-02-v1.9.2-agent-findings-codex/F06/acceptance.log",
+    "local/handoff/2026-12-02-v1.9.2-agent-findings-codex/F06/original-model-read.json"
+   ]
   },
   "F07": {
-   "status": "in_progress",
+   "status": "done",
    "test_changes": [
     {
      "path": "frontend/src/workspace/agent/AgentModeMenu.test.tsx",
      "reason": "F07 explicitly standardizes this English UI across locales. The prior zh-CN expectation required Chinese text; assert the same English mode names, approval warning and four risk categories for both zh-CN and en-US, preserving mode selection and keyboard behavior."
     }
+   ],
+   "commits": [
+    "8e95e4a3"
+   ],
+   "notes": "English mode names, shortcut help, accessible button labels and individual confirmation guidance are the same under en-US and zh-CN. Mode selection and keyboard behavior are covered by the existing component tests.",
+   "evidence": [
+    "local/handoff/2026-12-02-v1.9.2-agent-findings-codex/F07/acceptance.log",
+    "local/handoff/2026-12-02-v1.9.2-agent-findings-codex/F05/frontend-final.log"
    ]
   }
  }
