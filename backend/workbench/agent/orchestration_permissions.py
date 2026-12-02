@@ -117,8 +117,8 @@ class OrchestrationPermissions:
                                     within_budget=within_budget, scope=scope)
 
 
-    def operation_denied(self, operation_id: str) -> bool:
-        """Whether the project's rules refuse this operation itself; names a path, grants nothing."""
+    def operation_denied(self, operation_id: str, changes: dict[str, Any] | None = None) -> bool:
+        """Check a known operation and its declared workflow steps against project rules."""
         from . import permissions
 
         rules = self.permission_rules or permissions.Rules()
@@ -128,7 +128,7 @@ class OrchestrationPermissions:
             definition = self.operation_registry.require(operation_id, "v1")
         except Exception:  # noqa: BLE001 - an unknown operation is simply not named
             return False
-        request = permissions.request_for_operation(operation_id, {}, risk_level=definition.risk_level)
+        request = permissions.request_for_operation(operation_id, changes or {}, risk_level=definition.risk_level)
         mode = permissions.Mode.AUTO if self.execution_mode == "auto" else permissions.Mode.ASK
         return permissions.decide(mode, request, rules).outcome == permissions.Outcome.DENY
 
