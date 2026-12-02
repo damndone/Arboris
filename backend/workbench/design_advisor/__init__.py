@@ -142,13 +142,13 @@ def advise_design(facts: Mapping) -> dict:
         return result
     if _two_period_comparison(design, columns, outcome, dataset.get("row_count"), facts.get("panel")):
         confirm.append(
-            "Confirm the continuous outcome and indicators (treated=1, post=1). If permitted, propose one "
-            "operation.multi_step. Use two statistical.explore summarize steps, each filtering one period, with the outcome "
-            "in selected_columns, group_by set to the group, and group_values listing both codes. Then use data.feature_recipe "
-            "for group × post and model.genesis OLS on both indicators and their product with an intercept. "
-            "Require nonmissing n > 0 and a mean in all four cells. Check the product coefficient against treated "
-            "minus control changes in unweighted means. One pre-period cannot verify parallel trends. Assess "
-            "composition and sampling before inference."
+            "Confirm continuous outcome and observed group/period codes. If permitted, propose operation.multi_step with "
+            'changes.playbook (id="two_group_two_period", outcome, group, period, control, treated, pre, post). '
+            "Server expands per-period statistical.explore summarize (selected_columns, group_by, group_values), "
+            "data.feature_recipe indicators/product, model.genesis OLS with intercept and both main effects. "
+            "Require nonmissing n > 0 and means in all four cells; otherwise withhold DID. Check interaction = treated "
+            "minus control changes in unweighted means. One pre-period cannot test parallel trends. Check composition "
+            "and sampling; one city or assignment unit per arm precludes reliable cluster inference."
         )
         return result
     if (not result["outcome"] or not _usable_column(columns.get(outcome))
