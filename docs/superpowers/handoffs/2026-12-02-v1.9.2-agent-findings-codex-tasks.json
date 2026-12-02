@@ -199,5 +199,46 @@
    ]
   }
  ],
- "progress": {}
+ "progress": {
+  "F01": {
+   "status": "done",
+   "commits": [
+    "ba6be710",
+    "ec4792b6"
+   ],
+   "notes": "Public prompt replays the recorded REPORT_NOT_FOUND, unavailable receipt and SKILL_NOT_FOUND. Failed reads retain their receipts. Independent runnable steps continue, including verified CS and SA proposals sharing the same source and operation. The exhausted step retains its failure and budget across restart. 9 focused cases pass."
+  },
+  "F02": {
+   "status": "done",
+   "commits": [
+    "3932e301"
+   ],
+   "notes": "The actual upload-tool declaration uses the Genesis editor controls for all 23 model families. Unknown families and invalid covariance receive corrective choices. Source columns remain available through scoped upload inspection. Six focused cases pass; an actual first-fit proposal can be confirmed and reused."
+  },
+  "F03": {
+   "status": "done",
+   "commits": [
+    "7245efca"
+   ],
+   "notes": "The local public tool registry replayed ten context-tool refusals and the operation containing an unexpected plan_id. Missing dataset identifiers, Notebook vs draft identifiers, missing coefficient names and plan selector shapes have actionable corrections. The covers array contains integer criterion indices."
+  },
+  "F04": {
+   "status": "in_progress"
+  },
+  "F05": {
+   "status": "in_progress"
+  },
+  "F06": {
+   "status": "open"
+  },
+  "F07": {
+   "status": "in_progress",
+   "test_changes": [
+    {
+     "path": "frontend/src/workspace/agent/AgentModeMenu.test.tsx",
+     "reason": "F07 explicitly standardizes this English UI across locales. The prior zh-CN expectation required Chinese text; assert the same English mode names, approval warning and four risk categories for both zh-CN and en-US, preserving mode selection and keyboard behavior."
+    }
+   ]
+  }
+ }
 }
