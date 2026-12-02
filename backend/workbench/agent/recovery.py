@@ -112,19 +112,7 @@ async def continue_completion_recovery(core, payload, entry, *, request_id, cont
     return await core._run_turn(None, append_user=False, tool_context=tool_context)
 
 
-def record_failure(repository, session_id, command_id, provider_step, call, payload):
-    output = payload.get('output')
-    output = output if isinstance(output, Mapping) else {}
-    operation = output.get('operation')
-    operation = operation if isinstance(operation, Mapping) else {}
-    failed = (payload.get('ok') is False or operation.get('status') == 'failed'
-              or output.get('status') in {'failed', 'needs_target_decision'}
-              or output.get('executed') is False and (output.get('error') or output.get('denied')))
-    # Malformed arguments ran nothing: they are answered with the schema error, as in Codex,
-    # and do not spend the step's two analysis attempts (a live turn stopped after one).
-    if not failed or payload.get('error') in {'agent_aborted', 'agent_timeout', 'tool_runtime_error', 'analysis_recovery_limit',
-                                              'invalid_tool_arguments'}:
-        return None
+def failure_scope(repository, session_id, call):
     arguments = call.get('arguments')
     if isinstance(arguments, str):
         try:
@@ -140,16 +128,72 @@ def record_failure(repository, session_id, command_id, provider_step, call, payl
             arguments = read(repository, session_id=session_id, request_ref=arguments['request_ref'])['arguments']
         except RequestRefError:
             pass  # Unverified refs retain the ordinary unknown-operation failure scope.
+    if call.get('tool_id') == 'run_operation' and 'proposal_ref' in arguments:
+        from .plan_preflight import PlanBindingError, resolve_proposal
+        from .plans import PlanError, PlanProposalRef
+        try:
+            proposal = resolve_proposal(repository, session_id, PlanProposalRef.from_dict(arguments['proposal_ref']))
+            arguments = proposal.to_dict()
+        except (PlanError, PlanBindingError):
+            pass  # Inventing or changing an unverified selector must not buy another attempt.
     target = arguments.get('target') or arguments.get('source') or arguments
     target = target if isinstance(target, Mapping) else {}
     changes = arguments.get('changes')
     steps = changes.get('steps', []) if isinstance(changes, Mapping) else []
     steps = steps if isinstance(steps, list) else []
-    scope = {'tool_id': call.get('tool_id'), 'operation_id': arguments.get('operation_id'),
+    return {'tool_id': call.get('tool_id'), 'operation_id': arguments.get('operation_id'),
         'source': {k: target.get(k) for k in ['run_id', 'artifact_id', 'node_ref']},
         'operations': sorted({s['operation_id'] for s in steps if isinstance(s, Mapping)
                               and isinstance(s.get('operation_id'), str)})}
-    scope_hash = sha256_canonical(scope)
+
+
+def independent_plan_step(repository, session_id, scope):
+    """Scheduling hint only. The ordinary tool admission path owns all permissions."""
+    from .plans import PlanStore, scope_for
+
+    try:
+        plan = PlanStore(repository.root).current(session_id)
+    except (OSError, ValueError, KeyError):
+        return False
+    if plan is None or plan.status != 'approved':
+        return False
+    attempted = set(scope['operations']) or {str(scope['operation_id'] or scope['tool_id'])}
+    return any(attempted.isdisjoint(step.operation_ids) and scope_for(
+        plan, list(step.operation_ids), proposal_ref=step.proposal_ref, bound_preflight_ready=True)['in_plan']
+        for step in plan.steps)
+
+
+def restore_exhausted(core):
+    """Reconstruct the command-local blocklist on the active branch after process loss."""
+    from .tools import ToolRegistry
+
+    counts = {}
+    for entry in core.repository.get_branch(core.session_id, payload_entry_types=frozenset({'analysis_step_failure'})):
+        data = entry.payload
+        if entry.entry_type != 'analysis_step_failure' or data['command_id'] != core._active_command_id:
+            continue
+        if isinstance(core.tool_runtime, ToolRegistry) and core.tool_runtime.is_read_only(data['tool_id']):
+            continue
+        key = data['scope_sha256']
+        counts[key] = counts.get(key, 0) + 1
+        if counts[key] >= ATTEMPT_LIMIT:
+            core._exhausted_steps[key] = data['reason']
+
+
+def record_failure(repository, session_id, command_id, provider_step, call, payload):
+    output = payload.get('output')
+    output = output if isinstance(output, Mapping) else {}
+    operation = output.get('operation')
+    operation = operation if isinstance(operation, Mapping) else {}
+    failed = (payload.get('ok') is False or operation.get('status') == 'failed'
+              or output.get('status') in {'failed', 'needs_target_decision'}
+              or output.get('executed') is False and (output.get('error') or output.get('denied')))
+    # Malformed arguments ran nothing: they are answered with the schema error, as in Codex,
+    # and do not spend the step's two analysis attempts (a live turn stopped after one).
+    if not failed or payload.get('error') in {'agent_aborted', 'agent_timeout', 'tool_runtime_error', 'analysis_recovery_limit',
+                                              'invalid_tool_arguments'}:
+        return None
+    scope_hash = sha256_canonical(failure_scope(repository, session_id, call))
     details = payload.get('error_details') or []
     first = details[0] if details and isinstance(details[0], Mapping) else {}
     reason = str(first.get('message') or operation.get('error') or output.get('error')
@@ -160,10 +204,11 @@ def record_failure(repository, session_id, command_id, provider_step, call, payl
         'reason': reason, 'invocation_sha256': invocation,
     }, key=invocation, stage='analysis_step_failure')
     attempts = sum(e.entry_type == 'analysis_step_failure' and e.payload['command_id'] == command_id
-                   and e.payload['scope_sha256'] == scope_hash for e in repository.get_branch(session_id))
+                   and e.payload['scope_sha256'] == scope_hash for e in repository.get_branch(
+                       session_id, payload_entry_types=frozenset({'analysis_step_failure'})))
     return {'attempts': attempts, 'limit': ATTEMPT_LIMIT, 'exhausted': attempts >= ATTEMPT_LIMIT,
         'reason': reason, 'scope_sha256': scope_hash,
-        'guidance': ('Stop automatic retries of this step. Report partial completion, the actual failure, and correction options; wait for the user.'
+        'guidance': ('Stop automatic retries of this step. Report this gap and its cause. Continue independent steps under existing permissions.'
                      if attempts >= ATTEMPT_LIMIT else
                      'A project denial cannot be retried. Continue only with a separately permitted operation or report the blocked work.'
                      if output.get('denied') is True else

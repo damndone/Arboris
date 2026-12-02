@@ -5,7 +5,8 @@ import asyncio
 import hashlib
 import json
 
-from .recovery import record_failure
+from ..canonical import sha256_canonical
+from .recovery import failure_scope, record_failure
 from .tools import ToolRegistry, ToolResult
 from .turn_journal import invocation_id
 from .tool_activity import describe_tool_call
@@ -70,7 +71,8 @@ async def _invoke(core, call, tool_context):
 
 def _publish(core, call, result, recovered=None):
     repeated = False
-    if result.ok and isinstance(core.tool_runtime, ToolRegistry) and core.tool_runtime.is_read_only(result.tool_id):
+    read_only = isinstance(core.tool_runtime, ToolRegistry) and core.tool_runtime.is_read_only(result.tool_id)
+    if result.ok and read_only:
         fingerprint = core._tool_call_fingerprint(call)
         data = json.dumps(result.output, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
         digest = hashlib.sha256(data.encode()).hexdigest()
@@ -88,12 +90,16 @@ def _publish(core, call, result, recovered=None):
                 command_id=core._active_command_id)
         payload = core._annotate_step_budget(payload)
     recovery = payload.get('bounded_recovery') if recovered is not None else None
-    if recovery is None:
+    if read_only:
+        recovery = None
+    elif recovery is None:
         recovery = record_failure(core.repository,core.session_id,core._active_command_id,core._steps_used,call,payload)
     if recovery is not None:
         if recovered is None:
             payload = {**payload,'bounded_recovery':recovery}
         core._last_tool_failure = recovery['reason']
+        if recovery['exhausted']:
+            core._exhausted_steps[recovery['scope_sha256']] = recovery['reason']
     if core.turn_journal:
         entry = core.turn_journal.result_message(core,call,payload)
     else:
@@ -110,14 +116,19 @@ def _from_receipt(call,payload):
         ok=payload['ok'],output=payload.get('output'),error=payload.get('error'),error_details=payload.get('error_details'))
 
 
-async def run_single(core,call,*,tool_context,skip=False):
+async def run_single(core,call,*,tool_context):
     _start(core,call)
     original = core.turn_journal.original_receipt(core,call) if core.turn_journal else None
     if original is not None:
         return _publish(core,call,_from_receipt(call,original),original)
-    if skip:
+    blocked = None
+    if core._exhausted_steps:
+        scope = failure_scope(core.repository, core.session_id, call)
+        blocked = core._exhausted_steps.get(sha256_canonical(scope))
+    if blocked is not None:
         result = ToolResult(tool_call_id=str(call.get('tool_call_id','')),tool_id=str(call.get('tool_id','')),
-                            ok=False,error='analysis_recovery_limit',output={'executed':False})
+                            ok=False,error='analysis_recovery_limit',output={'executed':False},
+                            error_details=[{'message': blocked}])
     else:
         if core.turn_journal:
             core.turn_journal.before_tool(core,call)

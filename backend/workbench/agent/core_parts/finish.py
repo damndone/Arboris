@@ -8,8 +8,9 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+from ...canonical import sha256_canonical
 from .. import method_check, numeric_grounding
-from ..turn_messages import detect_language, matches_language, proposal_summary
+from ..turn_messages import detect_language, explain_unfinished_steps, matches_language, proposal_summary
 
 
 class FinishMixin:
@@ -69,7 +70,7 @@ class FinishMixin:
             if self._ready_proposal is not None
             else ""
         )
-        if summary or not content:
+        if summary or not content or self._exhausted_steps:
             narration = content if matches_language(content, language) else ""
             if self.completion_check is not None:
                 from ..completion import qualify_completion_claims
@@ -84,6 +85,7 @@ class FinishMixin:
             content = "\n\n".join(
                 part for part in (narration, summary) if part
             ) or "proposal is ready for confirmation"
+            content = explain_unfinished_steps(content, self._exhausted_steps, language)
             summary_writer = self.repository.append_once if self.turn_journal else self.repository.append
             summary_entry = summary_writer(
                 self.session_id,
@@ -255,14 +257,16 @@ class FinishMixin:
             else:
                 from ..tool_batches import partition, run_reads, run_single
                 confirmation_ready = False
-                recovery_stopped = False
+                exhausted_call = None
+                newly_exhausted = False
+                completed_independent = False
                 prepared = {}
                 calls = list(tool_calls.values())
                 groups = {id(group[0]): group for group in partition(self, calls) if len(group) > 1}
                 for tool_call in calls:
                     tool_id = str(tool_call.get("tool_id", ""))
                     batch = groups.get(id(tool_call))
-                    if batch is not None and not recovery_stopped:
+                    if batch is not None:
                         task = asyncio.create_task(run_reads(self, batch, tool_context=tool_context))
                         self._active_tool_task = task
                         try:
@@ -271,8 +275,7 @@ class FinishMixin:
                             if self._active_tool_task is task:
                                 self._active_tool_task = None
                     result, recovery = (prepared.pop(tool_call["tool_call_id"]) if tool_call["tool_call_id"] in prepared else
-                        await run_single(self, tool_call, tool_context=tool_context, skip=recovery_stopped))
-                    recovery_stopped = recovery_stopped or bool(recovery and recovery["exhausted"])
+                        await run_single(self, tool_call, tool_context=tool_context))
                     if not result.ok and result.error in {
                         "agent_aborted",
                         "agent_timeout",
@@ -283,6 +286,16 @@ class FinishMixin:
                         return self._persist_terminal_error(
                             "agent_timeout" if self._timeout_requested else "agent_aborted"
                         )
+                    if recovery and recovery["exhausted"]:
+                        exhausted_call = tool_call
+                        newly_exhausted = True
+                    elif result.error == "analysis_recovery_limit":
+                        # A blocked invocation has a receipt but ran nothing. Keep processing its siblings.
+                        exhausted_call = exhausted_call or tool_call
+                        self._tools_used.append(result.tool_id)
+                        continue
+                    elif result.ok and recovery is None:
+                        completed_independent = True
                     fingerprint = self._tool_call_fingerprint(tool_call)
                     if fingerprint == self._last_tool_call_fingerprint:
                         self._consecutive_identical_tool_calls += 1
@@ -316,8 +329,14 @@ class FinishMixin:
                         if isinstance(proposal, Mapping):
                             self._ready_proposal = proposal
                     confirmation_ready = confirmation_ready or self._is_confirmation_ready(result)
-                if recovery_stopped:
-                    return self._persist_terminal_error("analysis_recovery_limit")
+                if exhausted_call is not None and not (confirmation_ready or completed_independent):
+                    from ..recovery import failure_scope, independent_plan_step
+                    scope = failure_scope(self.repository, self.session_id, exhausted_call)
+                    if not newly_exhausted or not independent_plan_step(
+                            self.repository, self.session_id, scope):
+                        self._last_tool_failure = self._exhausted_steps.get(
+                            sha256_canonical(scope), self._last_tool_failure)
+                        return self._persist_terminal_error("analysis_recovery_limit")
                 self.events.emit(
                     self.session_id,
                     "turn_end",

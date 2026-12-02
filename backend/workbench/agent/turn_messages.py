@@ -152,3 +152,11 @@ def interrupted_reply_note(language: str) -> str:
         "(The AI provider's connection dropped, so this reply was cut off and its numbers were not checked. "
         "Ask me to answer again.)"
     )
+
+
+def explain_unfinished_steps(content, exhausted_steps, language):
+    if not exhausted_steps:
+        return content
+    label = "未完成步骤的原因" if language == "zh" else "Unfinished step"
+    reasons = [f"{label}: {reason}" for reason in dict.fromkeys(exhausted_steps.values())]
+    return "\n\n".join([content, *reasons]).strip()

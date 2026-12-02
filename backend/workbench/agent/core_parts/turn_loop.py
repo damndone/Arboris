@@ -440,6 +440,9 @@ class TurnLoopMixin:
                     content, numeric_findings, evidence=evidence, language=language,
                     from_image=from_image, command_id=command_id,
                 )
+        if finish_reason == "stop" and self._exhausted_steps:
+            from ..turn_messages import explain_unfinished_steps
+            content = explain_unfinished_steps(content, self._exhausted_steps, detect_language(self._user_text))
         payload: dict[str, Any] = {
             "role": "assistant",
             "content": content,
