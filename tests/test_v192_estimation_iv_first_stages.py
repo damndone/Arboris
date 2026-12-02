@@ -62,3 +62,46 @@ def test_singular_joint_restriction_with_nonzero_first_stage_residuals():
     assert np.all(equation.standard_errors > 0)
     assert equation.wald_df == 2
     assert equation.wald_statistic is equation.wald_pvalue is None
+
+
+def test_first_stage_inspection_is_independent_of_second_stage_rank():
+    from workbench.estimation_v2.iv import first_stages_frame
+
+    z = np.tile([-1., -1., 1., 1.], 4)
+    d = np.tile([-1., 1., -1., 1.], 4)
+    frame = pd.DataFrame(dict(y=2*z, z=z, d=d))
+    frame.loc[len(frame)] = [np.nan, 423., 7.]
+    roles = dict(y="y", exog=[], endog=["d"], instruments=["z"])
+    with pytest.raises(ValueError, match="rank deficient"):
+        fit_2sls_frame(frame, **roles)
+    result = first_stages_frame(frame, **roles)
+    stage, = result.first_stages
+    np.testing.assert_array_equal(result.row_positions, np.arange(16))
+    np.testing.assert_array_equal(result.included, np.ones((16, 1)))
+    np.testing.assert_array_equal(result.outcome, (2*z)[:, None])
+    np.testing.assert_array_equal(result.endogenous, d[:, None])
+    np.testing.assert_array_equal(result.instruments, z[:, None])
+    np.testing.assert_allclose(stage.coefficients, [0, 0], atol=1e-14)
+    assert stage.wald_statistic == pytest.approx(0)
+    assert stage.wald_pvalue == pytest.approx(1)
+
+
+def test_standalone_multi_equation_tables_match_joint_fit_with_ordered_design_views():
+    from workbench.estimation_v2.iv import first_stages_frame
+
+    source = Path(__file__).parent / "fixtures/postestimation/iv_two_endogenous_v1811/data.csv"
+    frame = pd.read_csv(source).iloc[:40].copy()
+    frame.loc[2, "xe2"] = np.nan
+    roles = dict(y="y", exog=["x1"], endog=["xe2", "xe1"], instruments=["z2", "z1"])
+    result = first_stages_frame(frame, **roles)
+    joint = fit_2sls_frame(frame, **roles, first_stage=True)
+    np.testing.assert_array_equal(result.row_positions, joint.row_positions)
+    retained = frame.iloc[result.row_positions]
+    np.testing.assert_array_equal(result.included[:, 1:], retained[roles["exog"]])
+    np.testing.assert_array_equal(result.endogenous, retained[roles["endog"]])
+    np.testing.assert_array_equal(result.instruments, retained[roles["instruments"]])
+    for stage, ref in zip(result.first_stages, joint.first_stages, strict=True):
+        np.testing.assert_array_equal(stage.coefficients, ref.coefficients)
+        np.testing.assert_array_equal(stage.covariance, ref.covariance)
+        assert stage.wald_statistic == ref.wald_statistic
+        assert stage.wald_pvalue == ref.wald_pvalue

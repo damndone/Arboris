@@ -45,32 +45,47 @@ def _fit(y, exog, endog, instruments, *, moments, stage_labels=None):
         if stage_labels is None:
             status = library().arboris_estimation_iv_moments(*args)
         else:
-            m, q = endog.shape[1], len(z)
-            if y.size <= q:
-                raise ValueError("first-stage HC0 requires positive residual degrees of freedom")
-            coefficients = np.empty((m, q))
-            residuals = np.empty((m, y.size))
-            instrument_bread = np.empty((q, q))
-            resolved = np.empty(m, dtype=np.uint8)
+            targets, names = stage_labels
+            output = _FirstStageBuffers(len(targets), z)
             status = library().arboris_estimation_iv_stages(
-                *args[:3], exog.shape[1], *args[3:],
-                *(a.ctypes.data_as(pointer) for a in (coefficients, residuals, instrument_bread)),
-                resolved.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)))
+                *args[:3], exog.shape[1], *args[3:], *output.pointers())
             if status == 0:
-                targets, names = stage_labels
-                first_stages = tuple(_stage_table(target, names, instruments.shape[1], z, row,
-                                                  errors, instrument_bread, identified)
-                                     for target, row, errors, identified in
-                                     zip(targets, coefficients, residuals, resolved, strict=True))
+                first_stages = output.tables(targets, names, instruments.shape[1], z)
     else:
         status = library().arboris_estimation_iv(*args)
+    _check_status(status)
+    return beta, scores, bread, first_stages
+
+
+def _check_status(status):
     if status == 1:
         raise ValueError("invalid dimensions or nonfinite IV input")
     if status == 2:
         raise ValueError("IV design or projected regressors are rank deficient")
     if status != 0:
         raise ArithmeticError("IV calculation produced a nonfinite result")
-    return beta, scores, bread, first_stages
+
+
+class _FirstStageBuffers:
+    def __init__(self, equations, design):
+        q, n = design.shape
+        if n <= q:
+            raise ValueError("first-stage HC0 requires positive residual degrees of freedom")
+        self.coefficients = np.empty((equations, q))
+        self.residuals = np.empty((equations, n))
+        self.bread = np.empty((q, q))
+        self.resolved = np.empty(equations, dtype=np.uint8)
+
+    def pointers(self):
+        pointer = ctypes.POINTER(ctypes.c_double)
+        arrays = (self.coefficients, self.residuals, self.bread)
+        return (*(a.ctypes.data_as(pointer) for a in arrays),
+                self.resolved.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)))
+
+    def tables(self, targets, names, excluded_count, design):
+        return tuple(_stage_table(target, names, excluded_count, design, row, residual, self.bread, resolved)
+                     for target, row, residual, resolved in
+                     zip(targets, self.coefficients, self.residuals, self.resolved, strict=True))
 
 
 @dataclass(frozen=True)
@@ -124,8 +139,7 @@ class IvEstimatingEquations:
         return sandwich_covariance(self.scores, self.inverse_bread, "HC0")
 
 
-def fit_2sls_frame(data, *, y, exog, endog, instruments, first_stage=False):
-    """Fit an unweighted IV with an intercept and return total-bread B11 inputs."""
+def _iv_sample(data, y, exog, endog, instruments, first_stage):
     from pandas.api.types import is_float_dtype, is_integer_dtype
     from ..engine.iv_spec import validate_iv_spec
 
@@ -144,8 +158,50 @@ def fit_2sls_frame(data, *, y, exog, endog, instruments, first_stage=False):
         values = values[positions]
     end_exog = 1 + len(exog)
     end_endog = end_exog + len(endog)
+    return positions, values, end_exog, end_endog
+
+
+def fit_2sls_frame(data, *, y, exog, endog, instruments, first_stage=False):
+    """Fit an unweighted IV with an intercept and return total-bread B11 inputs."""
+    positions, values, end_exog, end_endog = _iv_sample(data, y, exog, endog, instruments, first_stage)
     included = np.column_stack((np.ones(len(values)), values[:, 1:end_exog]))
     stage_labels = (endog, ("Intercept", *exog, *instruments)) if first_stage else None
     beta, scores, bread, stages = _fit(values[:, 0], included, values[:, end_exog:end_endog],
                                        values[:, end_endog:], moments=True, stage_labels=stage_labels)
     return IvEstimatingEquations(("Intercept", *exog, *endog), positions, beta, scores, bread, stages)
+
+@dataclass(frozen=True)
+class IvFirstStageResult:
+    row_positions: np.ndarray
+    first_stages: tuple[IvFirstStage, ...]
+    outcome: np.ndarray
+    included: np.ndarray
+    endogenous: np.ndarray
+    instruments: np.ndarray
+
+
+def first_stages_frame(data, *, y, exog, endog, instruments):
+    """Fit only the first-stage equations on the registered IV complete-case sample.
+
+    The retained outcome, intercept-inclusive exogenous design, endogenous regressors
+    and excluded instruments are observation-major views for design verification.
+    """
+    positions, values, end_exog, end_endog = _iv_sample(data, y, exog, endog, instruments, True)
+    outcome = values[:, :1]
+    if not np.isfinite(outcome).all():
+        raise ValueError("nonfinite IV outcome")
+    n = len(values)
+    names = ("Intercept", *exog, *instruments)
+    z = np.empty((len(names), n))
+    z[0] = 1.
+    z[1:end_exog] = values[:, 1:end_exog].T
+    z[end_exog:] = values[:, end_endog:].T
+    endogenous = np.ascontiguousarray(values[:, end_exog:end_endog].T)
+    output = _FirstStageBuffers(len(endog), z)
+    pointer = ctypes.POINTER(ctypes.c_double)
+    status = library().arboris_estimation_first_stages(
+        n, len(endog), len(names), endogenous.ctypes.data_as(pointer), z.ctypes.data_as(pointer),
+        *output.pointers())
+    _check_status(status)
+    stages = output.tables(endog, names, len(instruments), z)
+    return IvFirstStageResult(positions, stages, outcome, z[:end_exog].T, endogenous.T, z[end_exog:].T)

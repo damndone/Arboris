@@ -110,24 +110,39 @@ fn fit(
     k: usize,
     z: &[f64],
     x: &[f64],
-    y: &[f64],
+    y: Option<&[f64]>,
     moments: Option<Moments<'_>>,
     mut first: Option<FirstStages<'_>>,
 ) -> Result<Vec<f64>, i32> {
-    if !y.iter().chain(z).chain(x).all(|a| a.is_finite()) {
+    if !y
+        .unwrap_or_default()
+        .iter()
+        .chain(z)
+        .chain(x)
+        .all(|a| a.is_finite())
+    {
         return Err(INVALID);
     }
     let mut instruments: Vec<_> = z.chunks_exact(n).map(|c| c.to_vec()).collect();
     let q = instruments.len();
     let mut rhs: Vec<_> = x.chunks_exact(n).map(|c| c.to_vec()).collect();
-    rhs.push(y.to_vec());
+    if let Some(outcome) = y {
+        rhs.push(outcome.to_vec());
+    }
     let (z_order, z_scales) = factor(&mut instruments, &mut rhs)?;
-    let first_stages = moments.as_ref().map(|_| {
+    let first_stages = (moments.is_some() || first.is_some()).then(|| {
         rhs[..k]
             .iter()
             .map(|column| solve(&instruments, &z_order, &z_scales, &mut column[..q].to_vec()))
             .collect::<Vec<_>>()
     });
+    let projected = |coefficients: &[f64], i: usize| {
+        coefficients
+            .iter()
+            .zip(z.chunks_exact(n))
+            .map(|(b, col)| b * col[i])
+            .sum::<f64>()
+    };
     if let (Some(out), Some(stages)) = (first.as_mut(), first_stages.as_ref()) {
         inverse_bread(&instruments, &z_order, &z_scales, out.bread);
         if !out.bread.iter().all(|v| v.is_finite()) {
@@ -138,12 +153,20 @@ fn fit(
             // An exact first-stage fit can have roundoff-sized residuals. Its
             // HC0 covariance cannot identify a Wald test, even at full Z rank.
             let j = out.included + offset;
+            if y.is_none() {
+                for i in 0..n {
+                    out.residuals[offset * n + i] = x[j * n + i] - projected(coefficients, i);
+                }
+            }
             let norm = |column: &[f64]| column.iter().fold(0.0_f64, |s, &x| s.hypot(x));
             out.resolved[offset] = (norm(&rhs[j][q..])
                 > (n as f64 * f64::EPSILON) * norm(&x[j * n..(j + 1) * n]))
                 as u8;
         }
     }
+    let Some(y) = y else {
+        return Ok(Vec::new());
+    };
     drop(instruments);
     for column in &mut rhs {
         column.truncate(q);
@@ -167,7 +190,7 @@ fn fit(
         for i in 0..n {
             let residual = y[i] - (0..k).map(|j| x[j * n + i] * beta[j]).sum::<f64>();
             for j in 0..k {
-                let projected = (0..q).map(|l| z[l * n + i] * stages[j][l]).sum::<f64>();
+                let projected = projected(&stages[j], i);
                 out.scores[i * k + j] = projected * residual;
                 if let Some(table) = first.as_mut() {
                     if j >= table.included {
@@ -316,7 +339,7 @@ pub unsafe extern "C" fn arboris_estimation_iv_stages(
             k,
             slice::from_raw_parts(z, nz),
             slice::from_raw_parts(x, nx),
-            slice::from_raw_parts(y, n),
+            Some(slice::from_raw_parts(y, n)),
             if scores.is_null() {
                 None
             } else {
@@ -338,6 +361,59 @@ pub unsafe extern "C" fn arboris_estimation_iv_stages(
             std::ptr::copy_nonoverlapping(beta.as_ptr(), out, k);
             0
         }
+        Ok(Err(code)) => code,
+        Err(_) => NUMERICAL_ERROR,
+    }
+}
+
+/// # Safety
+/// Supply column-major endogenous (n*m) and instrument (n*q) arrays,
+/// followed by disjoint m*q, m*n, q*q and m-element first-stage outputs.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_estimation_first_stages(
+    n: usize,
+    m: usize,
+    q: usize,
+    endogenous: *const f64,
+    z: *const f64,
+    coefficients: *mut f64,
+    residuals: *mut f64,
+    bread: *mut f64,
+    resolved: *mut u8,
+) -> i32 {
+    if m == 0
+        || m > q
+        || q >= n
+        || endogenous.is_null()
+        || z.is_null()
+        || coefficients.is_null()
+        || residuals.is_null()
+        || bread.is_null()
+        || resolved.is_null()
+    {
+        return INVALID;
+    }
+    let Some(nq) = n.checked_mul(q).filter(|&v| v <= isize::MAX as usize / 8) else {
+        return INVALID;
+    };
+    match std::panic::catch_unwind(|| {
+        fit(
+            n,
+            m,
+            slice::from_raw_parts(z, nq),
+            slice::from_raw_parts(endogenous, n * m),
+            None,
+            None,
+            Some(FirstStages {
+                included: 0,
+                coefficients: slice::from_raw_parts_mut(coefficients, m * q),
+                residuals: slice::from_raw_parts_mut(residuals, m * n),
+                bread: slice::from_raw_parts_mut(bread, q * q),
+                resolved: slice::from_raw_parts_mut(resolved, m),
+            }),
+        )
+    }) {
+        Ok(Ok(_)) => 0,
         Ok(Err(code)) => code,
         Err(_) => NUMERICAL_ERROR,
     }
