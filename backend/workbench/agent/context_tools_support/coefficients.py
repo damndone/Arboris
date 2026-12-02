@@ -36,6 +36,9 @@ def _public_requested_model_coefficients(
     if not isinstance(model_id, str) or not model_id or not isinstance(coefficients, dict):
         return None
 
+    # The v1 linearmodels IV serializer rounds coefficient p-values to six decimals.
+    rounded_iv = (result.get("schema_version") == 1 and result.get("engine") == "linearmodels"
+                  and result.get("model_type") == "iv_2sls" and not result.get("multiple_imputation"))
     public_coefficients: list[dict[str, Any]] = []
     missing_terms: list[str] = []
     for term in requested_terms:
@@ -44,13 +47,16 @@ def _public_requested_model_coefficients(
             missing_terms.append(term)
             continue
         label = labeler.label(term) if labeler is not None else term
+        p_value = _public_stat_number(coefficient.get("p_value"))
         public_coefficients.append(
             {
                 "term": term,
                 **({"label": label} if label != term else {}),
                 "estimate": _public_stat_number(coefficient.get("estimate")),
                 "std_error": _public_stat_number(coefficient.get("std_error")),
-                "p_value": _public_stat_number(coefficient.get("p_value")),
+                "p_value": p_value,
+                **({"p_value_display": "< 0.001"} if p_value == 0 and (
+                    rounded_iv or coefficient.get("p_value_display") == "< 0.001") else {}),
                 "ci_lower": _public_stat_number(coefficient.get("ci_lower")),
                 "ci_upper": _public_stat_number(coefficient.get("ci_upper")),
                 "source_id": (
