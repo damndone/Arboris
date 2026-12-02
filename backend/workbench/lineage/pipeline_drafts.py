@@ -178,6 +178,15 @@ def schema_hash(editable_schema: list[dict[str, Any]]) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def genesis_model_editor_schema(
+    model_type: str | None, columns: tuple[str, ...],
+) -> tuple[str, list[dict[str, Any]]]:
+    """Return the live selector or selected family's controls for the given table."""
+    from ..services.draft_materialization import _genesis_model_editor_schema
+
+    return _genesis_model_editor_schema(model_type, columns)
+
+
 class PipelineDraftStore:
     _shared_locks: ClassVar[dict[tuple[str, str], threading.Lock]] = {}
     _shared_locks_guard: ClassVar[threading.Lock] = threading.Lock()
@@ -398,9 +407,7 @@ class PipelineDraftStore:
                         or model.get("model_type")
                         or "auto"
                     )
-                    from ..services.draft_materialization import _genesis_model_editor_schema
-
-                    schema_id, editable_schema = _genesis_model_editor_schema(
+                    schema_id, editable_schema = genesis_model_editor_schema(
                         current_type if model.get("params") else None,
                         tuple(node.get("columns") or []),
                     )
@@ -723,8 +730,6 @@ def _configure_genesis_model(draft, node, params, *, replace):
     else:
         node["params"] = {**node.get("params", {}), **params}
     node["model_type"] = next_type
-    from ..services.draft_materialization import _genesis_model_editor_schema
-
     source_upload = next(
         (
             n.get("upload", {})
@@ -757,7 +762,7 @@ def _configure_genesis_model(draft, node, params, *, replace):
         for column in (table.get("columns") or [])
         if isinstance(column, str) and column
     )
-    schema_id, editable_schema = _genesis_model_editor_schema(
+    schema_id, editable_schema = genesis_model_editor_schema(
         next_type,
         table_columns,
     )

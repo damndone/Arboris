@@ -6,7 +6,9 @@ import re
 from pathlib import Path
 
 from ..canonical import sha256_canonical
-from ..lineage.pipeline_drafts import PipelineDraftStore, compute_executable_draft_hash, validate_draft_for_execution
+from ..lineage.pipeline_drafts import (
+    PipelineDraftStore, compute_executable_draft_hash, genesis_model_editor_schema, validate_draft_for_execution,
+)
 from ..lineage.upload_store import resolve_upload
 from .tools import ToolDefinition, ToolVisibleError
 
@@ -146,13 +148,11 @@ def _control_schema(control):
 
 
 def _fit_schema(columns, previous):
-    from ..services.draft_materialization import _genesis_model_editor_schema
-
-    selector = _genesis_model_editor_schema(None, columns)[1]
+    selector = genesis_model_editor_schema(None, columns)[1]
     families = next(c["options"] for c in selector if c["key"] == "model_type")
     contracts = {}
     for family in families:
-        controls = _genesis_model_editor_schema(family, columns)[1]
+        controls = genesis_model_editor_schema(family, columns)[1]
         # candidate() overlays edits only for the currently configured family.
         inherited = previous if family == previous.get("model_type") else {}
         properties, required, alternatives = {}, [], []
