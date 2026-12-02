@@ -70,6 +70,10 @@ def _design(facts):
     return design
 
 
+def _visible_advice(advice):
+    return {key: advice[key] for key in ("candidates", "needs_confirmation", "playbook_id") if key in advice}
+
+
 def project_guarded_prefetch(message, *, offered_tools=frozenset()):
     """The raw packet stays in the branch; current egress governs every send."""
     if message.get("role") != "system" or message.get("name") not in PREFETCH_NAMES:
@@ -108,7 +112,7 @@ def project_guarded_prefetch(message, *, offered_tools=frozenset()):
                 " Use seed_summary_read only if the seed summary is still needed. For an operation artifact, "
                 "use operation_record_id and one of its artifact_ids from the same inspect_completed_operations entry.")
     advice = advise_design(facts)
-    facts["design_advice"] = {key: advice[key] for key in ("candidates", "needs_confirmation")}
+    facts["design_advice"] = _visible_advice(advice)
     return {**message, "content": json.dumps(packet, ensure_ascii=False, separators=(",", ":"), sort_keys=True)}
 
 
@@ -136,13 +140,33 @@ def _wire_advice(messages):
             advice = advise_design(facts)
             if (context["protocol_version"] == "initial-plan-facts/v1"
                     and facts["schema"] == "workbench.initial_plan_facts.v1"
-                    and advice["source"] and facts["design_advice"] == {
-                        key: advice[key] for key in ("candidates", "needs_confirmation")}):
+                    and advice["source"] and facts["design_advice"] == _visible_advice(advice)):
                 return advice
         except (KeyError, TypeError, ValueError):
             pass
         break
     return None
+
+
+def bind_visible_playbook_contract(messages, offered):
+    """A DID address can travel only beside eligible design evidence on this actual send."""
+    last = messages[-1]
+    try:
+        view = json.loads(last["content"])["observations"]
+    except (ValueError, TypeError, KeyError):
+        return messages[:-1]
+    if not isinstance(view, dict):
+        return messages[:-1]
+    if view.get("playbook_id") != "two_group_two_period":
+        return messages
+    advice = _wire_advice(messages[:-1]) or {}
+    source = advice.get("source", {})
+    if ({"inspect_data_schema", "inspect_node_context", "inspect_operation_contract", "run_operation", "update_plan"} <= offered
+            and advice.get("playbook_id") == view["playbook_id"] and source
+            and view.get("inspected_address", {}).get("target") ==
+                {"run_id": source.get("run_id"), "node_ref": source.get("node_ref")}):
+        return messages
+    return messages[:-1]
 
 
 def _last_receipt(repository, session_id):

@@ -572,6 +572,9 @@ def _chat_request_payload(
         if "inspect_operation_contract" in offered_tools:
             from ..agent.refusal_workflow import project_contract_retry
             guarded = project_contract_retry(guarded)
+    if guarded and guarded[-1].get("name") == "workbench_fit_contract":
+        from ..agent.prefetch_design import bind_visible_playbook_contract
+        guarded = bind_visible_playbook_contract(guarded, {tool.get("function", {}).get("name") for tool in tools or ()})
     if any(message.get("attachment_image") for message in guarded):
         from ..agent.attachments import expand_images
         from ..egress import current_project

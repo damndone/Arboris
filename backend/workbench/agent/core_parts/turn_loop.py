@@ -98,6 +98,7 @@ class TurnLoopMixin:
         initial_plan_tool = self._initial_plan_tool(command_id, text) if active_phase is None and can_read_prefetch else None
         prefetch = getattr(self, "first_turn_prefetch", None)
         fit_contract = None
+        first_two_period = False
         if (prefetch is not None and active_phase is None and initial_plan_tool is None and append_user
                 and text and self._steps_used == 0 and can_read_prefetch):
             content = prefetch(text)
@@ -105,6 +106,7 @@ class TurnLoopMixin:
                 packet = json.loads(content)
                 facts = packet["context"]["observations"]
                 source = facts["source"]
+                first_two_period = facts.get("design", {}).get("comparison_intent") == "two_group_two_period_did"
                 fit_target = facts.pop("fit_contract_target", None)
                 fit_denied = facts.pop("fit_contract_denied", False)
                 if fit_target or fit_denied:
@@ -190,6 +192,24 @@ class TurnLoopMixin:
         if phase_request is None and not can_read_prefetch:
             normal_messages = [m for m in normal_messages if m.get("role") != "system"
                                or m.get("name") not in PREFETCH_NAMES]
+        two_period_target = getattr(self, "two_period_contract_target", None)
+        following_first_address = (not append_user and self._steps_used == 1
+                                   and getattr(self, "_two_period_address_command", None) == command_id)
+        if two_period_target and detail_view and (first_two_period or following_first_address):
+            from ..request_projection import first_fit_contract, saved_workflow_operations
+            planned = saved_workflow_operations(normal_messages) if following_first_address else None
+            if first_two_period or (planned and planned <= {"statistical.explore", "data.feature_recipe",
+                                            "model.genesis", "data.subset", "operation.multi_step"}
+                                    and planned & {"statistical.explore", "model.genesis", "operation.multi_step"}):
+                target = two_period_target(command_id, available)
+                if target:
+                    fit_contract = await first_fit_contract(self.tool_runtime, self.tools, self.session_id, target,
+                                                            playbook="two_group_two_period")
+                    # Contract inspection yields to the event loop; a focus, head or policy can change there.
+                    if fit_contract and two_period_target(command_id, available) != target:
+                        fit_contract = None
+                    if fit_contract and first_two_period:
+                        self._two_period_address_command = command_id
         if fit_contract is not None:
             normal_messages = [*normal_messages, fit_contract]
         wait_s = self._provider_request_wait_s(phase_request.provider_timeout_s if phase_request is not None else None)

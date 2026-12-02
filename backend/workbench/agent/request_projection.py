@@ -177,6 +177,32 @@ class _InspectedProposal(NamedTuple):
     requested_2sls: bool
 
 
+def saved_workflow_operations(messages):
+    if len(messages) < 2:
+        return None
+    call, result = messages[-2:]
+    calls = call.get("tool_calls")
+    if (call.get("role") != "assistant" or not isinstance(calls, list) or len(calls) != 1
+            or not isinstance(calls[0], dict) or calls[0].get("tool_id") != "update_plan"
+            or result.get("role") != "tool" or result.get("name") != "update_plan"
+            or result.get("tool_call_id") != calls[0].get("tool_call_id") or result.get(REQUEST_TOOL_OUT_OF_SCOPE)):
+        return None
+    return _saved_operations(result)
+
+
+def _saved_operations(result):
+    try:
+        receipt = json.loads(result["content"])
+        output = receipt["output"]
+        plan = output["plan"]
+        if receipt["ok"] is True and output["saved"] is True and plan["status"] == "draft":
+            return {operation for step in plan["steps"] if step.get("status") == "pending"
+                    for operation in step.get("operation_ids", []) if isinstance(operation, str)}
+    except (AttributeError, KeyError, TypeError, ValueError):
+        pass
+    return None
+
+
 def _edited_contract_operations(messages):
     """Only bridge adjacent single calls: contract inspection, then a saved draft."""
     if len(messages) < 4:
@@ -189,16 +215,7 @@ def _edited_contract_operations(messages):
                 or result.get("role") != "tool" or result.get("name") != name
                 or calls[0].get("tool_call_id") != result.get("tool_call_id") or result.get(REQUEST_TOOL_OUT_OF_SCOPE)):
             return None
-    try:
-        receipt = json.loads(messages[-1]["content"])
-        output = receipt["output"]
-        plan = output["plan"]
-        if receipt["ok"] is True and output["saved"] is True and plan["status"] == "draft":
-            return {operation for step in plan["steps"] if step.get("status") == "pending"
-                    for operation in step.get("operation_ids", []) if isinstance(operation, str)}
-    except (AttributeError, KeyError, TypeError, ValueError):
-        pass
-    return None
+    return _saved_operations(messages[-1])
 
 
 def inspected_proposal_fields(messages, tools, *, question=None):
@@ -366,7 +383,7 @@ def _requested_coefficient_models(output):
     return rows
 
 
-async def first_fit_contract(runtime, tools, session_id, source, *, denied=False):
+async def first_fit_contract(runtime, tools, session_id, source, *, denied=False, playbook=None):
     """Read the current scoped contract locally before the first provider response."""
     schema = next((t["input_schema"] for t in tools if t["tool_id"] == "run_operation"), {})
     operation = "operation.multi_step"
@@ -382,6 +399,10 @@ async def first_fit_contract(runtime, tools, session_id, source, *, denied=False
                              "for the requested fit and do not retry it through a different tool."},
         })}
     props = form["properties"]
+    if playbook:
+        forms = props.get("changes", {}).get("properties", {}).get("playbook", {}).get("oneOf", [])
+        if not any(branch.get("properties", {}).get("id", {}).get("const") == playbook for branch in forms):
+            return None
     result = await runtime.execute({
         "tool_id": "inspect_operation_contract", "tool_call_id": "first-fit-contract",
         "arguments": {"operation_id": operation, "step_operation_ids": ["model.genesis"],
@@ -395,7 +416,12 @@ async def first_fit_contract(runtime, tools, session_id, source, *, denied=False
         return None
     fields = _inspected_proposal_address({
         "operation_id": operation, "target": props["target"], "preconditions": props["preconditions"],
-    }, output, requested_2sls=True)
+    }, output, requested_2sls=not playbook)
+    if playbook and "inspected_address" in fields:
+        return {"role": "system", "name": "workbench_fit_contract", "content": _json({
+            "protocol_version": "fit-operation-contract/v1",
+            "observations": {"operation_id": operation, "operation_version": output["operation"]["operation_version"],
+                             "playbook_id": playbook, "inspected_address": fields["inspected_address"]}})}
     if "iv_workflow_fields" not in fields or "inspected_address" not in fields:
         return None
     return {"role": "system", "name": "workbench_fit_contract", "content": _json({

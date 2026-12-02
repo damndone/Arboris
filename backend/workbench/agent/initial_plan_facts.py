@@ -490,6 +490,75 @@ def prefetch_message(orchestrator, chain_id: str, session_id: str, question: str
         "Inspect only missing facts. Confirm the requested roles, identification and approval before execution.")
 
 
+def two_period_contract_target(orchestrator, chain_id, session_id, command_id, offered, *, config):
+    """Revalidate this command's first, scoped profile before locally inspecting a playbook target."""
+    from ..egress import load_policy, project_evidence_content
+    from . import permissions
+    from .plan_preflight import registered_workflow_source
+    from .prefetch_design import project_guarded_prefetch
+    from .session import EntryRef
+
+    readers = {"inspect_data_schema", "inspect_node_context", "inspect_operation_contract"}
+    if (config is None or orchestrator.execution_mode != "ask"
+            or not readers.union({"update_plan", "run_operation"}) <= offered):
+        return None
+    rules = orchestrator.permission_rules or permissions.Rules()
+    if any(permissions.decide(permissions.Mode.ASK, permissions.Request(name, permissions.PermissionClass.READ),
+                              rules).outcome != permissions.Outcome.ALLOW for name in readers):
+        return None
+    repo = orchestrator.repository
+    root = repo.root.parent
+    try:
+        policy = load_policy(root)
+        allowed = policy.allowed_classes(provider_id=config.provider_id, locality=config.data_location)
+        if not {"workbench_state", "metadata"} <= allowed:
+            return None
+        entries = repo.get_branch(session_id, payload_entry_types=frozenset())
+        initial = None
+        for entry in reversed(entries):
+            if entry.entry_type != "custom_message" or entry.session_id != session_id:
+                continue
+            identity = entry.idempotency or {}
+            if identity.get("stage") == "first_turn_prefetch":
+                if identity.get("key") != command_id:
+                    return None
+                initial = repo.get_entry(EntryRef(session_id, entry.entry_id)).payload
+                break
+            if not identity and repo.get_entry(EntryRef(session_id, entry.entry_id)).payload.get("message_type") == "agent_focus":
+                return None
+        if initial is None or initial.get("name") != "workbench_data_prefetch":
+            return None
+        content = initial["content"]
+        packet = json.loads(content)
+        if packet["context"]["observations"].get("design", {}).get("comparison_intent") != "two_group_two_period_did":
+            return None
+        content = project_evidence_content(content, packet, policy=policy, locality=config.data_location, allowed=allowed)
+        guarded = project_guarded_prefetch({"role": "system", "name": initial["name"], "content": content},
+                                         offered_tools=offered)
+        facts = json.loads(guarded["content"])["context"]["observations"]
+        if facts.get("design_advice", {}).get("playbook_id") != "two_group_two_period":
+            return None
+        steps = ["statistical.explore", "data.feature_recipe", "model.genesis", "data.subset"]
+        if orchestrator.operation_denied("operation.multi_step", changes={"steps": [{"operation_id": op} for op in steps]}):
+            return None
+        source = facts["source"]
+        target = {"run_id": source["run_id"], "node_ref": source["node_ref"]}
+        if (orchestrator._resolve_chain_head(chain_id, None) != target["run_id"]
+                or registered_workflow_source(root, target).view() != source):
+            return None
+        for entry in reversed(entries):
+            if entry.entry_type == "custom_message" and not entry.idempotency:
+                payload = repo.get_entry(EntryRef(entry.session_id, entry.entry_id)).payload
+                if payload.get("message_type") == "agent_focus":
+                    focus = payload.get("metadata", {}).get("focus", {})
+                    if focus.get("kind") in {"node", "dataset"} and focus.get("id", "").split("::")[-1] != source["node_ref"]:
+                        return None
+                    break
+        return target
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError):
+        return None
+
+
 def admitted_refit_contrast(orchestrator, chain_id, session_id, *, config):
     """Rebind a recent confirmed refit to the exact question and source that requested it."""
     from ..egress import EgressPolicyError, load_policy
