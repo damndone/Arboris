@@ -569,6 +569,9 @@ def _chat_request_payload(
         from ..agent.prefetch_design import project_guarded_prefetch
         offered_tools = {tool.get("function", {}).get("name") for tool in tools or ()}
         guarded = [project_guarded_prefetch(message, offered_tools=offered_tools) for message in guarded]
+        if "inspect_operation_contract" in offered_tools:
+            from ..agent.refusal_workflow import project_contract_retry
+            guarded = project_contract_retry(guarded)
     if any(message.get("attachment_image") for message in guarded):
         from ..agent.attachments import expand_images
         from ..egress import current_project

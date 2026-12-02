@@ -630,7 +630,7 @@ def validation_details(schema: dict[str, Any], arguments: Any) -> list[dict[str,
 
     effective = _discriminated_branch(schema, arguments) or schema
     details: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
+    seen = set()
     errors = sorted(_specific_validation_errors(schema,arguments),
                     key=lambda pair:[str(p) for p in (*pair[1],*pair[0].absolute_path)])
     if errors and isinstance(arguments, dict):
@@ -645,7 +645,9 @@ def validation_details(schema: dict[str, Any], arguments: Any) -> list[dict[str,
                 "retry_hint": hint}]
     for error, prefix in errors:
         formatted = _format_validation_error(error, prefix=prefix)
-        key = (formatted["path"], formatted["message"])
+        # JSON Schema yields one required error per absent key; each formatted detail already lists them all.
+        identity = tuple(formatted["missing_fields"]) if formatted.get("missing_fields") else formatted["message"]
+        key = (formatted["path"], identity)
         if key in seen:
             continue
         seen.add(key)
@@ -1106,6 +1108,14 @@ class ToolRegistry:
                     "example_scope": "Schema-only format suggestion; not executed. Correct the arguments and resubmit. Normal source, method preflight and approval still apply."}
                 if len(json.dumps(illustrated, allow_nan=False)) < MAX_VALIDATION_DETAIL_CHARS:
                     details[0] = illustrated
+            if tool_id == "run_operation":
+                reader = self._definitions.get("inspect_operation_contract")
+                scope = metadata or {}
+                if (reader is not None and reader.side_effect == "none"
+                        and ("request_tool_names" not in scope or reader.tool_id in scope["request_tool_names"])
+                        and ("allowed_operations" not in scope or "operation.multi_step" in scope["allowed_operations"])):
+                    from .refusal_workflow import explain_workflow_envelope
+                    explain_workflow_envelope(arguments, details, reader.input_schema)
             return ToolResult(
                 tool_call_id=call_id,
                 tool_id=tool_id,

@@ -1,0 +1,102 @@
+"""Explain rejected workflow proposals using the registered step and current visible source."""
+from __future__ import annotations
+
+import json
+
+from .tools import MAX_VALIDATION_DETAIL_CHARS, MAX_VALIDATION_ERRORS
+from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
+
+
+def explain_workflow_envelope(arguments, details, reader_schema):
+    if (not isinstance(arguments, dict) or arguments.get("operation_id") != "operation.multi_step"
+            or not any(d["path"] in {"preconditions", "target"} for d in details)):
+        return
+    changes = arguments.get("changes")
+    steps = changes.get("steps") if isinstance(changes, dict) else None
+    limit = reader_schema.get("properties", {}).get("step_operation_ids", {}).get("maxItems", 0)
+    if not isinstance(steps, list) or not 0 < len(steps) <= limit:
+        return
+    named = []
+    for step in steps:
+        op = step.get("operation_id") if isinstance(step, dict) else None
+        if not isinstance(op, str) or op not in WORKFLOW_STEP_SPEC_CONTRACTS:
+            return
+        named.append(op)
+    hint = {
+        "tool_id": "inspect_operation_contract",
+        "arguments_patch": {"operation_id": "operation.multi_step", "step_operation_ids": list(dict.fromkeys(named))},
+        "message": "Inspect the selected source using owner_run_id, op_node_id and active_head_run_id. "
+                   "Use its inspected_address and step vocabulary. Clarify an ambiguous source before resubmitting.",
+    }
+    if len(json.dumps({**details[0], "retry_hint": hint})) <= MAX_VALIDATION_DETAIL_CHARS:
+        details[0]["retry_hint"] = hint
+    for index, (step, op) in enumerate(zip(steps, named)):
+        if len(details) >= MAX_VALIDATION_ERRORS:
+            break
+        spec = step.get("spec")
+        if not isinstance(spec, dict):
+            continue
+        contract = WORKFLOW_STEP_SPEC_CONTRACTS[op]
+        # The workflow owns source, and supplies missing single-choice required fields.
+        missing = [key for key in contract.required if spec.get(key) is None
+                   and (key in spec or len(contract.field_enums.get(key, ())) != 1)]
+        unknown = sorted(set(spec) - contract.allowed - {"source", "source_artifact_fingerprint"})
+        if missing or unknown:
+            issue = {"path": f"changes.steps.{index}.spec", "constraint": "workflow_step_fields",
+                     "message": f"Use the registered {op} step specification.",
+                     "missing_fields": missing, "unexpected_fields": unknown}
+            if len(json.dumps(issue)) < MAX_VALIDATION_DETAIL_CHARS:
+                details.append(issue)
+
+
+def project_contract_retry(messages):
+    """Complete the last refusal's read address only from the same turn's egress-filtered source."""
+    if len(messages) < 3 or messages[-1].get("role") != "tool":
+        return messages
+    reply, caller = messages[-1], messages[-2]
+    if caller.get("role") != "assistant":
+        return messages
+    try:
+        calls = [c for c in caller.get("tool_calls", ()) if c["id"] == reply["tool_call_id"]
+                 and c["function"]["name"] == "run_operation"]
+        if len(calls) != 1:
+            return messages
+        feedback = json.loads(reply["content"])
+        hint = feedback["error_details"][0]["retry_hint"]
+        if (feedback["error"] != "invalid_tool_arguments" or feedback.get("bounded_recovery")
+                or hint.get("tool_id") != "inspect_operation_contract"
+                or hint["arguments_patch"].get("operation_id") != "operation.multi_step"):
+            return messages
+        args = json.loads(calls[0]["function"]["arguments"])
+        target = args["target"]
+        if set(target) == {"source"}:
+            target = target["source"]
+        sources = []
+        for earlier in reversed(messages[:-2]):
+            if earlier.get("role") == "user" or earlier.get("name") in {"workbench_agent_focus", "workbench_operation_result"}:
+                break
+            if earlier.get("role") == "system" and earlier.get("name") == "workbench_data_prefetch":
+                context = json.loads(earlier["content"])["context"]
+                facts = context["observations"]
+                if (context["protocol_version"] != "initial-plan-facts/v1" or "refit_read_scope" in facts
+                        or facts.get("schema") != "workbench.initial_plan_facts.v1"):
+                    return messages
+                sources.append(facts["source"])
+        if len(sources) != 1:
+            return messages
+        source = sources[0]
+        owner, node = source["run_id"], source["node_ref"]
+        if (not isinstance(owner, str) or not owner or not isinstance(node, str) or not node
+                or set(target) - {"run_id", "node_ref", "node_id", "artifact_id"}
+                or target.get("run_id") != owner or target.get("artifact_id", source["artifact_id"]) != source["artifact_id"]
+                or not any(k in target for k in ("node_ref", "node_id"))
+                or any(target[k] != node for k in ("node_ref", "node_id") if k in target)
+                or args["preconditions"].get("active_head_run_id", owner) != owner):
+            return messages
+        hint["arguments"] = {**hint["arguments_patch"], "owner_run_id": owner, "op_node_id": node,
+                             "active_head_run_id": owner}
+        if len(json.dumps(feedback["error_details"][0])) > MAX_VALIDATION_DETAIL_CHARS:
+            return messages
+        return [*messages[:-1], {**reply, "content": json.dumps(feedback, ensure_ascii=False, separators=(",", ":"))}]
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return messages

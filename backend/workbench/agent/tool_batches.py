@@ -56,7 +56,7 @@ async def _invoke(core, call, tool_context):
                           error_details=[{"message": "Use update_plan to save the draft before calling other tools."}])
     try:
         from .request_details import DETAIL_TOOL
-        request_scope = {"request_tool_names": [t.get("tool_id") for t in core.tools]} if tool_id == DETAIL_TOOL else {}
+        request_scope = {"request_tool_names": [t.get("tool_id") for t in core.tools]} if tool_id in {DETAIL_TOOL, "run_operation"} else {}
         return await core.tool_runtime.execute(call, session_id=core.session_id, metadata={
             **(tool_context or {}), **request_scope, 'command_id':core._active_command_id, 'provider_step':core._steps_used,
             'tool_call_id':call_id, 'invocation_id':invocation_id(core.session_id,core._active_command_id,core._steps_used,call_id)})
