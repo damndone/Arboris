@@ -33,7 +33,8 @@ def _registered_digest(root: Path, path: Path) -> str:
     return matches[0]['sha256']
 
 
-def _bound_bytes(root: Path, path: Path, *, limit: int | None = None) -> bytes:
+def read_registered_bytes(root: Path, path: Path, *, limit: int | None = None) -> bytes:
+    """Read a registered run artifact and verify its recorded SHA-256."""
     digest = _registered_digest(root, path)
     with path.open("rb") as stream:
         raw = stream.read() if limit is None else stream.read(limit + 1)
@@ -42,6 +43,9 @@ def _bound_bytes(root: Path, path: Path, *, limit: int | None = None) -> bytes:
     if hashlib.sha256(raw).hexdigest() != digest:
         raise PostestimationRefusal('ESTIMATION_DATA_CHANGED', 'the recorded estimation artifact changed after fitting')
     return raw
+
+
+_bound_bytes = read_registered_bytes
 
 
 def assert_completed_kernel(root: Path, kernel: Mapping, *, limit: int | None = None) -> None:

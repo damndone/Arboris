@@ -7,7 +7,7 @@ import pandas as pd
 
 from ..canonical import sha256_canonical
 from ..cleaning import normalize_column_name
-from ..postestimation.comparison_data import _bound_bytes
+from ..postestimation.comparison_data import read_registered_bytes
 from .completion_products import read_analysis_frame
 from .pinned_run_directory import open_pinned_run_directory
 
@@ -28,8 +28,8 @@ class BoundIVModel:
 def bound_iv_model(run_root, model_id, expected_source, target_frame, refuse, *, read_frame=read_analysis_frame):
     if model_id != 'iv_2sls_1':
         refuse('This diagnostic is offered only for a completed native iv_2sls model.')
-    primary_raw = _bound_bytes(run_root, run_root/'model_results'/f'{model_id}.json')
-    completion_raw = _bound_bytes(run_root, run_root/'model_results'/f'{model_id}.completion.json')
+    primary_raw = read_registered_bytes(run_root, run_root/'model_results'/f'{model_id}.json')
+    completion_raw = read_registered_bytes(run_root, run_root/'model_results'/f'{model_id}.completion.json')
     primary, completion = json.loads(primary_raw), json.loads(completion_raw)
     if (primary.get('model_type') != 'iv_2sls' or primary.get('model_id') != model_id
             or completion.get('contract') != 'analysis-completion.evidence.v2'
@@ -64,7 +64,7 @@ def bound_iv_model(run_root, model_id, expected_source, target_frame, refuse, *,
     # Require a terminal owner; a completed operation receipt alone is not a fit.
     if json.loads((run_root/'run_manifest.json').read_text()).get('status') != 'completed':
         refuse('The original IV owner run has not completed.')
-    summary = json.loads(_bound_bytes(run_root, run_root/'diagnostic_summary.json'))
+    summary = json.loads(read_registered_bytes(run_root, run_root/'diagnostic_summary.json'))
     identity = summary['model_identity']
     form = inputs['form']
     endog = [normalize_column_name(v) for v in json.loads(form['iv_endog'])]
