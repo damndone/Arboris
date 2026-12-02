@@ -9,6 +9,7 @@ from workbench.agent.context_tools import NodeOperationContextProvider
 from workbench.agent.request_projection import summarize_guarded
 from workbench.agent.tools import ToolRegistry
 from workbench.econometrics.did_inference import did_covariance_fields
+from workbench.lineage.card_preview import build_card_previews
 from workbench.orchestrator import run_workflow
 from workbench.projects import create_project
 
@@ -36,6 +37,14 @@ def test_two_staggered_fits_keep_their_own_inference_in_the_agent_request(tmp_pa
         run = run_workflow(root, [PANEL], mode="auto", model_type=family, y="outcome", x=[],
                            entity_col="state", time_col="year", did_mode="cohort",
                            did_cohort_col="first_treated_year", cs_cluster_var="state")
+        run_dir = root / "runs" / run["run_id"]
+        model_id = f"{family}_1"
+        stored = json.loads((run_dir / "model_results" / f"{model_id}.json").read_bytes())
+        assert stored["covariance_evidence"]["cluster_count"] == 12
+        graph = json.loads((run_dir / "graph.json").read_bytes())
+        node = f"model:{model_id}"
+        card = build_card_previews(run_dir, graph, run, {}, [node])[node]
+        assert any("Clustered influence function (state)" in line for line in card["lines"])
         ids.append(run["run_id"])
     rows = coefficient_read(root, ids)
     for model, expected in zip(rows, ([-6, -5, 5, 6], [-7, -6, 3]), strict=True):
