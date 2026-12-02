@@ -128,6 +128,7 @@ TOOL_CONTENT_CLASSES: Mapping[str, str] = {
 _INITIAL_PLAN_FACTS_PROTOCOL = "initial-plan-facts/v1"
 EVIDENCE_PROTOCOL_CLASSES: Mapping[str, str] = {
     _INITIAL_PLAN_FACTS_PROTOCOL: "metadata",
+    "fit-operation-contract/v1": "workbench_state",
     "research-review/v1": "model_result",
     "external-tool/v1": "extension",
     "profile/v1": "aggregate",

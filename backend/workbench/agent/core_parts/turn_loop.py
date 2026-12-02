@@ -97,11 +97,19 @@ class TurnLoopMixin:
         can_read_prefetch = {"inspect_data_schema", "inspect_node_context"} <= available
         initial_plan_tool = self._initial_plan_tool(command_id, text) if active_phase is None and can_read_prefetch else None
         prefetch = getattr(self, "first_turn_prefetch", None)
+        fit_contract = None
         if (prefetch is not None and active_phase is None and initial_plan_tool is None and append_user
                 and text and self._steps_used == 0 and can_read_prefetch):
             content = prefetch(text)
             if content is not None:
-                source = json.loads(content)["context"]["observations"]["source"]
+                packet = json.loads(content)
+                facts = packet["context"]["observations"]
+                source = facts["source"]
+                if fit_target := facts.pop("fit_contract_target", None):
+                    content = json.dumps(packet, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+                    if {"inspect_operation_contract", "run_operation"} <= available:
+                        from ..request_projection import first_fit_contract
+                        fit_contract = await first_fit_contract(self.tool_runtime, self.tools, self.session_id, fit_target)
                 self.repository.append_once(self.session_id, "custom_message", {
                     "message_type": "agent_data_prefetch", "audience": "model",
                     "name": "workbench_data_prefetch", "content": content,
@@ -179,6 +187,8 @@ class TurnLoopMixin:
         if phase_request is None and not can_read_prefetch:
             normal_messages = [m for m in normal_messages if m.get("role") != "system"
                                or m.get("name") not in PREFETCH_NAMES]
+        if fit_contract is not None:
+            normal_messages = [*normal_messages, fit_contract]
         wait_s = self._provider_request_wait_s(phase_request.provider_timeout_s if phase_request is not None else None)
         provider_step = self._steps_used + 1
         request_started = False

@@ -26,6 +26,9 @@ _MAX_NAME_BYTES = 120
 _CLEANED_REF = "stage:cleaned"
 _ANALYSIS_ACTION = re.compile(r"^\s*(?:please\s+)?(?:estimate|fit|run|perform|conduct|analy[sz]e|complete)\b"
                               r"|^\s*(?:请\s*)?(?:估计|拟合|运行|分析|完成)", re.I)
+_FIT_ACTION = re.compile(
+    r"(?:^|[.!?。！？;；,，])\s*(?:(?:please|can you|could you)\s+)?(?:fit|estimate|run)\b"
+    r"|(?:^|[。！？;；,，])\s*(?:请|先)?(?:拟合|估计|提交[^。！？;；]{0,60}(?:拟合|估计))", re.I)
 _FOLLOW_ON = re.compile(r"\b(?:robustness|sensitivity|diagnostics)\b|稳健性|敏感性|诊断", re.I)
 _ASK_ANALYSIS = re.compile(
     r"(?:^|[\n.!?。！？;；])\s*(?:(?:please|can you|could you)\s+)?"
@@ -325,7 +328,7 @@ def initial_plan_facts(
 
 
 def _bound_facts(orchestrator, chain_id: str, session_id: str, *, config, first_prefetch=False,
-                 declared_labels=False) -> dict | None:
+                 declared_labels=False, fit_scope=False) -> dict | None:
     from ..egress import EgressPolicyError, load_policy
     from .permission_config import permission_rules_document
 
@@ -379,8 +382,12 @@ def _bound_facts(orchestrator, chain_id: str, session_id: str, *, config, first_
             # opting into a less restrictive provider exception.
             if any("metadata" not in classes for classes in policy.providers.values()):
                 return None
-        elif "metadata" not in policy.allowed_classes(provider_id=config.provider_id, locality=config.data_location):
-            return None
+            fit_scope = False  # Recipient is unknown, keep only the ordinary metadata prefetch.
+        else:
+            allowed = policy.allowed_classes(provider_id=config.provider_id, locality=config.data_location)
+            if "metadata" not in allowed:
+                return None
+            fit_scope = fit_scope and "workbench_state" in allowed
     except EgressPolicyError:
         return None  # The provider's normal egress path reports the invalid policy.
     if declared_labels:
@@ -393,6 +400,9 @@ def _bound_facts(orchestrator, chain_id: str, session_id: str, *, config, first_
     if (isinstance(selected, str) and selected.startswith(("model:", "stage:"))
             and selected not in {facts["source"].get("node_ref"), model.get("node_ref")}):
         return None
+    if fit_scope:
+        target_node = selected if selected and selected == model.get("node_ref") else facts["source"]["node_ref"]
+        facts["fit_contract_target"] = {"run_id": head, "node_ref": target_node}
     rules = orchestrator.permission_rules
     if rules is not None:
         denied = permission_rules_document(rules)["deny"]
@@ -414,16 +424,20 @@ def _auto_plan_request(question: str) -> bool:
 
 def prefetch_message(orchestrator, chain_id: str, session_id: str, question: str, *, config=None,
                      declared_labels=False) -> str | None:
+    from .request_projection import names_2sls
     from .task_requirements import asks_to_finish
 
     if orchestrator.execution_mode == "auto" and _auto_plan_request(question):
         # The existing first-plan route already considered this request, even
         # when the bound profile was missing, invalid, or withheld.
         return None
-    if not (declared_labels or _ASK_ANALYSIS.search(question) or asks_to_finish(question)):
+    explicit_fit = (orchestrator.execution_mode == "ask" and names_2sls(question)
+                    and _FIT_ACTION.search(question)
+                    and not any(orchestrator.operation_denied(op) for op in ("operation.multi_step", "model.genesis")))
+    if not (explicit_fit or declared_labels or _ASK_ANALYSIS.search(question) or asks_to_finish(question)):
         return None
-    facts = _bound_facts(orchestrator, chain_id, session_id, config=config, first_prefetch=True,
-                         declared_labels=declared_labels)
+    facts = _bound_facts(orchestrator, chain_id, session_id, config=config, first_prefetch=not explicit_fit,
+                         declared_labels=declared_labels, fit_scope=explicit_fit)
     if facts is None:
         return None
     model = facts.get("model")

@@ -115,6 +115,14 @@ def _operation_forms(schema):
     return compact
 
 
+def names_2sls(question):
+    if not isinstance(question, str):
+        return False
+    return bool(re.search(r"\b(?:2sls|two[- ]stage least squares)\b|两阶段最小二乘|二阶段最小二乘",
+                          question, re.I | re.ASCII)
+                and not re.search(r"\bgmm\b|generalized method of moments|广义矩", question, re.I | re.ASCII))
+
+
 def request_tools(tools, expanded, *, completion_recovery=False, question=None):
     result = []
     for tool in tools:
@@ -141,12 +149,9 @@ def request_tools(tools, expanded, *, completion_recovery=False, question=None):
             description = "Compare saved run_ids[], terms[]; IV diagnostics."
         elif name in _CONTROL:
             compact = schema
-            if (name == "inspect_operation_contract" and isinstance(question, str)
-                    and re.search(r"\b(?:2sls|two[- ]stage least squares)\b|两阶段最小二乘|二阶段最小二乘",
-                                  question, re.I | re.ASCII)
-                    and not re.search(r"\bgmm\b|generalized method of moments|广义矩", question, re.I | re.ASCII)):
+            if name == "inspect_operation_contract" and names_2sls(question):
                 description = (
-                    'For a requested 2SLS fit, inspect the selected registered source with '
+                    'For a requested 2SLS fit, use the supplied workbench_fit_contract when present. Otherwise inspect with '
                     'operation_id="operation.multi_step" and step_operation_ids=["model.genesis"]. '
                     'Use the returned inspected_address and iv_workflow_fields for one model.genesis step '
                     'with model_family="iv_2sls". iv.gmm fits GMM.'
@@ -358,6 +363,41 @@ def _requested_coefficient_models(output):
     return rows
 
 
+async def first_fit_contract(runtime, tools, session_id, source):
+    """Read the current scoped contract locally before the first provider response."""
+    schema = next((t["input_schema"] for t in tools if t["tool_id"] == "run_operation"), {})
+    operation = "operation.multi_step"
+    form = next((b for b in schema.get("oneOf", ())
+                 if b.get("properties", {}).get("operation_id", {}).get("const") == operation), None)
+    if not form or runtime is None:
+        return None
+    props = form["properties"]
+    result = await runtime.execute({
+        "tool_id": "inspect_operation_contract", "tool_call_id": "first-fit-contract",
+        "arguments": {"operation_id": operation, "step_operation_ids": ["model.genesis"],
+                      "owner_run_id": source["run_id"], "active_head_run_id": source["run_id"],
+                      "op_node_id": source["node_ref"]},
+    }, session_id=session_id)
+    output = result.output
+    if (not result.ok or not isinstance(output, dict) or output.get("owner_run_id") != source["run_id"]
+            or output.get("active_head_run_id") != source["run_id"] or output.get("op_node_id") != source["node_ref"]
+            or output.get("operation", {}).get("operation_id") != operation):
+        return None
+    fields = _inspected_proposal_address({
+        "operation_id": operation, "target": props["target"], "preconditions": props["preconditions"],
+    }, output)
+    if "iv_workflow_fields" not in fields or "inspected_address" not in fields:
+        return None
+    return {"role": "system", "name": "workbench_fit_contract", "content": _json({
+        "protocol_version": "fit-operation-contract/v1",
+        "observations": {"operation_id": operation, "operation_version": output["operation"]["operation_version"],
+                         "required": form["required"], "inspected_address": fields["inspected_address"],
+                         "iv_workflow_fields": fields["iv_workflow_fields"]},
+        "guidance": "For a requested fit with known column roles, submit run_operation for confirmation using this "
+                    "inspected contract. Give each step a step_id. Bind only roles specified by the user.",
+    })}
+
+
 def _inspected_proposal_address(fields, output):
     # Bind only the input fields the registered rerun proposal requests. The
     # server derives its own current fingerprint and node hash at proposal time.
@@ -372,8 +412,10 @@ def _inspected_proposal_address(fields, output):
         if isinstance(types, dict) and all(types.get(k) == "list" for k in ("iv_endog", "iv_instruments", "branches")):
             fields = {**fields, "iv_workflow_fields": {
                 "changes": "JSON object", "changes.steps": "array of workflow steps",
+                "changes.steps[].step_id": "string",
                 "changes.steps[].operation_id": "model.genesis",
                 "changes.steps[].spec.model_family": "iv_2sls",
+                "changes.steps[].spec.covariance": "robust for requested heteroskedasticity-robust standard errors",
                 "changes.steps[].spec.iv_endog": "array of column names",
                 "changes.steps[].spec.iv_instruments": "array of column names",
                 "changes.steps[].spec.branches[].branch_id": "string",
