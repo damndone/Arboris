@@ -401,8 +401,12 @@ def _bound_facts(orchestrator, chain_id: str, session_id: str, *, config, first_
             and selected not in {facts["source"].get("node_ref"), model.get("node_ref")}):
         return None
     if fit_scope:
-        target_node = selected if selected and selected == model.get("node_ref") else facts["source"]["node_ref"]
-        facts["fit_contract_target"] = {"run_id": head, "node_ref": target_node}
+        changes = {"steps": [{"operation_id": "model.genesis", "spec": {"model_family": "iv_2sls"}}]}
+        if orchestrator.operation_denied("operation.multi_step", changes=changes):
+            facts["fit_contract_denied"] = True
+        else:
+            target_node = selected if selected and selected == model.get("node_ref") else facts["source"]["node_ref"]
+            facts["fit_contract_target"] = {"run_id": head, "node_ref": target_node}
     rules = orchestrator.permission_rules
     if rules is not None:
         denied = permission_rules_document(rules)["deny"]
@@ -432,8 +436,7 @@ def prefetch_message(orchestrator, chain_id: str, session_id: str, question: str
         # when the bound profile was missing, invalid, or withheld.
         return None
     explicit_fit = (orchestrator.execution_mode == "ask" and names_2sls(question)
-                    and _FIT_ACTION.search(question)
-                    and not any(orchestrator.operation_denied(op) for op in ("operation.multi_step", "model.genesis")))
+                    and _FIT_ACTION.search(question))
     if not (explicit_fit or declared_labels or _ASK_ANALYSIS.search(question) or asks_to_finish(question)):
         return None
     facts = _bound_facts(orchestrator, chain_id, session_id, config=config, first_prefetch=not explicit_fit,

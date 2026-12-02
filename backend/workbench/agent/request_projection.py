@@ -151,7 +151,7 @@ def request_tools(tools, expanded, *, completion_recovery=False, question=None):
             compact = schema
             if name == "inspect_operation_contract" and names_2sls(question):
                 description = (
-                    'For a requested 2SLS fit, use the supplied workbench_fit_contract when present. Otherwise inspect with '
+                    'For a permitted 2SLS fit, use the supplied workbench_fit_contract when present. Otherwise inspect with '
                     'operation_id="operation.multi_step" and step_operation_ids=["model.genesis"]. '
                     'Use the returned inspected_address and iv_workflow_fields for one model.genesis step '
                     'with model_family="iv_2sls". iv.gmm fits GMM.'
@@ -363,7 +363,7 @@ def _requested_coefficient_models(output):
     return rows
 
 
-async def first_fit_contract(runtime, tools, session_id, source):
+async def first_fit_contract(runtime, tools, session_id, source, *, denied=False):
     """Read the current scoped contract locally before the first provider response."""
     schema = next((t["input_schema"] for t in tools if t["tool_id"] == "run_operation"), {})
     operation = "operation.multi_step"
@@ -371,6 +371,13 @@ async def first_fit_contract(runtime, tools, session_id, source):
                  if b.get("properties", {}).get("operation_id", {}).get("const") == operation), None)
     if not form or runtime is None:
         return None
+    if denied:
+        return {"role": "system", "name": "workbench_fit_policy", "content": _json({
+            "protocol_version": "fit-operation-contract/v1",
+            "observations": {"denied": True, "reason": "Project permissions deny the 2SLS workflow containing "
+                             "model.genesis. This fit cannot be proposed for confirmation. Explain this limit "
+                             "for the requested fit and do not retry it through a different tool."},
+        })}
     props = form["properties"]
     result = await runtime.execute({
         "tool_id": "inspect_operation_contract", "tool_call_id": "first-fit-contract",

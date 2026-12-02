@@ -105,11 +105,14 @@ class TurnLoopMixin:
                 packet = json.loads(content)
                 facts = packet["context"]["observations"]
                 source = facts["source"]
-                if fit_target := facts.pop("fit_contract_target", None):
+                fit_target = facts.pop("fit_contract_target", None)
+                fit_denied = facts.pop("fit_contract_denied", False)
+                if fit_target or fit_denied:
                     content = json.dumps(packet, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
                     if {"inspect_operation_contract", "run_operation"} <= available:
                         from ..request_projection import first_fit_contract
-                        fit_contract = await first_fit_contract(self.tool_runtime, self.tools, self.session_id, fit_target)
+                        fit_contract = await first_fit_contract(
+                            self.tool_runtime, self.tools, self.session_id, fit_target, denied=fit_denied)
                 self.repository.append_once(self.session_id, "custom_message", {
                     "message_type": "agent_data_prefetch", "audience": "model",
                     "name": "workbench_data_prefetch", "content": content,

@@ -219,8 +219,9 @@ def provider_request_parts(request: ModelRequest, *, reasoning_source):
     if detail_tool_offered:
         messages = inspected_proposal_fields(messages, tools)
         user_message = next((m for m in reversed(messages) if m.get("role") == "user"), {})
+        fit_denied = any(m.get("role") == "system" and m.get("name") == "workbench_fit_policy" for m in messages)
         tools = request_tools(tools, request.expanded_tool_schemas,
-                              question=user_message.get("content"),
+                              question=None if fit_denied else user_message.get("content"),
                               completion_recovery=user_message.get("name") == "workbench_completion_recovery")
     return _to_openai_wire_messages(messages, reasoning_source=reasoning_source), _to_openai_tool_descriptors(tools)
 

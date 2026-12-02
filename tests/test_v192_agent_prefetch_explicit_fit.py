@@ -42,3 +42,27 @@ def test_narrowed_or_stale_scope_skips_bound_fit(panel_seed, monkeypatch):
         "content": "A different focus.", "metadata": {"focus": {**focus, "run_id": "different-run"}},
     })
     assert fit_contract(send(question)) is None
+
+
+def test_project_high_denial_stops_prefetch_before_contract_inspection(panel_seed, monkeypatch):
+    from workbench.agent.permissions import PermissionClass, Rule, Rules
+
+    focus = {"kind": "node", "id": "model:ols_1", "run_id": panel_seed[1].name}
+    orch, core, send = chain(panel_seed, monkeypatch, focus=focus)
+    orch.permission_rules = Rules(deny=(Rule(PermissionClass.EXTERNAL), Rule(PermissionClass.HIGH)))
+    def unexpected_read(*args, **kwargs):
+        raise AssertionError("denied workflow must not inspect its contract")
+    monkeypatch.setattr(core.tool_runtime, "execute", unexpected_read)
+    body = send("Fit 2SLS to the registered data.")
+    assert fit_contract(body) is None
+    policy, = [json.loads(m["content"])["observations"] for m in body["messages"] if m.get("name") == "workbench_fit_policy"]
+    assert policy["denied"] and "model.genesis" in policy["reason"]
+    assert "target" not in policy and "preconditions" not in policy
+    tool = next(t["function"] for t in body["tools"] if t["function"]["name"] == "inspect_operation_contract")
+    assert "iv_workflow_fields" not in tool.get("description", "")
+    comparison = send("Compare the two saved models without refitting.")
+    assert all(m.get("name") != "workbench_fit_policy" for m in comparison["messages"])
+    assert any(t["function"]["name"] == "inspect_project_model_coefficients" for t in comparison["tools"])
+    core.attach_tools([t for t in core.tools if t["tool_id"] != "inspect_operation_contract"], core.tool_runtime)
+    narrower = send("Fit 2SLS to the registered data.")
+    assert not any(m.get("name") in {"workbench_fit_policy", "workbench_fit_contract"} for m in narrower["messages"])
