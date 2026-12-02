@@ -260,7 +260,7 @@ class WorkbenchOperationLifecycle:
         from ..native_research import NATIVE_RESEARCH_OPERATIONS
 
         cancellable_math = record.operation_id == 'operation.multi_step' and any(
-            step.get('operation_id') in {'iv.ar_confidence', *NATIVE_RESEARCH_OPERATIONS}
+            step.get('operation_id') in {'iv.ar_confidence', 'iv.first_stage', *NATIVE_RESEARCH_OPERATIONS}
             for step in record.changes.get('steps', [])
         )
         if cancellable_math:

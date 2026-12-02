@@ -504,13 +504,17 @@ def _build_workflow_runtime(
                 step,
                 raw_source_frame=source_frame,
             )
-        if dispatcher_key == 'workbench.agent.workflow_runtime.iv_ar':
-            from .postestimation_steps import _resolve_model_binding, _load_kernel
-            from ..services.iv_ar import compute_ar
+        if dispatcher_key in {'workbench.agent.workflow_runtime.iv_ar', 'workbench.agent.workflow_runtime.iv_first_stage'}:
+            from .postestimation_steps import _resolve_model_binding
             check_cancellation()
             model_root, model_id = _resolve_model_binding(root, str(draft.target['run_id']), step, 'model_ref', previous)
-            _load_kernel(model_root, model_id)
-            result = compute_ar(model_root, model_id, {
+            if step.operation_id == 'iv.ar_confidence':
+                from .postestimation_steps import _load_kernel
+                from ..services.iv_ar import compute_ar as compute
+                _load_kernel(model_root, model_id)
+            else:
+                from ..services.iv_first_stage import compute_first_stage as compute
+            result = compute(model_root, model_id, {
                 'run_id': str(lineage.get('run_id', draft.target['run_id'])),
                 'artifact_id': lineage['artifact_id'], 'sha256': lineage['sha256']}, step_frame)
             check_cancellation()

@@ -107,7 +107,7 @@ def _persist_model_post_estimation_result(
     return WorkflowStepResult(
         artifact_ids=[artifact_id],
         row_counts={},
-        result_fingerprint=(sha256_file(artifact_path) if step.operation_id == "postestimation.discrete_change"
+        result_fingerprint=(sha256_file(artifact_path) if step.operation_id in {"postestimation.discrete_change", "iv.first_stage"}
                             else str(step.fingerprint)),
         payload={"result": dict(result), "model_run_id": model_run_id},
     )

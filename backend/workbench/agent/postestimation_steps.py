@@ -235,6 +235,10 @@ def _resolve_model_binding(root: Path, target_run_id: str, step: Any, field: str
     manifest_path = run_root / "run_manifest.json"
     if not manifest_path.is_file() or read_json(manifest_path).get("status") != "completed":
         raise _execution_error(f"model branch {branch_id} run has not completed")
+    if step.operation_id == "iv.first_stage":
+        # This supplement verifies the producer's registered fit, completion and
+        # design fingerprint directly. It does not consume an inference kernel.
+        return run_root, model_id
     path = run_root / kernel_relative_path(model_id)
     digest = branch.get("inference_kernel_sha256")
     if not isinstance(digest, str) or len(digest) != 64 or not path.is_file() or sha256_file(path) != digest:

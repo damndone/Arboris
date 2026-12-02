@@ -713,6 +713,22 @@ def base_workflow_step_contracts() -> dict[str, StepSpecContract]:
             consumes_input_frame=True, model_reference_fields=('model_ref',),
             top_level_exposure_note=_p5_exposure_note('iv.ar_confidence'),
         ),
+        "iv.first_stage": StepSpecContract(
+            summary="Show each endogenous variable's first-stage coefficients, HC0 standard errors and excluded-instrument Wald chi-square test for a completed unweighted robust iv_2sls model. Bind the workflow to the model's source dataset. The test measures relevance and does not certify instrument strength or validity.",
+            fields={'model_ref': 'Exact completed native IV model, or step:<producer>:<branch>.',
+                    'model_run_id': 'Owner run of the completed native IV model.'},
+            required=('model_ref',), field_types={'model_ref': 'string', 'model_run_id': 'string'},
+            semantic_validator_key='postestimation',
+            risk_class='low', confirmation_policy='proposal_authorization',
+            output_schema_ref='iv-first-stage.evidence.v1',
+            dispatcher_key='workbench.agent.workflow_runtime.iv_first_stage', effect_level='read_only',
+            scope='robust IV first-stage equations', risk_level='none',
+            reconciler_key='iv.first_stage', diff_builder_key='model.post_estimation.diff.v1',
+            verification_builder_key='model.post_estimation.verification.v1',
+            ui_description='Show first-stage coefficients and HC0 standard errors for a completed robust IV model.',
+            consumes_input_frame=True, model_reference_fields=('model_ref',),
+            top_level_exposure_note=_p5_exposure_note('iv.first_stage'),
+        ),
         "model.joint_f_test": StepSpecContract(
             summary=(
                 "Test whether one or more declared OLS term groups are jointly zero. "
