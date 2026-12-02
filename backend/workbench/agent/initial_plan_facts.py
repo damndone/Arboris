@@ -426,6 +426,33 @@ def _auto_plan_request(question: str) -> bool:
     return bool(_ANALYSIS_ACTION.search(question) and (FULL_ANALYSIS.search(question) or _FOLLOW_ON.search(question)))
 
 
+_DID_METHOD = re.compile(r"\b(?:differences?[- ]in[- ]differences?)\b|双重差分|双差法", re.I)
+_DID_ACTION = re.compile(r"^\s*(?:(?:please|can you|could you)\s+)?"
+                         r"(?:estimate|fit|apply|use|run|calculate|compute|what|how)\b|^\s*(?:请)?(?:估计|计算|采用|使用|分析)", re.I)
+
+
+def _two_by_two_did_request(question):
+    """Recognize an explicitly requested design, without assigning any column roles."""
+    if not any(_DID_ACTION.search(sentence)
+               and (_DID_METHOD.search(sentence) or re.search(r"\b(?:DiD|DID)\b", sentence))
+               for sentence in re.split(r"[.!?。！？;；\n]", question)):
+        return False
+    if re.search(r"\b(?:panel|staggered|cohorts?|switching|event[- ]study|multi[- ]period|multiple periods|"
+                 r"(?:several|multiple|three|four) (?:treatment |treated |control |post[- ]|pre[- ])?(?:groups|periods)|"
+                 r"not (?:use|apply|fit|estimate)|instead of|rather than|without)\b|面板|分期|多期|交错|不要|不使用|不采用",
+                 question, re.I):
+        return False
+    if re.search(r"\b2\s*[x×]\s*2\b", question, re.I):
+        return True
+    groups = (re.search(r"\b(?:two|2)[- ]groups?\b|两组", question, re.I)
+              or (re.search(r"\b(?:treated|treatment) group\b|处理组|实验组", question, re.I)
+                  and re.search(r"\bcontrol group\b|对照组", question, re.I)))
+    periods = (re.search(r"\b(?:two|2)[- ]periods?\b|两期", question, re.I)
+               or (re.search(r"\b(?:one|the) pre(?:[- ](?:intervention|treatment))?[- ]period\b", question, re.I)
+                   and re.search(r"\b(?:one|the) post(?:[- ](?:intervention|treatment))?[- ]period\b", question, re.I)))
+    return bool(groups and periods)
+
+
 def prefetch_message(orchestrator, chain_id: str, session_id: str, question: str, *, config=None,
                      declared_labels=False) -> str | None:
     from .request_projection import names_2sls
@@ -437,12 +464,15 @@ def prefetch_message(orchestrator, chain_id: str, session_id: str, question: str
         return None
     explicit_fit = (orchestrator.execution_mode == "ask" and names_2sls(question)
                     and _FIT_ACTION.search(question))
-    if not (explicit_fit or declared_labels or _ASK_ANALYSIS.search(question) or asks_to_finish(question)):
+    did_request = orchestrator.execution_mode == "ask" and _two_by_two_did_request(question)
+    if not (explicit_fit or did_request or declared_labels or _ASK_ANALYSIS.search(question) or asks_to_finish(question)):
         return None
     facts = _bound_facts(orchestrator, chain_id, session_id, config=config, first_prefetch=not explicit_fit,
                          declared_labels=declared_labels, fit_scope=explicit_fit)
     if facts is None:
         return None
+    if did_request and not facts.get("panel") and facts.get("design", {}).get("kind") != "panel":
+        facts.setdefault("design", {})["comparison_intent"] = "two_group_two_period_did"
     model = facts.get("model")
     if model:
         # The complete rerun examples serve Auto's bounded draft; Ask can inspect
