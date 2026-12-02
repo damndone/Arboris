@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from ..notebook.store import NotebookStore
-from ..tools import ToolContext, ToolDefinition
+from ..tools import ToolContext, ToolDefinition, ToolVisibleError
 
 
 def _option_summary(revision: Any) -> dict[str, Any]:
@@ -24,8 +24,9 @@ def _option_summary(revision: Any) -> dict[str, Any]:
 
 
 def read_notebook_state(project_root: Path, notebook_id: str) -> dict[str, Any]:
-    if not re.fullmatch(r"nb_[A-Za-z0-9_-]{1,160}", notebook_id):
-        raise ValueError("Invalid notebook identifier")
+    if not isinstance(notebook_id, str) or not re.fullmatch(r"nb_[A-Za-z0-9_-]{1,160}", notebook_id):
+        raise ToolVisibleError("Use notebook_id from the selected Notebook (nb_ followed by letters, numbers, "
+                               "underscores or hyphens). If only a draft is selected, select a Notebook first.")
     root = project_root.resolve()
     directory = root / "notebooks" / notebook_id
     # Never follow persisted links out of the explicitly scoped project.
@@ -64,12 +65,14 @@ def notebook_state_tool(project_root: Path, *, session_id: str) -> ToolDefinitio
     def inspect(arguments: dict[str, Any], context: ToolContext) -> dict[str, Any]:
         if context.session_id != session_id:
             raise ValueError("Tool session is outside the registered project scope")
-        return read_notebook_state(project_root, arguments["notebook_id"])
+        return read_notebook_state(project_root, arguments.get("notebook_id"))
 
     return ToolDefinition(
         tool_id="inspect_notebook_state", version="v1",
-        description="Read a named Notebook's current plan option count, revisions and lifecycle statuses, including unexecuted plans. Workflow result receipts alone cannot establish whether plans exist. Does not authorize execution.",
-        input_schema={"type": "object", "required": ["notebook_id"], "properties": {
+        description="Read plan options and lifecycle status using the selected Notebook's nb_ notebook_id. Workflow result receipts alone cannot establish whether plans exist. Does not authorize execution.",
+        input_schema={"type": "object", "properties": {"notebook_id": {"type": "string"}},
+                      "additionalProperties": False},
+        model_schema={"type": "object", "required": ["notebook_id"], "properties": {
             "notebook_id": {"type": "string", "pattern": "^nb_[A-Za-z0-9_-]{1,160}$"},
         }, "additionalProperties": False},
         side_effect="none", scope_requirements=("project",),

@@ -43,6 +43,14 @@ from .requests import (
 
 
 
+def _named_coefficient_request(arguments):
+    if not arguments["terms"]:
+        raise ToolVisibleError("terms must contain at least one exact coefficient name from the saved "
+                               "model overview or fit receipt. Supply run_ids and terms as arrays.")
+    return InspectProjectModelCoefficientsRequest(run_ids=tuple(arguments["run_ids"]),
+                                                 terms=tuple(arguments["terms"]))
+
+
 class RegistrationMixin:
     def tool_definitions(
         self,
@@ -110,12 +118,7 @@ class RegistrationMixin:
         ) -> dict[str, Any]:
             if context.session_id != session_id:
                 raise ValueError("tool session is outside the registered chain scope")
-            return self.inspect_project_model_coefficients(
-                InspectProjectModelCoefficientsRequest(
-                    run_ids=tuple(str(run_id) for run_id in arguments["run_ids"]),
-                    terms=tuple(str(term) for term in arguments["terms"]),
-                )
-            )
+            return self.inspect_project_model_coefficients(_named_coefficient_request(arguments))
 
         def inspect_diagnostics(
             arguments: dict[str, Any],
@@ -389,7 +392,8 @@ class RegistrationMixin:
                 if not isinstance(item, dict) or set(item) != {"run_id", "node_id"}:
                     raise ToolVisibleError(
                         "PROJECT_DATASET_DETAIL_INVALID: "
-                        f"detail_for[{index}] must contain exactly run_id and node_id."
+                        f"detail_for[{index}] must contain exactly run_id and node_id. "
+                        "Call list_project_datasets with {} and copy the returned pair."
                     )
                 run_id = item.get("run_id")
                 node_id = item.get("node_id")
@@ -739,12 +743,7 @@ class RegistrationMixin:
         ) -> dict[str, Any]:
             if context.session_id != session_id:
                 raise ValueError("tool session is outside the registered project scope")
-            return self.inspect_project_model_coefficients(
-                InspectProjectModelCoefficientsRequest(
-                    run_ids=tuple(str(run_id) for run_id in arguments["run_ids"]),
-                    terms=tuple(str(term) for term in arguments["terms"]),
-                )
-            )
+            return self.inspect_project_model_coefficients(_named_coefficient_request(arguments))
 
         def inspect_project_dataset_schema(
             arguments: dict[str, Any],

@@ -8,6 +8,35 @@ from __future__ import annotations
 from typing import Any
 
 
+def _dataset_list_spec():
+    pair = {"type": "object", "required": ["run_id", "node_id"], "additionalProperties": False,
+            "properties": {"run_id": {"type": "string", "minLength": 1, "maxLength": 200},
+                           "node_id": {"type": "string", "minLength": 1, "maxLength": 300}}}
+    def schema(item):
+        return {"type": "object", "additionalProperties": False,
+                "properties": {"detail_for": {"type": "array", "maxItems": 8, "items": item}}}
+    return dict(tool_id="list_project_datasets", version="v1", side_effect="none",
+                scope_requirements=("project", "chain"), max_output_budget=16384,
+                description="Call {} to get {run_id,node_id} pairs for detail_for.",
+                model_schema=schema(pair),
+                # Let the scoped handler explain why a string cannot identify a dataset.
+                input_schema=schema({**pair, "type": ["object", "string"], "maxLength": 300}))
+
+
+def _coefficient_spec(scope, max_terms):
+    def schema(min_terms):
+        return {"type": "object", "required": ["run_ids", "terms"], "additionalProperties": False,
+                "properties": {
+                    "run_ids": {"type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": True,
+                                "items": {"type": "string", "minLength": 1, "maxLength": 200}},
+                    "terms": {"type": "array", "minItems": min_terms, "maxItems": max_terms, "uniqueItems": True,
+                              "items": {"type": "string", "minLength": 1, "maxLength": 300}}}}
+    return dict(tool_id="inspect_project_model_coefficients", version="v1", side_effect="none",
+                scope_requirements=scope, max_output_budget=8192,
+                description="Read named terms for one or multiple saved runs together, with source IDs, sample sizes, coefficients, intervals and model-bound IV diagnostics.",
+                model_schema=schema(1), input_schema=schema(0))
+
+
 def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[str, Any]]:
     """Static fields of each chain-scope tool, by tool id, in list order."""
     return {
@@ -70,35 +99,7 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                 "version, label and missing-code handling, and filename as requested. Report the download and every "
                 "item in notes from the completed export, including labels or missing codes the format could not hold.",
         ),
-        "list_project_datasets": dict(
-            tool_id="list_project_datasets",
-            version="v1",
-            input_schema={
-                "type": "object",
-                "properties": {
-                    "detail_for": {
-                        "type": "array",
-                        "maxItems": 8,
-                        "items": {
-                            "type": "object",
-                            "required": ["run_id", "node_id"],
-                            "properties": {
-                                "run_id": {"type": "string", "minLength": 1, "maxLength": 200},
-                                "node_id": {"type": "string", "minLength": 1, "maxLength": 300},
-                            },
-                            "additionalProperties": False,
-                        },
-                    },
-                },
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            scope_requirements=("project", "chain"),
-            max_output_budget=16384,
-            description="List real graph-backed dataset run/node/artifact identities. "
-                "Use detail_for for at most eight datasets when dtype, unique-count, "
-                "and nonzero missing-rate facts are needed.",
-        ),
+        "list_project_datasets": _dataset_list_spec(),
         "inspect_data_schema": dict(
             tool_id="inspect_data_schema",
             version="v1",
@@ -419,31 +420,7 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                 "Use this whenever the question is about statistical tests, effect "
                 "sizes, post-hoc comparisons or assumption checks for a completed run.",
         ),
-        "inspect_project_model_coefficients": dict(
-            tool_id="inspect_project_model_coefficients",
-            description="Read named terms for one or multiple saved runs together, with source IDs, sample sizes, coefficients, intervals and model-bound IV diagnostics.",
-            version="v1",
-            input_schema={
-                "type": "object",
-                "required": ["run_ids", "terms"],
-                "properties": {
-                    "run_ids": {
-                        "type": "array", "minItems": 1, "maxItems": 4,
-                        "uniqueItems": True,
-                        "items": {"type": "string", "minLength": 1, "maxLength": 200},
-                    },
-                    "terms": {
-                        "type": "array", "minItems": 1, "maxItems": 4,
-                        "uniqueItems": True,
-                        "items": {"type": "string", "minLength": 1, "maxLength": 300},
-                    },
-                },
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            scope_requirements=("project", "chain"),
-            max_output_budget=8192,
-        ),
+        "inspect_project_model_coefficients": _coefficient_spec(("project", "chain"), 4),
         "inspect_time_series_summary": dict(
             tool_id="inspect_time_series_summary",
             version="v1",
@@ -523,35 +500,7 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
 def global_tool_specs() -> dict[str, dict[str, Any]]:
     """Static fields of each global tool, by tool id, in list order."""
     return {
-        "inspect_project_model_coefficients": dict(
-            tool_id="inspect_project_model_coefficients",
-            description="Read named terms for one or multiple saved runs together, with source IDs, sample sizes, coefficients, intervals and model-bound IV diagnostics.",
-            version="v1",
-            input_schema={
-                "type": "object",
-                "required": ["run_ids", "terms"],
-                "properties": {
-                    "run_ids": {
-                        "type": "array",
-                        "minItems": 1,
-                        "maxItems": 4,
-                        "uniqueItems": True,
-                        "items": {"type": "string", "minLength": 1, "maxLength": 200},
-                    },
-                    "terms": {
-                        "type": "array",
-                        "minItems": 1,
-                        "maxItems": 16,
-                        "uniqueItems": True,
-                        "items": {"type": "string", "minLength": 1, "maxLength": 300},
-                    },
-                },
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            scope_requirements=("project",),
-            max_output_budget=8192,
-        ),
+        "inspect_project_model_coefficients": _coefficient_spec(("project",), 16),
         "inspect_project_dataset_schema": dict(
             tool_id="inspect_project_dataset_schema",
             version="v1",
