@@ -539,6 +539,34 @@ CONTEXT_PACKET_KEY = "context_packet"
 REQUEST_RESULT_REF = "_workbench_request_result_ref"
 REQUEST_TOOL_OUT_OF_SCOPE = "_workbench_tool_out_of_scope"
 _MODEL_ESTIMATES_LINE = "\nmodel_estimates: "
+_WORKFLOW_RESULTS_LINE = ("\nResults (the same public view inspect_operation_artifact serves; answer from these, "
+                          "no need to read them again)")
+
+
+def _fit_section(content):
+    """Locate the JSON actually published in a confirmation, including older prose receipts."""
+    if not isinstance(content, str):
+        return None
+    intro, marker, rest = content.partition(_MODEL_ESTIMATES_LINE)
+    if marker:
+        body, newline, tail = rest.partition("\n")
+        return intro + marker, body, newline + tail, dict
+    intro, marker, rest = content.partition(_WORKFLOW_RESULTS_LINE)
+    line, newline, tail = rest.partition("\n")
+    if not marker or '"model_estimates":' not in line:
+        return None
+    scope = ", all read_with "
+    offset = 0
+    if line.startswith(scope):
+        try:
+            _, size = json.JSONDecoder().raw_decode(line[len(scope):])
+            offset = len(scope) + size
+        except ValueError:
+            pass
+    if not line.startswith(": ", offset):
+        return intro, "", "", list  # malformed embedded evidence is withheld
+    offset += 2
+    return intro + marker + line[:offset], line[offset:], newline + tail, list
 
 
 def _protected_columns(policy, locality, payloads):
@@ -607,12 +635,13 @@ def guard_outgoing_messages(
             # Server-built JSON in them (Workbench context, Notebook evidence)
             # is still filtered below.
             content_class = "conversation" if role in {"user", "assistant"} else "workbench_state"
+        fit_section = None
+        workflow_steps = None
         if role == "system" and message.get("name") == "workbench_operation_result":
-            # An expanded legacy confirmation embeds the model_estimates JSON
-            # in prose. It carries the same statistics as the coefficient reader.
+            fit_section = _fit_section(content)
             if "workbench_state" not in allowed:
                 content_class = "workbench_state"
-            elif isinstance(content, str) and _MODEL_ESTIMATES_LINE in content:
+            elif fit_section is not None:
                 content_class = "model_result"
             if content_class not in allowed:
                 outgoing["content"] = _withheld_note("workbench_operation_result", content_class, None)
@@ -629,10 +658,10 @@ def guard_outgoing_messages(
         elif role == "system" and content_class == "model_result":
             # Preserve the producer's prose, and redact the embedded JSON as
             # structured evidence just like an ordinary model-result tool.
-            intro, _, rest = content.partition(_MODEL_ESTIMATES_LINE)
-            text, newline, tail = rest.partition("\n")
-            estimates = _expanded(_parse_json(text))
-            if not isinstance(estimates, Mapping):
+            intro, text, tail, expected = fit_section
+            published = _parse_json(text)
+            estimates = _expanded(published)
+            if not isinstance(estimates, expected):
                 outgoing["content"] = _withheld_note("workbench_operation_result", content_class, None)
                 decisions.append(_Decision(index, role, content_class, "withheld"))
                 guarded.append(outgoing)
@@ -640,8 +669,10 @@ def guard_outgoing_messages(
             columns_for_fit = protected | _protected_columns(policy, locality, (estimates,))
             values, fit_columns, protocols = _filter(text, estimates, columns_for_fit, allowed)
             outgoing["content"], prose_columns, _ = _filter(
-                intro + _MODEL_ESTIMATES_LINE + values + newline + tail, None, columns_for_fit, allowed)
+                intro + values + tail, None, columns_for_fit, allowed)
             columns = tuple(sorted({*prose_columns, *fit_columns}))
+            if expected is list and not columns and not protocols:
+                workflow_steps = published  # Filtering kept the published body byte-for-byte.
         else:
             outgoing["content"], columns, protocols = _filter(content, payload, protected, allowed)
         reasoning = message.get("reasoning_content")
@@ -656,7 +687,7 @@ def guard_outgoing_messages(
             # Projection sees only currently admissible content. Withheld content,
             # protected field context and the source tool classification stay intact.
             from .agent.request_projection import summarize_guarded
-            outgoing = summarize_guarded(outgoing, request_ref, tool_id=tool_id)
+            outgoing = summarize_guarded(outgoing, request_ref, tool_id=tool_id, workflow_steps=workflow_steps)
         decision = "withheld_in_part" if protocols else "redacted" if columns else "sent"
         decisions.append(_Decision(index, role, content_class, decision, tool_id, columns, protocols))
         guarded.append(outgoing)

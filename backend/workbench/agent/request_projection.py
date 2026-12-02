@@ -8,7 +8,7 @@ import re
 from typing import NamedTuple
 
 from ..egress import REQUEST_RESULT_REF, REQUEST_TOOL_OUT_OF_SCOPE
-from .request_details import DETAIL_TOOL, STATE_NAME
+from .request_details import DETAIL_TOOL, STATE_NAME, LocalOperationReference, registered_fit_artifact
 
 
 # This is the short form of the built-in chain instructions. Only an exact
@@ -173,6 +173,7 @@ class _InspectedProposal(NamedTuple):
 
     reference: str | None
     fields: dict
+    requested_2sls: bool
 
 
 def _edited_contract_operations(messages):
@@ -199,7 +200,7 @@ def _edited_contract_operations(messages):
     return None
 
 
-def inspected_proposal_fields(messages, tools):
+def inspected_proposal_fields(messages, tools, *, question=None):
     """Attach the offered operation's address fields to its compact inspection receipt."""
     inspected = []
     for index in range(len(messages) - 1, -1, -1):
@@ -249,7 +250,8 @@ def inspected_proposal_fields(messages, tools):
         if "target" in address and "preconditions" in address:
             if "plan_step_id" in run_schema.get("properties", {}) and "plan_step_id" not in fields:
                 address["omit_from_full_proposal"] = ["plan_step_id"]
-            result[index] = {**message, REQUEST_RESULT_REF: _InspectedProposal(message.get(REQUEST_RESULT_REF), address)}
+            result[index] = {**message, REQUEST_RESULT_REF: _InspectedProposal(
+                message.get(REQUEST_RESULT_REF), address, names_2sls(question))}
     return result
 
 
@@ -392,7 +394,7 @@ async def first_fit_contract(runtime, tools, session_id, source, *, denied=False
         return None
     fields = _inspected_proposal_address({
         "operation_id": operation, "target": props["target"], "preconditions": props["preconditions"],
-    }, output)
+    }, output, requested_2sls=True)
     if "iv_workflow_fields" not in fields or "inspected_address" not in fields:
         return None
     return {"role": "system", "name": "workbench_fit_contract", "content": _json({
@@ -405,7 +407,7 @@ async def first_fit_contract(runtime, tools, session_id, source, *, denied=False
     })}
 
 
-def _inspected_proposal_address(fields, output):
+def _inspected_proposal_address(fields, output, *, requested_2sls):
     # Bind only the input fields the registered rerun proposal requests. The
     # server derives its own current fingerprint and node hash at proposal time.
     operation = fields["operation_id"]
@@ -416,7 +418,7 @@ def _inspected_proposal_address(fields, output):
         steps = vocabulary.get("step_operations", {}) if isinstance(vocabulary, dict) else {}
         genesis = steps.get("model.genesis", {}) if isinstance(steps, dict) else {}
         types = genesis.get("field_types", {}) if isinstance(genesis, dict) else {}
-        if isinstance(types, dict) and all(types.get(k) == "list" for k in ("iv_endog", "iv_instruments", "branches")):
+        if requested_2sls and isinstance(types, dict) and all(types.get(k) == "list" for k in ("iv_endog", "iv_instruments", "branches")):
             fields = {**fields, "iv_workflow_fields": {
                 "changes": "JSON object", "changes.steps": "array of workflow steps",
                 "changes.steps[].step_id": "string",
@@ -444,7 +446,34 @@ def _inspected_proposal_address(fields, output):
         "preconditions": {key: output[key] for key in fields["preconditions"]["required"]}}}
 
 
-def summarize_guarded(message, reference, *, tool_id=None):
+def _bounded_workflow_fits(steps):
+    """Keep complete small estimates only when the branch and registered artifact agree."""
+    fits = []
+    for step in steps or ():
+        if not isinstance(step, dict) or "model_estimates" not in step:
+            continue
+        estimates = step["model_estimates"]
+        branches = step.get("model_branches")
+        if (step.get("status") != "completed" or not isinstance(estimates, dict)
+                or not isinstance(branches, list) or not isinstance(estimates.get("models"), list)
+                or not estimates["models"] or estimates.get("runs_not_shown") != []):
+            return None
+        for model in estimates["models"]:
+            if not isinstance(model, dict):
+                return None
+            run, model_id = model.get("run_id"), model.get("model_id")
+            rows = model.get("coefficients")
+            if (not isinstance(run, str) or not run or not isinstance(model_id, str) or not model_id
+                    or not any(isinstance(b, dict) and b.get("run_id") == run and b.get("model_id") == model_id
+                               for b in branches)
+                    or not isinstance(rows, list) or len(rows) > 8
+                    or registered_fit_artifact(model, run, model_id) is None):
+                return None
+        fits.append(_selected(step, ("step_id", "operation_id", "model_branches", "model_estimates")))
+    return fits if fits and len(_json(fits).encode()) <= 3072 else None
+
+
+def summarize_guarded(message, reference, *, tool_id=None, workflow_steps=None):
     """Only summarize guarded successes. Withheld notices and corrective feedback stay verbatim."""
     content = message.get("content")
     if not isinstance(content, str):
@@ -458,6 +487,10 @@ def summarize_guarded(message, reference, *, tool_id=None):
         if len(first) > 450 or "status completed" not in first:
             return message
         summary["receipt"] = first
+        if isinstance(reference, LocalOperationReference):
+            fits = _bounded_workflow_fits(workflow_steps)
+            if fits:
+                summary["workflow_fits"] = fits
     elif message.get("role") == "tool":
         try:
             payload = json.loads(content)
@@ -471,7 +504,7 @@ def summarize_guarded(message, reference, *, tool_id=None):
                     "failed", "partial", "refused", "denied", "needs_target_decision"}):
             return message
         if proposal is not None:
-            fields = _inspected_proposal_address(proposal.fields, output)
+            fields = _inspected_proposal_address(proposal.fields, output, requested_2sls=proposal.requested_2sls)
             if proposal.reference is None:
                 return {**message, "content": _json({**payload, "output": {**output, "proposal_fields": fields}})}
         preview = _inspection_preview(output)

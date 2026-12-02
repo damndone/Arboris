@@ -15,6 +15,10 @@ STATE_NAME = "workbench_operation_result"
 VERBATIM_TOOLS = {"inspect_diagnostics", "inspect_design_advisories"}
 
 
+class LocalOperationReference(str):
+    """A result_ref for a confirmation recorded in this session."""
+
+
 def result_reference(project_scope, session_id, entry_id, source_name, content):
     digest = hashlib.sha256()
     for part in (project_scope, session_id, entry_id, source_name, content):
@@ -130,6 +134,16 @@ def requested_details(messages):
     return selected_tools, references, protocol
 
 
+def registered_fit_artifact(model, run_id, model_id):
+    ref = model.get("evidence_ref")
+    if (isinstance(ref, dict) and ref.get("binding_status") == "registered"
+            and ref.get("run_id") == run_id and ref.get("model_id") == model_id
+            and isinstance(ref.get("artifact_id"), str) and ref["artifact_id"]
+            and ref.get("completion_ref") == {"run_id": run_id, "artifact_id": ref["artifact_id"]}):
+        return ref["artifact_id"]
+    return None
+
+
 def confirmed_fit_preview(facts):
     """Address a produced model from its recorded outcome, before request egress filtering."""
     if not isinstance(facts, dict) or facts.get("status") != "completed" or facts.get("error"):
@@ -148,13 +162,11 @@ def confirmed_fit_preview(facts):
         for model in estimates["models"]:
             if not isinstance(model, dict) or model.get("run_id") != owner:
                 continue
-            model_id, ref = model.get("model_id"), model.get("evidence_ref")
+            model_id = model.get("model_id")
             node = models.get(f"model:{model_id}")
-            if (node is not None and isinstance(ref, dict) and ref.get("binding_status") == "registered"
-                    and ref.get("run_id") == owner and ref.get("model_id") == model_id
-                    and ref.get("completion_ref") == {"run_id": owner, "artifact_id": ref.get("artifact_id")}
-                    and isinstance(ref.get("artifact_id"), str) and ref["artifact_id"]):
-                node["artifact_id"] = ref["artifact_id"]
+            artifact = registered_fit_artifact(model, owner, model_id)
+            if node is not None and artifact is not None:
+                node["artifact_id"] = artifact
     result = {"status": "completed", "proposal_id": facts.get("proposal_id"),
               "operation_id": facts.get("operation_id"),
               "read_scope_at_confirmation": {"active_head_run_id": head, "owner_run_id": owner},
@@ -196,6 +208,8 @@ def request_messages(snapshot, repository, session_id, offered, requested):
                 if len(compact.encode()) < len(content.encode()):
                     message = {**message, REQUEST_RESULT_REF: receipt}
             else:
+                if name == STATE_NAME and entry_id in snapshot.local_operation_results:
+                    reference = LocalOperationReference(reference)
                 message = {**message, REQUEST_RESULT_REF: reference}
         messages.append(message)
     messages.extend(snapshot.messages[len(messages):])  # an optional caller-supplied context has no entry
