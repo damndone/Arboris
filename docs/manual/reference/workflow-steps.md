@@ -311,6 +311,15 @@ Explicitly compute the globally certified 95% Anderson-Rubin confidence set for 
 | `model_ref` | yes | Exact completed native IV model, or step:<producer>:<branch>. |
 | `model_run_id` |  | Owner run of the completed native IV model. |
 
+## `iv.first_stage`
+
+Show each endogenous variable's first-stage coefficients, HC0 standard errors and excluded-instrument Wald chi-square test for a completed unweighted robust iv_2sls model. Bind the workflow to the model's source dataset. The test measures relevance and does not certify instrument strength or validity.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `model_ref` | yes | Exact completed native IV model, or step:<producer>:<branch>. |
+| `model_run_id` |  | Owner run of the completed native IV model. |
+
 ## `iv.gmm`
 
 Iv gmm method (typed adapter).
