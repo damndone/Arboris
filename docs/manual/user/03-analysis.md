@@ -55,8 +55,8 @@ The first model is set up when you import data. After that:
   then confirm: the current run stays as it is and the change becomes a new
   child run. To add a variable that was not in the model, start from the data
   (below) or ask the Agent.
-- **Run OLS from this data node** on any dataset node fits a regression on that
-  dataset — for example on the subset a transform produced.
+- **Fit a model** on a dataset node lets you choose the outcome and predictors.
+  **Run OLS** fits the regression on that dataset — for example on the subset a transform produced.
 - **Notebook** plans an analysis from a question: describe what you want to
   find out under **Plan**, and it proposes evidence-backed options (models,
   diagnostics, comparisons) to choose from. Nothing runs until you confirm.
@@ -69,6 +69,25 @@ estimated equation, and the **Decisions** Arboris made — *Model type: OLS, y
 appears continuous; Standard errors: HC1, system default* — each with its
 alternatives. *Review required* marks decisions taken by default that you may
 want to confirm or change.
+
+### Comparing two groups before and after an intervention
+
+With repeated cross-sections, different people can appear in each period.
+To estimate an unweighted difference in differences, identify the outcome,
+a treated-group indicator (1 for treated, 0 for control) and a post-period
+indicator (1 after the intervention, 0 before). Check the sample size and
+mean outcome for each of the four combinations. Each needs observations with
+a measured outcome.
+
+On the dataset node, open **New variable**, choose **interaction** and use the
+two indicators as inputs. Name their product, select **Preview transform**,
+then **Confirm transform**. On the new data node, open **Fit a model**.
+Choose the outcome and select just the two indicators and their product as
+predictors. Select **Run OLS**. In **Table**, the product coefficient gives
+the treated group's change in mean outcome minus the control group's change,
+in the original outcome units. Compare it with the change calculated from
+the four cell means. With only one pre-intervention period, a causal
+interpretation needs a study-design argument for parallel trends.
 
 ## Results
 
