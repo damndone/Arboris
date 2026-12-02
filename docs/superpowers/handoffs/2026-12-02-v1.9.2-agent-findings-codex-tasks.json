@@ -1,0 +1,203 @@
+{
+ "handoff_id": "2026-12-02-v1.9.2-agent-findings-codex",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "readme": "docs/superpowers/handoffs/2026-12-02-v1.9.2-agent-findings-codex-handoff.md",
+ "integration_branch": "workbench-v1.9.2",
+ "lane_branch_pattern": "v192/<lane>",
+ "max_concurrent_lanes": 2,
+ "forbidden_paths": [
+  "AGENTS.md",
+  "pyproject.toml",
+  "constraints/*",
+  "frontend/package.json",
+  "frontend/package-lock.json",
+  "scripts/agent_eval/tasks.py",
+  "scripts/agent_eval/dgps.py",
+  "scripts/agent_eval/heldout.py",
+  "scripts/agent_eval/external.py",
+  "scripts/agent_eval/judge.py",
+  "scripts/agent_eval/runner.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "scripts/check_native_dependencies.py",
+  "tests/test_check_native_dependencies.py",
+  "docs/superpowers/handoffs/2026-11-20-v1.9.2-codex-handoff.md",
+  "docs/superpowers/handoffs/2026-11-20-v1.9.2-approved-crates.json",
+  "docs/superpowers/objectives/*",
+  "docs/superpowers/plans/2026-11-20-v1.9.1-release-rules.md",
+  "docs/superpowers/evaluations/2026-11-10-v1.9.1-m0.5-thresholds.md",
+  "docs/superpowers/evaluations/2026-11-10-v1.9.1-m5-efficient-design.md"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "F01",
+   "priority": "P0",
+   "lane": "F",
+   "title": "Read-only and lookup failures do not spend the analysis recovery budget; one exhausted step does not end the turn",
+   "objective_items": [
+    "A"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "backend/workbench/agent/recovery.py",
+    "backend/workbench/agent/core_parts/*",
+    "backend/workbench/agent/tool_batches.py",
+    "backend/workbench/agent/turn_messages.py",
+    "tests/test_agent_recovery_scope_f01.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "{python} -m pytest -q tests/test_agent_recovery_scope_f01.py",
+     "why": "REPORT_NOT_FOUND / receipt-unavailable / SKILL_NOT_FOUND reads, repeated twice, must not stop the turn; an exhausted analysis step is reported and independent remaining plan steps still run (2026-12-02 live run stopped 5 times)"
+    }
+   ]
+  },
+  {
+   "id": "F02",
+   "priority": "P0",
+   "lane": "F",
+   "title": "propose_uploaded_fit advertises exactly the parameters and options the server accepts",
+   "objective_items": [
+    "A"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "backend/workbench/agent/genesis_upload.py",
+    "backend/workbench/lineage/pipeline_drafts.py",
+    "tests/test_agent_genesis_upload_schema_f02.py",
+    "backend/workbench/contracts/model/genesis_schema.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "{python} -m pytest -q tests/test_agent_genesis_upload_schema_f02.py",
+     "why": "both NON_EDITABLE_PARAM (Nemotron) and INVALID_PARAM_OPTION covariance (DeepSeek V4.1 Flash) on the same uploaded panel; the advertised model_params schema must equal the server editable_schema per model family, including DID families"
+    }
+   ]
+  },
+  {
+   "id": "F03",
+   "priority": "P0",
+   "lane": "F",
+   "title": "Context-tool schemas that two models misread: list datasets, notebook state, model coefficients, plan update",
+   "objective_items": [
+    "A"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "backend/workbench/agent/context_tools_support/*",
+    "backend/workbench/agent/workflow_contract_parts/*",
+    "tests/test_agent_context_tool_schemas_f03.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "{python} -m pytest -q tests/test_agent_context_tool_schemas_f03.py",
+     "why": "replay the recorded failing arguments (detail_for items as strings, missing run_id, notebook_id pattern, empty coefficient list, extra plan_id, covers/criterion_index as scalar); each is either accepted with clear meaning or rejected with a message that names the exact fix"
+    }
+   ]
+  },
+  {
+   "id": "F04",
+   "priority": "P1",
+   "lane": "F",
+   "title": "DID-family first fit without regressors; the wizard does not prefill role columns as x; draft-editor save no longer returns 422",
+   "objective_items": [
+    "A"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "backend/workbench/lineage/pipeline_drafts.py",
+    "backend/workbench/contracts/model/genesis_schema.py",
+    "frontend/src/lineage/drafts/GenesisWizard.tsx",
+    "frontend/src/lineage/drafts/*.test.tsx",
+    "frontend/src/pipelineDrafts/ModelNodeInspector.tsx",
+    "frontend/src/pipelineDrafts/*.test.tsx",
+    "tests/test_pipeline_drafts_did_roles_f04.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "{python} -m pytest -q tests/test_pipeline_drafts_did_roles_f04.py",
+     "why": "on cs_did_staggered.csv the DID / CS / SA wizard saves with an empty x; role columns (entity, time, cohort) are never auto-filled into x"
+    }
+   ]
+  },
+  {
+   "id": "F05",
+   "priority": "P1",
+   "lane": "F",
+   "title": "Auto-within-plan continues on its own after the plan is approved",
+   "objective_items": [
+    "A"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "backend/workbench/agent/planning/*",
+    "backend/workbench/agent/core_parts/*",
+    "tests/test_agent_plan_autocontinue_f05.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "{python} -m pytest -q tests/test_agent_plan_autocontinue_f05.py",
+     "why": "after Approve plan the turn proceeds to the first runnable step without a further user message (observed: approved, 0/6, idle)"
+    }
+   ]
+  },
+  {
+   "id": "F06",
+   "priority": "P1",
+   "lane": "F",
+   "title": "cs_did / sa_did honour state clustering or disclose it; thin-support warnings reach the Agent's evidence",
+   "objective_items": [
+    "A"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "backend/workbench/econometrics/*",
+    "backend/workbench/engine/sa_attgt.py",
+    "backend/workbench/engine/cs_*.py",
+    "backend/workbench/agent/context_tools_support/*",
+    "tests/test_did_cluster_and_support_f06.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "{python} -m pytest -q tests/test_did_cluster_and_support_f06.py",
+     "why": "cluster-by-entity is applied or the result says it was not; DID_DYNAMIC_THIN_SUPPORT appears in what the Agent reads (it wrote 'none returned' while both runs carried it)"
+    }
+   ]
+  },
+  {
+   "id": "F07",
+   "priority": "P2",
+   "lane": "F",
+   "title": "Agent mode menu strings in English like the rest of the UI",
+   "objective_items": [
+    "A"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "frontend/src/workspace/agent/AgentModeMenu.tsx",
+    "frontend/src/workspace/agent/*.test.tsx"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "sh -c '! grep -n \"逐步确认\\|按已批准计划自动执行\" frontend/src/workspace/agent/AgentModeMenu.tsx'",
+     "why": "no Chinese mode labels in the menu"
+    }
+   ]
+  }
+ ],
+ "progress": {}
+}
