@@ -612,7 +612,7 @@ def _specific_validation_errors(schema, arguments, prefix=()):
             yield best_match(error.context) if error.context else error, prefix
 
 
-def validation_details(schema: dict[str, Any], arguments: Any) -> list[dict[str, Any]]:
+def validation_details(schema: dict[str, Any], arguments: Any, *, workflow_reader_schema=None) -> list[dict[str, Any]]:
     """Explain why arguments failed a tool's schema, in terms the model can act on.
 
     Without this a rejection is just `invalid_tool_arguments`, and the model can
@@ -628,8 +628,9 @@ def validation_details(schema: dict[str, Any], arguments: Any) -> list[dict[str,
     and complete, so keep them all rather than dripping one fix per round trip.
     """
 
-    effective = _discriminated_branch(schema, arguments) or schema
     details: list[dict[str, Any]] = []
+    additional_required = []
+    required_paths = set()
     seen = set()
     errors = sorted(_specific_validation_errors(schema,arguments),
                     key=lambda pair:[str(p) for p in (*pair[1],*pair[0].absolute_path)])
@@ -645,16 +646,24 @@ def validation_details(schema: dict[str, Any], arguments: Any) -> list[dict[str,
                 "retry_hint": hint}]
     for error, prefix in errors:
         formatted = _format_validation_error(error, prefix=prefix)
-        # JSON Schema yields one required error per absent key; each formatted detail already lists them all.
-        identity = tuple(formatted["missing_fields"]) if formatted.get("missing_fields") else formatted["message"]
-        key = (formatted["path"], identity)
+        key = (formatted["path"], formatted["constraint"], formatted["message"])
         if key in seen:
             continue
         seen.add(key)
+        if formatted["constraint"] == "required":
+            # One message per absent property, commonly for the same object.
+            if formatted["path"] in required_paths:
+                if len(additional_required) < MAX_VALIDATION_ERRORS:
+                    additional_required.append(formatted)
+                continue
+            required_paths.add(formatted["path"])
         details.append(formatted)
         if len(details) >= MAX_VALIDATION_ERRORS:
             break
-    return details
+    if details and workflow_reader_schema is not None:
+        from .refusal_workflow import explain_workflow_envelope
+        explain_workflow_envelope(arguments, details, workflow_reader_schema)
+    return details + additional_required[:MAX_VALIDATION_ERRORS - len(details)]
 
 
 def _root_operation_ids(schema: dict[str, Any]) -> set[str]:
@@ -1040,7 +1049,15 @@ class ToolRegistry:
             arguments = definition.normalize(arguments)
         if isinstance(arguments, dict):
             arguments = _wrap_single_strings(definition, arguments)
-        details = validation_details(definition.input_schema, arguments)
+        reader_schema = None
+        if tool_id == "run_operation":
+            reader = self._definitions.get("inspect_operation_contract")
+            scope = metadata or {}
+            if (reader is not None and reader.side_effect == "none"
+                    and ("request_tool_names" not in scope or reader.tool_id in scope["request_tool_names"])
+                    and ("allowed_operations" not in scope or "operation.multi_step" in scope["allowed_operations"])):
+                reader_schema = reader.input_schema
+        details = validation_details(definition.input_schema, arguments, workflow_reader_schema=reader_schema)
         if details:
             if tool_id == "update_plan":
                 for detail in details:
@@ -1108,14 +1125,6 @@ class ToolRegistry:
                     "example_scope": "Schema-only format suggestion; not executed. Correct the arguments and resubmit. Normal source, method preflight and approval still apply."}
                 if len(json.dumps(illustrated, allow_nan=False)) < MAX_VALIDATION_DETAIL_CHARS:
                     details[0] = illustrated
-            if tool_id == "run_operation":
-                reader = self._definitions.get("inspect_operation_contract")
-                scope = metadata or {}
-                if (reader is not None and reader.side_effect == "none"
-                        and ("request_tool_names" not in scope or reader.tool_id in scope["request_tool_names"])
-                        and ("allowed_operations" not in scope or "operation.multi_step" in scope["allowed_operations"])):
-                    from .refusal_workflow import explain_workflow_envelope
-                    explain_workflow_envelope(arguments, details, reader.input_schema)
             return ToolResult(
                 tool_call_id=call_id,
                 tool_id=tool_id,
