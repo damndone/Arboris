@@ -48,6 +48,25 @@ def _is_indicator(column):
     return column and column.get("unique_count") == 2
 
 
+def _two_period_comparison(design, columns, outcome, rows, panel):
+    if (design.get("comparison_intent") != "two_group_two_period_did" or panel
+            or design.get("kind") not in (None, "cross_section", "repeated_cross_section")
+            or design.get("outcome_type") not in (None, "continuous")
+            or design.get("outcome_column", outcome) != outcome
+            or design.get("treatment_timing") not in (None, "common")
+            or any(key in design for key in ("iv_endog", "iv_instruments", "event_col", "duration_col",
+                                              "subject_id", "group", "did_cohort_col", "did_status_col"))
+            or type(rows) is not int or rows < 4):
+        return False
+    indicators = sum(_is_indicator(column) and _usable_column(column) for column in columns.values())
+    measures = [columns.get(outcome)] if _text(outcome) else columns.values()
+    return indicators >= 2 and any(
+        _usable_column(column) and type(column.get("unique_count")) is int and column["unique_count"] > 2
+        and re.fullmatch(r"(?:u?int|float)(?:8|16|32|64)", str(column.get("dtype")), re.IGNORECASE)
+        for column in measures
+    )
+
+
 def _design_families(design, columns, outcome, panel, basis, confirm):
     """A declared but incomplete study design needs clarification before a primary fit."""
     families = []
@@ -120,6 +139,17 @@ def advise_design(facts: Mapping) -> dict:
               "basis": basis, "candidates": [], "needs_confirmation": confirm}
     if not source:
         confirm.append("Bind the analysis to a registered data source.")
+        return result
+    if _two_period_comparison(design, columns, outcome, dataset.get("row_count"), facts.get("panel")):
+        confirm.append(
+            "Confirm the continuous outcome, treated/control groups and pre/post coding from the question; clarify missing roles. "
+            "Proceed only if all four group-period cells contain nonmissing outcomes in the analysis sample. "
+            "For repeated cross-sections, compute (treated post minus pre) minus (control post minus pre). "
+            "Equivalently, for unweighted means and confirmed 0/1 coding, if allowed, use the data.feature_recipe "
+            "interaction and model.genesis OLS with an intercept, both indicators and their product. "
+            "The product coefficient gives the contrast without a unit ID. Check sample composition and the "
+            "sampling design before reporting uncertainty. One pre-period cannot establish parallel trends."
+        )
         return result
     if (not result["outcome"] or not _usable_column(columns.get(outcome))
             or type(dataset.get("row_count")) is not int or dataset["row_count"] < 2):

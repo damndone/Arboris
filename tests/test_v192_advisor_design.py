@@ -298,3 +298,18 @@ def test_recommendation_exposes_only_scoped_observations_that_explain_it():
                                "did_treat_col": "exposed", "did_post_col": "after"}
     assert "SECRET" not in json.dumps(advice)
     assert "elsewhere" not in json.dumps(advice)
+
+
+def test_explicit_two_period_comparison_without_a_seed_is_conditional_on_joint_support():
+    data = facts(columns=["exposed", "after"])
+    data.pop("model")
+    data["design"] = {"comparison_intent": "two_group_two_period_did"}
+    result = advise(data)
+    assert result["candidates"] == [] and result["outcome"] is None
+    guidance = " ".join(result["needs_confirmation"])
+    for term in ("four", "nonmissing", "control", "data.feature_recipe", "model.genesis", "parallel trends"):
+        assert term in guidance
+    for change in ({"design": {}}, {"design": {**data["design"], "kind": "panel"}},
+                   {"dataset": {**data["dataset"], "columns": data["dataset"]["columns"][:-1]}},
+                   {"dataset": {**data["dataset"], "row_count": 3}}):
+        assert "data.feature_recipe" not in " ".join(advise({**data, **change})["needs_confirmation"])
