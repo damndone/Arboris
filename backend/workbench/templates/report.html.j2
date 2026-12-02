@@ -41,6 +41,10 @@
     {% endif %}
 
     {% macro number(value) -%}{{ "%.4g"|format(value) if value is number else "—" }}{%- endmacro %}
+    {% macro coefficient_p(cell) -%}
+      {%- if cell.p_value == 0 -%}{{ cell.p_value_display or "< 0.001" }}
+      {%- else -%}{{ number(cell.p_value) }}{%- endif -%}
+    {%- endmacro %}
     {% macro model_name(model) -%}
       {%- if ":" in model.id -%}
         {{ model.label|replace(" (" ~ model.id.split(":", 1)[0] ~ ")", "", 1) }}
@@ -69,7 +73,7 @@
       {% for row in view_model.regression_table.rows %}
       {% set cell = row.models.get(model.id) %}
       {% if shown.count < 2 and row.term|lower not in ["intercept", "_cons", "const"] and cell and cell.estimate is number %}
-      <p>The fitted coefficient for <strong>{{ row.label }}</strong> was <strong>{{ number(cell.estimate) }}</strong>{% if interval(cell) != "—" %} (CI {{ interval(cell) }}){% endif %}{% if cell.p_value is number %}, p {{ cell.p_value_display if cell.p_value == 0 and cell.p_value_display else number(cell.p_value) }}{% endif %}.</p>
+      <p>The fitted coefficient for <strong>{{ row.label }}</strong> was <strong>{{ number(cell.estimate) }}</strong>{% if interval(cell) != "—" %} (CI {{ interval(cell) }}){% endif %}{% if cell.p_value is number %}, p {{ coefficient_p(cell) }}{% endif %}.</p>
       {% set shown.count = shown.count + 1 %}
       {% endif %}
       {% endfor %}
@@ -158,7 +162,7 @@
               {% if cell.fmi is defined %}<br><small>df {{ "%.1f"|format(cell.df) if cell.df is not none else "∞" }} · FMI {{ "%.3f"|format(cell.fmi) }}</small>{% endif %}
             </td>
             <td>{{ number(cell.std_error) }}</td>
-            <td>{{ cell.p_value_display if cell.p_value == 0 and cell.p_value_display else number(cell.p_value) }}</td>
+            <td>{{ coefficient_p(cell) }}</td>
             <td>{{ interval(cell) }}</td>
             {% else %}
             <td>—</td><td>—</td><td>—</td><td>—</td>
