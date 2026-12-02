@@ -6442,6 +6442,8 @@ export interface components {
             schema?: {
                 [key: string]: unknown;
             };
+            /** Server Projection */
+            server_projection?: boolean;
             /** Server Projection Of */
             server_projection_of?: string;
             /** Value */
