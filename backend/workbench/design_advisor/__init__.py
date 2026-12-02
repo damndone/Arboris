@@ -141,14 +141,16 @@ def advise_design(facts: Mapping) -> dict:
         confirm.append("Bind the analysis to a registered data source.")
         return result
     if _two_period_comparison(design, columns, outcome, dataset.get("row_count"), facts.get("panel")):
+        result["playbook_id"] = "two_group_two_period"
         confirm.append(
             "Confirm continuous outcome and observed group/period codes. If permitted, propose operation.multi_step with "
             'changes.playbook (id="two_group_two_period", outcome, group, period, control, treated, pre, post). '
-            "Server expands per-period statistical.explore summarize (selected_columns, group_by, group_values), "
-            "data.feature_recipe indicators/product, model.genesis OLS with intercept and both main effects. "
-            "Require nonmissing n > 0 and means in all four cells; otherwise withhold DID. Check interaction = treated "
-            "minus control changes in unweighted means. One pre-period cannot test parallel trends. Check composition "
-            "and sampling; one city or assignment unit per arm precludes reliable cluster inference."
+            "Use the same complete cases for all steps. Require nonmissing n > 0 and means in all four cells. "
+            "Four aggregate means alone give only a descriptive difference. For unit-level data the server expands "
+            "statistical.explore summarize (selected_columns, group_by, group_values), data.feature_recipe indicators/product "
+            "and model.genesis OLS with intercept and both main effects. Check interaction = treated minus control changes "
+            "in unweighted means. One pre-period cannot test parallel trends. Check composition and sampling; one city "
+            "or assignment unit per arm precludes reliable cluster inference."
         )
         return result
     if (not result["outcome"] or not _usable_column(columns.get(outcome))

@@ -306,8 +306,9 @@ def test_explicit_two_period_comparison_without_a_seed_is_conditional_on_joint_s
     data["design"] = {"comparison_intent": "two_group_two_period_did"}
     result = advise(data)
     assert result["candidates"] == [] and result["outcome"] is None
+    assert result["playbook_id"] == "two_group_two_period"
     guidance = " ".join(result["needs_confirmation"])
-    for term in ("four", "nonmissing", "control", "data.feature_recipe", "model.genesis", "parallel trends"):
+    for term in ("descriptive", "complete cases", "four", "nonmissing", "control", "data.feature_recipe", "model.genesis", "parallel trends"):
         assert term in guidance
     for term in ("changes.playbook", 'id="two_group_two_period"', "outcome", "group", "period",
                  "control", "treated", "pre", "post", "one city", "sampling"):
@@ -319,4 +320,6 @@ def test_explicit_two_period_comparison_without_a_seed_is_conditional_on_joint_s
     for change in ({"design": {}}, {"design": {**data["design"], "kind": "panel"}},
                    {"dataset": {**data["dataset"], "columns": data["dataset"]["columns"][:-1]}},
                    {"dataset": {**data["dataset"], "row_count": 3}}):
-        assert "data.feature_recipe" not in " ".join(advise({**data, **change})["needs_confirmation"])
+        alternate = advise({**data, **change})
+        assert "playbook_id" not in alternate
+        assert "data.feature_recipe" not in " ".join(alternate["needs_confirmation"])
