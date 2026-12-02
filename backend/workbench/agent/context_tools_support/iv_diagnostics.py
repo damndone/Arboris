@@ -46,6 +46,19 @@ def selected_iv_diagnostics(run_root, model_id, *, model=None, companion=None):
                                                   string_fields=("test", "reference_distribution", "verdict"))
             if isinstance(section.get("applicable"), bool):
                 result[key]["applicable"] = section["applicable"]
+    if (model_id == "iv_2sls_1" and packet["contract"] == "analysis-completion.evidence.v2"
+            and first.get("covariance") in {"robust", "heteroskedastic"}):
+        from ..workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
+
+        if "iv.first_stage" in WORKFLOW_STEP_SPEC_CONTRACTS:
+            result["first_stage_table_request"] = {
+                "operation_id": "operation.multi_step",
+                "step": {"operation_id": "iv.first_stage",
+                         "spec": {"model_ref": model_id, "model_run_id": run_root.name}},
+                "scope": "For an explicit first-stage table request, target the original model dataset. "
+                         "The supplement requires an unweighted robust IV and verifies its sample. "
+                         "The joint Wald test measures relevance; strength remains uncertified.",
+            }
     return result
 
 

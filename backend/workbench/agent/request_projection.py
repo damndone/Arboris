@@ -468,6 +468,12 @@ def summarize_guarded(message, reference, *, tool_id=None):
             if proposal.reference is None:
                 return {**message, "content": _json({**payload, "output": {**output, "proposal_fields": fields}})}
         preview = _inspection_preview(output)
+        if tool_id == "inspect_operation_artifact":
+            evidence = output.get("artifact_evidence")
+            if (isinstance(evidence, dict) and isinstance(evidence.get("result"), dict)
+                    and evidence["result"].get("contract") == "iv-first-stage.evidence.v1"):
+                # The reader has already bounded the aggregate rows and counted omissions.
+                preview["artifact_evidence"] = evidence
         if tool_id == "inspect_project_model_coefficients":
             models = _requested_coefficient_models(output)
             if models is not None:
