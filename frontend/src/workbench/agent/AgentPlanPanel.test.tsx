@@ -188,7 +188,7 @@ it("keeps preflight read-only and shows the exact blocked step before approval",
   expect(await screen.findByText(/The source lacks column wage/)).toBeInTheDocument();
   expect(screen.getByText(/source-run.*stage:cleaned.*cleaned_dataset/)).toBeInTheDocument();
   expect(screen.getByText(/Fields: outcome/)).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Approve plan v3" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Approve only" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Approve and run plan v3" })).toBeDisabled();
   expect(state.agent.approvePlan).not.toHaveBeenCalled();
   expect(state.agent.approveAndRunPlan).not.toHaveBeenCalled();
@@ -248,13 +248,20 @@ it("keeps edits made while an earlier draft save is pending without rebasing the
   expect(state.agent.savePlan).toHaveBeenCalledWith(expect.objectContaining({version:3,question:"Submitted A"}));
 });
 
-it("offers a single explicit Auto approve-and-run action while retaining approval only", () => {
-  state.agent.executionMode="auto";
-  state.agent.approveAndRunPlan=vi.fn().mockResolvedValue(undefined);
+it("starts Auto from the collapsed approval button once and keeps approval only in the details", async () => {
+  state.agent.executionMode = "auto";
+  let finish!: () => void;
+  state.agent.approveAndRunPlan = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
   render(<AgentPlanPanel />);
-  expect(screen.getByRole("button",{name:"Approve plan v3"})).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button",{name:"Approve and run plan v3"}));
+  const button = screen.getByRole("button", { name: "Approve and run plan v3" });
+  expect(button.closest("summary")).not.toBeNull();
+  expect(button.closest("details")).not.toHaveAttribute("open");
+  expect(screen.getByRole("button", { name: "Approve only" }).closest("summary")).toBeNull();
+  fireEvent.click(button);
+  fireEvent.click(button);
+  expect(state.agent.approveAndRunPlan).toHaveBeenCalledTimes(1);
   expect(state.agent.approveAndRunPlan).toHaveBeenCalledWith(3);
+  await act(async () => finish());
   expect(state.agent.approvePlan).not.toHaveBeenCalled();
   expect(state.agent.continueTurn).not.toHaveBeenCalled();
 });

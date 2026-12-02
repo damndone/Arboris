@@ -55,8 +55,13 @@ export function AgentPlanPanel() {
     error?: string;
   } | null>(null);
   const summaryRef = useRef<HTMLElement>(null);
+  const pendingApproval = useRef<string | null>(null);
   const plan = agent?.plan;
-  useEffect(() => { setDraft(null); setFailure(null); }, [agent?.sessionId]);
+  useEffect(() => {
+    pendingApproval.current = null;
+    setDraft(null);
+    setFailure(null);
+  }, [agent?.sessionId]);
   useEffect(() => {
     if (!agent?.planViewRequest) return;
     setOpen(true);
@@ -86,7 +91,22 @@ export function AgentPlanPanel() {
       setParameterCheck(current => current === pending ? { ...pending, error: error instanceof Error ? error.message : "Could not check plan parameters." } : current);
     }
   };
-  const approve = () => {setFailure(null);void agent.approvePlan?.(plan.version).catch(error => setFailure(error instanceof Error ? error.message : "Could not approve plan."));};
+  const auto = agent.executionMode === "auto";
+  const approve = async (run: boolean) => {
+    const action = run ? agent.approveAndRunPlan : agent.approvePlan;
+    if (!action || pendingApproval.current === checkScope) return;
+    pendingApproval.current = checkScope;
+    setFailure(null);
+    try {
+      await action(plan.version);
+    } catch (error) {
+      if (pendingApproval.current === checkScope) {
+        setFailure(error instanceof Error ? error.message : "Could not approve plan.");
+      }
+    } finally {
+      if (pendingApproval.current === checkScope) pendingApproval.current = null;
+    }
+  };
   const operationCoverage = new Map(plan.steps.map(step => [step.step_id, coveredOperations(step)]));
   const verifiedDone = new Set(plan.steps.filter(step => ["done", "completed"].includes(step.status)
     && operationCoverage.get(step.step_id) === step.operation_ids.length).map(step => step.step_id));
@@ -103,8 +123,14 @@ export function AgentPlanPanel() {
         <span className="wb-agent-plan__meta" key={step.step_id}>{step.status === "running" ? "Running" : "Waiting"}: {step.title}</span>
       ))}
       {blocked && <span className="wb-agent-plan__meta">Parameters blocked</span>}
-      {!draft && awaitingApproval && <button type="button" className="wb-agent-plan__approve" disabled={busy || checking || blocked}
-        onClick={event => {event.preventDefault();approve();}}>Approve plan v{plan.version}</button>}
+      {!draft && awaitingApproval && <>
+        <button type="button" className="wb-agent-plan__approve"
+          disabled={busy || checking || blocked || (auto && (!agent.approveAndRunPlan || Boolean(agent.durableTurns?.length)))}
+          onClick={event => { event.preventDefault(); void approve(auto); }}>
+          {auto ? "Approve and run plan" : "Approve plan"} v{plan.version}
+        </button>
+        {auto && <small>Starts a model request.</small>}
+      </>}
     </summary>
     <p className="wb-agent-plan__note">Approval authorizes this plan version. It does not establish statistical preregistration.</p>
     {draft ? <>
@@ -209,13 +235,8 @@ export function AgentPlanPanel() {
         <button disabled={busy} onClick={() => {setDraft(null);setFailure(null);}}>Discard draft</button>
       </> : <>
         <button disabled={busy} onClick={() => setDraft({version:plan.version,question:plan.question,criteria:[...plan.criteria],steps:plan.steps.map(s => ({step_id:s.step_id,title:s.title,operation_ids:[...s.operation_ids],depends_on:[...s.depends_on],expected_outputs:[...s.expected_outputs]}))})}>Edit plan</button>
-        {agent.executionMode === "auto" && agent.approveAndRunPlan && plan.approved_version !== plan.version && ["draft","needs_approval"].includes(plan.status) && <>
-          <button disabled={busy || checking || blocked || Boolean(agent.durableTurns?.length)} onClick={() => {
-            setFailure(null);
-            void agent.approveAndRunPlan?.(plan.version).catch(error => setFailure(error instanceof Error ? error.message : "Could not approve and run plan."));
-          }}>Approve and run plan v{plan.version}</button>
-          <small>Approve and run starts a model request.</small>
-        </>}
+        {auto && agent.approvePlan && awaitingApproval && <button type="button"
+          disabled={busy || checking || blocked} onClick={() => void approve(false)}>Approve only</button>}
       </>}
       <button disabled={agent.planBusy} onClick={() => void agent.refreshPlan?.()}>Reload current plan</button>
     </div>
