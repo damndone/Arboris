@@ -124,6 +124,15 @@ def _linear_associations(model, graph, coefficients):
         return []
     if set(coefficients) - {"Intercept"} != set(predictors):
         return []
+    # Plain formula identifiers can name materialized features. RHS membership
+    # alone does not establish a substantive one-unit comparison.
+    if len(predictors) > 1 and any(
+        not any(graph.get(f"param/e:role:{term}:{role}/role", {}).get("value") == role
+                and not graph.get(f"param/e:role:{term}:{role}/dropped", {}).get("value")
+                for role in ("focal", "covariates", "treatment"))
+        for term in predictors
+    ):
+        return []
     units = {}
     for key, fact in graph.items():
         role = re.fullmatch(r"param/e:role:([^:]+):([^/]+)/unit", key)
@@ -411,7 +420,10 @@ def research_draft(facts, limitations, figures):
             design = _registered_design(fit_fields.get(node, {}))
             effects = (logit_main_effects(coefficients, design[1]) if design and
                        model.get("model/model_type", {}).get("value") == "logit" else {})
-            for term, stats in rows[:2]:
+            # A short OLS design fits in the abstract. Its third column can
+            # carry the contrast of interest even when its role is unknown.
+            short_ols = model.get("model/model_type", {}).get("value") in {"ols", "ols_robust"} and len(rows) == 3
+            for term, stats in (rows if short_ols else rows[:2]):
                 sentence = f"The fitted coefficient for **{term}** was {_marker(stats['estimate'])}"
                 column, level = effects.get(term, (None, None))
                 if level is not None:
