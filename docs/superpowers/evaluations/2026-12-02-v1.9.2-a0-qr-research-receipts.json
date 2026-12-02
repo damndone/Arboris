@@ -1,0 +1,200 @@
+{
+  "candidate": "c0b8149b839baaefa79a17eeaf6fe61db6d38dbe",
+  "grader": "de0dfba3bf3b3c4f92ffa75a43444e5decc4da98",
+  "fresh_model_decisions": false,
+  "network_requests": 0,
+  "driver_sha256": "5cbebb04db09e93b7e551134fe9e0fe7ff2b0611e247d3a6270e9638aeb47204",
+  "cases": [
+    {
+      "id": "qrdata.368",
+      "question": "What was the average increase in bank deposits per customer in Porto Alegre after the billboard intervention, as estimated by the difference-in-differences approach? Please round the final answer to the nearest hundredth.",
+      "dataset": "billboard_impact.csv",
+      "dataset_sha256": "fc1e2e8ab3e95d6944a96c609b8e373b8569e4677d63bbdc315421702e1a4f3a",
+      "prompt_sha256": "874dabf1ed8fbfc4bce4e8c0e47544630b21c25d5d4c8a71048def4ac47b8bd9",
+      "original_grade_sha256": "72f3032851eeac62ed1620567d78f2921498cc4c0b81d195cf4bf06063977f92",
+      "original_call_count": 8,
+      "original_actions": 1,
+      "original_wall_s": 73.3,
+      "policy": {
+        "permissions": {
+          "source": "default",
+          "sha256": "de536448ec47b35169642a5069a01856456f2a8c5d5d0e147aaea9ffe6997195"
+        },
+        "egress": {
+          "source": "default",
+          "sha256": "2c299401fe61ecdf039e9aac344f8ff1b949cb0bd3f64abde024d958589e3cb4"
+        }
+      },
+      "same_policy": true,
+      "calls": [
+        "update_plan",
+        "inspect_operation_contract",
+        "run_operation",
+        "inspect_request_details",
+        "final answer"
+      ],
+      "executed_changes": {
+        "steps": [
+          {
+            "operation_id": "data.feature_recipe",
+            "spec": {
+              "inputs": [
+                "poa",
+                "jul"
+              ],
+              "output": "poa_jul",
+              "parameters": {
+                "left": "poa",
+                "right": "jul"
+              },
+              "recipe_id": "interaction_poa_jul",
+              "recipe_operation_id": "interaction"
+            },
+            "step_id": "create_interaction"
+          },
+          {
+            "depends_on": [
+              "create_interaction"
+            ],
+            "operation_id": "model.genesis",
+            "spec": {
+              "branches": [
+                {
+                  "branch_id": "ols_did",
+                  "model_options": {},
+                  "outcome": "deposits",
+                  "polynomials": [],
+                  "predictors": [
+                    "poa",
+                    "jul",
+                    "poa_jul"
+                  ]
+                }
+              ],
+              "model_family": "ols"
+            },
+            "step_id": "ols_did"
+          }
+        ]
+      },
+      "value_from_current_receipt": 6.524557692307528,
+      "scientific_score": {
+        "correct": true,
+        "final_answer": "6.52",
+        "unsupported_numbers": [],
+        "user_actions": 1,
+        "nudges": 0
+      },
+      "stop_reason": "completion_marker",
+      "product_completion": "requirements_met",
+      "plan_step_status": "done",
+      "growth_logical_bytes": 2208062,
+      "hashes": {
+        "policy.json": "669b0bebc910b4330783d6849a6b23c7f360a53d53e4bafd7ab85dd7f7c9ebdc",
+        "score.json": "90a34b13872cea2b730e9a9d8499c7ba9c7a3dcaf74ad834403b10b9d9c72c9e",
+        "calls.json": "1fa51dd7a251c0e8111cacdb173ca0223fec379d4997622981df7efdb906f407",
+        "qrdata.368.r1/record.json": "f145c8da5ad9c8bb2110a9e287262c283d308c585e3d81cf706a52244965ff83",
+        "packet-1.json": "7ff7fc238b4f078641f4a845699283a0c504f6884e4dc162dc3ca8115fe24159",
+        "packet-2.json": "692c48cd9e576c32940235d15e9dbdb99f1465daa6392f48751f565a7a4146e7",
+        "packet-3.json": "7611d0f258efa6d8d08428562f8b947687cc407c44b6e0fd6e3c7732985acf8c",
+        "packet-4.json": "c2cb476f4185f68c3a792dd83585735e5b03a2b96eca5dda83fa6b4e8f721291",
+        "packet-5.json": "7b5ae10f084d2bcde25efdff5427f987a12c517b69892339cb6d0aec4ad549d9"
+      }
+    },
+    {
+      "id": "qrdata.397",
+      "question": "We focus on libertarian candidates Ross Perot in 1996 and Pat Buchanan in 2000, using the votes for the former to predict the votes for the latter with a linear regression model. As the Palm Beach county is an outlier, we fit the model without Palm Beach county. What is the Coefficient of determination of the model? Please round to the nearest thousandth.\nThe coefficient of determination is a measure of model fit and represents the proportion of variation in the outcome variable explained by the predictor. It is defined as one minus the ratio of the sum of squared residuals (SSR) to the total sum of squares (TSS).",
+      "dataset": "florida.csv",
+      "dataset_sha256": "7376e7bf3ca783fc22fce11c8bcd08a1a7462b4ad0cb8a7171cb5936727c4d3d",
+      "prompt_sha256": "ea219a3a7c0d85d275ce9d6971e69de1c562a0a749fb709340bb3145a20fd4a1",
+      "original_grade_sha256": "7c81e823c01dce9c0e4c05f325936a6a07eb44934731f050c8a31bbe386b10c8",
+      "original_call_count": 15,
+      "original_actions": 2,
+      "original_wall_s": 122.9,
+      "policy": {
+        "permissions": {
+          "source": "default",
+          "sha256": "de536448ec47b35169642a5069a01856456f2a8c5d5d0e147aaea9ffe6997195"
+        },
+        "egress": {
+          "source": "default",
+          "sha256": "2c299401fe61ecdf039e9aac344f8ff1b949cb0bd3f64abde024d958589e3cb4"
+        }
+      },
+      "same_policy": true,
+      "calls": [
+        "update_plan",
+        "inspect_operation_contract",
+        "run_operation",
+        "inspect_request_details",
+        "final answer"
+      ],
+      "executed_changes": {
+        "steps": [
+          {
+            "operation_id": "data.subset",
+            "spec": {
+              "columns": [
+                "county",
+                "perot96",
+                "buchanan00"
+              ],
+              "filters": [
+                {
+                  "column": "county",
+                  "op": "ne",
+                  "value": "PalmBeach"
+                }
+              ]
+            },
+            "step_id": "subset_no_palm_beach"
+          },
+          {
+            "operation_id": "model.genesis",
+            "spec": {
+              "branches": [
+                {
+                  "branch_id": "buchanan_on_perot",
+                  "outcome": "buchanan00",
+                  "predictors": [
+                    "perot96"
+                  ]
+                }
+              ],
+              "covariance": "unadjusted",
+              "model_family": "ols",
+              "source": {
+                "from_step": "subset_no_palm_beach",
+                "output": "produced_dataset"
+              }
+            },
+            "step_id": "ols_regression"
+          }
+        ]
+      },
+      "value_from_current_receipt": 0.8511674585300796,
+      "scientific_score": {
+        "correct": true,
+        "final_answer": "0.851",
+        "unsupported_numbers": [],
+        "user_actions": 1,
+        "nudges": 0
+      },
+      "stop_reason": "completion_marker",
+      "product_completion": "requirements_met",
+      "plan_step_status": "done",
+      "growth_logical_bytes": 1413538,
+      "hashes": {
+        "policy.json": "669b0bebc910b4330783d6849a6b23c7f360a53d53e4bafd7ab85dd7f7c9ebdc",
+        "score.json": "0f4c277b09bb6f4e7102801f0affb63393a11a1e592e1ef6fa274dc2d20419c7",
+        "calls.json": "10c4ff0a0ca8346455f0178153c368acb27f0400fb422c62236d6d28df62cba0",
+        "qrdata.397.r1/record.json": "e2a86365a51c2092ea1385870dd2b534c9f49b8aa2c352f10a152d77533f1719",
+        "packet-1.json": "45e8936013d8ba06b4ddfb2d8cff7d3c5374dc6ccb5408adfb5690a3cf531599",
+        "packet-2.json": "785b0a6da805e53bf48b7d9401ff008df770d787857b21c382867e7ce25d09b4",
+        "packet-3.json": "25384ec8ded4a0350f40692286418b7750bb3db251b063dce605084966ef8e50",
+        "packet-4.json": "a9dc82618d7397eaf49ec012820be476125faea63a2b92ac50b55778d4acb62f",
+        "packet-5.json": "8baac1b51aacc983f46ec26e370a9a6cc3a0ee8271d5b0320af34b046a8d4170"
+      }
+    }
+  ]
+}
