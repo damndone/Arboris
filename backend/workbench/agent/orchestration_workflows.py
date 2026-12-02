@@ -35,6 +35,13 @@ class OrchestrationWorkflows:
             from .proposals import ProposalStaleError
 
             raise ProposalStaleError("the proposal's registered dataset digest changed")
+        pinned_types = record.preconditions.get("design_column_types")
+        if pinned_types is not None:
+            actual_types = {col: str(frame[col].dtype) for col in pinned_types if col in frame}
+            if actual_types != pinned_types:
+                from .proposals import ProposalStaleError
+
+                raise ProposalStaleError("the proposal's design column types changed")
         from .workflow import compile_workflow
 
         workflow_id = (

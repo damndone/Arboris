@@ -50,7 +50,16 @@ def _run_schema(operation_schema):
                                        "variable": {"type": "string"}, "delta": {"type": "number"}},
                         "additionalProperties": False,
                         "description": "Use the selected fitted Logit and confirmed signed change in recorded units to report the observed-average probability difference."}
-            changes["properties"]["playbook"] = {"oneOf": [binary, existing]}
+            column = {"type": "string", "minLength": 1}
+            level = {"oneOf": [column, {"type": "number"}]}
+            two_period = {"type": "object", "additionalProperties": False,
+                          "required": ["id", "outcome", "group", "period", "control", "treated", "pre", "post"],
+                          "properties": {"id": {"const": "two_group_two_period"},
+                                         **dict.fromkeys(("outcome", "group", "period"), column),
+                                         **dict.fromkeys(("control", "treated", "pre", "post"), level)},
+                          "description": "Unit-level repeated cross-sections. Summarize four cells and fit OLS with "
+                                         "treated, post and their interaction. Supply the actual observed levels."}
+            changes["properties"]["playbook"] = {"oneOf": [binary, existing, two_period]}
     schema["oneOf"].append({"type": "object", "required": ["plan_step_id"],
         "properties": {"plan_step_id": plan_step}, "additionalProperties": False})
     return schema

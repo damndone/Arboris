@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 from .chains import ChainHeadConflict
 from .context_tools import InspectNodeContextRequest
-from .playbook_chains import expand_workflow_playbook
+from .playbook_chains import bind_two_period_workflow, expand_workflow_playbook
 from . import plan_binding
 from .operation_requests import OperationRequest
 from .operations import RERUN_OPERATIONS, is_rerun_operation
@@ -450,6 +450,9 @@ class OrchestrationTools:
                 prefetch = getattr(_agent, "_probability_prefetch", None)
                 arguments = expand_workflow_playbook(arguments, packet=prefetch[1] if prefetch else None)
                 contrast_digest = arguments["preconditions"]["source_artifact_fingerprint"]
+            two_period_design = operation_id == "operation.multi_step" and playbook.get("id") == "two_group_two_period"
+            if two_period_design:
+                arguments, contrast_digest = bind_two_period_workflow(arguments, self.data_operation_project_root)
             if bound_proposal is not None:
                 operation_chain = bound_proposal.chain_id
             else:
@@ -458,7 +461,7 @@ class OrchestrationTools:
                     if Path(run_id).name != run_id or run_id.startswith(".") or "\\" in run_id:
                         raise ToolVisibleError("Plan preparation needs a project run identifier.")
                 operation_chain = self._operation_chain(session_id, arguments["target"])
-                if plan_only:
+                if plan_only or two_period_design:
                     arguments = self._bind_plan_workflow_source(expand_workflow_playbook(arguments), session_id, operation_chain)
                     if contrast_digest and arguments["preconditions"]["source_artifact_fingerprint"] != contrast_digest:
                         raise ToolVisibleError("The selected contrast source changed.")
@@ -556,7 +559,7 @@ class OrchestrationTools:
                     current_plan = self._current_plan(session_id)
                     if current_plan is None or current_plan.status in {"draft", "needs_approval"}:
                         return dict(_AUTO_WORKFLOW_PLAN_REQUIRED)
-                source_sha = self._preflight_workflow_columns(arguments)
+                source_sha = contrast_digest if two_period_design else self._preflight_workflow_columns(arguments)
                 if contrast_digest and source_sha != contrast_digest:
                     raise ToolVisibleError("The selected contrast source changed.")
                 if source_sha is not None:
