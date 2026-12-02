@@ -30,6 +30,7 @@ from ..lineage.headset import forest_node_key
 from ..predictive_research.schema import default_v1_prediction_registry
 from .manual_report_text import agent_sample_size_error, format_fact_value, model_sample_size_bases, render_values, resolved_ids
 from ..report_contract import validate_report_packet, validate_report_response
+from ..report_input_recipe import emit_input_recipe
 from ..report_research import probability_change_display_facts, research_draft
 from ..report_export import export_report
 from ..egress import export_boundary
@@ -343,6 +344,7 @@ def build_manual_report_draft(run_root: Path) -> dict:
         emit(packet, "statistical_evidence", node="run", ref="statistical_tests/evidence.json",
              artifacts=[record["artifact_id"]])
 
+    emit_input_recipe(run_root, records, models, emit, _source_records, _registered_snapshot)
     snapshot = {"run_id": run_root.name, "facts": facts, "figures": _figures(run_root), "limitations": limits}
     fingerprint = _digest({"project": str(run_root.parent.parent.resolve()), **snapshot})
     facts.extend(probability_change_display_facts(facts, capacity=MAX_FACTS - len(facts)))
