@@ -1,0 +1,64 @@
+"""Named HC0 first-stage equations share the registered IV complete-case sample."""
+
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+from scipy.stats import chi2
+from statsmodels.api import OLS, add_constant
+
+from workbench.estimation_v2.iv import fit_2sls_frame
+
+
+def test_two_endogenous_full_tables_on_the_joint_sample():
+    source = Path(__file__).parent / "fixtures/postestimation/iv_two_endogenous_v1811/data.csv"
+    frame = pd.read_csv(source).iloc[:40].copy()
+    frame.loc[1, "y"] = np.nan
+    frame.loc[3, "xe2"] = np.nan
+    roles = dict(y="y", exog=["x1"], endog=["xe1", "xe2"], instruments=["z2", "z1"])
+    fit = fit_2sls_frame(frame, **roles, first_stage=True)
+    ordinary = fit_2sls_frame(frame, **roles)
+    assert not ordinary.first_stages
+    np.testing.assert_array_equal(ordinary.coefficients, fit.coefficients)
+    sample = frame.dropna()
+    np.testing.assert_array_equal(fit.row_positions, sample.index)
+    design = add_constant(sample[["x1", "z2", "z1"]])
+    for equation, target in zip(fit.first_stages, roles["endog"], strict=True):
+        model = OLS(sample[target], design).fit(cov_type="HC0")
+        assert equation.dependent == target
+        assert equation.names == ("Intercept", "x1", "z2", "z1")
+        np.testing.assert_allclose(equation.coefficients, model.params, rtol=1e-10)
+        np.testing.assert_allclose(equation.covariance, model.cov_params(), rtol=1e-10)
+        np.testing.assert_allclose(equation.standard_errors, model.bse, rtol=1e-10)
+        wald = model.wald_test(np.eye(4)[2:], scalar=True, use_f=False)
+        assert equation.wald_df == 2
+        assert equation.wald_statistic == pytest.approx(wald.statistic, rel=1e-10)
+        assert equation.wald_pvalue == pytest.approx(chi2.sf(wald.statistic, 2), rel=1e-10, abs=0.)
+
+
+def test_exact_first_stage_retains_table_and_marks_wald_unavailable():
+    z = np.arange(10, dtype=float)
+    frame = pd.DataFrame(dict(y=np.cos(z), d=3 + 2 * z, z=z))
+    equation, = fit_2sls_frame(frame, y="y", exog=[], endog=["d"], instruments=["z"],
+                               first_stage=True).first_stages
+    np.testing.assert_allclose(equation.coefficients, [3, 2], rtol=1e-12)
+    assert equation.wald_statistic is equation.wald_pvalue is None
+    assert equation.wald_df == 1
+
+
+def test_saturated_first_stage_cannot_claim_hc0():
+    frame = pd.DataFrame(dict(y=[1., 3.], z=[0., 1.], d=[2., 5.]))
+    with pytest.raises(ValueError, match="positive residual degrees of freedom"):
+        fit_2sls_frame(frame, y="y", endog=["d"], exog=[], instruments=["z"], first_stage=True)
+
+
+def test_singular_joint_restriction_with_nonzero_first_stage_residuals():
+    row = np.arange(16.)
+    z1, z2 = (row == 0).astype(float), (row == 1).astype(float)
+    frame = pd.DataFrame(dict(y=row, d=2*z1 + 7*z2 + np.sin(row), z1=z1, z2=z2))
+    equation, = fit_2sls_frame(frame, y="y", exog=[], endog=["d"], instruments=["z1", "z2"],
+                               first_stage=True).first_stages
+    assert np.all(equation.standard_errors > 0)
+    assert equation.wald_df == 2
+    assert equation.wald_statistic is equation.wald_pvalue is None

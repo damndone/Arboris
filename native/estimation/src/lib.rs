@@ -97,6 +97,14 @@ struct Moments<'a> {
     inverse_bread: &'a mut [f64],
 }
 
+struct FirstStages<'a> {
+    included: usize,
+    coefficients: &'a mut [f64],
+    residuals: &'a mut [f64],
+    bread: &'a mut [f64],
+    resolved: &'a mut [u8],
+}
+
 fn fit(
     n: usize,
     k: usize,
@@ -104,6 +112,7 @@ fn fit(
     x: &[f64],
     y: &[f64],
     moments: Option<Moments<'_>>,
+    mut first: Option<FirstStages<'_>>,
 ) -> Result<Vec<f64>, i32> {
     if !y.iter().chain(z).chain(x).all(|a| a.is_finite()) {
         return Err(INVALID);
@@ -119,6 +128,22 @@ fn fit(
             .map(|column| solve(&instruments, &z_order, &z_scales, &mut column[..q].to_vec()))
             .collect::<Vec<_>>()
     });
+    if let (Some(out), Some(stages)) = (first.as_mut(), first_stages.as_ref()) {
+        inverse_bread(&instruments, &z_order, &z_scales, out.bread);
+        if !out.bread.iter().all(|v| v.is_finite()) {
+            return Err(NUMERICAL_ERROR);
+        }
+        for (offset, coefficients) in stages[out.included..].iter().enumerate() {
+            out.coefficients[offset * q..(offset + 1) * q].copy_from_slice(coefficients);
+            // An exact first-stage fit can have roundoff-sized residuals. Its
+            // HC0 covariance cannot identify a Wald test, even at full Z rank.
+            let j = out.included + offset;
+            let norm = |column: &[f64]| column.iter().fold(0.0_f64, |s, &x| s.hypot(x));
+            out.resolved[offset] = (norm(&rhs[j][q..])
+                > (n as f64 * f64::EPSILON) * norm(&x[j * n..(j + 1) * n]))
+                as u8;
+        }
+    }
     drop(instruments);
     for column in &mut rhs {
         column.truncate(q);
@@ -144,6 +169,11 @@ fn fit(
             for j in 0..k {
                 let projected = (0..q).map(|l| z[l * n + i] * stages[j][l]).sum::<f64>();
                 out.scores[i * k + j] = projected * residual;
+                if let Some(table) = first.as_mut() {
+                    if j >= table.included {
+                        table.residuals[(j - table.included) * n + i] = x[j * n + i] - projected;
+                    }
+                }
             }
         }
         inverse_bread(design, &order, &scales, out.inverse_bread);
@@ -211,6 +241,46 @@ pub unsafe extern "C" fn arboris_estimation_iv_moments(
     scores: *mut f64,
     inverse_bread: *mut f64,
 ) -> i32 {
+    arboris_estimation_iv_stages(
+        n,
+        k,
+        q,
+        k,
+        y,
+        x,
+        z,
+        out,
+        scores,
+        inverse_bread,
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+    )
+}
+
+/// # Safety
+/// Inputs and second-stage output follow arboris_estimation_iv_moments. For
+/// m=k-included endogenous columns, stage buffers must all be supplied with
+/// second-stage moments: coefficients (m*q), residuals (m*n), common inverse
+/// bread (q*q) and m bytes indicating numerically resolved residual variation.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_estimation_iv_stages(
+    n: usize,
+    k: usize,
+    q: usize,
+    included: usize,
+    y: *const f64,
+    x: *const f64,
+    z: *const f64,
+    out: *mut f64,
+    scores: *mut f64,
+    inverse_bread: *mut f64,
+    coefficients: *mut f64,
+    residuals: *mut f64,
+    instrument_bread: *mut f64,
+    resolved: *mut u8,
+) -> i32 {
     let valid_len = |cols| {
         n.checked_mul(cols)
             .filter(|len| *len <= (isize::MAX as usize) / 8)
@@ -222,6 +292,22 @@ pub unsafe extern "C" fn arboris_estimation_iv_moments(
         return INVALID;
     }
     if scores.is_null() != inverse_bread.is_null() {
+        return INVALID;
+    }
+    if included > k {
+        return INVALID;
+    }
+    let m = k - included;
+    if [
+        coefficients.is_null(),
+        residuals.is_null(),
+        instrument_bread.is_null(),
+        resolved.is_null(),
+    ]
+    .iter()
+    .any(|&absent| absent != (m == 0))
+        || (m > 0 && (n <= q || scores.is_null()))
+    {
         return INVALID;
     }
     match std::panic::catch_unwind(|| {
@@ -239,6 +325,13 @@ pub unsafe extern "C" fn arboris_estimation_iv_moments(
                     inverse_bread: slice::from_raw_parts_mut(inverse_bread, k * k),
                 })
             },
+            (m > 0).then(|| FirstStages {
+                included,
+                coefficients: slice::from_raw_parts_mut(coefficients, m * q),
+                residuals: slice::from_raw_parts_mut(residuals, m * n),
+                bread: slice::from_raw_parts_mut(instrument_bread, q * q),
+                resolved: slice::from_raw_parts_mut(resolved, m),
+            }),
         )
     }) {
         Ok(Ok(beta)) => {
@@ -488,6 +581,7 @@ unsafe fn linear(
     }
 }
 
-mod poisson;
 mod finite_change;
+mod poisson;
+mod wald;
 mod within;
