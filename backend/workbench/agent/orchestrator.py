@@ -644,6 +644,8 @@ class WorkbenchOrchestrator(OrchestrationWorkflows, OrchestrationProposals, Orch
             return initial_facts(question)
 
         agent.probability_prefetch = lambda question: initial_facts(question, declared_labels=True) if self.execution_mode == "ask" else None
+        agent.two_period_contract_target = lambda command_id, offered: initial_plan_facts.two_period_contract_target(
+            self, chain_id, session_id, command_id, offered, config=getattr(agent.adapter, "config", None))
         agent.refit_probability_prefetch = lambda: initial_plan_facts.admitted_refit_contrast(
             self, chain_id, session_id, config=getattr(agent.adapter, "config", None)
         ) if self.execution_mode == "ask" else None

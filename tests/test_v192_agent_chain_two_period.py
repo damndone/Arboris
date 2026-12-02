@@ -170,3 +170,18 @@ def test_four_cell_means_return_a_descriptive_workflow(tmp_path, monkeypatch):
     cells = {step["step_id"]: {c["value"]: c["wage"]["mean"] for c in step["artifacts"][0]["result"]["groups"]}
              for step in result.output["results"]}
     assert cells == {"pre": {"a": 23, "b": 10}, "post": {"a": 12, "b": 9}}
+
+
+@pytest.mark.parametrize("prepare_only", [True, False])
+def test_stale_head_is_checked_before_two_period_source_read(fixture, monkeypatch, prepare_only):
+    from workbench import statistical_exploration
+
+    args = _arguments(fixture, [])
+    args["preconditions"]["active_head_run_id"] = "previous_head"
+    args["changes"] = {"playbook": DESIGN}
+    if prepare_only:
+        args["prepare_only"] = True
+    monkeypatch.setattr(statistical_exploration, "resolve_statistical_source",
+                        lambda *a, **kw: pytest.fail("source read before checking chain head"))
+    result = _execute_tool(fixture, "run_operation", args)
+    assert not result.ok and "ACTIVE_HEAD_MISMATCH" in str(result), result

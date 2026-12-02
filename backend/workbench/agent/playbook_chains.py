@@ -35,24 +35,22 @@ def _existing_logit_report(arguments, playbook, packet):
 def bind_two_period_workflow(arguments, root):
     """Use the normal admission source read once for both the design and the step contracts."""
     from ..statistical_exploration import resolve_statistical_source
-    from .plan_preflight import registered_workflow_source
     from .workflow_contracts import validate_workflow_steps
 
     playbook = arguments["changes"]["playbook"]
     target = arguments["target"]
     if root is None or set(arguments["changes"]) != {"playbook"}:
         raise OperationValidationError("Select a registered dataset and supply one two-period playbook.")
-    source = registered_workflow_source(root, target)
-    context, frame = resolve_statistical_source(root, source_run_id=source.run_id, source_node_id=source.node_ref,
-                                                source_artifact_id=source.artifact_id)
-    if context["source_sha256"] != source.sha256:
+    context, frame = resolve_statistical_source(root, source_run_id=target["run_id"], source_node_id=target["node_ref"],
+                                                source_artifact_id=target["artifact_id"])
+    if context["source_sha256"] != arguments["preconditions"]["source_artifact_fingerprint"]:
         raise OperationValidationError("The selected dataset changed. Inspect the current source.")
     steps, limits = _two_period_steps(playbook, frame)
     dtypes = {playbook[role]: str(frame[playbook[role]].dtype) for role in ("outcome", "group", "period")}
     validate_workflow_steps(steps, available_columns=list(frame.columns))
-    return {**arguments, "target": {**target, "artifact_id": source.artifact_id}, "changes": {"steps": steps},
+    return {**arguments, "changes": {"steps": steps},
             "preconditions": {**arguments["preconditions"], "design_column_types": dtypes},
-            "risks": [*arguments.get("risks", []), *limits]}, source.sha256
+            "risks": [*arguments.get("risks", []), *limits]}, context["source_sha256"]
 
 
 def _two_period_steps(playbook, frame):

@@ -451,18 +451,18 @@ class OrchestrationTools:
                 arguments = expand_workflow_playbook(arguments, packet=prefetch[1] if prefetch else None)
                 contrast_digest = arguments["preconditions"]["source_artifact_fingerprint"]
             two_period_design = operation_id == "operation.multi_step" and playbook.get("id") == "two_group_two_period"
-            if two_period_design:
-                arguments, contrast_digest = bind_two_period_workflow(arguments, self.data_operation_project_root)
             if bound_proposal is not None:
                 operation_chain = bound_proposal.chain_id
             else:
-                if plan_only:
+                if plan_only or two_period_design:
                     run_id = arguments["target"]["run_id"]
                     if Path(run_id).name != run_id or run_id.startswith(".") or "\\" in run_id:
                         raise ToolVisibleError("Plan preparation needs a project run identifier.")
                 operation_chain = self._operation_chain(session_id, arguments["target"])
                 if plan_only or two_period_design:
-                    arguments = self._bind_plan_workflow_source(expand_workflow_playbook(arguments), session_id, operation_chain)
+                    if not two_period_design:
+                        arguments = expand_workflow_playbook(arguments)
+                    arguments = self._bind_plan_workflow_source(arguments, session_id, operation_chain)
                     if contrast_digest and arguments["preconditions"]["source_artifact_fingerprint"] != contrast_digest:
                         raise ToolVisibleError("The selected contrast source changed.")
                 else:
@@ -495,6 +495,8 @@ class OrchestrationTools:
             invocation = (ProposalInvocation(invocation_id=metadata["invocation_id"],
                 provider_step=metadata["provider_step"], tool_call_id=metadata["tool_call_id"])
                 if metadata.get("invocation_id") is not None else None)
+            if two_period_design:
+                arguments, contrast_digest = bind_two_period_workflow(arguments, self.data_operation_project_root)
             denial = self._operation_policy_denial(arguments, allowed_operations=allowed_operations)
             if denial is not None:
                 return denial
@@ -844,11 +846,12 @@ class OrchestrationTools:
         root = self.data_operation_project_root
         if root is None or arguments["operation_id"] != "operation.multi_step":
             raise ToolVisibleError("Plan preparation requires a project dataset workflow.")
-        if len(arguments["changes"]["steps"]) > MAX_STEPS:
+        if len(arguments["changes"].get("steps", ())) > MAX_STEPS:
             raise ToolVisibleError(f"A plan-bound workflow can contain at most {MAX_STEPS} workflow steps.")
         target = dict(arguments["target"])
         try:
-            target["node_ref"] = _workflow_dataset_node(root, target["run_id"], target["node_ref"])
+            if "steps" in arguments["changes"]:
+                target["node_ref"] = _workflow_dataset_node(root, target["run_id"], target["node_ref"])
             source = registered_workflow_source(root, target)
         except (KeyError, OSError, TypeError, ValueError) as exc:
             reason = str(exc) if isinstance(exc, PlanBindingError) else "Inspect the dataset and select a registered source."
