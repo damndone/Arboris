@@ -89,7 +89,8 @@ def candidate(root, ref, params):
     next(node for node in draft["graph"]["nodes"] if node["node_id"] == "table_1")["params"] = table["params"]
     verified = validate_draft_for_execution(draft, execution_mode="genesis")
     if not verified["executable"]:
-        raise ValueError(f"The proposed model is invalid: {verified['checks']}")
+        raise ValueError(f"The proposed model is invalid: {verified['checks']}. "
+                         "Use inspect_uploaded_draft for the selected upload's actual column names.")
     for field in ("y", "x", "iv_endog", "iv_instruments"):
         values = params.get(field, [])
         names = [values] if isinstance(values, str) else values
@@ -111,6 +112,100 @@ def binding(repository, session_id, proposal):
     if digest != proposal.preconditions.get("context_fingerprint"):
         raise ValueError("The reviewed first-fit specification no longer matches this draft.")
     return draft
+
+
+def _nested_option_schema(spec):
+    schema = dict(spec)
+    if "column_options" in schema:
+        schema.pop("column_options")
+        if schema.get("type") == "array":
+            schema["items"] = {"$ref": "#/$defs/column"}
+        else:
+            schema["$ref"] = "#/$defs/column"
+    if schema.pop("nullable", False) and "type" in schema:
+        schema["type"] = [schema["type"], "null"]
+    if "properties" in schema:
+        schema["properties"] = {k: _nested_option_schema(v) for k, v in schema["properties"].items()}
+    return schema
+
+
+def _control_schema(control):
+    kind = control["kind"]
+    if kind == "column":
+        return {"$ref": "#/$defs/column"}
+    if kind == "columns":
+        return {"type": "array", "items": {"$ref": "#/$defs/column"}}
+    if "schema" in control:
+        return _nested_option_schema(control["schema"])
+    if control.get("options"):
+        options = [v["value"] if isinstance(v, dict) else v for v in control["options"]]
+        return {"enum": options}
+    types = {"integer": "integer", "number": "number", "slider": "number", "toggle": "boolean",
+             "text": "string", "object": "object"}
+    return {"type": types[kind]} if kind in types else {}
+
+
+def _fit_schema(columns, previous):
+    from ..services.draft_materialization import _genesis_model_editor_schema
+
+    selector = _genesis_model_editor_schema(None, columns)[1]
+    families = next(c["options"] for c in selector if c["key"] == "model_type")
+    contracts = {}
+    for family in families:
+        controls = _genesis_model_editor_schema(family, columns)[1]
+        # candidate() overlays edits only for the currently configured family.
+        inherited = previous if family == previous.get("model_type") else {}
+        properties, required, alternatives = {}, [], []
+        for control in controls:
+            key = control["key"]
+            properties[key] = _control_schema(control)
+            if key == "model_type":
+                # Validation messages truncate long enums. Keep common first-fit
+                # choices visible when a caller sends e.g. "panel".
+                common = ("ols", "panel_ols", "did", "cs_did", "sa_did")
+                properties[key] = {"enum": sorted(families, key=lambda f: f not in common)}
+            choices = [key, *control.get("satisfied_by", [])]
+            if control.get("required") and not any(k in inherited for k in choices):
+                if len(choices) == 1:
+                    required.append(key)
+                else:
+                    alternatives.append({"anyOf": [{"required": [k]} for k in choices]})
+        contracts[family] = (properties, required, alternatives)
+
+    # Publish common controls only once. Keep the remaining declarations conditional
+    # so a family cannot inherit another family's options or parameter names.
+    groups = {}
+    def group(names):
+        return groups.setdefault(tuple(names), {})
+
+    keys = sorted({k for props, _, _ in contracts.values() for k in props})
+    for key in keys:
+        variants = {}
+        for family, (props, _, _) in contracts.items():
+            if key in props:
+                variants.setdefault(json.dumps(props[key], sort_keys=True), []).append(family)
+        for definition, names in variants.items():
+            group(names).setdefault("properties", {})[key] = json.loads(definition)
+        required_in = [name for name, (_, req, _) in contracts.items() if key in req]
+        if required_in:
+            group(required_in).setdefault("required", []).append(key)
+    for family, (_, _, alternatives) in contracts.items():
+        if alternatives:
+            group([family]).setdefault("allOf", []).extend(alternatives)
+
+    model = {"type": "object", **groups.pop(tuple(families)), "unevaluatedProperties": False, "allOf": []}
+    for names, constraints in groups.items():
+        match = {"properties": {"model_type": {"enum": list(names)}}}
+        if previous.get("model_type") not in names:
+            match["required"] = ["model_type"]
+        model["allOf"].append({"if": match, "then": constraints})
+    if not previous.get("model_type"):
+        model.setdefault("required", [])
+        if "model_type" not in model["required"]:
+            model["required"].append("model_type")
+    return {"type": "object", "$defs": {"column": {"type": "string", "description":
+            "Use a column name from inspect_uploaded_draft for this upload."}},
+            "properties": {"model_params": model}, "required": ["model_params"], "additionalProperties": False}
 
 
 def tools_for(orchestrator, session_id):
@@ -153,23 +248,24 @@ def tools_for(orchestrator, session_id):
                                                      command_id=meta.get("command_id"), invocation=invocation, allowed_operations=allowed)
         return orchestrator.confirmed_fit_receipt(receipt.proposal) or {"requires_confirmation": True, "proposal": receipt.proposal.to_dict()}
 
-    from ..contracts.model.genesis_schema import model_genesis_parameters
-    fields = model_genesis_parameters()["fields"]
-    column = {"type": "string", "minLength": 1}
-    columns = {"type": "array", "items": column, "uniqueItems": True}
-    model_schema = {"type": "object", "properties": {
-        "model_type": {**column, "description": "Workbench Genesis model family, for example ols or iv_2sls."},
-        "y": {**column, "description": "Outcome column name."},
-        "x": {**columns, "description": "Exogenous predictor column names."},
-        "iv_endog": {**columns, "description": fields["iv_endog"]},
-        "iv_instruments": {**columns, "description": fields["iv_instruments"]},
-        "covariance": {"type": "string", "description": "Covariance estimator, for example robust."},
-        "model_options": {"type": "object", "description": fields["model_options"]}}}
+    try:
+        stored = PipelineDraftStore(root).get(ref["draft_id"])
+        model = next(n for n in stored.draft["graph"]["nodes"] if n["node_id"] == "model_1")
+        previous = model.get("params") or {}
+    except (OSError, KeyError, ValueError):
+        previous = {}
+    # Columns are late-bound by header() at proposal time. Keep upload data out
+    # of provider declarations (inspect_uploaded_draft discloses bounded names).
+    schema = _fit_schema((), previous)
+    # The compact request projection preserves compound declarations. Keep this
+    # upload-specific contract visible even before the first tool error.
+    visible = {"type": "object", "$defs": schema["$defs"],
+               "allOf": [{k: v for k, v in schema.items() if k != "$defs"}]}
     return (ToolDefinition(tool_id="inspect_uploaded_draft", version="v1", input_schema={"type": "object", "properties": {}, "additionalProperties": False},
                            side_effect="none", handler=inspect_upload, description="Read the selected uploaded draft's actual column names before its first fit."),
-            ToolDefinition(tool_id="propose_uploaded_fit", version="v1", input_schema={"type": "object", "properties": {"model_params": model_schema},
-                           "required": ["model_params"], "additionalProperties": False}, side_effect="proposal", handler=propose_fit,
-                           description="Request user approval to fit the selected upload. Supply draft model parameters, including model_type, y, x, covariance, and IV roles if applicable."))
+            ToolDefinition(tool_id="propose_uploaded_fit", version="v1", input_schema=schema, model_schema=visible,
+                           side_effect="proposal", handler=propose_fit,
+                           description="Request approval to fit the selected upload using the editable parameters for its model_type."))
 
 
 def execute_fit(root, record, draft, key):
