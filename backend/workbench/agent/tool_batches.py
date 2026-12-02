@@ -5,8 +5,7 @@ import asyncio
 import hashlib
 import json
 
-from ..canonical import sha256_canonical
-from .recovery import failure_scope, record_failure
+from .recovery import failure_scope, record_failure, scope_keys
 from .tools import ToolRegistry, ToolResult
 from .turn_journal import invocation_id
 from .tool_activity import describe_tool_call
@@ -99,7 +98,7 @@ def _publish(core, call, result, recovered=None):
             payload = {**payload,'bounded_recovery':recovery}
         core._last_tool_failure = recovery['reason']
         if recovery['exhausted']:
-            core._exhausted_steps[recovery['scope_sha256']] = recovery['reason']
+            core._exhausted_steps.update(recovery.get('blocked_scopes', {recovery['scope_sha256']: recovery['reason']}))
     if core.turn_journal:
         entry = core.turn_journal.result_message(core,call,payload)
     else:
@@ -124,7 +123,8 @@ async def run_single(core,call,*,tool_context):
     blocked = None
     if core._exhausted_steps:
         scope = failure_scope(core.repository, core.session_id, call)
-        blocked = core._exhausted_steps.get(sha256_canonical(scope))
+        key, base = scope_keys(scope)
+        blocked = core._exhausted_steps.get(key) or core._exhausted_steps.get('unbound:' + base)
     if blocked is not None:
         result = ToolResult(tool_call_id=str(call.get('tool_call_id','')),tool_id=str(call.get('tool_id','')),
                             ok=False,error='analysis_recovery_limit',output={'executed':False},

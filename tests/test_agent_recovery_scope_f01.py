@@ -104,3 +104,57 @@ def test_exhausted_fit_does_not_block_independent_step(tmp_path, mode):
     assert attempted == ["model.genesis", "model.genesis", "data.describe"]
     assert "Independent work finished." in answer and "singular design" in answer
     assert len([e for e in repo.get_branch("session-a") if e.entry_type == "analysis_step_failure"]) == 2
+
+
+def test_distinct_bound_did_estimators_on_one_source_have_separate_budgets(tmp_path):
+    from workbench.agent.plans import PlanProposalRef
+    from workbench.agent.proposals import ProposalStore
+
+    runtime = ToolRegistry()
+    attempted = []
+
+    def fit(arguments, context):
+        ref = arguments.get("proposal_ref")
+        attempted.append(ref)
+        if ref == refs[0]:
+            raise ToolVisibleError("CS fit failed")
+        return {"saved": True}
+
+    runtime.register(ToolDefinition(tool_id="run_operation", version="v1", input_schema={"type": "object"},
+                                    side_effect="proposal", handler=fit))
+    script = Script([])
+    core, _, repo = setup(tmp_path, script, runtime=runtime)
+    proposals = ProposalStore(repo.root)
+    refs = [PlanProposalRef.of(proposals.create(session_id="session-a", chain_id="chain-a",
+            operation_id="model.genesis", target={"run_id": RUN_ID, "artifact_id": "panel"},
+            preconditions={}, changes={"model": family}, evidence_refs=[], expected_effect=[], risks=[],
+            plan_only=True)).to_dict() for family in ("cs_did", "sa_did")]
+    steps = tuple(PlanStep(name, name, ("model.genesis",), proposal_ref=PlanProposalRef.from_dict(ref))
+                  for name, ref in zip(("CS", "SA"), refs, strict=True))
+    plan = merge(None, question="Compare both DID estimators", criteria=[], steps=steps,
+                 budget=None, allowed_classes=None)
+    PlanStore(repo.root).save("session-a", approve(plan))
+    cs, sa = [("run_operation", {"proposal_ref": ref}) for ref in refs]
+    tuned_inline = ("run_operation", {"operation_id": "model.genesis",
+                    "target": {"run_id": RUN_ID, "artifact_id": "panel"}, "changes": {"tolerance": 0.2}})
+    script.batches = iter([[cs], [cs], [cs, tuned_inline, sa]])
+    answer = asyncio.run(core.prompt(plan.question, budget={"max_steps": 8, "timeout_s": 30}))
+    assert attempted == [refs[0], refs[0], refs[1]]
+    assert "Independent work finished." in answer and "CS fit failed" in answer
+
+def test_unverified_proposal_selectors_share_the_unknown_operation_budget(tmp_path):
+    runtime = ToolRegistry()
+    attempted = []
+
+    def refuse(arguments, context):
+        attempted.append(arguments)
+        raise ToolVisibleError("unavailable selector")
+
+    runtime.register(ToolDefinition(tool_id="run_operation", version="v1", input_schema={"type": "object"},
+                                    side_effect="proposal", handler=refuse))
+    calls = [("run_operation", {"proposal_ref": {"proposal_id": f"made_up_{i}", "revision": 1,
+                                                "fingerprint": str(i) * 64}}) for i in range(3)]
+    core, _, _ = setup(tmp_path, Script([calls]), runtime=runtime)
+    answer = asyncio.run(core.prompt("Fit the model.", budget={"max_steps": 8, "timeout_s": 30}))
+    assert len(attempted) == 2
+    assert "unavailable selector" in answer and "Next" in answer

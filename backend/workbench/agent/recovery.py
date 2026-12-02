@@ -128,12 +128,17 @@ def failure_scope(repository, session_id, call):
             arguments = read(repository, session_id=session_id, request_ref=arguments['request_ref'])['arguments']
         except RequestRefError:
             pass  # Unverified refs retain the ordinary unknown-operation failure scope.
+    bound_step = None
     if call.get('tool_id') == 'run_operation' and 'proposal_ref' in arguments:
         from .plan_preflight import PlanBindingError, resolve_proposal
-        from .plans import PlanError, PlanProposalRef
+        from .plans import PlanError, PlanProposalRef, PlanStore
         try:
-            proposal = resolve_proposal(repository, session_id, PlanProposalRef.from_dict(arguments['proposal_ref']))
+            ref = PlanProposalRef.from_dict(arguments['proposal_ref'])
+            proposal = resolve_proposal(repository, session_id, ref)
             arguments = proposal.to_dict()
+            plan = PlanStore(repository.root).current(session_id)
+            if plan and plan.status == 'approved':
+                bound_step = next(((plan.plan_id, step.step_id) for step in plan.steps if step.proposal_ref == ref), None)
         except (PlanError, PlanBindingError):
             pass  # Inventing or changing an unverified selector must not buy another attempt.
     target = arguments.get('target') or arguments.get('source') or arguments
@@ -142,6 +147,7 @@ def failure_scope(repository, session_id, call):
     steps = changes.get('steps', []) if isinstance(changes, Mapping) else []
     steps = steps if isinstance(steps, list) else []
     return {'tool_id': call.get('tool_id'), 'operation_id': arguments.get('operation_id'),
+        **({'bound_step': bound_step} if bound_step else {}),
         'source': {k: target.get(k) for k in ['run_id', 'artifact_id', 'node_ref']},
         'operations': sorted({s['operation_id'] for s in steps if isinstance(s, Mapping)
                               and isinstance(s.get('operation_id'), str)})}
@@ -158,26 +164,58 @@ def independent_plan_step(repository, session_id, scope):
     if plan is None or plan.status != 'approved':
         return False
     attempted = set(scope['operations']) or {str(scope['operation_id'] or scope['tool_id'])}
-    return any(attempted.isdisjoint(step.operation_ids) and scope_for(
-        plan, list(step.operation_ids), proposal_ref=step.proposal_ref, bound_preflight_ready=True)['in_plan']
-        for step in plan.steps)
+    bound_step = scope.get('bound_step')
+    for step in plan.steps:
+        other_binding = bound_step and step.proposal_ref and (plan.plan_id, step.step_id) != bound_step
+        if not (other_binding or attempted.isdisjoint(step.operation_ids)):
+            continue
+        if scope_for(plan, list(step.operation_ids), proposal_ref=step.proposal_ref, bound_preflight_ready=True)['in_plan']:
+            return True
+    return False
+
+
+def scope_keys(scope):
+    key = sha256_canonical(scope)
+    if 'bound_step' in scope:
+        return key, sha256_canonical({k: v for k, v in scope.items() if k != 'bound_step'})
+    return key, key
+
+
+def _attempts(failures, base, key):
+    """Unbound attempts are shared; two independently bound failures never add together."""
+    from collections import Counter
+    counts = Counter(r['scope_sha256'] for r in failures)
+    unbound = counts.pop(base, 0)
+    return unbound + (max(counts.values(), default=0) if key == base else counts[key])
+
+
+def _blocked(failures, base):
+    keys = {r['scope_sha256'] for r in failures} | {base}
+    blocked = {}
+    for key in keys:
+        if _attempts(failures, base, key) >= ATTEMPT_LIMIT:
+            relevant = next(r for r in reversed(failures) if key == base or r['scope_sha256'] in {key, base})
+            blocked[key] = relevant['reason']
+    if sum(r['scope_sha256'] == base for r in failures) >= ATTEMPT_LIMIT:
+        blocked['unbound:' + base] = failures[-1]['reason']
+    return blocked
 
 
 def restore_exhausted(core):
     """Reconstruct the command-local blocklist on the active branch after process loss."""
     from .tools import ToolRegistry
 
-    counts = {}
+    groups = {}
     for entry in core.repository.get_branch(core.session_id, payload_entry_types=frozenset({'analysis_step_failure'})):
         data = entry.payload
         if entry.entry_type != 'analysis_step_failure' or data['command_id'] != core._active_command_id:
             continue
         if isinstance(core.tool_runtime, ToolRegistry) and core.tool_runtime.is_read_only(data['tool_id']):
             continue
-        key = data['scope_sha256']
-        counts[key] = counts.get(key, 0) + 1
-        if counts[key] >= ATTEMPT_LIMIT:
-            core._exhausted_steps[key] = data['reason']
+        base = data.get('base_sha256', data['scope_sha256'])
+        groups.setdefault(base, []).append(data)
+    for base, failures in groups.items():
+        core._exhausted_steps.update(_blocked(failures, base))
 
 
 def record_failure(repository, session_id, command_id, provider_step, call, payload):
@@ -193,7 +231,8 @@ def record_failure(repository, session_id, command_id, provider_step, call, payl
     if not failed or payload.get('error') in {'agent_aborted', 'agent_timeout', 'tool_runtime_error', 'analysis_recovery_limit',
                                               'invalid_tool_arguments'}:
         return None
-    scope_hash = sha256_canonical(failure_scope(repository, session_id, call))
+    scope = failure_scope(repository, session_id, call)
+    scope_hash, base_hash = scope_keys(scope)
     details = payload.get('error_details') or []
     first = details[0] if details and isinstance(details[0], Mapping) else {}
     reason = str(first.get('message') or operation.get('error') or output.get('error')
@@ -201,12 +240,15 @@ def record_failure(repository, session_id, command_id, provider_step, call, payl
     invocation = sha256_canonical([command_id, provider_step, call.get('tool_call_id')])
     repository.append_once(session_id, 'analysis_step_failure', {
         'command_id': command_id, 'scope_sha256': scope_hash, 'tool_id': call.get('tool_id'),
+        **({'base_sha256': base_hash} if base_hash != scope_hash else {}),
         'reason': reason, 'invocation_sha256': invocation,
     }, key=invocation, stage='analysis_step_failure')
-    attempts = sum(e.entry_type == 'analysis_step_failure' and e.payload['command_id'] == command_id
-                   and e.payload['scope_sha256'] == scope_hash for e in repository.get_branch(
-                       session_id, payload_entry_types=frozenset({'analysis_step_failure'})))
+    records = [e.payload for e in repository.get_branch(session_id, payload_entry_types=frozenset({'analysis_step_failure'}))
+               if e.entry_type == 'analysis_step_failure' and e.payload['command_id'] == command_id]
+    matching = [r for r in records if r.get('base_sha256', r['scope_sha256']) == base_hash]
+    attempts = _attempts(matching, base_hash, scope_hash)
     return {'attempts': attempts, 'limit': ATTEMPT_LIMIT, 'exhausted': attempts >= ATTEMPT_LIMIT,
+        **({'blocked_scopes': _blocked(matching, base_hash)} if attempts >= ATTEMPT_LIMIT else {}),
         'reason': reason, 'scope_sha256': scope_hash,
         'guidance': ('Stop automatic retries of this step. Report this gap and its cause. Continue independent steps under existing permissions.'
                      if attempts >= ATTEMPT_LIMIT else
