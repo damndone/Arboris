@@ -489,6 +489,8 @@ def summarize_guarded(message, reference, *, tool_id=None):
             preview["proposal_fields"] = fields
         summary.update(ok=True, error=None, output=preview,
                        available_fields=[key for key in output if key not in preview][:36])
+        if payload.get("already_answered_this_turn") is True:
+            summary.update(_selected(payload, ("already_answered_this_turn", "guidance")))
     else:
         return message
     compact = _json(summary)
