@@ -719,8 +719,8 @@ def _with_help(message: str) -> str:
     return message[:MAX_VALIDATION_MESSAGE_CHARS] + help_[:MAX_VALIDATION_DETAIL_CHARS - MAX_VALIDATION_MESSAGE_CHARS]
 
 
-def _input_fault_detail(message: str, *, operation_arguments=None) -> dict[str, Any]:
-    from .contract_help import retry_hint_for, workflow_input_detail
+def _input_fault_detail(message: str, *, operation_arguments=None, workflow_reader_available=False) -> dict[str, Any]:
+    from .contract_help import retry_hint_for, workflow_input_detail, workflow_step_hint
 
     if operation_arguments is not None and (detail := workflow_input_detail(message, operation_arguments)):
         return detail
@@ -728,6 +728,9 @@ def _input_fault_detail(message: str, *, operation_arguments=None) -> dict[str, 
     detail: dict[str, Any] = {"message": _with_help(message)}
     if (hint := retry_hint_for(message)) is not None:
         detail["retry_hint"] = hint
+    elif workflow_reader_available and (step := re.match(r"^(\S+) spec contains unsupported field\(s\): ", message)):
+        if workflow_step_hint(step.group(1)) is not None:
+            detail["rejected_step_operation_id"] = step.group(1)
     return detail
 
 
@@ -1199,7 +1202,8 @@ class ToolRegistry:
                 error=type(exc).__name__,
                 error_details=(
                     [_input_fault_detail(str(exc), operation_arguments=submitted
-                                         if tool_id == "run_operation" else None)] if input_fault else None
+                                         if tool_id == "run_operation" else None,
+                                         workflow_reader_available=reader_schema is not None)] if input_fault else None
                 ),
                 error_id=error_id,
             )

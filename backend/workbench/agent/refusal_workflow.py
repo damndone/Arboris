@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 
+from .contract_help import workflow_step_hint
 from .tools import MAX_VALIDATION_DETAIL_CHARS, MAX_VALIDATION_ERRORS
 from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
 
@@ -49,6 +50,29 @@ def explain_workflow_envelope(arguments, details, reader_schema):
                 details.append(issue)
 
 
+def _add_step_field_help(detail, operation_id):
+    """Include complete sentences or declared choices within the existing refusal budget."""
+    contract = WORKFLOW_STEP_SPEC_CONTRACTS[operation_id]
+    fields = {}
+    for name in dict.fromkeys((*contract.required, *contract.fields)):
+        choices = contract.field_enums.get(name)
+        if choices:
+            explanation = list(choices)
+        else:
+            description = contract.fields.get(name, "")
+            sentences = description.split(". ", 2)
+            # Keep a short introduction with the sentence that explains the field.
+            count = 2 if len(sentences[0]) < 24 else 1
+            explanation = ". ".join(sentences[:count])
+            if not explanation:
+                continue
+        proposed = {**fields, name: explanation}
+        if len(json.dumps({**detail, "step_field_help": proposed})) <= MAX_VALIDATION_DETAIL_CHARS:
+            fields = proposed
+    if fields:
+        detail["step_field_help"] = fields
+
+
 def project_contract_retry(messages):
     """Complete the last refusal's read address only from the same turn's egress-filtered source."""
     if len(messages) < 3 or messages[-1].get("role") != "tool":
@@ -62,9 +86,16 @@ def project_contract_retry(messages):
         if len(calls) != 1:
             return messages
         feedback = json.loads(reply["content"])
-        hint = feedback["error_details"][0]["retry_hint"]
-        if (feedback["error"] != "invalid_tool_arguments" or feedback.get("bounded_recovery")
-                or hint.get("tool_id") != "inspect_operation_contract"
+        detail = feedback["error_details"][0]
+        recovery = feedback.get("bounded_recovery")
+        if (feedback["error"] == "OperationValidationError" and isinstance(recovery, dict)
+                and recovery.get("exhausted") is False):
+            hint = workflow_step_hint(detail.get("rejected_step_operation_id"))
+        elif feedback["error"] == "invalid_tool_arguments" and not recovery:
+            hint = detail.get("retry_hint")
+        else:
+            return messages
+        if (not hint or hint.get("tool_id") != "inspect_operation_contract"
                 or hint["arguments_patch"].get("operation_id") != "operation.multi_step"):
             return messages
         args = json.loads(calls[0]["function"]["arguments"])
@@ -95,8 +126,11 @@ def project_contract_retry(messages):
             return messages
         hint["arguments"] = {**hint["arguments_patch"], "owner_run_id": owner, "op_node_id": node,
                              "active_head_run_id": owner}
-        if len(json.dumps(feedback["error_details"][0])) > MAX_VALIDATION_DETAIL_CHARS:
+        detail["retry_hint"] = hint
+        if len(json.dumps(detail)) > MAX_VALIDATION_DETAIL_CHARS:
             return messages
+        if feedback["error"] == "OperationValidationError":
+            _add_step_field_help(detail, detail["rejected_step_operation_id"])
         return [*messages[:-1], {**reply, "content": json.dumps(feedback, ensure_ascii=False, separators=(",", ":"))}]
     except (AttributeError, IndexError, KeyError, TypeError, ValueError):
         return messages
