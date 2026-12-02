@@ -1,0 +1,173 @@
+{
+  "schema_version": 1,
+  "historical_product": "047ee13f42878ddf91a37056bc0c674a3610e5c2",
+  "product": "4b4f181c450b94fa2434ca8f4b77111a4973347a",
+  "input_sha256": "95e0d0ba57378e8b26df8963f36372a2ddaae8fb036aca2f4aaae9d039f98b6d",
+  "baseline_provider": "free NVIDIA Nemotron",
+  "candidate_provider": "offline scripted selection",
+  "candidate_real_requests": 0,
+  "historical": {
+    "first_card": {
+      "started": "2026-12-01T06:11:37.180448+00:00",
+      "ended": "2026-12-01T06:13:27.265476+00:00",
+      "elapsed_s": 110.085028,
+      "tools": 5,
+      "failures": 3,
+      "by_tool": {
+        "inspect_operation_contract": 1,
+        "run_operation": 4
+      }
+    },
+    "comparison_answer": {
+      "started": "2026-12-01T06:15:42.553063+00:00",
+      "ended": "2026-12-01T06:17:44.039778+00:00",
+      "elapsed_s": 121.486715,
+      "tools": 15,
+      "failures": 5,
+      "by_tool": {
+        "inspect_completed_operations": 1,
+        "inspect_operation_artifact": 1,
+        "list_project_datasets": 2,
+        "inspect_request_details": 4,
+        "read_project_conversation": 3,
+        "search_project_conversations": 3,
+        "inspect_project_model_coefficients": 1
+      }
+    },
+    "answer_sha256": "4a03d1ca5943df14c32b7285e69598d864768605e65b39fb0d2c82933e248c6a"
+  },
+  "candidate": {
+    "first_card": {
+      "started": "2026-12-01T19:46:28.347335+00:00",
+      "ended": "2026-12-01T19:46:28.375314+00:00",
+      "elapsed_s": 0.027979,
+      "tools": 2,
+      "errors": 0
+    },
+    "comparison_answer": {
+      "started": "2026-12-01T19:46:38.284570+00:00",
+      "ended": "2026-12-01T19:46:38.315376+00:00",
+      "elapsed_s": 0.030806,
+      "tools": 1,
+      "errors": 0
+    },
+    "registered_models": {
+      "20261201_194628_412457_faf20aeb": {
+        "model_sha256": "d97d720df0dc7ead2a1e78eeee2c899e5917c52c38066c1ccea6f9bf24b48c16",
+        "coefficients": {
+          "ci_lower": 0.057914744912493744,
+          "ci_upper": 0.12142068065097164,
+          "estimate": 0.08966771278173269,
+          "p_value": 0.0,
+          "source_id": "model_results.iv_2sls_1.coefficients.education",
+          "std_error": 0.016200791504181866,
+          "term": "education"
+        },
+        "n": 1500
+      },
+      "20261201_194629_138303_8a3330d3": {
+        "model_sha256": "fc4b87c4ad671ada7065fa823b85a58c90488bbca0e8e6857bfa844244fc513c",
+        "coefficients": {
+          "ci_lower": 0.1307246360747612,
+          "ci_upper": 0.15119973520993485,
+          "estimate": 0.14096218564234803,
+          "p_value": 0.0,
+          "source_id": "model_results.ols_1.coefficients.education",
+          "std_error": 0.00521910958400254,
+          "term": "education"
+        },
+        "n": 1500
+      }
+    },
+    "iv_diagnostic": {
+      "endogeneity": {
+        "pvalue": 0.0005096649874271053,
+        "reference_distribution": "chi2(1)",
+        "statistic": 12.079967032918763,
+        "test": "wooldridge_regression",
+        "verdict": "rejects_exogeneity"
+      },
+      "identification": "just",
+      "overidentification": {
+        "applicable": false,
+        "verdict": "Not applicable (just-identified)."
+      },
+      "source": {
+        "artifact_id": "iv_diagnostics",
+        "model_id": "iv_2sls_1",
+        "run_id": "20261201_194628_412457_faf20aeb",
+        "sha256": "d2e5809c743832075cafbf1348b82b327a7db70ad890e69117efa073f005d094"
+      },
+      "status": "available",
+      "weak_instruments": {
+        "caution_threshold": null,
+        "covariance": "robust",
+        "first_stage_f": null,
+        "first_stage_statistic": 205.62096537495765,
+        "reference_distribution": "chi2(1)",
+        "strength_certified": false,
+        "test": "wald_chi2",
+        "threshold": null,
+        "verdict": "unassessed"
+      }
+    },
+    "end_to_end_counts": {
+      "reviewed_fits": 2,
+      "runs": 2,
+      "total_tools": 5,
+      "errors": 0
+    }
+  },
+  "receipts_sha256": {
+    "summary.json": "b5be2e9ff424ca0534df71b4cfbdf15330320f1f3fee250cbf2d5f0d4336e8e7",
+    "timings.json": "cba17be71c998da41ae60b95a99368a15f246af3d12acc9fc2884748b85a0a7c",
+    "readout.json": "a733b718dcf633c607593ec29546c02f311abc124abcc4f2bc907312744872ee",
+    "episode-endpoints.json": "f4a8fe623a4f5f2f5473153ae4314f0b696124764f209b72a101cd880f4a743c",
+    "numeric-artifact-verification.json": "f09a3819b438292f88906620936bc7ae59cae0b7841acc15fdf85265c25d926e",
+    "repeated_iv_claim_original": "2706d893f00898a99224b579029cbc95c4352603938fc097151f5557c0b33fd1",
+    "repeated_iv_claim_table": "c7eb8c6f436f2b3224cdfbaaed46100c9fe885de699975c8f22312cadd6110eb",
+    "repeated_iv_claim_missing": "4eba1f7a4bbffa8169e89ee1eac24ed0d23800bb9a3b68403b1524a1b85aea98",
+    "original_completed_fit_reused": "9ecf38de37f36e0bed7f22bd8864c440dbfde27c4875c5d37d2c8c24f8a14fb6",
+    "browser_draft_and_result": "3fd1476cde69a91320efdddba86956da849ea6452fed566c75fc108277b65484",
+    "browser_stop_after_fit": "7015a6c2a44ff2fbd35498d3dab0aef34b9246ae9cf667836c12aa5307526d66",
+    "browser_proxy_health_and_child_exit": "e4c3e5b39c7e9bf791af3e4ad7be7fb524fdbbae13e3b93709afadf496a81ef5"
+  },
+  "real_wage_evaluation": {
+    "candidate": "4b4f181c450b94fa2434ca8f4b77111a4973347a",
+    "provider": "free NVIDIA Nemotron",
+    "source_sha256": "95e0d0ba57378e8b26df8963f36372a2ddaae8fb036aca2f4aaae9d039f98b6d",
+    "total_cap": 16,
+    "sent": 2,
+    "settled": 2,
+    "unknown": 0,
+    "http_status": [
+      200,
+      200
+    ],
+    "tokens": {
+      "input": 16383,
+      "output": 596
+    },
+    "first_card": null,
+    "comparison_answer": null,
+    "scientific_score": null,
+    "termination": "no_unique_iv_card",
+    "tool_calls": 2,
+    "tool_failures": 0,
+    "elapsed_user_message_to_stop_seconds": 339.435,
+    "provider_http_seconds": 297.658,
+    "admission_wait_seconds": 41.237,
+    "tool_seconds": 0.152,
+    "other_seconds": 0.388,
+    "audit_sha256": "204940a6748089f3510a146436d93eeeefc7c007975c2411fbaa9b5d71aa7c2a"
+  },
+  "post_live_product": {
+    "commit": "9967520eb1370a6b85bff13cfe3d18d067a60e14",
+    "source_tape_sha256": "95776e507f503c0700b736d22e6da321c7e00a8d6ae983a443da3a09b9938709",
+    "targeted_tests_passed": 22,
+    "offline_replay_receipt_sha256": "14865806bffc24b222bb28431d94f0bf4e51d820dc15f4fe58c0a2512b6428a4",
+    "pending_cards": 1,
+    "execution_records": 0,
+    "real_evaluation": null
+  }
+}
