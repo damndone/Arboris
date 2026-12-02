@@ -48,17 +48,7 @@ _TIME_UNITS = {"ns": 10**9, "us": 10**6, "ms": 10**3}
 
 # ------------------------------------------------------------------------------------- CSV
 
-def _csv_numeric(values: np.ndarray) -> tuple[str, np.ndarray] | None:
-    kind = values.dtype.kind
-    if values.dtype == np.float64:
-        return "f", np.ascontiguousarray(values)
-    if kind == "i":
-        return "i", np.ascontiguousarray(values, dtype=np.int64)
-    if kind == "u":
-        return "u", np.ascontiguousarray(values, dtype=np.uint64)
-    if kind == "b":
-        return "b", np.ascontiguousarray(values).view(np.uint8)
-    return None
+_CSV_NUMERIC_TYPES = {"i": np.int64, "u": np.uint64, "f": np.float64, "b": np.uint8}
 
 
 def write_csv(frame: pd.DataFrame, path: Path) -> bool:
@@ -68,12 +58,11 @@ def write_csv(frame: pd.DataFrame, path: Path) -> bool:
         return False
     terminator = os.linesep
     rows, width = frame.shape
-    numeric: dict[int, tuple[str, np.ndarray]] = {}
+    numeric = {}
     for position, dtype in enumerate(frame.dtypes):
-        if isinstance(dtype, np.dtype):
-            column = _csv_numeric(frame.iloc[:, position].to_numpy())
-            if column is not None:
-                numeric[position] = column
+        if isinstance(dtype, np.dtype) and (dtype == np.float64 or dtype.kind in "iub"):
+            values = frame.iloc[:, position].to_numpy()
+            numeric[position] = (dtype.kind, values.view(np.uint8) if dtype.kind == "b" else values)
     formatted = [position for position in range(width) if position not in numeric]
     chunk = (_PANDAS_CHUNK_CELLS // width) or 1
     try:
@@ -88,8 +77,13 @@ def write_csv(frame: pd.DataFrame, path: Path) -> bool:
                     values = frame.iloc[start:stop, formatted]._get_values_for_csv(**_CSV_FORMAT)
                     texts = {position: array.tolist()
                              for position, array in zip(formatted, values._iter_column_arrays(), strict=True)}
-                specs = [(numeric[position][0], numeric[position][1][start:stop]) if position in numeric
-                         else ("o", texts[position]) for position in range(width)]
+                specs = []
+                for position in range(width):
+                    if position in numeric:
+                        kind, values = numeric[position]
+                        specs.append((kind, np.ascontiguousarray(values[start:stop], dtype=_CSV_NUMERIC_TYPES[kind])))
+                    else:
+                        specs.append(("o", texts[position]))
                 stream.write(loaded.csv_rows(specs, 0, stop - start, stop - start, terminator))
     except (UnicodeEncodeError, AttributeError, TypeError):
         # Text UTF-8 cannot hold, or a pandas without these internals: pandas writes (or raises).
