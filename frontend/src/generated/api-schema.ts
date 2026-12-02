@@ -6436,10 +6436,14 @@ export interface components {
             required?: boolean;
             /** Role */
             role?: string;
+            /** Satisfied By */
+            satisfied_by?: string[];
             /** Schema */
             schema?: {
                 [key: string]: unknown;
             };
+            /** Server Projection Of */
+            server_projection_of?: string;
             /** Value */
             value?: unknown;
         };
