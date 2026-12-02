@@ -66,6 +66,9 @@ def test_missing_or_conflicting_cluster_receipts_do_not_establish_adjustment(met
 def test_extra_cluster_level_is_distinct_from_entity():
     fields = did_covariance_fields({"cluster_level": "region", "cluster_var": "region",
                                     "n_clusters": 4, "n_units": 12}, "state")
+    assert "covariance" not in fields
+    assert fields["covariance_estimator"] == "Clustered influence function (region)"
+    assert fields["covariance_evidence"]["covariance"] == "clustered"
     assert fields["covariance_evidence"]["cluster_variable"] == "region"
     assert fields["covariance_evidence"]["cluster_entity"] is False
 
@@ -86,5 +89,7 @@ def test_legacy_diagnostic_must_be_registered_and_match_the_saved_att(tmp_path):
     assert with_saved_did_covariance(tmp_path, result)["covariance_evidence"]["cluster_variable"] == "state"
     mismatched = {**result, "coefficients": {"ATT": {"estimate": 4.0, "std_error": 0.2}}}
     assert "covariance" not in with_saved_did_covariance(tmp_path, mismatched)
+    assert "covariance_evidence" not in with_saved_did_covariance(tmp_path, mismatched)
     path.write_text(json.dumps({**diagnostic, "metadata": {}}))
+    assert "covariance_evidence" not in with_saved_did_covariance(tmp_path, result)
     assert "covariance" not in with_saved_did_covariance(tmp_path, result)

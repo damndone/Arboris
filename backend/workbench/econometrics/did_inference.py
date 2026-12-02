@@ -25,7 +25,7 @@ def did_covariance_fields(metadata, entity):
     else:
         return {}
     estimator = f"Clustered influence function ({column})"
-    return {"covariance": "clustered", "covariance_estimator": estimator,
+    return {"covariance_estimator": estimator,
             "covariance_evidence": {"covariance": "clustered", "covariance_estimator": estimator,
                                     "cluster_variable": column, "cluster_count": count,
                                     "cluster_entity": by_entity}}

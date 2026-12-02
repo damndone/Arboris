@@ -62,6 +62,15 @@ def _read_requested_models(run_root: Path, terms: tuple[str, ...]) -> list[dict[
         )
         if public_model is not None:
             if staggered:
+                # CS/SA record their effective grouping in the fitted inference
+                # evidence. The generic covariance selector is not a fit input.
+                inference = public_model["inference"] or {}
+                grouping = public_model["covariance_details"]
+                has_grouping = (inference.get("covariance") == "clustered" and grouping["cluster_variable"]
+                                and (grouping["cluster_count"] or 0) >= 2)
+                public_model["covariance"] = "clustered" if has_grouping else None
+                if not has_grouping:
+                    public_model["inference"] = None
                 facts = did_inference_view(public_model["inference"], result.get("warnings"))
                 if facts:
                     public_model["coefficient_inference"] = facts
