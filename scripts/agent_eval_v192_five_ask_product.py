@@ -87,7 +87,7 @@ def run_position(journal, name, cut):
     with patch.object(httpx, "AsyncHTTPTransport", lambda **kw: httpx.MockTransport(receiver)), patch.object(
             guard, "settle", after_receipt), provider_tape(directory / "provider_tape.jsonl", budget=guard):
         record = seeded_conversation(task, dataset, {"mode": "ask", "repeat": slot["repeat"], "name": name},
-                                     run, directory / "seed")
+                                     run, directory / "seed", source_project=source / slot["record_directory"] / "project")
     save(run / "prefix.json", {"receipts_at_start": prefix_length,
                                "exact_replies_restored": prefix_length - guard.remaining})
     save(run / "product-imports.json", imports(ROOT))

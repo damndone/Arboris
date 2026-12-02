@@ -169,7 +169,7 @@ def conversation(name, run, *, seed, ready=None):
     return seeded_conversation(task, dataset, spec, run, seed, ready)
 
 
-def seeded_conversation(task, dataset, spec, run, seed, ready=None):
+def seeded_conversation(task, dataset, spec, run, seed, ready=None, *, source_project=None):
     from agent_eval_v192_state import worker_state_dirs
     os.environ.update(worker_state_dirs(run))
     from agent_eval.runner import Policy, run_conversation
@@ -189,6 +189,9 @@ def seeded_conversation(task, dataset, spec, run, seed, ready=None):
         raise ValueError("saved seed does not match the registered position")
     project = run / "project"
     subprocess.run(["/bin/cp", "-cR", str(seed / seed_record["directory"] / "project"), str(project)], check=True)
+    if source_project is not None:
+        from agent_eval_v192_replay_policy import check_replay_policy
+        pilot.dump(run / "replay-policy.json", check_replay_policy(source_project, project))
     policy = Policy(mode=spec["mode"], language=task.language)
     if spec["mode"] == "auto":
         policy = Policy(mode="auto", language=task.language, execution_policy="auto_read_only", max_nudges=2, max_wall_s=1200)

@@ -67,6 +67,7 @@ def imports(root):
 def replay(plan, root, product):
     from agent_eval.runner import Policy, run_conversation
     from agent_eval.tasks import dev_tasks
+    from agent_eval_v192_replay_policy import check_replay_policy
     from agent_eval_run import TestClient, _seed, app, create_project
     tasks = {task.id: task for task in dev_tasks()}
     source = Path(plan["source_root"])
@@ -86,6 +87,7 @@ def replay(plan, root, product):
         permission = project.root / "workbench/agent-permissions.json"
         permission.parent.mkdir(exist_ok=True, parents=True)
         save(permission, DENY)
+        record["replay_policy"] = check_replay_policy(source / slot["record_directory"] / "project", project.root)
         seed = _seed(project.root, source / slot["csv"], task.seed_model)
         record.update(project_root=str(project.root), seed_run_id=seed)
         with TestClient(app, base_url="http://127.0.0.1", raise_server_exceptions=False) as client:
