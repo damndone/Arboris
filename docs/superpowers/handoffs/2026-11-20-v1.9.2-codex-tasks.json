@@ -1819,6 +1819,10 @@
     {
      "path": "tests/test_v192_agent_prefetch_inspection.py",
      "reason": "冻结 v1.9.1 测试输入改从独立历史记录还原，消除从当前步骤清单倒推旧协议造成的漂移；保留既有黄金哈希和项目规则断言，并覆盖两条实测历史协议。"
+    },
+    {
+     "path": "tests/test_v192_agent_request_iv_proposal.py",
+     "reason": "AL-2 本轮只将 IV 正例问句 Prepare this model. 明确为 Prepare this 2SLS model.；原卡片参数、数据和断言保持，真实 QRData 的普通 OLS 与 GMM 不应收到 2SLS 字段指令。"
     }
    ]
   },
