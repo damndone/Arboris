@@ -17,6 +17,12 @@ QUESTION = ("Two cities participate, one treatment group and one control group. 
 
 @pytest.mark.parametrize("question,expected", [
     (QUESTION, True),
+    ("Use a 2×2 DID with repeated cross sections without individual panel IDs.", True),
+    ("请用双重差分估计处理组与对照组干预前后的变化，两期数据没有面板 ID。", True),
+    ("Use a 2×2 DID instead of OLS.", True),
+    ("Estimate OLS rather than a 2×2 DID.", False),
+    ("估计普通回归，不要用两组两期双重差分。", False),
+    ("估计面板模型下的两组两期双重差分。", False),
     ("Estimate a two-group two-period DID.", True),
     ("估计两组两期的双重差分。", True),
     ("Fit OLS using the treatment group and control group before and after.", False),
@@ -49,3 +55,8 @@ def test_registered_panel_and_denied_profile_do_not_emit_intent(panel_seed, monk
     save_policy(provider.project_root, EgressPolicy(providers={REMOTE.provider_id: frozenset({"schema"})}))
     private, = initial_packets(send(QUESTION))
     assert private["egress_withheld"] and "design" not in private
+
+
+def test_method_explanation_does_not_request_a_did_fit(panel_seed, monkeypatch):
+    _, _, send = chain(panel_seed, monkeypatch)
+    assert initial_packets(send("What is a 2×2 DID?")) == []

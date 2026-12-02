@@ -426,21 +426,24 @@ def _auto_plan_request(question: str) -> bool:
     return bool(_ANALYSIS_ACTION.search(question) and (FULL_ANALYSIS.search(question) or _FOLLOW_ON.search(question)))
 
 
-_DID_METHOD = re.compile(r"\b(?:differences?[- ]in[- ]differences?)\b|双重差分|双差法", re.I)
+_DID_METHOD = re.compile(r"\b(?:DiD|DID|(?i:differences?[- ]in[- ]differences?))\b|双重差分|双差法")
 _DID_ACTION = re.compile(r"^\s*(?:(?:please|can you|could you)\s+)?"
-                         r"(?:estimate|fit|apply|use|run|calculate|compute|what|how)\b|^\s*(?:请)?(?:估计|计算|采用|使用|分析)", re.I)
+                         r"(?:estimate|fit|apply|use|run|calculate|compute|(?:what|how)\b.*\b(?:effect|change|impact|"
+                         r"increase|decrease|estimates?))\b|^\s*请?(?:用|估计|计算|采用|使用|分析)", re.I)
+_EXCLUDED_ALTERNATIVE = re.compile(
+    r"(?:\b(?:instead of|rather than|without|not|no)\b|不要|不用|不使用|不采用|没有|而非|不是)[^.!?。！？;；,，\n]*", re.I)
 
 
 def _two_by_two_did_request(question):
     """Recognize an explicitly requested design, without assigning any column roles."""
-    if not any(_DID_ACTION.search(sentence)
-               and (_DID_METHOD.search(sentence) or re.search(r"\b(?:DiD|DID)\b", sentence))
+    # "Use DID without panel IDs" requests DID; "use OLS rather than DID" does not.
+    question = _EXCLUDED_ALTERNATIVE.sub("", question)
+    if not any(_DID_ACTION.search(sentence) and _DID_METHOD.search(sentence)
                for sentence in re.split(r"[.!?。！？;；\n]", question)):
         return False
-    if re.search(r"\b(?:panel|staggered|cohorts?|switching|event[- ]study|multi[- ]period|multiple periods|"
-                 r"(?:several|multiple|three|four) (?:treatment |treated |control |post[- ]|pre[- ])?(?:groups|periods)|"
-                 r"not (?:use|apply|fit|estimate)|instead of|rather than|without)\b|面板|分期|多期|交错|不要|不使用|不采用",
-                 question, re.I):
+    if re.search(r"\b(?:panel (?:data|models?|regression|DID)|staggered|cohorts?|switching|event[- ]study|"
+                 r"multi[- ]period|(?:several|multiple|three|four) (?:treatment |treated |control |pre[- ]|post[- ])?(?:periods|groups))\b"
+                 r"|面板(?:数据|模型|回归|估计)|分期|多期|交错", question, re.I):
         return False
     if re.search(r"\b2\s*[x×]\s*2\b", question, re.I):
         return True
