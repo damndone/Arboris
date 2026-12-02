@@ -584,6 +584,7 @@ class RegistrationMixin:
             max_output_budget=16384,
             handler=show_dataset_rows,
             description=(
+                "User row table (receipt if private). "
                 "Show rows of one dataset node (e.g. stage:raw, stage:cleaned or a "
                 "derived dataset) to the user as a table in Workbench, when the user "
                 "asks to see records. Under the project's data-sharing policy the rows "
