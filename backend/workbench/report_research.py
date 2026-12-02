@@ -364,11 +364,14 @@ def research_draft(facts, limitations, figures):
     models = defaultdict(dict)
     estimates = defaultdict(dict)
     graph_heads = defaultdict(lambda: defaultdict(dict))
+    recipe = {}
     tests = defaultdict(dict)
     pairs = defaultdict(lambda: defaultdict(dict))
     for fact in facts:
         field = fact["field"]
         node = fact["source"]["node_key"]
+        if field.startswith("input_recipe/"):
+            recipe[field.removeprefix("input_recipe/")] = fact
         if node.startswith("model:") and fact["source"]["result_ref"] == "model_results:" + node.removeprefix("model:"):
             models[node][field] = fact
             match = re.fullmatch(r"coefficient/(.+)/(estimate|std_error|ci_lower|ci_upper|p_value)", field)
@@ -409,6 +412,29 @@ def research_draft(facts, limitations, figures):
         if model.get("model/model_type", {}).get("value") == "logit":
             abstract.append("Coefficients describe the log-odds of the modeled event. The corresponding probability change depends on the starting probability.")
         coefficients = {term: stats for (owner, term), stats in estimates.items() if owner == node}
+        source = recipe if (recipe.get("model_id", {}).get("value") == identity.get("value")
+                            and recipe.get("model_run_id", {}).get("value") == identity.get("source", {}).get("run_id")) else {}
+        operation = source.get("operation", {}).get("value")
+        if operation == "subset":
+            sentence = (f"The input excluded rows where **{_marker(source['column'])}** equaled "
+                        f"**{_marker(source['excluded_value'])}**.")
+            r2 = model.get("model/r_squared")
+            if r2 and r2["value"] is not None:
+                sentence += f" The fitted model had R² {_marker(r2)}."
+            abstract.append(sentence)
+        if operation == "interaction":
+            left, right, product, outcome = (_marker(source[key]) for key in ("left", "right", "product", "outcome"))
+            stats = coefficients.get(source["product"]["value"], {})
+            if stats.get("estimate", {}).get("value") is not None:
+                sentence = (f"**{product}** is the product of **{left}** and **{right}**. "
+                            f"The fitted slope of **{outcome}** with respect to **{left}** changes by "
+                            f"{_marker(stats['estimate'])} per one-unit increase in **{right}**")
+                if all(stats.get(k, {}).get("value") is not None for k in ("ci_lower", "ci_upper")):
+                    sentence += f" (CI {_marker(stats['ci_lower'])} to {_marker(stats['ci_upper'])})"
+                if stats.get("p_value", {}).get("value") is not None:
+                    sentence += f", p {_marker(stats['p_value'])}"
+                abstract.extend([sentence + ".", "Each main-effect coefficient gives the fitted slope when the other variable equals zero."])
+                break
         findings = _linear_associations(model, fit_fields.get(node, {}), coefficients)
         if count_rows[node]:
             abstract.append("This fitted association alone cannot establish causality.")
