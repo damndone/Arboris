@@ -12,6 +12,7 @@ from ..inference_kernels import (
     recorded_inference_kernel,
 )
 from ...contracts.model.inference_kernel import kernel_from_fitted
+from ...econometrics.did_inference import did_covariance_fields
 from ...econometrics.normalize import _public_term
 from .estimation_survey import _apply_survey_design_variance, _survey_design_declared
 
@@ -313,6 +314,7 @@ def _fit_cs_did(ctx, env):
             "estimate": simple["overall"], "std_error": simple["overall_se"],
             "p_value": None, **_aggregate_interval(simple),
             "source_id": "model_results.cs_did_1.coefficients.ATT"}},
+        **did_covariance_fields(result["metadata"], norm.entity),
         "warnings": result["warnings"],
     }
     record_single_estimate_kernel(
@@ -366,6 +368,7 @@ def _fit_sa_did(ctx, env):
         "coefficients": {"ATT": {"estimate": simple["overall"], "std_error": simple["overall_se"],
             "p_value": None, **_aggregate_interval(simple),
             "source_id": "model_results.sa_did_1.coefficients.ATT"}},
+        **did_covariance_fields(result["metadata"], norm.entity),
         "warnings": result["warnings"]}
     record_single_estimate_kernel(
         ctx, model_id="sa_did_1", model_type="sa_did", name="ATT",
