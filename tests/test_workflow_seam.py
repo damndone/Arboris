@@ -1010,6 +1010,7 @@ def _meta_plan(*, secondary_run_id: str, secondary_artifact_id: str) -> list[dic
                     "model_family": "iv_2sls",
                     "iv_endog": ["size"],
                     "iv_instruments": ["rate_a"],
+                    "covariance": "robust",
                     "branches": [{"branch_id": "iv", "outcome": "outcome", "predictors": ["rate_b"]}],
                 },
             }
@@ -1018,6 +1019,14 @@ def _meta_plan(*, secondary_run_id: str, secondary_artifact_id: str) -> list[dic
             {
                 "step_id": "ar",
                 "operation_id": "iv.ar_confidence",
+                "depends_on": ["iv_models"],
+                "spec": {"model_ref": "step:iv_models:iv"},
+            }
+        ),
+        _sourced(
+            {
+                "step_id": "first_stage",
+                "operation_id": "iv.first_stage",
                 "depends_on": ["iv_models"],
                 "spec": {"model_ref": "step:iv_models:iv"},
             }
@@ -1321,6 +1330,7 @@ _LINEAGE_META_STEPS: dict[str, tuple[str, ...]] = {
     "model.white_test": ("white",),
     "model.quadratic_stationary_point": ("stationary",),
     "iv.ar_confidence": ("ar",),
+    "iv.first_stage": ("first_stage",),
     "data.merge": ("data_merge",),
     "data.append": ("data_append",),
     "data.reshape": ("data_reshape",),
@@ -1577,6 +1587,7 @@ _LINEAGE_META_READERS = {
     "model.white_test": _post_estimation_claims,
     "model.quadratic_stationary_point": _post_estimation_claims,
     "iv.ar_confidence": _post_estimation_claims,
+    "iv.first_stage": _post_estimation_claims,
     "data.merge": _data_management_claims,
     "data.append": _data_management_claims,
     "data.reshape": _data_management_claims,

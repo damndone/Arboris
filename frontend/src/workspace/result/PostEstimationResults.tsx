@@ -60,7 +60,42 @@ export function TechnicalDetails({label: title, value}: {label: string; value: u
   );
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function FirstStageTables({result}: {result: Record<string, unknown>}) {
+  const equations = Array.isArray(result.equations) ? result.equations.filter(isRecord) : [];
+  return <>
+    {equations.map(equation => {
+      const dependent = String(equation.dependent);
+      const rows = Array.isArray(equation.coefficients) ? equation.coefficients.filter(isRecord) : [];
+      const test = isRecord(equation.excluded_instruments_test) ? equation.excluded_instruments_test : {};
+      return <section key={dependent}>
+        <h4>First stage for {dependent}</h4>
+        <div className="ws-result__table-scroll">
+          <table className="ws-result__table" aria-label={`First-stage coefficients for ${dependent}`}>
+            <thead><tr><th scope="col">Term</th><th scope="col">Role</th><th scope="col">Estimate</th>
+              <th scope="col">Robust SE (HC0)</th></tr></thead>
+            <tbody>{rows.map(row => <tr key={String(row.term)}>
+              <th scope="row">{String(row.term)}</th><td>{label(String(row.role))}</td>
+              <td>{valueText('estimate', row.estimate)}</td><td>{valueText('std_error', row.std_error)}</td>
+            </tr>)}</tbody>
+          </table>
+        </div>
+        <p>{test.status === 'available'
+          ? `Excluded instruments: Wald χ²(${test.df}) = ${valueText('statistic', test.statistic)}, p-value ${formatPValue(typeof test.p_value === 'number' ? test.p_value : null)}`
+          : 'The joint Wald test of the excluded instruments is unavailable.'}</p>
+      </section>;
+    })}
+    <p>N = {valueText('nobs', result.nobs)}. {result.strength_certified === false && 'Instrument strength is uncertified.'}</p>
+  </>;
+}
+
 export function PostEstimationFields({entry}: {entry: PostEstimationResult}) {
+  if (entry.result.contract === 'iv-first-stage.evidence.v1') {
+    return <><FirstStageTables result={entry.result} /><TechnicalDetails label="Technical details" value={entry} /></>;
+  }
   const {rows, groups} = readableFields(entry.result);
   const list = (items: Row[]) => (
     <dl>
