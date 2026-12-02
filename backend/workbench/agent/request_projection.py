@@ -4,6 +4,7 @@ from __future__ import annotations
 from functools import lru_cache
 import hashlib
 import json
+import math
 import re
 from typing import NamedTuple
 
@@ -473,6 +474,70 @@ def _bounded_workflow_fits(steps):
     return fits if fits and len(_json(fits).encode()) <= 3072 else None
 
 
+def _summary_cells(result):
+    groups = result.get("groups")
+    filters = result.get("filters")
+    if (not isinstance(result.get("group_by"), str) or not isinstance(groups, list) or not 1 <= len(groups) <= 8
+            or not isinstance(filters, list) or len(filters) > 4 or result.get("empty_group_values") != []):
+        return None
+    for item in filters:
+        if (not isinstance(item, dict) or set(item) != {"column", "operator", "value"}
+                or not isinstance(item["column"], str) or item["operator"] != "eq"
+                or type(item["value"]) not in (int, str, bool, float)):
+            return None
+    cells = []
+    for group in groups:
+        if not isinstance(group, dict) or type(group.get("value")) not in (int, str, bool, float):
+            return None
+        cell = {"value": group["value"]}
+        for name, stats in group.items():
+            if name in {"value", "filtered_row_count", "missing_policy"}:
+                continue
+            if (not isinstance(stats, dict) or type(stats.get("obs")) is not int or stats["obs"] < 1
+                    or type(stats.get("mean")) not in (int, float)
+                    or (isinstance(stats["mean"], float) and not math.isfinite(stats["mean"]))):
+                return None
+            cell[name] = _selected(stats, ("obs", "mean"))
+        if not 2 <= len(cell) <= 5:
+            return None
+        cells.append(cell)
+    return {"group_by": result["group_by"], "filters": filters, "groups": cells}
+
+
+def _bounded_workflow_summaries(steps):
+    summaries = []
+    for step in steps or ():
+        if not isinstance(step, dict) or step.get("operation_id") != "statistical.explore":
+            continue
+        scope = step.get("read_with")
+        artifacts = step.get("artifacts")
+        if not isinstance(artifacts, list):
+            continue
+        for item in artifacts:
+            if not isinstance(item, dict) or item.get("artifact_type") != "statistical_exploration":
+                continue
+            result = item.get("result")
+            if not isinstance(result, dict) or result.get("operation") != "summarize" or "group_by" not in result:
+                continue
+            ref = item.get("evidence_ref")
+            keys = ("active_head_run_id", "owner_run_id", "op_node_id", "operation_record_id")
+            if (step.get("status") != "completed" or not isinstance(step.get("step_id"), str)
+                    or result.get("schema_version") != "statistical-exploration.v1" or not isinstance(scope, dict)
+                    or not all(isinstance(scope.get(k), str) and scope[k] for k in keys)
+                    or not isinstance(ref, dict) or ref.get("operation_record_id") != scope["operation_record_id"]
+                    or not isinstance(item.get("artifact_id"), str) or not item["artifact_id"]
+                    or ref.get("artifact_id") != item["artifact_id"] or ref.get("artifact_type") != item["artifact_type"]
+                    or not isinstance(ref.get("sha256"), str) or not re.fullmatch("[a-f0-9]{64}", ref["sha256"])):
+                return None
+            cells = _summary_cells(result)
+            if not cells or len(summaries) >= 4:
+                return None
+            summaries.append({"step_id": step["step_id"], "read_with": _selected(scope, keys),
+                              "evidence_ref": _selected(ref, ("operation_record_id", "artifact_id", "sha256")),
+                              **cells})
+    return summaries if summaries and len(_json(summaries).encode()) <= 3072 else None
+
+
 def summarize_guarded(message, reference, *, tool_id=None, workflow_steps=None):
     """Only summarize guarded successes. Withheld notices and corrective feedback stay verbatim."""
     content = message.get("content")
@@ -489,6 +554,9 @@ def summarize_guarded(message, reference, *, tool_id=None, workflow_steps=None):
         summary["receipt"] = first
         if isinstance(reference, LocalOperationReference):
             fits = _bounded_workflow_fits(workflow_steps)
+            summaries = _bounded_workflow_summaries(workflow_steps)
+            if summaries:
+                summary["workflow_summaries"] = summaries
             if fits:
                 summary["workflow_fits"] = fits
     elif message.get("role") == "tool":

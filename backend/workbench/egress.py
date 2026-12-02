@@ -392,11 +392,48 @@ def _column_entry_name(value: Mapping[str, Any]) -> str | None:
     return None
 
 
+def _grouped_summary(value):
+    return (value.get("schema_version") == "statistical-exploration.v1"
+            and value.get("operation") == "summarize" and "group_by" in value)
+
+
+def _grouped_columns(value):
+    group = value.get("group_by")
+    if isinstance(group, str):
+        yield group
+    filters = value.get("filters")
+    for item in filters if isinstance(filters, list) else ():
+        if isinstance(item, dict) and isinstance(item.get("column"), str):
+            yield item["column"]
+    groups = value.get("groups")
+    for cell in groups if isinstance(groups, list) else ():
+        if isinstance(cell, dict):
+            yield from (k for k in cell if k not in {"value", "filtered_row_count", "missing_policy"})
+
+
+def _individual_summary(value):
+    # A singleton mean equals an individual observation. Truncated support is unknown.
+    groups = value.get("groups")
+    if not isinstance(groups, list):
+        return True
+    for cell in groups:
+        if not isinstance(cell, dict):
+            return True
+        for key, stats in cell.items():
+            if key in {"value", "filtered_row_count", "missing_policy"}:
+                continue
+            if not isinstance(stats, dict) or type(stats.get("obs")) is not int or stats["obs"] < 2:
+                return True
+    return False
+
+
 def _observed_columns(value: Any, into: set[str]) -> None:
     if isinstance(value, list):
         for item in value:
             _observed_columns(item, into)
     elif isinstance(value, Mapping):
+        if _grouped_summary(value):
+            into.update(_grouped_columns(value))
         name = _column_entry_name(value)
         if name is not None:
             into.add(name)
@@ -452,6 +489,11 @@ class _Redactor:
             return value
         if value.get("protocol_version") == _INITIAL_PLAN_FACTS_PROTOCOL:
             column_safe_keys = _INITIAL_PLAN_COLUMN_SAFE_KEYS
+        if _grouped_summary(value):
+            private = self.protected.intersection(_grouped_columns(value))
+            if private:
+                self.redacted.update(private)
+                return {"values_withheld": True}
         entry_name = _column_entry_name(value)
         if entry_name is not None:
             if entry_name in self.protected:
@@ -553,7 +595,7 @@ def _fit_section(content):
         return intro + marker, body, newline + tail, dict
     intro, marker, rest = content.partition(_WORKFLOW_RESULTS_LINE)
     line, newline, tail = rest.partition("\n")
-    if not marker or '"model_estimates":' not in line:
+    if not marker or ('"model_estimates":' not in line and '"statistical-exploration.v1"' not in line):
         return None
     scope = ", all read_with "
     offset = 0
@@ -642,7 +684,8 @@ def guard_outgoing_messages(
             if "workbench_state" not in allowed:
                 content_class = "workbench_state"
             elif fit_section is not None:
-                content_class = "model_result"
+                content_class = ("aggregate" if fit_section[3] is list and '"model_estimates":' not in fit_section[1]
+                                 else "model_result")
             if content_class not in allowed:
                 outgoing["content"] = _withheld_note("workbench_operation_result", content_class, None)
                 decisions.append(_Decision(index, role, content_class, "withheld"))
@@ -655,7 +698,7 @@ def guard_outgoing_messages(
                 json.dumps(packet, ensure_ascii=False), payload, protected, allowed)
             outgoing["content"] = (prose or "") + packet_text
             columns = tuple(sorted({*prose_columns, *columns}))
-        elif role == "system" and content_class == "model_result":
+        elif fit_section is not None:
             # Preserve the producer's prose, and redact the embedded JSON as
             # structured evidence just like an ordinary model-result tool.
             intro, text, tail, expected = fit_section
@@ -672,7 +715,13 @@ def guard_outgoing_messages(
                 intro + values + tail, None, columns_for_fit, allowed)
             columns = tuple(sorted({*prose_columns, *fit_columns}))
             if expected is list and not columns and not protocols:
-                workflow_steps = published  # Filtering kept the published body byte-for-byte.
+                workflow_steps = published  # Only admitted values from the published body.
+                scope_marker = _WORKFLOW_RESULTS_LINE + ", all read_with "
+                if scope_marker in intro:
+                    scope = _parse_json(intro.partition(scope_marker)[2].removesuffix(": "))
+                    if isinstance(scope, dict):
+                        workflow_steps = [dict(step, read_with=scope) if isinstance(step, dict)
+                                          and "read_with" not in step else step for step in published]
         else:
             outgoing["content"], columns, protocols = _filter(content, payload, protected, allowed)
         reasoning = message.get("reasoning_content")
@@ -725,11 +774,19 @@ def _expanded(value: Any) -> Any:
     return value
 
 
-def _withhold_evidence(value: Any, allowed: frozenset[str], withheld: set[str]) -> Any:
+def _withhold_evidence(value: Any, allowed: frozenset[str], withheld: set[str], redactor: _Redactor) -> Any:
     if isinstance(value, list):
-        return [_withhold_evidence(item, allowed, withheld) for item in value]
+        return [_withhold_evidence(item, allowed, withheld, redactor) for item in value]
     if not isinstance(value, Mapping):
         return value
+    if _grouped_summary(value):
+        required = {"aggregate", "schema", "metadata"}
+        if _individual_summary(value):
+            required.add("rows")
+        if not required.issubset(allowed):
+            redactor.redacted.update(redactor.protected.intersection(_grouped_columns(value)))
+            withheld.add("statistical-exploration.v1")
+            return {"egress_withheld": True}
     protocol = value.get("protocol_version")
     if isinstance(protocol, str) and "observations" in value:
         content_class = EVIDENCE_PROTOCOL_CLASSES.get(protocol, "unclassified")
@@ -752,7 +809,7 @@ def _withhold_evidence(value: Any, allowed: frozenset[str], withheld: set[str]) 
             kept["metrics"] = {}
             return kept
         return value
-    return {key: _withhold_evidence(item, allowed, withheld) for key, item in value.items()}
+    return {key: _withhold_evidence(item, allowed, withheld, redactor) for key, item in value.items()}
 
 
 def _filter(
@@ -766,12 +823,11 @@ def _filter(
             return redactor.term(content), tuple(sorted(redactor.redacted)), ()
         return content, (), ()
     withheld: set[str] = set()
-    filtered = _withhold_evidence(payload, allowed, withheld)
-    redacted: set[str] = set()
+    redactor = _Redactor(protected)
+    filtered = _withhold_evidence(payload, allowed, withheld, redactor)
     if protected:
-        redactor = _Redactor(protected)
         filtered = redactor.walk(filtered)
-        redacted = redactor.redacted
+    redacted = redactor.redacted
     if not withheld and not redacted:
         return content, (), ()
     return (
