@@ -23,7 +23,7 @@ def _dataset_list_spec():
                 input_schema=schema({**pair, "type": ["object", "string"], "maxLength": 300}))
 
 
-def _coefficient_spec(scope, max_terms):
+def _coefficient_spec(scope, *, max_terms, max_output_budget):
     def schema(min_terms):
         return {"type": "object", "required": ["run_ids", "terms"], "additionalProperties": False,
                 "properties": {
@@ -32,7 +32,7 @@ def _coefficient_spec(scope, max_terms):
                     "terms": {"type": "array", "minItems": min_terms, "maxItems": max_terms, "uniqueItems": True,
                               "items": {"type": "string", "minLength": 1, "maxLength": 300}}}}
     return dict(tool_id="inspect_project_model_coefficients", version="v1", side_effect="none",
-                scope_requirements=scope, max_output_budget=8192,
+                scope_requirements=scope, max_output_budget=max_output_budget,
                 description="Read named terms for one or multiple saved runs together, with source IDs, sample sizes, coefficients, intervals and model-bound IV diagnostics.",
                 model_schema=schema(1), input_schema=schema(0))
 
@@ -420,7 +420,8 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                 "Use this whenever the question is about statistical tests, effect "
                 "sizes, post-hoc comparisons or assumption checks for a completed run.",
         ),
-        "inspect_project_model_coefficients": _coefficient_spec(("project", "chain"), 4),
+        "inspect_project_model_coefficients": _coefficient_spec(
+            ("project", "chain"), max_terms=4, max_output_budget=8192),
         "inspect_time_series_summary": dict(
             tool_id="inspect_time_series_summary",
             version="v1",
@@ -500,7 +501,8 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
 def global_tool_specs() -> dict[str, dict[str, Any]]:
     """Static fields of each global tool, by tool id, in list order."""
     return {
-        "inspect_project_model_coefficients": _coefficient_spec(("project",), 16),
+        "inspect_project_model_coefficients": _coefficient_spec(
+            ("project",), max_terms=16, max_output_budget=8192),
         "inspect_project_dataset_schema": dict(
             tool_id="inspect_project_dataset_schema",
             version="v1",
