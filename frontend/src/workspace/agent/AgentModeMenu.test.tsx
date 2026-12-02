@@ -48,21 +48,30 @@ describe("AgentModeMenu", () => {
   });
 });
 
-test.each([
-  { locale: "en-US", name: /Auto within approved plan/, risks: ["raw data", "exports", "external", "high-risk"] },
-  { locale: "zh-CN", name: /按已批准计划自动执行/, risks: ["原始数据", "导出", "外发", "高风险"] },
-])("$locale menu explains individual confirmation before choosing Auto", ({ locale, name, risks }) => {
+test.each(["en-US", "zh-CN"])("%s renders English choices, shortcut hints and approval limits", (locale) => {
   const language = vi.spyOn(navigator, "language", "get").mockReturnValue(locale);
   try {
     const agent = controls("ask", "proposal_only");
-    render(<AgentModeMenu agent={agent} />);
-    fireEvent.click(screen.getByRole("button"));
-    const auto = screen.getByRole("radio", { name });
-    for (const risk of risks) expect(auto).toHaveTextContent(risk);
-    expect(auto).toHaveTextContent(locale === "en-US" ? "individual confirmation" : "逐次确认");
+    const view = render(<AgentModeMenu agent={agent} />);
+    const toggle = screen.getByRole("button", { name: "Mode: Review every step (Shift+Tab to switch)" });
+    expect(toggle).toHaveTextContent("Review");
+    fireEvent.click(toggle);
+    expect(screen.getByRole("radiogroup", { name: "Mode" })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /Review every step/ })).toBeChecked();
+    expect(screen.getByRole("radio", { name: /Run read-only analyses/ })).not.toBeChecked();
+    expect(screen.getByText("Shift+Tab in the message box switches modes.")).toBeInTheDocument();
+    const auto = screen.getByRole("radio", { name: /Auto within approved plan/ });
+    for (const risk of ["raw data", "exports", "external", "high-risk", "individual confirmation"]) {
+      expect(auto).toHaveTextContent(risk);
+    }
     expect(agent.setExecutionMode).not.toHaveBeenCalled();
     fireEvent.click(auto);
     expect(agent.setExecutionMode).toHaveBeenCalledWith("auto");
+    expect(agent.setExecutionPolicy).toHaveBeenCalledWith("auto_read_only");
+    view.rerender(<AgentModeMenu agent={controls("auto", "auto_read_only")} />);
+    expect(screen.getByRole("button", { name: /Mode: Auto within approved plan/ })).toHaveTextContent("Auto");
+    view.rerender(<AgentModeMenu agent={controls("ask", "auto_read_only")} />);
+    expect(screen.getByRole("button", { name: /Mode: Run read-only analyses/ })).toHaveTextContent("Read-only");
   } finally {
     language.mockRestore();
   }
