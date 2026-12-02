@@ -45,3 +45,53 @@ def test_terminal_receipt_precedes_nudge_and_eligibility(status, payload, expect
     from agent_eval.public_qr_turns import terminal_reason
     assert terminal_reason(
         {"status": status, "reply": "ANALYSIS COMPLETE\nFINAL ANSWER: 9.2"}, payload, []) == expect
+
+
+def test_exhausted_public_qr_does_not_wait_but_receipt_replay_remains_local(tmp_path, monkeypatch):
+    import asyncio
+    import time
+    from agent_eval.budget import TaskStop
+
+    journal = public_qr.QRJournal.create(tmp_path / "round", {}, source_kind="independent_mock")
+    with journal._change() as state:
+        state["last_send"] = time.time()
+        state["positions"][public_qr.NAME]["attempts"] = [{"phase": "settled"}] * 8
+
+    async def unexpected_sleep(_delay):
+        pytest.fail("exhausted position waited before refusing a new call")
+    monkeypatch.setattr(asyncio, "sleep", unexpected_sleep)
+    guard = object.__new__(public_qr.QRGuard)
+    guard.journal, guard.name, guard.remaining = journal, public_qr.NAME, 0
+    with pytest.raises(TaskStop):
+        asyncio.run(guard.wait_for_request_slot())
+    guard.remaining = 1
+    asyncio.run(guard.wait_for_request_slot())
+    with pytest.raises(TaskStop):
+        journal.admit(public_qr.NAME, b"{}", 8192)
+    assert len(journal.state["positions"][public_qr.NAME]["attempts"]) == 8
+
+
+def test_qr_monitor_registers_failure_once_and_restores_original_input(tmp_path):
+    from agent_eval.failure_cases import ToolMonitor, capture_tools, load_source
+    from agent_eval.recovery import canonical, sha
+    scope = {"plan": {"policy": {"source": "test"}}}
+    journal = public_qr.QRJournal.create(tmp_path / "test-round", scope, source_kind="independent_mock")
+    directory = journal.directory(public_qr.NAME)
+    project = directory / "project"
+    sessions = project / "workbench" / "agent-sessions"
+    sessions.mkdir(parents=True)
+    call = {"tool_call_id": "observed", "tool_id": "run_operation", "arguments": {"preconditions": {}}}
+    entries = [{"entry_type": "message", "payload": {"role": "assistant", "tool_calls": [call]}},
+               {"entry_type": "message", "payload": {"role": "tool", "name": "run_operation",
+                 "tool_call_id": "observed", "content": '{"ok":false,"error":"invalid_tool_arguments"}'}}]
+    (sessions / "agent_chain_test.jsonl").write_text("".join(json.dumps(e) + "\n" for e in entries))
+    record = {"project_root": str(project), "conversation": {"entries": entries}}
+    (directory / "record.json").write_text(json.dumps(record))
+    ToolMonitor(journal, public_qr.NAME, directory).poll()
+    capture_tools(journal, public_qr.NAME, record)
+    packet, = journal.state["failures"].values()
+    restored, source_project = load_source(journal, packet)
+    assert packet["state"]["expected"]["input_sha256"] == sha(canonical(call["arguments"]))
+    assert packet["state"]["policy_binding"] == sha(canonical(scope["plan"]["policy"]))
+    assert "inspect-qr-failure --public-qr" in packet["replay_command"]
+    assert source_project == project and restored["conversation"]["entries"] == entries

@@ -364,6 +364,8 @@ def storage(path):
 
 def publish(journal, plan):
     if PUBLIC_QR:
+        from agent_eval.failure_cases import ToolMonitor
+        ToolMonitor(journal, plan["position"], journal.directory(plan["position"])).poll()
         result = journal.summary()
         result.update(candidate=plan["git_head"], position=plan["position"], storage=storage(journal.root))
         pilot.dump(journal.root / "result.json", result)
@@ -409,7 +411,7 @@ def publish(journal, plan):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("start", "resume", "status", "replay", "diagnose", "probe-product", "prepare-qr",
+    parser.add_argument("command", choices=("start", "resume", "status", "replay", "diagnose", "probe-product", "prepare-qr", "inspect-qr-failure",
                                             "_own", "_worker", "_probe_server", "_probe_worker"))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--candidate")
@@ -425,8 +427,15 @@ def main():
     parser.add_argument("--cut", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     root = args.out.resolve()
-    if PUBLIC_QR and args.command not in {"prepare-qr","start","resume","_own","_worker","status","diagnose"}:
+    if PUBLIC_QR and args.command not in {"prepare-qr","inspect-qr-failure","start","resume","_own","_worker","status","diagnose"}:
         parser.error("this command is outside the registered public QR profile")
+    if args.command == "inspect-qr-failure":
+        if not PUBLIC_QR:
+            parser.error("select --public-qr for a read-only QR failure inspection")
+        from agent_eval.public_qr_failure import inspect_first
+        with offline():
+            print(json.dumps(inspect_first(root, args.failure), indent=2))
+        return 0
     if args.command == "prepare-qr":
         from agent_eval import public_qr as qr
         if not PUBLIC_QR:

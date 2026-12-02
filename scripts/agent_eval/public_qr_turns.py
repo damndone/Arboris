@@ -128,7 +128,9 @@ def run_position(journal, config, *, guard_type=qr.QRGuard):
     original = load(qr.SOURCE/"record.json")
     project = d/"project"
     checkpoint = d/"ask.json"
+    from agent_eval.failure_cases import ToolMonitor, capture_tools
     guard = guard_type(journal, config)
+    guard.tool_monitor = ToolMonitor(journal, qr.NAME, d)
     policy = Policy(mode="ask", language="en")
     with TestClient(app, base_url="http://127.0.0.1") as client:
         if not checkpoint.exists():
@@ -211,6 +213,7 @@ def run_position(journal, config, *, guard_type=qr.QRGuard):
     record.update(status=status, conversation=con, project_root=str(
         project), seed_run_id=s["seed"], elapsed_s=con["wall_s"])
     save(d/"record.json", record)
+    capture_tools(journal, qr.NAME, record)
     score = qr.grade(d)
     save(d/"score.json", score)
     journal.terminal(qr.NAME, status, scored=delivered and type(score.get("correct")) is bool)

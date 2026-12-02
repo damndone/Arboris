@@ -65,9 +65,12 @@ def register(journal, name, index, event, source, when):
     with journal._change() as state:
         if code in state["failures"]:
             return
+        policy_binding = state["scope"].get("permissions_sha256")
+        if journal.schema == "public-qr-single-ask/v1" and "plan" in state["scope"]:
+            policy_binding = sha(canonical(state["scope"]["plan"]["policy"]))
         checkpoint = {"position": name, "index": index, "expected": event, "source": source,
                       "scope_sha256": state["scope_sha256"], "input_source": "registered_product_transcript",
-                      "policy_binding": state["scope"].get("permissions_sha256")}
+                      "policy_binding": policy_binding}
         state["failures"][code] = {"id": code, "state": checkpoint, "state_digest": sha(canonical(checkpoint)),
                                   "replay_command": command(journal, code, journal.root / "replays" / code / "manual-replay"),
                                   "original_failure": {"tool_result": index + 1, "tool": event["tool"], "observed": event["class"]},
@@ -141,9 +144,12 @@ def load_source(journal, packet):
         record = json.loads(path.read_bytes())
         return record, Path(record["project_root"]).resolve()
     generation = source["generation"]
-    if not generation.startswith("generation-") or not generation.removeprefix("generation-").isdigit():
+    if journal.schema == "public-qr-single-ask/v1" and generation == directory.name:
+        project = directory / "project"
+    elif generation.startswith("generation-") and generation.removeprefix("generation-").isdigit():
+        project = directory / generation / "project"
+    else:
         raise ValueError("invalid product generation")
-    project = directory / generation / "project"
     paths = list((project / "workbench/agent-sessions").glob("agent_chain_*.jsonl"))
     if len(paths) != 1:
         raise ValueError("ambiguous recorded chain session")
@@ -156,6 +162,9 @@ def load_source(journal, packet):
 
 def command(journal, failure, output):
     from agent_eval_v192_sentinel import ROOT
+    if journal.schema == "public-qr-single-ask/v1":
+        return shlex.join([".venv/bin/python", CLI, "inspect-qr-failure", "--public-qr", "--out",
+                           str(journal.root), "--failure", failure])
     if journal.root.is_relative_to(ROOT / "local") and output.is_relative_to(ROOT / "local"):
         return shlex.join([".venv/bin/python", CLI, "replay", "--out", str(journal.root.relative_to(ROOT)),
                            "--failure", failure, "--evidence-out", str(output.relative_to(ROOT))])

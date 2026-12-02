@@ -145,6 +145,10 @@ class RecoveryJournal:
         if state["positions"][name]["terminal"]:
             raise TaskStop("position already terminal")
 
+    def require_capacity(self, state, name):
+        if len(state["positions"][name]["attempts"]) >= self.position_limits[name]:
+            raise TaskStop("per-position admission cap reached")
+
     def admit(self, name, body, limit):
         if shutil.disk_usage(self.root).free < FLOOR:
             self.block("storage_floor", name)
@@ -154,8 +158,7 @@ class RecoveryJournal:
             attempts = state["positions"][name]["attempts"]
             if any(a["phase"] in ("admitted", "sent", "receipt") for a in attempts):
                 raise BudgetStop("unreconciled active reservation")
-            if len(attempts) >= self.position_limits[name]:
-                raise TaskStop("per-position admission cap reached")
+            self.require_capacity(state, name)
             key = uuid4().hex
             attempts.append({"key": key, "body_sha256": sha(body), "request_json_sha256": sha(canonical(json.loads(body))),
                              "max_tokens": limit,

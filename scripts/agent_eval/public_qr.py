@@ -51,6 +51,7 @@ class QRGuard(RecoveryGuard):
         if self.remaining:
             return
         state = self.journal.state
+        self.journal.require_capacity(state, self.name)
         due = max(state["last_send"] + self.journal.minimum_interval, state["not_before"])
         while (delay := due - time.time()) > 0:
             if abort_event and abort_event.is_set():
