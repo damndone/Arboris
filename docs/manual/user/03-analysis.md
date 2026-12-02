@@ -79,6 +79,13 @@ indicator (1 after the intervention, 0 before). Check the sample size and
 mean outcome for each of the four combinations. Each needs observations with
 a measured outcome.
 
+In **Statistical exploration**, select **Summarize** for the outcome, group by
+the treatment indicator and filter to the pre-intervention period. Repeat for
+the post-intervention period. The two summaries give the nonmissing count
+and mean in each cell. In **Ask**, you can request both summaries and the
+interaction model in one proposal. Check that all four steps appear on the
+card before confirming.
+
 On the dataset node, open **New variable**, choose **interaction** and use the
 two indicators as inputs. Name their product, select **Preview transform**,
 then **Confirm transform**. On the new data node, open **Fit a model**.
