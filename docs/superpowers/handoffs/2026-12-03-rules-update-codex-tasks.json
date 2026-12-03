@@ -1,0 +1,107 @@
+{
+ "handoff_id": "2026-12-03-rules-update-codex",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "readme": "docs/superpowers/handoffs/2026-12-03-rules-update-codex-handoff.md",
+ "integration_branch": "workbench-v1.9.2",
+ "lane_branch_pattern": "v192/<lane>",
+ "max_concurrent_lanes": 1,
+ "forbidden_paths": [
+  "AGENTS.md",
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/storage_guard.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "R1",
+   "priority": "P0",
+   "lane": "R",
+   "title": "workbench-v1.9.2 follows main's AGENTS.md",
+   "objective_items": [
+    "C"
+   ],
+   "depends_on": [],
+   "allowed_paths": [],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "rules-sync",
+     "suggested_command": "python3 scripts/rules_sync.py",
+     "must_match": "^RULES_SYNC ok",
+     "must_not_match": "^FAIL "
+    }
+   ]
+  },
+  {
+   "id": "R2",
+   "priority": "P0",
+   "lane": "R",
+   "title": "No new comments on workbench-v1.9.2",
+   "objective_items": [
+    "C"
+   ],
+   "depends_on": [
+    "R1"
+   ],
+   "allowed_paths": [
+    "backend/*",
+    "frontend/src/*",
+    "native/*",
+    "scripts/*",
+    "tests/*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "lint-rules",
+     "suggested_command": "python3 scripts/lint_rules.py",
+     "must_match": "^\\d+ rules, 0 violations",
+     "must_not_match": "\\[no-comments\\]"
+    }
+   ]
+  },
+  {
+   "id": "R3",
+   "priority": "P1",
+   "lane": "R",
+   "title": "v1.9.2 performance acceptance uses v1.9.1 as baseline",
+   "objective_items": [
+    "C"
+   ],
+   "depends_on": [
+    "R1"
+   ],
+   "allowed_paths": [
+    "scripts/perf_*.py",
+    "tests/test_perf_*.py"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "perf-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest tests/test_perf_evidence.py tests/test_perf_ab_gate.py -q -p no:cacheprovider",
+     "must_match": "^\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "command",
+     "run": "sh -c 'grep -n \"v1.9.1\\|baseline\" .agent/devlines/v1-9-2/events.jsonl | tail -3'",
+     "why": "a STATE_CHANGE event records the 2026-12-03 baseline decision"
+    }
+   ]
+  }
+ ],
+ "progress": {}
+}
