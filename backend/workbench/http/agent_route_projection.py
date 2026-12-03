@@ -24,7 +24,7 @@ def _seconds_between(start: Any, end: str) -> float | None:
 
 #: The only entry types whose payloads the transcript reads; checkpoints and receipts
 #: (most of a long log) are not parsed for it.
-_TRANSCRIPT_PAYLOAD_TYPES = frozenset({"tool_intent", "compaction", "custom_message", "message"})
+_TRANSCRIPT_PAYLOAD_TYPES = frozenset({"tool_intent", "compaction", "custom_message", "message", "chart_appearance"})
 _CUSTOM_MESSAGE = frozenset({"custom_message"})
 
 
@@ -38,10 +38,15 @@ def _messages(repository: JsonlSessionRepository, session_id: str) -> list[dict[
         links = projector.entry_links(session_id, [entry for entry in branch if entry.entry_type == "message"])
     except (KeyError, ValueError):
         links = {}
+    shown_charts = {}
+    appearances = {}
     calls: dict[str, Any] = {}  # tool_call_id -> the call, for describing its result
     started: dict[str, Any] = {}  # tool_call_id -> when the tool began
     last_candidate = None
     for entry in branch:
+        if entry.entry_type == "chart_appearance":
+            appearances[(entry.session_id, entry.payload.get("chart_id"))] = entry
+            continue
         if entry.entry_type == "custom_message" and entry.payload.get("message_type") == "completion_recovery":
             # A completion recovery withdraws this exact draft in the live event stream.
             # Preserve that disposition when the person reopens even an interrupted turn.
@@ -99,6 +104,8 @@ def _messages(repository: JsonlSessionRepository, session_id: str) -> list[dict[
             if isinstance(call, dict):
                 calls[str(call.get("tool_call_id"))] = call
         if role == "tool":
+            if message["name"] == "show_chart":
+                shown_charts[(entry.session_id, entry.entry_id)] = message
             call_id = str(entry.payload.get("tool_call_id"))
             message["activity"] = {
                 "target": describe_tool_call(str(entry.payload.get("name")), (calls.get(call_id) or {}).get("arguments")),
@@ -118,6 +125,11 @@ def _messages(repository: JsonlSessionRepository, session_id: str) -> list[dict[
         if role == "assistant" and message["stop_reason"] == "stop":
             last_candidate = (entry.session_id, entry.payload.get("command_id"), entry.entry_id, message)
         result.append(message)
+    if appearances:
+        from ..agent.chart_appearance import project_appearance
+        for key, revision in appearances.items():
+            if key in shown_charts:
+                project_appearance(shown_charts[key], revision)
     return result
 
 

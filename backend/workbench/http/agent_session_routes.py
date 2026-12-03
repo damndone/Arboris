@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any, Literal
 from uuid import uuid4
 from fastapi import Query, Response
+from ..agent.chart_appearance import AppearanceRequest, ChartRevision, revise
 from ..agent.audit_export import build_agent_audit, render_agent_audit_html, render_agent_audit_markdown
 from ..agent.compaction import CompactionError, CompactionPolicy, compact as compact_session, estimate_messages_tokens
 from ..agent.context import ContextBuilder
@@ -19,7 +20,7 @@ from .responses.agent import AgentActivity, AgentAuditExport, AgentCapabilities,
 from .agent_route_context import (_authoritative_active_head, _canonicalize_chain_context_packet, _context_active_head, _context_serialized, _ensure_chain_scope, _ensure_current_global_protocol, _get_session, _project_root, _stores)
 from .agent_route_projection import (_public_proposals, _public_session)
 from .agent_route_requests import (AgentChapterRequest, AgentCompactRequest, AgentEntryRequest, AgentSessionCreateRequest)
-from .agent_route_runtime import (_agent_llm_config, _agent_llm_configured, _agent_model_adapter, _release_turn, _reserve_turn)
+from .agent_route_runtime import (_agent_llm_config, _agent_llm_configured, _agent_model_adapter, _release_turn, _require_active_session, _reserve_turn)
 
 from fastapi import APIRouter
 from .typed_routes import TypedAPIRoute
@@ -31,6 +32,14 @@ FOCUS_HINTS = {
     "report": " read_reports shows this run's report and its versions; save_report_version saves a new one.",
     "plan": " inspect_notebook_state shows the options being compared.",
 }
+
+@router.patch("/agent/sessions/{session_id}/charts/{entry_id}/appearance")
+def revise_chart_appearance(session_id: str, entry_id: str, project_root: str, body: AppearanceRequest) -> ChartRevision:
+    repository, _, metadata = _get_session(_project_root(project_root), session_id)
+    _require_active_session(repository, session_id)
+    _refuse_while_running(metadata, "edit this chart")
+    return revise(repository, session_id, metadata["leaf_entry_id"], entry_id, body)
+
 
 @router.post("/agent/sessions")
 def create_agent_session(

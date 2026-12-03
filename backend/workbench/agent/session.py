@@ -421,7 +421,7 @@ class JsonlSessionRepository:
         self._sync_directory(self.sessions_dir)
 
     def append_once(self, session_id: str, entry_type: str, payload: dict[str, Any], *,
-                    key: str, stage: str) -> SessionTreeEntry:
+                    key: str, stage: str, expected_leaf: str | None = None) -> SessionTreeEntry:
         """Append one exact JSON message per session/key/stage, or return it.
 
         A compact write-ahead intent fixes identity and parent before the log
@@ -451,6 +451,8 @@ class JsonlSessionRepository:
                     raise SessionAppendConflict("append-once key is on an off-branch historical entry")
                 return existing
             metadata = self.get_metadata(session_id)
+            if expected_leaf is not None and metadata.get("leaf_entry_id") != expected_leaf:
+                raise SessionAppendConflict("session branch changed before append")
             parent = self._parent_ref(metadata, session_id)
             intent = {"schema_version": "agent.session_append_intent.v1", "session_id": session_id,
                       "entry_id": identity_value(owner="agent.session.append_once", slot="entry_id",
