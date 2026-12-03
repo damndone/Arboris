@@ -12,6 +12,7 @@ import ast
 import hashlib
 import json
 import math
+import re
 import subprocess
 import sys
 from collections import Counter
@@ -627,7 +628,28 @@ def compaction_guards_precede_mutation(root: Path) -> Iterator[Violation]:
                             f"review the verified mutation boundary for {owner}")
 
 
+def agent_code_ignores_evaluation_positions(root: Path) -> Iterator[Violation]:
+    """A named benchmark position belongs in evaluation evidence, never a live decision."""
+    position = re.compile(r"\b(?:qrdata[.:-]\d+|[a-z][\w-]*\.(?:goal|open|specific)\.r\d+)\b", re.I)
+    for package in ("agent", "analysis_loop", "orchestrator"):
+        for path in (root / "backend/workbench" / package).rglob("*.py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            docstrings = {
+                node.body[0].value for node in ast.walk(tree)
+                if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.body and isinstance(node.body[0], ast.Expr)
+            }
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.Constant) and node not in docstrings
+                        and isinstance(node.value, str) and position.search(node.value)):
+                    yield Violation("agent-evaluation-position", _relative(path, root), node.lineno,
+                                    "Use the scientific task and available evidence; keep benchmark IDs in evaluation code.")
+
+
 RULES: tuple[Rule, ...] = (
+    Rule("agent-evaluation-position",
+         "2026-12-02: fixes after same-position replays must also apply to unseen scientific tasks",
+         agent_code_ignores_evaluation_positions),
     Rule("compaction-write-ahead", "2026-11-22 disk recovery: evidence was replaced before journalling",
          compaction_guards_precede_mutation),
     Rule("v192-loop-evidence", "v1.9.2 user-approved recovery, replay, latency, measurement and coordination objectives",

@@ -383,6 +383,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/agent/sessions/{session_id}/charts/{entry_id}/appearance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Revise Chart Appearance */
+        patch: operations["revise_chart_appearance_agent_sessions__session_id__charts__entry_id__appearance_patch"];
+        trace?: never;
+    };
     "/agent/sessions/{session_id}/compact": {
         parameters: {
             query?: never;
@@ -4249,6 +4266,14 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** AppearanceRequest */
+        AppearanceRequest: {
+            appearance?: components["schemas"]["ChartAppearance"] | null;
+            /** Expected Revision */
+            expected_revision: string;
+            /** Instruction */
+            instruction?: string | null;
+        };
         /** ApplicabilityPredicate */
         ApplicabilityPredicate: {
             /** Operator */
@@ -5003,6 +5028,27 @@ export interface components {
             artifact: string;
             /** Node Hash */
             node_hash: string;
+        };
+        /** ChartAppearance */
+        ChartAppearance: {
+            /**
+             * Palette
+             * @enum {string}
+             */
+            palette?: "default" | "colorblind" | "monochrome";
+            /**
+             * Size
+             * @enum {string}
+             */
+            size?: "compact" | "standard" | "large";
+        };
+        /** ChartRevision */
+        ChartRevision: {
+            appearance: components["schemas"]["ChartAppearance"];
+            /** Chart Id */
+            chart_id: string;
+            /** Chart Revision */
+            chart_revision: string;
         };
         /** ChatReply */
         ChatReply: {
@@ -12292,6 +12338,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentSession"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revise_chart_appearance_agent_sessions__session_id__charts__entry_id__appearance_patch: {
+        parameters: {
+            query: {
+                project_root: string;
+            };
+            header?: never;
+            path: {
+                entry_id: string;
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AppearanceRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChartRevision"];
                 };
             };
             /** @description Validation Error */

@@ -327,3 +327,14 @@ def test_verified_paired_accuracy_uses_the_graded_result_of_each_arm():
     assert errors(paired_correct=[*outcomes[:-1], [None, False]])
     assert errors(paired_correct=[[True, False]] * 5, accuracy_delta=0)
     assert errors(paired_correct=outcomes, accuracy_delta=0)
+
+
+def test_agent_decisions_cannot_dispatch_on_a_benchmark_position(tmp_path):
+    path = tmp_path / "backend/workbench/agent/select_method.py"
+    path.parent.mkdir(parents=True)
+    path.write_text('"""The original replay was QRData.368."""\n'
+                    'def method(study):\n'
+                    '    if study.position == "qrdata.368.r1": return "ols"\n'
+                    '    return study.registered_design\n')
+    violations = list(lint_rules.agent_code_ignores_evaluation_positions(tmp_path))
+    assert [(v.path, v.line) for v in violations] == [("backend/workbench/agent/select_method.py", 3)]
