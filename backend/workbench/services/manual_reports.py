@@ -32,6 +32,10 @@ from .manual_report_text import agent_sample_size_error, format_fact_value, mode
 from ..report_contract import validate_report_packet, validate_report_response
 from ..report_input_recipe import emit_input_recipe
 from ..report_research import probability_change_display_facts, research_draft
+from ..report_quality import validate_report_response_quality
+from ..report_source_editor import (
+    annotate_value_markers, compile_report_source, initial_report_source, list_source_revisions, save_source_revision,
+)
 from ..report_export import export_report
 from ..egress import export_boundary
 from ..report_view_model import build_regression_table
@@ -534,7 +538,7 @@ def export_manual_report(run_root: Path, report_id: str, format: str) -> tuple[b
     if record["author"] == "agent":
         _validate_agent_sample_sizes(run_root, payload, by_id)
     # The text's own heading is the title when it starts with one.
-    body = render_values(record["text"], by_id)
+    body = annotate_value_markers(record["text"], by_id) if format == "tex" else render_values(record["text"], by_id)
     markdown = body if body.lstrip().startswith("# ") else f"# {record['title']}\n\n{body}"
     # The appendix lists the facts the text shows, with their exact stored
     # values and sources; the rest of the selected evidence is counted.
@@ -587,3 +591,116 @@ def export_manual_report(run_root: Path, report_id: str, format: str) -> tuple[b
         figures = [dict(figure, source_run_id=record["run_id"]) for figure in record["figures"]]
         return export_report(export_root, markdown=markdown, figures=figures, format=format, appendix=appendix,
                              evidence_index=evidence_index)
+
+
+class SourceEditionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    source: str = Field(min_length=1, max_length=2_000_000)
+    format: Literal["markdown", "tex", "html"]
+    fingerprint: str = Field(min_length=1, max_length=128)
+    request_id: str = Field(min_length=1, max_length=128)
+    parent_revision_id: str | None = Field(default=None, max_length=128)
+
+
+class TexPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    source: str = Field(min_length=1, max_length=2_000_000)
+    fingerprint: str = Field(min_length=1, max_length=128)
+
+
+def _source_document_record(run_root: Path, kind: str, report_id: str) -> dict:
+    if kind == "manual":
+        entries = _read_artifacts_index(run_root).get("artifacts", [])
+        return _read_report(run_root, report_id, export_entries=entries)["record"]
+    if kind != "ai" or not re.fullmatch(r"rpt_[A-Za-z0-9_-]{3,100}", report_id):
+        raise _error("REPORT_SOURCE_NOT_FOUND", "Unknown saved report.", 404)
+    relative = f"reports/ai_report_{report_id}.json"
+    if not (_reports_dir(run_root) / f"ai_report_{report_id}.json").is_file():
+        raise _error("REPORT_SOURCE_NOT_FOUND", "This report has no saved revision in the selected run.", 404)
+    payload = _json_object(_source_bytes(run_root, relative))
+    record = payload["record"]
+    if (payload.get("schema_version") != "workbench-ai-report/v1" or record.get("id") != report_id
+            or record.get("scope", {}).get("run_id") != run_root.name):
+        raise _error("REPORT_SOURCE_INVALID", "The saved report and selected run do not match.")
+    return record
+
+
+def _included_editor_facts(record: dict) -> tuple[list[dict], list[dict]]:
+    excluded_facts = set(record.get("excluded_fact_ids", []))
+    excluded_figures = set(record.get("excluded_figure_ids", []))
+    def visible(fact: dict) -> bool:
+        owners = set(fact.get("artifact_ids") or [])
+        for key in ("field", "node_key"):
+            value = fact.get(key, "")
+            if isinstance(value, str) and value.startswith("figure:"):
+                owners.add(value.split(":", 2)[1])
+        return fact["id"] not in excluded_facts and not owners.intersection(excluded_figures)
+    return ([fact for fact in record["facts"] if visible(fact)],
+            [figure for figure in record.get("figures", []) if figure["artifact_id"] not in excluded_figures])
+
+
+def _edition_assets(run_root: Path, kind: str, record: dict, format: str) -> bytes:
+    if kind == "manual":
+        return export_manual_report(run_root, record["id"], format)[0]
+    facts, figures = _included_editor_facts(record)
+    contract = validate_report_packet({
+        "fact_table": facts, "figures": figures, "excluded_fact_ids": record.get("excluded_fact_ids", []),
+        "report_standard": record.get("report_standard"), "required_capabilities": record.get("required_capabilities", []),
+        "capability_manifest": record.get("capability_manifest", []),
+    })
+    if not validate_report_response_quality(record["text"], contract).is_exportable:
+        raise _error("REPORT_EXPORT_NOT_ALLOWED", "Resolve the saved report's evidence issues before rendering a document.")
+    evidence = {"report_id": record["id"], "run_id": run_root.name,
+                "facts": {str(index): fact for index, fact in enumerate(facts, 1)}}
+    markdown = record["text"]
+    settings = analysis_disclosure.read_settings(run_root.parent.parent)
+    if settings["include_in_exports"]:
+        markdown += "\n\n" + analysis_disclosure.markdown(
+            analysis_disclosure.disclosure(run_root.parent.parent, run_root.name), detail=settings["detail"])
+    return export_report(run_root, markdown=markdown, figures=figures, format=format, evidence_index=evidence)[0]
+
+
+def _edition_fingerprint(record: dict) -> str:
+    return record.get("source_fingerprint") or record["fact_snapshot_hash"]
+
+
+def _match_edition(run_root: Path, kind: str, report_id: str, fingerprint: str) -> dict:
+    record = _source_document_record(run_root, kind, report_id)
+    if _edition_fingerprint(record) != fingerprint:
+        raise _error("REPORT_SOURCE_CONFLICT", "The saved evidence changed. Open this report again.", 409)
+    return record
+
+
+def open_source_document(run_root: Path, kind: str, report_id: str, format: str) -> dict:
+    record = _source_document_record(run_root, kind, report_id)
+    revision = next((r for r in list_source_revisions(run_root, kind, report_id) if r["format"] == format), None)
+    fingerprint = _edition_fingerprint(record)
+    if revision and revision["source_fingerprint"] != fingerprint:
+        raise _error("REPORT_SOURCE_CONFLICT", "This source edition refers to a different evidence snapshot.", 409)
+    if revision:
+        source = revision["source"]
+    elif format == "tex":
+        source = initial_report_source(_edition_assets(run_root, kind, record, "tex"))
+    elif format == "html":
+        source = _edition_assets(run_root, kind, record, "html").decode("utf-8")
+    else:
+        source = record["text"]
+    facts, _ = _included_editor_facts(record)
+    return {"source": source, "fingerprint": fingerprint, "revision": _edition_info(revision) if revision else None,
+            "facts": [{"id": f["id"], "field": f.get("field", ""), "label": f.get("label") or f["id"],
+                       "value": f.get("value"), "metadata": {k: v for k, v in f.items() if k != "value"}} for f in facts]}
+
+
+def _edition_info(revision: dict) -> dict:
+    return {key: revision[key] for key in ("revision_id", "revision_number", "created_at")}
+
+
+def save_source_document(run_root: Path, kind: str, report_id: str, request: SourceEditionRequest) -> dict:
+    _match_edition(run_root, kind, report_id, request.fingerprint)
+    return _edition_info(save_source_revision(run_root, kind, report_id, request.format, request.source,
+                                              request.parent_revision_id, request.request_id, request.fingerprint))
+
+
+def preview_source_pdf(run_root: Path, kind: str, report_id: str, request: TexPreviewRequest) -> bytes:
+    record = _match_edition(run_root, kind, report_id, request.fingerprint)
+    return compile_report_source(request.source, _edition_assets(run_root, kind, record, "tex"))

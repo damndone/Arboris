@@ -2675,6 +2675,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/runs/{run_id}/report-sources/{kind}/{report_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Report Source */
+        get: operations["read_report_source_runs__run_id__report_sources__kind___report_id__get"];
+        put?: never;
+        /** Save Report Source */
+        post: operations["save_report_source_runs__run_id__report_sources__kind___report_id__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/runs/{run_id}/report-sources/{kind}/{report_id}/pdf/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Report Source */
+        post: operations["preview_report_source_runs__run_id__report_sources__kind___report_id__pdf_export_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/runs/{run_id}/report/export": {
         parameters: {
             query?: never;
@@ -10348,6 +10383,21 @@ export interface components {
             /** Target Covariance */
             target_covariance: string;
         };
+        /** ReportEditorFact */
+        ReportEditorFact: {
+            /** Field */
+            field: string;
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Metadata */
+            metadata: {
+                [key: string]: unknown;
+            };
+            /** Value */
+            value: unknown;
+        };
         /** ReportExportFigure */
         ReportExportFigure: {
             /** Artifact Id */
@@ -11048,6 +11098,41 @@ export interface components {
             /** Target Refs */
             target_refs?: string[];
         };
+        /** SourceDocument */
+        SourceDocument: {
+            /** Facts */
+            facts: components["schemas"]["ReportEditorFact"][];
+            /** Fingerprint */
+            fingerprint: string;
+            revision: components["schemas"]["SourceEditionInfo"] | null;
+            /** Source */
+            source: string;
+        };
+        /** SourceEditionInfo */
+        SourceEditionInfo: {
+            /** Created At */
+            created_at: string;
+            /** Revision Id */
+            revision_id: string;
+            /** Revision Number */
+            revision_number: number;
+        };
+        /** SourceEditionRequest */
+        SourceEditionRequest: {
+            /** Fingerprint */
+            fingerprint: string;
+            /**
+             * Format
+             * @enum {string}
+             */
+            format: "markdown" | "tex" | "html";
+            /** Parent Revision Id */
+            parent_revision_id?: string | null;
+            /** Request Id */
+            request_id: string;
+            /** Source */
+            source: string;
+        };
         /** SourceSummaryRef */
         SourceSummaryRef: {
             /** Project Pseudonym */
@@ -11238,6 +11323,13 @@ export interface components {
             };
             /** Status */
             status: string;
+        };
+        /** TexPreviewRequest */
+        TexPreviewRequest: {
+            /** Fingerprint */
+            fingerprint: string;
+            /** Source */
+            source: string;
         };
         /**
          * TransformPreflight
@@ -16911,6 +17003,120 @@ export interface operations {
                 };
                 content: {
                     "text/html": string;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_report_source_runs__run_id__report_sources__kind___report_id__get: {
+        parameters: {
+            query: {
+                format: "markdown" | "html" | "tex";
+                project_root: string;
+            };
+            header?: never;
+            path: {
+                kind: "manual" | "ai";
+                report_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceDocument"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_report_source_runs__run_id__report_sources__kind___report_id__post: {
+        parameters: {
+            query: {
+                project_root: string;
+            };
+            header?: never;
+            path: {
+                kind: "manual" | "ai";
+                report_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SourceEditionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceEditionInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_report_source_runs__run_id__report_sources__kind___report_id__pdf_export_post: {
+        parameters: {
+            query: {
+                project_root: string;
+            };
+            header?: never;
+            path: {
+                kind: "manual" | "ai";
+                report_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TexPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
                 };
             };
             /** @description Validation Error */
