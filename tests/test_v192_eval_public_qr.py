@@ -37,6 +37,7 @@ def test_requires_position_specific_approval(tmp_path):
     ("idle", {"early_probability_question": {"needs": "units"}}, "needs_user_input"),
     ("idle", {"completion_check": {"probability_change_clarification": {"missing": "coding"}}}, "needs_user_input"),
     ("awaiting_user_input", {}, "needs_user_input"),
+    ("blocked", {}, "needs_user_input"),
     ("transport_error", {}, "transport_error"),
     ("idle", {"completion_check": {"status": "partial", "missing": ["source"]}}, "incomplete_delivery"),
     ("idle", {"completion_check": {"status": "requirements_met", "missing": []}}, "completion_marker"),

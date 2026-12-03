@@ -101,7 +101,7 @@ def terminal_reason(turn, assistant, pending):
     completion = assistant.get("analysis_completion") or {}
     if status in {"failed", "transport_error", "cancelled", "aborted"} or turn.get("error"):
         return "transport_error"
-    if (status in {"needs_input", "awaiting_user_input", "awaiting_plan_approval"}
+    if (status in {"blocked", "needs_input", "awaiting_user_input", "awaiting_plan_approval"}
             or assistant.get("early_probability_question") or check.get("probability_change_clarification")):
         return "needs_user_input"
     reply = turn.get("reply") or ""
