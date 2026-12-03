@@ -316,6 +316,11 @@ class FinishMixin:
                         if isinstance(proposal, Mapping):
                             self._ready_proposal = proposal
                     confirmation_ready = confirmation_ready or self._is_confirmation_ready(result)
+                if any(call.get("tool_id") == "delegate_plan_step" for call in calls):
+                    from ..delegation import CHILD_CALLS, charge_key
+                    spent = self.repository.count_on_branch(self.session_id, entry_type="delegated_allowance",
+                                                            key=charge_key(command_id, self._steps_used))
+                    self._steps_used += CHILD_CALLS * spent
                 if recovery_stopped:
                     return self._persist_terminal_error("analysis_recovery_limit")
                 self.events.emit(

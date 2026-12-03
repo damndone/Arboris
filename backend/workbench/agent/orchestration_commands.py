@@ -6,6 +6,13 @@ from uuid import uuid4
 from .orchestration_command import (AgentCommand)
 
 class OrchestrationCommands:
+    def register_research_child(self, chain_id, agent):
+        """Attach the assignment's restricted reader without adding ordinary chain tools."""
+        metadata = self.repository.get_metadata(agent.session_id)
+        if metadata.get("role") != "chain" or metadata.get("chain_id") != chain_id or chain_id in self._chains:
+            raise ValueError("research child must own its assigned chain")
+        self._chains[chain_id] = (agent.session_id, agent)
+
     def dispatch_to_chain(
         self,
         chain_id: str,

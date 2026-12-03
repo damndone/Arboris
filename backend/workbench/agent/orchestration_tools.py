@@ -826,6 +826,10 @@ class OrchestrationTools:
             return result
 
         from .export_operations import proposal_tool
+        from .delegation import delegation_tool
+        plan = self._current_plan(session_id)
+        if plan is not None and plan.approved_version is not None and plan.status in {"approved", "completed"}:
+            context_tools = (*context_tools, delegation_tool(self, session_id, _agent, run_operation))
         return build_chain_tool_registry(
             context_tools=(proposal_tool(tool, run_operation, lambda: self._resolve_chain_head(chain_id, None))
                            for tool in context_tools),

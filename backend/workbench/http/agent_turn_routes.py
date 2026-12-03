@@ -227,6 +227,10 @@ async def _run_reserved_agent_turn(
     from ..agent.turn_journal import TurnJournal
     from ..agent.turn_store import TurnStore, TurnStoreError
 
+    if (session_id.startswith("research_child_") and metadata.get("role") == "chain"
+            and metadata.get("chain_id") == session_id.replace("research_child_", "research_", 1)):
+        raise WorkbenchAPIError(status_code=409, code="AGENT_CHILD_OWNED_BY_PLAN",
+                                message="Resume this research assignment from its parent plan step.")
     permission_rules = _project_permission_rules(root)
     if resume_turn_id is None:
         if any(record.session_id == session_id for record in TurnStore(root).list_active()):
