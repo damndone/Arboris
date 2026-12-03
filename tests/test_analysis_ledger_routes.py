@@ -14,6 +14,11 @@ LIFECYCLE = "recorded at the operation-lifecycle exit (orchestrator), whoever co
 NO_ANALYSIS = "runs no analysis and changes no data"
 
 EXEMPT: dict[tuple[str, str], str] = {
+    ("PATCH", "/agent/sessions/{session_id}/charts/{entry_id}/appearance"): "records a palette or size revision of one existing chart",
+    ("POST", "/runs/{run_id}/report-sources/{kind}/{report_id}"): "saves an author's source edition of an existing report",
+    ("POST", "/runs/{run_id}/report-sources/{kind}/{report_id}/pdf/export"): "compiles the edited source for preview",
+    ("POST", "/runs/{run_id}/report-sources/{kind}/{report_id}/tex/export"): "packages edited source and its registered evidence",
+    ("POST", "/runs/{run_id}/report-sources/{kind}/{report_id}/citations"): "compares cited displays with a saved report snapshot",
     # Agent: proposals are records; execution is recorded by the lifecycle.
     ("POST", "/agent/sessions"): NO_ANALYSIS,
     ("POST", "/agent/attachments"): NO_ANALYSIS,
