@@ -73,7 +73,7 @@ def _run_gate(
     (worktree / "scripts").mkdir(parents=True)
     (worktree / "frontend").mkdir()
     shutil.copy2(GATE_SCRIPT, worktree / "scripts" / "gate.sh")
-    for helper_name in ("gate_metrics.py", "evidence_identity.py"):
+    for helper_name in ("gate_metrics.py", "evidence_identity.py", "storage_guard.py"):
         shutil.copy2(GATE_SCRIPT.with_name(helper_name), worktree / "scripts" / helper_name)
     helper = GATE_SCRIPT.with_name("gate_lock.py")
     if helper.exists():
@@ -480,8 +480,8 @@ def test_gate_preserves_stage_logs_machine_timings_and_pytest_slow_items(tmp_pat
     assert summary["schema_version"] == "workbench.gate-timing/v1"
     assert summary["status"] == "passed" and summary["exit_code"] == 0
     assert summary["mode"] == "full" and summary["duration_seconds"] >= 0
-    assert len(summary["stages"]) == 6
-    assert summary["stages"][-1]["label"] == "FRONTEND lint (eslint --max-warnings 0)"
+    assert len(summary["stages"]) == 7
+    assert summary["stages"][-1]["label"] == "LOCAL STORAGE (evidence budget and duplicates)"
     assert all(stage["exit_code"] == 0 and stage["duration_seconds"] >= 0 for stage in summary["stages"])
     assert all((directories[0] / stage["log"]).is_file() for stage in summary["stages"])
     assert all((directories[0] / stage["stderr_log"]).is_file() for stage in summary["stages"])
@@ -499,3 +499,10 @@ def test_gate_machine_timing_preserves_a_failed_stage(tmp_path):
     summary = json.loads((directory / "summary.json").read_text())
     assert summary["status"] == "failed" and summary["exit_code"] == 1
     assert any(stage["exit_code"] == 7 for stage in summary["stages"])
+
+
+def test_full_gate_runs_the_storage_guard() -> None:
+    source = GATE_SCRIPT.read_text()
+    assert 'python3 scripts/storage_guard.py --checkout "$PWD"' in source
+    stage = 'run_stage "LOCAL STORAGE (evidence budget and duplicates)" run_storage_guard'
+    assert source.index('if [ "$mode" = "quick" ]; then\n  run_quick') < source.index(stage) < source.index('>>> GATE FAILED')

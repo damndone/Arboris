@@ -299,6 +299,12 @@ run_dev_env_check() {
   "$PYTHON" scripts/check_dev_env.py
 }
 
+run_storage_guard() {
+  # local/ evidence budget, one representative per family, no packed inputs,
+  # no uncloned duplicates (scripts/storage_guard.py; rule of 2026-12-03).
+  python3 scripts/storage_guard.py --checkout "$PWD"
+}
+
 run_devline_control_verify() {
   resolve_pytest_python || return 1
   PYTHONPATH="backend${PYTHONPATH:+:$PYTHONPATH}" \
@@ -448,6 +454,7 @@ else
   run_stage "FRONTEND tests (vitest)" run_frontend_tests
   run_stage "FRONTEND typecheck (tsc --noEmit)" run_frontend_typecheck
   run_stage "FRONTEND lint (eslint --max-warnings 0)" run_frontend_lint
+  run_stage "LOCAL STORAGE (evidence budget and duplicates)" run_storage_guard
 fi
 
 if [ "$fail" -ne 0 ]; then
