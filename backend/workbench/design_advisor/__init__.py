@@ -85,7 +85,7 @@ def _design_families(design, columns, outcome, panel, basis, confirm):
             basis.update(zip(keys, names))
         else:
             confirm.append("Verify panel keys, outcome coding, treatment timing and eligibility of comparison units.")
-    if "iv_endog" in design or "iv_instruments" in design:
+    if design.get("requested_family") == "iv_2sls" or "iv_endog" in design or "iv_instruments" in design:
         designs += 1
         endog, instruments = design.get("iv_endog"), design.get("iv_instruments")
         if (linear_response and isinstance(endog, (list, tuple)) and isinstance(instruments, (list, tuple))
