@@ -11,7 +11,8 @@ import { AgentComposer } from "./AgentComposer";
 import { agentTurnActive } from "./AgentRunControls";
 import type { AgentMessage, AgentNavigationRef } from "./agentTypes";
 import { AgentRowsTable, shownRows } from "./AgentRowsTable";
-import { AgentChart, shownChart } from "./AgentChart";
+import { EditableAgentChart } from "./EditableAgentChart";
+import { chartReceipt } from "./AgentChart";
 import { AgentTargetRecovery } from "./AgentTargetRecovery";
 import { renderMarkdown } from "../../report/markdown";
 import "./agent.css";
@@ -542,8 +543,8 @@ export function AgentPanel({
                 key={chapter.entry_id}
                 type="button"
                 title={`Pinned ${messageTime(chapter.at)}`}
-                onClick={() => transcriptRef.current
-                  ?.querySelector(`[data-entry-id="${CSS.escape(chapter.entry_id)}"]`)
+                onClick={() => (transcriptRef.current?.querySelector(`[data-chart-entry="${CSS.escape(chapter.entry_id)}"]`) ?? transcriptRef.current
+                  ?.querySelector(`[data-entry-id="${CSS.escape(chapter.entry_id)}"]`))
                   ?.scrollIntoView({ behavior: "smooth", block: "start" })}
               >
                 {chapter.title}
@@ -581,8 +582,10 @@ export function AgentPanel({
                 return shown ? <AgentRowsTable key={`rows-${message.entry_id}`} shown={shown} /> : null;
               })}
               {turn.steps.map((message) => {
-                const chart = shownChart(message);
-                return chart ? <AgentChart key={`chart-${message.entry_id}`} chart={chart} /> : null;
+                const receipt = chartReceipt(message);
+                return receipt ? <EditableAgentChart key={JSON.stringify([projectRoot, agent.sessionId, message.entry_id, receipt.revision])}
+                  {...receipt} projectRoot={projectRoot} sessionId={agent.sessionId ?? null} entryId={message.entry_id}
+                  disabled={turnActive} pinned={pinned.has(message.entry_id)} onPin={agent.pinChapter} onUnpin={agent.unpinChapter} /> : null;
               })}
               {turn.steps.filter((message) => message.role === "tool").map((message) => (
                 <AgentTargetRecovery key={`target-recovery-${message.entry_id}`} content={message.content}
