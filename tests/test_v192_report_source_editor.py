@@ -77,3 +77,67 @@ def test_bundle_is_discovered_from_linked_worktree_common_directory(tmp_path):
     (worktree / ".git").write_text(f"gitdir: {admin}\n")
     (admin / "commondir").write_text("../..\n")
     assert _repository_bundle(worktree) == shared.parent / "local/toolchains/tectonic-v33/bundle"
+
+
+def test_svg_preview_uses_verified_graphic_derivative_and_keeps_original(tmp_path, monkeypatch):
+    from workbench import report_tex_preview as preview
+    root = tmp_path / "bundle"
+    root.mkdir()
+    (root / "SHA256SUM").write_text("1" * 64)
+    (root / "latex.fmt").write_bytes(b"format")
+    monkeypatch.setenv("WORKBENCH_TEX_BUNDLE", str(root))
+    monkeypatch.setattr(preview, "_binary", lambda *_: tmp_path / "tectonic")
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="2" height="1"><path d="M0 0L2 1"/></svg>'
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as package:
+        package.writestr("figures/plot.svg", svg)
+        package.writestr("report.tex", "source")
+    calls = []
+    def convert(data):
+        calls.append(data)
+        return b"%PDF-figure"
+    def inspect(compiler, args, job, roots, *, label):
+        assert (job / "figures/plot.svg").read_bytes() == svg
+        assert (job / "figures/plot.svg.pdf").read_bytes() == b"%PDF-figure"
+        assert (job / "source.tex").read_bytes() == br"\includegraphics{figures/plot.svg}"
+        assert b"DeclareGraphicsRule" in (job / "report.tex").read_bytes()
+        (job / "report.pdf").write_bytes(b"%PDF-preview")
+    monkeypatch.setattr(preview, "render_registered_svg", convert)
+    monkeypatch.setattr(preview, "_run", inspect)
+    assert preview.compile_tex(br"\includegraphics{figures/plot.svg}", archive.getvalue()) == b"%PDF-preview"
+    assert calls == [svg]
+
+    with zipfile.ZipFile(archive, "a") as package:
+        package.writestr("figures/plot.SVG.pdf", b"another registered figure")
+    with pytest.raises(editor.ReportSourceError, match="overlap"):
+        preview.compile_tex(b"source", archive.getvalue())
+    assert calls == [svg]
+
+
+def test_transformed_svg_reuse_keeps_color_geometry_on_supported_host(tmp_path):
+    """Run explicitly on a host that permits Seatbelt; a nested sandbox cannot certify this."""
+    import os
+    import shutil
+    import subprocess
+    from PIL import Image
+    from pypdf import PdfReader
+    from workbench.report_tex_preview import render_registered_svg
+
+    if os.environ.get("WORKBENCH_TEST_APPKIT_RENDERING") != "1":
+        pytest.skip("Requires host Seatbelt and a PDF renderer")
+    renderer = shutil.which("pdftoppm")
+    assert renderer
+    # Compare a transformed reusable path with a reference drawn directly in PDF coordinates.
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="120pt" height="60pt" viewBox="0 0 120 60"><defs><path id="shape" transform="scale(0.1)" d="M0 0H200V100H0Z"/></defs><rect width="120" height="60" fill="white"/><g fill="#286d9a"><use xlink:href="#shape" x="10" y="20"/></g></svg>'
+    pdf = tmp_path / "figure.pdf"
+    pdf.write_bytes(render_registered_svg(svg))
+    page = PdfReader(pdf).pages[0]
+    assert list(page.mediabox) == [0, 0, 120, 60] and not list(page.images)
+    subprocess.run([renderer, "-r", "72", "-singlefile", "-png", str(pdf), str(tmp_path / "drawn")], check=True)
+    with Image.open(tmp_path / "drawn.png") as bitmap:
+        pixels = bitmap.convert("RGB")
+        assert pixels.size == (120, 60)
+        blue = [(x, y) for y in range(60) for x in range(120) if pixels.getpixel((x, y)) == (40, 109, 154)]
+        assert len(blue) >= 160
+        assert min(x for x, _ in blue) in (10, 11) and max(x for x, _ in blue) in (28, 29)
+        assert min(y for _, y in blue) in (20, 21) and max(y for _, y in blue) in (28, 29)

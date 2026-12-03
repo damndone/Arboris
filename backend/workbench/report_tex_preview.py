@@ -16,6 +16,7 @@ from threading import BoundedSemaphore
 import time
 import zipfile
 
+from .report_svg_helper import appkit_helper
 from .sandbox import SandboxLimits
 
 _SLOTS = BoundedSemaphore(2)
@@ -112,6 +113,21 @@ def _pdf(path: Path) -> bytes:
     return content
 
 
+def render_registered_svg(data: bytes) -> bytes:
+    """Draw only this registered SVG in a separate, network-denied graphics job."""
+    try:
+        executable = appkit_helper()
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        raise ReportSourceError("REPORT_COMPILER_UNAVAILABLE", str(exc)) from exc
+    with TemporaryDirectory(prefix="wb-report-svg-") as temp:
+        job = Path(temp).resolve()
+        (job / "figure.svg").write_bytes(data)
+        _run(executable, [], job, [], label="AppKit SVG rendering")
+        if not (job / "figure.pdf").is_file():
+            raise ReportSourceError("REPORT_COMPILE_FAILED", "AppKit did not produce the selected figure.")
+        return _pdf(job / "figure.pdf")
+
+
 def _repository_bundle(checkout: Path) -> Path:
     git = checkout / ".git"
     if git.is_file():
@@ -146,15 +162,37 @@ def compile_tex(source: bytes, tex_zip: bytes) -> bytes:
                 read_roots.append(prepared.resolve())
             (job / "figures").mkdir()
             total = 0
+            has_svg = False
             with zipfile.ZipFile(io.BytesIO(tex_zip)) as archive:
-                for item in archive.infolist():
-                    if not _FIGURE.fullmatch(item.filename):
-                        continue
+                items = [item for item in archive.infolist() if _FIGURE.fullmatch(item.filename)]
+                names = {item.filename.casefold() for item in items}
+                if len(items) != len(names) or any(name + ".pdf" in names for name in names if name.endswith(".svg")):
+                    raise ReportSourceError("REPORT_SOURCE_INVALID", "Figure names overlap in this preview package.")
+                for item in items:
                     total += item.file_size
                     if item.file_size > _LIMIT or total > 2 * _LIMIT:
                         raise ReportSourceError("REPORT_COMPILE_LIMIT", "The selected figures exceed the preview budget.")
-                    (job / item.filename).write_bytes(archive.read(item))
-            (job / "report.tex").write_bytes(source)
+                    data = archive.read(item)
+                    (job / item.filename).write_bytes(data)
+                    if item.filename.endswith(".svg"):
+                        has_svg = True
+                        derivative = render_registered_svg(data)
+                        total += len(derivative)
+                        if total > 2 * _LIMIT:
+                            raise ReportSourceError("REPORT_COMPILE_LIMIT", "The rendered figures exceed the preview budget.")
+                        (job / (item.filename + ".pdf")).write_bytes(derivative)
+            if has_svg:
+                # graphicx reads the original filename from the editable source. Direct
+                # its dimension reader and PDF backend to the same-rendering derivative.
+                (job / "source.tex").write_bytes(source)
+                (job / "report.tex").write_text(
+                    r"\makeatletter\AddToHook{package/graphicx/after}{"
+                    r"\def\Gread@wbsvg{\def\Gin@ext{.svg.pdf}\Gread@pdf}"
+                    r"\let\Ginclude@wbsvg\Ginclude@pdf"
+                    r"\DeclareGraphicsRule{.svg}{wbsvg}{.svg.pdf}{\noexpand\Gin@base.svg.pdf}}"
+                    r"\makeatother\input{source.tex}" + "\n")
+            else:
+                (job / "report.tex").write_bytes(source)
             _run(compiler, ["--untrusted", "--only-cached", "--bundle", str(bundle), "--reruns", "1",
                             "report.tex"], job, read_roots, label="LaTeX")
             if not (job / "report.pdf").is_file():
