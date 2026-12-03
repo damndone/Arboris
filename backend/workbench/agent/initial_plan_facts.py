@@ -465,8 +465,9 @@ def prefetch_message(orchestrator, chain_id: str, session_id: str, question: str
         # The existing first-plan route already considered this request, even
         # when the bound profile was missing, invalid, or withheld.
         return None
+    requested = _EXCLUDED_ALTERNATIVE.sub("", question)
     explicit_fit = (orchestrator.execution_mode == "ask" and names_2sls(question)
-                    and _FIT_ACTION.search(question))
+                    and names_2sls(requested) and _FIT_ACTION.search(requested))
     did_request = orchestrator.execution_mode == "ask" and _two_by_two_did_request(question)
     if not (explicit_fit or did_request or declared_labels or _ASK_ANALYSIS.search(question) or asks_to_finish(question)):
         return None
@@ -474,6 +475,8 @@ def prefetch_message(orchestrator, chain_id: str, session_id: str, question: str
                          declared_labels=declared_labels, fit_scope=explicit_fit)
     if facts is None:
         return None
+    if explicit_fit:
+        facts.setdefault("design", {})["requested_family"] = "iv_2sls"
     if did_request and not facts.get("panel") and facts.get("design", {}).get("kind") != "panel":
         facts.setdefault("design", {})["comparison_intent"] = "two_group_two_period_did"
     model = facts.get("model")
