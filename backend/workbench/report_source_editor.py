@@ -1,12 +1,16 @@
 """Local source editions of a saved report and references to its frozen fact snapshot."""
 from __future__ import annotations
 
+from bisect import bisect_right
+from collections import Counter, defaultdict
 from contextlib import contextmanager
+from decimal import Decimal
 from datetime import datetime, timezone
 import fcntl
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -15,7 +19,7 @@ from uuid import uuid4
 import zipfile
 
 from .services.manual_report_text import VALUE_MARKER, format_fact_value, resolve
-from .report_tex_preview import compile_tex, ReportSourceError
+from .report_tex_preview import compile_tex, render_registered_svg, ReportSourceError
 
 MAX_SOURCE_BYTES = 2_000_000
 _FORMATS = {"markdown", "html", "tex", "docx", "pdf-print"}
@@ -155,8 +159,131 @@ def save_source_revision(run_root: Path, report_kind: str, report_id: str, forma
         return record
 
 
+_TEX_CITE = re.compile(r"\\wbcite\{([A-Za-z0-9._-]+)\}")
+_NUMBER_AT_END = re.compile(
+    r"(?<![\w.,+−-])([+−-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)"
+    r"(?:[eE][+-]?\d{1,3})?)[ \t]*(?:\r?\n[ \t]*)?\Z", re.ASCII)
+_RELATION = re.compile(r"(?:[<>≤≥]|\\(?:leq?|geq?|lt|gt|approx))\s*$")
+
+
+def _matches_precision(display: str, value: int | float) -> bool:
+    number = Decimal(display.replace(",", "").replace("−", "-"))
+    precision = Decimal(1).scaleb(number.as_tuple().exponent)
+    return abs(number - Decimal(str(value))) <= precision / 2
+
+
+def _tex_number_sites(source: str, values: dict) -> dict:
+    """Index only literal numeric tokens directly attached to an exported citation."""
+    sites = defaultdict(list)
+    breaks = [match.start() for match in re.finditer("\n", source)]
+    body = re.search(r"\\begin\{document\}", source)
+    start = body.end() if body else 0
+    # Keep offsets while excluding TeX comments and the exporter's literal code blocks.
+    masked = re.sub(r"\\begin\{verbatim\}.*?\\end\{verbatim\}|(?<!\\)%[^\n]*",
+                    lambda m: " " * len(m[0]), source, flags=re.DOTALL)
+    for match in _TEX_CITE.finditer(masked, start):
+        identity = match[1]
+        if identity not in values:
+            continue
+        previous = masked[max(start, match.start() - 160):match.start()]
+        numeral = _NUMBER_AT_END.search(previous)
+        display = None
+        if numeral and not _RELATION.search(previous[:numeral.start()]):
+            display = numeral[1]
+        left = previous[:numeral.start()] if numeral else previous
+        left = re.split(r"\n\s*\n|[.;!?&]", left)[-1]
+        right = re.split(r"\n\s*\n|[.;!?&]", masked[match.end():match.end() + 100])[0]
+        context = (tuple(re.findall(r"\w+", left)[-4:]), tuple(re.findall(r"\w+", right)[:4]))
+        sites[identity].append((context, display, bisect_right(breaks, match.start()) + 1))
+    return sites
+
+
+def edited_tex_value_changes(source: str, tex_zip: bytes) -> list[dict]:
+    """Compare existing bound displays; free prose and ambiguous sites carry no numeric judgment."""
+    if not _TEX_CITE.search(source):
+        return []
+    with zipfile.ZipFile(io.BytesIO(tex_zip)) as bundle:
+        if "evidence-index.json" not in bundle.namelist():
+            return []
+        original = bundle.read("report.tex").decode("utf-8")
+        if original == source:
+            return []
+        evidence = json.loads(bundle.read("evidence-index.json"))
+    values = {fact["id"]: fact["value"] for fact in evidence.get("facts", {}).values()
+              if type(fact.get("value")) is int or (type(fact.get("value")) is float and math.isfinite(fact["value"]))}
+    before = _tex_number_sites(original, values)
+    warnings = []
+    for identity, current_sites in _tex_number_sites(source, values).items():
+        original_sites = before.get(identity, [])
+        originals = defaultdict(list)
+        for context, display, _ in original_sites:
+            originals[context].append(display)
+        current_counts = Counter(context for context, _, _ in current_sites)
+        for context, current, line in current_sites:
+            candidates = originals.get(context, [])
+            # Repeated passages with indistinguishable bindings are safe only if their
+            # count and original display agree. Never pair by source line or order.
+            if not candidates or len(candidates) != current_counts[context] or len(set(candidates)) != 1:
+                continue
+            previous = candidates[0]
+            value = values[identity]
+            if (not previous or not current or current == previous or not _matches_precision(previous, value)
+                    or _matches_precision(current, value)):
+                continue
+            warnings.append({"marker": r"\wbcite{" + identity + "}", "fact_id": identity,
+                             "original_display": previous, "current_display": current,
+                             "source_value": value, "line": line})
+    return sorted(warnings, key=lambda change: change["line"])
+
+
+def _tex_comparison_note(changes: list[dict]) -> str:
+    if not changes:
+        return ""
+    lines = [r"\AtBeginDocument{\noindent\textbf{Edited values and their saved sources}\par"]
+    for change in changes:
+        # Only numeric tokens and the validated integer line number enter the TeX.
+        lines.append(r"\noindent " + f"Source line {change['line']}: the edited text displays "
+                     f"{change['current_display']}. The original displayed {change['original_display']}. "
+                     f"The saved value is {change['source_value']}." + r"\par")
+    return "\n".join([*lines, r"\medskip}", ""])
+
+
+def edited_tex_bundle(source: str, tex_zip: bytes) -> bytes:
+    """Produce an independently compilable package and preserve the author's exact UTF-8 edit."""
+    authored = _source_bytes(source)
+    note = _tex_comparison_note(edited_tex_value_changes(source, tex_zip))
+    result = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(tex_zip)) as original, zipfile.ZipFile(result, "w", zipfile.ZIP_DEFLATED) as out:
+        names = {name.casefold() for name in original.namelist()}
+        vectors = [name for name in original.namelist() if re.fullmatch(r"figures/[A-Za-z0-9._-]+\.svg", name)]
+        wrapped = bool(note or vectors)
+        if (wrapped and "report-author.tex" in names) or any(name.casefold() + ".pdf" in names for name in vectors):
+            raise ReportSourceError("REPORT_SOURCE_INVALID", "Existing filenames overlap the editable TeX support files.")
+        if vectors:
+            # The XeTeX driver reads image dimensions from Gin@base + Gin@ext.
+            note += (r"\makeatletter\AddToHook{package/graphicx/after}{"
+                     r"\def\Gread@wbsvg{\def\Gin@ext{.svg.pdf}\Gread@pdf}"
+                     r"\let\Ginclude@wbsvg\Ginclude@pdf"
+                     r"\DeclareGraphicsRule{.svg}{wbsvg}{.svg.pdf}{\noexpand\Gin@base.svg.pdf}}"
+                     r"\makeatother" + "\n")
+        for item in original.infolist():
+            if item.filename == "report.tex":
+                out.writestr(item, (note + r"\input{report-author.tex}" + "\n").encode() if wrapped else authored)
+                continue
+            data = original.read(item)
+            out.writestr(item, data)
+            if item.filename in vectors:
+                out.writestr(item.filename + ".pdf", render_registered_svg(data))
+        if wrapped:
+            out.writestr("report-author.tex", authored)
+        out.comment = original.comment
+    return result.getvalue()
+
+
 def compile_report_source(source: str, tex_zip: bytes) -> bytes:
-    return compile_tex(_source_bytes(source), tex_zip)
+    authored = _source_bytes(source)
+    note = _tex_comparison_note(edited_tex_value_changes(source, tex_zip))
+    return compile_tex(note.encode() + authored, tex_zip)
 
 
 def annotate_value_markers(text: str, facts_by_id: dict) -> str:

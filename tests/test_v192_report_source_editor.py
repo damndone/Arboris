@@ -141,3 +141,41 @@ def test_transformed_svg_reuse_keeps_color_geometry_on_supported_host(tmp_path):
         assert len(blue) >= 160
         assert min(x for x, _ in blue) in (10, 11) and max(x for x, _ in blue) in (28, 29)
         assert min(y for _, y in blue) in (20, 21) and max(y for _, y in blue) in (28, 29)
+
+
+def _bound_archive(text):
+    import json
+    dest = io.BytesIO()
+    with zipfile.ZipFile(dest, "w") as z:
+        z.writestr("report.tex", "\\begin{document}\n" + text + "\n\\end{document}")
+        z.writestr("evidence-index.json", json.dumps({"facts": {"1": {"id": "f_a", "value": 2.36545736}}}))
+        z.writestr("figures/original.png", b"frozen image bytes")
+    return dest.getvalue()
+
+
+def test_edited_bound_value_check_and_zip_preserve_authorship():
+    archive = _bound_archive(r"Intercept 2.365 \wbcite{f_a}.")
+    initial = editor.initial_report_source(archive)
+    source = initial.replace("2.365", "9.99")
+    changes = editor.edited_tex_value_changes(source, archive)
+    assert changes == [{"marker": r"\wbcite{f_a}", "fact_id": "f_a", "original_display": "2.365",
+                        "current_display": "9.99", "source_value": 2.36545736, "line": 2}]
+    with zipfile.ZipFile(io.BytesIO(editor.edited_tex_bundle(source, archive))) as out:
+        assert out.read("report-author.tex") == source.encode()
+        assert b"9.99" in out.read("report.tex") and b"2.36545736" in out.read("report.tex")
+        assert out.read("figures/original.png") == b"frozen image bytes"
+    for edit in ("2.365", "2.37", "2.4", "2", "2.36545736", "2.3655e0"):
+        assert editor.edited_tex_value_changes(initial.replace("2.365", edit), archive) == []
+    with zipfile.ZipFile(io.BytesIO(editor.edited_tex_bundle(initial, archive))) as out:
+        assert out.read("report.tex") == initial.encode() and "report-author.tex" not in out.namelist()
+
+
+def test_bound_comparison_follows_reordered_passages_without_claiming_other_numbers():
+    body = "First estimate 2.365 \\wbcite{f_a}.\n\nAuthor considered 7 alternatives \\wbcite{f_a}.\n\nSummary 2.37 \\wbcite{f_a}."
+    archive = _bound_archive(body)
+    source = editor.initial_report_source(archive).replace(body,
+        "Summary 2.37 \\wbcite{f_a}.\n\nAuthor considered 9 alternatives \\wbcite{f_a}.\n\nFirst estimate\n8.0 \\wbcite{f_a}.")
+    changes = editor.edited_tex_value_changes(source, archive)
+    assert [(c["original_display"], c["current_display"]) for c in changes] == [("2.365", "8.0")]
+    uncertain = _bound_archive(r"Threshold < 2.4 \wbcite{f_a}; model2 \wbcite{f_a} and 30 \wbcite{f_a}.")
+    assert editor.edited_tex_value_changes(editor.initial_report_source(uncertain).replace("2.4", "8.0").replace("30", "90"), uncertain) == []
