@@ -850,6 +850,8 @@ def publication(content: str, result: dict, language: str, *, final=True, reques
                               request_text=request_text))
     if result['status'] == 'requirements_met':
         return content + _verification_scope(result, language) if claim else content
+    if final and result.get('recovery_scope') == 'focused_evidence':
+        return partial_notice(result, language)
     if not claim and not _PARTIAL_NOTICE.search(content) and (
             not final or result['missing'] == ['completion_contract:select_playbooks_and_source']):
         return content
@@ -912,6 +914,12 @@ def partial_notice(result, language):
     completion tool and the recovery message; ids reach the reader as message sources.
     """
     zh = language == 'zh'
+    if result.get('recovery_scope') == 'focused_evidence':
+        if any(code.startswith('field_measurement_level:') for code in result['missing']):
+            return ('字段证据还不足以判定所问变量的类型。' if zh else
+                    'The available field evidence does not establish the requested variable type.')
+        return ('尚未核实所问模型的数据来源、规格和拟合执行回执。' if zh else
+                'The requested model lacks a verified match between its data source, specification and fit receipt.')
     if result['missing'] == ['question:requested_probability_change'] and result.get('probability_dictionary_conflict'):
         from .completion_dictionary import local_answer
         return local_answer(result, language)

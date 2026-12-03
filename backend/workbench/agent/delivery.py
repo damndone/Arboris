@@ -46,6 +46,14 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
     selected_primaries = []
     result = evaluate(project_root, plan.completion if plan else None, evidence, suggest=suggest, options=True,
                       _products=products, _selected_primaries=selected_primaries)
+    focused = None
+    bound_requirements = plan.task_requirements if plan is not None else requirements
+    if ((plan is None or (plan.status == 'completed' and not plan.criteria
+                          and all(step.status == 'done' for step in plan.steps)))
+            and result['missing'] == ['completion_contract:select_playbooks_and_source']):
+        focused = _focused_question_result(project_root, session_id, bound_requirements, products)
+        if focused is not None:
+            result = focused if plan else enforce(focused, requirements)
     probability_gap = None
     if plan is not None:
         from .completion_probability import missing_change
@@ -92,6 +100,12 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
             result['probability_change_clarification'] = clarification
             result['next_step'] = ('The verified contrast is in recorded units. Report it conditionally. '
                                    + contrast_clarification(clarification, 'en'))
+    elif focused is not None and result['missing']:
+        # The receipt checker named the missing evidence and how to obtain it.
+        # Only retry that repair when no independent delivery condition is outstanding.
+        if result['missing'] == focused['missing']:
+            result.update(recovery_action='inspect_and_repair', recovery_scope='focused_evidence')
+            result['recovery_question_sha256'] = bound_requirements['latest_request']['sha256']
     elif result['status'] == 'requirements_met':
         # In the paid fix2 round (iv_weak, Auto) the Agent met every requirement and still
         # would not call the analysis complete, reading not_certified as unfinished.
@@ -138,7 +152,6 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
             result['recovery_action'] = 'inspect_and_repair'
             from ..canonical import sha256_canonical
             result['recovery_question_sha256'] = sha256_canonical(plan.question)
-    bound_requirements = plan.task_requirements if plan is not None else requirements
     if _full_analysis_without_contract(result, bound_requirements):
         # The person asked for a full analysis (server-bound requirements) and no contract is
         # saved, with or without a plan: unfinished work with an executable next step, not a
@@ -256,6 +269,68 @@ def _computed_question_request(result, requirements, products, project_root, ses
            and any(item.artifact_type in _DATA_TYPES for item in products.ancestors(ref)) for ref in refs[:24]):
         return question
     return None
+
+
+def _focused_question_result(project_root, session_id, requirements, products):
+    """Bind a focused answer to receipts on the active request, before any plan exists."""
+    from .completion import _result
+    from .completion_fit_receipt import fit_delivery, is_fit_question
+    from .prefetch_field_evidence import field_delivery, is_field_question
+    from .session import EntryRef, _payload_digest
+    from ..canonical import sha256_canonical
+
+    if (not requirements or requirements.get('scope') != 'question'
+            or requirements.get('status') != 'verified' or requirements.get('estimands')
+            or requirements.get('probability_changes')):
+        return None
+    verified = _latest_user_request(project_root, session_id, requirements)
+    if not verified:
+        return None
+    question, user, repository = verified
+    text = user.payload['content']
+    if is_field_question(text):
+        verify = field_delivery
+    elif is_fit_question(text):
+        verify = fit_delivery
+    else:
+        return None
+    # Select headers first. Never materialize prior conversations or parse the
+    # assistant's prose to decide whether a tool actually ran.
+    branch = repository.get_branch(session_id, payload_entry_types=frozenset())
+    cursor = requirements.get('cursor') or {}
+    if not branch or (branch[-1].session_id, branch[-1].entry_id) != (session_id, cursor.get('entry_id')):
+        return None
+    index = next((i for i in range(len(branch) - 1, -1, -1)
+                  if branch[i].session_id == session_id and branch[i].entry_id == user.entry_id), None)
+    if index is None:
+        return None
+    entries = [user]
+    types = {'turn_input', 'tool_intent', 'tool_receipt', 'custom_message', 'design_advice_delivered'}
+    for header in branch[index + 1:]:
+        if header.session_id != session_id or header.entry_type not in types:
+            continue
+        entry = repository.get_entry(EntryRef(session_id, header.entry_id))
+        if entry.entry_type == 'turn_input':
+            payload = entry.payload
+            identity = {'key': payload.get('command_id'), 'stage': 'turn_input',
+                        'payload_sha256': _payload_digest('turn_input', payload)}
+            if payload.get('continuation') is not True or payload.get('text') is not None or entry.idempotency != identity:
+                return None
+        entries.append(entry)
+
+    receipt = verify(project_root, text, entries, products)
+    if receipt is None:
+        return None
+    result = _result(receipt['missing'], products)
+    # This check is also exposed by inspect_analysis_completion. Keep observation
+    # summaries in their permission-scoped tools; publish only the proof references.
+    proof = receipt['evidence']
+    references = {key: proof[key] for key in ('kind', 'source', 'model', 'cell_sources',
+                                              'operation_record_id', 'entry_id') if key in proof}
+    result.update(scope='question', question_evidence=references, next_step=receipt['next_step'])
+    result['verified_manifest_sha256'] = sha256_canonical({
+        'question': question, 'receipt': receipt['evidence'], 'products': result['verified_manifest_sha256']})
+    return result
 
 
 def _latest_user_request(project_root, session_id, requirements):

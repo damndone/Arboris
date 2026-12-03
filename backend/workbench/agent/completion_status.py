@@ -110,7 +110,8 @@ def decide(payload, language, *, current_request=True, await_review=False, revie
     else:
         status = "partial" if current_request else "out_of_scope"
         if check.get("scope") == "question":
-            status = "partial" if unverified_answer else "question"
+            missing_receipt = check.get("recovery_scope") == "focused_evidence" and bool(check.get("missing"))
+            status = "partial" if unverified_answer or missing_receipt else "question"
         if payload.get("numeric_check") or payload.get("method_check") or payload.get("error") or review_blocked:
             wording = "交付状态待核验" if language == "zh" else "delivery status unverified"
             content = qualify_completion_claims(content, wording)

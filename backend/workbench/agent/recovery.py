@@ -57,15 +57,19 @@ def prepare_completion_recovery(core, payload, entry):
     action = ('Follow the exact next step below; inspect only if a required binding is absent. '
               if result.get('next_step') else
               'Call inspect_analysis_completion to obtain exact verified artifact bindings and repair_steps. ')
-    scope = ('This is a focused question with an already-computed result. Bind that result and its source '
-        'through update_plan, keeping scope question and playbooks empty. Do not add models, diagnostics '
-        'or a full report merely to create a completion contract. '
-        if result.get('recovery_scope') == 'question' else
-        'Bind exactly one primary model chosen by the fixed research question/specification; other '
-        'predeclared fits belong in sensitivity. If AR has not been requested for the fixed native IV fit, '
-        'propose iv.ar_confidence explicitly through the shared operation path. Use an actual report '
-        'that covers all selected models, diagnostics, sensitivity and new AR evidence, composing one '
-        'through the existing operation path if needed. ')
+    if result.get('recovery_scope') == 'focused_evidence':
+        scope = ('Obtain the missing evidence for this question through the authorized Workbench tools. '
+                 'Use existing receipts when available. ')
+    else:
+        scope = ('This is a focused question with an already-computed result. Bind that result and its source '
+            'through update_plan, keeping scope question and playbooks empty. Do not add models, diagnostics '
+            'or a full report merely to create a completion contract. '
+            if result.get('recovery_scope') == 'question' else
+            'Bind exactly one primary model chosen by the fixed research question/specification; other '
+            'predeclared fits belong in sensitivity. If AR has not been requested for the fixed native IV fit, '
+            'propose iv.ar_confidence explicitly through the shared operation path. Use an actual report '
+            'that covers all selected models, diagnostics, sensitivity and new AR evidence, composing one '
+            'through the existing operation path if needed. ')
     content = ('The delivery gate still reports partial completion. Continue this same analysis within '
         'the ORIGINAL remaining command budget, plan, source, permissions and approval rules. '
         + action + scope + 'Do not select by significance, guess artifact IDs, '
