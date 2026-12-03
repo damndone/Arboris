@@ -269,42 +269,60 @@ def _latex_text(text: str) -> str:
     return "".join(replacements.get(char, char) for char in value)
 
 
-def render_report_tex(markdown: str, assets: dict[str, dict[str, Any]]) -> str:
+def render_report_tex(markdown: str, assets: dict[str, dict[str, Any]], *, references: dict[str, int] | None = None,
+                      evidence_index: dict | None = None) -> str:
+    references = references or {}
+
+    def inline(text):
+        chunks = []
+        last = 0
+        for match in CITATION_MARKER.finditer(text):
+            chunks.append(_latex_text(text[last:match.start()]))
+            chunks.append(r"\wbcite{" + match[1] + "}" if match[1] in references else _latex_text(match[0]))
+            last = match.end()
+        chunks.append(_latex_text(text[last:]))
+        return "".join(chunks)
+
     lines = [
         r"\documentclass{article}",
         r"\usepackage{graphicx}",
         r"\usepackage[margin=1in]{geometry}",
-        r"\begin{document}",
     ]
+    if references:
+        lines.extend([r"\usepackage{hyperref}", r"\newcommand{\wbcite}[1]{\csname wbref#1\endcsname}"])
+        for identity, number in references.items():
+            lines.append(r"\expandafter\def\csname wbref" + identity + r"\endcsname{\hyperlink{wb-fact-"
+                         + str(number) + "}{" + f"[{number}]" + "}}")
+    lines.append(r"\begin{document}")
     for kind, value in _blocks(markdown):
         if kind == "heading":
             level, text = value
             command = {1: "section", 2: "subsection", 3: "subsubsection", 4: "paragraph"}[level]
-            lines.append(f"\\{command}{{{_latex_text(text)}}}")
+            lines.append(f"\\{command}{{{inline(text)}}}")
         elif kind == "paragraph":
             last = 0
             for match in FIGURE_MARKER.finditer(value):
                 if match.start() > last:
-                    lines.append(_latex_text(value[last:match.start()]))
+                    lines.append(inline(value[last:match.start()]))
                 asset = assets.get(match.group(1))
                 if asset:
                     lines.extend([
                         r"\begin{figure}[ht]",
                         r"\centering",
                         f"\\includegraphics[width=0.95\\linewidth]{{figures/{asset['artifact_id']}.{asset['extension']}}}",
-                        f"\\caption{{{_latex_text(asset['caption'])}}}",
+                        f"\\caption{{{inline(asset['caption'])}}}",
                         r"\end{figure}",
                     ])
                 else:
-                    lines.append(_latex_text(f"[Figure unavailable: {match.group(1)}]"))
+                    lines.append(inline(f"[Figure unavailable: {match.group(1)}]"))
                 last = match.end()
             if last < len(value):
-                lines.append(_latex_text(value[last:]))
+                lines.append(inline(value[last:]))
             lines.append("")
         elif kind == "table":
             lines.append(r"\begin{tabular}{" + "l" * len(value[0]) + "}")
             for cells in value:
-                lines.append(" & ".join(_latex_text(cell) for cell in cells) + r" \\")
+                lines.append(" & ".join(inline(cell) for cell in cells) + r" \\")
             lines.append(r"\end{tabular}")
         elif kind == "code":
             lines.extend([r"\begin{verbatim}", value, r"\end{verbatim}"])
@@ -314,8 +332,20 @@ def render_report_tex(markdown: str, assets: dict[str, dict[str, Any]]) -> str:
             list_kind, items = value
             env = "enumerate" if list_kind == "ordered" else "itemize"
             lines.append(f"\\begin{{{env}}}")
-            lines.extend(f"\\item {_latex_text(item)}" for item in items)
+            lines.extend(f"\\item {inline(item)}" for item in items)
             lines.append(f"\\end{{{env}}}")
+    if references:
+        lines.append(r"\section*{Citation sources}")
+        for identity, number in references.items():
+            fact = (evidence_index or {}).get("facts", {}).get(str(number))
+            label = f"[{number}] {identity}"
+            if fact and fact.get("id") == identity:
+                source = fact.get("source") or {}
+                label = (f"[{number}] {fact.get('field', '')} = {json.dumps(fact.get('value'), ensure_ascii=False)}. "
+                         f"Run: {source.get('run_id') or evidence_index.get('run_id', '')}. "
+                         f"Result: {source.get('result_ref', '')}. "
+                         f"Evidence index: /facts/{number}/value.")
+            lines.append(r"\noindent\hypertarget{wb-fact-" + str(number) + "}{" + _latex_text(label) + r"}\par")
     lines.append(r"\end{document}")
     return "\n".join(lines) + "\n"
 
@@ -552,7 +582,9 @@ def export_report(
         identity = match[1]
         number = references.setdefault(identity, len(references) + 1)
         return f"[{number}]"
-    markdown = CITATION_MARKER.sub(reference, markdown)
+    numbered = CITATION_MARKER.sub(reference, markdown)
+    if format != "tex":
+        markdown = numbered
     if references and evidence_index is None:
         index = "## Citation identifiers\n\n" + "\n".join(
             f"- [{number}] {identity}" for identity, number in references.items()
@@ -582,7 +614,7 @@ def export_report(
         return page.encode("utf-8"), "text/html", filename
     if format == "docx":
         return render_report_docx(markdown, assets, evidence_json=evidence_json), "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "report.docx"
-    tex = render_report_tex(markdown, assets)
+    tex = render_report_tex(markdown, assets, references=references, evidence_index=evidence_index)
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("report.tex", tex)
