@@ -68,8 +68,8 @@ def compact_protocol(content):
 # Keep the argument structure for common control calls. Other callable entries
 # publish their top-level signature; inspect_request_details supplies every
 # registered nested constraint on demand without moving execution authority.
-_CONTROL = {"run_operation", "update_plan", "inspect_operation_contract", "calculate", "inspect_analysis_completion",
-            "show_dataset_rows"}
+_CONTROL = {"delegate_plan_step", "run_operation", "update_plan", "inspect_operation_contract",
+            "calculate", "inspect_analysis_completion", "show_dataset_rows"}
 
 
 def _operation_forms(schema):
@@ -122,6 +122,29 @@ def names_2sls(question):
     return bool(re.search(r"\b(?:2sls|two[- ]stage least squares)\b|两阶段最小二乘|二阶段最小二乘",
                           question, re.I | re.ASCII)
                 and not re.search(r"\bgmm\b|generalized method of moments|广义矩", question, re.I | re.ASCII))
+
+
+def approved_research_step_addresses(repository, session_id):
+    """Compact handles for bound independent analysis in this session's approved plan."""
+    from ..analysis_ledger import step_category
+    from .plans import PlanStore
+    from .read_only_policy import READ_ONLY_CATEGORIES
+
+    plan = PlanStore(repository.root).current(session_id)
+    if not plan or plan.approved_version is None or plan.status not in {"approved", "completed"}:
+        return None
+    done = {step.step_id for step in plan.steps if step.status == "done"}
+    addresses = []
+    for step in plan.steps:
+        if (step.proposal_ref and step.operation_ids and step.status in {"pending", "awaiting", "done"}
+                and done.issuperset(step.depends_on)
+                and all(step_category(op) in READ_ONLY_CATEGORIES for op in step.operation_ids)):
+            addresses.append({"plan_step_id": step.step_id, "operation_ids": list(step.operation_ids),
+                              "status": step.status})
+    if not addresses:
+        return None
+    return {"role": "system", "name": "workbench_research_steps", "content": _json({
+        "protocol_version": "bound-research-steps/v1", "observations": addresses})}
 
 
 def request_tools(tools, expanded, *, completion_recovery=False, question=None):
@@ -602,6 +625,8 @@ def summarize_guarded(message, reference, *, tool_id=None, workflow_steps=None):
             if proposal.reference is None:
                 return {**message, "content": _json({**payload, "output": {**output, "proposal_fields": fields}})}
         preview = _inspection_preview(output)
+        if tool_id == "delegate_plan_step":
+            preview.update(_selected(output, ("plan_step_id", "interpretation", "evidence_refs", "child_turn_id", "reused")))
         if tool_id == "inspect_operation_artifact":
             evidence = output.get("artifact_evidence")
             if (isinstance(evidence, dict) and isinstance(evidence.get("result"), dict)

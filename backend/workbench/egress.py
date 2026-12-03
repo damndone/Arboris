@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any, Literal, get_args
 from urllib.parse import urlparse
 
+from .canonical import sha256_canonical
 from .formula_terms import QUOTED_COLUMN, literal_value
 
 POLICY_VERSION = 1
@@ -76,6 +77,7 @@ TOOL_CONTENT_CLASSES: Mapping[str, str] = {
     "search_project_conversations": "workbench_state",
     "read_project_conversation": "workbench_state",
     "run_operation": "workbench_state",
+    "delegate_plan_step": "model_result",
     "propose_uploaded_fit": "workbench_state",
     "plan_analysis": "workbench_state",
     "update_plan": "workbench_state",
@@ -129,6 +131,7 @@ _INITIAL_PLAN_FACTS_PROTOCOL = "initial-plan-facts/v1"
 EVIDENCE_PROTOCOL_CLASSES: Mapping[str, str] = {
     _INITIAL_PLAN_FACTS_PROTOCOL: "metadata",
     "fit-operation-contract/v1": "workbench_state",
+    "bound-research-steps/v1": "workbench_state",
     "research-review/v1": "model_result",
     "external-tool/v1": "extension",
     "profile/v1": "aggregate",
@@ -326,6 +329,25 @@ def tool_content_class(tool_id: str | None) -> str:
     return TOOL_CONTENT_CLASSES.get(tool_id or "", RETIRED_TOOL_CONTENT_CLASSES.get(tool_id or "", "unclassified"))
 
 
+def _delegated_evidence_denial(tool_id, payload, policy, provider_id, locality, allowed):
+    if tool_id not in {"delegate_plan_step", "inspect_operation_artifact"} or not isinstance(payload, Mapping):
+        return None
+    output = payload.get("output")
+    if not isinstance(output, Mapping):
+        return None
+    if tool_id == "inspect_operation_artifact" and "results" not in output:
+        return None  # Ordinary operation readers return a single artifact_evidence record.
+    if tool_id == "delegate_plan_step" and "interpretation" not in output:
+        return None  # A refused execution may return an ordinary status receipt.
+    for content_class in ("workbench_state", "aggregate", "model_result"):
+        if content_class not in allowed:
+            return content_class
+    if (output.get("sharing_provider_id") != provider_id or output.get("sharing_locality") != locality
+            or output.get("sharing_policy_sha256") != sha256_canonical(policy.to_dict())):
+        return "sharing_policy"
+    return None
+
+
 def _tool_names_by_call_id(messages: Sequence[Mapping[str, Any]]) -> dict[str, str]:
     names: dict[str, str] = {}
     for message in messages:
@@ -340,7 +362,7 @@ def _tool_names_by_call_id(messages: Sequence[Mapping[str, Any]]) -> dict[str, s
     return names
 
 
-def _withheld_note(tool_id: str, content_class: str, payload: Any) -> str:
+def _withheld_note(tool_id: str, content_class: str, payload: Any, *, reason: str | None = None) -> str:
     # A tool may attach a summary it has declared safe to send (for example
     # "Rows 1-20 of 240 ... are shown to the user in Workbench").
     summary = None
@@ -352,7 +374,7 @@ def _withheld_note(tool_id: str, content_class: str, payload: Any) -> str:
         "egress_withheld": True,
         "tool_id": tool_id,
         "content_class": content_class,
-        "reason": (
+        "reason": reason or (
             f"The call succeeded. This project's data-sharing policy keeps {content_class} "
             "content on the user's computer, so it was not sent to the model provider."
         ),
@@ -661,8 +683,15 @@ def guard_outgoing_messages(
                 # A failed call returned no content, only its error. Withholding
                 # the error would let the model believe the call succeeded.
                 content_class = "workbench_state"
-            if content_class not in allowed:
-                outgoing["content"] = _withheld_note(tool_id or "unknown", content_class, payload)
+            denied = _delegated_evidence_denial(tool_id, payload, policy, provider_id, locality, allowed)
+            if denied or content_class not in allowed:
+                scope_changed = denied == "sharing_policy"
+                if denied and not scope_changed:
+                    content_class = denied
+                outgoing["content"] = _withheld_note(tool_id or "unknown", content_class,
+                    None if denied else payload, reason=(
+                        "This delegated result is bound to its original sharing policy and provider."
+                        if scope_changed else None))
                 decisions.append(_Decision(index, role, content_class, "withheld", tool_id))
                 guarded.append(outgoing)
                 continue

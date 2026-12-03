@@ -210,6 +210,11 @@ class TurnLoopMixin:
                         fit_contract = None
                     if fit_contract and first_two_period:
                         self._two_period_address_command = command_id
+        if detail_view and self._steps_used == 0 and "delegate_plan_step" in available:
+            from ..request_projection import approved_research_step_addresses
+            addresses = approved_research_step_addresses(self.repository, self.session_id)
+            if addresses:
+                normal_messages = [*normal_messages[:-1], addresses, *normal_messages[-1:]]
         if fit_contract is not None:
             normal_messages = [*normal_messages, fit_contract]
         wait_s = self._provider_request_wait_s(phase_request.provider_timeout_s if phase_request is not None else None)
