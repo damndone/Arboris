@@ -196,21 +196,22 @@ class TurnLoopMixin:
         if (two_period_target and detail_view
                 and any(m.get("name") == "workbench_data_prefetch" and
                         '"two_group_two_period_did"' in m.get("content", "") for m in normal_messages)):
-            from ..request_projection import first_fit_contract, saved_workflow_operations
-            # The journal charges a started provider step before its response.
-            # Its last message still identifies the original request on recovery.
+            from ..prefetch_design import delivered_design_advice
+            from ..request_projection import continues_two_period_fit, first_fit_contract
+
             initial_packet = normal_messages[-1].get("name") == "workbench_data_prefetch"
-            planned = saved_workflow_operations(normal_messages)
-            if initial_packet or (planned and planned <= {"statistical.explore", "data.feature_recipe",
-                                            "model.genesis", "data.subset", "operation.multi_step"}
-                                    and planned & {"statistical.explore", "model.genesis", "operation.multi_step"}):
-                target = two_period_target(command_id, available)
-                if target:
-                    fit_contract = await first_fit_contract(self.tool_runtime, self.tools, self.session_id, target,
-                                                            playbook="two_group_two_period", command_id=command_id)
-                    # Contract inspection yields to the event loop; a focus, head or policy can change there.
-                    if fit_contract and two_period_target(command_id, available) != target:
-                        fit_contract = None
+            target = two_period_target(command_id, offered)
+            prior_ref = None
+            if target and not initial_packet and continues_two_period_fit(normal_messages, normal_tools, target):
+                receipt = delivered_design_advice(self.repository, self.session_id, source=target)
+                prior_ref = (receipt or {}).get("fit_ref")
+            if target and (initial_packet or prior_ref):
+                contract = await first_fit_contract(self.tool_runtime, normal_tools, self.session_id, target,
+                                                    playbook="two_group_two_period", command_id=command_id)
+                # The address and current policy can change while the local inspection yields.
+                if (contract and two_period_target(command_id, {tool["tool_id"] for tool in self.tools}) == target
+                        and (initial_packet or json.loads(contract["content"])["observations"]["fit_ref"] == prior_ref)):
+                    fit_contract = contract
         if detail_view and self._steps_used == 0 and "delegate_plan_step" in available:
             from ..request_projection import approved_research_step_addresses
             addresses = approved_research_step_addresses(self.repository, self.session_id)

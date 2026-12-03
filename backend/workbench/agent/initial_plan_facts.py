@@ -434,7 +434,7 @@ _EXCLUDED_ALTERNATIVE = re.compile(
     r"(?:\b(?:instead of|rather than|without|not|no)\b|不要|不用|不使用|不采用|没有|而非|不是)[^.!?。！？;；,，\n]*", re.I)
 
 
-def _two_by_two_did_request(question):
+def two_by_two_did_request(question):
     """Recognize an explicitly requested design, without assigning any column roles."""
     # "Use DID without panel IDs" requests DID; "use OLS rather than DID" does not.
     question = _EXCLUDED_ALTERNATIVE.sub("", question)
@@ -468,7 +468,7 @@ def prefetch_message(orchestrator, chain_id: str, session_id: str, question: str
     explicit_fit = (orchestrator.execution_mode == "ask" and names_2sls(question)
                     and any(names_2sls(clause) and _FIT_ACTION.search(clause) for clause in
                             re.split(r"[.!?。！？;；\n]", _EXCLUDED_ALTERNATIVE.sub("", question))))
-    did_request = orchestrator.execution_mode == "ask" and _two_by_two_did_request(question)
+    did_request = orchestrator.execution_mode == "ask" and two_by_two_did_request(question)
     if not (explicit_fit or did_request or declared_labels or _ASK_ANALYSIS.search(question) or asks_to_finish(question)):
         return None
     facts = _bound_facts(orchestrator, chain_id, session_id, config=config, first_prefetch=not explicit_fit,

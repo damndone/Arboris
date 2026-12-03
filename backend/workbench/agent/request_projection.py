@@ -206,17 +206,56 @@ class _InspectedProposal(NamedTuple):
     requested_2sls: bool
 
 
-def saved_workflow_operations(messages):
-    if len(messages) < 2:
-        return None
-    call, result = messages[-2:]
-    calls = call.get("tool_calls")
-    if (call.get("role") != "assistant" or not isinstance(calls, list) or len(calls) != 1
-            or not isinstance(calls[0], dict) or calls[0].get("tool_id") != "update_plan"
-            or result.get("role") != "tool" or result.get("name") != "update_plan"
-            or result.get("tool_call_id") != calls[0].get("tool_call_id") or result.get(REQUEST_TOOL_OUT_OF_SCOPE)):
-        return None
-    return _saved_operations(result)
+def continues_two_period_fit(messages, tools, source):
+    """Allow one matched tool batch between acknowledged deliveries of the same fit."""
+    from .initial_plan_facts import two_by_two_did_request
+
+    read_tools = {tool["tool_id"] for tool in tools if tool.get("side_effect") == "none"}
+    end = len(messages)
+    start = end
+    while start and messages[start - 1].get("role") == "tool":
+        start -= 1
+    if not start or start == end or messages[start - 1].get("role") != "assistant":
+        return False
+    calls = messages[start - 1].get("tool_calls") or []
+    if len(calls) != end - start:
+        return False
+    for call, result in zip(calls, messages[start:]):
+        name = result.get("name")
+        if (result.get(REQUEST_TOOL_OUT_OF_SCOPE) or call.get("tool_id") != name
+                or not call.get("tool_call_id") or call["tool_call_id"] != result.get("tool_call_id")):
+            return False
+        args = call.get("arguments") or {}
+        if not isinstance(args, dict):
+            return False
+        for scope in (args, args.get("target", {}), args.get("preconditions", {})):
+            if not isinstance(scope, dict):
+                return False
+            for key, expected in (("run_id", "run_id"), ("owner_run_id", "run_id"), ("active_head_run_id", "run_id"),
+                                  ("node_ref", "node_ref"), ("node_id", "node_ref"), ("op_node_id", "node_ref"),
+                                  ("artifact_id", "artifact_id"), ("source_artifact_fingerprint", "sha256")):
+                if key in scope and scope[key] != source[expected]:
+                    return False
+        if name == "update_plan":
+            planned = _saved_operations(result)
+            if (not planned or not planned <= {"statistical.explore", "data.feature_recipe", "model.genesis",
+                                               "data.subset", "operation.multi_step"}
+                    or not planned & {"statistical.explore", "model.genesis", "operation.multi_step"}
+                    or not two_by_two_did_request(args.get("question") or "")):
+                return False
+            plan_source = (args.get("completion") or {}).get("source") or {}
+            if any(value != source.get(key) for key, value in plan_source.items()):
+                return False
+        elif name == "run_operation":
+            try:
+                receipt = json.loads(result["content"])
+            except (KeyError, TypeError, ValueError):
+                return False
+            if not isinstance(receipt, dict) or receipt.get("ok") is not False or receipt.get("error") != "invalid_tool_arguments":
+                return False
+        elif name not in read_tools:
+            return False
+    return True
 
 
 def _saved_operations(result):

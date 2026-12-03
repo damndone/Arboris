@@ -186,12 +186,21 @@ def acknowledge_design_delivery(messages):
         return
     repository, session_id, request_id = observer
     advice = _wire_advice(messages)
+    fit_ref = None
+    if advice and advice.get("playbook_id") == "two_group_two_period":
+        for message in reversed(messages):
+            if message.get("role") == "system" and message.get("name") == "workbench_fit_contract":
+                view = json.loads(message["content"])["observations"]
+                if advice["playbook_id"] == view.get("playbook_id"):
+                    fit_ref = view.get("fit_ref")
+                break
     try:
         if advice is None and not _last_receipt(repository, session_id).get("advice"):
             return
         repository.append(session_id, _DELIVERY, {
             "request_id": request_id, "advice": advice,
             "advice_sha256": sha256_canonical(advice) if advice is not None else None,
+            **({"fit_ref": fit_ref} if fit_ref else {}),
         })
     except Exception as exc:
         # Local persistence failed after the provider accepted this request.
