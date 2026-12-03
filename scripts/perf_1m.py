@@ -32,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from perf_evidence import (MIN_FREE_BYTES, create_active_project, finalize_active, require_space,
                            retain_worker_logs)  # noqa: E402
 from perf_host import monitored_worker, require_idle  # noqa: E402
+from storage_guard import add_round_estimate, require_round  # noqa: E402
 
 from workbench.orchestrator import run_workflow  # noqa: E402
 from workbench.projects import create_project  # noqa: E402
@@ -152,10 +153,13 @@ def _measure_interactive(active: Path, timings: dict[str, float]) -> Path:
     return root / "runs" / run_id
 
 
-def interactive_main() -> int:
+def interactive_main(*, guard_storage: bool = False) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=Path(tempfile.gettempdir()) / "perf-1m")
+    add_round_estimate(parser)
     args = parser.parse_args()
+    if guard_storage:
+        require_round(parser, Path(__file__).resolve().parents[1], args.estimate_gb)
     out = args.out.expanduser().resolve()
     require_space(out)
     active = out / "active"
@@ -785,7 +789,7 @@ def median_stages(runs):
     return stages
 
 
-def ab_main(argv):
+def ab_main(argv, *, guard_storage=False):
     import hashlib
     import json
     import os
@@ -801,7 +805,10 @@ def ab_main(argv):
                         help='explicit user exception for this native AB; all numerical/resource gates remain')
     parser.add_argument('--attribution-baseline-sha',
                         help='explicit exact pre-native baseline SHA; labels attribution separately from the v1.9.0 regression gate')
+    add_round_estimate(parser)
     args = parser.parse_args(argv)
+    if guard_storage:
+        require_round(parser, Path(__file__).resolve().parents[1], args.estimate_gb)
     out = args.out.resolve()
     require_space(out, allow_low_space=args.allow_low_space_this_run)
     out.mkdir(parents=True, exist_ok=True)
@@ -959,7 +966,7 @@ def ab_main(argv):
 
 def main():
     if '--ab' in sys.argv:
-        return ab_main(sys.argv[1:])
+        return ab_main(sys.argv[1:], guard_storage=True)
     if '--case' in sys.argv:
         parser = argparse.ArgumentParser()
         parser.add_argument('--case', choices=list(FAMILY_ROWS), required=True)
@@ -974,7 +981,7 @@ def main():
                           trace_memory=args.trace_memory, allow_low_space=args.allow_low_space_this_run,
                           estimation_engine='' if args.estimation_engine == 'reference' else args.estimation_engine,
                           request_figures=args.request_figures)
-    return interactive_main()
+    return interactive_main(guard_storage=True)
 
 
 if __name__ == '__main__':

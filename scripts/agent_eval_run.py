@@ -41,6 +41,7 @@ from agent_eval.tasks import dev_tasks  # noqa: E402
 from agent_eval.budget import BudgetStop, FreeRouteGuard, HeldoutProviderBudget, NvidiaFreeEndpointGuard, RoundBudget, TaskStop  # noqa: E402
 from agent_eval.budget import PinnedNvidiaEvaluationGuard  # noqa: E402
 from perf_evidence import MIN_FREE_BYTES  # noqa: E402
+from storage_guard import add_round_estimate, require_round  # noqa: E402
 from workbench.app import app  # noqa: E402
 from workbench.artifacts import write_text_durable  # noqa: E402
 from workbench.dev_fixtures.agent_navigation import _wait_for_terminal_run  # noqa: E402
@@ -151,9 +152,10 @@ def _round_wrote_project_deny_policy(round_folder: Path) -> bool:
     return False
 
 
-def main() -> int:
+def main(*, guard_storage: bool = False) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, required=True)
+    add_round_estimate(parser)
     parser.add_argument("--tasks", default="", help="comma-separated task ids; empty = all dev tasks")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--max-nudges", type=int, default=8)
@@ -281,6 +283,8 @@ def main() -> int:
     elif args.heldout_approval_receipt is not None or args.check_heldout_admission:
         parser.error("heldout admission options require --suite heldout")
     args.mode = args.mode or "legacy"
+    if guard_storage:
+        require_round(parser, ROOT, args.estimate_gb)
     if heldout is None and formal is None:
         _hold_machine_awake()
     if sum(item is not None for item in (args.round_budget_cny, args.free_route_ledger, args.nvidia_free_ledger)) > 1:
@@ -686,4 +690,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(guard_storage=True))

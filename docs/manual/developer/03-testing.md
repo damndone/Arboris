@@ -94,14 +94,20 @@ worker logs with `retain_worker_logs`, and call `finalize_active` before startin
 the next observation. The `perf-project-retention-owner` lint rule catches direct
 project creation in performance scripts and points to these helpers. The
 retention code verifies file identities and records sample results, including
-failures. It keeps one verified representative per case and version in that
-campaign and records its size. An existing `active` directory is an interrupted
-sample to inspect and preserve before restarting.
+failures. The storage policy permits one verified representative per family
+and release across the checkout. Before using a new output directory, journal
+and repack a superseded representative into `local/archive-store/` with
+checksums. An existing `active` directory is an interrupted sample to inspect
+and preserve before restarting.
 
 Keep raw samples, manifests and failure detail under the ignored output directory.
-Use summaries and an index in Git. New output directories start independent
-campaigns and each has its own retained evidence. The drivers check available
-space before starting, with formal development evaluation requiring 25 GiB.
+Use summaries and an index in Git. Record the storage estimate and what the
+new round can verify before starting. On current main, the full gate checks
+storage before and after the suites. Main's evaluation runner, million-row
+campaign and Agent replay A/B driver also require a positive `--estimate-gb`
+at the CLI. Run old checkouts and other drivers through main's launcher, as
+shown in the [instruction and enforcement audit](04-instruction-audit.md).
+Formal v1.9.1 development admission also requires 25 GiB available.
 For older output, inspect file identities and verify SHA-256 before compacting
 evidence. APFS can count the same blocks once per filename in directory totals.
 Use volume free bytes to check what the maintenance actually reclaimed. Keep

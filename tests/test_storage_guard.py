@@ -6,6 +6,8 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -89,6 +91,8 @@ def test_uncloned_duplicates_fail_and_fix_clones_resolves_them(tmp_path, capsys)
         (local / name / "copy.csv").write_bytes(data)
     code, out = run(tmp_path, capsys)
     assert code == 1 and "[dup]" in out and "--fix-clones" in out
+    if sys.platform != "darwin":
+        return
 
     code, out = run(tmp_path, capsys, fix_clones=True)
     assert "[dup]" not in out, out
@@ -120,3 +124,68 @@ def test_free_space_floor(tmp_path, capsys, monkeypatch):
 def test_missing_local_is_fine(tmp_path, capsys):
     code, out = run(tmp_path, capsys)
     assert code == 0 and "does not exist" in out
+
+
+@pytest.mark.parametrize("free_gb,estimate_gb,reason", [(100, 11, "budget"), (6, 2, "free-space")])
+def test_first_round_checks_storage_before_local_exists(tmp_path, capsys, monkeypatch, free_gb, estimate_gb, reason):
+    monkeypatch.setattr(guard.shutil, "disk_usage", lambda p: type("U", (), {"free": free_gb * guard.GB})())
+    code, out = run(tmp_path, capsys, estimate_gb=estimate_gb)
+    assert code == 1 and f"FAIL [{reason}]" in out
+    assert not (tmp_path / "local").exists()
+
+
+@pytest.mark.parametrize("estimate", ["-1", "nan", "inf"])
+def test_invalid_estimate_is_rejected(tmp_path, estimate):
+    with pytest.raises(SystemExit) as exc:
+        guard.main(["--checkout", str(tmp_path), "--estimate-gb", estimate])
+    assert exc.value.code == 2
+
+
+def test_canonical_launcher_checks_legacy_checkout_before_start(tmp_path, monkeypatch):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    monkeypatch.setattr(guard.shutil, "disk_usage", lambda p: type("U", (), {"free": 100 * guard.GB})())
+
+    command = [sys.executable, "-c", "from pathlib import Path; Path('started').write_text('legacy')"]
+    args = ["--checkout", str(tmp_path)]
+    assert guard.main([*args, "--estimate-gb", "11", "--run", *command]) == 1
+    assert not (tmp_path / "started").exists()
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    with pytest.raises(SystemExit) as exc:
+        guard.main(["--checkout", str(nested), "--estimate-gb", "1", "--run", *command])
+    assert exc.value.code == 2
+    assert not (nested / "started").exists()
+    assert guard.main([*args, "--estimate-gb", "1", "--run", *command]) == 0
+    assert (tmp_path / "started").read_text() == "legacy"
+
+
+def test_launcher_requires_positive_estimate(tmp_path):
+    with pytest.raises(SystemExit) as exc:
+        guard.main(["--checkout", str(tmp_path), "--run", sys.executable])
+    assert exc.value.code == 2
+
+
+def test_launcher_checks_storage_after_child_exits(tmp_path, capsys, monkeypatch):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    free_gb = iter([100, 4])
+    monkeypatch.setattr(guard.shutil, "disk_usage", lambda p: type("U", (), {"free": next(free_gb) * guard.GB})())
+    assert guard.main(["--checkout", str(tmp_path), "--estimate-gb", "1",
+                       "--run", sys.executable, "-c", "pass"]) == 1
+    assert "FAIL [free-space]" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("script", "flags"), [
+    ("agent_eval_run.py", []),
+    ("perf_1m.py", []),
+    ("perf_agent_turn_ab.py", ["--provider", "tape.jsonl", "--a", "a=base", "--b", "b=next",
+                              "--task", "case=case"]),
+])
+def test_main_round_commands_refuse_to_start_without_estimate(tmp_path, script, flags):
+    command = Path(SPEC.origin).with_name(script)
+    env = os.environ.copy()
+    env.pop(guard.ESTIMATE_ENV, None)
+    result = subprocess.run([sys.executable, str(command), "--out", str(tmp_path / "out"), *flags],
+                            cwd=command.parents[1], env=env, capture_output=True, text=True, check=False)
+    assert result.returncode == 2, result.stderr
+    assert "starting a round requires a positive --estimate-gb" in result.stderr
+    assert not (tmp_path / "out").exists()

@@ -8,6 +8,8 @@ to 27 representatives instead of one. Nothing stopped it, so this check does.
 Run: `python3 scripts/storage_guard.py` from the checkout (the full gate runs
 it). Before an evaluation round or a measurement, add `--estimate-gb N` with
 the round's estimated size. Exit 1 on any failure; every message says the fix.
+Use `--checkout PATH --estimate-gb N --run COMMAND ...` from the current main
+script to guard an older checkout without changing its source.
 
 Checks, on `<checkout>/local`:
   free-space   free disk minus the estimate stays above 5 GB (AGENTS.md floor)
@@ -30,6 +32,7 @@ import datetime as dt
 import fcntl
 import hashlib
 import json
+import math
 import os
 import shutil
 import stat
@@ -47,10 +50,13 @@ DUP_MIN = 5 << 20
 RULE_DATE = dt.datetime(2026, 12, 3).timestamp()
 ARCHIVE_SUFFIXES = (".tar.gz", ".tgz", ".tar", ".zip")
 F_LOG2PHYS_EXT = 65
+ESTIMATE_ENV = "WORKBENCH_STORAGE_ESTIMATE_GB"
 
 
 def first_block(path: Path) -> int | None:
     """Device offset of the file's first byte; equal for APFS clones. None if unknown."""
+    if sys.platform != "darwin":
+        return None
     try:
         with open(path, "rb") as f:
             out = fcntl.fcntl(f.fileno(), F_LOG2PHYS_EXT, struct.pack("=Iqq", 0, 1, 0))
@@ -164,13 +170,12 @@ def run(checkout: Path, estimate_gb: float, fix_clones: bool) -> int:
     local = checkout / "local"
     failures: list[str] = []
     warnings: list[str] = []
-    if not local.exists():
-        print(f"STORAGE_GUARD ok: {local} does not exist")
-        return 0
-    cache = Cache(local / ".storage-guard-cache.json")
-    estimate = int(estimate_gb * GB)
+    if local.is_symlink() or (local.exists() and not local.is_dir()):
+        print(f"FAIL [local-path] {local} must be a real directory in this checkout.")
+        return 1
+    estimate = estimate_gb * GB
 
-    free = shutil.disk_usage(local).free
+    free = shutil.disk_usage(local if local.exists() else checkout).free
     if free - estimate < FLOOR_BYTES:
         failures.append(f"[free-space] free {free / GB:.1f} GB minus estimate {estimate_gb:.1f} GB is below the "
                         f"5 GB floor. Fix: compact or repack finished evidence (see below), or ask the user; never "
@@ -179,7 +184,14 @@ def run(checkout: Path, estimate_gb: float, fix_clones: bool) -> int:
     budget_gb = DEFAULT_BUDGET_GB
     budget_file = local / "STORAGE_BUDGET.json"
     if budget_file.exists():
-        budget_gb = float(json.loads(budget_file.read_text())["budget_gb"])
+        try:
+            budget_gb = float(json.loads(budget_file.read_text())["budget_gb"])
+            if not math.isfinite(budget_gb) or budget_gb <= 0:
+                raise ValueError("budget must be finite and positive")
+        except (OSError, ValueError, KeyError, TypeError):
+            print(f"FAIL [budget-file] Invalid {budget_file}. Ask the user to correct the approved budget.")
+            return 1
+    cache = Cache(local / ".storage-guard-cache.json")
     seen_blocks: set[int] = set()
     physical = 0
     archives: dict[str, list[Path]] = collections.defaultdict(list)
@@ -189,7 +201,7 @@ def run(checkout: Path, estimate_gb: float, fix_clones: bool) -> int:
         if p.name.startswith(".storage-guard-cache"):
             continue
         rel = p.relative_to(local)
-        compressed = bool(st.st_flags & stat.UF_COMPRESSED)
+        compressed = bool(getattr(st, "st_flags", 0) & stat.UF_COMPRESSED)
         if st.st_size >= DUP_MIN and not compressed:  # compressed copies are already small
             by_size[st.st_size].append((p, st))
         block = first_block(p) if st.st_size >= 1 << 16 else None
@@ -206,16 +218,16 @@ def run(checkout: Path, estimate_gb: float, fix_clones: bool) -> int:
     if physical + estimate > budget_gb * GB:
         failures.append(f"[budget] local/ is {physical / GB:.1f} GB physical (+{estimate_gb:.1f} GB estimate), over "
                         f"the {budget_gb:.0f} GB budget. Fix: compact finished rounds "
-                        f"(scripts/agent_eval/compact_rounds.py), repack or remove superseded run directories after "
-                        f"journaling, `--fix-clones`; raising the budget needs the user's written approval in "
+                        f"(scripts/agent_eval/compact_rounds.py), clone duplicates, and repack superseded archives "
+                        f"with verified checksums. Raising the budget needs the user's written approval in "
                         f"local/STORAGE_BUDGET.json.")
 
     for name, paths in sorted(archives.items()):
         if len(paths) > 1:
             listed = ", ".join(str(p.relative_to(local)) for p in sorted(paths)[:4])
             failures.append(f"[one-rep] {len(paths)} archives named {name}: {listed}{' …' if len(paths) > 4 else ''}. "
-                            f"Fix: keep one per family and release (the newest); record the others' journals and "
-                            f"remove them, or move their content into local/archive-store/ de-duplicated.")
+                            f"Fix: keep one per family and release. Journal and repack "
+                            f"superseded evidence into local/archive-store/ with verified checksums.")
 
     inputs = registered_inputs(local)
     for paths in archives.values():
@@ -256,7 +268,11 @@ def run(checkout: Path, estimate_gb: float, fix_clones: bool) -> int:
     if uncompressed > 256 << 20:
         warnings.append(f"[compact] {uncompressed / GB:.2f} GB of tapes/JSON records are uncompressed. Fix: after a "
                         f"round is graded, `python3 scripts/agent_eval/compact_rounds.py local/agent-eval <running rounds>`.")
-    cache.save()
+    if local.exists():
+        cache.save()
+    elif not failures:
+        print(f"STORAGE_GUARD ok: {local} does not exist")
+        return 0
 
     print(f"STORAGE_GUARD local={physical / GB:.2f}GB budget={budget_gb:.0f}GB free={free / GB:.1f}GB "
           f"estimate={estimate_gb:.1f}GB archives={sum(map(len, archives.values()))}")
@@ -267,14 +283,58 @@ def run(checkout: Path, estimate_gb: float, fix_clones: bool) -> int:
     return 1 if failures else 0
 
 
+def estimate_value(value: str) -> float:
+    try:
+        estimate = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("estimate must be a number in GB") from exc
+    if not math.isfinite(estimate * GB) or estimate < 0:
+        raise argparse.ArgumentTypeError("estimate must be finite and non-negative")
+    return estimate
+
+
+def add_round_estimate(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--estimate-gb", type=estimate_value, default=os.environ.get(ESTIMATE_ENV),
+                        help="estimated storage growth in GB, required before starting a round")
+
+
+def require_round(parser: argparse.ArgumentParser, checkout: Path, estimate_gb: float | None) -> None:
+    if estimate_gb is None or estimate_gb <= 0:
+        parser.error("starting a round requires a positive --estimate-gb, or the main storage_guard.py --run launcher")
+    if run(checkout, estimate_gb, fix_clones=False):
+        raise SystemExit(1)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--checkout", type=Path, default=Path.cwd())
-    parser.add_argument("--estimate-gb", type=float, default=0.0,
+    parser.add_argument("--estimate-gb", type=estimate_value, default=0.0,
                         help="estimated size of the round or measurement about to start")
     parser.add_argument("--fix-clones", action="store_true")
+    parser.add_argument("--run", nargs=argparse.REMAINDER,
+                        help="run a command in the checkout only if storage passes (requires a positive estimate)")
     args = parser.parse_args(argv)
-    return run(args.checkout.resolve(), args.estimate_gb, args.fix_clones)
+    checkout = args.checkout.resolve()
+    if not checkout.is_dir():
+        parser.error("--checkout must point to an existing directory")
+    if args.run is not None:
+        if not args.run or args.estimate_gb <= 0 or args.fix_clones:
+            parser.error("--run needs a command and a positive --estimate-gb, without --fix-clones")
+        root = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=checkout,
+                              capture_output=True, text=True, check=False)
+        if root.returncode or Path(root.stdout.rstrip("\n")).resolve() != checkout:
+            parser.error("--run requires --checkout to be the Git worktree root")
+    status = run(checkout, args.estimate_gb, args.fix_clones)
+    if status or args.run is None:
+        return status
+    sys.stdout.flush()
+    child_status = subprocess.call(args.run, cwd=checkout, env={
+        **os.environ, ESTIMATE_ENV: str(args.estimate_gb),
+    })
+    postflight_status = run(checkout, 0, fix_clones=False)
+    if child_status < 0:
+        return 128 - child_status
+    return child_status or postflight_status
 
 
 if __name__ == "__main__":

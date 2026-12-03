@@ -79,6 +79,12 @@ failure blocks the gate and every other task until it is fixed.
 - Run `python3 scripts/storage_guard.py --estimate-gb <N>` before starting any
   evaluation round, measurement or benchmark, with N the estimated size of
   what is about to run. If it fails, do not start; fix what it names.
+- Start work in an older checkout through the current main copy:
+  `python3 /Users/jiayuanren/项目规划/scripts/storage_guard.py --checkout "$PWD" --estimate-gb <N> --run COMMAND [ARG ...]`.
+  The launcher checks the target Git worktree before starting the command and
+  checks it again after exit. Use it for old full gates too, and for tools that
+  do not have their own preflight. Current full gates check before and after
+  the suites. An old direct command has no storage protection.
 - `local/` of a checkout stays within 10 GB physical. Only the user may raise
   it, by writing `local/STORAGE_BUDGET.json` (`budget_gb`, `approved_by`,
   `date`). Never write that file yourself.
@@ -98,3 +104,25 @@ failure blocks the gate and every other task until it is fixed.
   duplicates, repack superseded archives into `local/archive-store/`
   (content-addressed, every member verified), and only then ask the user about
   removing anything. Never delete evidence on your own.
+
+# Development and evaluation conventions
+
+- Convert concrete defects into the smallest reusable lint or regression check
+  that can catch the class of failure. For cross-layer imports, name the
+  public interface to use in the diagnostic. Keep changes to this file for
+  user-approved policy changes. Avoid per-case model or tool selection patches.
+- Features exposed to the research Agent must also be usable through the
+  manual local GUI without an LLM. Both paths use the same validated operations
+  and record their lineage. Keep plan, approval, progress, stop, edit, retry
+  and recovery visible where they apply.
+- Fix and verify against focused offline cases first. Call a live provider
+  only within the approved scope. For NVIDIA-free-only work, keep paid usage
+  at zero and stop if usage is unknown. Keep holdouts sealed until separately
+  authorized. Bind acceptance to the approved candidate, inputs, scorer and
+  thresholds, and retain failed or interrupted cases with their status.
+- Keep full test and evaluation detail in local evidence and commit concise
+  summaries with indexes. For gate and full-suite comparisons, record the
+  commit and use `LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8`.
+- In Codex, use its built-in browser when a browser is needed. Preserve
+  unrelated changes. Push, merge, tag or release, dependency installation, and
+  irreversible cleanup require authorization for that action.

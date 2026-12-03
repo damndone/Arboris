@@ -453,7 +453,7 @@ def private_cross_package_imports_stay_in_baseline(root: Path) -> Iterator[Viola
                             f"{qualified} is private; export a public name from {module} and import it")
 
 
-_AGENTS_MD_SHA256 = "3c8e122b2dd48e929777640e3d8f2387d8953f305f432a027645ac3b23392fad"
+_AGENTS_MD_SHA256 = "47b6ee8e6522e74ad4778135f02331cae07eb4088ef9aa91f7a2b69c6749fa58"
 
 
 def agents_md_is_pinned(root: Path) -> Iterator[Violation]:
