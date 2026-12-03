@@ -130,7 +130,7 @@ def main(*, guard_storage: bool = False) -> None:
     if len({task for task, _ in tasks}) != len(tasks):
         parser.error("each task needs a distinct name")
     if guard_storage:
-        require_round(parser, ROOT, args.estimate_gb)
+        require_round(parser, ROOT, args.estimate_gb, measurement=True)
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     with (out / ".campaign.lock").open("ab") as lease:

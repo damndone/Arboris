@@ -74,7 +74,7 @@ def _run_gate(
     (worktree / "scripts").mkdir(parents=True)
     (worktree / "frontend").mkdir()
     shutil.copy2(GATE_SCRIPT, worktree / "scripts" / "gate.sh")
-    for helper_name in ("gate_metrics.py", "evidence_identity.py", "storage_guard.py"):
+    for helper_name in ("gate_metrics.py", "evidence_identity.py", "storage_guard.py", "perf_host.py", "rules_sync.py"):
         shutil.copy2(GATE_SCRIPT.with_name(helper_name), worktree / "scripts" / helper_name)
     if storage_guard_exit:
         (worktree / "scripts/storage_guard.py").write_text(f"raise SystemExit({storage_guard_exit})\n")

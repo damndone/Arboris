@@ -159,7 +159,7 @@ def interactive_main(*, guard_storage: bool = False) -> int:
     add_round_estimate(parser)
     args = parser.parse_args()
     if guard_storage:
-        require_round(parser, Path(__file__).resolve().parents[1], args.estimate_gb)
+        require_round(parser, Path(__file__).resolve().parents[1], args.estimate_gb, measurement=True)
     out = args.out.expanduser().resolve()
     require_space(out)
     active = out / "active"
@@ -808,7 +808,7 @@ def ab_main(argv, *, guard_storage=False):
     add_round_estimate(parser)
     args = parser.parse_args(argv)
     if guard_storage:
-        require_round(parser, Path(__file__).resolve().parents[1], args.estimate_gb)
+        require_round(parser, Path(__file__).resolve().parents[1], args.estimate_gb, measurement=True)
     out = args.out.resolve()
     require_space(out, allow_low_space=args.allow_low_space_this_run)
     out.mkdir(parents=True, exist_ok=True)

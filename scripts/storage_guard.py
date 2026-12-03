@@ -43,6 +43,11 @@ import tarfile
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from perf_host import require_idle  # noqa: E402
+from rules_sync import behind_main  # noqa: E402
+
 GB = 10**9
 FLOOR_BYTES = 5 * GB
 DEFAULT_BUDGET_GB = 10.0
@@ -298,11 +303,21 @@ def add_round_estimate(parser: argparse.ArgumentParser) -> None:
                         help="estimated storage growth in GB, required before starting a round")
 
 
-def require_round(parser: argparse.ArgumentParser, checkout: Path, estimate_gb: float | None) -> None:
+def require_round(parser: argparse.ArgumentParser, checkout: Path, estimate_gb: float | None, *,
+                  measurement: bool = False) -> None:
     if estimate_gb is None or estimate_gb <= 0:
         parser.error("starting a round requires a positive --estimate-gb, or the main storage_guard.py --run launcher")
+    if message := behind_main(checkout):
+        print("FAIL " + message)
+        raise SystemExit(1)
     if run(checkout, estimate_gb, fix_clones=False):
         raise SystemExit(1)
+    if measurement:
+        try:
+            require_idle()
+        except RuntimeError as busy:
+            print(f"FAIL [host] {busy}")
+            raise SystemExit(75) from busy
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -324,6 +339,9 @@ def main(argv: list[str] | None = None) -> int:
                               capture_output=True, text=True, check=False)
         if root.returncode or Path(root.stdout.rstrip("\n")).resolve() != checkout:
             parser.error("--run requires --checkout to be the Git worktree root")
+    if message := behind_main(checkout):
+        print("FAIL " + message)
+        return 1
     status = run(checkout, args.estimate_gb, args.fix_clones)
     if status or args.run is None:
         return status

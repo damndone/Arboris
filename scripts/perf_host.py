@@ -1,4 +1,11 @@
-"""Shared benchmark host gate: continuous sampled evidence, failed ps is not idle."""
+"""Shared benchmark host gate: continuous sampled evidence, failed ps is not idle.
+
+A host is idle when no other suite, gate, evaluation or measurement runs and its memory is
+quiet: at least 6 GiB available (free, inactive, speculative, purgeable), at most 2 GiB in
+the memory compressor and at most 4 GiB of swap in use. v1.9.1's memory outliers
+(2026-11-10) were pages of the measured process compressed while about 3 GiB was free and
+the compressor held 4.6-5.8 GiB. Run ``python3 scripts/perf_host.py`` to see the state.
+"""
 from __future__ import annotations
 
 import hashlib
@@ -6,13 +13,19 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import subprocess
+import sys
 import threading
 import time
 
 BUSY_MARKERS = ('pytest', 'perf_', 'bench_', 'gate.sh', 'vitest', 'agent_eval', 'cargo test', 'cargo bench')
 HOST_SAMPLE_SECONDS = .2
 HOST_MAX_GAP_SECONDS = 1.
+GIB = 1 << 30
+MIN_AVAILABLE_BYTES = 6 * GIB
+MAX_COMPRESSOR_BYTES = 2 * GIB
+MAX_SWAP_BYTES = 4 * GIB
 
 
 def other_heavy_runs(ignore_pids=()) -> list[str]:
@@ -35,11 +48,46 @@ def other_heavy_runs(ignore_pids=()) -> list[str]:
             if pid not in ignored and any(marker in command.partition(r'\012')[0] for marker in BUSY_MARKERS)]
 
 
+def memory_state() -> dict[str, int]:
+    """Available, compressor and swap bytes on macOS; empty elsewhere."""
+    if sys.platform != 'darwin':
+        return {}
+    vm = subprocess.check_output(['vm_stat'], text=True, timeout=5)
+    page = int(re.search(r'page size of (\d+) bytes', vm).group(1))
+    pages = {name.strip(): int(count) * page for name, count in re.findall(r'^([^:]+):\s+(\d+)\.', vm, re.MULTILINE)}
+    swap = subprocess.check_output(['sysctl', '-n', 'vm.swapusage'], text=True, timeout=5)
+    used = re.search(r'used = ([\d.]+)([MG])', swap)
+    return {
+        'available': sum(pages.get(name, 0) for name in
+                         ('Pages free', 'Pages inactive', 'Pages speculative', 'Pages purgeable')),
+        'compressor': pages.get('Pages occupied by compressor', 0),
+        'swap': int(float(used.group(1)) * (GIB if used.group(2) == 'G' else 1 << 20)) if used else 0,
+    }
+
+
+def memory_busy(state=None) -> list[str]:
+    state = memory_state() if state is None else state
+    if not state:
+        return []
+    reasons = []
+    if state['available'] < MIN_AVAILABLE_BYTES:
+        reasons.append(f"available {state['available'] / GIB:.1f} GiB < {MIN_AVAILABLE_BYTES / GIB:.0f} GiB")
+    if state['compressor'] > MAX_COMPRESSOR_BYTES:
+        reasons.append(f"compressor {state['compressor'] / GIB:.1f} GiB > {MAX_COMPRESSOR_BYTES / GIB:.0f} GiB")
+    if state['swap'] > MAX_SWAP_BYTES:
+        reasons.append(f"swap {state['swap'] / GIB:.1f} GiB > {MAX_SWAP_BYTES / GIB:.0f} GiB")
+    return reasons
+
+
 def require_idle() -> float:
-    """Fail immediately and visibly; do not silently wait behind another test."""
+    """Fail immediately and visibly; do not silently wait behind another test or a busy memory system."""
     busy = other_heavy_runs()
     if busy:
         raise RuntimeError('host_busy: ' + '; '.join(busy)[:1000])
+    memory = memory_busy()
+    if memory:
+        raise RuntimeError('host_memory_busy: ' + '; '.join(memory) + '. Fix: quit heavy applications (browsers, '
+                           'previews, dev servers) or restart the machine, then measure; a busy host is not evidence')
     return 0.
 
 
@@ -152,3 +200,9 @@ def monitored_worker(command, evidence: Path, *, cwd=None, env=None, timeout=Non
             if process.poll() is None:
                 terminate_bounded(process)
     return process.returncode, stdout, stderr, monitor.summary
+
+
+if __name__ == '__main__':
+    found = other_heavy_runs() + memory_busy()
+    print('\n'.join(found) if found else 'HOST_IDLE ok')
+    sys.exit(1 if found else 0)

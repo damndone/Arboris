@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
+import source_comments
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -453,7 +455,61 @@ def private_cross_package_imports_stay_in_baseline(root: Path) -> Iterator[Viola
                             f"{qualified} is private; export a public name from {module} and import it")
 
 
-_AGENTS_MD_SHA256 = "8af30eec2b09f1fca3630c06131d3f3247f67ea04c050e02864448b4238c09cf"
+_COMMENT_BASELINE = "scripts/lint_baselines/comments.json"
+
+
+def _comment_counts(root: Path) -> dict[str, list[int]]:
+    counts = {}
+    for path in source_comments.source_files(root):
+        if lines := source_comments.comment_lines(path):
+            counts[_relative(path, root)] = lines
+    return counts
+
+
+def _comment_baseline_increases(root: Path, baseline: dict[str, int]) -> Iterator[str]:
+    if not (root / ".git").exists():
+        return
+    for commit in subprocess.check_output(
+            ["git", "log", "-2", "--format=%H", "--", _COMMENT_BASELINE], cwd=root, text=True).split():
+        previous = json.loads(subprocess.check_output(
+            ["git", "show", f"{commit}:{_COMMENT_BASELINE}"], cwd=root, text=True))
+        for path, count in baseline.items():
+            if count > previous.get(path, 0):
+                yield path
+
+
+def code_has_no_explanatory_comments(root: Path) -> Iterator[Violation]:
+    baseline_path = root / _COMMENT_BASELINE
+    baseline = json.loads(baseline_path.read_text(encoding="utf-8")) if baseline_path.is_file() else {}
+    for path in sorted(set(_comment_baseline_increases(root, baseline))):
+        yield Violation("no-comments", _COMMENT_BASELINE, 1,
+                        f"the comment baseline only shrinks ({path} went up); remove the new comments instead")
+    counts = _comment_counts(root)
+    for path, lines in counts.items():
+        allowed = baseline.get(path, 0)
+        if len(lines) > allowed:
+            yield Violation("no-comments", path, lines[allowed],
+                            f"{len(lines)} comments, baseline {allowed}: delete the comment; if the code needs it, "
+                            "give the variable or function a clearer name, or add a test that shows the behaviour "
+                            "(docstrings, doc comments and tool directives are allowed)")
+    stale = sorted(path for path, allowed in baseline.items() if len(counts.get(path, ())) < allowed)
+    if stale:
+        yield Violation("no-comments", _COMMENT_BASELINE, 1,
+                        f"{len(stale)} files have fewer comments than the baseline (first: {stale[0]}); run "
+                        "`python3 scripts/lint_rules.py --tighten-comment-baseline` to lower it")
+
+
+def tighten_comment_baseline(root: Path = ROOT) -> int:
+    path = root / _COMMENT_BASELINE
+    baseline = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    counts = _comment_counts(root)
+    tightened = {name: min(allowed, len(counts.get(name, ()))) for name, allowed in baseline.items()}
+    tightened = {name: count for name, count in sorted(tightened.items()) if count}
+    path.write_text(json.dumps(tightened, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    return sum(baseline.values()) - sum(tightened.values())
+
+
+_AGENTS_MD_SHA256 = "24fbfae3c19c322cdcf8cc5feedece6fdb4b94293e09d255ac4e2af37ecd19ca"
 
 
 def agents_md_is_pinned(root: Path) -> Iterator[Violation]:
@@ -506,6 +562,10 @@ RULES: tuple[Rule, ...] = (
     Rule("agents-md-pinned",
          "2026-11-17 user instruction: encode lessons as executable checks, with explicit approval for AGENTS.md changes",
          agents_md_is_pinned),
+    Rule("no-comments",
+         "2026-12-03 user decision: code explains itself through names and tests; comments are forbidden "
+         "(existing ones are a baseline that only shrinks)",
+         code_has_no_explanatory_comments),
 )
 
 
@@ -514,6 +574,9 @@ def run(root: Path = ROOT) -> list[Violation]:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--tighten-comment-baseline"]:
+        print(f"comment baseline lowered by {tighten_comment_baseline()}")
+        sys.exit(0)
     found = run()
     for violation in found:
         print(violation)
