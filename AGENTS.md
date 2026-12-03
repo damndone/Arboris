@@ -1,100 +1,276 @@
-# Formal development-line control
+# Arboris — project rules for coding agents
 
-Open exactly one formal development line per release version (for example
-`v1-8-9`), using only `scripts/devline_control.py start`. Do not open separate
-lines for phases, slices, remediations, or reviews inside a version; those are
-events on the version's line. The objective file, exact baseline SHA,
-boundaries, tests, and known gates must be supplied before implementation
-begins. Read the resulting `.agent/devlines/<line_id>/CONTEXT_PACK.md` (the
-formal on-disk `context-pack.md`), `.agent/development/global_rules.md`, and
-relevant prior retrospectives before implementation; the Context Pack
-identifies the exact historical evidence to read.
+This file is the single source of project rules for every agent working in this
+repository (Codex, Claude and their subagents). It applies to Arboris only; do
+not copy these rules into user-level or system-level instruction files.
 
-Do not hand-create or edit `.agent/devlines` files. Use the formal CLI for
-append, verification, retrospective generation, and explicit Context Pack
-refresh. Correct a frozen affected-path scope only through explicit
-`scripts/devline_control.py rescope-context --line <line_id> --affected-path <repo-relative-path>`;
-an allowlist expansion/replacement additionally requires explicit repeatable `--allow-path` values.
-Never edit a Context Pack or manifest in place. Existing `scripts/devline_memory.py` and legacy `.agent/devlines/*`
-records are migration evidence only: do not extend, rewrite, or treat them as
-formal FMS evidence.
+- Rules are short and stated once. Where a script enforces a rule, it is named in
+  brackets. Procedures live in `docs/superpowers/README.md`; the user's
+  decisions, with dates and reasons, live in `docs/superpowers/decisions.md`.
+- Changing this file is a user decision. `scripts/lint_rules.py` pins its
+  SHA-256, so an edit fails lint until the user approves it and the pin is
+  updated in the same change. Record the decision in `decisions.md` too.
+- A new lesson from a defect becomes a lint rule or a regression test whose
+  message says the fix. It does not become a new paragraph here.
+- Every checkout follows main's copy of this file. The gate, the storage guard
+  and every round preflight refuse a checkout whose AGENTS.md is behind main;
+  merge `main` first. Frozen baselines (HEAD at a `v*` or `archive/worktree/*`
+  tag) are exempt [scripts/rules_sync.py].
+- Talk to the user in Chinese. Code, commit messages and this file are in
+  English.
 
-Use the CLI to append material FAILURE, ERROR, GAP, WASTE, REVIEW, GATE, or
-STATE_CHANGE events to the version line's `events.jsonl`. Record decisions and
-outcomes that a later version would need, not every intermediate test run.
-Before closing the version, verify the event stream and regenerate
-`RETROSPECTIVE.md` through the same control.
+## 1. Authority: what needs the user
 
-Formal FMS verification is a process-control gate only; it does not replace
-model, containment, browser, performance, or release acceptance evidence.
+- Do without asking: tests, lint, documentation, replays, lossless compression,
+  reversible code fixes inside the approved scope, and fixes that make a safety
+  check more accurate (report what changed).
+- Ask first, every time: loosening a gate, threshold, permission or egress
+  control; spending money (paid model APIs included); push, PR merge, tag,
+  release or dependency installation; deleting data, evidence, branches or
+  worktrees; editing this file or `local/STORAGE_BUDGET.json`.
+- A reversible decision that blocks progress goes on the decision list with a
+  recommendation and a deadline. If there is no reply by then, act on the
+  recommendation and list it in the next report.
+- An approval covers the action it names, not later ones of the same kind.
+  Preserve unrelated changes in any checkout you touch.
 
-# Default-path performance and storage (2026-10-20)
+## 2. Versions, worktrees and parallel work
 
-- New default-path code must keep elapsed time, peak RSS, and run-directory
-  bytes within 1.05 times v1.9.0 on the same workload. A regression blocks
-  further feature work until accepted.
-- Do not serialize observation rows into JSON, convert large arrays to Python
-  lists for processing, or re-read/copy a whole source merely for validation.
-  Use registered import digests, versioned array-byte fingerprints and compact
-  summaries; explicit observation inspection may use ranges or binary arrays.
-- Performance acceptance uses an otherwise test-idle host, fixed shared input
-  files with SHA256, fresh workers without data generation, baseline-only noise
-  calibration (at least five), then at least five alternating A/B pairs with raw
-  measurements and median comparisons; sampling noise must be below 5%.
-  Retain failed measurements. Numerical coefficients, standard errors and test
-  statistics must remain bit-identical; do not widen reference tolerances.
-- Check free disk space before every measurement; below 5 GB, report and do
-  not start (user changed the floor from 10 GB on 2026-10-27). Keep one fixed CSV per family under `local/perf-inputs/`, with
-  its registered SHA256; the reproducer must not make per-run input copies.
-  Product snapshots/uploads remain normal product outputs. Do not patch product
-  functions, replace file writes, change configuration or alter the worker
-  environment for measurement. Timing/memory observation stays outside product
-  functions; traced timings do not certify uninstrumented time limits.
+- One version, one worktree: `.worktrees/workbench-vX.Y.Z`, created from
+  `origin/main` before any document or code for it. Small fixes fold into the
+  current version; there are no separate patch versions.
+- One version, one formal development line, opened with
+  `scripts/devline_control.py start` once the objective, exact baseline SHA,
+  boundaries, tests and known gates are approved. Before implementing, read
+  `.agent/devlines/<line_id>/CONTEXT_PACK.md`,
+  `.agent/development/global_rules.md`, the relevant retrospectives and the
+  accepted ADRs in `docs/superpowers/specs/` (ADR-PD-001, parallel
+  development, is binding).
+- Never hand-edit `.agent/devlines`. Append material FAILURE, ERROR, GAP,
+  WASTE, REVIEW, GATE and STATE_CHANGE events to the line's `events.jsonl`
+  through the CLI; correct a frozen scope only with
+  `scripts/devline_control.py rescope-context --line <line_id> --affected-path <path>`
+  (plus explicit `--allow-path` values for an allowlist change). Verify and
+  regenerate `RETROSPECTIVE.md` before closing. Legacy `scripts/devline_memory.py`
+  records are migration evidence only. Devline verification is a process gate,
+  never product, numerical, browser, performance or release evidence.
+- Parallel lanes each get their own worktree from the same locked base; two
+  writers never change the same file at once; feature branches never merge
+  straight into `main`.
+- Work handed to Codex goes through a JSON task ledger in
+  `docs/superpowers/handoffs/` with allowed paths and "done when" checks, and
+  ends with the output of `scripts/handoff_check.py check <ledger>`.
+- Worktrees share the main checkout's dependencies
+  (`scripts/link-shared-deps.sh`); never run `npm install` or `pip install -e`
+  in a worktree [gate preflight, check_dev_env.py].
+- Retention: `workbench-v1.8.8-final` is permanent; keep the five most recent
+  versions live; tag before retiring a worktree or deleting a branch
+  (`archive/worktree/*`, `archive/branch-tip/*`, `archive/local-only/*`, and
+  `refs/private/*` for histories with secrets) [pre-push hook]. Ask before
+  removing a worktree or clearing caches. Procedures: README §3–§5.
+
+## 3. Product invariants
+
+- Accuracy and safety are the foundation. Ease of use and AI features never
+  trade them away.
+- Manual-first: every capability works in the local GUI without a model or
+  network. The Agent, the CLI and the GUI call the same declared operation,
+  validation and lineage. No capability is Agent-only. Plan, approval,
+  progress, stop, edit, retry and recovery stay visible where they apply.
+- Composable by declaration: behaviour follows from the properties a model or
+  operation declares. Shared code never branches on model-family literals
+  (such as `"ols_1"` or `family in ("logit",)`), never hard-codes a workflow,
+  and never patches a single case or task. Fix the general rule.
+- No significance chasing: dropping observations, redefining variables or
+  choosing specifications in order to reach significance is refused
+  structurally, not by prompt, and is recorded in the analysis ledger.
+- No silent degradation: when a method cannot be computed, refuse explicitly,
+  name the cause (and the observations involved), and offer the alternatives.
+- Default-path numbers are bit-identical across releases (coefficients,
+  standard errors, test statistics; golden, invariant and snapshot suites at
+  zero drift). Never widen a reference tolerance. A faster engine that is not
+  bit-identical is not connected to the default path. Two approved exceptions
+  apply only to new analyses and always carry a version label: a versioned
+  inference policy (such as HC1 to HC3), and numerical engine v2 (Rust) as the
+  default for new analyses with engine v1 (the v1.9.1 Python path) unchanged.
+  Saved results and reruns on the old version stay bit-identical; the new
+  version has its own golden suite, rests on external evidence (NIST,
+  high-precision references, Stata and R, simulation), is named in the UI and
+  reports, and can be switched back.
+- Statistical conventions are settled against at least two independent
+  reference implementations (for example Stata and R), across the full
+  settings grid. When two approaches are possible, take the more rigorous one.
+- Reports state what is released, what is in development and what is only
+  registered, separately. They never claim an unmet threshold.
+- Every change makes three experiences better together and breaks no existing
+  feature: the user's, the developer's and the AI Agent's. A change that helps
+  one by hurting another is redesigned. The PR description and release notes
+  state the effect on each.
+
+## 4. Interface
+
+- Product UI strings are in English. The light / auto / dark theme switch must
+  not regress. Every control works (no decorative controls). Layouts work from
+  a phone to a large desktop.
+- Show only what the user acts on or reads. Remove slogans, explanatory text
+  and secondary labels. If the interface is unclear without them, the layout is
+  wrong: redesign it instead of adding words.
+
+## 5. Engineering and review
+
+- New code is Rust, or C++ inside an existing C++ native module, unless another
+  language is necessary: TypeScript for the frontend; Python only for glue to
+  Python-only libraries, the HTTP layer, orchestration and tests. Anything on a
+  performance path (numerics, data I/O, parsing, million-row work) is native.
+  A new Python or TypeScript module that computes says in its PR why it cannot
+  be native. Native code on the default path follows the bit-identical rule.
+  A new toolchain or crate dependency needs approval like any dependency.
+- No comments in code. If code needs explaining, rename the variable or
+  function, or add a test that shows the behaviour. Docstrings, doc comments
+  (`///`, `//!`, `/** */`) and tool directives (`# noqa`, `// @ts-expect-error`,
+  `// SAFETY:`) are allowed. Existing comments form a baseline that only
+  shrinks [lint `no-comments`, `scripts/lint_baselines/comments.json`; lower it
+  with `python3 scripts/lint_rules.py --tighten-comment-baseline`].
+- Defects become the smallest reusable lint rule (`scripts/lint_rules.py`, or
+  the ESLint `RESTRICTED_IMPORTS` table) or regression test that catches their
+  class. The message names the fix [tests/test_lint_rules.py].
+- Before committing, review in three steps: implement with tests; audit the
+  test coverage (unit, integration, empty, error and edge states, regression
+  risk); then review adversarially (hidden bugs, failure paths, performance,
+  security, duplication). Commit only when every finding is resolved.
+- Preserve traceability: keep failed attempts, raw logs (redacted copies in
+  Git, originals in ignored `local/`, mode 0600) and SHA mappings. Rewrite
+  history only on a new ref; never alter the original branch.
+- Run the full gate only on an idle machine and stop previews when done
+  [`scripts/gate.sh` refuses to run alongside another suite]. A truncated log
+  ending in a bare exit 1 means the process was killed: investigate, do not
+  rerun. Record the commit and use `LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8` for
+  gate and full-suite comparisons.
+
+## 6. Acceptance
+
+- Every scope item has a browser-level user scenario (in the UI, ask X in
+  Chinese and see Y within Z seconds) and an explicit performance budget.
+  Process closure (devline, contracts, gates) supports acceptance but does not
+  replace it.
+- Before asking the user to approve something, demonstrate the current
+  product. A demo runs for real, in the view the user is watching. Seeded data
+  is for layout only and is labelled. Say where any test ran.
+- Visual acceptance uses rendered geometry at representative viewports. DOM or
+  unit checks alone do not close it. Use the agent's own built-in browser.
+
+## 7. Releases
+
+- Freeze at one commit SHA. After the freeze, accept only blocking-defect
+  fixes, release documents and devline records. Hard gates count only on a
+  clean checkout of the frozen SHA in its own worktree.
+- Hard gates (deterministic) must pass: full backend and frontend suites,
+  `tsc`, ESLint, `scripts/lint_rules.py`, native build identity, API types,
+  manual, repository evidence budget, devline verify, and the host full gate
+  with golden, invariant and snapshot suites at zero drift. Soft indicators
+  (completion rates, tokens, requests, latency, memory) are reported as
+  measured and must not be worse than the previous release.
+- Release notes contain only evidenced claims; an unmet pre-registered
+  threshold is stated as unmet.
+- Once the user approves the release: squash-merge, tag, push, create the
+  GitHub Release from `docs/releases/vX.Y.Z-release-notes.md`, link it in
+  `docs/history/versions.md`, run the closing ritual (README §4), and ask the
+  user whether to clear the version's caches.
+- Document lifecycle: one live handoff, one rolling `followups/BACKLOG.md`,
+  long-lived `roadmap/` and `decisions.md`; everything else is write-once
+  history. Check README before creating a new kind of document.
+
+## 8. Evaluation
+
+- Live evaluations use the free NVIDIA API. Paid APIs (DeepSeek included) run
+  only when the user asks for them in that request; the round then records the
+  user's words [`--paid-approval`, round registry]. Keep paid usage at zero
+  otherwise, and stop if usage cannot be read [scripts/agent_eval/budget.py].
+- Every round registers before its first task: what changed since the compared
+  round, which result it can move, and the compared round. An identical repeat
+  (same product tree and diff, tasks, mode, suite, model, replay source) needs
+  a stated reason [scripts/agent_eval/round_registry.py,
+  `local/agent-eval/ROUND_REGISTRY.jsonl`]. Do not run a round for what a unit
+  test or a single task can check.
+- Three tiers: every change replays recorded tapes
+  (`scripts/agent_eval/replay_round.py`, zero calls); live runs cover only the
+  tasks a change can move; full sets (QRData 55, development, holdout,
+  external) run only at milestones or release candidates.
+- Respect the provider rate limit (free NVIDIA: at most 40 requests per
+  minute); back off on rate-limit and connection errors and count them
+  separately; resume interrupted rounds without repeating completed tasks.
+- Holdout sets stay sealed until the user separately authorizes them
+  [scripts/agent_eval/heldout_admission.py]. Acceptance binds to the approved
+  candidate, inputs, grader and thresholds. Never change frozen evaluation
+  files or thresholds. Keep failed and interrupted cases, with their status,
+  apart from wrong answers. Fix and verify against focused offline cases first.
+
+## 9. Performance
+
+- New default-path code keeps elapsed time, peak RSS and run-directory bytes
+  within 1.05 times the previous release (now v1.9.1) on the same workload. A
+  regression blocks further feature work until the user accepts it.
+- Judge with alternating A/B pairs on fixed inputs (registered SHA-256, fresh
+  workers, no data generation) by the bootstrap 95% confidence interval of the
+  candidate/baseline ratio: upper bound at or below 1.05 passes; lower bound
+  above 1.05 is a regression; an interval straddling 1.05 is undecided and
+  reported. Python allocation peak (tracemalloc) and bytes written are
+  deterministic and judged directly. Keep failed measurements.
+- Measure only on an idle host: no other suite or run, at least 6 GiB
+  available memory, at most 2 GiB in the memory compressor and 4 GiB of swap
+  [scripts/perf_host.py; `python3 scripts/perf_host.py` shows the state].
+- Do not patch product functions, replace file writes, or change configuration
+  or the worker environment to measure. Observation stays outside product
+  functions; traced timings do not certify untraced limits.
+- Do not serialize observation rows to JSON, convert large arrays to Python
+  lists, or re-read or copy a whole source for validation. Use registered import
+  digests, versioned array-byte fingerprints and compact summaries.
+
+## 10. Storage and evidence
+
+These rules are enforced by `scripts/storage_guard.py`, which runs before and
+after the full gate and before every evaluation round and measurement. A
+failure blocks the gate and any run until it is fixed.
+
+- Before any round, measurement or benchmark, run
+  `python3 scripts/storage_guard.py --estimate-gb <N>`. In an older checkout,
+  run main's copy:
+  `python3 /Users/jiayuanren/项目规划/scripts/storage_guard.py --checkout "$PWD" --estimate-gb <N> --run COMMAND [ARG ...]`.
+  On FAIL, do not start. A direct command without the guard has no protection.
+- `local/` of a checkout stays within 10 GB physical. Only the user raises it,
+  by writing `local/STORAGE_BUDGET.json`. Free space minus the estimate stays
+  above 5 GB; the floor is never lowered silently.
+- Keep one fixed input per family under `local/perf-inputs/` with its
+  registered SHA-256. Never copy an input per run or task: reference it or
+  clone it with `cp -c`. Byte-identical files share blocks
+  (`storage_guard.py --fix-clones`).
 - Only one active benchmark run directory may exist. Before removing it,
-  durably journal commit, case, elapsed time, ru_maxrss, optional same-run
-  tracemalloc peak, directory bytes, every file's path/size/SHA256 and principal
-  numerical results; verify the journal and file count. Keep one verified
-  tar.gz representative per family/release, logs and scripts. This cleanup
-  authorization applies to benchmark products only, never other data/worktrees.
+  journal the commit, case, elapsed time, ru_maxrss, directory bytes, every
+  file's path, size and SHA-256 and the principal results, then verify the
+  journal. This is the only removal authorized without asking, and it covers
+  benchmark run directories only. Keep one representative archive per family
+  and release, without registered inputs (record their SHA-256). Test evidence
+  in `local/test-evidence/` keeps the last three runs per category and failed
+  runs forever [tests/evidence_retention.py].
+- After a round is graded, compact it:
+  `scripts/agent_eval/compact_rounds.py local/agent-eval <rounds still running>`.
+  Copying a compressed file without `cp -c` stores it uncompressed again. Keep
+  one root per round; stop finished previews, viewers and observers and keep
+  their logs inside the round root.
+- Measure physical bytes (each APFS clone counted once), not `du`, and report a
+  round's growth with its results. When disk drops suddenly, check
+  `sysctl vm.swapusage` and the VM volume before blaming files.
+- Never delete evidence, data or worktrees to make room, failed runs included.
+  When over budget: compact, clone, repack superseded archives into
+  `local/archive-store/` (content-addressed, every member verified), and only
+  then ask the user.
+- Large raw evidence stays in ignored `local/`; Git keeps concise summaries,
+  manifests and SHA-256 [scripts/repo_evidence_budget.py]. Evaluation scripts
+  and small evidence go in `evaluations/<version>/`; written reports go in
+  `docs/superpowers/evaluations/`.
 
-# Disk discipline for evaluations and measurements (2026-10-31)
+## 11. Related repositories
 
-- Before blaming files for lost disk, read `sysctl vm.swapusage` and the APFS VM volume: on 2026-10-25 swap, not evaluation data, took 9 GB. Close heavy applications before long runs.
-- Evaluation rounds keep every record, but not uncompressed: after a round is graded and reviewed, run `scripts/agent_eval/compact_rounds.py local/agent-eval <rounds still running>`. It verifies by SHA-256 and journals before replacing; provider tapes were 4.7 GB of 15 GB and compress to about 10%. Since 2026-11-03 it also applies APFS transparent compression to JSON/JSONL records of at least 1 MiB (same path and bytes, readers unchanged); on that date it freed 10.2 GB from 12 GB of finished-round records. Copying such a file without `cp -c` stores it uncompressed again.
-- Do not copy an unchanged input per task. Clone (`cp -c`) or reference one registered file.
-- Start only rounds whose size you have estimated: free space must cover them above the 5 GB floor. A floor is checked per task and pauses or stops; it is never lowered silently.
-- Never delete evidence, data or worktrees to make room, including failed runs. Compress losslessly, archive with checksums, or ask.
-- Keep one root per round. Finished previews, viewers and observers are stopped; their logs go inside the round root, not loose in `local/`.
-- Bytes per run are a measured budget: new default-path code stays within 1.05 times v1.9.0, and a round's growth per task is reported with its results.
-
-# Storage guard: hard limits on `local/` (2026-12-03, user decision)
-
-v1.9.1's `local/` reached 27 GB physical (78 GB by `du`): 289 benchmark
-representatives packed the same 1M-row input again and again (15.6 GB holding
-2.46 GB of distinct content), and 142 evaluation rounds ran in 30 days, 28 of
-them replays of one recording. The rules above existed and were not followed.
-These are now enforced by `scripts/storage_guard.py` (a full-gate stage); a
-failure blocks the gate and every other task until it is fixed.
-
-- Run `python3 scripts/storage_guard.py --estimate-gb <N>` before starting any
-  evaluation round, measurement or benchmark, with N the estimated size of
-  what is about to run. If it fails, do not start; fix what it names.
-- `local/` of a checkout stays within 10 GB physical. Only the user may raise
-  it, by writing `local/STORAGE_BUDGET.json` (`budget_gb`, `approved_by`,
-  `date`). Never write that file yourself.
-- One representative archive per family and release. A new representative
-  replaces the previous one only after the previous one's journal is recorded.
-- Archives and run copies never contain a registered input (anything in
-  `local/perf-inputs`). Record its SHA-256 and reference it instead.
-- Byte-identical files share blocks: clone with `cp -c`, or run
-  `storage_guard.py --fix-clones`. Never `cp` an input without `-c`.
-- Before a new round, state why it is needed: what changed since the last round
-  and which result it can move. Do not rerun a round, or replay a recording,
-  to check a change that a unit test or a single task can check. Replays of the
-  same recording keep only their scores and differences, not new project copies.
-- Measure size with physical bytes (clones once), not `du`, which counts each
-  APFS clone in full. Report a round's growth with its results.
-- When `local/` is over budget, the order is: compact finished rounds, clone
-  duplicates, repack superseded archives into `local/archive-store/`
-  (content-addressed, every member verified), and only then ask the user about
-  removing anything. Never delete evidence on your own.
+The website (`local/sites/arboris-website`, repository
+`damndone/arboris-website`) has its own `AGENTS.md`. Its changes go through a
+PR, tests and a Cloudflare preview, and merge only with the user's approval.

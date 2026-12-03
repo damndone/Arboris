@@ -540,6 +540,7 @@ def test_cli_rejects_tasks_outside_authorized_frozen_scope(tmp_path, monkeypatch
     monkeypatch.setattr(module, 'load_llm_config', lambda: config)
     monkeypatch.setattr(module, 'dev_tasks', lambda: [SimpleNamespace(id=selected)])
     monkeypatch.setattr(module, 'qrdata_subset', lambda: [SimpleNamespace(id='qr_frozen')])
+    monkeypatch.setattr(module, 'qrdata_fresh', lambda: [])
     monkeypatch.setattr(module, 'blade_tasks', lambda: [SimpleNamespace(id='blade_fake')])
     monkeypatch.setattr(module, 'replication_tasks', lambda: [])
     monkeypatch.setattr(module, '_seed', lambda *a: pytest.fail('unauthorized task reached setup'))

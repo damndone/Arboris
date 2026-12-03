@@ -25,6 +25,7 @@ import sys
 import time
 
 from perf_evidence import digest, finalize_active, retain_worker_logs
+from storage_guard import add_round_estimate, require_round
 
 ROOT = Path(__file__).resolve().parents[1]
 FREE_FLOOR_BYTES = 5 * 1024 ** 3
@@ -107,9 +108,10 @@ def _campaign_identity(backends, tasks, provider):
             "provider": {"path": str(provider), "sha256": digest(provider)}}
 
 
-def main() -> None:
+def main(*, guard_storage: bool = False) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, required=True)
+    add_round_estimate(parser)
     parser.add_argument("--provider", type=Path, required=True)
     parser.add_argument("--a", required=True, help="label=backend directory (baseline)")
     parser.add_argument("--b", required=True, help="label=backend directory (candidate)")
@@ -127,6 +129,8 @@ def main() -> None:
             parser.error("labels and task names must be single path components")
     if len({task for task, _ in tasks}) != len(tasks):
         parser.error("each task needs a distinct name")
+    if guard_storage:
+        require_round(parser, ROOT, args.estimate_gb, measurement=True)
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     with (out / ".campaign.lock").open("ab") as lease:
@@ -194,4 +198,4 @@ def _run_campaign(out, parser, args, baseline, candidate, tasks):
 
 
 if __name__ == "__main__":
-    main()
+    main(guard_storage=True)
