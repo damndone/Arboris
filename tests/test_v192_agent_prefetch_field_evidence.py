@@ -1,0 +1,145 @@
+"""Only an inspected field of the intended source can satisfy a field-only request."""
+from datetime import datetime, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from tests.test_agent_initial_plan_facts import RUN_ID, SOURCE_REF, panel_seed
+from workbench.agent.completion import _Products
+from workbench.agent.prefetch_field_evidence import field_delivery, is_field_question
+from workbench.agent.session import _payload_digest
+from workbench.agent.tool_receipts import _identity, RECEIPT_STAGE
+from workbench.artifacts import write_json
+
+QUESTION = 'Is the site variable numerical or categorical? Answer with "numerical" or "categorical".'
+
+
+def inspection(run, *, field="site", dtype="int64", level=None, ok=True):
+    call = dict(tool_call_id="read", tool_id="inspect_data_schema", arguments=dict(
+        owner_run_id=RUN_ID, active_head_run_id=RUN_ID, op_node_id=SOURCE_REF))
+    identity = dict(session_id="session", command_id="ask", provider_step=1, tool_call_id="read",
+                    invocation_id="invoke")
+    schema = dict(available=True, columns=[dict(name=field, dtype=dtype)])
+    if level:
+        schema["declared_metadata"] = {"measurement_level": {field: level}}
+    output = dict(**call["arguments"], data_schema=schema, node_hash="b" * 64)
+    result = dict(ok=ok, error=None, output=output)
+    payload = dict(**_identity(**identity, tool_call=call), tool_result=result)
+    write_json(run / "node_index.json", {SOURCE_REF: {"node_hash": "b" * 64}})
+    return [SimpleNamespace(entry_type="tool_intent", session_id="session", created_at=datetime.now(timezone.utc).isoformat(),
+                            payload=dict(**identity, tool_call=call)),
+            SimpleNamespace(entry_type="tool_receipt", session_id="session", entry_id="receipt-id",
+                            idempotency=dict(key="invoke", stage=RECEIPT_STAGE,
+                                             payload_sha256=_payload_digest("tool_receipt", payload)), payload=payload)]
+
+
+def delivery(panel_seed, entries, question=QUESTION):
+    root = panel_seed[0].project_root
+    return field_delivery(root, question, entries, _Products(root))
+
+
+@pytest.mark.parametrize(("level", "answer"), [("nominal", "categorical"), ("ordinal", "categorical"),
+                                                ("scale", "numerical"), ("count", "numerical")])
+def test_declaration_overrides_storage(panel_seed, level, answer):
+    result = delivery(panel_seed, inspection(panel_seed[1], level=level))
+    assert result["missing"] == []
+    assert result["evidence"]["classification"] == answer
+    assert result["evidence"]["field"] == "site"
+
+
+@pytest.mark.parametrize("kwargs", [dict(field="elsewhere", level="nominal"), dict(ok=False, level="ordinal"),
+                                    dict(dtype="str"), dict(dtype="int64")])
+def test_unrelated_or_ambiguous_evidence_needs_specific_repair(panel_seed, kwargs):
+    result = delivery(panel_seed, inspection(panel_seed[1], **kwargs))
+    assert result["missing"] and "site" in result["next_step"]
+    assert "update_plan" not in result["next_step"]
+
+
+@pytest.mark.parametrize("extra", [" Also fit a model.", " Report a chart.", " Compare the two groups."])
+def test_compound_request_keeps_existing_gate(panel_seed, extra):
+    assert delivery(panel_seed, [], QUESTION + extra) is None
+
+
+def test_named_csv_must_feed_the_inspected_node(panel_seed):
+    result = delivery(panel_seed, inspection(panel_seed[1], level="nominal"),
+                      "The data is in the CSV file other.csv. " + QUESTION)
+    assert result["missing"]
+
+
+@pytest.mark.parametrize(("values", "answer"), [(["Yes", "No"], "categorical"), (["1", "2"], None),
+                                                 (["dog", "tree"], None), (["Yes", "No", "Unknown"], None)])
+def test_registered_text_domain(panel_seed, values, answer):
+    import json
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from workbench.artifacts import register_artifact
+
+    _, run = panel_seed
+    source = run / "processed/cleaned_dataset.parquet"
+    pq.write_table(pa.table({"site": values}), source, row_group_size=1)
+    index_path = run / "artifacts_index.json"
+    index = json.loads(index_path.read_text())
+    index["artifacts"] = [r for r in index["artifacts"] if r["artifact_id"] not in ("cleaned_dataset", "data_profile")]
+    write_json(index_path, index)
+    register_artifact(run, "cleaned_dataset", source, "processed_data", "cleaning", [])
+    profile = run / "staged/data_profile.json"
+    write_json(profile, dict(row_count=len(values), columns={"site": {"dtype": "str", "unique_count": len(values)}}))
+    register_artifact(run, "data_profile", profile, "profile", "profiling", ["cleaned_dataset"])
+
+    entries = inspection(run, dtype="str")
+    result = delivery(panel_seed, entries)
+    assert result["evidence"].get("classification") == answer
+    assert bool(result["missing"]) == (answer is None)
+    if answer:
+        assert "Yes" not in json.dumps(result)
+        source.write_bytes(source.read_bytes() + b"changed")
+        assert delivery(panel_seed, entries)["missing"]
+
+
+def test_denied_field_stale_node_and_unbound_receipts(panel_seed):
+    from workbench.egress import save_policy, EgressPolicy
+    provider, run = panel_seed
+    entries = inspection(run, level="scale")
+    assert delivery(panel_seed, entries[1:])["missing"]
+    write_json(run / "node_index.json", {SOURCE_REF: {"node_hash": "c" * 64}})
+    assert delivery(panel_seed, entries)["missing"]
+    entries = inspection(run, level="scale")
+    save_policy(provider.project_root, EgressPolicy(columns={"site": "restricted"}))
+    assert delivery(panel_seed, entries)["missing"]
+
+
+def test_scoped_prefetch_requires_registered_source_and_server_digest(panel_seed):
+    import json
+    from workbench.agent.plan_preflight import registered_workflow_source
+    provider, _ = panel_seed
+    pin = registered_workflow_source(provider.project_root, {"run_id": RUN_ID, "node_ref": SOURCE_REF})
+    facts = {"schema": "workbench.initial_plan_facts.v1", "source": pin.view(),
+             "dataset": {"columns": [{"name": "site", "dtype": "bool"}]}}
+    content = json.dumps({"context": {"protocol_version": "initial-plan-facts/v1", "observations": facts}})
+    p = dict(message_type="agent_data_prefetch", audience="model", name="workbench_data_prefetch",
+             content=content, metadata={"source_run_id": RUN_ID})
+    entry = SimpleNamespace(entry_type="custom_message", entry_id="e", payload=p, idempotency=dict(
+        key="ask", stage="first_turn_prefetch", payload_sha256=_payload_digest("custom_message", p)))
+    assert delivery(panel_seed, [entry])["evidence"]["classification"] == "categorical"
+    entry.payload["content"] = content.replace(pin.sha256, "f" * 64)
+    assert delivery(panel_seed, [entry])["missing"]
+    entry.idempotency["payload_sha256"] = _payload_digest("custom_message", p)
+    assert delivery(panel_seed, [entry])["missing"]
+
+
+@pytest.mark.parametrize("question", [
+    "Researchers recorded repeated observations. Would you classify the field region as numeric or categorical?",
+    "The observations describe several regions. Please classify region as categorical or numerical.",
+    "请问字段region是数值型还是分类型？",
+])
+def test_varied_field_questions_without_dataset_or_format_assumptions(question):
+    assert is_field_question(question)
+
+
+@pytest.mark.parametrize("extra", [
+    ' Answer with "numerical" or "categorical" and explain the group difference.',
+    ' Output the result and fit a linear model.',
+    ' The dataset contains regional indicators, please report their means.',
+])
+def test_mixed_format_and_substantive_clauses_are_preserved(extra):
+    assert not is_field_question("Is region categorical or numerical?" + extra)
