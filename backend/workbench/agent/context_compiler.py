@@ -378,14 +378,16 @@ def _read_json(path: Path) -> Any:
         return None
 
 
-def bounded_context_index_ready(run_root: Path, *, max_bytes: int) -> bool:
-    """Check that a selected run's graph and artifact index fit the read limit."""
+def bounded_context_index_ready(run_root: Path, *, max_bytes: int, unchanged_before: float | None = None) -> bool:
+    """Check both index files against the read limit and an optional prior inspection time."""
     try:
         if run_root.is_symlink():
             return False
         for filename in ("graph.json", "artifacts_index.json"):
             info = (run_root / filename).lstat()
             if not S_ISREG(info.st_mode) or info.st_size > max_bytes:
+                return False
+            if unchanged_before is not None and info.st_ctime >= unchanged_before:
                 return False
     except OSError:
         return False

@@ -144,7 +144,7 @@ def _boolean_domain(source, field, profile, run, inspected_at):
     # inspect_data_schema verified the registered bytes. Reuse that read only while
     # the source and its addressing metadata predate the intent for that inspection.
     cutoff = datetime.fromisoformat(inspected_at).timestamp()
-    if any((run / ref).stat().st_ctime >= cutoff for ref in ("artifacts_index.json", "graph.json")):
+    if not bounded_context_index_ready(run, max_bytes=_METADATA_LIMIT, unchanged_before=cutoff):
         return False
     with source.path.open("rb") as stream:
         before = os.fstat(stream.fileno())
