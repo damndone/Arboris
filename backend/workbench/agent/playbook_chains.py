@@ -6,6 +6,34 @@ from decimal import Decimal
 from ..contracts.common.errors import OperationValidationError
 
 
+def fit_reference(*, session_id, command_id, source, inspected_address, playbook_id):
+    """Bind the delivered source and inspected address to one command and design."""
+    from ..canonical import sha256_canonical
+
+    return sha256_canonical({"kind": "workbench.fit_reference.v1", "session_id": session_id,
+                             "command_id": command_id, "source": source,
+                             "inspected_address": inspected_address, "playbook_id": playbook_id})
+
+
+def verify_fit_reference(repository, session_id, command_id, arguments, reference):
+    from .prefetch_design import delivered_design_advice
+    from .tools import ToolVisibleError
+
+    target, pins = arguments["target"], arguments["preconditions"]
+    fields = ("active_head_run_id", "context_version", "context_fingerprint", "owner_resolution")
+    if not all(isinstance(pins.get(k), str) and pins[k] for k in fields):
+        raise ToolVisibleError("The current source has no complete fit address.")
+    address = {"target": {k: target[k] for k in ("run_id", "node_ref")},
+               "preconditions": {k: pins[k] for k in fields}}
+    source = {**address["target"], "artifact_id": target["artifact_id"], "sha256": pins["source_artifact_fingerprint"]}
+    receipt = delivered_design_advice(repository, session_id, source=source)
+    playbook_id = arguments["changes"]["playbook"]["id"]
+    if (not receipt or receipt["advice"].get("playbook_id") != playbook_id
+            or fit_reference(session_id=session_id, command_id=command_id, source=source,
+                             inspected_address=address, playbook_id=playbook_id) != reference):
+        raise ToolVisibleError("The fit reference no longer matches the delivered design or the selected source.")
+
+
 def _existing_logit_report(arguments, playbook, packet):
     facts = json.loads(packet)["context"]["observations"] if packet else {}
     model, source = facts.get("model", {}), facts.get("source", {})

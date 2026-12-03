@@ -438,6 +438,18 @@ class OrchestrationTools:
                     if not plan_binding.matches_request(bound_proposal, canonical):
                         raise ToolVisibleError("The supplied request differs from the referenced proposal.")
                 arguments = bound_proposal.to_dict()
+            fit_ref = arguments.get("fit_ref")
+            if fit_ref is not None:
+                command = context.metadata.get("command_id")
+                offered = {tool["tool_id"] for tool in _agent.tools}
+                resolve = getattr(_agent, "two_period_contract_target", None)
+                target = resolve(command, offered) if command and resolve else None
+                if not target:
+                    raise ToolVisibleError("The fit reference is unavailable for this command and selected source.")
+                arguments = {"operation_id": "operation.multi_step", "target": target, "preconditions": {},
+                             "changes": {"playbook": arguments["playbook"]}, "evidence_refs": [],
+                             "expected_effect": ["Compare the four cell means and estimate the DID interaction."],
+                             "risks": []}
             referenced = "request_ref" in arguments
             if referenced:
                 from .operation_request_refs import resolve_completion_request
@@ -463,6 +475,9 @@ class OrchestrationTools:
                     if not two_period_design:
                         arguments = expand_workflow_playbook(arguments)
                     arguments = self._bind_plan_workflow_source(arguments, session_id, operation_chain)
+                    if fit_ref is not None:
+                        from .playbook_chains import verify_fit_reference
+                        verify_fit_reference(self.repository, session_id, command, arguments, fit_ref)
                     if contrast_digest and arguments["preconditions"]["source_artifact_fingerprint"] != contrast_digest:
                         raise ToolVisibleError("The selected contrast source changed.")
                 else:

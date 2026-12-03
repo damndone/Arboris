@@ -28,6 +28,7 @@ def _run_schema(operation_schema):
                        "reason": {"type": "string", "minLength": 1, "maxLength": 1000}}},
         "description": "Explain a departure from design advice before fitting. For model.rerun supply one item with only reason. For a workflow identify its model.genesis step_id and branch_id."}
     schema["properties"].update(prepare_only=prepare, plan_step_id=plan_step, method_choice_reasons=reasons)
+    fit_form = None
     for branch in schema["oneOf"]:
         properties = branch["properties"]
         if properties.get("operation_id", {}).get("const") in {"operation.multi_step", "model.rerun"}:
@@ -59,7 +60,12 @@ def _run_schema(operation_schema):
                                          **dict.fromkeys(("control", "treated", "pre", "post"), level)},
                           "description": "Unit-level repeated cross-sections. Summarize four cells and fit OLS with "
                                          "treated, post and their interaction. Supply the actual observed levels."}
+            fit_form = {"fit_ref": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "playbook": two_period}
             changes["properties"]["playbook"] = {"oneOf": [binary, existing, two_period]}
+    if fit_form:
+        schema["properties"].update(fit_form)
+        schema["oneOf"].append({"type": "object", "required": list(fit_form),
+                                "properties": fit_form, "additionalProperties": False})
     schema["oneOf"].append({"type": "object", "required": ["plan_step_id"],
         "properties": {"plan_step_id": plan_step}, "additionalProperties": False})
     return schema
