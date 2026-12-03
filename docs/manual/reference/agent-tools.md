@@ -21,6 +21,7 @@ Tool-result content classes, including historical persisted tool names. Retired 
 | `calculate` | `workbench_state` |
 | `check_model_claims` | `model_result` |
 | `decline_notebook_plan` | `workbench_state` |
+| `delegate_plan_step` | `model_result` |
 | `export_analysis_script` | `workbench_state` |
 | `export_dataset` | `metadata` |
 | `inspect_analysis_completion` | `model_result` |

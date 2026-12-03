@@ -13,9 +13,9 @@ from ..repository.run_repository import _resolve_run_root
 from ..services.manual_reports import (
     ManualReportRequest, build_manual_report_draft, export_manual_report,
     list_manual_reports, save_manual_report, SourceEditionRequest, TexPreviewRequest,
-    open_source_document, save_source_document, preview_source_pdf,
+    open_source_document, save_source_document, preview_source_pdf, export_source_tex, review_source_citations,
 )
-from .responses.manual_reports import ManualReportDraft, ManualReportHistory, ManualReportSaved, SourceDocument, SourceEditionInfo
+from .responses.manual_reports import ManualReportDraft, ManualReportHistory, ManualReportSaved, SourceDocument, SourceEditionInfo, SourceCitationReview
 from .typed_routes import MediaType, TypedAPIRoute
 
 router = APIRouter(route_class=TypedAPIRoute)
@@ -78,3 +78,17 @@ def preview_report_source(run_id: str, kind: Literal["manual", "ai"], report_id:
     return Response(payload, media_type="application/octet-stream", headers={
         "Cache-Control": "no-store", "Content-Disposition": 'attachment; filename="report.pdf"',
     })
+
+@router.post("/runs/{run_id}/report-sources/{kind}/{report_id}/tex/export")
+def export_report_source_tex(run_id: str, kind: Literal["manual", "ai"], report_id: str, project_root: str,
+                             request: TexPreviewRequest) -> Annotated[Response, MediaType("application/octet-stream")]:
+    payload = _invoke(export_source_tex, _resolve_run_root(project_root, run_id), kind, report_id, request)
+    return Response(payload, media_type="application/octet-stream", headers={
+        "Cache-Control": "no-store", "Content-Disposition": 'attachment; filename="report.tex.zip"',
+    })
+
+
+@router.post("/runs/{run_id}/report-sources/{kind}/{report_id}/citations")
+def check_report_source_citations(run_id: str, kind: Literal["manual", "ai"], report_id: str, project_root: str,
+                                  request: TexPreviewRequest) -> SourceCitationReview:
+    return _invoke(review_source_citations, _resolve_run_root(project_root, run_id), kind, report_id, request)

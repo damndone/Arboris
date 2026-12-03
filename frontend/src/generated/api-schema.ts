@@ -2710,6 +2710,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/runs/{run_id}/report-sources/{kind}/{report_id}/citations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Check Report Source Citations */
+        post: operations["check_report_source_citations_runs__run_id__report_sources__kind___report_id__citations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/runs/{run_id}/report-sources/{kind}/{report_id}/pdf/export": {
         parameters: {
             query?: never;
@@ -2721,6 +2738,23 @@ export interface paths {
         put?: never;
         /** Preview Report Source */
         post: operations["preview_report_source_runs__run_id__report_sources__kind___report_id__pdf_export_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/runs/{run_id}/report-sources/{kind}/{report_id}/tex/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Export Report Source Tex */
+        post: operations["export_report_source_tex_runs__run_id__report_sources__kind___report_id__tex_export_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -11144,6 +11178,11 @@ export interface components {
             /** Target Refs */
             target_refs?: string[];
         };
+        /** SourceCitationReview */
+        SourceCitationReview: {
+            /** Changes */
+            changes: components["schemas"]["SourceValueChange"][];
+        };
         /** SourceDocument */
         SourceDocument: {
             /** Facts */
@@ -11191,6 +11230,21 @@ export interface components {
             summary_snapshot_hash: string;
             /** Summary Snapshot Ref */
             summary_snapshot_ref: string;
+        };
+        /** SourceValueChange */
+        SourceValueChange: {
+            /** Current Display */
+            current_display: string;
+            /** Fact Id */
+            fact_id: string;
+            /** Line */
+            line: number;
+            /** Marker */
+            marker: string;
+            /** Original Display */
+            original_display: string;
+            /** Source Value */
+            source_value: number;
         };
         /**
          * Stage
@@ -17175,7 +17229,85 @@ export interface operations {
             };
         };
     };
+    check_report_source_citations_runs__run_id__report_sources__kind___report_id__citations_post: {
+        parameters: {
+            query: {
+                project_root: string;
+            };
+            header?: never;
+            path: {
+                kind: "manual" | "ai";
+                report_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TexPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceCitationReview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     preview_report_source_runs__run_id__report_sources__kind___report_id__pdf_export_post: {
+        parameters: {
+            query: {
+                project_root: string;
+            };
+            header?: never;
+            path: {
+                kind: "manual" | "ai";
+                report_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TexPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_report_source_tex_runs__run_id__report_sources__kind___report_id__tex_export_post: {
         parameters: {
             query: {
                 project_root: string;

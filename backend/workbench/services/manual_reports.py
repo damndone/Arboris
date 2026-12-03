@@ -34,7 +34,8 @@ from ..report_input_recipe import emit_input_recipe
 from ..report_research import probability_change_display_facts, research_draft
 from ..report_quality import validate_report_response_quality
 from ..report_source_editor import (
-    annotate_value_markers, compile_report_source, initial_report_source, list_source_revisions, save_source_revision,
+    annotate_value_markers, compile_report_source, edited_tex_bundle, edited_tex_value_changes,
+    initial_report_source, list_source_revisions, save_source_revision,
 )
 from ..report_export import export_report
 from ..egress import export_boundary
@@ -530,7 +531,7 @@ def _evidence_description(fact: dict) -> str:
 
 
 @export_boundary("report.export", run_root=True)
-def export_manual_report(run_root: Path, report_id: str, format: str) -> tuple[bytes, str, str]:
+def export_manual_report(run_root: Path, report_id: str, format: str, *, editor_citations: bool = False) -> tuple[bytes, str, str]:
     entries = _read_artifacts_index(run_root).get("artifacts", [])
     payload = _read_report(run_root, report_id, export_entries=entries)
     record = payload["record"]
@@ -538,7 +539,8 @@ def export_manual_report(run_root: Path, report_id: str, format: str) -> tuple[b
     if record["author"] == "agent":
         _validate_agent_sample_sizes(run_root, payload, by_id)
     # The text's own heading is the title when it starts with one.
-    body = annotate_value_markers(record["text"], by_id) if format == "tex" else render_values(record["text"], by_id)
+    render = annotate_value_markers if format == "tex" or (editor_citations and format == "html") else render_values
+    body = render(record["text"], by_id)
     markdown = body if body.lstrip().startswith("# ") else f"# {record['title']}\n\n{body}"
     # The appendix lists the facts the text shows, with their exact stored
     # values and sources; the rest of the selected evidence is counted.
@@ -641,7 +643,7 @@ def _included_editor_facts(record: dict) -> tuple[list[dict], list[dict]]:
 
 def _edition_assets(run_root: Path, kind: str, record: dict, format: str) -> bytes:
     if kind == "manual":
-        return export_manual_report(run_root, record["id"], format)[0]
+        return export_manual_report(run_root, record["id"], format, editor_citations=True)[0]
     facts, figures = _included_editor_facts(record)
     contract = validate_report_packet({
         "fact_table": facts, "figures": figures, "excluded_fact_ids": record.get("excluded_fact_ids", []),
@@ -722,3 +724,12 @@ def save_source_document(run_root: Path, kind: str, report_id: str, request: Sou
 def preview_source_pdf(run_root: Path, kind: str, report_id: str, request: TexPreviewRequest) -> bytes:
     record = _match_edition(run_root, kind, report_id, request.fingerprint)
     return compile_report_source(request.source, _edition_assets(run_root, kind, record, "tex"))
+
+def export_source_tex(run_root: Path, kind: str, report_id: str, request: TexPreviewRequest) -> bytes:
+    record = _match_edition(run_root, kind, report_id, request.fingerprint)
+    return edited_tex_bundle(request.source, _edition_assets(run_root, kind, record, "tex"))
+
+
+def review_source_citations(run_root: Path, kind: str, report_id: str, request: TexPreviewRequest) -> dict:
+    record = _match_edition(run_root, kind, report_id, request.fingerprint)
+    return {"changes": edited_tex_value_changes(request.source, _edition_assets(run_root, kind, record, "tex"))}

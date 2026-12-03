@@ -81,3 +81,16 @@ class SourceDocument(TypedDict):
     fingerprint: str
     revision: SourceEditionInfo | None
     facts: list[ReportEditorFact]
+
+
+class SourceValueChange(TypedDict):
+    marker: str
+    fact_id: str
+    original_display: str
+    current_display: str
+    source_value: float | int
+    line: int
+
+
+class SourceCitationReview(TypedDict):
+    changes: list[SourceValueChange]
