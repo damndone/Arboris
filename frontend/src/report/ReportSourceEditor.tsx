@@ -112,7 +112,11 @@ function SourceWorkspace({address, onDirty}: {address: ReportAddress; onDirty: (
     }
     const factsSource = selectedFact?.metadata?.source;
     const metadata = (factsSource && typeof factsSource === "object") ? factsSource as Record<string, unknown> : selectedFact?.metadata;
-    const attachments = metadata?.artifact_ids;
+    const model = selectedFact?.metadata.registered_model;
+    const modelId = model && typeof model === "object" && "artifact_id" in model ? model.artifact_id : null;
+    const attachments = new Set(Array.isArray(metadata?.artifact_ids)
+        ? metadata.artifact_ids.filter((id): id is string => typeof id === "string") : []);
+    if (typeof modelId === "string") attachments.add(modelId);
     return <section aria-label="Report source workspace">
         <div className="report-source-tools">
             <label>Source format <select value={format} disabled={saving} onChange={e => {
@@ -147,7 +151,7 @@ function SourceWorkspace({address, onDirty}: {address: ReportAddress; onDirty: (
                     <strong>{selectedFact.label}</strong> <output>{display(selectedFact.value)}</output>
                     <p>{selectedFact.field} · Run {address.run}</p>
                     <pre>{JSON.stringify(selectedFact.metadata, null, 2)}</pre>
-                    {Array.isArray(attachments) && attachments.filter((id): id is string => typeof id === "string").map(id =>
+                    {Array.from(attachments).map(id =>
                         <a key={id} href={artifactUrl(address.root, typeof metadata?.run_id === "string" ? metadata.run_id : address.run, id)}>Open original artifact · {id}</a>)}
                 </section>}
             </details>
