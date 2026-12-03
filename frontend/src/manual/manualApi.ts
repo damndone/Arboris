@@ -59,3 +59,14 @@ export async function compileSource(address: ReportAddress, source: string, fing
     const pdf = await response.blob();
     return pdf.slice(0, pdf.size, "application/pdf");
 }
+
+
+export async function sourceBundle(address: ReportAddress, source: string, fingerprint: string) {
+    const response = await fetch(manualUrl(address.root, sourcePath(address) + "/tex/export"), {
+        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({source, fingerprint}),
+    });
+    if (!response.ok) await readResponse(response);
+    return response.blob();
+}
+export const checkTexCitations = (address: ReportAddress, source: string, fingerprint: string) =>
+    request<Schema<"SourceCitationReview">>(address.root, sourcePath(address) + "/citations", {source, fingerprint});
