@@ -21,6 +21,11 @@ def charge_key(command_id, provider_step):
     return f"{command_id}/child/{provider_step}"
 
 
+def _sharing_identity(policy, config):
+    return {"sharing_policy_sha256": sha256_canonical(policy.to_dict()),
+            "sharing_provider_id": config.provider_id, "sharing_locality": config.data_location}
+
+
 def _source_generation(source):
     def stamp(path):
         value = path.stat()
@@ -100,11 +105,14 @@ async def _dispatch_child(orchestrator, session, parent, child_id, command_id, k
     def inspect(_args, ctx):
         if ctx.session_id != child_id or ctx.metadata.get("command_id") != command_id:
             raise ToolVisibleError("This research result belongs to a different assignment.")
-        return {"results": results}
+        current = _sharing_identity(load_policy(root), parent.adapter.config)
+        if any(binding.get(key) != value for key, value in current.items()):
+            raise ToolVisibleError("The sharing policy or provider changed before reading the research result.")
+        return {"results": results, **current}
 
     registry = ToolRegistry()
-    registry.register(ToolDefinition("inspect_operation_artifact", "v1", {"type": "object", "properties": {},
-        "additionalProperties": False}, "none", inspect, description="Read this assignment's verified results."))
+    registry.register(ToolDefinition(tool_id="inspect_operation_artifact", version="v1", input_schema={"type": "object", "properties": {},
+        "additionalProperties": False}, side_effect="none", handler=inspect, description="Read this assignment's verified results."))
     child.attach_tools(registry.descriptors(), registry)
     orchestrator.register_research_child(child_chain, child)
     command = orchestrator.dispatch_to_chain(child_chain, command_id=command_id, command_type="interpret_plan_step",
@@ -162,7 +170,7 @@ def delegation_tool(orchestrator, session, parent, run_operation):
                    "question": plan.question, "objective": step.title, "expected_outputs": list(step.expected_outputs),
                    "operation_ids": list(step.operation_ids), "child_tools": ["inspect_operation_artifact"],
                    "model": parent.model_config_identity,
-                   "sharing_policy_sha256": sha256_canonical(policy.to_dict())}
+                   **_sharing_identity(policy, config)}
         identity = sha256_canonical(binding)
         # File generation covers a changed source with a stale registered digest on reconnect.
         binding["source_generation"] = _source_generation(source)
@@ -207,11 +215,12 @@ def delegation_tool(orchestrator, session, parent, run_operation):
         handback = {"command_id": command_id, "child_session_id": child_id, "plan_step_id": step_id,
                     "plan_id": plan.plan_id, "proposal_ref": step.proposal_ref.to_dict(), "source": source.view(),
                     "record_id": record.record_id, "evidence_refs": refs, "interpretation": text,
-                    "child_turn_id": turn.turn_id, "child_provider_calls": turn.steps_used}
+                    "child_turn_id": turn.turn_id, "child_provider_calls": turn.steps_used,
+                    **{key: binding[key] for key in ("sharing_policy_sha256", "sharing_provider_id", "sharing_locality")}}
         repo.append_once(session, "delegated_result", handback, key=command_id, stage="verified")
         return {**handback, "reused": reused}
 
-    return ToolDefinition("delegate_plan_step", "v1", {"type": "object", "required": ["plan_step_id"],
+    return ToolDefinition(tool_id="delegate_plan_step", version="v1", input_schema={"type": "object", "required": ["plan_step_id"],
         "properties": {"plan_step_id": {"type": "string", "minLength": 1}}, "additionalProperties": False},
-        "proposal", delegate, description="Delegate one approved, exactly bound read-only plan step for independent "
+        side_effect="proposal", handler=delegate, description="Delegate one approved, exactly bound read-only plan step for independent "
         "research interpretation. Its child shares your provider budget. Reuse its verified result on reconnect.")
