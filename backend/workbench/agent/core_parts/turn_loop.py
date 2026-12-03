@@ -197,8 +197,11 @@ class TurnLoopMixin:
                 and any(m.get("name") == "workbench_data_prefetch" and
                         '"two_group_two_period_did"' in m.get("content", "") for m in normal_messages)):
             from ..request_projection import first_fit_contract, saved_workflow_operations
-            planned = saved_workflow_operations(normal_messages) if self._steps_used else None
-            if self._steps_used == 0 or (planned and planned <= {"statistical.explore", "data.feature_recipe",
+            # The journal charges a started provider step before its response.
+            # Its last message still identifies the original request on recovery.
+            initial_packet = normal_messages[-1].get("name") == "workbench_data_prefetch"
+            planned = saved_workflow_operations(normal_messages)
+            if initial_packet or (planned and planned <= {"statistical.explore", "data.feature_recipe",
                                             "model.genesis", "data.subset", "operation.multi_step"}
                                     and planned & {"statistical.explore", "model.genesis", "operation.multi_step"}):
                 target = two_period_target(command_id, available)
