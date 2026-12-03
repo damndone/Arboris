@@ -465,9 +465,9 @@ def prefetch_message(orchestrator, chain_id: str, session_id: str, question: str
         # The existing first-plan route already considered this request, even
         # when the bound profile was missing, invalid, or withheld.
         return None
-    requested = _EXCLUDED_ALTERNATIVE.sub("", question)
     explicit_fit = (orchestrator.execution_mode == "ask" and names_2sls(question)
-                    and names_2sls(requested) and _FIT_ACTION.search(requested))
+                    and any(names_2sls(clause) and _FIT_ACTION.search(clause) for clause in
+                            re.split(r"[.!?。！？;；\n]", _EXCLUDED_ALTERNATIVE.sub("", question))))
     did_request = orchestrator.execution_mode == "ask" and _two_by_two_did_request(question)
     if not (explicit_fit or did_request or declared_labels or _ASK_ANALYSIS.search(question) or asks_to_finish(question)):
         return None
@@ -557,7 +557,7 @@ def two_period_contract_target(orchestrator, chain_id, session_id, command_id, o
                     if focus.get("kind") in {"node", "dataset"} and focus.get("id", "").split("::")[-1] != source["node_ref"]:
                         return None
                     break
-        return target
+        return source
     except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError):
         return None
 

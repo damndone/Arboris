@@ -40,7 +40,8 @@ def test_two_period_receives_only_the_scoped_address(cross_section, monkeypatch)
     assert view["playbook_id"] == "two_group_two_period"
     assert view["inspected_address"]["target"] == {"run_id": run.name, "node_ref": "stage:cleaned"}
     assert view["inspected_address"]["preconditions"]["active_head_run_id"] == run.name
-    assert set(view) == {"operation_id", "operation_version", "playbook_id", "inspected_address"}
+    assert set(view) == {"operation_id", "operation_version", "playbook_id", "fit_ref", "inspected_address"}
+    assert len(bytes.fromhex(view["fit_ref"])) == 32
 
 
 @pytest.mark.parametrize("limit", ["other_method", "private_indicator", "denied_step", "read", "wrong_focus", "no_state", "no_inspection"])

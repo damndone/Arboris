@@ -193,7 +193,7 @@ class TurnLoopMixin:
         two_period_target = getattr(self, "two_period_contract_target", None)
         # A restarted worker reconstructs the very same send from the journal.
         # Only the bound command's live source, focus and policy may supply its address.
-        if (two_period_target and detail_view and self._steps_used < 2
+        if (two_period_target and detail_view
                 and any(m.get("name") == "workbench_data_prefetch" and
                         '"two_group_two_period_did"' in m.get("content", "") for m in normal_messages)):
             from ..request_projection import first_fit_contract, saved_workflow_operations
@@ -204,7 +204,7 @@ class TurnLoopMixin:
                 target = two_period_target(command_id, available)
                 if target:
                     fit_contract = await first_fit_contract(self.tool_runtime, self.tools, self.session_id, target,
-                                                            playbook="two_group_two_period")
+                                                            playbook="two_group_two_period", command_id=command_id)
                     # Contract inspection yields to the event loop; a focus, head or policy can change there.
                     if fit_contract and two_period_target(command_id, available) != target:
                         fit_contract = None

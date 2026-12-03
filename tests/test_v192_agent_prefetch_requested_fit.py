@@ -8,6 +8,7 @@ from tests.test_v192_agent_prefetch_explicit_fit import fit_contract
 @pytest.mark.parametrize(("question", "requested"), [
     ("Fit 2SLS using the declared instrument.", True),
     ("Fit OLS instead of 2SLS.", False),
+    ("Fit OLS. Compare with the saved 2SLS result.", False),
     ("拟合 OLS，不要使用 2SLS。", False),
     ("Compare the saved OLS and 2SLS results.", False),
 ])

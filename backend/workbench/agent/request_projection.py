@@ -75,6 +75,7 @@ _CONTROL = {"delegate_plan_step", "run_operation", "update_plan", "inspect_opera
 def _operation_forms(schema):
     """Keep top-level invocation forms exact while nested specs remain available by lookup."""
     compact = {k: v for k, v in schema.items() if k not in {"oneOf", "description"}}
+    compact["properties"] = dict(schema["properties"])
     operations = []
     references = []
     for branch in schema["oneOf"]:
@@ -85,8 +86,8 @@ def _operation_forms(schema):
         operation = fields.get("operation_id", {}).get("const")
         if operation and "operation_id" in required:
             operations.append((operation, fields, required))
-        elif len(fields) == 1 and list(fields) == required:
-            references.append(required[0])
+        elif fields and set(fields) == set(required):
+            references.append(required)
         else:
             return schema
     registered = compact["properties"].get("operation_id", {}).get("enum", [])
@@ -95,9 +96,12 @@ def _operation_forms(schema):
         return schema
     # Common field names and required keys are declared once. Restrict fields
     # present in only some operations to their registered discriminators.
-    full = {"required": operations[0][2], "properties": {name: False for name in references}}
+    ref_fields = {name for form in references for name in form}
+    if "playbook" in ref_fields:
+        compact["properties"]["playbook"] = {"type": "object"}
+    full = {"required": operations[0][2], "properties": {name: False for name in sorted(ref_fields)}}
     conditions = []
-    for field in sorted(compact["properties"].keys() - set(references) - {"operation_id"}):
+    for field in sorted(compact["properties"].keys() - ref_fields - {"operation_id"}):
         allowed = [name for name, fields, _ in operations if field in fields]
         if len(allowed) < len(operations):
             conditions.append({"if": {"required": [field]},
@@ -112,7 +116,7 @@ def _operation_forms(schema):
                                "then": {"properties": {field: {"const": value}}}})
     if conditions:
         full["allOf"] = conditions
-    compact["anyOf"] = [full, *({"required": [field], "maxProperties": 1} for field in references)]
+    compact["anyOf"] = [full, *({"required": form, "maxProperties": len(form)} for form in references)]
     return compact
 
 
@@ -187,7 +191,9 @@ def request_tools(tools, expanded, *, completion_recovery=False, question=None):
             required = schema.get("required", ())
             fields = [key + ("" if key in required else "?") + ":" + value.get("type", "value")
                       for key, value in properties.items()]
-            description = (description + " " if description else "") + "Fields (? optional): " + ", ".join(fields)
+            if fields:
+                legend = "(? optional) " if any(key not in required for key in properties) else "Args: "
+                description = " ".join(filter(None, [description, legend + ", ".join(fields)]))
         result.append({**tool, "input_schema": compact, "description": description})
     return result
 
@@ -406,7 +412,7 @@ def _requested_coefficient_models(output):
     return rows
 
 
-async def first_fit_contract(runtime, tools, session_id, source, *, denied=False, playbook=None):
+async def first_fit_contract(runtime, tools, session_id, source, *, denied=False, playbook=None, command_id=None):
     """Read the current scoped contract locally before the first provider response."""
     schema = next((t["input_schema"] for t in tools if t["tool_id"] == "run_operation"), {})
     operation = "operation.multi_step"
@@ -441,10 +447,16 @@ async def first_fit_contract(runtime, tools, session_id, source, *, denied=False
         "operation_id": operation, "target": props["target"], "preconditions": props["preconditions"],
     }, output, requested_2sls=not playbook)
     if playbook and "inspected_address" in fields:
+        from .playbook_chains import fit_reference
+
+        reference = fit_reference(session_id=session_id, command_id=command_id, source=source,
+                                  inspected_address=fields["inspected_address"], playbook_id=playbook)
         return {"role": "system", "name": "workbench_fit_contract", "content": _json({
             "protocol_version": "fit-operation-contract/v1",
+            "guidance": "To propose this design, send run_operation with just fit_ref and a playbook object "
+                        "(id, outcome, group, period, control, treated, pre, post). Use the actual column roles and levels.",
             "observations": {"operation_id": operation, "operation_version": output["operation"]["operation_version"],
-                             "playbook_id": playbook, "inspected_address": fields["inspected_address"]}})}
+                             "playbook_id": playbook, "fit_ref": reference, "inspected_address": fields["inspected_address"]}})}
     if "iv_workflow_fields" not in fields or "inspected_address" not in fields:
         return None
     return {"role": "system", "name": "workbench_fit_contract", "content": _json({
