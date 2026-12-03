@@ -7,8 +7,8 @@
 
 | 位置 | 范围与现状 |
 | --- | --- |
-| `~/.codex/AGENTS.md` | Codex 用户级文件，当前有内容。12 月 3 日写入的条款专门约束 Arboris 存储，包含旧 checkout 使用主仓脚本的绝对路径。文件现状无法证明过去何时为空或由谁编辑。 |
-| Arboris 主仓的 [AGENTS.md](../../../AGENTS.md) | Arboris 仓库级文件，随 Git 版本变化。包含正式开发线、性能与磁盘纪律、10 GB 存储门。本次补齐跨版本开发约定。Python lint 固定其 SHA-256，未经批准改文档会报错。 |
+| `~/.codex/AGENTS.md`、`~/.claude/CLAUDE.md` | 用户级文件。12 月 3 日曾写入 Arboris 存储条款，用户认定越级后撤回：前者恢复为空，后者删除。Arboris 规则只放仓库 AGENTS.md。 |
+| Arboris 主仓的 [AGENTS.md](../../../AGENTS.md) | Arboris 唯一的规则来源（2026-12-03 按用户要求整合散落在记忆、发版规则、收尾仪式、ADR 中的规则）。随 Git 版本变化；Python lint 固定其 SHA-256，未经批准改文档会报错。 |
 | 已登记旧 worktree 的根 `AGENTS.md` | 每个 checkout 读到自己版本的文件。核查时 32 个 checkout 中，主仓 1 个带存储门，其余 31 个都缺脚本和阶段，分别持有 26、4、1 份三种旧版本文件。包括 v1.9.1、冻结评测、v1.9.2 各车道和一个 Claude worktree。 |
 | `local/sites/arboris-website/AGENTS.md` | 本地单独网站目录的说明，范围是网站文件树。主仓受 Git 跟踪的 AGENTS.md 只有根文件。 |
 | `~/.codex/plugins/cache/` 下的 Data Analytics 两份 `AGENTS.md` | 随插件和模板安装的说明，位于插件目录。 |
