@@ -95,3 +95,41 @@ def test_qr_monitor_registers_failure_once_and_restores_original_input(tmp_path)
     assert packet["state"]["policy_binding"] == sha(canonical(scope["plan"]["policy"]))
     assert "inspect-qr-failure --public-qr" in packet["replay_command"]
     assert source_project == project and restored["conversation"]["entries"] == entries
+
+
+@pytest.mark.parametrize(("command", "handler"), [
+    ("start", "schedule"), ("resume", "schedule"), ("_own", "supervise"), ("_worker", "worker"),
+])
+def test_public_qr_host_selects_the_pinned_registered_model(tmp_path, monkeypatch, command, handler):
+    import sys
+    import agent_eval_v192_recover as host
+    from agent_eval.budget import NVIDIA_BASE_URL, NVIDIA_MODEL, NVIDIA_PROVIDER_ID, PinnedNvidiaEvaluationGuard
+    from workbench.llm.config import load_llm_config
+
+    other = "deepseek-ai/deepseek-v4.1-flash"
+    config = tmp_path / "providers.json"
+    config.write_text(json.dumps({"active_provider_id": NVIDIA_PROVIDER_ID, "providers": [{
+        "id": NVIDIA_PROVIDER_ID, "name": "test", "base_url": NVIDIA_BASE_URL, "api_key": "mock-credential",
+        "model": other, "models": [{"request_model": model, "display_name": model,
+                                   "reasoning_efforts": ["high"], "reasoning_effort": "high"}
+                                  for model in [other, NVIDIA_MODEL]],
+    }]}))
+    original = config.read_bytes()
+    monkeypatch.setenv("WORKBENCH_LLM_CONFIG_PATH", str(config))
+    monkeypatch.setenv("WORKBENCH_AGENT_MODEL", other)
+    assert load_llm_config().model == other
+    monkeypatch.setattr(host, "PUBLIC_QR", True)
+    monkeypatch.setattr(sys, "argv", ["recover", command, "--public-qr", "--out", str(tmp_path)])
+
+    def verify(*args, **kwargs):
+        selected = load_llm_config()
+        PinnedNvidiaEvaluationGuard.verify_config(selected)
+        assert selected.api_key == "mock-credential"
+        return 0
+
+    monkeypatch.setattr(host, handler, verify)
+    assert host.main() == 0
+    assert config.read_bytes() == original
+    assert host.launch_agent(tmp_path, "candidate", "start", public_qr=True)["EnvironmentVariables"] == {
+        "WORKBENCH_AGENT_MODEL": NVIDIA_MODEL}
+    assert "EnvironmentVariables" not in host.launch_agent(tmp_path, "candidate", "start")

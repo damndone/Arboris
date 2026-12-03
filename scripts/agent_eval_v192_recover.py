@@ -33,7 +33,7 @@ if __name__ == "__main__" and not PUBLIC_QR:
     pilot = importlib.reload(pilot)
 
 from filelock import FileLock
-from agent_eval.budget import BudgetStop, TaskStop
+from agent_eval.budget import BudgetStop, NVIDIA_MODEL, TaskStop
 from agent_eval.pilot import POSITIONS
 from agent_eval.recovery import RecoveryGuard, RecoveryJournal, canonical, file_sha, sha, tape_rows
 
@@ -44,12 +44,15 @@ CLI = "scripts/agent_eval_v192_recover.py"
 
 def launch_agent(root, candidate, action, *, public_qr=False):
     token = uuid4().hex
-    return {"Label": "local.arboris.a02." + token, "RunAtLoad": True, "KeepAlive": False,
+    job = {"Label": "local.arboris.a02." + token, "RunAtLoad": True, "KeepAlive": False,
             "ProcessType": "Background", "WorkingDirectory": str(ROOT),
             "ProgramArguments": [sys.executable, str(SELF), "_own", "--out", str(root), "--action", action,
                                  "--candidate", candidate, *(["--public-qr"] if public_qr else [])],
             "StandardOutPath": str(root / ("owner-" + token + ".log")),
             "StandardErrorPath": str(root / ("owner-" + token + ".log"))}
+    if public_qr:
+        job["EnvironmentVariables"] = {"WORKBENCH_AGENT_MODEL": NVIDIA_MODEL}
+    return job
 
 
 def scope(plan, account, salt, repair_state_digest=None):
@@ -426,6 +429,8 @@ def main():
     parser.add_argument("--fix-round", type=Path)
     parser.add_argument("--cut", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if PUBLIC_QR and args.command in {"start", "resume", "_own", "_worker"}:
+        os.environ["WORKBENCH_AGENT_MODEL"] = NVIDIA_MODEL
     root = args.out.resolve()
     if PUBLIC_QR and args.command not in {"prepare-qr","inspect-qr-failure","start","resume","_own","_worker","status","diagnose"}:
         parser.error("this command is outside the registered public QR profile")
