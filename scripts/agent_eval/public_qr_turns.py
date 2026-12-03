@@ -113,6 +113,9 @@ def terminal_reason(turn, assistant, pending):
         return "completion_marker" if any(marker in reply for marker in COMPLETION_MARKERS) else "final_answer"
     if completion.get("server_marker") and completion.get("status") == "completed":
         return "missing_final_answer"
+    if (status == "idle" and not pending and check.get("recovery_scope") == "focused_evidence"
+            and check.get("status") == "partial" and check.get("missing")):
+        return "incomplete_delivery"
     return None
 
 
