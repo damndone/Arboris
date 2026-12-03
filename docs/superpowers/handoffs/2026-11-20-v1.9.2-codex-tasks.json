@@ -2034,6 +2034,10 @@
     {
      "path": "tests/test_agent_plan_run.py",
      "reason": "AL-2 仅更新完整分析 Ask 一例的首轮事实读取次数为恰好一次。保留普通问题和过时 head 零次、工具与计划约束。"
+    },
+    {
+     "path": "tests/test_v192_agent_prefetch_two_period_address.py",
+     "reason": "保留首包全部原有来源和前置条件字段的精确集合检查，增加绑定到同一命令与来源的 fit_ref，并验证摘要长度。"
     }
    ]
   },
