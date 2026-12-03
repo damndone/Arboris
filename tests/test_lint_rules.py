@@ -244,3 +244,16 @@ def test_a_removed_comment_asks_to_tighten_the_baseline_and_the_tool_only_lowers
     assert lint_rules.tighten_comment_baseline(root) == 1
     assert json.loads((root / "scripts/lint_baselines/comments.json").read_text()) == {}
     assert list(lint_rules.code_has_no_explanatory_comments(root)) == []
+
+
+def test_comment_scan_skips_ignored_outputs_but_sees_new_files(tmp_path):
+    import subprocess
+
+    import source_comments
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / ".gitignore").write_text("tests/runs/\n")
+    for name in ("tests/runs/out.py", "tests/new_test.py"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("x = 1  # why\n")
+    assert [path.relative_to(tmp_path).as_posix() for path in source_comments.source_files(tmp_path)] == [
+        "tests/new_test.py"]

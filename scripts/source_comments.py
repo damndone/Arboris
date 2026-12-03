@@ -8,6 +8,7 @@ are instructions to a tool, not explanations, so neither kind is reported.
 from __future__ import annotations
 
 import io
+import subprocess
 import tokenize
 from collections.abc import Iterator
 from pathlib import Path
@@ -36,14 +37,25 @@ def language_of(path: Path) -> str | None:
     return _LANGUAGES.get(path.suffix)
 
 
+def _git_visible_files(root: Path) -> set[str] | None:
+    listed = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
+                             *SOURCE_FOLDERS], cwd=root, capture_output=True, check=False)
+    if listed.returncode:
+        return None
+    return {name.decode("utf-8") for name in listed.stdout.split(b"\0") if name}
+
+
 def source_files(root: Path) -> Iterator[Path]:
+    """Source files a checkout owns: tracked or new, never ignored outputs such as test runs."""
+    visible = _git_visible_files(root) if (root / ".git").exists() else None
     for folder in SOURCE_FOLDERS:
         base = root / folder
         if not base.is_dir():
             continue
         for path in sorted(base.rglob("*")):
-            relative_parts = path.relative_to(root).parts
-            if path.is_file() and language_of(path) and not SKIPPED_FOLDERS.intersection(relative_parts):
+            relative = path.relative_to(root)
+            if (path.is_file() and language_of(path) and not SKIPPED_FOLDERS.intersection(relative.parts)
+                    and (visible is None or relative.as_posix() in visible)):
                 yield path
 
 
