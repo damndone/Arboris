@@ -446,6 +446,7 @@ class OrchestrationTools:
                 target = resolve(command, offered) if command and resolve else None
                 if not target:
                     raise ToolVisibleError("The fit reference is unavailable for this command and selected source.")
+                target = {key: target[key] for key in ("run_id", "node_ref")}
                 arguments = {"operation_id": "operation.multi_step", "target": target, "preconditions": {},
                              "changes": {"playbook": arguments["playbook"]}, "evidence_refs": [],
                              "expected_effect": ["Compare the four cell means and estimate the DID interaction."],
