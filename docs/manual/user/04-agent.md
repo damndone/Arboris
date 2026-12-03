@@ -93,6 +93,10 @@ runs it; **Decline** discards it. Nothing in a proposal has happened until you
 confirm, and a confirmed change never overwrites anything: it creates a new
 node in the lineage graph next to the original.
 
+### Edit one chart
+
+Use **Edit chart appearance** on the chart you want to change. Enter a size or palette request, such as “use colorblind palette”, then choose **Apply to this chart**. The edit follows that chart's session and version. Its values, axes and reference line stay bound to the original output. A mixed request to change the appearance and refit the model is refused in this editor. The chart keeps its appearance when reopened from the conversation.
+
 ## How numbers are checked
 
 Language models are bad at arithmetic and sloppy at rounding. The Agent is

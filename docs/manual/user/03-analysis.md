@@ -141,3 +141,11 @@ Each report carries the **Analysis path** section — every test, model and data
 change behind it, written by Arboris from the ledger, not by the AI; see
 [Trust and records](05-trust.md#disclosure-in-reports). **Export** downloads
 the report; **More formats** offers HTML, Word and LaTeX (.zip).
+
+### Edit the source of a saved report
+
+In **Write by hand**, choose a saved version under **Evidence**. In **Report review**, select a saved writer version. **Edit source and preview** opens the source editor. Markdown and HTML show a live reading view. On macOS with the local TeX resources installed, LaTeX compiles to PDF as you type. **Show LaTeX preamble** opens the generated definitions above the report body. A compile error retains your edits and the last successful PDF.
+
+Click a cited value to see the saved value, source passage and run. When a registered original model is available, **Open original artifact** opens that record. **Check edited numeric citations** compares a directly bound number with its original display. If you change a comparable number, the compiled PDF shows both values and the original on its first page. Uncited interpretation remains author-written prose.
+
+**Save source revision** stores a new edition. **Download current** exports the text currently in the editor, including unsaved edits. A TeX bundle includes the registered evidence and figures needed to rebuild it. The report's original version remains available in report history.
