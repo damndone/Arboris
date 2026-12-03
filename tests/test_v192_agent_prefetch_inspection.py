@@ -129,6 +129,15 @@ def test_run_operation_wire_preserves_the_registered_invocation_forms(tmp_path, 
     full_schema = next(t["input_schema"] for t in registry.descriptors() if t["tool_id"] == "run_operation")
     for variant in full_schema["oneOf"]:
         props = variant["properties"]
+        if set(variant["required"]) == {"fit_ref", "playbook"}:
+            fit = {"fit_ref": "a" * 64, "playbook": {"id": "two_group_two_period", "outcome": "y",
+                   "group": "g", "period": "t", "control": 0, "treated": 1, "pre": 0, "post": 1}}
+            for validator in (wire, Draft202012Validator(variant)):
+                assert validator.is_valid(fit)
+                assert not validator.is_valid({"fit_ref": fit["fit_ref"]})
+                assert not validator.is_valid({"playbook": fit["playbook"]})
+                assert not validator.is_valid({**fit, "changes": {}})
+            continue
         if "operation_id" not in props:
             field, = variant["required"]
             value = "opreq:" + "a" * 32 + ":0" if field == "request_ref" else "a"
