@@ -66,3 +66,35 @@ model, containment, browser, performance, or release acceptance evidence.
 - Never delete evidence, data or worktrees to make room, including failed runs. Compress losslessly, archive with checksums, or ask.
 - Keep one root per round. Finished previews, viewers and observers are stopped; their logs go inside the round root, not loose in `local/`.
 - Bytes per run are a measured budget: new default-path code stays within 1.05 times v1.9.0, and a round's growth per task is reported with its results.
+
+# Storage guard: hard limits on `local/` (2026-12-03, user decision)
+
+v1.9.1's `local/` reached 27 GB physical (78 GB by `du`): 289 benchmark
+representatives packed the same 1M-row input again and again (15.6 GB holding
+2.46 GB of distinct content), and 142 evaluation rounds ran in 30 days, 28 of
+them replays of one recording. The rules above existed and were not followed.
+These are now enforced by `scripts/storage_guard.py` (a full-gate stage); a
+failure blocks the gate and every other task until it is fixed.
+
+- Run `python3 scripts/storage_guard.py --estimate-gb <N>` before starting any
+  evaluation round, measurement or benchmark, with N the estimated size of
+  what is about to run. If it fails, do not start; fix what it names.
+- `local/` of a checkout stays within 10 GB physical. Only the user may raise
+  it, by writing `local/STORAGE_BUDGET.json` (`budget_gb`, `approved_by`,
+  `date`). Never write that file yourself.
+- One representative archive per family and release. A new representative
+  replaces the previous one only after the previous one's journal is recorded.
+- Archives and run copies never contain a registered input (anything in
+  `local/perf-inputs`). Record its SHA-256 and reference it instead.
+- Byte-identical files share blocks: clone with `cp -c`, or run
+  `storage_guard.py --fix-clones`. Never `cp` an input without `-c`.
+- Before a new round, state why it is needed: what changed since the last round
+  and which result it can move. Do not rerun a round, or replay a recording,
+  to check a change that a unit test or a single task can check. Replays of the
+  same recording keep only their scores and differences, not new project copies.
+- Measure size with physical bytes (clones once), not `du`, which counts each
+  APFS clone in full. Report a round's growth with its results.
+- When `local/` is over budget, the order is: compact finished rounds, clone
+  duplicates, repack superseded archives into `local/archive-store/`
+  (content-addressed, every member verified), and only then ask the user about
+  removing anything. Never delete evidence on your own.
