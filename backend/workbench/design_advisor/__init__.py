@@ -143,14 +143,15 @@ def advise_design(facts: Mapping) -> dict:
     if _two_period_comparison(design, columns, outcome, dataset.get("row_count"), facts.get("panel")):
         result["playbook_id"] = "two_group_two_period"
         confirm.append(
-            "Confirm continuous outcome and observed group/period codes. If permitted, propose operation.multi_step with "
-            'changes.playbook (id="two_group_two_period", outcome, group, period, control, treated, pre, post). '
-            "Use the same complete cases for all steps. Require nonmissing n > 0 and means in all four cells. "
-            "Four aggregate means alone give only a descriptive difference. For unit-level data the server expands "
-            "statistical.explore summarize (selected_columns, group_by, group_values), data.feature_recipe indicators/product "
-            "and model.genesis OLS with intercept and both main effects. Check interaction = treated minus control changes "
-            "in unweighted means. One pre-period cannot test parallel trends. Check composition and sampling; one city "
-            "or assignment unit per arm precludes reliable cluster inference."
+            'Use user-stated roles and levels (id="two_group_two_period", outcome, group, period, control, treated, '
+            "pre, post). If a role or level meaning is ambiguous, ask one focused question. If this request includes "
+            "fit_ref, send run_operation with only fit_ref and playbook; otherwise use a permitted operation.multi_step "
+            "proposal with changes.playbook and its inspected address. Workbench validates observed codes and nonmissing "
+            "support in all four cells on the same complete cases. Four aggregate means give only a descriptive contrast. "
+            "For unit-level data Workbench expands statistical.explore summarize (selected_columns, group_by, group_values), "
+            "data.feature_recipe and model.genesis OLS with intercept and both main effects. The interaction equals treated minus control "
+            "changes in unweighted means. One pre-period cannot test parallel trends. Check composition and sampling; "
+            "one city or assignment unit per arm precludes reliable cluster inference."
         )
         return result
     if (not result["outcome"] or not _usable_column(columns.get(outcome))
