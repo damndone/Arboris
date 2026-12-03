@@ -261,7 +261,9 @@ run_gate_syntax() {
 }
 
 run_gate_script_tests() {
-  run_pytest tests/test_gate_script.py tests/test_gate_lock.py tests/test_gate_metrics.py -q
+  run_pytest tests/test_gate_script.py tests/test_gate_lock.py tests/test_gate_metrics.py \
+    tests/test_storage_guard.py tests/test_lint_rules.py tests/test_rules_sync.py tests/test_perf_host_memory.py \
+    tests/test_round_registry.py -q
 }
 
 run_domain_memory_preflight() {
@@ -297,6 +299,12 @@ run_dev_env_check() {
   # the `workbench` command must start (scripts/check_dev_env.py).
   resolve_pytest_python || return 1
   "$PYTHON" scripts/check_dev_env.py
+}
+
+run_storage_guard() {
+  # AGENTS.md not behind main, local/ evidence budget, one representative per
+  # family, no packed inputs, no uncloned duplicates (scripts/storage_guard.py).
+  python3 scripts/storage_guard.py --checkout "$PWD"
 }
 
 run_devline_control_verify() {
@@ -346,7 +354,7 @@ run_quick() {
       frontend/*)
         has_frontend=1
         ;;
-      scripts/gate.sh|scripts/gate_lock.py|scripts/gate_metrics.py|tests/test_gate_script.py|tests/test_gate_lock.py|tests/test_gate_metrics.py)
+      scripts/gate.sh|scripts/gate_lock.py|scripts/gate_metrics.py|scripts/storage_guard.py|scripts/lint_rules.py|scripts/source_comments.py|scripts/rules_sync.py|scripts/perf_host.py|scripts/agent_eval/round_registry.py|scripts/lint_baselines/*|tests/test_gate_script.py|tests/test_gate_lock.py|tests/test_gate_metrics.py|tests/test_storage_guard.py|tests/test_lint_rules.py|tests/test_rules_sync.py|tests/test_perf_host_memory.py|tests/test_round_registry.py)
         has_gate_script=1
         ;;
       backend/workbench/development_control/*|tests/test_devline_control_*.py|scripts/devline_control.py|AGENTS.md|.agent/development-control/*)
@@ -434,6 +442,13 @@ finish_gate() {
   exit "$status"
 }
 trap finish_gate EXIT
+if [ "$mode" = "full" ]; then
+  run_stage "LOCAL STORAGE PREFLIGHT" run_storage_guard
+  if [ "$fail" -ne 0 ]; then
+    printf '\n>>> GATE FAILED\n'
+    exit 1
+  fi
+fi
 preflight_shared_deps
 preflight_exclusive
 run_domain_memory_preflight
@@ -448,6 +463,7 @@ else
   run_stage "FRONTEND tests (vitest)" run_frontend_tests
   run_stage "FRONTEND typecheck (tsc --noEmit)" run_frontend_typecheck
   run_stage "FRONTEND lint (eslint --max-warnings 0)" run_frontend_lint
+  run_stage "LOCAL STORAGE (evidence budget and duplicates)" run_storage_guard
 fi
 
 if [ "$fail" -ne 0 ]; then

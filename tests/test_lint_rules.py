@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import subprocess
 from pathlib import Path
@@ -338,3 +339,56 @@ def test_agent_decisions_cannot_dispatch_on_a_benchmark_position(tmp_path):
                     '    return study.registered_design\n')
     violations = list(lint_rules.agent_code_ignores_evaluation_positions(tmp_path))
     assert [(v.path, v.line) for v in violations] == [("backend/workbench/agent/select_method.py", 3)]
+
+
+@pytest.mark.parametrize("name, source, expected", [
+    ("a.py", "#!/usr/bin/env python3\nimport os  # noqa: F401\nx = 1  # why\n# block\ndef f():\n    \"\"\"Doc.\"\"\"\n", [3, 4]),
+    ("a.py", "s = '# not a comment'\n", []),
+    ("a.ts", "// @ts-expect-error\nconst a = 1; // why\n/** doc */\nconst u = 'http://x';\n/* block */\n", [2, 5]),
+    ("a.tsx", "const r = /\\/\\//g;\nconst t = `a ${'//'} b`;\nconst j = <a href=\"//x\">x</a>;\n", []),
+    ("a.rs", "/// doc\n//! crate doc\nfn f<'a>(x: &'a str) -> char { 'x' } // why\nlet s = r#\"// no\"#;\n", [3]),
+    ("a.cpp", "auto s = R\"(// no)\";\nint n = 1'000; // why\n", [2]),
+    ("a.sh", "#!/bin/bash\n# shellcheck disable=SC2086\n# why\necho '#'\n", [3]),
+])
+def test_comment_scanner_finds_only_explanatory_comments(tmp_path, name, source, expected):
+    import source_comments
+    path = tmp_path / name
+    path.write_text(source)
+    assert source_comments.comment_lines(path) == expected
+
+
+def _comment_root(tmp_path: Path, source: str, baseline: dict) -> Path:
+    module = tmp_path / "backend/m.py"
+    module.parent.mkdir(parents=True)
+    module.write_text(source)
+    (tmp_path / "scripts/lint_baselines").mkdir(parents=True)
+    (tmp_path / "scripts/lint_baselines/comments.json").write_text(json.dumps(baseline))
+    return tmp_path
+
+
+def test_a_new_comment_beyond_the_baseline_is_flagged_with_the_fix(tmp_path):
+    root = _comment_root(tmp_path, "a = 1  # old\nb = 2  # new\n", {"backend/m.py": 1})
+    found = list(lint_rules.code_has_no_explanatory_comments(root))
+    assert [(violation.path, violation.line) for violation in found] == [("backend/m.py", 2)]
+    assert "clearer name" in found[0].message and "add a test" in found[0].message
+
+
+def test_a_removed_comment_asks_to_tighten_the_baseline_and_the_tool_only_lowers_it(tmp_path):
+    root = _comment_root(tmp_path, "a = 1\n", {"backend/m.py": 1})
+    assert "--tighten-comment-baseline" in next(lint_rules.code_has_no_explanatory_comments(root)).message
+    assert lint_rules.tighten_comment_baseline(root) == 1
+    assert json.loads((root / "scripts/lint_baselines/comments.json").read_text()) == {}
+    assert list(lint_rules.code_has_no_explanatory_comments(root)) == []
+
+
+def test_comment_scan_skips_ignored_outputs_but_sees_new_files(tmp_path):
+    import subprocess
+
+    import source_comments
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / ".gitignore").write_text("tests/runs/\n")
+    for name in ("tests/runs/out.py", "tests/new_test.py"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("x = 1  # why\n")
+    assert [path.relative_to(tmp_path).as_posix() for path in source_comments.source_files(tmp_path)] == [
+        "tests/new_test.py"]

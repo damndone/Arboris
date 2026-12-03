@@ -9,8 +9,13 @@ Arboris is meant to cover the everyday work people do in Stata or SPSS, across
 disciplines, while being easier to start with: you can drive it from the menus,
 from a lineage graph, or by talking to the Agent.
 
-**Current release: v1.8.12** (2026-10-08) — [release notes](docs/releases/v1.8.12-release-notes.md) ·
-[all releases](docs/releases/) · [manual](docs/manual/README.md)
+**Current release: v1.9.1** (2026-11-20) — [release notes](docs/releases/v1.9.1-release-notes.md) ·
+[all releases](docs/releases/) · [manual](docs/manual/README.md) ·
+[website](https://arboris-ai.pages.dev/)
+
+**In development: v1.9.2** — a statistics-specialised Agent, versioned
+inference defaults and a Rust numerical engine; see
+[where it is going](#where-it-is-going). Nothing in it is released yet.
 
 ---
 
@@ -22,10 +27,13 @@ from a lineage graph, or by talking to the Agent.
   the results — including that it is rounded correctly. Derived numbers
   (differences, ratios, percentages) must come from a `calculate` tool, not the
   model's head. A reply that fails is withdrawn and rewritten.
-- **Nothing changes without your confirmation.** Descriptive statistics and
-  tests run at once; filtering, recoding, merging, changing a model or writing
-  a report is a proposal you confirm. A confirmed change never overwrites
-  anything — it adds a node to the lineage graph.
+- **You decide how much the Agent does on its own.** In *Ask every step*,
+  every step that changes the analysis waits for your approval; in *Auto
+  within plan*, you approve the plan once and its read-only and derived steps
+  run straight through. Editing raw data, export, sending data out and other
+  high-risk actions are approved one at a time in every mode, and no project
+  rule can lower that floor. A confirmed change never overwrites anything — it
+  adds a node to the lineage graph.
 - **It will not chase significance.** Dropping observations, redefining a
   variable or picking a specification *in order to* make a result significant
   is refused — for the user and the Agent alike. Every test and data change is
@@ -88,7 +96,28 @@ spatial autocorrelation (Moran's I, Geary's C, Getis–Ord G), out-of-sample
 prediction (lasso, ridge, random forest).
 
 **Reports.** Drafted from a run's evidence, every number cited to its source,
-exported as HTML, Word or LaTeX, with the analysis path appended.
+exported as HTML, Word or LaTeX, with the analysis path appended. Numbers
+typed into a manual report are bound to results and checked on save.
+
+**Native numerical cores.** Time series (ACF/PACF, AR to ARIMA/SARIMAX,
+ETS/Holt–Winters, VAR/VECM, the ARCH/GARCH family), ridge and elastic net,
+decision trees and random forests (a saved forest predicts on new data) and
+portfolio backtests with costs run in Rust or C++, each with its own numerical
+reference check. Importing one million rows and fitting OLS takes 3.67 s
+(about 26 s in v1.9.0).
+
+**The Agent** (v1.9.1). Plans come first: the question, criteria, steps and
+dependencies are visible and editable, and approval records them as
+pre-specified — steps added later are marked exploratory and reported
+separately. You can steer or interrupt at any time, or rewind the
+conversation and the lineage together; turns keep running after the window
+closes and resume after a restart without repeating work. Before finishing,
+the Agent checks method, diagnostics, robustness, traceable numbers and the
+limits of its conclusion, and completes a bounded amount of missing work on
+its own. Project permission rules allow, ask or deny by action category or
+specific action (deny wins). Project skills, external tools and hooks extend
+it, under the same egress controls. Every step shows its time and token use,
+and `workbench agent run` runs it without the UI.
 
 The complete, generated list is in the
 [capability reference](docs/manual/reference/capabilities.md).
@@ -98,11 +127,15 @@ The complete, generated list is in the
 Estimators are checked against reference implementations, not only against
 themselves: Stata 18 for descriptive statistics and Stata file interchange,
 R (`foreign`, `haven`, `fixest`, `did`, `HonestDiD`, `DIDmultiplegtDYN`,
-`survey`, …) for SPSS files and estimators, typically to 1e-10 or better.
-Each release passes a full gate — about 6,500 backend tests, golden and
-invariant snapshots, 1,700 frontend tests and a type check — plus live
-evaluations of the Agent against a real provider, including injected network
-faults and adversarial requests. Evidence for each release is in
+`survey`, …) for SPSS files and estimators, typically to 1e-10 or better —
+for example panel fixed effects about 1e-12 from `linearmodels` PanelOLS,
+Sun–Abraham coefficients about 5e-14 from `fixest::sunab`, and dCDH point
+estimates about 1e-16 from `DIDmultiplegtDYN`. Each release passes a full
+gate — for v1.9.1, 14,280 backend tests, 23 golden, invariant and snapshot
+suites at zero drift, 2,336 frontend tests, the TypeScript check and ESLint —
+plus live evaluations of the Agent against a real provider, including
+injected network faults and adversarial requests. Release notes state what
+was not reached as plainly as what was. Evidence for each release is in
 [`docs/superpowers/evaluations/`](docs/superpowers/evaluations/).
 
 ## Quick start
@@ -167,13 +200,31 @@ pip install -e ".[imbalanced]"  # imbalanced-learn, for SMOTE and resampling
 
 ## Where it is going
 
-Next, in parallel: a redesigned workspace with a single Agent that follows what
-you are looking at (v1.9.0), and backend work that does not change the API
-(v1.8.13: data operations on the command line, readable mixed-model terms,
-smaller Agent modules). After that: classification and time-aware
-machine learning, then a research pack for quantitative finance — factor
-research and strategy validation that shows why a backtest can be trusted and
-where it cannot. See [the roadmap notes](docs/superpowers/roadmap/).
+**v1.9.2, in development.** These are goals, not released features:
+
+- **A statistics-specialised Agent** that is faster, more accurate and less
+  work to drive than a general-purpose agent using the same model — fewer
+  round trips (whole standard sequences in one approval, completion and
+  report assembly decided by the server), measured on the same tasks against
+  that general agent with the evaluation thresholds frozen in v1.9.1.
+- **Versioned inference defaults**, argued family by family from the
+  literature and confirmed by simulation — for example HC0–HC3 for
+  cross-sectional OLS (today fixed at HC1) and small-cluster corrections for
+  panels and DiD — with covariance options for the families that have none
+  today. New defaults apply to new analyses only.
+- **A Rust numerical engine (engine v2)** for data I/O, data operations,
+  descriptive statistics, tests and estimators, checked against external
+  evidence (NIST certified values, Stata and R, simulation studies) and
+  deterministic across threads and runs. Engine v1, the Python path, is kept
+  unchanged: saved results and reruns on v1 stay bit-identical, and every
+  result says which engine and inference version produced it.
+- **New features**: omitted-variable sensitivity in reports by default, a
+  one-click replication package with a self-check, simulation-based power
+  analysis, and data larger than memory.
+
+After that: a research pack for quantitative finance — factor research and
+strategy validation that shows why a backtest can be trusted and where it
+cannot. See [the roadmap notes](docs/superpowers/roadmap/).
 
 ## Deployment contract
 

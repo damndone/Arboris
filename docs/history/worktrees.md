@@ -88,7 +88,7 @@
 | `workbench-v1.8.8-p7-multivariate` | `workbench-v1.8.8-p7-multivariate` | `0ef1110c` | — | `archive/worktree/workbench-v1.8.8-p7-multivariate` | `archive/leftovers/workbench-v1.8.8-p7-multivariate`（14 项） | P7 扩展的 2 条 devline 与 4 份设计/计划。**分支上 40 个提交未进 main**；Codex 核查结论：有遗漏（契约/数值对照测试、多重插补端到端接线），v1.8.10 选择性移植，见 BACKLOG | 已移除工作目录 |
 | `workbench-v1.8.9` | `workbench-v1.8.9` | `03fee6d8` | — | `archive/worktree/workbench-v1.8.9` | — | 只有被忽略的 `.DS_Store` | 已移除工作目录（2026-10-17，为 v1.9.1 腾出常驻名额；分支与存档 tag 保留） |
 | `workbench-v1.8.9-hardening-integration` | `workbench-v1.8.9-hardening-integration` | `214dee95` | — | `archive/worktree/workbench-v1.8.9-hardening-integration` | `archive/leftovers/workbench-v1.8.9-hardening-integration`（3 项） | 未跟踪的构建产物；分支本身即 `archive/v1.8.9-codex-wip` | 已移除工作目录 |
-| `workbench-v1.8.10` | `workbench-v1.8.10` | `bea7e2a0` | `v1.8.10` | `archive/worktree/workbench-v1.8.10` | — |  | 常驻 |
+| `workbench-v1.8.10` | `workbench-v1.8.10` | `292f3a5a` | `v1.8.10` | `archive/worktree/workbench-v1.8.10`（`79b1e671`；最后一个提交 `292f3a5a` 的内容在 main 上为 `75481d7a`） | `archive/leftovers/workbench-v1.8.10`（4 项，叠在 `292f3a5a` 之上） | devline 事件草稿 3 份（均已写入正式日志）、`.claude/launch.json` | 已移除工作目录（2026-11-20，为 v1.9.2 腾出常驻名额；分支与存档 tag 保留） |
 | `codex-v1810-evaluation` | `eval/v1810-codex` | `9ce17129` | — | `archive/local-only/eval-v1810-codex` | — | Codex 评估线，v1.8.10 工单 A；已并入 v1.8.10 | 已移除工作目录（2026-10-08；分支 `eval/v1810-codex` 与远端 `archive/local-only/eval-v1810-codex` 保留） |
 | `codex-v1811-admission-oracles` | `eval/v1811-admission-oracles` | `3b43f003` | — | `archive/local-only/eval-v1811-admission-oracles` | — | Codex 评估线，工单 B；v1.8.11 的输入 | 已移除工作目录（2026-10-07） |
 | `workbench-v1.8.11` | `workbench-v1.8.11` | `d6675af4` | `v1.8.11`（main 上为 squash `8b1a5390`） | —（只在本机：`refs/private/v1.8.11-full-history`） | — | 逐提交历史早期含 Stata 许可证值，不打存档 tag、不推送 | 常驻 |
@@ -149,3 +149,26 @@
 
 可能含 Stata 许可证页眉，不推送。恢复：在对应目录下 `tar -xzf <压缩包>`。
 
+
+## 2026-11-20 附属工作目录清理（v1.9.1 发版后）
+
+用户 2026-11-20 同意清理 v1.9.1 期间的评测检出与子会话工作目录。做法：先核对每个提交都能从 main 或 `workbench-v1.9.1` 分支找到；未提交的改动存成 tag 并推送；被忽略的文件（证据、原生构建产物、`.claude` 设置）在同一卷内改名移到主仓库 `local/archive/worktrees-20261120/<名字>/`，移动前后逐个文件核对 SHA-256，清单在各目录的 `manifest.jsonl` 与 `README.json`；最后移除工作目录。**分支一个都没删**（`claude/*` 只在本机）。共移动 3.0 GB，没有删除任何证据。
+
+| 工作目录 | 提交 | 分支 | 未提交改动 | 被忽略文件的去处 |
+|---|---|---|---|---|
+| `.worktrees/eval-heldout-base` | `79dc2aae` | —（detached） | 2 个暂存文件（QRData 新题集草稿，后由 `c0693c47` 正式提交）→ `archive/leftovers/eval-heldout-base`（已推送） | `local/archive/worktrees-20261120/eval-heldout-base/` |
+| `.worktrees/eval-v191-columns` | `dfe879ed` | — | 无 | `…/eval-v191-columns/` |
+| `.worktrees/eval-v191-repaired` | `79dc2aae` | — | 无 | `…/eval-v191-repaired/` |
+| `.worktrees/eval-v191-reports` | `c0693c47` | — | 无 | `…/eval-v191-reports/` |
+| `.claude/worktrees/v191-agent-pipeline-7d233a` | `10852136` | `claude/v191-agent-pipeline-7d233a` | 无 | `…/v191-agent-pipeline-7d233a/`（含 `local/perf-evidence`、`perf-inputs`、`test-evidence`） |
+| `.claude/worktrees/v191-agent-speed-9cf112` | `d5de0eab` | `claude/v191-agent-speed-9cf112` | 无 | `…/v191-agent-speed-9cf112/`（含 `local/agent-speed-20261103`） |
+| `.claude/worktrees/v191-native-io-5353c1` | `bdf4b65c` | `claude/v191-native-io-5353c1` | 无 | `…/v191-native-io-5353c1/` |
+| `.claude/worktrees/v191-native-io-5353c1/local/ab-baseline-a6f22557` | `a6f22557` | — | 无 | `…/ab-baseline-a6f22557/` |
+| `.claude/worktrees/v191-native-math-798d80` | `b36f14c7` | `claude/v191-native-math-798d80` | 无 | `…/v191-native-math-798d80/`（含 `local/perf-evidence/native-math-20261103`） |
+| `.claude/worktrees/v191-native-math-798d80/local/ab-baseline-33f60afb` | `33f60afb` | — | 无 | `…/ab-baseline-33f60afb/` |
+| `.claude/worktrees/v191-native-stats-ba9cec` | `a6f22557` | `claude/v191-native-stats-ba9cec` | 无 | `…/v191-native-stats-ba9cec/` |
+| `.claude/worktrees/zealous-cray-ba9ac4` | `59b52231` | `claude/zealous-cray-ba9ac4` | 无 | `…/zealous-cray-ba9ac4/` |
+
+评测记录里写的“本 worktree 的 `local/…`”（例如 `2026-11-03-agent-speed.md`、`2026-11-03-native-math-speedups.md`、`2026-11-03-v1.9.1-agent-pipeline-performance.md`），现在在上表对应目录下的同名相对路径。
+
+**保留的检出**：`.worktrees/eval-v190-baseline`（v1.9.0 基线，`scripts/perf_native_io.py` 的默认 `--baseline-repo`，v1.9.2 的“≤ 1.05 倍 v1.9.0”资源门要用）和 `.worktrees/eval-v191-frozen`（v1.9.1 冻结点 `de0dfba3`，v1.9.1 完成报告引用的 gate 证据在其中，v1.9.2 的 v2 性能目标以它为对照）。

@@ -13,11 +13,12 @@
 
 其余全部是 agent 的工作产物或已冻结历史,不需要主动读。
 
-## 全部七类(给维护者)
+## 全部七类(给维护者,外加 `decisions.md`)
 
 | 位置 | 是什么 | 给谁看 | 生命周期 | 维护规则 |
 |---|---|---|---|---|
 | `roadmap/` | 长期产品/技术方向 + `architecture-debt.md` 架构债台账 | **人** | 长活 | 就地更新,不归档 |
+| `decisions.md` | 用户决定日志(日期、决定、落在哪);AGENTS.md 只写现行规则 | **人+agent** | 长活 | 只追加;被取代的行标注,不删 |
 | `followups/BACKLOG.md` | **唯一** live 滚动欠账清单(2026-07-15 定名,不再随版本改名) | **人** | 长活滚动 | 做完就删(git 留痕);版本收尾时复制快照进 `archive/followups/`,本体继续滚 |
 | `handoffs/` | 会话交接快照(现状+下一步+恢复协议) | **人+agent** | 最新即权威 | **只留最新一份**,旧的移 `archive/handoff/` |
 | `specs/` | 每个 feature 一份设计文档(做什么/为什么/契约) | agent(实现者) | 写完即历史 | 只留**当前未发版**版本的;发版收尾移 `archive/specs/`。例外:accepted 的 ADR(如 `2026-07-18-adr-pd-001-parallel-development-protocol.md`)是长期工程约束,一直留在 `specs/`,不归档 |
@@ -65,6 +66,9 @@
    - **建 GitHub Release**(2026-10-04 用户定:每个版本都要):`gh release create vX.Y.Z --title "Workbench vX.Y.Z — <一句话>" --notes-file docs/releases/vX.Y.Z-release-notes.md --verify-tag`,并在 `docs/history/versions.md` 填 Release 链接。
 
 5. **分支合并后即删,但先用 tag 保住名字**(2026-07-22 定)。
+
+   worktree 保留:`workbench-v1.8.8-final` 永久常驻(已加锁);其余只留最近 5 个版本,退役前给 HEAD 打
+   `archive/worktree/<名字>` 并推送,删除前问用户。
 
    合并进 main 的分支一律删除(本地和远端),否则分支列表会涨到没人看得懂——
    曾一次性积到 42 条已合并分支。删之前**必须**给分支尖端打 tag:

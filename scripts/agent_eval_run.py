@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import json
 import os
 import re
@@ -41,6 +42,9 @@ from agent_eval.tasks import dev_tasks  # noqa: E402
 from agent_eval.budget import BudgetStop, FreeRouteGuard, HeldoutProviderBudget, NvidiaFreeEndpointGuard, RoundBudget, TaskStop  # noqa: E402
 from agent_eval.budget import PinnedNvidiaEvaluationGuard  # noqa: E402
 from perf_evidence import MIN_FREE_BYTES  # noqa: E402
+from storage_guard import add_round_estimate, require_round  # noqa: E402
+from agent_eval.round_registry import (  # noqa: E402
+    RegistrationRefused, add_registry_arguments, register, route_of)
 from workbench.app import app  # noqa: E402
 from workbench.artifacts import write_text_durable  # noqa: E402
 from workbench.dev_fixtures.agent_navigation import _wait_for_terminal_run  # noqa: E402
@@ -151,9 +155,11 @@ def _round_wrote_project_deny_policy(round_folder: Path) -> bool:
     return False
 
 
-def main() -> int:
+def main(*, guard_storage: bool = False) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, required=True)
+    add_round_estimate(parser)
+    add_registry_arguments(parser)
     parser.add_argument("--tasks", default="", help="comma-separated task ids; empty = all dev tasks")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--max-nudges", type=int, default=8)
@@ -281,6 +287,8 @@ def main() -> int:
     elif args.heldout_approval_receipt is not None or args.check_heldout_admission:
         parser.error("heldout admission options require --suite heldout")
     args.mode = args.mode or "legacy"
+    if guard_storage:
+        require_round(parser, ROOT, args.estimate_gb)
     if heldout is None and formal is None:
         _hold_machine_awake()
     if sum(item is not None for item in (args.round_budget_cny, args.free_route_ledger, args.nvidia_free_ledger)) > 1:
@@ -438,6 +446,19 @@ def main() -> int:
     if args.nvidia_free_round == "qrdata40" and (not selected or not selected <= {task.id for task in [*qrdata_subset(), *qrdata_fresh()]}):
         parser.error("NVIDIA qrdata40 accepts only explicit subsets of the frozen QRData40 tasks or the fresh QRData tasks")
 
+    if guard_storage:
+        try:
+            register(ROOT, {
+                "out": str(out), "label": args.label, "git_head": _git("rev-parse", "HEAD"),
+                "product_tree": {path: _git("rev-parse", f"HEAD:{path}") for path in ("backend", "frontend")},
+                "product_diff": hashlib.sha256(_git("diff", "HEAD", "--", "backend", "frontend").encode()).hexdigest(),
+                "tasks": sorted(task.id for task in tasks), "mode": args.mode, "suite": args.suite,
+                "model": config.model, "route": route_of(args), "estimate_gb": args.estimate_gb,
+                "replay_round": str(args.replay_round.resolve()) if args.replay_round is not None else None,
+            }, reason=args.reason, compare_round=args.compare_round, repeat_reason=args.repeat_reason,
+                paid_approval=args.paid_approval)
+        except RegistrationRefused as exc:
+            parser.error(str(exc))
     out.mkdir(parents=True, exist_ok=True)
     meta = {
         "label": args.label,
@@ -686,4 +707,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(guard_storage=True))
