@@ -671,6 +671,25 @@ def _match_edition(run_root: Path, kind: str, report_id: str, fingerprint: str) 
     return record
 
 
+def _editor_evidence(run_root: Path, facts: list[dict]) -> list[dict]:
+    # Older saved facts name the registered model through result_ref but have an empty artifact_ids list.
+    models = {entry["artifact_id"]: entry for entry in _read_artifacts_index(run_root).get("artifacts", [])
+              if entry.get("artifact_type") == "model_result"
+              and entry.get("path") == f"model_results/{entry.get('artifact_id')}.json"}
+    result = []
+    for fact in facts:
+        metadata = {key: val for key, val in fact.items() if key != "value"}
+        origin = fact.get("source") or {}
+        ref = origin.get("result_ref", "")
+        if origin.get("run_id") == run_root.name and isinstance(ref, str) and ref.startswith("model_results:"):
+            model = models.get(ref.removeprefix("model_results:"))
+            if model:
+                metadata["registered_model"] = {key: model[key] for key in ("artifact_id", "sha256", "path")}
+        result.append({"id": fact["id"], "field": fact.get("field", ""), "label": fact.get("label") or fact["id"],
+                       "value": fact.get("value"), "metadata": metadata})
+    return result
+
+
 def open_source_document(run_root: Path, kind: str, report_id: str, format: str) -> dict:
     record = _source_document_record(run_root, kind, report_id)
     revision = next((r for r in list_source_revisions(run_root, kind, report_id) if r["format"] == format), None)
@@ -687,8 +706,7 @@ def open_source_document(run_root: Path, kind: str, report_id: str, format: str)
         source = record["text"]
     facts, _ = _included_editor_facts(record)
     return {"source": source, "fingerprint": fingerprint, "revision": _edition_info(revision) if revision else None,
-            "facts": [{"id": f["id"], "field": f.get("field", ""), "label": f.get("label") or f["id"],
-                       "value": f.get("value"), "metadata": {k: v for k, v in f.items() if k != "value"}} for f in facts]}
+            "facts": _editor_evidence(run_root, facts)}
 
 
 def _edition_info(revision: dict) -> dict:
