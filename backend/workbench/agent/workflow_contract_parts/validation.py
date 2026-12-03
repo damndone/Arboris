@@ -395,6 +395,15 @@ def _validate_step_spec(operation_id: str, spec: Mapping[str, Any]) -> None:
             ) from exc
         return
     if validator_key == "statistical.exploration":
+        group_by = (spec.get("options") or {}).get("group_by")
+        if group_by is not None and not isinstance(group_by, str):
+            raise OperationValidationError(
+                "statistical.explore spec.options.group_by accepts one column name (string). "
+                "For joint groups, if data.aggregate is permitted, use its spec.group_by list "
+                "and spec.aggregations entries {column, func, output} (e.g. mean or count). "
+                "Keep row-level fits on their original input. For grouped summaries you can also "
+                "filter each stratum with spec.filters and group by the remaining column."
+            )
         if "plots" in spec:
             plots = spec.get("plots")
             if not isinstance(plots, list) or not plots:
