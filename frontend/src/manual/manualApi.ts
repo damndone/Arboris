@@ -33,3 +33,29 @@ export async function readArtifact(root: string, run: string, id: string): Promi
 }
 const artifactPath = (run: string, id: string) => `/runs/${encodeURIComponent(run)}/artifacts/${encodeURIComponent(id)}`;
 export const artifactUrl = (root: string, run: string, id: string) => manualUrl(root, artifactPath(run, id));
+
+export interface ReportAddress {
+    root: string;
+    run: string;
+    kind: "manual" | "ai";
+    id: string;
+}
+export type SourceFormat = "markdown" | "tex" | "html";
+export type SourceDocument = Schema<"SourceDocument">;
+const sourcePath = ({run, kind, id}: ReportAddress) =>
+    `/runs/${encodeURIComponent(run)}/report-sources/${kind}/${encodeURIComponent(id)}`;
+
+export const openSource = (address: ReportAddress, format: SourceFormat) =>
+    request<SourceDocument>(address.root, sourcePath(address), undefined, {format});
+export const saveSource = (address: ReportAddress, body: Schema<"SourceEditionRequest">) =>
+    request<Schema<"SourceEditionInfo">>(address.root, sourcePath(address), body);
+
+export async function compileSource(address: ReportAddress, source: string, fingerprint: string, signal: AbortSignal) {
+    const response = await fetch(manualUrl(address.root, sourcePath(address) + "/pdf/export"), {
+        method: "POST", headers: {"Content-Type": "application/json"}, signal,
+        body: JSON.stringify({source, fingerprint}),
+    });
+    if (!response.ok) await readResponse(response);
+    const pdf = await response.blob();
+    return pdf.slice(0, pdf.size, "application/pdf");
+}

@@ -4,7 +4,7 @@
 // editing the prose cannot change a number. Reports saved before v1.9.0 list
 // facts as "- label: value [[c:id]]" lines; those still read as facts.
 
-import type { ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import type { Draft } from "./manualApi";
 import { formatEstimate, formatPValue } from "../format/numbers";
 
@@ -68,6 +68,19 @@ function provenance(fact: Fact): string {
   return `${factLabel(fact)} · exact value ${String(fact.value)} · ${fact.source.result_ref} · run ${fact.source.run_id}`;
 }
 
+function InlineEvidence({fact, value}: {fact: Fact; value: boolean}) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return <span className={value ? "manual-value" : "manual-cite"} title={provenance(fact)}>
+    <button type="button" className="report-inline-source" title={provenance(fact)} aria-expanded={open}
+      aria-controls={open ? id : undefined} onClick={() => setOpen(previous => !previous)}>
+      {value ? factValue(fact) : "source"}
+    </button>
+    {open && <span id={id} role="note">{factLabel(fact)} · Exact value {String(fact.value)} · {fact.field}
+      {" · "}{fact.source.result_ref} · Run {fact.source.run_id} · Node {fact.source.node_key}</span>}
+  </span>;
+}
+
 /** Inline text: **bold**, value markers, and citation markers. */
 function inline(text: string, byId: Map<string, Fact>, key: string): ReactNode[] {
   const parts: ReactNode[] = [];
@@ -84,14 +97,14 @@ function inline(text: string, byId: Map<string, Fact>, key: string): ReactNode[]
       const fact = resolveFact(match[2], byId);
       parts.push(
         fact ? (
-          <span key={id} className="manual-value" title={provenance(fact)}>{factValue(fact)}</span>
+          <InlineEvidence key={id} fact={fact} value />
         ) : (
           <span key={id} className="manual-value manual-value--missing" title="This value is not in the selected evidence">value unavailable</span>
         ),
       );
     } else {
       const fact = byId.get(match[3]);
-      parts.push(<sup key={id} className="manual-cite" title={fact ? provenance(fact) : match[3]}>source</sup>);
+      parts.push(fact ? <InlineEvidence key={id} fact={fact} value={false} /> : <sup key={id} title={match[3]}>unresolved source</sup>);
     }
     last = match.index + match[0].length;
   }

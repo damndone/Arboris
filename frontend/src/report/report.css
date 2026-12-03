@@ -646,3 +646,21 @@
   background: var(--tint-bg);
   color: var(--tint-label);
 }
+
+.report-source-editor { margin-block: .8rem; min-width: 0; }
+.report-source-tools { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; margin: .6rem 0; }
+.report-source-columns { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: .75rem; }
+.report-source-columns textarea, .report-source-columns iframe, .report-source-columns object { width: 100%; min-height: 28rem; box-sizing: border-box; }
+.report-source-columns textarea { font-family: ui-monospace, monospace; resize: vertical; }
+.report-source-columns article { overflow: auto; max-height: 36rem; overflow-wrap: anywhere; }
+.report-inline-source { font: inherit; text-decoration: underline; cursor: pointer; }
+.report-source-inspect pre { overflow: auto; max-height: 15rem; }
+.report-source-inspect { overflow-wrap: anywhere; margin-block: .7rem; }
+@media (max-width: 700px) { .report-source-columns { grid-template-columns: 1fr; } }
+
+.report-source-dialog { width: min(94vw, 104rem); max-width: 96vw; max-height: 94vh; border: 1px solid #888; border-radius: .55rem; padding: 1rem 1.25rem; box-sizing: border-box; }
+.report-source-dialog::backdrop { background: rgb(15 20 30 / 54%); }
+.report-source-dialog > header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.report-source-dialog > header h2 { margin: 0; font-size: 1.2rem; }
+.report-source-dialog .report-source-columns > * { min-width: 0; }
+.report-source-dialog .report-source-columns textarea, .report-source-dialog .report-source-columns object, .report-source-dialog .report-source-columns iframe { height: 58vh; }

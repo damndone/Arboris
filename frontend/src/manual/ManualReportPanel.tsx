@@ -4,6 +4,7 @@
 // revises, and exports carry that saved version with its evidence.
 
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { ReportSourceEditor } from "../report/ReportSourceEditor";
 import { AnalysisDisclosure } from "../report/AnalysisDisclosure";
 import { EvidenceToggle, ReportSources } from "../report/ReportSources";
 import { reportDraft, reportExportUrl, reportHistory, saveReport, type Draft, type Report } from "./manualApi";
@@ -212,6 +213,7 @@ export function ManualReportPanel({ projectRoot, runId }: { projectRoot: string;
 
           {saved && current && (
             <section aria-label="Saved manual report" className="mr-saved">
+              <ReportSourceEditor key={current.id} root={projectRoot} run={runId} kind="manual" id={current.id} />
               <span>Download version {current.revision_number}:</span>
               {EXPORTS.map(({ format, label }) => (
                 <a key={format} className="mr-button" href={reportExportUrl(projectRoot, runId, current.id, format)} download>{label}</a>

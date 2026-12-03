@@ -4,6 +4,7 @@ import type { ReportRecord } from "./reportHistory";
 import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { artifactDownloadUrl } from "../api";
 import { CiteChip, parseCiteSegments } from "./citeMarkup";
+import { ReportSourceEditor } from "./ReportSourceEditor";
 import { renderMarkdown } from "./markdown";
 import { useReportWorkspace } from "./ReportWorkspaceContext";
 import { displayEvidenceLabel, groupFacts } from "./reportEvidence";
@@ -211,6 +212,10 @@ export function ReportReviewPanel({
           </div>
         </>
       ))}
+      {!collapsed && selected && selected.kind !== "workflow" && workspace.projectRoot && workspace.activeRunId && (
+        <ReportSourceEditor key={selected.key} root={workspace.projectRoot} run={workspace.activeRunId}
+          id={selected.record.id} kind={selected.kind === "written" ? "manual" : "ai"} />
+      )}
     </aside>
   );
 }
