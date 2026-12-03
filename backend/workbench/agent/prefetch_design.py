@@ -221,3 +221,36 @@ def delivered_design_advice(repository, session_id, *, source):
     if not all(source.get(key) and source[key] == bound.get(key) for key in keys):
         return None
     return receipt
+
+
+def focused_fit_recovery(repository, session_id, command_id, question):
+    """Bridge a transport-acknowledged fit and the gate's immediate repair of a text-only answer."""
+    from itertools import islice
+    from .session import EntryRef
+
+    if not question or not command_id:
+        return False
+    branch = repository.get_branch(session_id, payload_entry_types=frozenset())
+    recent = list(islice((entry for entry in reversed(branch) if entry.entry_type != "turn_state"), 3))
+    if (len(recent) != 3 or any(entry.session_id != session_id for entry in recent)
+            or [entry.entry_type for entry in recent] != ["custom_message", "message", _DELIVERY]):
+        return False
+    correction, candidate, _ = recent
+    identity = correction.idempotency or {}
+    if (identity.get("key") != command_id
+            or identity.get("stage") != "completion_recovery:" + candidate.entry_id):
+        return False
+    repair = repository.get_entry(EntryRef(session_id, correction.entry_id)).payload
+    answer = repository.get_entry(EntryRef(session_id, candidate.entry_id)).payload
+    check = answer.get("completion_check") or {}
+    return (repair.get("message_type") == "completion_recovery" and repair.get("model_role") == "user"
+            and repair.get("name") == "workbench_completion_recovery"
+            and repair.get("candidate_entry_id") == candidate.entry_id
+            and repair.get("command_id") == command_id == answer.get("command_id")
+            and answer.get("role") == "assistant" and answer.get("stop_reason") == "stop"
+            and not answer.get("tool_calls") and not answer.get("error")
+            and check.get("status") == "partial" and check.get("scope") == "question"
+            and check.get("recovery_scope") == "focused_evidence"
+            and check.get("recovery_action") == "inspect_and_repair"
+            and check.get("recovery_question_sha256") == sha256_canonical(question)
+            and check.get("missing") == ["question:fit_source_and_design"])

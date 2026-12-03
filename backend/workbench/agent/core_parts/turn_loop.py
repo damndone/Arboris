@@ -196,13 +196,16 @@ class TurnLoopMixin:
         if (two_period_target and detail_view
                 and any(m.get("name") == "workbench_data_prefetch" and
                         '"two_group_two_period_did"' in m.get("content", "") for m in normal_messages)):
-            from ..prefetch_design import delivered_design_advice
+            from ..prefetch_design import delivered_design_advice, focused_fit_recovery
             from ..request_projection import continues_two_period_fit, first_fit_contract
 
             initial_packet = normal_messages[-1].get("name") == "workbench_data_prefetch"
             target = two_period_target(command_id, offered)
             prior_ref = None
-            if target and not initial_packet and continues_two_period_fit(normal_messages, normal_tools, target):
+            if target and not initial_packet and (
+                    continues_two_period_fit(normal_messages, normal_tools, target)
+                    or (normal_messages[-1].get("name") == "workbench_completion_recovery"
+                        and focused_fit_recovery(self.repository, self.session_id, command_id, self._user_text))):
                 receipt = delivered_design_advice(self.repository, self.session_id, source=target)
                 prior_ref = (receipt or {}).get("fit_ref")
             if target and (initial_packet or prior_ref):
