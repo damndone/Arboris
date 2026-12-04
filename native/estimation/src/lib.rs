@@ -6,6 +6,13 @@ const RANK_DEFICIENT: i32 = 2;
 const NUMERICAL_ERROR: i32 = 3;
 
 fn factor(a: &mut [Vec<f64>], rhs: &mut [Vec<f64>]) -> Result<(Vec<usize>, Vec<f64>), i32> {
+    factor_columns(a, rhs)
+}
+
+fn factor_columns(
+    a: &mut [Vec<f64>],
+    rhs: &mut [impl AsMut<[f64]>],
+) -> Result<(Vec<usize>, Vec<f64>), i32> {
     let n = a[0].len();
     let k = a.len();
     let mut order: Vec<_> = (0..k).collect();
@@ -45,7 +52,11 @@ fn factor(a: &mut [Vec<f64>], rhs: &mut [Vec<f64>]) -> Result<(Vec<usize>, Vec<f
             *x /= first;
         }
         column[j] = diagonal;
-        for target in trailing.iter_mut().chain(rhs.iter_mut()) {
+        for target in trailing
+            .iter_mut()
+            .map(Vec::as_mut_slice)
+            .chain(rhs.iter_mut().map(AsMut::as_mut))
+        {
             let step = tau
                 * (target[j]
                     + column[j + 1..]
@@ -121,13 +132,19 @@ fn fit(
     }
     let mut instruments: Vec<_> = z.chunks_exact(n).map(|c| c.to_vec()).collect();
     let q = instruments.len();
-    let mut rhs: Vec<_> = x.chunks_exact(n).map(|c| c.to_vec()).collect();
-    if let Some(outcome) = y {
+    let mut rhs = Vec::new();
+    let mut projection_rhs: Vec<&mut [f64]> = if let Some(outcome) = y {
+        rhs = x.chunks_exact(n).map(|column| column.to_vec()).collect();
         rhs.push(outcome.to_vec());
-    }
-    let (z_order, z_scales) = factor(&mut instruments, &mut rhs)?;
+        rhs.iter_mut().map(Vec::as_mut_slice).collect()
+    } else {
+        let output = std::mem::take(&mut first.as_mut().ok_or(INVALID)?.residuals);
+        output.copy_from_slice(x);
+        output.chunks_exact_mut(n).collect()
+    };
+    let (z_order, z_scales) = factor_columns(&mut instruments, &mut projection_rhs)?;
     let first_stages = (moments.is_some() || first.is_some()).then(|| {
-        rhs[..k]
+        projection_rhs[..k]
             .iter()
             .map(|column| solve(&instruments, &z_order, &z_scales, &mut column[..q].to_vec()))
             .collect::<Vec<_>>()
@@ -147,21 +164,22 @@ fn fit(
         for (offset, coefficients) in stages[out.included..].iter().enumerate() {
             out.coefficients[offset * q..(offset + 1) * q].copy_from_slice(coefficients);
             let j = out.included + offset;
-            if y.is_none() {
-                for i in 0..n {
-                    out.residuals[offset * n + i] = x[j * n + i] - projected(coefficients, i);
-                }
-            }
             let norm = |column: &[f64]| column.iter().fold(0.0_f64, |s, &x| s.hypot(x));
-            out.resolved[offset] = (norm(&rhs[j][q..])
+            out.resolved[offset] = (norm(&projection_rhs[j][q..])
                 > (n as f64 * f64::EPSILON) * norm(&x[j * n..(j + 1) * n]))
                 as u8;
+            if y.is_none() {
+                for i in 0..n {
+                    projection_rhs[j][i] = x[j * n + i] - projected(coefficients, i);
+                }
+            }
         }
     }
     let Some(y) = y else {
         return Ok(Vec::new());
     };
     drop(instruments);
+    drop(projection_rhs);
     for column in &mut rhs {
         column.truncate(q);
     }
@@ -455,7 +473,35 @@ pub unsafe extern "C" fn arboris_estimation_ols_moments(
     )
 }
 
+/// # Safety
+/// X is column-major n*k, y and residuals have n entries, beta has k and
+/// bread has k*k. Outputs must be aligned, writable and disjoint from inputs.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_estimation_ols_residual_bread(
+    n: usize,
+    k: usize,
+    y: *const f64,
+    x: *const f64,
+    beta: *mut f64,
+    residuals: *mut f64,
+    bread: *mut f64,
+) -> i32 {
+    if residuals.is_null() || bread.is_null() || n <= k {
+        return INVALID;
+    }
+    linear(
+        n,
+        k,
+        y,
+        x,
+        std::ptr::null(),
+        beta,
+        Some(LinearInference::ResidualBread(residuals, bread)),
+    )
+}
+
 enum LinearInference {
+    ResidualBread(*mut f64, *mut f64),
     Scores(*mut f64, *mut f64, *mut f64),
     Homoskedastic {
         residual_df: usize,
@@ -580,6 +626,21 @@ unsafe fn linear(
         let beta = solve(&design, &order, &scales, &mut rhs[0]);
         if !beta.iter().all(|v| v.is_finite()) {
             return Err(NUMERICAL_ERROR);
+        }
+        if let Some(LinearInference::ResidualBread(residuals, bread)) = moments {
+            let norm = |v: &[f64]| v.iter().fold(0.0_f64, |s, x| s.hypot(*x));
+            if norm(&rhs[0][k..]) <= (n as f64 * f64::EPSILON) * norm(y) {
+                return Err(4);
+            }
+            let residuals = slice::from_raw_parts_mut(residuals, n);
+            let bread = slice::from_raw_parts_mut(bread, k * k);
+            inverse_bread(&design, &order, &scales, bread);
+            for (i, r) in residuals.iter_mut().enumerate() {
+                *r = y[i] - (0..k).map(|j| x[j * n + i] * beta[j]).sum::<f64>();
+            }
+            if !residuals.iter().chain(bread.iter()).all(|v| v.is_finite()) {
+                return Err(NUMERICAL_ERROR);
+            }
         }
         if let Some(LinearInference::Scores(scores, bread, leverage)) = moments {
             let scores = slice::from_raw_parts_mut(scores, nx);

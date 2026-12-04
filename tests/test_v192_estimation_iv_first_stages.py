@@ -105,3 +105,24 @@ def test_standalone_multi_equation_tables_match_joint_fit_with_ordered_design_vi
         np.testing.assert_array_equal(stage.covariance, ref.covariance)
         assert stage.wald_statistic == ref.wald_statistic
         assert stage.wald_pvalue == ref.wald_pvalue
+
+
+def test_standalone_mixed_exact_and_noisy_equations_preserve_inputs_and_joint_bits():
+    from workbench.estimation_v2.iv import first_stages_frame
+
+    rng = np.random.default_rng(734)
+    z, w, noise = rng.normal(size=(3, 63))
+    frame = pd.DataFrame(dict(y=noise, exact=3 + 2*z, noisy=w + 0.5*noise, z=z, w=w))
+    roles = dict(y="y", exog=[], endog=["noisy", "exact"], instruments=["z", "w"])
+    original = frame.copy(deep=True)
+    joint = fit_2sls_frame(frame, **roles, first_stage=True)
+    separate = first_stages_frame(frame, **roles)
+    for stage, reference in zip(separate.first_stages, joint.first_stages, strict=True):
+        assert stage.coefficients.tobytes() == reference.coefficients.tobytes()
+        assert stage.covariance.tobytes() == reference.covariance.tobytes()
+        assert stage.wald_statistic == reference.wald_statistic
+        assert stage.wald_pvalue == reference.wald_pvalue
+    noisy, exact = separate.first_stages
+    assert noisy.wald_statistic > 0
+    assert exact.wald_statistic is None
+    pd.testing.assert_frame_equal(frame, original, check_exact=True)
