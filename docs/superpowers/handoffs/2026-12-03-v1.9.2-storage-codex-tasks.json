@@ -68,5 +68,18 @@
    ]
   }
  ],
- "progress": {}
+ "progress": {
+  "S1": {
+   "status": "done",
+   "commits": [
+    "f96cea05"
+   ],
+   "notes": "Two simulated campaign directories share one release/family sample; renamed registered input omitted and referenced by SHA-256; equal-size different-content output preserved."
+  },
+  "S2": {
+   "status": "done",
+   "commits": [],
+   "notes": "Storage guard passed on the integrated checkout at 1.16 GB physical, 10 GB budget."
+  }
+ }
 }
