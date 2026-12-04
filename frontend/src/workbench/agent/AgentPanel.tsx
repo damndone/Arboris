@@ -324,6 +324,19 @@ export function ReplyVerification({ verification }: { verification: NonNullable<
   );
 }
 
+export function withdrawnReason(message: AgentMessage): string {
+  switch (message.withdrawn_by) {
+    case "method_check":
+      return "Earlier draft, withdrawn: its estimate came from a model not declared for this outcome, so the Agent rewrote the answer below.";
+    case "convention_check":
+      return "Earlier draft, withdrawn: it gave a percentage change without saying which scale it used, so the Agent rewrote the answer below.";
+    case "option_check":
+      return "Earlier draft, withdrawn: it never stated its chosen option in the question's words, so the Agent rewrote the answer below.";
+    default:
+      return `Earlier draft, withdrawn by the number check: ${withdrawnNumbers(message)} matched no result, so the Agent rewrote the answer below.`;
+  }
+}
+
 function withdrawnNumbers(message: AgentMessage): string {
   const check = message.numeric_check;
   const unverified = check && "unverified" in check ? check.unverified : [];
@@ -488,7 +501,7 @@ export function AgentPanel({
             )}
             {message.stop_reason === "revised" && (
               <p data-testid="agent-withdrawn-draft" className="wb-agent-withdrawn-draft">
-                Earlier draft, withdrawn by the number check: {withdrawnNumbers(message)} matched no result, so the Agent rewrote the answer below.
+                {withdrawnReason(message)}
               </p>
             )}
             {renderMarkdown(message.content)}

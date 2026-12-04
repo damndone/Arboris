@@ -3510,6 +3510,11 @@ export interface components {
             /** Stop Reason */
             stop_reason: string | null;
             verification?: components["schemas"]["AgentVerification"];
+            /**
+             * Withdrawn By
+             * @enum {string}
+             */
+            withdrawn_by?: "number_check" | "method_check" | "convention_check" | "option_check";
         };
         /** AgentMessageQueued */
         AgentMessageQueued: {

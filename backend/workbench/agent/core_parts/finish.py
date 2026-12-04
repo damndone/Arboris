@@ -8,9 +8,11 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-from .. import method_check, numeric_grounding
+from .. import convention_check, method_check, numeric_grounding, option_check
 from ..turn_messages import detect_language, matches_language, proposal_summary
 
+
+_METHOD_CHECKS = frozenset({method_check.MESSAGE_NAME, convention_check.MESSAGE_NAME, option_check.MESSAGE_NAME})
 
 class FinishMixin:
     """Part of AgentCore; see agent/core.py."""
@@ -416,28 +418,33 @@ class FinishMixin:
             self.turn_journal.save(self, "repair", repair=repair)
         return await self._finish_numeric_repair(repair, command_id=command_id, tool_context=tool_context)
 
-    def _method_repairs_used(self, command_id) -> int:
+    def _method_repairs_used(self, command_id, name=method_check.MESSAGE_NAME) -> int:
         return sum(1 for entry in self.repository.get_branch(self.session_id)
-                   if entry.entry_type == "custom_message" and entry.payload.get("message_type") == method_check.MESSAGE_NAME
+                   if entry.entry_type == "custom_message" and entry.payload.get("message_type") == name
                    and (entry.payload.get("metadata") or {}).get("command_id") == command_id)
 
-    async def _withdraw_for_method(self, content, evidence, *, command_id, context, tool_context) -> str:
-        """Keep a reply whose estimate rests only on a fit whose family does not serve the
-        outcome from reaching the person; tell the model which families serve it and how to refit."""
-        denied = getattr(self, "operation_denied", None)
-        repair = {"kind": method_check.MESSAGE_NAME, "content": content, "evidence": dict(evidence),
-                  "correction": method_check.correction_message(
-                      evidence, new_specification_denied=bool(denied and denied("model.genesis"))),
-                  "context_fingerprint": context.fingerprint}
+    async def _withdraw_for_method(self, content, evidence, *, command_id, context, tool_context,
+                                   check=method_check) -> str:
+        """Keep a reply that a method check refuses from reaching the person; tell the model why
+        and how to answer again (an unserving family, an unnamed convention, an unstated option)."""
+        if check is method_check:
+            denied = getattr(self, "operation_denied", None)
+            correction = method_check.correction_message(
+                evidence, new_specification_denied=bool(denied and denied("model.genesis")))
+        else:
+            correction = check.correction_message(evidence)
+        repair = {"kind": check.MESSAGE_NAME, "content": content, "evidence": dict(evidence),
+                  "correction": correction, "context_fingerprint": context.fingerprint}
         if self.turn_journal:
             self.turn_journal.save(self, "repair", repair=repair)
         return await self._finish_numeric_repair(repair, command_id=command_id, tool_context=tool_context)
 
     async def _finish_numeric_repair(self, repair, *, command_id, tool_context):
         content = repair["content"]
-        method = repair.get("kind") == method_check.MESSAGE_NAME
-        name = method_check.MESSAGE_NAME if method else "numeric_check"
-        record = {"unserved": repair["evidence"]} if method else {"unverified": repair["unverified"]}
+        method = repair.get("kind") in _METHOD_CHECKS
+        name = repair["kind"] if method else "numeric_check"
+        record = ({"unserved": repair["evidence"]} if name == method_check.MESSAGE_NAME else
+                  {"finding": repair["evidence"]} if method else {"unverified": repair["unverified"]})
         writer = self.repository.append_once if self.turn_journal else self.repository.append
         entry = writer(
             self.session_id,
@@ -464,7 +471,7 @@ class FinishMixin:
                 "message_type": name,
                 "audience": "model",
                 "model_role": "user",
-                "name": method_check.MESSAGE_NAME if method else numeric_grounding.CHECK_MESSAGE_NAME,
+                "name": name if method else numeric_grounding.CHECK_MESSAGE_NAME,
                 "content": repair["correction"],
                 "metadata": {**record, **({"command_id": command_id} if method else {})},
             },
