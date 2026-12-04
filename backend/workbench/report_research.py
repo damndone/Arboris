@@ -353,6 +353,81 @@ def _probability_changes(facts, fit_fields):
                       *table, "", *notes], owners
 
 
+def _honest_did_section(facts, models):
+    from .contracts.model.result_envelope_registry import declaration_for
+
+    fields = {f["field"].removeprefix("family/"): f for f in facts
+              if f["field"].startswith("family/") and f["source"]["node_key"] == "run"
+              and f["source"]["result_ref"] == "family_evidence"}
+
+    def value(key):
+        return fields.get(key, {}).get("value")
+
+    model_id, family = value("model_id"), value("model_type")
+    model = models.get(f"model:{model_id}", {})
+    identity = model.get("model/id", {})
+    declaration = declaration_for(family)
+    if not declaration or not any(field.kind == "honest_did" for field in declaration.fields):
+        return []
+    run_id = identity.get("source", {}).get("run_id")
+    if (not run_id or value("evidence_ref/run_id") != run_id or identity.get("value") != model_id
+            or value("evidence_ref/model_id") != model_id or model.get("model/model_type", {}).get("value") != family
+            or value("evidence_ref/path") != declaration.evidence_document
+            or value("evidence_ref/artifact_id") != family or not re.fullmatch(r"[0-9a-f]{64}", str(value("evidence_ref/sha256")))
+            or any(f["source"]["run_id"] != run_id for f in fields.values())
+            or sum(m.get("model/model_type", {}).get("value") == family for m in models.values()) != 1):
+        return []
+    for field in ("estimate", "std_error"):
+        aggregate = value("overall/" + field)
+        if type(aggregate) not in (int, float) or model.get(f"coefficient/ATT/{field}", {}).get("value") != aggregate:
+            return []
+    lines = ["### HonestDiD sensitivity", "",
+             f"Model {_marker(identity)}. Source document {_marker(fields['evidence_ref/path'])}.", ""]
+    if not any(key.startswith("honest_did/") for key in fields):
+        return [*lines, "No HonestDiD sensitivity result was recorded.", ""]
+    lines += ["The target is the post-treatment average across event times. The intervals depend on the stated "
+              "limits on departures from parallel trends. They cannot establish that parallel trends hold.", "",
+              "The saved report evidence does not specify the confidence level for these intervals.", ""]
+    for track, name, grid, parameter in (("rm", "Relative magnitude", "mbar_grid", "Mbar"),
+                                         ("sd", "Smoothness", "m_grid", "M")):
+        prefix = f"honest_did/{track}/"
+        status = value(prefix + "status")
+        lines += [f"**{name}**", ""]
+        if status != "ok":
+            reason = fields.get(prefix + "reason")
+            lines += ["No interval is available" + (f" ({_marker(reason)})." if reason and reason["value"] else "."), ""]
+            continue
+        if track == "rm":
+            lines += ["Mbar bounds post-treatment trend violations relative to the largest pre-treatment violation. "
+                      "The reported endpoints span the accepted grid values.", ""]
+        elif value(prefix + "method") == "FLCI":
+            lines += [f"{_marker(fields[prefix + 'method'])} gives a fixed-length confidence interval. "
+                      "M bounds the change in slope of the untreated trend difference.", ""]
+        rows = []
+        for key, setting in fields.items():
+            match = re.fullmatch(re.escape(prefix + grid) + r"/(\d+)", key)
+            if not match:
+                continue
+            base = prefix + "post_average/results/" + match[1] + "/"
+            lower, upper = value(base + "lb"), value(base + "ub")
+            bound = setting["value"]
+            if type(bound) not in (int, float) or not math.isfinite(bound) or bound < 0:
+                continue
+            limits = "Endpoints unavailable"
+            recorded_bound = value(base + parameter)
+            if (type(recorded_bound) in (int, float) and recorded_bound == bound
+                    and all(type(v) in (int, float) and math.isfinite(v) for v in (lower, upper))
+                    and lower <= upper):
+                limits = f"{_marker(fields[base + 'lb'])} to {_marker(fields[base + 'ub'])}"
+            rows.append((int(match[1]), _row([_marker(setting), limits])))
+        if rows:
+            lines += [_row([parameter, "Post-average interval bounds"]), _row(["---", "---"]),
+                      *[row for _, row in sorted(rows)], ""]
+        else:
+            lines += ["No matched sensitivity settings and interval bounds were recorded.", ""]
+    return lines
+
+
 def research_draft(facts, limitations, figures):
     models = defaultdict(dict)
     estimates = defaultdict(dict)
@@ -481,7 +556,7 @@ def research_draft(facts, limitations, figures):
             lines += [sentence + ".", ""]
     summary_facts = [fact for fact in facts if not fact["field"].startswith("coefficient/")]
     model_sections = re.sub(r"(?m)^(#{2,3}) ", r"#\1 ", draft_text(summary_facts, limitations).strip())
-    lines += ["## Results", "", *change_table, model_sections, ""]
+    lines += ["## Results", "", *change_table, model_sections, "", *_honest_did_section(facts, models)]
     if estimates:
         for node, model in models.items():
             level = model.get("inference/confidence_level")
