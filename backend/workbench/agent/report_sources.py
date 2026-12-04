@@ -1,6 +1,8 @@
 """Verify and render explicitly selected existing report evidence, without refitting."""
 from __future__ import annotations
 
+from collections import Counter
+
 from .completion import _Products
 from .completion_outcome import CHECKS_ARTIFACT_TYPE
 from .completion_targets import computed_result
@@ -109,6 +111,8 @@ def collect_report_sources(root, target, refs, *, active_dependencies=None, stru
     result['has_ar_certification'] = False
     evidence = []
     selected_models = {}
+    public_labels = None
+    header_keys = []
     changes = []
 
     def scalars(value, path='', depth=0):
@@ -143,14 +147,16 @@ def collect_report_sources(root, target, refs, *, active_dependencies=None, stru
             if model is None:
                 raise WorkflowExecutionError('A report model reference is not a verified fitted model.')
             selected_models[(ref['run_id'], ref['artifact_id'])] = model
-            if ref['role'] == 'model':
-                origin = ' / '.join(filter(None, [ref['step_id'], ref.get('branch_id')]))
-                label = f"{origin} — {model['model_type']}"
-            else:
-                label = f"{ref['role']} — {model['model_type']} ({ref['run_id']})"
-            if ref['role'] == 'model' and model.get('by_group'):
-                group = model['by_group']
-                label += f" ({group['column']} = {group['value']})"
+            if public_labels is None:
+                from ..engine.capabilities import build_capabilities
+
+                public_labels = {item['key']: item['label'] for item in build_capabilities()['model_types']}
+            family = model.get('model_type') or 'Fitted model'
+            label = public_labels.get(family, family.replace('_', ' '))
+            if ref['role'] != 'model':
+                label = f"{ref['role'].capitalize()} — {label}"
+            group = model['by_group'] if isinstance(model.get('by_group'), dict) else {}
+            header_keys.append((label, group.get('column'), group.get('key')))
             result['models'].append((f"{ref['run_id']}:{ref['artifact_id']}", {
                 **model, 'model_label': label}))
         elif ref['role'] == 'descriptive':
@@ -190,6 +196,12 @@ def collect_report_sources(root, target, refs, *, active_dependencies=None, stru
                 values = _probability_change_scalars(payload["result"])
             evidence.append([{**identity, 'field': field, 'value': value if not isinstance(value, str) else value[:2000]}
                              for field, value in scalars(values)])
+    totals = Counter(header_keys)
+    ordinals = Counter()
+    for key, (_, model) in zip(header_keys, result['models']):
+        if totals[key] > 1:
+            ordinals[key] += 1
+            model['model_label'] += f" — specification {ordinals[key]}"
     result['observed_probability_changes'] = []
     for ref, artifact, dependency in changes:
         change = _selected_probability_change(products, ref, artifact, source, selected_models, dependency)

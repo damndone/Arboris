@@ -171,7 +171,7 @@ def _execute_workflow_report(
     view_model = {
         "title": "Statistical workflow report",
         "facts": [
-            f"Workflow steps completed: {len(steps)}.",
+            f"Steps completed in this workflow, including report generation: {len(steps)}.",
             f"Workflow id: {draft.workflow_id}",
             f"Source rows: {source_rows}",
         ],
@@ -188,6 +188,8 @@ def _execute_workflow_report(
         view_model['regression_table'] = regression_table
         view_model['observed_probability_changes'] = selected['observed_probability_changes']
         facts = view_model['facts']
+        result_count = len({(ref['run_id'], ref['artifact_id']) for ref in selected['references']})
+        facts.append(f'Verified result artifacts cited: {result_count}.')
         facts.append('Selected existing results are source-verified; identification, inference validity and report completeness are not certified by provenance.')
         if selected['models']:
             facts.append('Coefficients retain the native model scale.')
