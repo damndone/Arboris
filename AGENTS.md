@@ -193,16 +193,31 @@ not copy these rules into user-level or system-level instruction files.
   `local/agent-eval/ROUND_REGISTRY.jsonl`]. Do not run a round for what a unit
   test or a single task can check.
 - Three tiers: every change replays recorded tapes
-  (`scripts/agent_eval/replay_round.py`, zero calls); live runs cover only the
-  tasks a change can move; full sets (QRData 55, development, holdout,
-  external) run only at milestones or release candidates.
+  (`scripts/agent_eval/replay_round.py`, zero calls); every wave of Agent
+  changes runs the fixed panel `qr55-ask`, and each milestone `dev18-ask` and
+  `dev18-auto` [scripts/agent_eval/retest_panels.py]; holdout, external and
+  the full development set run only at release candidates.
+- Only a complete panel round on one product tree, run with the frozen runner
+  and grader and set beside the previous release's round on the same panel,
+  shows that the Agent improved [round registry `--panel`,
+  `retest_panels.py coverage`]. Any other live round states
+  `--exploratory-reason`: it locates defects and never counts as progress.
+  Offline replays and scripted providers show that the toolchain works, not
+  that the model chooses better [lint `live-eval-registers-round`].
+- Report the frozen grader's verdict on the answer separately from delivery
+  and completion checks; no driver or check turns an answer into an ungraded
+  one. Report tasks touched by exploratory rounds apart from the panel score
+  (`retest_panels.py tuned`), and fix the general rule a task exposed, never
+  the task [lint `no-evaluation-task-literals`].
+- Agent status reports put the latest panel score next to the previous
+  release's, and list work outside the approved task ledger separately.
 - Respect the provider rate limit (free NVIDIA: at most 40 requests per
   minute); back off on rate-limit and connection errors and count them
   separately; resume interrupted rounds without repeating completed tasks.
 - Holdout sets stay sealed until the user separately authorizes them
   [scripts/agent_eval/heldout_admission.py]. Acceptance binds to the approved
   candidate, inputs, grader and thresholds. Never change frozen evaluation
-  files or thresholds. Keep failed and interrupted cases, with their status,
+  files or thresholds [lint `frozen-evaluation-files`]. Keep failed and interrupted cases, with their status,
   apart from wrong answers. Fix and verify against focused offline cases first.
 
 ## 9. Performance

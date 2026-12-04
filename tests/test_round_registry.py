@@ -18,8 +18,11 @@ ENTRY = {"out": "local/agent-eval/r1", "product_tree": {"backend": "a"}, "produc
          "mode": "ask", "suite": "dev", "model": "nvidia", "replay_round": None, "route": "nvidia-free"}
 
 
+EXPLORATORY = "locate the first refused call on iv_weak.goal before writing the fix"
+
+
 def _register(tmp_path, entry=ENTRY, **options):
-    arguments = {"reason": REASON, "compare_round": "none", **options}
+    arguments = {"reason": REASON, "compare_round": "none", "exploratory_reason": EXPLORATORY, **options}
     return round_registry.register(tmp_path, entry, **arguments)
 
 
@@ -67,3 +70,69 @@ def test_a_paid_round_needs_the_users_words(tmp_path):
 def test_route_of_names_the_provider_route(arguments, route):
     defaults = {"replay_round": None, "round_budget_cny": None, "nvidia_free_ledger": None, "free_route_ledger": None}
     assert round_registry.route_of(argparse.Namespace(**{**defaults, **arguments})) == route
+
+
+PANEL_ENTRY = {**ENTRY, "tasks": ["qrdata.368"], "suite": "external", "label": "v192-qr55-a"}
+
+
+def test_a_live_round_outside_a_panel_must_say_it_is_exploratory(tmp_path):
+    with pytest.raises(round_registry.RegistrationRefused, match="--panel"):
+        _register(tmp_path, exploratory_reason="")
+    record = _register(tmp_path)
+    assert (record["exploratory"], record["panel"]) == (True, None)
+
+
+def test_replay_and_heldout_rounds_need_no_panel(tmp_path):
+    replay = _register(tmp_path, entry={**ENTRY, "route": "replay"}, exploratory_reason="")
+    heldout = _register(tmp_path, entry={**ENTRY, "suite": "heldout"}, exploratory_reason="")
+    assert not replay["exploratory"] and not heldout["exploratory"]
+
+
+def test_a_panel_round_is_journaled_under_its_panel_and_round_label(tmp_path):
+    record = _register(tmp_path, entry={**PANEL_ENTRY, "mode": "ask"}, panel="qr55-ask", exploratory_reason="")
+    assert (record["panel"], record["panel_round"], record["exploratory"]) == ("qr55-ask", "v192-qr55-a", False)
+
+
+@pytest.mark.parametrize("entry, fix", [
+    ({**PANEL_ENTRY, "mode": "ask", "tasks": ["qrdata.999"]}, "does not contain"),
+    ({**PANEL_ENTRY, "mode": "auto"}, "mode ask"),
+    ({**PANEL_ENTRY, "mode": "ask", "label": ""}, "--panel-round"),
+])
+def test_a_round_that_does_not_fit_its_panel_is_refused(tmp_path, entry, fix):
+    with pytest.raises(round_registry.RegistrationRefused, match=fix):
+        _register(tmp_path, entry=entry, panel="qr55-ask", exploratory_reason="")
+    with pytest.raises(round_registry.RegistrationRefused, match="unknown panel"):
+        _register(tmp_path, entry=entry, panel="qr5", exploratory_reason="")
+
+
+def test_panel_coverage_and_tuned_tasks_come_from_the_registry(tmp_path):
+    from agent_eval import retest_panels
+    for task in retest_panels.QR55[:-1]:
+        _register(tmp_path, entry={**PANEL_ENTRY, "mode": "ask", "tasks": [task]}, panel="qr55-ask",
+                  exploratory_reason="")
+    _register(tmp_path, entry={**ENTRY, "tasks": ["qrdata.368"]})
+    registry = tmp_path / round_registry.REGISTRY
+    partial = retest_panels.coverage(registry, "qr55-ask", "v192-qr55-a")
+    assert (partial["complete"], partial["missing"]) == (False, [retest_panels.QR55[-1]])
+    _register(tmp_path, entry={**PANEL_ENTRY, "mode": "ask", "tasks": [retest_panels.QR55[-1]]}, panel="qr55-ask",
+              exploratory_reason="")
+    assert retest_panels.coverage(registry, "qr55-ask", "v192-qr55-a")["complete"]
+    assert retest_panels.tuned_tasks(registry) == ["qrdata.368"]
+
+
+def test_a_panel_round_spanning_two_products_is_not_complete(tmp_path):
+    from agent_eval import retest_panels
+    for index, task in enumerate(retest_panels.QR55):
+        _register(tmp_path, entry={**PANEL_ENTRY, "mode": "ask", "tasks": [task],
+                                   "product_tree": {"backend": "a" if index else "b"}},
+                  panel="qr55-ask", exploratory_reason="")
+    result = retest_panels.coverage(tmp_path / round_registry.REGISTRY, "qr55-ask", "v192-qr55-a")
+    assert (result["missing"], result["product_trees"], result["complete"]) == ([], 2, False)
+
+
+def test_the_panels_match_the_frozen_task_lists():
+    from agent_eval import retest_panels
+    pass3 = (Path(__file__).resolve().parents[1] / "scripts/agent_eval/pass3-cases.txt").read_text().split()
+    assert sorted(retest_panels.DEV18) == sorted(pass3)
+    assert len(set(retest_panels.QR55)) == 55
+    assert all(panel.tasks and panel.baseline and panel.cadence for panel in retest_panels.PANELS.values())

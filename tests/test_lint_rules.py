@@ -257,3 +257,57 @@ def test_comment_scan_skips_ignored_outputs_but_sees_new_files(tmp_path):
         (tmp_path / name).write_text("x = 1  # why\n")
     assert [path.relative_to(tmp_path).as_posix() for path in source_comments.source_files(tmp_path)] == [
         "tests/new_test.py"]
+
+
+def test_an_edited_frozen_evaluation_file_is_flagged(tmp_path):
+    for name in lint_rules._FROZEN_EVALUATION_FILES:
+        target = tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((lint_rules.ROOT / name).read_bytes())
+    assert list(lint_rules.frozen_evaluation_files_are_pinned(tmp_path)) == []
+    runner = tmp_path / "scripts/agent_eval/runner.py"
+    runner.write_text(runner.read_text() + "\nCOMPLETION_MARKERS = ()\n")
+    [violation] = lint_rules.frozen_evaluation_files_are_pinned(tmp_path)
+    assert violation.path == "scripts/agent_eval/runner.py" and "frozen grader" in violation.message
+
+
+@pytest.mark.parametrize("source, flagged", [
+    ('import json\nSOURCE = "nvidia_free"\nif __name__ == "__main__":\n    print(SOURCE)\n', True),
+    ('from agent_eval.round_registry import register\nSOURCE = "nvidia_free"\n'
+     'if __name__ == "__main__":\n    register\n', False),
+    ('SOURCE = "nvidia_free"\n', False),
+    ('if __name__ == "__main__":\n    print("offline replay")\n', False),
+])
+def test_a_live_round_entrypoint_without_registration_is_flagged(tmp_path, source, flagged):
+    driver = tmp_path / "scripts/agent_eval_v192_pilot.py"
+    driver.parent.mkdir(parents=True)
+    driver.write_text(source)
+    found = list(lint_rules.live_evaluation_entrypoints_register_their_rounds(tmp_path))
+    assert bool(found) is flagged
+    assert all("--exploratory-reason" in violation.message for violation in found)
+
+
+@pytest.mark.parametrize("python, typescript, expected", [
+    ('def f(c):\n    """QRData 368 showed the gap."""\n    return c == "treated"\n', 'const a = "treated";\n', []),
+    ('def f(c):\n    return c == "poa" or task == "qrdata.368"\n', "", ["backend/workbench/agent/x.py"]),
+    ('X = {"owns_home": 1}\n', "", ["backend/workbench/agent/x.py"]),
+    ('X = "binary_logit.goal.r1"\n', "", ["backend/workbench/agent/x.py"]),
+    ("", "const q = 'QR368';\n", ["frontend/src/a.ts"]),
+])
+def test_product_code_naming_an_evaluation_task_is_flagged(tmp_path, python, typescript, expected):
+    module = tmp_path / "backend/workbench/agent/x.py"
+    module.parent.mkdir(parents=True)
+    module.write_text(python)
+    script = tmp_path / "frontend/src/a.ts"
+    script.parent.mkdir(parents=True)
+    script.write_text(typescript)
+    (tmp_path / "frontend/src/a.test.ts").write_text("const fixture = 'qrdata.368';\n")
+    found = list(lint_rules.product_code_names_no_evaluation_task(tmp_path))
+    assert sorted({violation.path for violation in found}) == expected
+    assert all("general rule" in violation.message for violation in found)
+
+
+def test_the_evaluation_column_list_names_only_frozen_scenario_columns():
+    from agent_eval.dgps import SCENARIOS
+    columns = {column for scenario in SCENARIOS.values() for column in scenario.frame(1).columns}
+    assert lint_rules._EVALUATION_COLUMNS <= columns
