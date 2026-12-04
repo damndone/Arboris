@@ -154,3 +154,41 @@ def test_outside_commits_are_listed_and_may_not_share_a_task_file(repo):
     problems = check(repo)
     assert any("src/a.py belongs to the handoff or is forbidden" in p for p in problems)
     assert any("AGENTS.md belongs to the handoff or is forbidden" in p for p in problems)
+
+
+def test_joint_history_pins_merge_and_checks_each_owner_on_both_ledgers(repo, monkeypatch):
+    peer = "docs/storage.json"
+    second = {"handoff_id": "storage", "forbidden_paths": ["frozen.py"], "tasks": [
+        {"id": "S1", "title": "sample", "priority": "P0", "allowed_paths": ["sample.py"], "done_when": []}]}
+    first = json.loads((repo / LEDGER).read_text())
+    first_path = "docs/rules.json"
+    run(repo, "git", "branch", "upstream")
+    commit(repo, "register both", {peer: json.dumps(second), first_path: json.dumps(first)})
+    base = head(repo)
+    branch = run(repo, "git", "branch", "--show-current").strip()
+    run(repo, "git", "switch", "upstream")
+    commit(repo, "upstream rules", {"frozen.py": "upstream"})
+    upstream = head(repo)
+    run(repo, "git", "switch", branch)
+    run(repo, "git", "merge", "--no-ff", "upstream", "-m", "import (outside-handoff)")
+    monkeypatch.setitem(handoff_check.JOINT_HANDOFFS, base, {
+        "ledgers": (first_path, peer), "merge": head(repo), "upstream": upstream,
+        "checker_parent": "", "tightening": ""})
+    commit(repo, "implement (S1)", {"sample.py": "sample"})
+    commit(repo, "implement (C1)", {"src/a.py": "a"})
+    for ledger in (first_path, peer):
+        assert handoff_check.check(repo / ledger, partial=True, run=False, root=repo)[0] == []
+    commit(repo, "wrong owner (S1)", {"src/a.py": "changed"})
+    commit(repo, "forbidden (C1)", {"frozen.py": "changed"})
+    commit(repo, "mixed ownership (S1,C1)", {"src/b.py": "b"})
+    for ledger in (first_path, peer):
+        errors, _ = handoff_check.check(repo / ledger, partial=True, run=False, root=repo)
+        assert any("src/a.py is outside" in text for text in errors)
+        assert any("frozen.py is forbidden" in text for text in errors)
+        assert any("only claim tasks from one handoff" in text for text in errors)
+
+
+def test_tightening_rejects_new_files_and_higher_allowances():
+    assert handoff_check._lower_counts({"a": 3, "b": 1}, {"a": 2})
+    assert not handoff_check._lower_counts({"a": 3}, {"a": 4})
+    assert not handoff_check._lower_counts({"a": 3}, {"a": 2, "new": 1})
