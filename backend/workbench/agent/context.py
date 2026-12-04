@@ -68,7 +68,10 @@ class ContextBuilder:
         # A proposal's audit record is stored before the run_operation result that
         # carries the same proposal, and sent after it; note those results first, or
         # every record goes out in full (about 1.7 KB per proposal, 2026-10-23).
+        user_command = None
         for entry in projected:
+            if entry.entry_type == "message" and entry.payload.get("role") == "user":
+                user_command = entry.payload.get("command_id")
             content = entry.payload.get("content")
             if (entry.entry_type == "message" and entry.payload.get("role") == "tool"
                     and isinstance(content, str) and '"proposal_id"' in content):
@@ -91,8 +94,10 @@ class ContextBuilder:
             elif entry.entry_type == "custom_message":
                 if payload.get("audience", "model") != "model":
                     continue
-                if payload.get("name") in PREFETCH_NAMES and entry.session_id != session_id:
-                    continue
+                if payload.get("name") in PREFETCH_NAMES:
+                    command = (payload.get("metadata") or {}).get("request_command")
+                    if entry.session_id != session_id or (command and command != user_command):
+                        continue
                 content = payload.get("content")
                 if isinstance(content, str):
                     # A server message that asks the model to act now (e.g. the

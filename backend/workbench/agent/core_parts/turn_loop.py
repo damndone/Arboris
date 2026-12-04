@@ -166,7 +166,8 @@ class TurnLoopMixin:
                 self.repository.append_once(self.session_id, "custom_message", {
                     "message_type": "agent_data_prefetch", "audience": "model",
                     "name": "workbench_data_prefetch", "content": content,
-                    "metadata": {"source_run_id": source["run_id"]},
+                    "metadata": {"source_run_id": source["run_id"],
+                                 **({"request_command": command_id} if facts.get("method_request_scope") else {})},
                 }, key=command_id, stage="first_turn_prefetch")
         if not append_user and active_phase is None and self._steps_used == 0 and can_read_prefetch:
             refit = getattr(self, "_probability_prefetch", None)
