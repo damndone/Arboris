@@ -43,7 +43,7 @@ class FinishMixin:
                 payload.get(key) for key in ("error", "tool_calls", "numeric_check", "method_check"))):
             generated = set(answer.split("\n\n"))
             narrative = [part for part in payload["content"].strip().split("\n\n") if part and part not in generated]
-            payload["content"] = "\n\n".join([answer, *narrative])
+            payload["content"] = answer if check.get("fit_report_request_sha256") else "\n\n".join([answer, *narrative])
         current = applies_to_request(check, question)
         if current and payload.get("stop_reason") == "stop" and check.get("method_choices"):
             from ...analysis_ledger import record_method_choice_once

@@ -115,7 +115,7 @@ def _changed_design(left, right):
             and (ka["df_resid"] > kb["df_resid"] if x < y else kb["df_resid"] > ka["df_resid"]))
 
 
-def observed_gaps(plan, checked, products, wanted):
+def observed_gaps(plan, checked, products, wanted, *, reader=None):
     from ..artifacts import registered_artifacts_at
     from .completion import PLAYBOOKS, _diagnostics, playbook_types, report_missing_sources
     from .plan_criteria import _source
@@ -136,10 +136,12 @@ def observed_gaps(plan, checked, products, wanted):
     selected = {(ref["run_id"], ref["artifact_id"]) for ref in (plan.completion_evidence or {}).get("models", [])}
     primary = [row for row in models if not selected or (row[0]["run_id"], row[0]["artifact_id"]) in selected]
     levels = [key for key in wanted if key.partition("@")[0] == "interval"]
-    if levels and primary and all(_interval(m, kernel) for _, m, kernel in primary):
+    intervals = {(ref["run_id"], ref["artifact_id"]) for ref, m, kernel in models
+                 if (levels or reader is not None and "report" in wanted) and _interval(m, kernel)}
+    if levels and primary and all((ref["run_id"], ref["artifact_id"]) in intervals for ref, _, _ in primary):
         covered.update(key for key in levels if "@" not in key or all(
             float(key.partition("@")[2]) / 100 == m["inference_config"]["confidence_level"] for _, m, _ in primary))
-    diagnosed = 0
+    diagnostic_values = {}
     for ref, m, _ in primary:
         if "diagnostics" in wanted:
             families = [f for f in PLAYBOOKS if m.get("model_type") in playbook_types(f)]
@@ -150,9 +152,9 @@ def observed_gaps(plan, checked, products, wanted):
                 value = diagnostic.payload if diagnostic and diagnostic.artifact_type == "model_diagnostic" else None
                 if (value and value.get("model_id") == m["model_id"] and _source(products, contract["source"], candidate)
                         and any(_diagnostics(f, [value]) for f in families)):
-                    diagnosed += 1
+                    diagnostic_values[(ref["run_id"], ref["artifact_id"])] = value
                     break
-    if primary and diagnosed == len(primary):
+    if primary and len(diagnostic_values) == len(primary):
         covered.add("diagnostics")
     primary_ids = {(ref["run_id"], ref["artifact_id"]) for ref, _, _ in primary}
     comparisons = [pair for pair in combinations(models, 2) if _changed_design(*pair) and any(
@@ -163,6 +165,11 @@ def observed_gaps(plan, checked, products, wanted):
     if any(not report_missing_sources(products, report, [m[0] for m in selection])
            for selection in selections for report in reports):
         covered.add("report")
+    if (reader is not None and set(wanted) <= covered and "report" in wanted and "report" in covered and len(reports) == 1
+            and models and all(d["operation"]["operation_id"] in {"model.genesis", "report.compose"}
+                                         for d in contract.get("requirements", []))
+            and not report_missing_sources(products, reports[0], [ref for ref, _, _ in models])):
+        reader.update(report=reports[0], fits=models, diagnostics=diagnostic_values, intervals=intervals)
     return [key for key in wanted if key not in covered]
 
 
@@ -172,3 +179,53 @@ def review_gaps(keys, language):
     zh = language == "zh"
     return ("此计划尚未说明如何交付：" if zh else "The proposed plan still needs a method for: ") + ", ".join(
         labels[key.partition("@")[0]][int(zh)] + (" (" + key.partition("@")[2] + "%)" if "@" in key else "") for key in keys)
+
+
+def render_fit_report(reader, language):
+    """Use the registered coefficient scale for each specification covered by the report."""
+    from ..engine.capabilities import MODEL_UI_META
+    from ..services.manual_report_text import format_number, format_p_value
+    from .completion import _number
+    fits = reader["fits"]
+    zh = language == "zh"
+    lines = ["已生成报告。下列数值为模型系数。" if zh else "The report is ready. Values below are model coefficients."]
+    compact = sum(len(model.get("x_columns") or []) for _, model, _ in fits) > 48
+    for ref, model, _ in fits:
+        terms = model.get("x_columns") or []
+        outcome = model.get("y_column")
+        if not outcome or not terms:
+            return None
+        identity = (ref["run_id"], ref["artifact_id"])
+        family = model.get("model_type") or model.get("model")
+        method = MODEL_UI_META.get(family, {}).get("label") or MODEL_UI_META.get(model.get("model"), {}).get("label") or family
+        heading = ", ".join(str(value) for value in (method, model.get("covariance_estimator")) if value)
+        heading = f"{heading} · " if heading else ""
+        if compact:
+            lines.append(f"{heading}{outcome} (n = {model['nobs']}, {len(terms)} " + ("个预测变量)" if zh else "predictors)"))
+        else:
+            lines.append(f"{heading}{outcome} ~ {' + '.join(terms)} (n = {model['nobs']})")
+            for term in terms:
+                row = model["coefficients"].get(term) or {}
+                if not _number(row.get("estimate")):
+                    return None
+                number = f"  {term} = {format_number(row['estimate'])}"
+                if identity in reader["intervals"]:
+                    level = model["inference_config"]["confidence_level"]
+                    number += f" ({100 * level:g}% CI [{format_number(row['ci_lower'])}, {format_number(row['ci_upper'])}])"
+                lines.append(number)
+        diagnostic = reader["diagnostics"].get(identity) or {}
+        bp = diagnostic.get("breusch_pagan") or {}
+        if _number(bp.get("lm")) and _number(bp.get("p_value")) and 0 <= bp["p_value"] <= 1:
+            probability = format_p_value(bp["p_value"])
+            lines.append(f"  Breusch–Pagan LM = {format_number(bp['lm'])}, p "
+                         + (probability if probability.startswith("<") else "= " + probability))
+        cooks = diagnostic.get("cooks_distance") or {}
+        if type(cooks.get("n_high")) is int and _number(cooks.get("threshold")):
+            threshold = format_number(cooks["threshold"])
+            lines.append((f"  Cook 距离超过 {threshold} 的观测数为 {cooks['n_high']}。" if zh else
+                          f"  Cook’s distance exceeded {threshold} for {cooks['n_high']} observations."))
+    if compact:
+        lines.append("各系数及区间见报告中的回归表。" if zh else "Open the regression table in the report for the coefficient estimates.")
+    lines.append("这些估计取决于所列模型规格。因果识别和模型适用性仍需审查。" if zh else
+                 "These estimates depend on the listed specifications. Causal identification and model suitability remain unverified.")
+    return "\n".join(lines)

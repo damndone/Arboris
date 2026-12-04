@@ -78,6 +78,7 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
             answer_steps = []
     checked = verify(project_root, plan, products, evidence, answer_steps=answer_steps)
     result['criteria_verification'] = checked
+    fit_reader = {}
     wanted = (plan.task_requirements or {}).get('fit_outputs') if plan else None
     if (plan and plan.approved_version and plan.delivery_request_sha256 and (plan.task_requirements or {}).get('latest_request')
             and plan.task_requirements['latest_request'].get('sha256') != plan.delivery_request_sha256):
@@ -87,7 +88,7 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
             wanted = (approval['plan_snapshot'].get('task_requirements') or {}).get('fit_outputs', wanted)
     if plan and wanted:
         from .requested_fit_outputs import observed_gaps
-        gaps = observed_gaps(plan, checked, products, wanted)
+        gaps = observed_gaps(plan, checked, products, wanted, reader=fit_reader)
         if gaps:
             result['status'] = 'partial'
             result['missing'].extend('requested_fit:' + gap for gap in gaps)
@@ -292,6 +293,13 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
         from .completion_approved_answers import render
         if answer := render(project_root, plan, answer_steps, products, checked):
             result.update(answer)
+    if (fit_reader and result["status"] == "requirements_met" and not result["missing"]
+            and checked["status"] == "requirements_met" and plan.delivery_request_sha256
+            and (result.get("saved_question_report") or {}).get("report") == fit_reader["report"]):
+        from .requested_fit_outputs import render_fit_report
+        from .turn_messages import detect_language
+        if answer := render_fit_report(fit_reader, detect_language(plan.question)):
+            result.update(approved_result_answer=answer, fit_report_request_sha256=plan.delivery_request_sha256)
     return result, evidence
 
 

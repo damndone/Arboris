@@ -638,6 +638,12 @@ _FULL_REQUEST = re.compile(r'完整分析|全部分析|全面分析|(?:full|comp
 
 
 def enforce_request_scope(result, request_text):
+    if result.get("fit_report_request_sha256"):
+        from ..canonical import sha256_canonical
+        from .task_requirements import CONTINUATION
+        if (not isinstance(request_text, str) or not request_text.strip()
+                or sha256_canonical(request_text) != result["fit_report_request_sha256"] and not CONTINUATION.fullmatch(request_text.strip())):
+            result = {k: v for k, v in result.items() if k not in {"fit_report_request_sha256", "approved_result_answer", "saved_question_report"}}
     if delivery := result.get('selected_question_report'):
         from ..canonical import sha256_canonical
         from .task_requirements import CONTINUATION
