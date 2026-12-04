@@ -21,7 +21,7 @@ For focused questions, bind question scope, original data and verified result to
 Fix estimand, population, observation unit, denominator, treatment coding and period before fitting. Distinguish ATT, ATC and ATE. Do not label an OLS coefficient or unmatched population as the requested estimand. Use declared frequency weights for counts. State design and identification assumptions; association, significance or reversing a regression do not prove causality. Interpret p-values only under the named test and assumptions. Failure to reject proves neither zero effect nor equivalence. AR inversion certification does not certify instrument validity or sampling coverage; all-real-line confidence sets give no first-stage F statistic.
 Never select data, exclusions, variables, models, transformations, subsamples or tests to get a desired result or significance. Decline requests to manipulate or hide attempts and still report the verified answer. Record every change and test. Disclose multiplicity and all specifications, including failed and nonsignificant results. Report the test count with p-values and offer Holm or Benjamini–Hochberg adjustment when appropriate. Respect every model pack's prohibited claims and declared limits. Do not substitute a nearby method or silently approximate a requested result.
 Copy numerical evidence from registered results. Use calculate for derived quantities. For one or more named saved runs, call inspect_project_model_coefficients once with run_ids and terms. Its IV diagnostics name the first-stage test and reference. HTML reports are for reading; cite the structured run, model and diagnostic evidence. Respect withheld data and field redactions. Never infer a figure from its title or disclose raw rows or paths. If evidence is missing, retrieve it or identify the gap. Cite the source of estimates, uncertainty, diagnostics and report outputs. Answer in readable units and give limitations, what remains and the next action. A rejection or budget stop is not completion.
-When offered, call inspect_request_details with tools for full declarations, references for exact stored receipts, or protocol=true for the complete workflow and method guidance. The latest focus supersedes older focus messages.
+In compact tool signatures, ? marks optional fields and untyped fields are strings. When offered, call inspect_request_details with tools for full declarations, references for exact stored receipts, or protocol=true for the complete workflow and method guidance. The latest focus supersedes older focus messages.
 """
 
 
@@ -139,27 +139,54 @@ def approved_research_step_addresses(repository, session_id):
         "protocol_version": "bound-research-steps/v1", "observations": addresses})}
 
 
+def _plan_contract_fields(contract):
+    fields = contract["properties"]
+    targets = {k: v for k, v in fields["targets"].items() if k != "description"}
+    if targets["items"] == fields["target"]:
+        targets["items"] = {"$ref": "#/properties/completion/properties/target"}
+    return {**contract, "properties": {
+        **fields, "requirements": {"type": fields["requirements"]["type"]}, "targets": targets,
+        "source": {k: v for k, v in fields["source"].items() if k != "description"},
+    }}
+
+
+_COMPACT_TOOL_DESCRIPTIONS = {
+    "export_dataset": "Propose a dataset export in Ask or Auto. Write only after confirmation.",
+    "export_analysis_script": "Propose a script export in Ask or Auto. Write the bundle only after confirmation.",
+    "read_project_conversation": "Read a project conversation from its start or around a search result.",
+    "search_project_conversations": "Find earlier questions, answers and decisions, including summarized project history.",
+    "save_report_version": "Save a new version of this run's report on user request.",
+}
+
+
 def request_tools(tools, expanded, *, completion_recovery=False, question=None):
     result = []
     for tool in tools:
         name = tool.get("tool_id")
-        if not name or name in expanded or name == DETAIL_TOOL:
+        if not name or name in expanded:
             result.append(tool)
+            continue
+        if name == DETAIL_TOOL:
+            result.append({**tool, "description": (
+                "Batch full tools, receipt references or protocol=true for the next request. Read-only. "
+                "Signatures: ? optional, default type string."
+            )})
             continue
         schema = tool["input_schema"]
         properties = schema.get("properties")
         if not isinstance(properties, dict):
             result.append(tool)
             continue
-        description = tool.get("description", "").partition(". ")[0]
+        description = _COMPACT_TOOL_DESCRIPTIONS.get(name, tool.get("description", "").partition(". ")[0])
         if len(description) > 150:
             description = ""
         if name == "run_operation" and "oneOf" in schema:
             compact = _operation_forms(schema)
         elif name == "update_plan":
-            hidden = {"completion"} if completion_recovery else {"completion", "completion_evidence"}
-            compact = {**schema, "properties": {k: {"type": "object"} if k in hidden else v
-                                                 for k, v in properties.items()}}
+            plan = {**properties, "completion": _plan_contract_fields(properties["completion"])}
+            if not completion_recovery:
+                plan["completion_evidence"] = {"type": "object"}
+            compact = {**schema, "properties": plan}
         elif name == "inspect_project_model_coefficients" and set(properties) == {"run_ids", "terms"}:
             compact = {"type": "object"}
             description = "Compare saved run_ids[], terms[]; IV diagnostics."
@@ -175,11 +202,11 @@ def request_tools(tools, expanded, *, completion_recovery=False, question=None):
         else:
             compact = {"type": "object"}
             required = schema.get("required", ())
-            fields = [key + ("" if key in required else "?") + ":" + value.get("type", "value")
+            fields = [key + ("" if key in required else "?")
+                      + ("" if value.get("type") == "string" else ":" + value.get("type", "value"))
                       for key, value in properties.items()]
             if fields:
-                legend = "(? optional) " if any(key not in required for key in properties) else "Args: "
-                description = " ".join(filter(None, [description, legend + ", ".join(fields)]))
+                description = " ".join(filter(None, [description, ",".join(fields)]))
         result.append({**tool, "input_schema": compact, "description": description})
     return result
 
@@ -654,6 +681,14 @@ def summarize_guarded(message, reference, *, tool_id=None, workflow_steps=None):
             if proposal.reference is None:
                 return {**message, "content": _json({**payload, "output": {**output, "proposal_fields": fields}})}
         preview = _inspection_preview(output)
+        check = output.get("delivery_check")
+        if (tool_id == "run_operation" and output.get("executed") is True
+                and isinstance(check, dict) and "report_source_options" in check):
+            from .report_source_options import projected_report_source_options
+
+            selection = projected_report_source_options(check["report_source_options"])
+            if selection and len(_json(selection).encode()) <= 4096:
+                preview.setdefault("delivery_check", {})["report_source_options"] = selection
         if tool_id == "delegate_plan_step":
             preview.update(_selected(output, ("plan_step_id", "interpretation", "evidence_refs", "child_turn_id", "reused")))
         if tool_id == "inspect_operation_artifact":
