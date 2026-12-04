@@ -231,6 +231,13 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
         from .completion_saved_report import question_report
         if report := question_report(project_root, session_id, plan, evidence, products):
             result['saved_question_report'] = report
+    if (session_id and plan and (plan.completion or {}).get("scope", "analysis") == "analysis"
+            and result["status"] == "partial" and plan.delivery_request_sha256):
+        from .completion_saved_report import interim_report
+        if report := interim_report(project_root, session_id, plan, products):
+            result["interim_report"] = report
+            result["next_step"] = ("Review the existing report and approved results against each outstanding scientific "
+                                   "requirement. Identify the evidence still needed before proposing additional work.")
     if answer_steps and result['status'] == 'requirements_met' and not result.get('missing'):
         from .completion_approved_answers import render
         if answer := render(project_root, plan, answer_steps, products, checked):

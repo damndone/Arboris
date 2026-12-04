@@ -638,6 +638,10 @@ _FULL_REQUEST = re.compile(r'完整分析|全部分析|全面分析|(?:full|comp
 
 
 def enforce_request_scope(result, request_text):
+    if result.get('interim_report'):
+        from .completion_status import applies_to_request
+        if not applies_to_request(result, request_text):
+            result = {k: v for k, v in result.items() if k != 'interim_report'}
     if requested_targets_unbound(result, requested_targets(request_text), requested_outcomes(request_text)):
         result = {**result, 'status': 'partial',
                   'missing': list(dict.fromkeys([*result['missing'], 'target:requested_estimand_unbound']))}
@@ -912,6 +916,29 @@ def partial_notice(result, language):
     completion tool and the recovery message; ids reach the reader as message sources.
     """
     zh = language == 'zh'
+    if result.get('interim_report') and result.get('scope', 'analysis') == 'analysis':
+        gaps = []
+        for code in result['missing']:
+            family, _, requirement = code.partition(':')
+            if family == 'report':
+                label = ('最终报告仍需覆盖完整分析要求的结果。' if zh else
+                         'The final report still needs to cover the results required for full delivery.')
+            elif requirement.startswith('model:'):
+                name = PLAYBOOK_LABELS.get(family, (family, family))[int(zh)]
+                label = (name + '：主模型尚未核定。' if zh else name + ': a primary fit has not been verified.')
+            elif requirement == 'sensitivity:distinct_point_estimation':
+                name = PLAYBOOK_LABELS.get(family, (family, family))[int(zh)]
+                label = (name + '：尚未核定采用不同点估计设定的敏感性比较。' if zh else
+                         name + ': a sensitivity comparison with a distinct point specification remains unverified.')
+            else:
+                label = _missing_label(code, language)
+            if label not in gaps:
+                gaps.append(label)
+        heading = ('阶段性报告已生成，涵盖已批准步骤的结果。完整分析仍需核验以下事项。' if zh else
+                   'The interim report contains the results of the approved steps. Full delivery still requires the following.')
+        next_step = ('请先对照报告中的已有结果核定这些要求，再决定还需补充哪些证据。' if zh else
+                     'Review the existing results against these requirements to identify what further evidence is needed.')
+        return heading + '\n\n' + '\n'.join('- ' + gap for gap in gaps) + '\n\n' + next_step
     if result.get('recovery_scope') == 'focused_evidence':
         if any(code.startswith('field_measurement_level:') for code in result['missing']):
             return ('字段证据还不足以判定所问变量的类型。' if zh else

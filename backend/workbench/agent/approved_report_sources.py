@@ -74,7 +74,7 @@ def _verified_artifacts(products, definitions, definition, record, state, refs, 
     raise ValueError("required_report_artifact_unverified")
 
 
-def resolve_approved_report_sources(project_root, *, session_id, target, report_step):
+def resolve_approved_report_sources(project_root, *, session_id, target, report_step, _products=None):
     """Return all required step receipts in approved order, or an empty list when any binding fails."""
     root = Path(project_root)
     try:
@@ -94,7 +94,7 @@ def resolve_approved_report_sources(project_root, *, session_id, target, report_
                            and "report.compose" in s.operation_ids for s in plan.steps)):
             return []
         source = approved.completion["source"]
-        products, records = _Products(root), {}
+        products, records = _products or _Products(root), {}
         if (any(target[k] != source[k] for k in ("run_id", "artifact_id"))
                 or any(target[k] != source["sha256"] for k in ("sha256", "source_artifact_fingerprint") if k in target)
                 or source_receipt(root, target, products=products) != source

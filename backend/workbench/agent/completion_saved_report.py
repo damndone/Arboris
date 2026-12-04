@@ -51,15 +51,73 @@ def question_report(root, session_id, plan, evidence, products):
     return None
 
 
+def interim_report(root, session_id, plan, products):
+    """Expose the original HTML only when its registered collection pins every approved producer."""
+    from .plans import PlanStore
+    from .approved_report_sources import resolve_approved_report_sources
+    from .plan_criteria import _approval_basis, _report_output
+
+    reports = [s for s in plan.steps if "report.compose" in s.operation_ids]
+    if len(reports) != 1 or reports[0].status != "done" or not reports[0].proposal_ref:
+        return None
+    step, = reports
+    ref = step.proposal_ref
+    root = Path(root)
+    try:
+        current = PlanStore(root / "workbench").current(session_id)
+        if not current or (current.plan_id, current.version) != (plan.plan_id, plan.version):
+            return None
+        approval, _ = _approval_basis(root, plan)
+        if not approval or approval["session_id"] != session_id:
+            return None
+        confirmation = ProposalStore(root / "workbench", create=False).latest_confirmation(ref.proposal_id)
+        if (not confirmation or confirmation.status != "confirmed" or confirmation.session_id != session_id
+                or confirmation.revision != ref.revision or confirmation.fingerprint != ref.fingerprint):
+            return None
+        record_id = OperationRecordStore._record_id(confirmation, command_id=confirmation.command_id)
+        record, _, _ = _validated_record(root, record_id)
+        if (record.agent_session_id != session_id or record.proposal_fingerprint != ref.fingerprint
+                or (record.execution.get("research_specification") or {}).get("criteria_event_id") != approval["event_id"]):
+            return None
+        original, = [r["operation"] for r in plan.completion["requirements"] if r["operation"]["step_id"] == step.step_id]
+        operation, state = _upstream(record, step.step_id, {step.step_id: original})
+        sources = resolve_approved_report_sources(root, session_id=session_id, target=record.target,
+                                                  report_step=operation, _products=products)
+        if not sources or "html" not in original["spec"].get("formats", []):
+            return None
+        expected = [(s["step_id"], s["operation_record_id"], a["run_id"], a["artifact_id"], a["sha256"])
+                    for s in sources for a in s["artifacts"]]
+        refs = [{"run_id": record.target["run_id"], "artifact_id": name} for name in state["artifact_ids"]]
+        html, = [r for r in refs if (v := products.load(r)) and v.artifact_type == "report" and v.suffix == ".html"]
+        collection, = [v for r in refs if (v := products.load(r)) and v.artifact_type == "report_collection"
+                       and r["artifact_id"] in products.load(html).inputs]
+        if (collection.payload["workflow_id"] != record.execution["workflow_id"]
+                or collection.payload["workflow_plan_fingerprint"] != record.execution["workflow_plan_fingerprint"]
+                or expected != [(p["step_id"], p["operation_record_id"], p["run_id"], p["artifact_id"], p["sha256"])
+                                for p in collection.payload["result_sources"]]):
+            return None
+        report, = _report_output(products, record, state, [html], plan.completion["source"],
+                                 {"results": [a for s in sources for a in s["artifacts"]]})
+        return {"report": report, "question_sha256": plan.delivery_request_sha256, "source_steps": len(sources)}
+    except (AttributeError, KeyError, OSError, TypeError, ValueError):
+        return None
+
+
 def published_report(payload):
     """Read only an error-free server-checked final. Withheld or withdrawn drafts have no link."""
     check = payload.get("completion_check")
     if not isinstance(check, dict):
         return None
-    if (payload.get("role") == "assistant" and payload.get("stop_reason") == "stop"
-            and not any(payload.get(k) for k in ("error", "numeric_check", "method_check", "tool_calls",
-                                                 "review_pending", "review_revision", "completion_report_pending"))
-            and check.get("scope") == "question" and check.get("status") == "requirements_met" and check.get("missing") == []):
+    if (payload.get("role") != "assistant" or payload.get("stop_reason") != "stop"
+            or any(payload.get(k) for k in ("error", "numeric_check", "method_check", "tool_calls",
+                                            "review_pending", "review_revision", "completion_report_pending"))):
+        return None
+    if (check.get("scope", "analysis") == "analysis" and check.get("status") == "partial"
+            and (payload.get("analysis_completion") or {}).get("status") == "partial"):
+        binding = check.get("interim_report") or {}
+        if binding.get("question_sha256") in (check.get("analysis_request_sha256") or []):
+            return binding.get("report")
+    if check.get("scope") == "question" and check.get("status") == "requirements_met" and check.get("missing") == []:
         binding = check.get("saved_question_report")
         return binding.get("report") if isinstance(binding, dict) else None
     return None
