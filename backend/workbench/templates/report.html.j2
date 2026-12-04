@@ -69,6 +69,11 @@
       {% if model.nobs is number %} · {{ model.nobs }} {% if model.nobs_basis == "units" %}units{% if model.n_rows is number %}, {{ model.n_rows }} rows{% endif %}{% else %}observations{% endif %}{% endif -%}
       {% if model.covariance_estimator %} · {{ model.covariance_estimator }}{% endif -%}
     {%- endmacro %}
+    {% macro linked_estimate(cell) -%}
+      {%- if cell.source_id and cell.report_source_anchor -%}
+      <a href="#{{ cell.report_source_anchor }}">{{ number(cell.estimate) }}</a>
+      {%- else -%}{{ number(cell.estimate) }}{%- endif -%}
+    {%- endmacro %}
     {% macro interval(cell) -%}
       {%- if cell.ci_lower is number and cell.ci_upper is number -%}
         {{ number(cell.ci_lower) }} to {{ number(cell.ci_upper) }}
@@ -101,7 +106,7 @@
       {% for row in view_model.regression_table.rows %}
       {% set cell = row.models.get(model.id) %}
       {% if shown.count < terms_per_model and row.term|lower not in ["intercept", "_cons", "const"] and cell and cell.estimate is number %}
-      <p>The fitted coefficient for <strong>{{ row.label }}</strong> was <strong>{{ number(cell.estimate) }}</strong>{% if interval(cell) != "—" %} ({{ model.confidence_label or "CI" }} {{ interval(cell) }}){% endif %}{% if cell.p_value is number %}, p {{ coefficient_p(cell) }}{% endif %}.</p>
+      <p>The fitted coefficient for <strong>{{ row.label }}</strong> was <strong>{{ linked_estimate(cell) }}</strong>{% if interval(cell) != "—" %} ({{ model.confidence_label or "CI" }} {{ interval(cell) }}){% endif %}{% if cell.p_value is number %}, p {{ coefficient_p(cell) }}{% endif %}.</p>
       {% set shown.count = shown.count + 1 %}
       {% endif %}
       {% endfor %}
@@ -181,7 +186,7 @@
             {% set cell = row.models.get(model.id) %}
             {% if cell %}
             <td>
-              {{ number(cell.estimate) }}{% if cell.significance %} {{ cell.significance }}{% endif %}
+              {{ linked_estimate(cell) }}{% if cell.significance %} {{ cell.significance }}{% endif %}
               {% if cell.fmi is defined %}<br><small>df {{ "%.1f"|format(cell.df) if cell.df is not none else "∞" }} · FMI {{ "%.3f"|format(cell.fmi) }}</small>{% endif %}
             </td>
             <td>{{ number(cell.std_error) }}</td>
@@ -498,7 +503,7 @@
       <li>{% if view_model.regression_table.models|length > 1 %}Model {{ loop.index }} · {% endif %}{{ model.label }} · {{ model.id }}<ul>
       {% for row in view_model.regression_table.rows %}
         {% set cell = row.models.get(model.id) %}
-        {% if cell and cell.source_id %}<li>{{ row.label }} · {{ cell.source_id }}</li>{% endif %}
+        {% if cell and cell.source_id %}<li{% if cell.report_source_anchor %} id="{{ cell.report_source_anchor }}"{% endif %}>{{ row.label }} · {{ cell.source_id }}{% if cell.estimate is number %} · Estimate {{ cell.estimate }}{% endif %}{% if cell.std_error is number %}, SE {{ cell.std_error }}{% endif %}{% if cell.ci_lower is number and cell.ci_upper is number %}, {{ model.confidence_label or "CI" }} {{ cell.ci_lower }} to {{ cell.ci_upper }}{% endif %}</li>{% endif %}
       {% endfor %}</ul></li>
     {% endfor %}</ul></details>
     {% endif %}

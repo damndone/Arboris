@@ -144,7 +144,7 @@ def build_regression_table(
         coefficients = model_result.get("coefficients", {})
         if not isinstance(coefficients, Mapping):
             continue
-        for term, values in coefficients.items():
+        for term_number, (term, values) in enumerate(coefficients.items(), start=1):
             if not isinstance(values, Mapping):
                 continue
             term_key = str(term)
@@ -157,6 +157,8 @@ def build_regression_table(
                 },
             )
             cell = dict(values)
+            if cell.get("source_id"):
+                cell["report_source_anchor"] = f"coefficient-{len(model_views)}-{term_number}"
             cell["significance"] = _regression_significance_marker(
                 values.get("p_value"), ordered_cutoffs
             )
