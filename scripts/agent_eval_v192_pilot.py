@@ -233,7 +233,7 @@ def register_live_round(registry, args, *, out, tasks, mode, suite):
     """Register a live pilot round before its first request; refusal stops the launch."""
     entry = {"out": str(out), "label": out.name, "git_head": git("rev-parse", "HEAD"),
              "product_tree": {path: git("rev-parse", f"HEAD:{path}") for path in ("backend", "frontend")},
-             "product_diff": hashlib.sha256(git("diff", "HEAD", "--", "backend", "frontend").encode()).hexdigest(),
+             "product_diff": registry.product_diff(AE),
              "tasks": sorted(tasks), "mode": mode, "suite": suite, "model": NVIDIA_MODEL,
              "route": "nvidia-free", "replay_round": None}
     try:

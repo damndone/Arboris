@@ -44,7 +44,7 @@ from agent_eval.budget import PinnedNvidiaEvaluationGuard  # noqa: E402
 from perf_evidence import MIN_FREE_BYTES  # noqa: E402
 from storage_guard import add_round_estimate, require_round  # noqa: E402
 from agent_eval.round_registry import (  # noqa: E402
-    RegistrationRefused, add_registry_arguments, register, route_of)
+    RegistrationRefused, add_registry_arguments, product_diff, register, route_of)
 from workbench.app import app  # noqa: E402
 from workbench.artifacts import write_text_durable  # noqa: E402
 from workbench.dev_fixtures.agent_navigation import _wait_for_terminal_run  # noqa: E402
@@ -451,7 +451,7 @@ def main(*, guard_storage: bool = False) -> int:
             register(ROOT, {
                 "out": str(out), "label": args.label, "git_head": _git("rev-parse", "HEAD"),
                 "product_tree": {path: _git("rev-parse", f"HEAD:{path}") for path in ("backend", "frontend")},
-                "product_diff": hashlib.sha256(_git("diff", "HEAD", "--", "backend", "frontend").encode()).hexdigest(),
+                "product_diff": product_diff(ROOT),
                 "tasks": sorted(task.id for task in tasks), "mode": args.mode, "suite": args.suite,
                 "model": config.model, "route": route_of(args), "estimate_gb": args.estimate_gb,
                 "replay_round": str(args.replay_round.resolve()) if args.replay_round is not None else None,

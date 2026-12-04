@@ -136,3 +136,18 @@ def test_the_panels_match_the_frozen_task_lists():
     assert sorted(retest_panels.DEV18) == sorted(pass3)
     assert len(set(retest_panels.QR55)) == 55
     assert all(panel.tasks and panel.baseline and panel.cadence for panel in retest_panels.PANELS.values())
+
+
+def test_a_new_untracked_product_file_changes_the_round_identity(tmp_path):
+    import subprocess
+    product_diff = round_registry.product_diff
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "backend" / "kept.py").write_text("a = 1\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "x"], check=True)
+    clean = product_diff(tmp_path)
+    (tmp_path / "backend" / "new_check.py").write_text("RULE = 1\n")
+    first = product_diff(tmp_path)
+    (tmp_path / "backend" / "new_check.py").write_text("RULE = 2\n")
+    assert len({clean, first, product_diff(tmp_path)}) == 3

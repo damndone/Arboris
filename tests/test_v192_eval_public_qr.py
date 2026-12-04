@@ -129,7 +129,10 @@ def test_public_qr_host_selects_the_pinned_registered_model(tmp_path, monkeypatc
         return 0
 
     monkeypatch.setattr(host, handler, verify)
+    registered = []
+    monkeypatch.setattr(host.pilot, "register_live_round", lambda *args, **kwargs: registered.append(kwargs))
     assert host.main() == 0
+    assert [entry["tasks"] for entry in registered] == ([["qrdata.368"]] if command == "start" else [])
     assert config.read_bytes() == original
     assert host.launch_agent(tmp_path, "candidate", "start", public_qr=True)["EnvironmentVariables"] == {
         "WORKBENCH_AGENT_MODEL": NVIDIA_MODEL}

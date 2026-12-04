@@ -17,8 +17,10 @@ nothing asked what each round could change. A round now registers in
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import subprocess
 import time
 from pathlib import Path
 
@@ -51,6 +53,18 @@ def add_registry_arguments(parser: argparse.ArgumentParser) -> None:
                         help="one label shared by every invocation of the same panel round; defaults to --label")
     parser.add_argument("--exploratory-reason", default="",
                         help="why this live round runs outside a panel; it cannot be cited as progress")
+
+
+def product_diff(root: Path, paths: tuple[str, ...] = ("backend", "frontend")) -> str:
+    """Uncommitted product changes, new untracked files included, as one SHA-256."""
+    def git(*args: str) -> str:
+        return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=False).stdout
+    digest = hashlib.sha256(git("diff", "HEAD", "--", *paths).encode())
+    for name in sorted(git("ls-files", "--others", "--exclude-standard", "--", *paths).splitlines()):
+        file = root / name
+        if file.is_file():
+            digest.update(f"\0{name}\0".encode() + hashlib.sha256(file.read_bytes()).digest())
+    return digest.hexdigest()
 
 
 def route_of(args: argparse.Namespace) -> str:
