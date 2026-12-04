@@ -622,6 +622,7 @@ class OrchestrationTools:
                 raise ValueError("tool session is outside the registered chain scope")
             preflight = None
             denied_steps = []
+            followup_diff = None
             try:
                 completion = arguments.get("completion")
                 if completion is not None:
@@ -651,7 +652,14 @@ class OrchestrationTools:
                     arguments = {**arguments, "completion": completion}
                 known_operations = self.known_plan_operations()
                 def revise(previous):
-                    nonlocal preflight, denied_steps
+                    nonlocal preflight, denied_steps, followup_diff
+                    from .plan_followup import adopt_completed_steps, followup_request
+                    requirements = self._bind_task_requirements(session_id, previous)
+                    followup = followup_request(self.repository, session_id, previous, arguments, completion, requirements)
+                    parent = previous if followup else None
+                    if followup:
+                        previous = None
+                        _, requirements = followup
                     effective_completion = completion if completion is not None else previous.completion if previous else None
                     if "steps" not in arguments and previous is not None:
                         # Omitted steps are kept, as an omitted question or criteria are: an update
@@ -664,13 +672,12 @@ class OrchestrationTools:
                         steps = plan_module.parse_steps(arguments["steps"], known_operations, previous_steps=previous_steps)
                         existing_ids = {s.step_id for s in previous_steps}
                         explicit = {s["step_id"].strip() for s in arguments["steps"] if "proposal_ref" in s}
-                        if any(s.step_id not in existing_ids and s.step_id not in explicit for s in steps):
+                        if not followup and any(s.step_id not in existing_ids and s.step_id not in explicit for s in steps):
                             steps = plan_binding.bind_steps(steps, plan_binding.prepared_on_branch(self.repository, session_id, previous),
                                 source=(effective_completion or {}).get("source"), excluded=explicit, existing_ids=existing_ids)
                     if 'completion_evidence' in arguments:
                         root = getattr(self.context_provider, 'project_root', self.repository.root.parent)
                         validate_completion_evidence(root, effective_completion, arguments['completion_evidence'])
-                    requirements = self._bind_task_requirements(session_id, previous)
                     previous_targets = contract_targets(previous.completion) if previous and previous.completion else []
                     for target in contract_targets(completion):
                         if (requirements['status'] == 'verified' and target['estimand'] not in requirements['estimands']
@@ -696,6 +703,8 @@ class OrchestrationTools:
                                 else previous.question if previous is not None else "")
                     criteria = ([str(c)[:300] for c in arguments.get("criteria") or ()][:12] if "criteria" in arguments
                                 else list(previous.criteria) if previous is not None else [])
+                    if followup:
+                        question = followup[0]
                     basis = previous
                     if (previous is not None and previous.completion is not None and completion is not None
                             and previous.completion.get('scope') == 'question'
@@ -723,6 +732,8 @@ class OrchestrationTools:
                         completion_evidence=arguments.get("completion_evidence"),
                     )
                     plan = replace(plan, task_requirements=requirements)
+                    if parent:
+                        plan, followup_diff = adopt_completed_steps(self.repository.root.parent, session_id, parent, plan)
                     if not plan.question:
                         raise plan_module.PlanError("question is required")
                     has_bound_steps = any(step.proposal_ref is not None for step in plan.steps)
@@ -775,7 +786,7 @@ class OrchestrationTools:
                 return {"saved": False, "error": str(exc),
                         "guidance": "The rejected change was not applied. Follow the error; if it requires a "
                                     "human revision, pause for takeover rather than retrying the same change."}
-            needs_person = (self.execution_mode == "auto" and plan.status in {"draft", "needs_approval"}
+            needs_person = ((self.execution_mode == "auto" or bool(followup_diff)) and plan.status in {"draft", "needs_approval"}
                             and (preflight is None or preflight["status"] != "blocked"))
             reopened = plan.status == "needs_approval" and plan.approved_version is not None
             recovery = None
@@ -792,6 +803,7 @@ class OrchestrationTools:
                 **({"recovery": recovery} if recovery else {}),
                 **({"preflight": preflight} if preflight is not None else {}),
                 "plan": plan_tool_view(plan.to_dict()),
+                **({"follow_up": followup_diff} if followup_diff else {}),
                 "update_hint": "For step updates, send plan.steps; plan.step_state is read-only audit evidence.",
                 **({"approval_reopened": (
                     "The approved plan's question, criteria, budget or allowed kinds changed, so it needs the "

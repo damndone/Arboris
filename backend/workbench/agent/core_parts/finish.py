@@ -58,7 +58,7 @@ class FinishMixin:
                 and not payload.get("method_check") and not self._abort_requested):
             payload["completion_report_pending"] = True
 
-    def _finish_proposal_ready(self, content: str, command_id: str | None, *, analysis_completion=None) -> str:
+    def _finish_proposal_ready(self, content: str, command_id: str | None, *, analysis_completion=None, plan_summary=None) -> str:
         # A proposal is already persisted, reviewable, and gated by
         # explicit user confirmation. Requiring a further provider
         # completion turn can only waste budget and turn a usable
@@ -67,7 +67,7 @@ class FinishMixin:
         # language than the question; the reply the user reads is
         # written from the persisted proposal instead.
         language = detect_language(getattr(self, "_user_text", None))
-        summary = (
+        summary = plan_summary or (
             proposal_summary(self._ready_proposal, language)
             if self._ready_proposal is not None
             else ""
@@ -272,6 +272,7 @@ class FinishMixin:
             else:
                 from ..tool_batches import partition, run_reads, run_single
                 confirmation_ready = False
+                plan_summary = None
                 recovery_stopped = False
                 prepared = {}
                 calls = list(tool_calls.values())
@@ -329,6 +330,10 @@ class FinishMixin:
                         first = details[0] if details and isinstance(details[0], Mapping) else {}
                         self._last_tool_failure = str(first.get("message") or result.error or "")[:300]
                     if self._is_confirmation_ready(result):
+                        if result.tool_id == "update_plan" and result.output.get("follow_up"):
+                            from ..plan_followup import review_summary
+                            plan_summary = review_summary(result.output["follow_up"], result.output["plan"],
+                                                          detect_language(self._user_text))
                         proposal = result.output.get("proposal")
                         if isinstance(proposal, Mapping):
                             self._ready_proposal = proposal
@@ -357,7 +362,7 @@ class FinishMixin:
                     command_id=command_id,
                 )
                 if confirmation_ready:
-                    return self._finish_proposal_ready(content, command_id)
+                    return self._finish_proposal_ready(content, command_id, plan_summary=plan_summary)
                 self._active_turn_started = False
                 if self._steer_queue:
                     # The person steered while tools ran: their words go in now,

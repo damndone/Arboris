@@ -62,7 +62,7 @@ def _diagnostic(products, source, ref, model, declaration, record, state, branch
                             and len(str(sample[key])) <= 64}}
 
 
-def effect_fit_candidates(project_root, session_id, plan, products):
+def _own_effect_candidates(project_root, session_id, plan, products):
     contract = plan.completion or {}
     definitions = {d["operation"]["step_id"]: d for d in contract.get("requirements", [])}
     declared = {k: c for k, d in definitions.items() if d["operation"]["operation_id"] == "model.genesis"
@@ -70,10 +70,8 @@ def effect_fit_candidates(project_root, session_id, plan, products):
     if "did" not in contract.get("playbooks", []) or not declared:
         return []
     root = Path(project_root)
-    current = PlanStore(root / "workbench").current(session_id)
     approval, _ = _approval_basis(root, plan)
-    if (not approval or approval.get("session_id") != session_id or not current
-            or (current.plan_id, current.version) != (plan.plan_id, plan.version)
+    if (not approval or approval.get("session_id") != session_id
             or approval.get("actor") != "user" or approval.get("authorized_by") != "user"):
         return []
     records = {}
@@ -112,3 +110,47 @@ def effect_fit_candidates(project_root, session_id, plan, products):
         except (AttributeError, KeyError, OSError, TypeError, ValueError):
             continue
     return result
+
+
+def _requested_diagnostics(contract):
+    return {(ref["run_id"], ref["artifact_id"]) for d in (contract or {}).get("requirements", [])
+            if d["operation"]["operation_id"] == "report.compose"
+            for ref in d["operation"]["spec"].get("result_refs", []) if ref.get("role") == "diagnostic"}
+
+
+def selected_parent_fits(root, session_id, parent, contract, products):
+    requested = _requested_diagnostics(contract)
+    if not requested or parent.status != "completed" or parent.completion["source"] != contract["source"]:
+        return []
+    return [item for item in _own_effect_candidates(root, session_id, parent, products)
+            if (d := item.get("diagnostic")) and (d["run_id"], d["artifact_id"]) in requested]
+
+
+def effect_fit_candidates(project_root, session_id, plan, products):
+    root = Path(project_root)
+    store = PlanStore(root / "workbench")
+    current = store.current(session_id)
+    if not current or (current.plan_id, current.version) != (plan.plan_id, plan.version):
+        return []
+    options = _own_effect_candidates(root, session_id, plan, products)
+    if not _requested_diagnostics(plan.completion):
+        return options
+    approval, _ = _approval_basis(root, plan)
+    if (not approval or approval.get("session_id") != session_id
+            or approval.get("actor") != "user" or approval.get("authorized_by") != "user"):
+        return options
+    frozen = approval["plan_snapshot"]
+    adopted = {(r["run_id"], r["artifact_id"]) for r in (frozen.get("completion_evidence") or {}).get("results", [])}
+    if not adopted:
+        return options
+    origin = (frozen.get("task_requirements") or {}).get("follow_up_to") or {}
+    if origin.get("session_id") != session_id or origin.get("plan_id") == current.plan_id:
+        return options
+    parent = next((p for p in reversed(store.history(session_id))
+                   if (p.plan_id, p.version) == (origin.get("plan_id"), origin.get("version"))
+                   and p.status == "completed"), None)
+    if parent and parent.version < current.version:
+        for item in selected_parent_fits(root, session_id, parent, frozen["completion"], products):
+            if (item["model"]["run_id"], item["model"]["artifact_id"]) in adopted and item not in options:
+                options.append(item)
+    return options
