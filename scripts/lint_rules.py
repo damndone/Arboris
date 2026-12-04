@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import re
 import subprocess
 import sys
 from collections import Counter
@@ -509,7 +510,101 @@ def tighten_comment_baseline(root: Path = ROOT) -> int:
     return sum(baseline.values()) - sum(tightened.values())
 
 
-_AGENTS_MD_SHA256 = "24fbfae3c19c322cdcf8cc5feedece6fdb4b94293e09d255ac4e2af37ecd19ca"
+_FROZEN_EVALUATION_FILES = {
+    "scripts/agent_eval/tasks.py": "3fe9a27f0deee09b55dec0dfc5ac3cadcbdc93c65443a3451680d9942a12a1b1",
+    "scripts/agent_eval/dgps.py": "2d9c3da2bd5dd25bbdb2003a4140009f1612922d5863806cc0fa31c0ee4937cb",
+    "scripts/agent_eval/heldout.py": "d75733bc8a46854512f9a2523468caa0491047157e98daa3d1e5de5ab90a0425",
+    "scripts/agent_eval/external.py": "e05502636d741f62b776bce690c410e925e252d31fbfac1ef40c068640e7ec88",
+    "scripts/agent_eval/judge.py": "1905491037e102d577c4059934b6877006d689f22807e1c549557c7b9158846e",
+    "scripts/agent_eval/runner.py": "971cc4a3be0aac994232a776309e6f7043af25abb1ec1c51ce24d6edb57eb454",
+    "scripts/agent_eval/retest_panels.py": "89216b0a85e5028a0c5c62a9e4022ccf1c58dfec6d4a03a322523709502dfbaf",
+}
+
+
+def frozen_evaluation_files_are_pinned(root: Path) -> Iterator[Violation]:
+    for name, digest in _FROZEN_EVALUATION_FILES.items():
+        path = root / name
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            yield Violation("frozen-evaluation-files", name, 1,
+                            "frozen evaluation file changed: restore it; tasks, grading and retest panels change only "
+                            "with the user's approval, recorded in decisions.md together with the new pin. To grade "
+                            "differently, add a new driver that still reports the frozen grader's verdict separately")
+
+
+_LIVE_ROUTE_MARKERS = ("nvidia_free", "nvidia-free-ledger", "NVIDIA_API_KEY", "QRJournal")
+
+
+def _is_main_guard(node: ast.AST) -> bool:
+    return (isinstance(node, ast.If) and isinstance(node.test, ast.Compare)
+            and isinstance(node.test.left, ast.Name) and node.test.left.id == "__name__"
+            and any(isinstance(item, ast.Constant) and item.value == "__main__" for item in node.test.comparators))
+
+
+def _imports_round_registry(tree: ast.AST) -> bool:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[-1] == "round_registry":
+            return True
+        if isinstance(node, ast.ImportFrom) and any(alias.name == "round_registry" for alias in node.names):
+            return True
+        if isinstance(node, ast.Import) and any(alias.name.split(".")[-1] == "round_registry" for alias in node.names):
+            return True
+    return False
+
+
+def live_evaluation_entrypoints_register_their_rounds(root: Path) -> Iterator[Violation]:
+    for path in sorted((root / "scripts").rglob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        if path.name == "lint_rules.py" or not any(marker in source for marker in _LIVE_ROUTE_MARKERS):
+            continue
+        tree = ast.parse(source)
+        if not any(_is_main_guard(node) for node in tree.body) or _imports_round_registry(tree):
+            continue
+        yield Violation("live-eval-registers-round", _relative(path, root), 1,
+                        "a script that can start a live model round must register it first: call "
+                        "agent_eval.round_registry.register with --reason, --compare-round and --panel (a fixed "
+                        "retest panel) or --exploratory-reason, or run the panel through scripts/agent_eval_run.py")
+
+
+_EVALUATION_TASK_ID = re.compile(r"(?i)\bqr ?data[ ._-]?\d{2,3}\b|\bQR ?\d{3}\b|\b[a-z_]+\.(?:open|specific|goal)\.r\d\b")
+_EVALUATION_COLUMNS = frozenset({
+    "ad_spend_index", "earnings_k", "employee_id", "income_k", "log_wage", "mother_educ", "near_college",
+    "owns_home", "price_with_tax", "return_pct", "salary_k", "sales_index", "symptom_score", "tenure_years",
+    "test_score", "weekly_hours",
+})
+_TS_STRING = re.compile(r"""(['"`])((?:(?!\1)[^\\\n])*)\1""")
+
+
+def _python_code_strings(tree: ast.AST) -> Iterator[ast.Constant]:
+    docstrings = {id(node.body[0].value) for node in ast.walk(tree)
+                  if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                  and node.body and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings:
+            yield node
+
+
+def _names_an_evaluation_task(text: str) -> bool:
+    return text in _EVALUATION_COLUMNS or bool(_EVALUATION_TASK_ID.search(text))
+
+
+def product_code_names_no_evaluation_task(root: Path) -> Iterator[Violation]:
+    message = ("product code names an evaluation task or one of its data columns: fix the general rule the task "
+               "exposed (a declared property, a contract, a refusal) instead of the task; the origin may be named "
+               "in a docstring")
+    for path in sorted((root / "backend/workbench").rglob("*.py")):
+        for node in _python_code_strings(ast.parse(path.read_text(encoding="utf-8"))):
+            if _names_an_evaluation_task(node.value):
+                yield Violation("no-evaluation-task-literals", _relative(path, root), node.lineno, message)
+    frontend = root / "frontend/src"
+    for path in sorted([*frontend.rglob("*.ts"), *frontend.rglob("*.tsx")]) if frontend.is_dir() else ():
+        if ".test." in path.name or "__tests__" in path.parts:
+            continue
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if any(_names_an_evaluation_task(match.group(2)) for match in _TS_STRING.finditer(line)):
+                yield Violation("no-evaluation-task-literals", _relative(path, root), number, message)
+
+
+_AGENTS_MD_SHA256 = "1bfe6702463be6caa57a50b27eb0571888ddcfb4a2b11ccf3f141b7d3b7564a7"
 
 
 def agents_md_is_pinned(root: Path) -> Iterator[Violation]:
@@ -562,6 +657,18 @@ RULES: tuple[Rule, ...] = (
     Rule("agents-md-pinned",
          "2026-11-17 user instruction: encode lessons as executable checks, with explicit approval for AGENTS.md changes",
          agents_md_is_pinned),
+    Rule("frozen-evaluation-files",
+         "v1.9.2 (2026-12-03): a new driver graded two correct answers as incomplete_delivery, so no live result "
+         "could be compared with v1.9.1; the six frozen files had no executable pin",
+         frozen_evaluation_files_are_pinned),
+    Rule("live-eval-registers-round",
+         "v1.9.2 (2026-11-20 to 12-03): ten live rounds through four new drivers, none in ROUND_REGISTRY, "
+         "on three questions",
+         live_evaluation_entrypoints_register_their_rounds),
+    Rule("no-evaluation-task-literals",
+         "v1.9.2 (2026-12-04 review): the questions re-run live were the ones fixes were written against; product "
+         "logic must not key on an evaluation task",
+         product_code_names_no_evaluation_task),
     Rule("no-comments",
          "2026-12-03 user decision: code explains itself through names and tests; comments are forbidden "
          "(existing ones are a baseline that only shrinks)",

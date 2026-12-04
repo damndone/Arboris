@@ -456,7 +456,8 @@ def main(*, guard_storage: bool = False) -> int:
                 "model": config.model, "route": route_of(args), "estimate_gb": args.estimate_gb,
                 "replay_round": str(args.replay_round.resolve()) if args.replay_round is not None else None,
             }, reason=args.reason, compare_round=args.compare_round, repeat_reason=args.repeat_reason,
-                paid_approval=args.paid_approval)
+                paid_approval=args.paid_approval, panel=args.panel, panel_round=args.panel_round,
+                exploratory_reason=args.exploratory_reason)
         except RegistrationRefused as exc:
             parser.error(str(exc))
     out.mkdir(parents=True, exist_ok=True)
