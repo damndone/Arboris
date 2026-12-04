@@ -439,8 +439,11 @@ class TurnLoopMixin:
         if finish_reason == "stop" and not tool_calls and content.strip():
             evidence = correction_evidence(context.messages, project=self.repository.root.parent,
                                            config=getattr(self.adapter, "config", None), can_read=can_read_prefetch)
-            from ..numeric_grounding_contrasts import reconcile_contrast_claims
+            from ..numeric_grounding_contrasts import reconcile_contrast_claims, remove_unverified_restatements
             revised = reconcile_contrast_claims(content, evidence, detect_language(getattr(self, "_user_text", None)))
+            if (completion_result and completion_result.get("status") == "requirements_met"
+                    and completion_result.get("approved_result_answer") and not completion_result.get("missing")):
+                revised = remove_unverified_restatements(revised, completion_result.get("approved_result_contrasts"))
             if revised != content:
                 self.repository.append_once(self.session_id, "custom_message", {
                     "message_type": "withdrawn_contrast_claim", "audience": "audit", "content": model_text,

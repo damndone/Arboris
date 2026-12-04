@@ -77,3 +77,30 @@ def test_real_operation_fields_bind_group_labels_and_requested_measure(tmp_path,
     other = wrong.replace("工资", "身高")
     assert reconcile_contrast_claims(wrong, messages, "zh") == "wage 的均值差为 inland − coastal = 5.352"
     assert reconcile_contrast_claims(other, messages, "zh") == other
+
+
+def test_approved_comparison_owns_unparsed_restatements_independently_of_word_order():
+    from workbench.agent.numeric_grounding_contrasts import remove_unverified_restatements
+
+    typed = [{"outcome": "yield", "group": "region", "groups": ["Harbor", "Forest"],
+              "center": "mean", "difference": -7.6251}]
+    extras = "The next step is to inspect the study design."
+    for unsupported in ["Yields averaged 7.625 more in the Harbor group than in the Forest group.",
+                        "For Forest and Harbor the yields differed by 7.625 in Harbor's favor.",
+                        "7.625 was the lead enjoyed by Forest over Harbor for yield."]:
+        assert remove_unverified_restatements(unsupported + " " + extras, typed) == extras
+    for keep in ["Weights averaged 7.625 more in Harbor than in Forest.", "Harbor − Forest = 7.625.",
+                 "If yield changed by 7.625 in Harbor and Forest, would the conclusion hold?",
+                 "Harbor and Forest yields differed on another outcome by 2.25."]:
+        assert remove_unverified_restatements(keep, typed) == keep
+
+
+def test_approved_restatement_within_sentence_leaves_the_other_clause_intact():
+    from workbench.agent.numeric_grounding_contrasts import remove_unverified_restatements
+
+    typed = [{"outcome": "speed", "group": "lane", "groups": ["Green", "Blue"], "center": "median", "difference": 4.582}]
+    assert remove_unverified_restatements(
+        "Blue and Green had a gap of 4.582 in median speed, inspect the group sizes.", typed
+    ) == "inspect the group sizes."
+    other = "The mean speed of Blue and Green differed by 4.582."
+    assert remove_unverified_restatements(other, typed) == other

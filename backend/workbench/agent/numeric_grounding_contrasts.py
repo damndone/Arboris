@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal
 
-from .numeric_grounding import Finding, _decimal, _rounds_to
+from .numeric_grounding import Finding, _REPLY_NUMBER, _decimal, _reply_value, _rounds_to
 
 
 @dataclass(frozen=True)
@@ -71,6 +71,8 @@ def _contrasts(messages):
 
 
 _CLAUSE = re.compile(r"[^，,。！？!?；;\n.]+(?:\.(?=\d)[^，,。！？!?；;\n.]*)*")
+_SENTENCE = re.compile(r"(?:[^。！？!?;；.\n]|\.(?=\d))+[。！？!?;；.]?")
+_CONDITIONAL = re.compile(r"(?:\bif\b|\bunless\b|如果|假设|假如|若|是否|能否)", re.I)
 _NUMBER = r"(?P<number>[+−–-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+−-]?\d+)?)"
 
 
@@ -107,9 +109,8 @@ def _claims(reply, messages):
             term = label[1].rsplit("的", 1)[-1]
             if term and not re.search(r"[、和与及]", term):
                 requested_label = term
-    for sentence in re.finditer(r"(?:[^。！？!?;；.\n]|\.(?=\d))+[。！？!?;；.]?", reply):
-        if sentence[0].endswith(("?", "？")) or re.search(
-                r"(?:\bif\b|\bunless\b|如果|假设|假如|若|是否|能否)", sentence[0], re.I):
+    for sentence in _SENTENCE.finditer(reply):
+        if sentence[0].endswith(("?", "？")) or _CONDITIONAL.search(sentence[0]):
             continue
         yield from _sentence_claims(reply, sentence, contrasts, requested_label)
 
@@ -122,16 +123,19 @@ def _sentence_claims(reply, sentence, contrasts, requested_label):
         if len(matched) != 1:
             continue
         c, match = matched[0]
-        expected = c.difference if match["left"] == c.second else -c.difference
-        direction = match.groupdict().get("direction")
-        value = _decimal(match["number"])
-        if value is None:
-            continue
-        if direction and direction.lower() in {"低", "少", "lower", "less"}:
-            expected = -expected
-        supported = (direction is None or value >= 0 and expected > 0) and _rounds_to(
-            expected, Decimal(1).scaleb(value.as_tuple().exponent), value)
-        yield clause, match, c, supported
+        yield clause, match, c, _supported(match, c)
+
+
+def _supported(match, contrast):
+    expected = contrast.difference if match["left"] == contrast.second else -contrast.difference
+    direction = match.groupdict().get("direction")
+    value = _decimal(match["number"])
+    if value is None:
+        return False
+    if direction and direction.lower() in {"低", "少", "lower", "less"}:
+        expected = -expected
+    return (direction is None or value >= 0 and expected > 0) and _rounds_to(
+        expected, Decimal(1).scaleb(value.as_tuple().exponent), value)
 
 
 def contrast_checks(reply, messages):
@@ -153,3 +157,56 @@ def reconcile_contrast_claims(content, messages, language):
                        contrast.outcome + prefix + contrast.equation()])
         previous = clause.end()
     return "".join([*pieces, content[previous:]])
+
+
+def _mentions_label(text, label, *, plural=False):
+    name = re.escape(label)
+    if label.isascii() and label[-1].isalpha() and plural:
+        name += "s?"
+    return re.search(r"(?<![a-z0-9_])" + name + r"(?![a-z0-9_])", text, re.I) is not None
+
+
+def _duplicate(clause, row):
+    groups, outcome, center = row.get("groups"), row.get("outcome"), row.get("center")
+    if not isinstance(groups, list) or len(groups) != 2 or center not in {"mean", "median"}:
+        return False
+    if not all(isinstance(v, str) and v and _mentions_label(clause, v) for v in groups):
+        return False
+    if not isinstance(outcome, str) or not outcome or not _mentions_label(clause, outcome, plural=True):
+        return False
+    other_center = r"中位数|\bmedian\b" if center == "mean" else r"均值|平均|\bmean\b|\baverage\w*\b"
+    if re.search(other_center, clause, re.I):
+        return False
+    difference = _decimal(str(row.get("difference")))
+    if difference is None:
+        return False
+    matching_amount = any(value is not None and _rounds_to(abs(difference),
+                          Decimal(1).scaleb(value.as_tuple().exponent), abs(value))
+                          for value in (_reply_value(m) for m in _REPLY_NUMBER.finditer(clause)))
+    if not matching_amount:
+        return False
+    contrast = Contrast(outcome, row.get("group"), *groups, difference, "")
+    match = _claim(clause, contrast, None)
+    return not (match and _supported(match, contrast))
+
+
+def remove_unverified_restatements(content, rows):
+    """Publish covered quantities from the typed answer. Leave other claims and questions intact."""
+    if not rows:
+        return content
+    pieces, previous = [], 0
+    for sentence in _SENTENCE.finditer(content):
+        text = sentence[0]
+        if text.endswith(("?", "？")) or _CONDITIONAL.search(text):
+            continue
+        clauses = list(re.finditer(r"[^，,]+(?:[，,]|$)", text))
+        keep = [part for part in clauses if not any(_duplicate(part[0].strip(" ,，.。!！;；"), row)
+                                                  for row in rows if isinstance(row, dict))]
+        if len(keep) == len(clauses):
+            continue
+        remainder = "".join(part[0] for part in keep).strip(" ,，")
+        if remainder and text[-1] in ".。!！;；" and not remainder.endswith(text[-1]):
+            remainder += text[-1]
+        pieces.extend((content[previous:sentence.start()], remainder))
+        previous = sentence.end()
+    return (''.join(pieces) + content[previous:]).strip() if pieces else content
