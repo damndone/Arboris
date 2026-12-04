@@ -212,7 +212,7 @@ def ab_protocol(lane, tmp_path, monkeypatch):
     monkeypatch.setattr(lane, 'baseline_source_state', lambda _: {'git_status':''})
     import subprocess
     monkeypatch.setattr(subprocess, 'check_output', lambda cmd, cwd=None, text=False:
-        b'' if cmd[1] == 'diff' else 'baseline' if cwd == baseline or cmd[-1] == 'v1.9.0^{commit}' else 'candidate')
+        b'' if cmd[1] == 'diff' else 'baseline' if cwd == baseline or cmd[-1] == 'v1.9.1^{commit}' else 'candidate')
     out = tmp_path/'campaign'
     return lane, out, ['--ab', '--baseline-repo', str(baseline), '--out', str(out),
                        '--inputs', str(tmp_path/'inputs'), '--cases', 'ols']

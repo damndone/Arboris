@@ -13,7 +13,7 @@ import subprocess
 import time
 import uuid
 
-from perf_evidence import MIN_FREE_BYTES, digest, read_records
+from perf_evidence import PREVIOUS_RELEASE, MIN_FREE_BYTES, digest, read_records
 from perf_host import HOST_MAX_GAP_SECONDS, other_heavy_runs
 from perf_v192_resource_control import (
     BOOTSTRAPS, SEED, classify, combined, diagnose, digest_value, history, noise_stop, summarize,
@@ -247,7 +247,7 @@ class Window:
             result["reasons"].extend("delivery." + why for why in delivery["reasons"])
             if result["analysis_status"] == "pass" and delivery["diagnosis"]["stages"]:
                 result["diagnosis"] = diagnose(["delivery.run_bytes_or_report_materialization"])
-        result["development_comparison"] = ("default_vs_v1.9.0" if self.mode == "default"
+        result["development_comparison"] = (f"default_vs_{PREVIOUS_RELEASE}" if self.mode == "default"
                                            else "same_commit_optional_vs_reference")
         self.details["cases"][case] = result
         self.save()

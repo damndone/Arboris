@@ -13,7 +13,10 @@ import shutil
 import tarfile
 import tempfile
 
-BASELINE = '402d2d3eac3695d836255a424372930850b73a95'
+PREVIOUS_RELEASE = 'v1.9.1'
+CANDIDATE_RELEASE = 'v1.9.2'
+OCTOBER_BASELINE_RELEASE, OCTOBER_CANDIDATE_RELEASE = 'v1.9.0', 'v1.9.1'
+OCTOBER_BASELINE_COMMIT = '402d2d3eac3695d836255a424372930850b73a95'
 MIN_FREE_BYTES = 5_000_000_000  # User-approved floor, 2026-10-27.
 PRIMARY_MODELS = {'ols_1', 'panel_ols_1', 'iv_2sls_1', 'did_1', 'survival_cox_1'}
 
@@ -237,18 +240,20 @@ def major_results(run):
     return models, tests
 
 
-def _version(root, project, report):
+def _version(root, project, report, baseline_version, candidate_version, baseline_commit):
     label = project.parent.name
     lane = label[0] if label.startswith(('A', 'B')) else None
     if lane and report.get('revisions'):
         role = 'baseline' if lane == 'A' else 'candidate'
-        return ('v1.9.0' if lane == 'A' else 'v1.9.1', report['revisions'][role], 'ab_report')
+        return (report.get('versions', {}).get(role, baseline_version if lane == 'A' else candidate_version),
+                report['revisions'][role], 'ab_report')
     if root.name == 'profile-baseline':
-        return 'v1.9.0', BASELINE, 'historical_baseline_profile'
-    return 'v1.9.1', None, 'historical_commit_not_recorded'
+        return baseline_version, baseline_commit, 'historical_baseline_profile'
+    return candidate_version, None, 'historical_commit_not_recorded'
 
 
-def migrate_legacy(parent, destination):
+def migrate_legacy(parent, destination, *, baseline_version=OCTOBER_BASELINE_RELEASE, candidate_version=OCTOBER_CANDIDATE_RELEASE,
+                   baseline_commit=OCTOBER_BASELINE_COMMIT):
     """Only the human-authorized direct children; untouched siblings stay put."""
     parent, destination = parent.absolute(), destination.absolute()
     destination.mkdir(parents=True, exist_ok=True)
@@ -284,7 +289,7 @@ def migrate_legacy(parent, destination):
             case = metadata.get('case') or {'panel_ols':'panel','iv_2sls':'iv','survival_cox':'cox'}.get(manifest.get('requested_model_type'), manifest.get('requested_model_type'))
             if case is None and project.relative_to(root).parts[0] in {'panel','iv','did','cox','ols'}:
                 case = project.relative_to(root).parts[0]
-            release, commit, origin = _version(root, project, report)
+            release, commit, origin = _version(root, project, report, baseline_version, candidate_version, baseline_commit)
             models, tests = major_results(run)
             metadata.update(case=case, version=release, version_commit=commit, commit_source=origin,
                             seconds=metadata.get('seconds'), ru_maxrss=metadata.get('ru_maxrss'),
@@ -453,9 +458,13 @@ def finalize_active(active, *, ledger, record_id, metadata, archive_dir, version
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--migrate-20261020', action='store_true', required=True)
+    parser.add_argument('--baseline-version', default=OCTOBER_BASELINE_RELEASE, help='release of the historical October baseline')
+    parser.add_argument('--candidate-version', default=OCTOBER_CANDIDATE_RELEASE)
+    parser.add_argument('--baseline-commit', default=OCTOBER_BASELINE_COMMIT)
     args = parser.parse_args()
     base = Path.cwd()/'local/perf-regression-2026-10-20'
-    print(json.dumps(migrate_legacy(base, Path.cwd()/'local/perf-evidence'), indent=2))
+    print(json.dumps(migrate_legacy(base, Path.cwd()/'local/perf-evidence', baseline_version=args.baseline_version,
+                                    candidate_version=args.candidate_version, baseline_commit=args.baseline_commit), indent=2))
 
 
 if __name__ == '__main__':

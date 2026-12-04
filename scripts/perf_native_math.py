@@ -269,7 +269,7 @@ def main():
     revisions = {lane: info['revision'] for lane, info in checkouts.items()}
     dirty = {lane: info['tracked_changes'] for lane, info in checkouts.items()}
     report = {'inputs_by_case': {}, 'checkouts': checkouts, 'revisions': revisions, 'tracked_changes': dirty,
-              'comparison_scope': 'attribution_against_supplied_baseline_not_v190_release_gate',
+              'comparison_scope': 'attribution_against_supplied_baseline_not_release_gate',
               'order': 'calibration A x N, then pairs AB, BA, AB, ...', 'cases': {}}
     log = (args.out / 'measurements.jsonl').open('a')
     for case in args.cases:

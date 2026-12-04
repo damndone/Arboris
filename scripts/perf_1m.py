@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from evidence_identity import evidence_key, source_tree  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from perf_evidence import (MIN_FREE_BYTES, create_active_project, finalize_active, require_space,
+from perf_evidence import (CANDIDATE_RELEASE, PREVIOUS_RELEASE, MIN_FREE_BYTES, create_active_project, finalize_active, require_space,
                            retain_worker_logs)  # noqa: E402
 from perf_host import monitored_worker, require_idle  # noqa: E402
 from storage_guard import add_round_estimate, require_round  # noqa: E402
@@ -180,7 +180,7 @@ def interactive_main(*, guard_storage: bool = False) -> int:
                 "budgets": BUDGETS, "missed": missed,
                 "retained_logs": retain_worker_logs(active, out / "logs" / record_id)}
     retention = finalize_active(active, ledger=out / "runs.jsonl", record_id=record_id, metadata=metadata,
-                                archive_dir=out / "representatives", version="v1.9.1", case="interactive-ols")
+                                archive_dir=out / "representatives", version=CANDIDATE_RELEASE, case="interactive-ols")
     print(f"Evidence: {out / 'runs.jsonl'} ({retention['representative_bytes']} representative bytes)", flush=True)
     if failure is not None:
         raise failure
@@ -649,7 +649,7 @@ def build_identity(repo):
 
 
 def baseline_source_state(repo):
-    """HEAD identifies v1.9.0 only when its actual product/native tree is clean."""
+    """HEAD identifies the baseline only when its actual product/native tree is clean."""
     import subprocess
     state = subprocess.check_output(['git', 'status', '--porcelain=v1', '--untracked-files=all',
                                      '--', 'backend', 'native'], cwd=repo, text=True)
@@ -817,14 +817,14 @@ def ab_main(argv, *, guard_storage=False):
     parser.add_argument('--allow-low-space-this-run', action='store_true',
                         help='explicit user exception for this native AB; all numerical/resource gates remain')
     parser.add_argument('--attribution-baseline-sha',
-                        help='explicit exact pre-native baseline SHA; labels attribution separately from the v1.9.0 regression gate')
+                        help='explicit exact pre-native baseline SHA; labels attribution separately from the previous-release regression gate')
     parser.add_argument('--v192-window', type=Path, help='registered v1.9.2 stop rules and separate release decisions')
     add_round_estimate(parser)
     args = parser.parse_args(argv)
     if guard_storage:
         require_round(parser, Path(__file__).resolve().parents[1], args.estimate_gb, measurement=True)
     if args.v192_window and (args.attribution_baseline_sha or args.allow_low_space_this_run):
-        parser.error('a v1.9.2 default window requires the v1.9.0 baseline and the full disk reserve')
+        parser.error(f'a default window requires the {PREVIOUS_RELEASE} baseline and the full disk reserve')
     from perf_v192_resource_window import registered_run
     return registered_run(args.v192_window, args.out.resolve(), 'default', args.cases, args.trace_memory,
                           lambda window: run_ab(args, window))
@@ -846,11 +846,11 @@ def run_ab(args, window):
     idle_processes(out)
     revisions = {name: subprocess.check_output(['git','rev-parse','HEAD'], cwd=repo, text=True).strip()
                  for name,repo in [('baseline',baseline),('candidate',candidate)]}
-    v190_sha = subprocess.check_output(['git','rev-parse','v1.9.0^{commit}'], cwd=candidate,text=True).strip()
-    expected_baseline = args.attribution_baseline_sha or v190_sha
+    release_sha = subprocess.check_output(['git','rev-parse',f'{PREVIOUS_RELEASE}^{{commit}}'], cwd=candidate,text=True).strip()
+    expected_baseline = args.attribution_baseline_sha or release_sha
     if revisions['baseline'] != expected_baseline:
-        raise SystemExit('Baseline must match the exact attribution SHA' if args.attribution_baseline_sha else 'Baseline must be exact v1.9.0')
-    comparison_kind = 'pre_native_attribution' if args.attribution_baseline_sha else 'v1.9.0_regression'
+        raise SystemExit('Baseline must match the exact attribution SHA' if args.attribution_baseline_sha else f'Baseline must be exact {PREVIOUS_RELEASE}')
+    comparison_kind = 'pre_native_attribution' if args.attribution_baseline_sha else f'{PREVIOUS_RELEASE}_regression'
     baseline_state = baseline_source_state(baseline)
     repos = {'baseline': baseline, 'candidate': candidate}
     sources = {name: product_sources(repo) for name, repo in repos.items()}
@@ -866,8 +866,10 @@ def run_ab(args, window):
             shared_sources[str(path)] = source_digest(path)
         window.bind(revisions, {'sources': sources, 'builds': builds, 'driver_sources': shared_sources})
     report = {'measurement_version': 7, 'comparison_kind':comparison_kind,
-              'v1.9.0_regression_gate':not bool(args.attribution_baseline_sha),
-              'expected_baseline_sha':expected_baseline, 'v1.9.0_sha':v190_sha,
+              'previous_release_regression_gate':not bool(args.attribution_baseline_sha),
+              'expected_baseline_sha':expected_baseline, 'previous_release_sha':release_sha,
+              'versions':{'baseline':('pre-native-'+expected_baseline[:12] if args.attribution_baseline_sha else PREVIOUS_RELEASE),
+                          'candidate':CANDIDATE_RELEASE},
               'baseline_product_git_state':baseline_state,
               'candidate_diff_sha256': hashlib.sha256(difference).hexdigest(),
               'driver_sha256': source_digest(Path(__file__)),
@@ -974,8 +976,7 @@ def run_ab(args, window):
             value['retained_logs'] = retain_worker_logs(active, out/'logs'/f'{case}-{label}.logs')
             value['retention'] = finalize_active(active,ledger=ledger,record_id=f'{case}-{label}',metadata=value,
                                         archive_dir=out/'representatives',
-                                        version=(('pre-native-'+expected_baseline[:12] if args.attribution_baseline_sha else 'v1.9.0')
-                                                 if lane=='baseline' else 'v1.9.1'),case=case)
+                                        version=report['versions'][lane],case=case)
             if code or value.get('status') != 'completed' or not host.get('valid'):
                 case_report.setdefault('failed_runs',[]).append(value)
                 save()

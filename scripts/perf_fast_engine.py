@@ -5,7 +5,7 @@ At least five baseline calibrations and five alternating pairs are mandatory. Al
 lanes must have sample SD / median below 5%; fast time, RSS and run bytes may not
 exceed 1.05x reference medians. Each engine must repeat its own bits. Cross-engine
 agreement uses the fixed, fixture/oracle-backed product tolerances, never a CLI
-knob. Reference preservation against v1.9.0 remains a separate bit-identical gate.
+knob. Reference preservation against the previous release remains a separate bit-identical gate.
 Host process snapshots cover the whole worker lifetime at 0.2s intervals (gaps
 above 1s fail); this is sampled host evidence, not OS process-event tracing.
 
@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from perf_1m import GATE_MEMORY, MEMORY_METRICS, REFERENCE_MEMORY, baseline_noise, product_sources, source_digest, source_identity, validate_family_manifest  # noqa: E402
-from perf_evidence import MIN_FREE_BYTES, finalize_active, require_space, retain_worker_logs  # noqa: E402
+from perf_evidence import CANDIDATE_RELEASE, MIN_FREE_BYTES, finalize_active, require_space, retain_worker_logs  # noqa: E402
 from perf_host import HOST_MAX_GAP_SECONDS, other_heavy_runs, monitored_worker, wait_until_idle  # noqa: E402
 from workbench.estimation_engine import (  # noqa: E402
     AGREEMENT_ABSOLUTE, AGREEMENT_ABSOLUTE_PER_ROW, AGREEMENT_RELATIVE, FAST_ENGINE_NAME,
@@ -153,7 +153,7 @@ def observe(out: Path, manifest: Path, engine: str, label: str, ledger: Path, co
                  input_manifest_sha256_after=manifest_after)
     value["retained_logs"] = retain_worker_logs(active, out / "logs" / f"{label}.logs")
     value["retention"] = finalize_active(active, ledger=ledger, record_id=label, metadata=value,
-                                         archive_dir=out / "representatives", version=f"v1.9.1-{engine}", case="iv")
+                                         archive_dir=out / "representatives", version=f"{CANDIDATE_RELEASE}-{engine}", case="iv")
     print(json.dumps({key: value.get(key) for key in ("label", "status", "seconds", "rss_bytes", "run_bytes",
                                                        "waited_for_idle_seconds")}), flush=True)
     return value
@@ -444,7 +444,7 @@ def evaluate_report(report, memory=GATE_MEMORY):
                           "covariance": "original bound plus difference / sqrt(diag_i * diag_j) <= relative",
                           "probability": "positive tails relative and log; reference survival tail from declared distribution"},
             "resource_ratio_limit": RESOURCE_RATIO_LIMIT, "memory_metric": memory,
-            "reference_bit_preservation": "separate v1.9.0 comparison required"}
+            "reference_bit_preservation": "separate previous-release comparison required"}
 
 
 def pin_input_manifest(manifest: Path, destination: Path):
