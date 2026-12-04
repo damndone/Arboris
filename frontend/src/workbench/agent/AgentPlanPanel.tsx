@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { PlanResearchTargets, researchTargets, revisedCompletion, targetError, type ResearchTarget } from "./PlanResearchTargets";
 import { useAgentSurfaceOptional } from "./AgentSurfaceContext";
 import type { AgentPlan, AgentPlanPatch, AgentPlanPreflight, AgentPlanRequirement, AgentProposal } from "./agentTypes";
 
@@ -46,7 +47,7 @@ function StepConfirmationClock({ step, proposals }: {
 /** This plan authorizes workflow scope; it is not statistical preregistration. */
 export function AgentPlanPanel() {
   const agent = useAgentSurfaceOptional();
-  const [draft, setDraft] = useState<AgentPlanPatch | null>(null);
+  const [draft, setDraft] = useState<(AgentPlanPatch & { editedTargets?: ResearchTarget[] }) | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [parameterCheck, setParameterCheck] = useState<{
@@ -92,11 +93,12 @@ export function AgentPlanPanel() {
     && operationCoverage.get(step.step_id) === step.operation_ids.length).map(step => step.step_id));
   const verification = agent.planVerification?.plan_id === plan.plan_id && agent.planVerification.plan_version === plan.version
     ? agent.planVerification : null;
+  const targets = researchTargets(plan.completion);
   const estimates = new Map(preflight?.steps.map(step => [step.step_id, step.estimated_seconds]));
   // v1.9.1: one line until opened, so the conversation keeps the panel.
   return <details className="wb-agent-plan" aria-label="Analysis plan" open={open || draft !== null || undefined}
     onToggle={event => setOpen((event.currentTarget as HTMLDetailsElement).open)}>
-    <summary ref={summaryRef} tabIndex={0}>
+    <summary ref={summaryRef} tabIndex={0} className={targets.length ? "wb-agent-plan__summary-targets" : undefined}>
       <span className="wb-agent-plan__title">Plan v{plan.version}</span>
       <span className="wb-agent-plan__meta">{plan.status} · Execution: {verifiedDone.size}/{plan.steps.length} completed {plan.steps.length === 1 ? "step" : "steps"}</span>
       {plan.steps.filter(step => step.status === "running" || step.status === "awaiting").map(step => (
@@ -105,12 +107,17 @@ export function AgentPlanPanel() {
       {blocked && <span className="wb-agent-plan__meta">Parameters blocked</span>}
       {!draft && awaitingApproval && <button type="button" className="wb-agent-plan__approve" disabled={busy || checking || blocked}
         onClick={event => {event.preventDefault();approve();}}>Approve plan v{plan.version}</button>}
+      {targets.length > 0 && <span className="wb-agent-plan__targets">
+        {targets.map(target => <span key={JSON.stringify(target)}>{target.estimand} of {target.treatment} on {target.outcome}</span>)}
+      </span>}
     </summary>
     <p className="wb-agent-plan__note">Approval authorizes this plan version. It does not establish statistical preregistration.</p>
     {draft ? <>
       <label>Question<textarea aria-label="Plan question" maxLength={1000} value={draft.question ?? ""} onChange={e => setDraft({...draft,question:e.target.value})}/></label>
       <label>Criteria (one per line)<textarea aria-label="Plan criteria" value={(draft.criteria ?? []).join("\n")} onChange={e => setDraft({...draft,criteria:e.target.value.split("\n")})}/></label>
     </> : <><p>{plan.question}</p><ul>{plan.criteria.map((criterion, i) => <li key={i}>{criterion}</li>)}</ul></>}
+    {plan.completion && <PlanResearchTargets completion={plan.completion} rows={draft?.editedTargets ?? targets}
+      onEdit={draft ? editedTargets => setDraft({ ...draft, editedTargets }) : undefined}/>}
     {Boolean(plan.completion?.requirements?.length) && <section aria-label="Fixed deliverable definitions">
       <strong>Machine-checkable definitions</strong>
       <p className="wb-agent-plan__note">Approval fixes these exact requests as the operational meaning of the covered criteria.</p>
@@ -199,10 +206,12 @@ export function AgentPlanPanel() {
     {(failure || agent.planError) && <p role="alert">{failure ?? agent.planError}{draft ? " Your draft is kept." : ""} Reload the current plan to review changes.</p>}
     <div className="wb-agent-plan__actions">
       {draft ? <>
-        <button disabled={busy || changed} onClick={() => {
+        <button disabled={busy || changed || Boolean(draft.editedTargets && targetError(draft.editedTargets))} onClick={() => {
           setFailure(null);
           const submittedDraft = draft;
-          void agent.savePlan?.({...submittedDraft,criteria:submittedDraft.criteria?.filter(criterion => criterion.trim())})
+          const { editedTargets, ...patch } = submittedDraft;
+          if (editedTargets && plan.completion) patch.completion = revisedCompletion(plan.completion, editedTargets);
+          void agent.savePlan?.({...patch,criteria:patch.criteria?.filter(criterion => criterion.trim())})
             .then(() => setDraft(current => current === submittedDraft ? null : current))
             .catch(error => setFailure(error instanceof Error ? error.message : "Could not save plan."));
         }}>Save plan</button>
