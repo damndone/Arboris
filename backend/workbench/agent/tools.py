@@ -269,6 +269,10 @@ def _format_validation_error(error, *, prefix=()) -> dict[str, Any]:
         expected_text = " or ".join(expected) if isinstance(expected, list) else str(expected)
         # jsonschema puts the instance first and the type last. A long value
         # must not truncate away the only information needed to fix its shape.
+        shape = error.schema.get("required") if isinstance(error.schema, dict) and expected == "object" else None
+        if isinstance(shape, list) and shape and len(shape) <= MAX_ALLOWED_PROPERTIES:
+            type_details["required_fields"] = list(shape)
+            expected_text = "an object with " + ", ".join(map(str, shape))
         message = f"{path}: expected {expected_text}, got {actual}. {message}"
     if len(message) > MAX_VALIDATION_MESSAGE_CHARS:
         message = message[:MAX_VALIDATION_MESSAGE_CHARS - len(_STRING_MARKER)] + _STRING_MARKER
@@ -663,12 +667,35 @@ def validation_details(schema: dict[str, Any], arguments: Any, *, workflow_reade
         from .refusal_workflow import explain_workflow_envelope
         explain_workflow_envelope(arguments, details, workflow_reader_schema)
     _point_to_inspected_address([*details, *additional_required], address_readers)
+    _name_other_forms(schema, arguments, details)
     return details + additional_required[:MAX_VALIDATION_ERRORS - len(details)]
 
 
 ADDRESS_FIELDS = frozenset({"run_id", "node_ref", "active_head_run_id", "context_version", "context_fingerprint",
                             "owner_resolution", "target", "preconditions"})
 ADDRESS_READERS = ("inspect_node_context", "inspect_data_schema")
+
+
+def _name_other_forms(schema: dict[str, Any], arguments: Any, details: list[dict[str, Any]]) -> None:
+    """A top-level field that belongs only to another form of the call is named with that form."""
+    branches = [branch for branch in (schema.get("oneOf") or ()) if isinstance(branch, dict)]
+    if not branches or not isinstance(arguments, dict):
+        return
+    for detail in details:
+        if detail.get("constraint") != "additionalProperties" or detail.get("path") != "<root>":
+            continue
+        allowed = set(detail.get("allowed_fields") or ())
+        forms = {}
+        for key in sorted(set(arguments) - allowed):
+            owners = [branch for branch in branches if key in (branch.get("properties") or {})]
+            if owners and all(set(branch.get("properties") or {}) <= {key, *branch.get("required", ())}
+                              for branch in owners):
+                forms[key] = sorted({field for branch in owners for field in branch.get("required", ())})
+        if forms:
+            detail["other_forms"] = forms
+            detail["message"] = str(detail.get("message", "")) + " " + " ".join(
+                f"{key} belongs to another form of this call, sent with only {', '.join(fields)}; "
+                f"remove {key} from this one." for key, fields in forms.items())
 
 
 def _point_to_inspected_address(details: list[dict[str, Any]], readers: tuple[str, ...]) -> None:

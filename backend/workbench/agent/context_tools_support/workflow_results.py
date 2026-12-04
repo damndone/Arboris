@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 from pathlib import Path
 from typing import Any
 from ..context_compiler import registered_artifact_suffix, resolve_registered_artifact
@@ -159,6 +160,23 @@ def _notebook_option_revision_key(value: Any) -> str | None:
     return None
 
 
+
+RECORD_ID_SHAPE = re.compile(r"oprec_[0-9a-f]{24}")
+RUN_ID_SHAPE = re.compile(r"\d{8}_\d{6}_\d{6}_[0-9a-f]{8}")
+
+
+def reader_for_requested_id(requested: str) -> str:
+    """The read that matches the shape of the id a caller sent; it depends on the request alone, never on records."""
+    if RECORD_ID_SHAPE.fullmatch(requested):
+        return " Use an operation_record_id that inspect_completed_operations lists for this node."
+    if RUN_ID_SHAPE.fullmatch(requested):
+        return (f" {requested} is a run id, not an operation record id: read that run with "
+                f"read_reports(run_id={json.dumps(requested)}).")
+    if ":" in requested:
+        return (f" {requested} is a node id, not an operation record id: read it with inspect_result_summary "
+                f"(owner_run_id is its run, op_node_id={json.dumps(requested)}).")
+    return " Use an operation_record_id that inspect_completed_operations lists for this node."
+
 class WorkflowResultsMixin:
     def inspect_project_notebook_workflow_results(
         self,
@@ -272,7 +290,7 @@ class WorkflowResultsMixin:
                 raise ToolVisibleError(code + ": " + message)
             raise ToolVisibleError(
                 "OPERATION_RESULT_NOT_IN_SCOPE: the completed operation is not "
-                "available in this Chain and node scope."
+                "available in this Chain and node scope." + reader_for_requested_id(request.operation_record_id)
             )
         declared_artifacts = _operation_artifact_ids(record)
         allowed_artifacts = set(declared_artifacts)

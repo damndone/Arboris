@@ -81,10 +81,28 @@ def test_recorded_running_parent_reports_persisted_state_without_reading_artifac
 def test_nonterminal_status_is_not_disclosed_outside_existing_record_scope(tmp_path, change):
     root, path, request = _recorded_read(tmp_path, RECORDED[0], change=change)
     before = path.read_bytes()
+    provider = _load_provider_type()(root)
     with pytest.raises(ToolVisibleError) as caught:
-        _load_provider_type()(root).inspect_operation_artifact(request, chain_id=CHAIN, session_id=SESSION)
-    assert str(caught.value) == GENERIC
+        provider.inspect_operation_artifact(request, chain_id=CHAIN, session_id=SESSION)
+    unknown = replace(request, operation_record_id="oprec_" + "0" * 24)
+    with pytest.raises(ToolVisibleError) as absent:
+        provider.inspect_operation_artifact(unknown, chain_id=CHAIN, session_id=SESSION)
+    assert str(caught.value).startswith(GENERIC)
+    assert str(caught.value) == str(absent.value)
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(("requested", "reader"), [
+    ("20261204_213230_055442_f5932e78", 'read_reports(run_id="20261204_213230_055442_f5932e78")'),
+    ("model:ols_1", 'op_node_id="model:ols_1"'),
+    ("6812a77b82004b9e9498702ea7aa3b24", "inspect_completed_operations lists"),
+])
+def test_an_id_that_names_no_operation_is_pointed_at_the_read_its_shape_names(tmp_path, requested, reader):
+    root, _, request = _recorded_read(tmp_path, RECORDED[0])
+    with pytest.raises(ToolVisibleError) as caught:
+        _load_provider_type()(root).inspect_operation_artifact(
+            replace(request, operation_record_id=requested), chain_id=CHAIN, session_id=SESSION)
+    assert str(caught.value).startswith(GENERIC) and reader in str(caught.value)
 
 
 def test_failed_parent_stays_closed_and_names_its_status(tmp_path):

@@ -86,3 +86,26 @@ def test_a_source_beside_the_spec_moves_inside_it_and_a_contradiction_stays():
 def test_workflow_identity_and_dependencies_beside_the_steps_are_dropped():
     result = _normalize(operation_id="operation.multi_step", target={}, changes={"workflow_id": "x", "depends_on": [], "steps": []})
     assert result["changes"] == {"steps": []}
+
+
+def test_a_field_of_another_call_form_is_named_with_that_form():
+    schema = {"type": "object", "oneOf": [
+        {"type": "object", "required": ["operation_id", "changes"], "additionalProperties": False,
+         "properties": {"operation_id": {"type": "string"}, "changes": {"type": "object"}}},
+        {"type": "object", "required": ["plan_step_id"], "additionalProperties": False,
+         "properties": {"plan_step_id": {"type": "string"}}}]}
+    details = tools_module.validation_details(schema, {"operation_id": "x", "changes": {}, "plan_step_id": "s1"})
+    [detail] = [d for d in details if d.get("other_forms")]
+    assert detail["other_forms"] == {"plan_step_id": ["plan_step_id"]}
+    assert "plan_step_id belongs to another form of this call, sent with only plan_step_id" in detail["message"]
+    plain = tools_module.validation_details(schema, {"operation_id": "x", "changes": {}, "typo": 1})
+    assert not any(d.get("other_forms") for d in plain)
+
+
+def test_a_value_where_an_object_belongs_is_told_the_objects_fields():
+    schema = {"type": "object", "additionalProperties": False, "properties": {"detail_for": {
+        "type": "array", "items": {"type": "object", "required": ["run_id", "node_id"], "additionalProperties": False,
+                                   "properties": {"run_id": {"type": "string"}, "node_id": {"type": "string"}}}}}}
+    [detail] = tools_module.validation_details(schema, {"detail_for": ["20261204_213940_549004_b2981204:stage:cleaned"]})
+    assert detail["message"].startswith("detail_for.0: expected an object with run_id, node_id, got string.")
+    assert detail["required_fields"] == ["run_id", "node_id"] and detail["expected_type"] == "object"
