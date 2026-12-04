@@ -5,7 +5,7 @@ import re
 from collections.abc import Mapping
 
 from ..canonical import sha256_canonical
-from .methods import candidate
+from .methods import PANEL_DID_DISCOVERY, STAGGERED_DID_COMPARISON, candidate
 
 _OUTCOME_FAMILIES = {"continuous": ("ols",), "binary": ("logit", "probit"),
                      "count": ("poisson", "negative_binomial"), "ordinal": ("ordinal_logit",),
@@ -47,6 +47,25 @@ def _is_indicator(column):
     return column and column.get("unique_count") == 2
 
 
+def _numeric_storage(column):
+    return re.fullmatch(r"(?:(?:u?int|float)(?:8|16|32|64)|double|bool(?:ean)?)(?:\[pyarrow\])?",
+                        str(column.get("dtype", "")), re.IGNORECASE) is not None
+
+
+def _check_numeric_roles(columns, names, confirm):
+    pending = [name for name in names if not _numeric_storage(columns[name])]
+    if pending:
+        confirm.append("Before fitting, verify numeric conversion locally for " + ", ".join(pending)
+                       + ". Numeric strings can be used directly.")
+
+
+def _possible_event(column):
+    if not column or column.get("missing_rate") == 1:
+        return False
+    count = column.get("unique_count")
+    return count is None or (type(count) is int and count >= 1 and (count <= 2 or not _numeric_storage(column)))
+
+
 def _two_period_comparison(design, columns, outcome, rows, panel):
     if (design.get("comparison_intent") != "two_group_two_period_did" or panel
             or design.get("kind") not in (None, "cross_section", "repeated_cross_section")
@@ -73,7 +92,8 @@ def _design_families(design, columns, outcome, panel, basis, confirm):
     measurement = design.get("outcome_type")
     linear_response = measurement in ("continuous", "binary", "count")
     timing = design.get("treatment_timing")
-    if timing is not None or any(key in design for roles in _TIMING_ROLES.values() for key in roles):
+    requested_twfe = design.get("requested_family") == "did"
+    if requested_twfe or timing is not None or any(key in design for roles in _TIMING_ROLES.values() for key in roles):
         designs += 1
         keys = _TIMING_ROLES.get(timing) if isinstance(timing, str) else None
         names = [design.get(key) for key in keys] if keys else []
@@ -82,6 +102,10 @@ def _design_families(design, columns, outcome, panel, basis, confirm):
             families.extend(_TIMING_FAMILIES[timing])
             basis["treatment_timing"] = timing
             basis.update(zip(keys, names))
+            if timing == "staggered":
+                confirm.append(STAGGERED_DID_COMPARISON)
+        elif requested_twfe and timing is None and panel and linear_response:
+            confirm.append(PANEL_DID_DISCOVERY)
         else:
             confirm.append("Verify panel keys, outcome coding, treatment timing and eligibility of comparison units.")
     if design.get("requested_family") == "iv_2sls" or "iv_endog" in design or "iv_instruments" in design:
@@ -91,6 +115,7 @@ def _design_families(design, columns, outcome, panel, basis, confirm):
                 and 0 < len(endog) <= len(instruments) <= len(columns)
                 and _distinct(columns, [outcome, *endog, *instruments])):
             families.append("iv_2sls")
+            _check_numeric_roles(columns, [outcome, *endog, *instruments], confirm)
             basis["iv_endog"], basis["iv_instruments"] = list(endog), list(instruments)
         else:
             confirm.append("Verify a numeric estimand, distinct endogenous regressors and enough excluded instruments.")
@@ -98,11 +123,16 @@ def _design_families(design, columns, outcome, panel, basis, confirm):
         designs += 1
         event = design.get("event_col")
         if (measurement in ("continuous", "count") and design.get("duration_col") == outcome
-                and _distinct(columns, [outcome, event]) and _is_indicator(columns[event])):
+                and _text(event) and event != outcome and _possible_event(columns.get(event))):
             families.append("survival_cox")
             basis.update(duration_col=outcome, event_col=event)
+            _check_numeric_roles(columns, [outcome], confirm)
+            flag = columns[event]
+            if not (_is_indicator(flag) and str(flag.get("dtype")).lower() in {"bool", "boolean", "bool[pyarrow]"}):
+                confirm.append(f"Before fitting, tabulate {event} locally. Its nonmissing event codes must "
+                               "convert to 0/1 with at least one event on the fitting sample.")
         else:
-            confirm.append("Bind the requested elapsed duration and a separate binary censoring/event indicator.")
+            confirm.append("Bind the requested elapsed duration and a separate event indicator convertible to 0/1 with at least one event.")
     if "subject_id" in design or "group" in design:
         designs += 1
         subject, time, group = design.get("subject_id"), design.get("time_col"), design.get("group")

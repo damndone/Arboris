@@ -1,5 +1,19 @@
 """Assumptions to justify and checks to plan for each candidate estimand."""
 
+STAGGERED_DID_COMPARISON = (
+    "For staggered absorbing adoption, use cs_did/sa_did with cohort_col. A requested TWFE benchmark uses "
+    "model.genesis model_family=did, did_mode=cohort with did_cohort_col directly "
+    "(first exposure per unit, 0 for never treated). Already-treated comparisons can mix heterogeneous effects. "
+    "Inspect available pre-trend and Goodman-Bacon diagnostics."
+)
+
+PANEL_DID_DISCOVERY = (
+    "Confirm treatment timing and eligible controls. " + STAGGERED_DID_COMPARISON
+    + " Other TWFE inputs: did_mode=two_by_two with did_treat_col + did_post_col for common adoption, "
+    "or did_mode=status with did_status_col for an absorbing 0/1 path."
+)
+
+
 _GUIDANCE = {
     "ols": (
         ("The conditional mean is linear in the chosen terms.", "A causal slope requires an identification argument."),
