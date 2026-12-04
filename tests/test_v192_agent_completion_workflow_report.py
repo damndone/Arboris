@@ -114,3 +114,31 @@ def test_grouped_fit_reports_each_registered_member(tmp_path):
     assert len(collection["result_sources"]) == frame.wave.nunique()
     for group in frame.wave.unique():
         assert f"wave = {group}" in html
+
+
+def test_approved_report_pins_bind_the_read_bytes_and_preserve_the_producing_operation(tmp_path):
+    from tests.test_agent_completion import artifact, fixture
+    from workbench.agent.report_sources import collect_report_sources, report_refs_from_receipts
+    from workbench.agent.workflow import WorkflowExecutionError
+
+    contract, evidence = fixture(tmp_path)
+    fitted = evidence["models"][0]
+    summary, digest = artifact(tmp_path, "r", "summary", "statistical_exploration", {
+        "schema_version": "statistical-exploration.v1", "fingerprint": "summary-key",
+        "result": {"operation": "summarize", "variables": {"x": {"mean": 3.25}}}}, ["data"])
+    from workbench.artifacts import sha256_file
+    fit_sha = sha256_file(tmp_path / "runs/r/fit.json")
+    receipts = [
+        {"step_id": "explore", "operation_id": "statistical.explore", "operation_record_id": "oprec_summary",
+         "artifacts": [{**summary, "artifact_type": "statistical_exploration", "sha256": digest}]},
+        {"step_id": "fit", "operation_id": "model.genesis", "operation_record_id": "oprec_fit",
+         "artifacts": [{**fitted, "artifact_type": "model_result", "sha256": fit_sha}]}]
+    refs = report_refs_from_receipts(receipts)
+    selected = collect_report_sources(tmp_path, contract["source"], refs)
+    assert [ref["role"] for ref in selected["references"]] == ["descriptive", "model"]
+    assert [ref["operation_record_id"] for ref in selected["references"]] == ["oprec_summary", "oprec_fit"]
+    assert selected["diagnostic_rows"][-1]["value"] == 3.25
+    assert selected["models"][0][1]["coefficients"]["x"]["estimate"] == 1.2
+    for tampered in ({"sha256": "f" * 64}, {"artifact_type": "model_result"}):
+        with pytest.raises(WorkflowExecutionError, match="approved receipt"):
+            collect_report_sources(tmp_path, contract["source"], [{**refs[0], **tampered}])

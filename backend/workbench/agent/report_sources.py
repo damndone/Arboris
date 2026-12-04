@@ -82,6 +82,21 @@ def _selected_probability_change(products, ref, artifact, source, models, active
             "source_run_id": ref["run_id"], "source_artifact_id": ref["artifact_id"]}
 
 
+def report_refs_from_receipts(receipts):
+    refs = []
+    for receipt in receipts:
+        for artifact in receipt['artifacts']:
+            kind = artifact['artifact_type']
+            if kind not in {'model_result', 'statistical_exploration'}:
+                raise WorkflowExecutionError('The approved receipt has an unsupported report product.')
+            ref = {**artifact, 'role': 'model' if kind == 'model_result' else 'descriptive',
+                   'step_id': receipt['step_id'], 'operation_record_id': receipt['operation_record_id']}
+            if kind == 'model_result' and len(receipt['artifacts']) > 1:
+                ref['branch_id'] = f"{artifact['run_id']}:{artifact['artifact_id']}"
+            refs.append(ref)
+    return refs
+
+
 def collect_report_sources(root, target, refs, *, active_dependencies=None):
     active_dependencies = active_dependencies or {}
     products = _Products(root)
@@ -112,21 +127,25 @@ def collect_report_sources(root, target, refs, *, active_dependencies=None):
         artifact = products.load(ref)
         if artifact is None or not any(a.sha256 == source.sha256 for a in products.ancestors(ref)):
             raise WorkflowExecutionError('A selected report result is unavailable, changed, or bound to another source.')
+        if 'operation_record_id' in ref and (ref['sha256'] != artifact.sha256 or ref['artifact_type'] != artifact.artifact_type):
+            raise WorkflowExecutionError('The report product differs from its approved receipt.')
         dependency = active_dependencies.get((ref["run_id"], ref["artifact_id"]))
         if dependency and (artifact.sha256 != dependency[3] or artifact.artifact_type != "post_estimation"
                            or (artifact.payload or {}).get("result", {}).get("operation") != "discrete_change"):
             raise WorkflowExecutionError("The selected comparison artifact differs from its receipt.")
         identity = {key: ref[key] for key in ['run_id', 'artifact_id', 'role']}
-        if 'step_id' in ref:
-            identity['step_id'] = ref['step_id']
+        identity.update({key: ref[key] for key in ('step_id', 'operation_record_id') if key in ref})
         result['references'].append({**identity, 'sha256': artifact.sha256})
         if ref['role'] in {'primary', 'sensitivity', 'model'}:
             model = products.model(ref, artifact)
             if model is None:
                 raise WorkflowExecutionError('A report model reference is not a verified fitted model.')
             selected_models[(ref['run_id'], ref['artifact_id'])] = model
-            label = (f"{ref['step_id']} / {ref['branch_id']} — {model['model_type']}" if ref['role'] == 'model'
-                     else f"{ref['role']} — {model['model_type']} ({ref['run_id']})")
+            if ref['role'] == 'model':
+                origin = ' / '.join(filter(None, [ref['step_id'], ref.get('branch_id')]))
+                label = f"{origin} — {model['model_type']}"
+            else:
+                label = f"{ref['role']} — {model['model_type']} ({ref['run_id']})"
             if ref['role'] == 'model' and model.get('by_group'):
                 group = model['by_group']
                 label += f" ({group['column']} = {group['value']})"
@@ -134,7 +153,7 @@ def collect_report_sources(root, target, refs, *, active_dependencies=None):
                 **model, 'model_label': label}))
         elif ref['role'] == 'descriptive':
             if (artifact.artifact_type != 'statistical_exploration' or not computed_result(products, ref, artifact)
-                    or artifact.payload.get('fingerprint') != ref['fingerprint']):
+                    or ('operation_record_id' not in ref and artifact.payload.get('fingerprint') != ref['fingerprint'])):
                 raise WorkflowExecutionError('A required exploration is not a verified statistical result.')
             values = artifact.payload['result']
             if values.get('operation') == 'tabulate':
