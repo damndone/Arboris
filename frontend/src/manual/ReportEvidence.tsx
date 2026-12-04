@@ -5,6 +5,7 @@
 // facts as "- label: value [[c:id]]" lines; those still read as facts.
 
 import { useId, useState, type ReactNode } from "react";
+import "./manual.css";
 import type { Draft } from "./manualApi";
 import { formatEstimate, formatPValue } from "../format/numbers";
 
@@ -171,7 +172,7 @@ export function ReportReadingView({ text, facts }: { text: string; facts: Fact[]
           rows.push(cells);
           index++;
         }
-        blocks.push(<div key={key} style={{ overflowX: "auto" }}>
+        blocks.push(<div key={key} className="report-table-scroll">
           <table>
             <thead><tr>{header.map((cell, col) => <th scope="col" key={col}>{inline(cell, byId, `${key}-h${col}`)}</th>)}</tr></thead>
             <tbody>{rows.map((cells, row) => <tr key={row}>

@@ -31,7 +31,7 @@ it("patches only the selected chart, retaining data, axes, and its bookmark thro
   expect(JSON.parse(request.body)).toEqual({expected_revision:"b", instruction:"使用大尺寸"});
   expect(a.outerHTML).toBe(original);
   expect(b.textContent).toBe(labels);
-  expect(b.querySelector("rect[fill]")).toHaveAttribute("fill", "#0072b2");
+  expect(b.querySelector("rect[fill]")).toHaveAttribute("fill", "var(--chart-cb-1)");
   fireEvent.click(editor.getByText("Pin chart"));
   expect(pin).toHaveBeenCalledWith("b", "Effects");
   const savedSvg = b.outerHTML;

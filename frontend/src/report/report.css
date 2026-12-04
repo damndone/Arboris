@@ -658,8 +658,9 @@
 .report-source-inspect { overflow-wrap: anywhere; margin-block: .7rem; }
 @media (max-width: 700px) { .report-source-columns { grid-template-columns: 1fr; } }
 
-.report-source-dialog { width: min(94vw, 104rem); max-width: 96vw; max-height: 94vh; border: 1px solid #888; border-radius: .55rem; padding: 1rem 1.25rem; box-sizing: border-box; }
-.report-source-dialog::backdrop { background: rgb(15 20 30 / 54%); }
+.report-source-dialog { width: min(94vw, 104rem); max-width: 96vw; max-height: 94vh; border: 1px solid var(--border-strong); border-radius: .55rem; padding: 1rem 1.25rem; box-sizing: border-box; }
+.report-source-dialog::backdrop { background: var(--scrim); }
+.report-source-check { white-space: pre-line; }
 .report-source-dialog > header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 .report-source-dialog > header h2 { margin: 0; font-size: 1.2rem; }
 .report-source-dialog .report-source-columns > * { min-width: 0; }

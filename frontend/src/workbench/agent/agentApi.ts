@@ -1,4 +1,3 @@
-import type { ChartAppearance } from "./AgentChart";
 import { apiUrl, readResponse } from "../../api";
 import type { RequestOf, ResponseOf } from "../../apiTypes";
 import type { AgentContextPacket } from "./agentTypes";
@@ -148,7 +147,7 @@ export function draftAgentInstructions(projectRoot: string): Promise<ResponseOf<
 
 export function reviseChartAppearance(projectRoot: string, sessionId: string, entryId: string, revision: string, instruction: string) {
   const path = sessionPath(sessionId, `/charts/${encodeURIComponent(entryId)}/appearance`);
-  return request<{ chart_id: string; chart_revision: string; appearance: ChartAppearance }>(agentPath(projectRoot, path), {
+  return request<ResponseOf<"/agent/sessions/{session_id}/charts/{entry_id}/appearance", "patch">>(agentPath(projectRoot, path), {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ expected_revision: revision, instruction }),

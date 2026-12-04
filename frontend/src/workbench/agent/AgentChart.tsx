@@ -32,6 +32,8 @@ export function shownChart(message: AgentMessage) {
 }
 
 const COLORS = ["var(--chart-1)", "var(--chart-2)", "var(--chart-3)", "var(--chart-4)"];
+const COLORBLIND_COLORS = ["var(--chart-cb-1)", "var(--chart-cb-2)", "var(--chart-cb-3)", "var(--chart-cb-4)"];
+const MONOCHROME_COLORS = ["var(--chart-mono-1)", "var(--chart-mono-2)", "var(--chart-mono-3)", "var(--chart-mono-4)"];
 
 function number(value: number): string {
   return Number.isInteger(value) ? String(value) : String(Number(value.toPrecision(4)));
@@ -75,8 +77,8 @@ export function AgentChart({ chart }: { chart: ChartSpec }) {
   const [ref, width] = useWidth();
   const [active, setActive] = useState<number | null>(null);
   const series = [...new Set(chart.points.map((point) => point.series ?? ""))];
-  const colors = chart.appearance?.palette === "colorblind" ? ["#0072b2", "#e69f00", "#009e73", "#cc79a7"]
-    : chart.appearance?.palette === "monochrome" ? ["#555", "#888", "#aaa", "#666"] : COLORS;
+  const colors = chart.appearance?.palette === "colorblind" ? COLORBLIND_COLORS
+    : chart.appearance?.palette === "monochrome" ? MONOCHROME_COLORS : COLORS;
   const scaleSize = chart.appearance?.size === "large" ? 1.4 : chart.appearance?.size === "compact" ? 0.75 : 1;
   const color = (point: ChartPoint) => colors[series.indexOf(point.series ?? "") % colors.length];
   const values = chart.points.flatMap((point) => [point.y, point.low, point.high]).filter((value): value is number => value !== undefined);

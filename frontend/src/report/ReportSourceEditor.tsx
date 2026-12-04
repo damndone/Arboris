@@ -224,7 +224,7 @@ function SourceWorkspace({address, onDirty}: {address: ReportAddress; onDirty: (
                     : <article aria-label="Markdown preview">{renderMarkdown(source, renderSpan)}</article>}
             </div>
             {format === "tex" && <div><button onClick={() => void checkNumbers()}>Check edited numeric citations</button>
-                {checkResult && <p role="status" style={{whiteSpace: "pre-line"}}>{checkResult}</p>}</div>}
+                {checkResult && <p role="status" className="report-source-check">{checkResult}</p>}</div>}
             <details className="report-source-inspect" open={selectedFact ? true : undefined}>
                 <summary>{passage ? "Source for selected passage" : `Sources for this passage · line ${selectedLine + prefix.split("\n").length}`}</summary>
                 <blockquote>{sourceLine}</blockquote>
