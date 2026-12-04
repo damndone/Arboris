@@ -152,11 +152,11 @@ def test_report_controller_uses_the_real_scoped_tools_and_original_permissions(r
     'This is not ANALYSIS COMPLETE.',
 ])
 def test_literal_mentions_and_negations_keep_the_original_words_when_no_analysis_is_complete(words):
-    from workbench.agent.completion import publication
+    from workbench.agent.completion import qualify_protocol_markers
     from workbench.agent.completion_status import decide, model_marker_evidence
 
     check = {"status": "partial", "missing": ["completion_contract:select_playbooks_and_source"]}
-    payload = {"stop_reason": "stop", "content": publication(words, check, "en"),
+    payload = {"stop_reason": "stop", "content": qualify_protocol_markers(words, "delivery status unverified"),
                "completion_check": check, "analysis_completion": model_marker_evidence(words)}
     decide(payload, "en", current_request=False)
     assert payload["content"] == words

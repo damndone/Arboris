@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 
-from .completion import _verification_scope, qualify_completion_claims
+from .completion import qualify_protocol_markers
 
 
 MARKERS = ("分析完成", "ANALYSIS COMPLETE")
@@ -100,9 +100,6 @@ def decide(payload, language, *, current_request=True, await_review=False, revie
             status = "awaiting_review"
         else:
             status = "completed"
-            scope = _verification_scope(check, language)
-            if scope.strip() not in content:
-                content += scope
             content = content.rstrip() + "\n\n" + STATUS_LINES[language]
     else:
         status = "partial" if current_request else "out_of_scope"
@@ -111,7 +108,7 @@ def decide(payload, language, *, current_request=True, await_review=False, revie
             status = "partial" if unverified_answer or missing_receipt else "question"
         if payload.get("numeric_check") or payload.get("method_check") or payload.get("error") or review_blocked:
             wording = "交付状态待核验" if language == "zh" else "delivery status unverified"
-            content = qualify_completion_claims(content, wording)
+            content = qualify_protocol_markers(content, wording)
     payload["content"] = content
     payload["analysis_completion"] = {**state, "status": status, "server_marker": status == "completed",
                                      **({"report": report} if verified else {})}

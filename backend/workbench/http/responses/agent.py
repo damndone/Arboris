@@ -257,6 +257,16 @@ class AgentSavedReport(TypedDict):
     sha256: str
 
 
+class AgentVerification(TypedDict):
+    """The delivery check beneath a reply, kept apart from the reply text."""
+
+    status: Literal["verified", "unverified"]
+    unverified: list[str]
+    verified_results: int
+    criteria_not_checked: NotRequired[bool]
+    evidence_changed: NotRequired[bool]
+
+
 class AgentMessage(TypedDict):
     saved_report: NotRequired[AgentSavedReport]
     entry_id: str
@@ -270,6 +280,7 @@ class AgentMessage(TypedDict):
     reasoning: NotRequired[str]
     attachments: NotRequired[list[AgentAttachment]]
     numeric_check: NotRequired[NumericCheckUnverified | NumericCheckFailed]
+    verification: NotRequired[AgentVerification]
     navigation: list[NavigationRefView]
     compaction: NotRequired[AgentCompactionView]
     activity: NotRequired[AgentToolActivity]

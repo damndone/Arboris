@@ -24,13 +24,15 @@ def test_missing_focused_evidence_requests_only_the_missing_field(tmp_path):
     assert "primary model" not in text and "update_plan" not in text
 
 
-def test_unproved_final_answer_is_withheld_during_focused_recovery():
-    from workbench.agent.completion import publication
+def test_unproved_final_answer_keeps_its_words_and_is_marked_unverified_beside_them():
+    from workbench.agent.completion import qualify_protocol_markers, verification_view
     from workbench.agent.completion_status import decide
     check = {"scope": "question", "status": "partial", "missing": ["question:fit_step_receipt"],
              "recovery_scope": "focused_evidence"}
-    content = publication("FINAL ANSWER: 2.87", check, "en")
-    assert "FINAL ANSWER" not in content and "2.87" not in content
+    content = qualify_protocol_markers("FINAL ANSWER: 2.87", "delivery status unverified")
     payload = {"content": content, "stop_reason": "stop", "completion_check": check}
     decide(payload, "en")
+    assert payload["content"].startswith("FINAL ANSWER: 2.87")
     assert payload["analysis_completion"]["status"] == "partial"
+    view = verification_view(check)
+    assert view["status"] == "unverified" and view["unverified"]

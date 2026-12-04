@@ -239,7 +239,8 @@ def test_final_reply_is_replaced_with_visible_missing_items_before_streaming(tmp
     agent, adapter, repo, events = _agent(tmp_path, ['分析完成。'])
     agent.completion_check = lambda: api().evaluate(tmp_path, contract, evidence)
     answer = asyncio.run(agent.prompt('请做完整分析'))
-    assert '部分完成' in answer and 'OLS 主模型' in answer
+    from tests.agent_reply_view import unverified
+    assert 'OLS: a source-bound primary fit is missing.' in unverified(repo, 's')
     assert '分析完成' not in answer
     assert len(adapter.requests) == 1
     visible = [e.payload for e in events.replay('s') if e.event_type in {'message_update', 'message_end'}]
@@ -249,10 +250,11 @@ def test_final_reply_is_replaced_with_visible_missing_items_before_streaming(tmp
 
 def test_no_contract_does_not_silently_certify_a_completion_claim(tmp_path):
     from tests.test_numeric_grounding import _agent
-    agent, _, _, _ = _agent(tmp_path, ['Analysis complete.'])
+    agent, _, repo, _ = _agent(tmp_path, ['Analysis complete.'])
     agent.completion_check = lambda: api().evaluate(tmp_path, None, None)
     answer = asyncio.run(agent.prompt('Perform the full analysis'))
-    assert 'Partially complete' in answer and 'dataset source' in answer
+    from tests.agent_reply_view import unverified
+    assert answer == 'Analysis complete.' and 'dataset source' in unverified(repo, 's')
 
 
 def capability_result(project, name='evidence', *, inputs=('data',), error=None, run='q'):
@@ -356,8 +358,7 @@ def test_focused_question_verifies_its_result_without_an_unrequested_model(tmp_p
     contract = {'scope': 'question', 'playbooks': [], 'source': {**source, 'sha256': digest}}
     check = api().evaluate(tmp_path, contract, {'results': [result]})
     assert check['status'] == 'requirements_met' and check['scope'] == 'question'
-    assert api().publication('Answer: categorical. FINAL ANSWER: categorical', check, 'en',
-                             request_text='Classify the recorded variable.') .endswith('categorical')
+    assert api().verification_view(check)['status'] == 'verified'
     assert api().evaluate(tmp_path, contract, {})['status'] == 'partial'
     (tmp_path / 'runs/q/summary.json').write_text('{}')
     assert api().evaluate(tmp_path, contract, {'results': [result]})['status'] == 'partial'
@@ -397,10 +398,11 @@ def test_focused_question_offline_turn_preserves_answer_and_cannot_downgrade_ful
         'schema_version': 'statistical-exploration.v1', 'result': {'operation': 'tabulate', 'rows': [{'count': 3}]}}, ['data'])
     contract = {'scope': 'question', 'playbooks': [], 'source': {**source, 'sha256': digest}}
     for question, allowed in [('Classify this variable.', True), ('Perform the full analysis.', False)]:
-        agent, _, _, _ = _agent(tmp_path / str(allowed), ['Answer: categorical. FINAL ANSWER: categorical'])
+        agent, _, repo, _ = _agent(tmp_path / str(allowed), ['Answer: categorical. FINAL ANSWER: categorical'])
         agent.completion_check = lambda: api().evaluate(tmp_path, contract, {'results': [result]})
         answer = asyncio.run(agent.prompt(question))
-        assert ('Partially complete' in answer) != allowed
+        from tests.agent_reply_view import latest_reply_view
+        assert (latest_reply_view(repo, 's')['status'] == 'verified') == allowed
         if allowed:
             assert 'FINAL ANSWER: categorical' in answer
 
@@ -528,13 +530,12 @@ def test_high_influence_requires_a_changed_sample_not_just_different_controls(tm
 
 def test_tool_call_narration_cannot_claim_a_missing_model_complete(tmp_path):
     from tests.test_numeric_grounding import _agent, INSPECT
-    agent, adapter, _, events = _agent(tmp_path, [INSPECT, 'Analysis complete.'])
+    agent, adapter, repo, events = _agent(tmp_path, [INSPECT, 'Analysis complete.'])
     agent.completion_check = lambda: api().evaluate(tmp_path, None, None)
     answer = asyncio.run(agent.prompt('Perform the analysis'))
-    assert 'Partially complete' in answer
+    from tests.agent_reply_view import unverified
+    assert 'dataset source' in unverified(repo, 's') and answer == 'Analysis complete.'
     assert len(adapter.requests) == 2
-    assert not any('Analysis complete' in json.dumps(e.payload) for e in events.replay('s')
-                   if e.event_type in {'message_update', 'message_end'})
 
 
 M0_ROOT = Path(__file__).parent / 'fixtures' / 'agent_completion'
@@ -570,7 +571,8 @@ def test_m0_original_failures_replay_without_provider_or_heldout(tmp_path, case)
     agent, adapter, repo, events = _agent(tmp_path, [original])
     agent.completion_check = lambda: api().evaluate(project, case['contract'], case['evidence'])
     answer = asyncio.run(agent.prompt('请汇报这项完整分析的完成情况', budget={'max_steps': 1}))
-    assert '部分完成' in answer
+    from tests.agent_reply_view import unverified
+    assert unverified(repo, 's')
     assert len(adapter.requests) == 1
     assert all('分析完成' not in json.dumps(e.payload, ensure_ascii=False) for e in events.replay('s')
                if e.event_type in {'message_update', 'message_end'})
@@ -596,12 +598,13 @@ def test_resume_rechecks_products_before_publishing_an_old_final_payload(tmp_pat
         resumed, fresh, repo = setup(tmp_path, adapter, create=False)
         resumed.completion_check = lambda: api().evaluate(tmp_path / 'project', contract, evidence)
         answer = await resumed.resume(record.turn_id)
-        assert 'Partially complete' in answer
+        from tests.agent_reply_view import unverified
+        assert unverified(repo, 'session-a')
         assert not adapter.requests and fresh.get(record.turn_id).steps_used == 1
         last = [e for e in repo.get_branch('session-a') if e.entry_type == 'message'][-1]
         assert last.payload['completion_check']['status'] == 'partial'
         visible = [e.payload for e in resumed.events.replay('session-a') if e.event_type == 'message_end']
-        assert all('Analysis complete' not in json.dumps(item) for item in visible)
+        assert visible and answer == 'Analysis complete.'
     asyncio.run(scenario())
 
 
@@ -638,9 +641,11 @@ def test_terminal_checkpoint_recovery_does_not_reissue_stale_completion(tmp_path
         [record] = store.list_active()
         (tmp_path / 'project/runs/r/fit.json').write_text('{}')
         adapter = ScriptedAdapter([])
-        resumed, fresh, _ = setup(tmp_path, adapter, create=False)
+        resumed, fresh, repo = setup(tmp_path, adapter, create=False)
         resumed.completion_check = lambda: api().evaluate(tmp_path / 'project', contract, evidence)
-        assert 'Partially complete' in (await resumed.resume(record.turn_id))
+        await resumed.resume(record.turn_id)
+        from tests.agent_reply_view import unverified
+        assert unverified(repo, 'session-a')
         assert not adapter.requests and fresh.get(record.turn_id).steps_used == 1
     asyncio.run(scenario())
 
@@ -710,10 +715,11 @@ def test_single_result_answers_and_ordinary_tool_narration_do_not_require_full_a
                                   'All requested analyses have been completed.', 'Everything is done.'])
 def test_completion_phrasings_cannot_bypass_missing_contract(tmp_path, claim):
     from tests.test_numeric_grounding import _agent
-    agent, _, _, _ = _agent(tmp_path, [claim])
+    agent, _, repo, _ = _agent(tmp_path, [claim])
     agent.completion_check = lambda: api().evaluate(tmp_path, None, None)
     answer = asyncio.run(agent.prompt('Please perform the full analysis'))
-    assert 'Partially complete' in answer
+    from tests.agent_reply_view import unverified
+    assert answer == claim and unverified(repo, 's')
 
 
 def test_completed_single_operation_is_not_a_full_analysis_claim(tmp_path):
@@ -727,10 +733,11 @@ def test_active_incomplete_plan_also_blocks_generic_done_after_continue(tmp_path
     from tests.test_numeric_grounding import _agent
     contract, evidence = fixture(tmp_path / 'project')
     evidence['models'] = []
-    agent, _, _, _ = _agent(tmp_path, ['全部完成。'])
+    agent, _, repo, _ = _agent(tmp_path, ['全部完成。'])
     agent.completion_check = lambda: api().evaluate(tmp_path / 'project', contract, evidence)
     answer = asyncio.run(agent.prompt('继续'))
-    assert '部分完成' in answer and '全部完成' not in answer
+    from tests.agent_reply_view import unverified
+    assert answer == '全部完成。' and unverified(repo, 's')
 
 
 def test_recovering_the_same_partial_answer_does_not_duplicate_the_notice(tmp_path, monkeypatch):
@@ -748,10 +755,11 @@ def test_recovering_the_same_partial_answer_does_not_duplicate_the_notice(tmp_pa
             await core.prompt('Perform the full analysis', budget={'max_steps': 1, 'timeout_s': 30})
         [record] = store.list_active()
         adapter = ScriptedAdapter([])
-        resumed, _, _ = setup(tmp_path, adapter, create=False)
+        resumed, _, repo = setup(tmp_path, adapter, create=False)
         resumed.completion_check = lambda: api().evaluate(tmp_path / 'project', contract, evidence)
         answer = await resumed.resume(record.turn_id)
-        assert answer.count('Partially complete') == 1
+        from tests.agent_reply_view import unverified
+        assert 'Partially complete' not in answer and unverified(repo, 'session-a')
         assert not adapter.requests
     asyncio.run(scenario())
 

@@ -26,7 +26,7 @@ def test_checked_analysis_signals_activity_before_publication_only_once(tmp_path
             yield ModelStreamEvent.reasoning(request.request_id, "PRIVATE_REASONING_SENTINEL", {})
             yield ModelStreamEvent.done(request.request_id)
 
-    core, _, _ = setup(tmp_path, Adapter())
+    core, _, repository = setup(tmp_path, Adapter())
     core.completion_check = partial
     answer = asyncio.run(core.prompt("Please complete the analysis.", budget={"max_steps": 1, "timeout_s": 30}))
     activity = [event for event in observed if event.event_type == "message_progress"]
@@ -39,7 +39,8 @@ def test_checked_analysis_signals_activity_before_publication_only_once(tmp_path
     public = json.dumps([event.to_dict() for event in core.events.replay("session-a")])
     assert "PRIVATE_REASONING_SENTINEL" not in public
     assert "draft awaiting verification" not in json.dumps([event.to_dict() for event in observed])
-    assert 'Partially complete' in answer
+    from tests.agent_reply_view import unverified
+    assert answer.startswith("A draft awaiting verification.") and unverified(repository, "session-a")
     assert "source-run" not in answer
 
 

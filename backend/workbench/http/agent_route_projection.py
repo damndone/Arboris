@@ -118,6 +118,11 @@ def _messages(repository: JsonlSessionRepository, session_id: str) -> list[dict[
         for check in ("numeric_check", "method_check"):
             if isinstance(entry.payload.get(check), dict):
                 message[check] = entry.payload[check]
+        if role == "assistant":
+            from ..agent.completion import claims_completion, verification_view
+            if view := verification_view(entry.payload.get("completion_check"), claimed=claims_completion(content),
+                                         evidence_changed=bool(entry.payload.get("evidence_changed"))):
+                message["verification"] = view
         # A legacy/corrupt entry must not make the whole session unreadable.
         message["navigation"] = [link.to_dict() for link in links.get(entry.entry_id) or ()]
         if role == "assistant" and message["stop_reason"] == "stop":

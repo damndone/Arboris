@@ -1,0 +1,71 @@
+"""The reply is published as written; the delivery check travels beside it (user decision 2026-12-04)."""
+
+from workbench.agent.completion import qualify_protocol_markers, verification_view
+
+
+def _check(status, missing, count=0):
+    return {"status": status, "missing": missing, "verified_artifact_count": count}
+
+
+def test_verified_check_counts_saved_results():
+    assert verification_view(_check("requirements_met", [], 3)) == {
+        "status": "verified", "unverified": [], "verified_results": 3}
+
+
+def test_bookkeeping_alone_shows_nothing_to_the_person():
+    assert verification_view(_check("partial", ["completion_contract:select_playbooks_and_source"])) is None
+
+
+def test_an_unverified_completion_claim_always_carries_its_reasons():
+    view = verification_view(_check("partial", ["completion_contract:select_playbooks_and_source"]), claimed=True)
+    assert view["status"] == "unverified" and len(view["unverified"]) == 1
+
+
+def test_unbound_estimand_is_described_as_not_verified_not_as_not_estimated():
+    view = verification_view(_check("partial", ["completion_contract:select_playbooks_and_source",
+                                                "target:requested_estimand_unbound"], 1))
+    assert view["status"] == "unverified"
+    assert view["unverified"] == [
+        "The causal quantity you asked for is not tied to a verified estimate; a regression coefficient does not "
+        "stand in for it."]
+
+
+def test_changed_evidence_is_flagged_and_unknown_states_have_no_view():
+    assert verification_view(_check("requirements_met", [], 1), evidence_changed=True)["evidence_changed"] is True
+    assert verification_view(None) is None
+    assert verification_view({"status": "not_required", "missing": []}) is None
+
+
+def test_only_the_literal_protocol_markers_are_qualified():
+    reply = "The analysis is complete. ANALYSIS COMPLETE\n分析完成，见上。"
+    assert qualify_protocol_markers(reply, "delivery status unverified") == (
+        "The analysis is complete. delivery status unverified\ndelivery status unverified，见上。")
+
+
+def test_a_quoted_or_mentioned_marker_is_left_alone():
+    words = 'The label "ANALYSIS COMPLETE" means the workflow recorded a status.'
+    assert qualify_protocol_markers(words, "delivery status unverified") == words
+
+
+def test_a_stopped_turn_leaves_its_gaps_to_the_verification_beside_the_reply():
+    from types import SimpleNamespace
+
+    from workbench.agent.core_parts.lifecycle import LifecycleMixin
+    check = _check("partial", ["completion_contract:select_playbooks_and_source", "report:registered_nonempty"])
+    core = SimpleNamespace(completion_check=lambda: dict(check), _user_text="请完成完整分析并生成报告。")
+    result, notice, failure = LifecycleMixin._terminal_completion_notice(core)
+    assert notice == "" and failure is None
+    view = verification_view(result)
+    assert view["status"] == "unverified" and view["unverified"]
+
+
+def test_a_stopped_turn_says_in_the_reply_when_verification_itself_could_not_run():
+    from types import SimpleNamespace
+
+    from workbench.agent.core_parts.lifecycle import LifecycleMixin
+
+    def broken():
+        raise RuntimeError("offline")
+    core = SimpleNamespace(completion_check=broken, _user_text="Please finish the analysis.")
+    result, notice, failure = LifecycleMixin._terminal_completion_notice(core)
+    assert result is None and failure["type"] == "RuntimeError" and "unverified" in notice

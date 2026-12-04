@@ -49,7 +49,8 @@ def test_completion_recovery_stops_after_two_corrections_and_does_not_claim_succ
         core.completion_check = partial
         answer = await core.prompt('请完成分析和报告', budget={'max_steps': 6, 'timeout_s': 30})
         assert len(adapter.requests) == 3
-        assert '部分完成' in answer
+        from tests.agent_reply_view import unverified
+        assert '部分完成' not in answer and unverified(repo, 'session-a')
         assert len([e for e in repo.get_branch('session-a') if e.payload.get('message_type') == 'completion_recovery']) == 2
     asyncio.run(scenario())
 

@@ -42,10 +42,11 @@ def test_output_truncation_publishes_checked_gaps_without_certifying_the_draft(t
     core, store, repository = setup(tmp_path, adapter)
     core.completion_check = partial
     answer = asyncio.run(core.prompt('请完整分析并汇报。', budget={'max_steps': 3, 'timeout_s': 30}))
-    assert '部分完成' in answer
-    assert 'registered_data' not in answer and '缺少已计算且绑定主模型的诊断' in answer
+    from tests.agent_reply_view import unverified
+    assert 'model-bound diagnostics are missing' in unverified(repository, 'session-a')
+    assert 'registered_data' not in answer and '部分完成' not in answer
     assert 'IV 草稿' in answer and '数字尚未核验' in answer
-    assert '输出上限' in answer and '下一步' in answer
+    assert '输出上限' in answer and '建议' in answer
     assert adapter.requests == 1 and not store.list_active()
     message = next(e.payload for e in reversed(repository.get_branch('session-a'))
                    if e.payload.get('role') == 'assistant')

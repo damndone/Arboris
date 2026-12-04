@@ -317,13 +317,11 @@ def test_an_empty_legacy_plan_is_disclosed_as_not_machine_checked(tmp_path):
     ('zh', '分析完成。', '已有结果保留。', '批准的计划'),
 ])
 def test_final_publication_discloses_criteria_it_did_not_check(tmp_path, language, claim, kept, label):
-    from workbench.agent.completion import publication
+    from workbench.agent.completion import verification_view
     contract, evidence = completion_fixture(tmp_path)
     plan, _ = approved_plan(tmp_path, contract, evidence)
     checked = delivery_check(tmp_path, plan)
-    rendered = publication(kept + '\n' + claim, checked, language)
-    assert kept in rendered and claim in rendered
-    assert ('not checked one by one' in rendered) or ('没有逐条机器核对' in rendered)
+    assert verification_view(checked)['criteria_not_checked'] is True
 
 
 @pytest.fixture(scope='module')

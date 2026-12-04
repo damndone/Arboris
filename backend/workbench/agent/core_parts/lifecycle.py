@@ -99,13 +99,10 @@ class LifecycleMixin:
 
     def _terminal_completion_notice(self):
         """Enrich an already failed turn without losing its original failure."""
-        from ..completion import enforce_request_scope, partial_notice
+        from ..completion import enforce_request_scope
         language = detect_language(getattr(self, '_user_text', None))
         try:
-            result = enforce_request_scope(self.completion_check(), getattr(self, '_user_text', ''))
-            notice = (partial_notice(result, language) if result['status'] == 'partial'
-                      and result['missing'] != ['completion_contract:select_playbooks_and_source'] else '')
-            return result, notice, None
+            return enforce_request_scope(self.completion_check(), getattr(self, '_user_text', '')), '', None
         except Exception as exc:
             logging.getLogger(__name__).exception('Completion verification failed while recording an existing turn failure')
             failure = {'type': type(exc).__name__, 'message': str(exc)[:240]}

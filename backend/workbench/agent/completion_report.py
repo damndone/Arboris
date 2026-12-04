@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .completion import enforce_request_scope, partial_notice
+from .completion import enforce_request_scope
 from .completion_status import decide, report_only, same_delivery_request
 from .research_review import needed as review_needed
 from .tool_batches import run_single
@@ -80,15 +80,9 @@ async def advance_report(core, payload, entry, *, request_id, context_fingerprin
         reason = _reason(result)
     fresh = enforce_request_scope(core.completion_check(), question)
     current_request = same_delivery_request(payload["completion_check"], fresh, question)
-    if not current_request:
-        content = payload["content"]
-    elif fresh["status"] == "requirements_met":
-        content = ("已核验的分析结果已汇编为报告。" if language == "zh"
-                   else "The assembled report contains the verified analysis results.")
-    else:
-        content = partial_notice(fresh, language)
-        if reason:
-            content += "\n\n" + reason
+    content = payload["content"]
+    if current_request and fresh["status"] != "requirements_met" and reason:
+        content += "\n\n" + reason
     final = {**payload, "content": content, "completion_check": fresh, "completion_report_attempted": True}
     del final["completion_report_pending"]
     decide(final, language, current_request=current_request,

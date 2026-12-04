@@ -3509,6 +3509,7 @@ export interface components {
             saved_report?: components["schemas"]["AgentSavedReport"];
             /** Stop Reason */
             stop_reason: string | null;
+            verification?: components["schemas"]["AgentVerification"];
         };
         /** AgentMessageQueued */
         AgentMessageQueued: {
@@ -3984,6 +3985,25 @@ export interface components {
         AgentTurnStateResponse: {
             /** Turns */
             turns: components["schemas"]["AgentTurnRecord"][];
+        };
+        /**
+         * AgentVerification
+         * @description The delivery check beneath a reply, kept apart from the reply text.
+         */
+        AgentVerification: {
+            /** Criteria Not Checked */
+            criteria_not_checked?: boolean;
+            /** Evidence Changed */
+            evidence_changed?: boolean;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "verified" | "unverified";
+            /** Unverified */
+            unverified: string[];
+            /** Verified Results */
+            verified_results: number;
         };
         /** AiReportList */
         AiReportList: {

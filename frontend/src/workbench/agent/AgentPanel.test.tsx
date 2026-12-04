@@ -1661,3 +1661,21 @@ describe("saved reports in the conversation", () => {
     }
   });
 });
+
+describe("AgentPanel — reply and verification are separate", () => {
+  it("shows the reply text unchanged with its verification beneath it", () => {
+    render(
+      <AgentSurfaceContext.Provider value={value({ messages: [agentMessageFixture({
+        entry_id: "a1", role: "assistant", content: "The ATT is 0.008.\n\nFINAL ANSWER: 0.008", stop_reason: "stop",
+        verification: { status: "unverified", verified_results: 1,
+                        unverified: ["The causal quantity you asked for is not tied to a verified estimate; a regression coefficient does not stand in for it."] },
+      })] })}>
+        <AgentPanel runId="r" projectRoot="/p" />
+      </AgentSurfaceContext.Provider>,
+    );
+    const message = screen.getByTestId("agent-message-assistant");
+    expect(message).toHaveTextContent("FINAL ANSWER: 0.008");
+    expect(message).not.toHaveTextContent("Partially complete");
+    expect(within(message).getByTestId("agent-verification")).toHaveAttribute("data-status", "unverified");
+  });
+});

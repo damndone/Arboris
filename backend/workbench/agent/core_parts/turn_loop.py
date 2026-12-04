@@ -436,22 +436,19 @@ class TurnLoopMixin:
                            else "No validated journal report was saved for this request.")
         completion_result = None
         completion_failure = None
-        from ..completion import claims_completion, publication, enforce_request_scope
+        from ..completion import claims_completion, enforce_request_scope, qualify_protocol_markers
         if self.completion_check is not None and content.strip() and finish_reason == 'error':
             completion_result, notice, completion_failure = self._terminal_completion_notice()
             if completion_failure is not None:
                 content += '\n\n' + notice
-            else:
-                content = publication(content, completion_result, detect_language(getattr(self, '_user_text', None)),
-                                      final=True, request_text=getattr(self, '_user_text', ''))
         elif (self.completion_check is not None and content.strip()
                 and ((finish_reason == "stop" and not tool_calls)
                      or claims_completion(content))):
-
             completion_result = enforce_request_scope(self.completion_check(), getattr(self, '_user_text', ''))
-            content = publication(content, completion_result, detect_language(getattr(self, "_user_text", None)),
-                                  final=(finish_reason == "stop" and not tool_calls) or finish_reason == "error",
-                                  request_text=getattr(self, "_user_text", ""))
+        if completion_result is not None and completion_result.get("status") != "requirements_met":
+            content = qualify_protocol_markers(content, "交付状态待核验" if detect_language(
+                getattr(self, "_user_text", None)) == "zh" else "delivery status unverified",
+                getattr(self, "_user_text", None))
         if finish_reason == "stop" and not tool_calls and content.strip():
             evidence = correction_evidence(context.messages, project=self.repository.root.parent,
                                            config=getattr(self.adapter, "config", None), can_read=can_read_prefetch)

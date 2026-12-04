@@ -119,7 +119,7 @@ class FinishMixin:
         """An interrupted publication must not reuse an obsolete evidence check."""
         if self.completion_check is None:
             return payload, entry
-        from ..completion import publication, partial_notice, enforce_request_scope
+        from ..completion import enforce_request_scope, qualify_protocol_markers
         from ..completion_status import candidate_content, decide, same_delivery_request
 
         question = getattr(self, "_user_text", None)
@@ -135,29 +135,10 @@ class FinishMixin:
                               and not payload.get("completion_report_pending") and not payload.get("review_pending"))):
             return payload, entry
         language = detect_language(question)
-        original = candidate_content(payload)
-        evidence_changed = previous.get("verified_manifest_sha256") != result.get("verified_manifest_sha256")
-        recheck_partial = result.get("status") == "partial" and (
-            previous.get("status") == "requirements_met" or evidence_changed)
-        if unchanged or (state is not None and not current_request and not recheck_partial):
-            content = original
-        elif previous.get("status") == "partial":
-            if result["status"] == "partial":
-                # Preserve the explanatory draft only while its checked products
-                # are unchanged. Changed source/results need a fresh report, not
-                # a replay of findings grounded in an older evidence snapshot.
-                content = (publication(original, result, language,
-                                       request_text=getattr(self, "_user_text", ""))
-                           if result.get("verified_manifest_sha256") == previous.get("verified_manifest_sha256")
-                           else partial_notice(result, language))
-            elif language == "zh":
-                content = "交付证据现已核验齐全。方法适用性、推断有效性和报告结论仍需分别审查。"
-            else:
-                content = ("Required delivery evidence is now verified. Method suitability, inference validity "
-                           "and report conclusions still require separate review.")
-        else:
-            content = publication(original, result, language,
-                                  request_text=getattr(self, "_user_text", ""))
+        content = candidate_content(payload)
+        if result.get("status") != "requirements_met":
+            content = qualify_protocol_markers(content, "交付状态待核验" if language == "zh" else "delivery status unverified",
+                                               question)
         reviewed = {**payload, "content": content, "completion_check": result}
         if state is not None:
             from ..research_review import publication_blocked
@@ -170,8 +151,7 @@ class FinishMixin:
         if (current_request and previous.get("status") == "requirements_met"
                 and result.get("status") == "requirements_met"
                 and previous.get("verified_manifest_sha256") != result.get("verified_manifest_sha256")):
-            reviewed["content"] = ("交付证据已改变。请根据当前报告重新核对先前答复。" if language == "zh"
-                                   else "The delivery evidence changed. The earlier answer needs a fresh check against the current report.")
+            reviewed["evidence_changed"] = True
             reviewed.pop("review_pending", None)
             decide(reviewed, language, review_blocked=True)
         if reviewed != payload:

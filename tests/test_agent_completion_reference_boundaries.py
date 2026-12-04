@@ -72,10 +72,9 @@ def test_question_partial_reports_actionable_binding_repair_without_accepting_al
     checked=completion.evaluate(tmp_path,contract,bad,options=True)
     assert checked['status']=='partial' and checked['missing']==['question:computed_source_bound_result']
     assert checked['repair_steps'][0]['replacement_ref']==ref
-    text=completion.publication('Estimate 2.0 from the existing result. 问题导向完成（scope=question）。',checked,'zh')
-    assert 'Estimate 2.0' in text and '问题导向完成' not in text
-    # Repair instructions go to the Agent (repair_steps); the reader gets plain language.
-    assert 'update_plan' not in text and '下一步' in text
+    view=completion.verification_view(checked)
+    assert view['status']=='unverified' and view['unverified']==['This answer is not yet tied to a result computed from this dataset.']
+    assert 'update_plan' not in json.dumps(view)
     assert checked['scientific_validity']=='not_certified'
 
 
@@ -97,16 +96,13 @@ def test_unknown_foreign_or_ambiguous_refs_never_receive_a_replacement_or_pass(t
     assert completion.evaluate(tmp_path,contract,{'results':[given]})['status']=='partial'
 
 
-@pytest.mark.parametrize('claim',['✅ 问题导向完成（scope=question）','问题已完成。','本问题全部满足。','✅ 全部满足（scope=question）',
-                                  'Focused question complete.','Question requirements satisfied.'])
-def test_partial_gate_removes_focused_completion_claim_and_keeps_useful_takeover(claim):
+def test_partial_check_lists_the_gap_in_plain_language_beside_the_reply():
     check={'status':'partial','missing':['question:computed_source_bound_result'],
            'verified_artifacts':[{'run_id':'sample','artifact_id':'cleaned_dataset','sha256':'a'*64}],
            'next_step':'Call update_plan with the registered result artifact; retain earlier computed results.'}
-    text=completion.publication('Existing source remains verified.\n'+claim,check,'zh')
-    assert claim not in text
-    assert text.startswith('Existing source remains verified') and 'cleaned_dataset' not in text
-    assert 'update_plan' not in text and '部分完成' in text
+    view=completion.verification_view(check)
+    assert view['unverified']==['This answer is not yet tied to a result computed from this dataset.']
+    assert 'update_plan' not in json.dumps(view) and 'cleaned_dataset' not in json.dumps(view)
 
 
 def test_completed_step_or_explicit_partial_scope_is_not_a_global_completion_claim():
@@ -207,8 +203,6 @@ def test_context_reference_is_registered_identity_without_rereading_model_bytes(
                                     'Question requirements satisfied in part; results still await verification.'])
 def test_requirement_progress_does_not_lose_honest_partial_context(content):
     assert not completion.claims_completion(content)
-    checked={'status':'partial','missing':['question:computed_source_bound_result']}
-    assert content in completion.publication(content,checked,'zh')
 
 
 def test_alias_repair_verifies_only_exact_registered_candidate_not_unrelated_models(tmp_path,monkeypatch):
@@ -235,15 +229,11 @@ def test_recorded_shape_judgment_completion_line_cannot_survive_partial_binding_
     draft=('Existing estimate: 2.0; source sample/fit_1.\n'
            '✅ 判断标准全部满足：HC1、点估计/CI/p/R²均已给出。\n'
            'Keep the computed result and correct its registered binding before rechecking.')
-    text=completion.publication(draft,checked,'zh')
-    assert '判断标准全部满足' not in text
-    assert 'Existing estimate: 2.0; source sample/fit_1.' in text
-    assert 'Keep the computed result' in text and 'update_plan' not in text
-    assert '部分完成' in text and checked['status']=='partial'
+    assert completion.claims_completion(draft) and checked['status']=='partial'
+    assert completion.verification_view(checked)['status']=='unverified'
     for partial in ('当前仅一个诊断子步骤的判断标准全部满足，其余仍待核验。',
                     '判断标准尚未全部满足，结果仍待核验。'):
         assert not completion.claims_completion(partial)
-        assert partial in completion.publication(partial,checked,'zh')
 
 
 @pytest.mark.parametrize('slot',['diagnostics','sensitivity','report'])
@@ -261,15 +251,3 @@ def test_partial_delivery_refs_do_not_block_saving_verified_primary(tmp_path,slo
     with pytest.raises(completion.CompletionEvidenceError) as caught:
         completion.validate_completion_evidence(tmp_path,contract,evidence)
     assert not caught.value.corrections  # A model is not a report/diagnostic replacement.
-
-
-def test_cross_line_claim_filter_preserves_separate_verified_lines():
-    checked={'status':'partial','missing':['report:registered_nonempty']}
-    draft='Verified source sample/fit_1\nThe analysis\nis complete.\nThe comparison is still pending.'
-    text=completion.publication(draft,checked,'en')
-    assert 'analysis' not in text.split('Interim findings (still require verification)')[-1]
-    assert 'Verified source sample/fit_1' in text and 'The comparison is still pending.' in text
-    chinese='已核验引用 sample/fit_1\n✅ 判断标准全部满足：交付完成。\n仍缺比较报告。'
-    text=completion.publication(chinese,checked,'zh')
-    assert '已核验引用 sample/fit_1' in text and '仍缺比较报告。' in text
-    assert '判断标准全部满足' not in text

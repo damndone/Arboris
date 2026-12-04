@@ -304,6 +304,26 @@ export function workSummary(steps: number, drafts: number): string {
   return parts.join(" · ");
 }
 
+export function ReplyVerification({ verification }: { verification: NonNullable<AgentMessage["verification"]> }) {
+  const changed = verification.evidence_changed ? <span className="wb-agent-verification__changed">Results changed after this reply</span> : null;
+  const criteria = verification.criteria_not_checked ? <span className="wb-agent-verification__note">Plan criteria not checked one by one</span> : null;
+  if (verification.status === "verified") {
+    const count = verification.verified_results;
+    return (
+      <p className="wb-agent-verification" data-testid="agent-verification" data-status="verified">
+        <span aria-hidden="true">✓</span> {count > 0 ? `Verified against ${count} saved ${count === 1 ? "result" : "results"}` : "Verified"}
+        {changed}
+      </p>
+    );
+  }
+  return (
+    <details className="wb-agent-verification" data-testid="agent-verification" data-status="unverified">
+      <summary>Not verified · {verification.unverified.length}{criteria}{changed}</summary>
+      <ul>{verification.unverified.map((item) => <li key={item}>{item}</li>)}</ul>
+    </details>
+  );
+}
+
 function withdrawnNumbers(message: AgentMessage): string {
   const check = message.numeric_check;
   const unverified = check && "unverified" in check ? check.unverified : [];
@@ -472,6 +492,7 @@ export function AgentPanel({
               </p>
             )}
             {renderMarkdown(message.content)}
+            {message.verification && <ReplyVerification verification={message.verification} />}
             <AgentSavedReport message={message} projectRoot={projectRoot} />
           </div>
         ) : (

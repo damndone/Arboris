@@ -183,8 +183,9 @@ def test_recovery_reports_newly_verified_delivery_without_reusing_partial_text(t
         resumed, fresh, repo = setup(tmp_path, adapter, create=False)
         resumed.completion_check = lambda: api().evaluate(tmp_path / 'project', contract, evidence)
         answer = await resumed.resume(record.turn_id)
-        assert answer.startswith('Required delivery evidence is now verified')
-        assert 'Partially complete' not in answer
+        from tests.agent_reply_view import latest_reply_view
+        assert answer.startswith('The estimates are recorded.') and 'Partially complete' not in answer
+        assert latest_reply_view(repo, 'session-a')['status'] == 'verified'
         last = [entry for entry in repo.get_branch('session-a') if entry.entry_type == 'message'][-1]
         assert last.payload['completion_check']['status'] == 'requirements_met'
         assert not adapter.requests and fresh.get(record.turn_id).steps_used == 1

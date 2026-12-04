@@ -702,8 +702,8 @@ def _missing_label(code, language):
             'The original user task requirements are unverified. Restore the user-message evidence or explicitly revise the plan as a person before certifying completion.',
             '原始用户任务要求尚未核验。需恢复真实用户消息证据，或由用户明确修订计划后才能确认完成。'),
         'target:requested_estimand_unbound': (
-            'The causal quantity you asked for has not been estimated; a regression coefficient does not stand in for it.',
-            '你要求的因果目标量还没有估计出来，普通回归系数不能代替它。'),
+            'The causal quantity you asked for is not tied to a verified estimate; a regression coefficient does not stand in for it.',
+            '你要求的因果目标量还没有对应到已核验的估计；普通回归系数不能代替它。'),
         'target:computed_estimand_not_bound': (
             'No result estimates the causal quantity you asked for with its variables.',
             '还没有结果估计出你要求的因果目标量。'),
@@ -825,67 +825,40 @@ def _missing_label(code, language):
     return label + '：缺少真实拟合、改变点估计设定的敏感性对照。'
 
 
-def _verification_scope(result, language):
-    """What the check covered, in the Workbench's words: Agents have widened "the sources
-    verified" into "every step and conclusion verified" (Leverage Ask, 2026-10-31)."""
-    question = result.get('scope') == 'question'
-    if language == 'zh':
-        return ('\n\nWorkbench 核验范围：只核对了结果的来源绑定和交付项'
-                + ('（按单一问题交付，计划里未执行的步骤不在其中）' if question else '')
-                + ('；计划里的判据没有逐条机器核对' if result.get('criteria_not_machine_checked') else '')
-                + '，不认证方法选择、识别假设、推断有效性或科学结论。')
-    return ('\n\nWorkbench verification scope: result provenance and delivery items only'
-            + (' (delivered as a focused question; plan steps that did not run are not covered)' if question else '')
-            + ('; the plan\'s criteria were not checked one by one by machine' if result.get('criteria_not_machine_checked') else '')
-            + '. Method choice, identification, inference validity and scientific conclusions are not certified.')
+PROTOCOL_MARKERS = ("ANALYSIS COMPLETE", "分析完成")
+_BOOKKEEPING = ("completion_contract:",)
 
 
-def publication(content: str, result: dict, language: str, *, final=True, request_text=""):
-    """Publish the machine state; a rejected completion claim is not a result."""
-    result = enforce_request_scope(result, request_text)
-    active = result['missing'] != ['completion_contract:select_playbooks_and_source']
-    claim = bool(_claim_spans(content, generic=active or bool(_FULL_REQUEST.search(request_text or '')),
-                              request_text=request_text))
-    if result['status'] == 'requirements_met':
-        return content + _verification_scope(result, language) if claim else content
-    if final and result.get('recovery_scope') == 'focused_evidence':
-        return partial_notice(result, language)
-    if not claim and not _PARTIAL_NOTICE.search(content) and (
-            not final or result['missing'] == ['completion_contract:select_playbooks_and_source']):
-        return content
-    notice = partial_notice(result, language)
-    # Keep useful findings rather than replacing an entire answer because its
-    # closing sentence claimed completion. The remaining prose is still a draft,
-    # not newly certified evidence; final answers retain the numeric check below
-    # this publication boundary in the turn loop.
-    content = _PREVIOUS_DRAFT_HEADING.sub('', _PARTIAL_NOTICE.sub('', content)).strip()
-    if claim:
-        # Keep a claim spanning newlines together. Splitting it first would
-        # leave two unmatched fragments that join back into a completion claim.
-        # A regex's leading line anchor/newline is not part of its visible claim.
-        spans = _claim_spans(content, generic=True, request_text=request_text)
-        boundaries = [0]
-        for match in re.finditer(r'(?<=\n)|(?<=[。！？])|(?<=[.!?])(?=\s|$)', content):
-            position = match.start()
-            if not any(start < position < end and content[start:position].strip()
-                       and content[position:end].strip() for start, end in spans):
-                boundaries.append(position)
-        boundaries.append(len(content))
-        content = ''.join(content[start:end] for start, end in zip(boundaries, boundaries[1:])
-                          if not any(start <= left and right <= end for left, right in spans)).strip()
-    return notice if not content else content + '\n\n' + notice
+def qualify_protocol_markers(content, replacement, request_text=None):
+    """Replace only literal completion markers used as claims; quoted or mentioned markers and other prose stay."""
+    for start, end in reversed(_claim_spans(content, generic=False, request_text=request_text)):
+        claim = content[start:end]
+        for marker in PROTOCOL_MARKERS:
+            claim = claim.replace(marker, replacement)
+        content = content[:start] + claim + content[end:]
+    return content
 
 
-_PARTIAL_BOUNDARIES = {
-    'zh': '当前仍为部分交付；阶段性说明与最终核验结论须分开阅读。',
-    'en': 'The full analysis is not complete; interim prose and final verification are separate.',
-}
-_PREVIOUS_DRAFT_HEADING = re.compile(r'(?:阶段性说明（仍需核验）|Interim findings \(still require verification\))\s*')
-_PARTIAL_NOTICE = re.compile(
-    r'\*\*(?:部分完成，还缺：|Partially complete, still missing:)\*\*[\s\S]*$|'
-    r'(?:部分完成：以下必需证据尚未核验。|Partially complete: required evidence remains unverified\.)'
-    r'(?:[\s\S]*?(?:' + '|'.join(re.escape(text) for text in _PARTIAL_BOUNDARIES.values())
-    + r')\n\n---\n*|[ \t]*(?:\n[ \t]*- [^\n]*)*\n*)')
+def verification_view(check, *, claimed=False, evidence_changed=False):
+    """What the person reads beneath a reply: the delivery check, kept apart from the reply itself.
+
+    Internal bookkeeping (a plan or source contract the Workbench could not bind) is not shown as work the
+    person still owes, unless the reply claims completion: an unverified claim always carries its reasons.
+    """
+    if not isinstance(check, dict) or check.get("status") not in {"requirements_met", "partial"}:
+        return None
+    missing = [code for code in check.get("missing") or ()
+               if claimed or not str(code).startswith(_BOOKKEEPING)]
+    if check["status"] == "partial" and not missing:
+        return None
+    view = {"status": "verified" if check["status"] == "requirements_met" else "unverified",
+            "unverified": list(dict.fromkeys(_missing_label(code, "en") for code in missing)),
+            "verified_results": int(check.get("verified_artifact_count") or 0)}
+    if check.get("criteria_not_machine_checked"):
+        view["criteria_not_checked"] = True
+    if evidence_changed:
+        view["evidence_changed"] = True
+    return view
 
 
 _BOUND_NAMES = {'primary': ('primary model', '主模型'), 'diagnostics': ('diagnostics', '诊断'),
