@@ -48,3 +48,35 @@ def test_required_report_steps_resolve_only_on_the_approved_source_and_session(t
     assert resolve(target={**source, "sha256": "0" * 64}) == []
     assert resolve(target={**source, "artifact_id": "other"}) == []
     assert resolve(report={**ops[1], "spec": {**ops[1]["spec"], "formats": ["html", "pdf"]}}) == []
+
+
+def test_mixed_workflow_keeps_the_approved_external_receipt_and_exact_local_steps(tmp_path):
+    runtime = runtime_for(tmp_path)
+    runtime.orchestrator.execution_mode = "auto"
+    question = "Combine the completed region counts with the two approved grouped summaries."
+    runtime.repository.append(SESSION, "message", {"role": "user", "content": question})
+    old, first, second = [_explore(k, v) for k, v in (("old", "region"), ("first", "group"), ("second", "region"))]
+    report = {"operation_id": "report.compose", "step_id": "report",
+              "spec": {"formats": ["html"], "required_steps": ["second", "old", "first"]}}
+    ops = [old, first, second, report]
+    steps = [step(op["step_id"], op["operation_id"], op["step_id"]) for op in ops]
+    steps[2]["depends_on"] = ["first"]
+    steps[3]["depends_on"] = ["second", "old"]
+    source = {"run_id": runtime.run_id, "artifact_id": runtime.artifact_id}
+    contract = {"scope": "analysis", "playbooks": ["panel"], "source": source, "requirements": [
+        {"id": op["step_id"], "covers": [{"criterion_index": i}], "operation": op} for i, op in enumerate(ops)]}
+    saved = call(runtime, "update_plan", {"question": question, "steps": steps,
+                                          "criteria": [op["step_id"] for op in ops], "completion": contract})
+    approve(runtime, saved["plan"]["version"])
+
+    def resolve(*local):
+        return resolve_approved_report_sources(runtime.project_root, session_id=SESSION, target=source,
+                                               report_step=report, local_steps=local)
+    assert resolve(first, second) == []
+    assert execute(runtime, old)["executed"]
+    external, = resolve(first, second)
+    assert external["step_id"] == "old" and external["operation_record_id"]
+    assert resolve(first, _explore("second", "group")) == []
+    assert resolve(first, first, second) == []
+    assert resolve(second, first) == []
+    assert resolve(first, _explore("different", "region")) == []

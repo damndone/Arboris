@@ -74,8 +74,34 @@ def _verified_artifacts(products, definitions, definition, record, state, refs, 
     raise ValueError("required_report_artifact_unverified")
 
 
-def resolve_approved_report_sources(project_root, *, session_id, target, report_step, _products=None):
-    """Return all required step receipts in approved order, or an empty list when any binding fails."""
+def _external_report_steps(approved, definitions, report_id, required, local_steps):
+    """Accept only exact predecessors; report presentation order is independent of execution order."""
+    if not isinstance(local_steps, (tuple, list)) or len(local_steps) > len(required):
+        raise ValueError("invalid_local_report_steps")
+    planned = {s.step_id: s for s in approved.steps}
+    local_ids = [op["step_id"] for op in local_steps]
+    if len(set(local_ids)) != len(local_ids) or not set(local_ids) <= set(required):
+        raise ValueError("undeclared_or_duplicate_local_report_step")
+    for index, operation in enumerate(local_steps):
+        name = operation["step_id"]
+        original = definitions[name]["operation"]
+        if (any(original[key] != operation[key] for key in ("step_id", "operation_id", "spec"))
+                or original["operation_id"] not in planned.get(name, planned[report_id]).operation_ids):
+            raise ValueError("changed_local_report_step")
+        pending = list(planned[name].depends_on) if name in planned else []
+        seen = set()
+        while pending:
+            ancestor = pending.pop()
+            if ancestor == report_id or ancestor in local_ids[index:]:
+                raise ValueError("local_report_dependency_out_of_order")
+            if ancestor not in seen:
+                seen.add(ancestor)
+                pending.extend(planned[ancestor].depends_on)
+    return [name for name in required if name not in local_ids]
+
+
+def resolve_approved_report_sources(project_root, *, session_id, target, report_step, local_steps=(), _products=None):
+    """Return all externally required receipts in approved order, or an empty list when any binding fails."""
     root = Path(project_root)
     try:
         plan = PlanStore(root / "workbench").current(session_id)
@@ -102,6 +128,9 @@ def resolve_approved_report_sources(project_root, *, session_id, target, report_
             return []
         required = original["spec"].get("required_steps", [])
         if not required or report_id in required or len(set(required)) != len(required):
+            return []
+        required = _external_report_steps(approved, definitions, report_id, required, local_steps)
+        if not required:
             return []
         _, proofs, _ = verify_steps(root, plan, products, records, receipts_only=True, all_proofs_for=set(required))
         operations = {key: d["operation"] for key, d in definitions.items()}
