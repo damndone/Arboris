@@ -561,6 +561,50 @@ def _arima_intervals(path, periods, critical):
         return False
 
 
+def _statistical_capability(operation_id):
+    from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
+    contract = WORKFLOW_STEP_SPEC_CONTRACTS.get(operation_id)
+    if contract and contract.capability_kind == 'statistical_test' and contract.semantic_validator_key == 'workflow_capability':
+        return contract
+    return None
+
+
+def _statistical_output(products, step, record, state, refs, source, definitions):
+    from .workflow_capability_adapters import get_workflow_capability_adapter
+    from .workflow_runtime_parts.postestimation import _workflow_request_fingerprint
+
+    operation = step['operation_id']
+    contract = _statistical_capability(operation)
+    _upstream(record, step['step_id'], definitions)
+    parent = _step_source(products, record, step, source, definitions)
+    expected_source = {**parent, 'operation_id': operation, 'workflow_id': record.execution['workflow_id'],
+                       'workflow_step_id': step['step_id'], 'workflow_step_fingerprint': state['fingerprint']}
+    if len(refs) != 1 or not _published(record, state, refs[0]) or state.get('result_fingerprint') != state['fingerprint']:
+        raise ValueError('statistical_test_producer_unverified')
+    ref = refs[0]
+    artifact = products.load(ref)
+    if artifact is None or artifact.artifact_type != 'workflow_capability_result' or not _source(products, source, ref):
+        raise ValueError('statistical_test_source_unverified')
+    envelope = artifact.payload or {}
+    adapter = get_workflow_capability_adapter(contract.capability_kind)
+    request = adapter.validate_request(operation, {'operation_id': operation, **{
+        key: step['spec'][key] for key in ('input_mode', 'column_bindings', 'options') if key in step['spec']}})
+    if (envelope.get('schema_version') != 'workbench.workflow.capability/v1' or envelope.get('source') != expected_source
+            or envelope.get('request') != request
+            or envelope.get('request_fingerprint') != _workflow_request_fingerprint(request)
+            or envelope.get('result_schema') != contract.output_schema_ref):
+        raise ValueError('statistical_test_approved_request_unverified')
+    result = envelope.get('result')
+    adapter.validate_result(operation, result)
+    computed = result.get('result')
+    if (not isinstance(computed, dict) or computed.get('error') or computed.get('status') not in (None, 'completed')
+            or not isinstance(computed.get('results'), list) or not computed['results']
+            or result.get('source_columns') != request['column_bindings']['columns']
+            or envelope.get('result_sha256') != _workflow_request_fingerprint(result).removeprefix('sha256:')):
+        raise ValueError('statistical_test_result_unverified')
+    return [{**ref, 'sha256': artifact.sha256}]
+
+
 def _native_arima_output(products, definition, record, state, refs, source, definitions):
     from ..native_research import native_result_operation
     from ..native_time_series import _prediction_level
@@ -645,7 +689,22 @@ def verify(project_root, plan, products, selected_evidence=None):
     result = {'plan_id': plan.plan_id if plan else '', 'plan_version': plan.version if plan else 0,
         'basis_sha256': basis(plan) if plan else '', 'status': 'requirements_met',
         'requirements': [], 'unbound_slots': []}
-    if not plan or not plan.completion or plan.completion.get('scope', 'analysis') != 'analysis':
+    focused = plan and plan.completion and plan.completion.get('scope') == 'question'
+    records = {}
+    inferred_proofs = []
+    if focused and plan.approved_version is not None:
+        from .question_plan_obligations import verify_steps
+        missing, inferred_proofs, verified_outputs = verify_steps(project_root, plan, products, records)
+        if verified_outputs:
+            result['verified_proposal_outputs'] = verified_outputs
+        if missing:
+            result.update(status='partial', missing_plan_steps=missing)
+        if not plan.completion.get('requirements'):
+            if not missing:
+                result['status'] = 'not_machine_checked' if required else 'not_required'
+                result['unbound_slots'] = required
+            return result
+    elif not plan or not plan.completion or focused:
         result['status'] = 'not_required'
         return result
     try:
@@ -662,7 +721,6 @@ def verify(project_root, plan, products, selected_evidence=None):
     source = plan.completion['source']
     covered = {sha256_canonical(slot) for item in definitions for slot in item['covers']}
     result['unbound_slots'] = [slot for slot in required if sha256_canonical(slot) not in covered]
-    records = {}
     definitions_by_step = {d['operation']['step_id']: d['operation'] for d in definitions}
     for definition in definitions:
         row = {'id': definition['id'], 'status': 'unverified', 'reason': '', 'verified_artifacts': []}
@@ -671,11 +729,13 @@ def verify(project_root, plan, products, selected_evidence=None):
             if plan.status == 'needs_approval':
                 raise ValueError('approved_requirement_basis_unverified')
             operation_id = definition['operation']['operation_id']
-            if operation_id not in {'model.genesis', 'model.joint_f_test', 'report.compose', 'data.subset', 'iv.ar_confidence',
+            if not _statistical_capability(operation_id) and operation_id not in {'model.genesis', 'model.joint_f_test', 'report.compose', 'data.subset', 'iv.ar_confidence',
                                     'time_series.native_arima'}:
                 raise ValueError('typed_artifact_verifier_not_available: ' + operation_id)
             spec = definition['operation']['spec']
             matches = [p for p in proofs if p['requirement_id'] == definition['id']] if proof_valid else []
+            if not matches and proof_valid:
+                matches = [p for p in inferred_proofs if p['requirement_id'] == definition['id']]
             if len(matches) != 1:
                 raise ValueError('unique_execution_evidence_required')
             proof = matches[0]
@@ -687,7 +747,10 @@ def verify(project_root, plan, products, selected_evidence=None):
                 _require_native_forecast_preapproval(record, approval, ledger)
             if not approved and not _human_confirmation(record):
                 raise ValueError('human_request_confirmation_or_approved_basis_required')
-            if operation_id == 'report.compose':
+            if _statistical_capability(operation_id):
+                row['verified_artifacts'] = _statistical_output(products, step, record, state, proof['artifacts'],
+                    source, definitions_by_step)
+            elif operation_id == 'report.compose':
                 row['verified_artifacts'] = _report_output(products, record, state, proof['artifacts'], source, selected_evidence)
             elif operation_id == 'iv.ar_confidence':
                 row['verified_artifacts'] = _iv_ar_output(products, definition, record, state, proof['artifacts'], source,
@@ -725,6 +788,8 @@ def verify(project_root, plan, products, selected_evidence=None):
         result['status'] = 'partial'  # a plan waiting for the person is never delivered
     elif unchecked or result['unbound_slots']:
         result['status'] = 'not_machine_checked'
+    if focused and (result.get('missing_plan_steps') or unchecked or result['unbound_slots']):
+        result['status'] = 'partial'
     return result
 
 
