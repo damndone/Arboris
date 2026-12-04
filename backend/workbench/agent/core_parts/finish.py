@@ -145,7 +145,10 @@ class FinishMixin:
         evidence_changed = previous.get("verified_manifest_sha256") != result.get("verified_manifest_sha256")
         recheck_partial = result.get("status") == "partial" and (
             previous.get("status") == "requirements_met" or evidence_changed)
-        if unchanged or (state is not None and not current_request and not recheck_partial):
+        if (previous.get("status") == "partial" and result.get("status") == "requirements_met"
+                and result.get("approved_result_answer")):
+            content = result["approved_result_answer"]
+        elif unchanged or (state is not None and not current_request and not recheck_partial):
             content = original
         elif previous.get("status") == "partial":
             if result["status"] == "partial":
@@ -202,11 +205,16 @@ class FinishMixin:
                     context_fingerprint=context_fingerprint, tool_context=tool_context)
         if not completion_checked and payload["stop_reason"] == "stop" and not payload.get("tool_calls"):
             payload, entry = self._recheck_completion(payload, entry)
+        from ..completion_operation import advance
+        recovered = await advance(self, payload, entry, request_id=request_id,
+                                  context_fingerprint=context_fingerprint, tool_context=tool_context)
+        if recovered is not None:
+            return recovered
         from ..recovery import prepare_completion_recovery, continue_completion_recovery
         from ..completion_status import report_only
         unbound_report = (self.completion_reports_enabled and report_only(payload.get("completion_check") or {})
                           and (payload.get("analysis_completion") or {}).get("status") == "out_of_scope")
-        if (not unbound_report and not payload.get("completion_report_attempted")
+        if (not unbound_report and not payload.get("completion_operation_attempted") and not payload.get("completion_report_attempted")
                 and prepare_completion_recovery(self, payload, entry)):
             return await continue_completion_recovery(self, payload, entry, request_id=request_id,
                 context_fingerprint=context_fingerprint, tool_context=tool_context)

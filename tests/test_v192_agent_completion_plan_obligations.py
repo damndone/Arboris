@@ -289,3 +289,168 @@ def test_changed_persisted_result_columns_cannot_certify_the_frozen_request(rese
         write_json(path, payload)
         entry["sha256"] = sha256_file(path)
     assert call(runtime, "inspect_analysis_completion", {})["status"] == "partial"
+
+
+def recovery_prompt(runtime, *, max_steps=4, mode="auto", context=None):
+    import asyncio
+    from workbench.agent.model import ModelStreamEvent
+
+    _, agent = runtime.orchestrator._chain("chain-a")
+    requests = []
+    runtime.orchestrator.execution_mode = mode
+
+    class Provider:
+        async def stream(self, request):
+            requests.append(request.request_id)
+            yield ModelStreamEvent.text_delta(request.request_id, "The wage difference has not been calculated.")
+            yield ModelStreamEvent.done(request.request_id)
+
+    agent.adapter = Provider()
+    question = runtime.orchestrator.plan_store.current(SESSION).question
+    answer = asyncio.run(agent.prompt(question, budget={"max_steps": max_steps, "timeout_s": 30},
+                                      tool_context=context))
+    return answer, len(requests)
+
+
+def test_auto_resumes_the_approved_wage_specification_without_a_provider_replan(research):
+    runtime, _ = research
+    assert execute(runtime, _explore("counts", "region"))["executed"]
+    answer, calls = recovery_prompt(runtime)
+    assert calls == 1
+    assert "2.676" in answer and "south 23" in answer and "not been calculated" not in answer
+    workflows = [item for record in runtime.orchestrator.operation_store.list_records()
+                 for item in record.changes.get("steps", [])]
+    assert sorted(item["step_id"] for item in workflows) == ["counts", "group_test"]
+    assert next(item for item in workflows if item["step_id"] == "group_test") == _t_test("group_test")
+    assert call(runtime, "inspect_analysis_completion", {})["status"] == "requirements_met"
+
+
+@pytest.mark.parametrize("mode,budget,context", [("ask", 4, None), ("auto", 1, None),
+                                                ("auto", 4, {"allowed_operations": []})])
+def test_completion_operation_respects_mode_budget_and_command_permissions(research, mode, budget, context):
+    runtime, _ = research
+    assert execute(runtime, _explore("counts", "region"))["executed"]
+    _, calls = recovery_prompt(runtime, max_steps=budget, mode=mode, context=context)
+    assert calls <= budget
+    assert call(runtime, "inspect_analysis_completion", {})["status"] == "partial"
+    assert not any(item["step_id"] == "group_test" for record in runtime.orchestrator.operation_store.list_records()
+                   for item in record.changes.get("steps", []))
+
+
+def test_prepared_wage_test_reuses_its_original_card_when_preflight_is_deferred(research):
+    runtime, _ = research
+    assert execute(runtime, _explore("counts", "region"))["executed"]
+    prepared = call(runtime, "run_operation", {**_arguments(runtime, [_t_test("group_test")]), "prepare_only": True})
+    ref = prepared["proposal_ref"]
+    for _ in range(2):
+        answer, calls = recovery_prompt(runtime)
+        assert calls == 1 and "提案" in answer
+        assert runtime.orchestrator.proposal_store.latest_status(ref["proposal_id"]) == "pending"
+        assert call(runtime, "inspect_analysis_completion", {})["status"] == "partial"
+        cards = [c for c in runtime.orchestrator.proposal_store.latest_revisions_for_session(SESSION)
+                 if c.changes.get("steps") == [_t_test("group_test")]]
+        assert [c.proposal_id for c in cards] == [ref["proposal_id"]]
+
+
+@pytest.mark.parametrize("budget,expected", [(2, ["mean"]), (3, ["mean", "median"])])
+def test_recovery_advances_only_distinct_dependency_ready_receipts(tmp_path, budget, expected):
+    from workbench.agent.turn_journal import TurnJournal
+    from workbench.agent.turn_store import TurnStore
+
+    runtime = runtime_for(tmp_path)
+    question = "Compare wage means and medians across groups, using the predeclared Welch and rank tests."
+    runtime.repository.append(SESSION, "message", {"role": "user", "content": question})
+    operations = [_t_test("mean"), {**_t_test("median"), "operation_id": "test.nonparametric"}]
+    steps = [step(o["step_id"], o["operation_id"], o["step_id"] + " contrast") for o in operations]
+    steps[1]["depends_on"] = ["mean"]
+    requirements = [{"id": o["step_id"], "covers": [{"step_id": o["step_id"], "output_index": 0}],
+                     "operation": o} for o in operations]
+    draft = call(runtime, "update_plan", {"question": question, "steps": steps, "completion": {"scope": "question",
+        "source": {"run_id": runtime.run_id, "artifact_id": runtime.artifact_id}, "playbooks": [],
+        "requirements": requirements}})
+    approve(runtime, draft["plan"]["version"])
+    _, core = runtime.orchestrator._chain("chain-a")
+    core.turn_journal = TurnJournal(TurnStore(runtime.project_root), runtime.repository, session_id=SESSION, execution_mode="auto")
+    answer, calls = recovery_prompt(runtime, max_steps=budget)
+    assert calls == 1
+    branch = runtime.repository.get_branch(SESSION)
+    charges = [e.payload for e in branch if e.entry_type == "completion_operation_attempt"]
+    assert [c["step_id"] for c in charges] == expected
+    assert [c["step"] for c in charges] == list(range(2, budget + 1))
+    records = [item for record in runtime.orchestrator.operation_store.list_records() for item in record.changes.get("steps", [])]
+    assert sorted(records, key=lambda s: s["step_id"]) == operations[:len(expected)]
+    final = next(e.payload for e in reversed(branch) if e.entry_type == "message" and e.payload.get("role") == "assistant")
+    check = final["completion_check"]
+    if budget == 3:
+        assert "Mean" in answer and "Median" in answer
+        contrasts = check["approved_result_contrasts"]
+        assert [c["center"] for c in contrasts] == ["mean", "median"]
+        assert all(c["outcome"] == "wage" and c["group"] == "group" and c["groups"] == ["a", "b"] for c in contrasts)
+        assert check["status"] == "requirements_met"
+    else:
+        assert check["status"] == "partial" and "approved_result_contrasts" not in check
+    assert "approved_result_contrasts" not in call(runtime, "inspect_analysis_completion", {})
+
+
+def test_interrupted_local_publication_rechecks_the_saved_result_without_repeating_analysis(research, monkeypatch):
+    import asyncio
+    from workbench.agent.turn_journal import TurnJournal
+    from workbench.agent.turn_store import TurnStore
+
+    runtime, _ = research
+    assert execute(runtime, _explore("counts", "region"))["executed"]
+    _, core = runtime.orchestrator._chain("chain-a")
+    journal = TurnJournal(TurnStore(runtime.project_root), runtime.repository, session_id=SESSION, execution_mode="auto")
+    core.turn_journal = journal
+    append = runtime.repository.append_once
+
+    def interrupt(*args, **kwargs):
+        if kwargs.get("stage", "").startswith("completion_operation:"):
+            raise InterruptedError("interrupted before local publication")
+        return append(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runtime.repository, "append_once", interrupt)
+        with pytest.raises(InterruptedError, match="before local publication"):
+            recovery_prompt(runtime)
+    previous = runtime.orchestrator.operation_store.list_records()
+    resumed = asyncio.run(core.resume(journal.record.turn_id))
+    assert "2.676" in resumed and "south 23" in resumed and "not been calculated" not in resumed
+    assert previous == runtime.orchestrator.operation_store.list_records()
+    assert journal.store.get(journal.record.turn_id).steps_used == 2
+
+
+def test_an_operation_name_without_a_method_uses_the_existing_provider_recovery(tmp_path):
+    import asyncio
+    from workbench.agent.model import ModelStreamEvent
+
+    runtime = runtime_for(tmp_path)
+    runtime.orchestrator.execution_mode = "auto"
+    question = "Compare wages in the two groups."
+    runtime.repository.append(SESSION, "message", {"role": "user", "content": question})
+    draft = call(runtime, "update_plan", {"question": question, "steps": [step("compare", "test.t_tests")],
+        "completion": {"scope": "question", "source": {"run_id": runtime.run_id, "artifact_id": runtime.artifact_id},
+                       "playbooks": []}})
+    approve(runtime, draft["plan"]["version"])
+    _, core = runtime.orchestrator._chain("chain-a")
+    corrections = []
+
+    class Provider:
+        async def stream(self, request):
+            repair = [m for m in request.messages if m.get("name") == "workbench_completion_recovery"]
+            corrections.append(bool(repair))
+            if len(corrections) == 2:
+                assert "compare" in repair[-1]["content"]
+                assert not runtime.orchestrator.operation_store.list_records()
+                yield ModelStreamEvent.tool_call_delta(request.request_id, {"tool_call_id": "compare-wages",
+                    "tool_id": "run_operation", "arguments": _arguments(runtime, [_t_test("compare")])})
+                yield ModelStreamEvent.done(request.request_id, "tool_calls")
+            else:
+                yield ModelStreamEvent.text_delta(request.request_id, "The comparison is ready.")
+                yield ModelStreamEvent.done(request.request_id)
+
+    core.adapter = Provider()
+    asyncio.run(core.prompt(question, budget={"max_steps": 4, "timeout_s": 30}))
+    assert corrections[:2] == [False, True]
+    assert call(runtime, "inspect_analysis_completion", {})["status"] == "requirements_met"
+    assert not any(e.entry_type == "completion_operation_attempt" for e in runtime.repository.get_branch(SESSION))

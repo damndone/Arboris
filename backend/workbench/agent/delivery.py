@@ -184,7 +184,15 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
         result['next_step'] = (_NO_CONTRACT_STEP + ' For this focused question use scope: "question", '
             'playbooks: [], and bind the existing source-bound computed result. Do not add a full analysis, '
             'diagnostics or a report just to repair this binding.')
-    if checked['status'] == 'partial':
+    missing_operations = [s["step_id"] for s in checked.get("missing_plan_steps", ())
+                          if s["reason"] == "approved_operation_receipt_missing"]
+    if (missing_operations and plan.status == "approved" and result.get("scope") == "question"
+            and sha256_canonical(plan.question) == plan.delivery_request_sha256):
+        result.update(recovery_action="inspect_and_repair", recovery_scope="focused_evidence",
+                      recovery_question_sha256=plan.delivery_request_sha256,
+                      next_step="Obtain the approved missing operation receipts for " + ", ".join(missing_operations)
+                                + ". Keep the source and the person's approval rules.")
+    elif checked['status'] == 'partial':
         criteria_guidance = ('A plan marked needs_approval still requires approval; otherwise an executed result '
             'contradicts an approved definition (see criteria_verification): revise the plan visibly rather than refit.')
         result['next_step'] = ((result['next_step'] + ' ') if result.get('next_step') else '') + criteria_guidance
@@ -226,7 +234,7 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
     if answer_steps and result['status'] == 'requirements_met' and not result.get('missing'):
         from .completion_approved_answers import render
         if answer := render(project_root, plan, answer_steps, products, checked):
-            result['approved_result_answer'] = answer
+            result.update(answer)
     return result, evidence
 
 

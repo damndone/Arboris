@@ -10,7 +10,7 @@ from .turn_journal import invocation_id
 from .turn_messages import detect_language
 
 
-async def _call(core, tool_id, arguments, *, tool_context, candidate_id):
+async def _call(core, tool_id, arguments, *, tool_context, candidate_id, report=True):
     command = core._active_command_id
     call_id = f"delivery_{tool_id}_{candidate_id}"
     call = {"tool_call_id": call_id, "tool_id": tool_id, "arguments": arguments}
@@ -24,7 +24,7 @@ async def _call(core, tool_id, arguments, *, tool_context, candidate_id):
             "session_id": core.session_id, "command_id": command, "provider_step": core._steps_used,
             "invocation_id": identity, "tool_call_id": call_id, "tool_call": call,
         }, key=identity, stage="tool_intent")
-    result, _ = await run_single(core, call, tool_context={**(tool_context or {}), "completion_report": True})
+    result, _ = await run_single(core, call, tool_context={**(tool_context or {}), "completion_report": report})
     core._tools_used.append(tool_id)
     return result
 
@@ -52,6 +52,16 @@ def _pending_card(core, result):
     return card
 
 
+def finish_pending_card(core, card, payload, entry, context_fingerprint):
+    command = core._active_command_id
+    core._ready_proposal = card
+    core.events.emit(core.session_id, "turn_end", {"stop_reason": "proposal_ready"}, command_id=command)
+    core.events.emit(core.session_id, "save_point", {"entry_id": entry.entry_id,
+                     "context_fingerprint": context_fingerprint}, command_id=command)
+    return core._finish_proposal_ready("", command, analysis_completion={
+        **(payload.get("analysis_completion") or {}), "status": "awaiting_approval"})
+
+
 async def advance_report(core, payload, entry, *, request_id, context_fingerprint, tool_context):
     command = core._active_command_id
     question = getattr(core, "_user_text", None)
@@ -71,12 +81,7 @@ async def advance_report(core, payload, entry, *, request_id, context_fingerprin
         if core._abort_requested:
             return core._persist_terminal_error("agent_timeout" if core._timeout_requested else "agent_aborted")
         if (card := _pending_card(core, result)) is not None:
-            core._ready_proposal = card
-            core.events.emit(core.session_id, "turn_end", {"stop_reason": "proposal_ready"}, command_id=command)
-            core.events.emit(core.session_id, "save_point", {"entry_id": entry.entry_id,
-                             "context_fingerprint": context_fingerprint}, command_id=command)
-            return core._finish_proposal_ready("", command, analysis_completion={
-                **payload["analysis_completion"], "status": "awaiting_approval"})
+            return finish_pending_card(core, card, payload, entry, context_fingerprint)
         reason = _reason(result)
     fresh = enforce_request_scope(core.completion_check(), question)
     current_request = same_delivery_request(payload["completion_check"], fresh, question)

@@ -48,7 +48,7 @@ def _counts(product, public, step, state, source, zh):
     return f"按 {_label(column)} 分组的样本数：{frequencies}。" if zh else f"Sample counts by {_label(column)}: {frequencies}."
 
 
-def _test_row(row, columns, zh):
+def _test_row(row, columns, zh, contrasts):
     test = _label(row["test_type"].replace("_", " "))
     if row.get("warnings") or type(row["nobs"]) is not int or row["nobs"] <= 0 or not 0 <= row["p_value"] <= 1:
         return None
@@ -70,6 +70,8 @@ def _test_row(row, columns, zh):
                 if difference not in effect:
                     continue
                 centers = f"{_label(left)} = {_number(effect[field + '_' + left])}, {_label(right)} = {_number(effect[field + '_' + right])}"
+                contrasts.append({"outcome": row["outcome"], "group": row["group"], "groups": list(groups),
+                                  "center": field, "difference": effect[difference]})
                 contrast = f"{_label(right)} − {_label(left)} = {_number(effect[difference])}"
                 return (f"{outcome} 按 {grouping} 分组的{label}为 {centers}。{label}差（{outcome} 原始单位）为 {contrast}。{inference}。"
                         if zh else f"{field.title()} {outcome} by {grouping}: {centers}. {field.title()} difference in {outcome} units: {contrast}. {inference}.")
@@ -83,11 +85,11 @@ def _test_row(row, columns, zh):
             if zh else f"{subject}: test statistic = {statistic}. {inference}.")
 
 
-def _test_table(public, product, zh):
+def _test_table(public, product, zh, contrasts):
     rows = public["results"]
     if not 0 < len(rows) <= 8 or len(rows) != len(product.payload["result"]["result"]["results"]):
         return None
-    lines = [_test_row(row, public["source_columns"], zh) for row in rows]
+    lines = [_test_row(row, public["source_columns"], zh, contrasts) for row in rows]
     return "\n".join(lines) if all(lines) else None
 
 
@@ -104,7 +106,7 @@ def render(root, plan, steps, products, checked):
         pins = [ref for row in checked["requirements"] if row["status"] == "verified" for ref in row["verified_artifacts"]]
         pins.extend(ref for row in checked.get("verified_proposal_outputs", []) for ref in row["artifacts"])
         zh = detect_language(plan.question) == "zh"
-        lines = []
+        lines, contrasts = [], []
         source = plan.completion["source"]
         for item, state, refs in steps:
             ref, = refs
@@ -118,12 +120,12 @@ def render(root, plan, steps, products, checked):
                 line = _counts(product, public, item, state, source, zh)
             elif {**ref, "sha256": product.sha256} in pins and product.artifact_type == "workflow_capability_result":
                 columns = public["source_columns"]
-                line = _test_table(public, product, zh)
+                line = _test_table(public, product, zh, contrasts)
             else:
                 return None
             if not line or any(policy.protected_column(column, locality="remote") for column in columns):
                 return None
             lines.append(line)
-        return "\n\n".join(lines)
+        return {"approved_result_answer": "\n\n".join(lines), "approved_result_contrasts": contrasts}
     except (AttributeError, KeyError, OSError, OverflowError, TypeError, ValueError, WorkbenchAPIError):
         return None
