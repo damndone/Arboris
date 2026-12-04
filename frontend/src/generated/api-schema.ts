@@ -8484,6 +8484,19 @@ export interface components {
             /** Status */
             status: string;
         };
+        /** MissingPlanStep */
+        MissingPlanStep: {
+            /** Expected Outputs */
+            expected_outputs: string[];
+            /** Operation Ids */
+            operation_ids: string[];
+            /** Reason */
+            reason: string;
+            /** Step Id */
+            step_id: string;
+            /** Title */
+            title: string;
+        };
         /** MissingRange */
         MissingRange: {
             /** High */
@@ -9670,6 +9683,18 @@ export interface components {
             /** Execution Mode */
             execution_mode?: ("rerun_child" | "new_run" | "genesis") | null;
         };
+        /** PlanCausalTarget */
+        PlanCausalTarget: {
+            /**
+             * Estimand
+             * @enum {string}
+             */
+            estimand: "ATT" | "ATC" | "ATE";
+            /** Outcome */
+            outcome: string;
+            /** Treatment */
+            treatment: string;
+        };
         /** PlanCompletionView */
         PlanCompletionView: {
             /** Playbooks */
@@ -9682,15 +9707,16 @@ export interface components {
             source?: {
                 [key: string]: unknown;
             };
-            /** Target */
-            target?: {
-                [key: string]: unknown;
-            };
+            target?: components["schemas"]["PlanCausalTarget"];
+            /** Targets */
+            targets?: components["schemas"]["PlanCausalTarget"][];
         };
         /** PlanCriteriaVerification */
         PlanCriteriaVerification: {
             /** Basis Sha256 */
             basis_sha256: string;
+            /** Missing Plan Steps */
+            missing_plan_steps?: components["schemas"]["MissingPlanStep"][];
             /** Plan Id */
             plan_id: string;
             /** Plan Version */
@@ -9703,6 +9729,8 @@ export interface components {
             unbound_slots: (components["schemas"]["PlanCriterionTextSlot"] | components["schemas"]["PlanOutputSlot"])[];
             /** Unchecked Requirements */
             unchecked_requirements?: string[];
+            /** Verified Proposal Outputs */
+            verified_proposal_outputs?: components["schemas"]["VerifiedProposalOutput"][];
         };
         /** PlanCriterionTextSlot */
         PlanCriterionTextSlot: {
@@ -11668,6 +11696,17 @@ export interface components {
             count: number;
             /** Value */
             value: unknown;
+        };
+        /** VerifiedProposalOutput */
+        VerifiedProposalOutput: {
+            /** Artifacts */
+            artifacts: components["schemas"]["PlanVerifiedArtifact"][];
+            /** Operation Id */
+            operation_id: string;
+            /** Operation Record Id */
+            operation_record_id: string;
+            /** Step Id */
+            step_id: string;
         };
         /**
          * WorkflowConfirmed

@@ -69,3 +69,21 @@ def test_a_stopped_turn_says_in_the_reply_when_verification_itself_could_not_run
     core = SimpleNamespace(completion_check=broken, _user_text="Please finish the analysis.")
     result, notice, failure = LifecycleMixin._terminal_completion_notice(core)
     assert result is None and failure["type"] == "RuntimeError" and "unverified" in notice
+
+
+def test_a_stale_approved_answer_is_replaced_and_the_models_words_stay():
+    from types import SimpleNamespace
+
+    from workbench.agent.core_parts.finish import FinishMixin
+    appended = []
+    current = {"status": "requirements_met", "missing": [], "approved_result_answer": "Estimate: 2.0",
+               "verified_manifest_sha256": "new"}
+    core = SimpleNamespace(
+        completion_check=lambda: dict(current), _user_text="What is the estimate?", session_id="s",
+        _active_command_id="c", repository=SimpleNamespace(
+            append_once=lambda *args, **kwargs: appended.append(args) or "entry"))
+    payload = {"role": "assistant", "content": "Estimate: 1.0\n\nThe model's own explanation.", "stop_reason": "stop",
+               "completion_check": {**current, "approved_result_answer": "Estimate: 1.0", "verified_manifest_sha256": "old"}}
+    reviewed, _ = FinishMixin._recheck_completion(core, payload, None)
+    assert reviewed["content"] == "Estimate: 2.0\n\nThe model's own explanation."
+    assert appended

@@ -289,3 +289,16 @@ def test_changed_persisted_result_columns_cannot_certify_the_frozen_request(rese
         write_json(path, payload)
         entry["sha256"] = sha256_file(path)
     assert call(runtime, "inspect_analysis_completion", {})["status"] == "partial"
+
+
+@pytest.mark.parametrize("kind,retired", [("human_plan_edit", True), ("user_message", False)])
+def test_only_a_persons_revision_after_approval_retires_the_approved_obligations(tmp_path, kind, retired):
+    from types import SimpleNamespace
+
+    from workbench.agent.question_plan_obligations import verify_steps
+    plan = SimpleNamespace(plan_id="plan-a", status="needs_approval", approved_version=2,
+                           task_requirements={"latest_request": {"kind": kind, "plan_id": "plan-a", "plan_version": 3}})
+    missing, _, _ = verify_steps(tmp_path, plan, None, {})
+    assert (missing == []) is retired
+    if not retired:
+        assert missing[0]["reason"] == "approved_plan_snapshot_unavailable"

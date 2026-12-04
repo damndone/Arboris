@@ -19,11 +19,21 @@ def _registered_results(record, state, products, source):
             yield ref
 
 
+def _replaced_by_person(plan):
+    """A person's own revision after approval retires the obligations approved for the earlier plan."""
+    origin = (plan.task_requirements or {}).get("latest_request") or {}
+    return (plan.status == "needs_approval" and origin.get("kind") == "human_plan_edit"
+            and origin.get("plan_id") == plan.plan_id and isinstance(origin.get("plan_version"), int)
+            and origin["plan_version"] > plan.approved_version)
+
+
 def verify_steps(project_root, plan, products, records, *, answer_steps=None):
     ledger = read(project_root)
     fixed = [row for row in ledger if row.get("event_type") == "criteria_fixed"
              and row.get("actor") == row.get("authorized_by") == "user" and row.get("plan_id") == plan.plan_id
              and row.get("plan_version") == plan.approved_version]
+    if _replaced_by_person(plan):
+        return [], [], []
     if len(fixed) != 1 or plan.status == "needs_approval":
         return [{"step_id": "approval", "title": "Approved plan", "operation_ids": [],
                  "expected_outputs": [], "reason": "approved_plan_snapshot_unavailable"}], [], []
