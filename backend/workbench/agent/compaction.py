@@ -204,7 +204,16 @@ class CutPlan:
 
 
 def model_history_message(payload: Mapping[str, Any]) -> dict[str, Any]:
-    """Project a journal message without sending a local dictionary as conversation."""
+    """Keep locally rendered answers in the journal while projecting the conversation."""
+    check = payload.get("completion_check")
+    if payload.get("role") == "assistant" and isinstance(check, Mapping) and check.get("approved_result_answer"):
+        message = {"role": "assistant", "content": (
+            "Workbench showed the user the result locally. If details are needed, "
+            "read the original source again under the current sharing permissions."
+        )}
+        if payload.get("tool_calls"):
+            message["tool_calls"] = payload["tool_calls"]
+        return message
     if payload.get("role") == "assistant" and "early_probability_question" in payload:
         return {"role": "assistant", "content": "Workbench asked the user to clarify the data definitions locally."}
     return {key: value for key, value in payload.items() if key not in {"stop_reason", "command_id"}}
