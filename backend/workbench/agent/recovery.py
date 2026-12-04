@@ -57,7 +57,9 @@ def prepare_completion_recovery(core, payload, entry):
     action = ('Follow the exact next step below; inspect only if a required binding is absent. '
               if result.get('next_step') else
               'Call inspect_analysis_completion to obtain exact verified artifact bindings and repair_steps. ')
-    if result.get('recovery_scope') == 'focused_evidence':
+    if result.get('recovery_scope') == 'plan_steps':
+        scope = 'Check the missing approved steps and their existing receipts before proposing outstanding work. '
+    elif result.get('recovery_scope') == 'focused_evidence':
         scope = ('Obtain the missing evidence for this question through the authorized Workbench tools. '
                  'Use existing receipts when available. ')
     else:

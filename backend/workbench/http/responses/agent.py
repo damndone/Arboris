@@ -132,11 +132,18 @@ class PlanRequirementDefinition(TypedDict):
     allow_not_applicable: NotRequired[bool]
 
 
+class PlanCausalTarget(TypedDict):
+    estimand: Literal["ATT", "ATC", "ATE"]
+    outcome: str
+    treatment: str
+
+
 class PlanCompletionView(TypedDict, total=False):
     scope: str
     playbooks: list[str]
     source: dict[str, Any]
-    target: dict[str, Any]
+    target: PlanCausalTarget
+    targets: list[PlanCausalTarget]
     requirements: list[PlanRequirementDefinition]
 
 
@@ -158,6 +165,21 @@ class PlanRequirementVerification(TypedDict):
     verified_artifacts: list[PlanVerifiedArtifact]
 
 
+class MissingPlanStep(TypedDict):
+    step_id: str
+    title: str
+    operation_ids: list[str]
+    expected_outputs: list[str]
+    reason: str
+
+
+class VerifiedProposalOutput(TypedDict):
+    step_id: str
+    operation_id: str
+    operation_record_id: str
+    artifacts: list[PlanVerifiedArtifact]
+
+
 class PlanCriteriaVerification(TypedDict):
     plan_id: str
     plan_version: int
@@ -166,6 +188,8 @@ class PlanCriteriaVerification(TypedDict):
     requirements: list[PlanRequirementVerification]
     unbound_slots: list[PlanCriterionSlot]
     unchecked_requirements: NotRequired[list[str]]
+    missing_plan_steps: NotRequired[list[MissingPlanStep]]
+    verified_proposal_outputs: NotRequired[list[VerifiedProposalOutput]]
 
 
 class AgentPlanVerificationResponse(TypedDict):

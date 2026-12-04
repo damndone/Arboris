@@ -45,8 +45,9 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
                                       plan.completion_evidence if plan else None, _products=products,
                                       session_id=session_id)
     selected_primaries = []
+    target_source = (plan.task_requirements or {}).get('target_source') if plan else None
     result = evaluate(project_root, plan.completion if plan else None, evidence, suggest=suggest, options=True,
-                      _products=products, _selected_primaries=selected_primaries)
+                      _products=products, _selected_primaries=selected_primaries, target_source=target_source)
     focused = None
     bound_requirements = plan.task_requirements if plan is not None else requirements
     if ((plan is None or (plan.status == 'completed' and not plan.criteria
@@ -62,7 +63,7 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
         if probability_gap:
             result['status'] = 'partial'
             result['missing'].append('question:requested_probability_change')
-        result = enforce(result, plan.task_requirements)
+        result = enforce(result, plan.task_requirements, source=(plan.completion or {}).get('source'))
         if plan.completion and plan.completion.get('scope', 'analysis') == 'analysis' and plan.delivery_request_sha256:
             result['analysis_request_sha256'] = [plan.delivery_request_sha256]
     # An approved criterion can depend on the report itself. Check the analysis
@@ -78,9 +79,14 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
             answer_steps = []
     checked = verify(project_root, plan, products, evidence, answer_steps=answer_steps)
     result['criteria_verification'] = checked
+    missing_steps = checked.get('missing_plan_steps') or []
     if checked['status'] == 'partial':
         result['status'] = 'partial'
-        result['missing'] = list(dict.fromkeys([*result['missing'], 'plan:approved_criteria_unverified']))
+        codes = [f"plan:step:{step['step_id']}" for step in missing_steps]
+        if not missing_steps or checked.get('unbound_slots') or any(
+                requirement['status'] == 'unverified' for requirement in checked['requirements']):
+            codes.append('plan:approved_criteria_unverified')
+        result['missing'] = list(dict.fromkeys([*result['missing'], *codes]))
     elif checked['status'] == 'not_machine_checked':
         result['criteria_not_machine_checked'] = True
     result['verified_manifest_sha256'] = sha256_canonical({
@@ -184,7 +190,29 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
         result['next_step'] = (_NO_CONTRACT_STEP + ' For this focused question use scope: "question", '
             'playbooks: [], and bind the existing source-bound computed result. Do not add a full analysis, '
             'diagnostics or a report just to repair this binding.')
-    if checked['status'] == 'partial':
+    if missing_steps:
+        result.pop('compose_report', None)
+        reasons = {step['reason'] for step in missing_steps}
+        if plan.status == 'needs_approval':
+            result.pop('recovery_action', None)
+            result['next_step'] = 'The revised plan needs approval before completing its work.'
+        elif 'approved_plan_snapshot_unavailable' in reasons:
+            result.pop('recovery_action', None)
+            result['next_step'] = 'Restore the approved plan snapshot before verifying its steps.'
+        elif reasons == {'approved_output_definition_missing'}:
+            result.pop('recovery_action', None)
+            result['next_step'] = ('Obtain confirmation of the intended calculation. Add its typed operation specification '
+                                   'to the corresponding approved output slot and include any existing result reference '
+                                   'in the revised plan for approval.')
+        else:
+            operations = ', '.join(f"{step['step_id']} ({', '.join(step['operation_ids'])})"
+                                   for step in missing_steps if step['reason'] != 'approved_output_definition_missing')
+            result['next_step'] = (f'For {operations}, reuse receipts matching the approved specification and source. '
+                                   'If the matching result is missing, propose the approved calculation under '
+                                   'the current permissions. Preserve completed work.')
+            result.update(recovery_action='inspect_and_repair', recovery_scope='plan_steps',
+                          recovery_question_sha256=sha256_canonical(plan.question))
+    elif checked['status'] == 'partial':
         criteria_guidance = ('A plan marked needs_approval still requires approval; otherwise an executed result '
             'contradicts an approved definition (see criteria_verification): revise the plan visibly rather than refit.')
         result['next_step'] = ((result['next_step'] + ' ') if result.get('next_step') else '') + criteria_guidance

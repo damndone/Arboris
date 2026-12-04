@@ -10,7 +10,7 @@ import re
 
 from ..canonical import sha256_canonical
 from .completion_probability import requested_change, valid_changes
-from .completion_targets import requested_outcomes, requested_targets, requested_targets_unbound
+from .completion_targets import contract_targets, requested_outcomes, requested_targets, requested_targets_unbound
 from .session import EntryRef
 
 VERSION = 'agent.task-requirements/v1'
@@ -37,7 +37,7 @@ def probability_change(text):
 
 def _empty():
     return {'version': VERSION, 'status': 'unverified', 'scope': 'question',
-            'estimands': [], 'target_bindings': [], 'probability_changes': [], 'sources': [], 'cursor': None,
+            'estimands': [], 'target_bindings': [], 'target_revision_format': 1, 'probability_changes': [], 'sources': [], 'cursor': None,
             'request_chain_sha256': None, 'latest_request': None}
 
 
@@ -65,7 +65,7 @@ def _valid(value):
 def signature(value):
     """Cursor-only advances do not create another persisted plan snapshot."""
     return sha256_canonical({k: v for k, v in (value or {}).items()
-                             if k != 'cursor' and (k not in {'target_bindings', 'probability_changes'} or v)})
+                             if k not in {'cursor', 'target_revision_format'} and (k not in {'target_bindings', 'probability_changes'} or v)})
 
 
 def _leaf(repository, session_id):
@@ -80,11 +80,43 @@ class RequirementBinder:
         self.repository = repository
         self.cache = {}
 
+    def _restore_target_edit(self, session_id, value):
+        from .plans import Plan, PlanStore
+
+        history = PlanStore(self.repository.root).history(session_id)
+        committed = {(plan.plan_id, plan.version): (previous, plan)
+                     for previous, plan in zip(history, history[1:])
+                     if plan.version != previous.version and plan.plan_id == history[-1].plan_id}
+        for entry in reversed(self.repository.get_branch(session_id, payload_entry_types=frozenset({'plan_edit_intent'}))):
+            if entry.entry_type != 'plan_edit_intent' or (entry.idempotency or {}).get('stage') != 'plan_edit_intent':
+                continue
+            snapshot = entry.payload['snapshot']
+            changes = entry.payload['changes']
+            versions = committed.get((snapshot['plan_id'], snapshot['version']))
+            if versions is None or versions[1] != Plan.from_dict(snapshot):
+                continue
+            saved = snapshot.get('task_requirements')
+            if not _valid(saved):
+                continue
+            origin = saved.get('latest_request') or {}
+            new_question = (origin.get('kind') == 'human_plan_edit' and origin.get('plan_version') == snapshot['version']
+                            and origin.get('sha256') == sha256_canonical(changes))
+            if edits_targets(versions[0].completion, changes):
+                migrated = _apply_target_edit(deepcopy(saved), completion=changes['completion'],
+                                              plan_id=snapshot['plan_id'], version=snapshot['version'], changes=changes)
+                migrated['cursor'] = {'session_id': entry.session_id, 'entry_id': entry.entry_id}
+                return migrated
+            if new_question:
+                break
+        return {**value, 'target_revision_format': 1}
+
     def bind(self, session_id, previous):
         value = deepcopy(previous) if _valid(previous) else _empty()
         cached = self.cache.get(session_id)
         if cached and signature(cached) == signature(value):
             value = deepcopy(cached)
+        if 'target_revision_format' not in value:
+            value = self._restore_target_edit(session_id, value)
         if 'target_bindings' not in value:
             # Old user-only snapshots did not track when outcomes changed.
             # Replay those causal requests once; keep human revisions authoritative.
@@ -159,19 +191,52 @@ def human_revision(repository, session_id, question, *, plan_id, version, change
     return {'version': VERSION, 'status': 'verified',
             'scope': 'analysis' if FULL_ANALYSIS.search(question) else 'question',
             'estimands': sorted(requested_targets(question)),
-            'target_bindings': requested_outcomes(question),
+            'target_bindings': requested_outcomes(question), 'target_revision_format': 1,
             'probability_changes': [change] if change else [],
             'sources': [source], 'latest_request': source, 'request_chain_sha256': sha256_canonical(source),
             'cursor': _leaf(repository, session_id)}
 
 
-def enforce(result, requirements):
+def edits_targets(previous, changes):
+    completion = changes.get('completion')
+    if completion is None:
+        return False
+    before, after = contract_targets(previous), contract_targets(completion)
+    return bool((before or after) and (before != after or set(changes) == {'completion'}
+                or (previous or {}).get('source') != completion['source']))
+
+
+def human_target_revision(repository, session_id, previous, *, completion, plan_id, version, changes):
+    """A human changes the causal target while unrelated requirements keep their provenance."""
+    value = RequirementBinder(repository).bind(session_id, previous)
+    return _apply_target_edit(value, completion=completion, plan_id=plan_id, version=version, changes=changes)
+
+
+def _apply_target_edit(value, *, completion, plan_id, version, changes):
+    targets = contract_targets(completion)
+    source = {'kind': 'human_plan_edit', 'plan_id': plan_id, 'plan_version': version,
+              'sha256': sha256_canonical(changes)}
+    if source != value['latest_request']:
+        value['request_chain_sha256'] = sha256_canonical([value['request_chain_sha256'], source])
+        value['sources'] = [*value['sources'][:7], source]
+    value.update(status='verified', estimands=sorted({item['estimand'] for item in targets}),
+                 target_bindings=targets, latest_request=source, target_revision_format=1)
+    if targets:
+        value['target_source'] = dict(completion['source'])
+    else:
+        value.pop('target_source', None)
+    return value
+
+
+def enforce(result, requirements, *, source=None):
     missing = list(result['missing'])
     if not _valid(requirements) or requirements['status'] != 'verified':
         missing.append('task_requirements:unverified')
     else:
         if requirements['scope'] == 'analysis' and result.get('scope') == 'question':
             missing.append('task_scope:full_analysis_required')
+        if requirements.get('target_source') is not None and source != requirements['target_source']:
+            missing.append('target:requested_source_unbound')
         if requested_targets_unbound(result, set(requirements['estimands']), requirements.get('target_bindings', [])):
             missing.append('target:requested_estimand_unbound')
     return {**result, 'status': 'partial' if missing else result['status'],
