@@ -90,9 +90,12 @@ class Cache:
         return self.data[k]
 
     def save(self) -> None:
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.data))
-        os.replace(tmp, self.path)
+        tmp = self.path.with_name(f"{self.path.stem}.{os.getpid()}.{time.monotonic_ns()}.tmp")
+        try:
+            tmp.write_text(json.dumps(self.data))
+            os.replace(tmp, self.path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def sha_file(p: Path) -> str:

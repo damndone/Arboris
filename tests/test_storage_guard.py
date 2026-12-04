@@ -189,3 +189,16 @@ def test_main_round_commands_refuse_to_start_without_estimate(tmp_path, script, 
     assert result.returncode == 2, result.stderr
     assert "starting a round requires a positive --estimate-gb" in result.stderr
     assert not (tmp_path / "out").exists()
+
+
+def test_concurrent_guards_save_the_cache_without_colliding(tmp_path):
+    """Parallel evaluation lanes each start a guard; one guard's rename must not take another's temp file."""
+    from concurrent.futures import ThreadPoolExecutor
+    path = tmp_path / ".storage-guard-cache.json"
+    caches = [guard.Cache(path) for _ in range(8)]
+    for index, cache in enumerate(caches):
+        cache.data = {"lane": index}
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda cache: [cache.save() for _ in range(50)], caches))
+    assert json.loads(path.read_text())["lane"] in range(8)
+    assert sorted(p.name for p in tmp_path.iterdir()) == [path.name]
