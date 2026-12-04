@@ -353,6 +353,8 @@ def check(reply: str, messages: Sequence[Mapping[str, Any]]) -> tuple[Finding, .
     tokens = list(_REPLY_NUMBER.finditer(reply or ""))
     if not tokens:
         return iv_findings
+    from .numeric_grounding_contrasts import contrast_checks
+    contrast_numbers, contrast_findings = contrast_checks(reply, messages)
     evidence = evidence_from_messages(messages)
     probability = _probability_claim(reply, messages)
     findings: list[Finding] = []
@@ -371,7 +373,7 @@ def check(reply: str, messages: Sequence[Mapping[str, Any]]) -> tuple[Finding, .
                     expected = f"{estimate_pp:+.{max(0, -value.as_tuple().exponent)}f} pp"
                     findings.append(Finding(phrase[0].lstrip("，,。. !?;；：:\n") + text, (expected,)))
                 continue
-        if text in seen:
+        if text in seen or match.start() in contrast_numbers:
             continue
         scientific = bool(match.group("superscript") or match.group("exponent") or "e" in match.group("mantissa").lower())
         integer = not scientific and "." not in text
@@ -389,7 +391,7 @@ def check(reply: str, messages: Sequence[Mapping[str, Any]]) -> tuple[Finding, .
             continue
         seen.add(text)
         findings.append(Finding(text, evidence.closest(-value if opposite else value)))
-    return tuple(findings) + iv_findings + group_comparison_findings(reply, messages)
+    return tuple(findings) + iv_findings + contrast_findings + group_comparison_findings(reply, messages)
 
 
 # --- group comparisons -------------------------------------------------------

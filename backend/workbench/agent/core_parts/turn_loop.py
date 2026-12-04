@@ -439,6 +439,14 @@ class TurnLoopMixin:
         if finish_reason == "stop" and not tool_calls and content.strip():
             evidence = correction_evidence(context.messages, project=self.repository.root.parent,
                                            config=getattr(self.adapter, "config", None), can_read=can_read_prefetch)
+            from ..numeric_grounding_contrasts import reconcile_contrast_claims
+            revised = reconcile_contrast_claims(content, evidence, detect_language(getattr(self, "_user_text", None)))
+            if revised != content:
+                self.repository.append_once(self.session_id, "custom_message", {
+                    "message_type": "withdrawn_contrast_claim", "audience": "audit", "content": model_text,
+                    "command_id": command_id,
+                }, key=command_id, stage=f"contrast_claim:{self._steps_used}")
+                content = revised
         if (finish_reason == "stop" and not tool_calls and content.strip() and self._has_step_left()
                 and self._method_repairs_used(command_id) < method_check.MAX_REPAIRS):
             unserved = method_check.finding(content, evidence)
