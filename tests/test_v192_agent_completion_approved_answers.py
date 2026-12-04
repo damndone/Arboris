@@ -1,6 +1,8 @@
 """Exercise publication through the same Agent path that formerly only reported saved work."""
 import asyncio
 
+import pytest
+
 from tests.test_agent_plan_preflight import SESSION
 from tests.test_read_only_analysis import _explore, _t_test
 from tests.test_v192_agent_completion_plan_obligations import execute, research
@@ -8,22 +10,27 @@ from workbench.agent.model import ModelStreamEvent
 
 
 class SavedReceipt:
+    text = "The group comparison and the regional counts are saved."
+
     async def stream(self, request):
-        yield ModelStreamEvent.text_delta(request.request_id, "The group comparison and the regional counts are saved.")
+        yield ModelStreamEvent.text_delta(request.request_id, self.text)
         yield ModelStreamEvent.done(request.request_id)
 
 
-def test_approved_counts_and_comparison_reach_the_answer_only_for_the_current_question(research):
+@pytest.mark.parametrize("draft", [SavedReceipt.text, "共 60 行，结果已保存。"])
+def test_approved_counts_and_comparison_reach_the_answer_only_for_the_current_question(research, draft):
     runtime, _ = research
     execute(runtime, _explore("counts", "region"))
     execute(runtime, _t_test("group_test"))
     _, agent = runtime.orchestrator._chain("chain-a")
     agent.adapter = SavedReceipt()
+    agent.adapter.text = draft
     question = runtime.orchestrator.plan_store.current(SESSION).question
     answer = asyncio.run(agent.prompt(question))
     for value in ("south", "23", "west", "21", "north", "16", "b − a", "2.676", "1.22e-6", "2.43e-6"):
         assert value in answer
     assert "样本数" in answer and answer.startswith("按 region")
+    assert answer.count(draft) == 1
     later = asyncio.run(agent.prompt("请说明电子表格应当如何命名。"))
     assert "south" not in later and "2.676" not in later
 

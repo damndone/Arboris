@@ -41,9 +41,9 @@ class FinishMixin:
         if (check.get("status") == "requirements_met" and not check.get("missing")
                 and (answer := check.get("approved_result_answer")) and payload.get("stop_reason") == "stop" and not any(
                 payload.get(key) for key in ("error", "tool_calls", "numeric_check", "method_check"))):
-            draft = payload["content"].strip()
-            if not any(character.isdigit() for character in draft):
-                payload["content"] = "\n\n".join(part for part in (answer, draft) if part)
+            generated = set(answer.split("\n\n"))
+            narrative = [part for part in payload["content"].strip().split("\n\n") if part and part not in generated]
+            payload["content"] = "\n\n".join([answer, *narrative])
         current = applies_to_request(check, question)
         if current and payload.get("stop_reason") == "stop" and check.get("method_choices"):
             from ...analysis_ledger import record_method_choice_once
