@@ -272,6 +272,8 @@ def _numeric_columns(frame: pd.DataFrame, selected: tuple[str, ...]) -> list[str
 
 
 def _apply_filters(frame: pd.DataFrame, filters: tuple[FilterSpec, ...]) -> pd.DataFrame:
+    if not filters:
+        return frame
     mask = pd.Series(True, index=frame.index)
     for item in filters:
         column = _require_column(frame, item.column)
