@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Iterable
 from ..lineage.run_inputs import read_run_inputs
 from ..api_errors import WorkbenchAPIError
-from .chains import ChainStore
+from .chains import ChainHeadConflict, ChainStore
 from . import operation_requests
 from .operation_requests import OperationRequest, OperationReceipt
 from .operations import OperationRecord
@@ -26,17 +26,17 @@ def _letters(text: str) -> str:
 class OrchestrationProposals:
     def _operation_chain(self, session_id: str, target: dict[str, Any]) -> str:
         """Bind Main operations to a project-owned source without changing its role."""
-        import hashlib
-        from .chains import ensure_chain_root
+        from .chains import ensure_chain_root, main_source_chain_id
 
         metadata = self.repository.get_metadata(session_id)
         if metadata["role"] == "chain":
             return str(metadata["chain_id"])
         source_run_id = str(target["run_id"])
-        identity = hashlib.sha256(f"{session_id}:{source_run_id}".encode()).hexdigest()[:24]
-        chain_id = f"main_source_{identity}"
-        ensure_chain_root(self.repository.root, runs_root=self.data_operation_project_root / "runs",
+        chain_id = main_source_chain_id(session_id, source_run_id)
+        record = ensure_chain_root(self.repository.root, runs_root=self.data_operation_project_root / "runs",
             chain_id=chain_id, active_head_run_id=source_run_id, agent_session_id=session_id)
+        if record.get("agent_session_id") != session_id:
+            raise ChainHeadConflict("The operation source belongs to a different session.")
         return chain_id
 
     def _resolve_chain_head(

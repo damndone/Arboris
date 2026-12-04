@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import RLock
@@ -22,6 +23,29 @@ class ChainHeadConflict(ValueError):
 
 class ChainHeadUnavailable(ValueError):
     """A managed chain does not currently have a usable active head."""
+
+
+def main_source_chain_id(session_id: str, source_run_id: str) -> str:
+    identity = hashlib.sha256(f"{session_id}:{source_run_id}".encode()).hexdigest()[:24]
+    return f"main_source_{identity}"
+
+
+def operation_source_head(repository, session_id: str, source_run_id: str) -> str:
+    """Read the head that ordinary operation admission will validate or create for this source."""
+    metadata = repository.get_metadata(session_id)
+    store = ChainStore(repository.root, create=False)
+    if metadata["role"] == "chain":
+        return store.resolve_active_head(str(metadata["chain_id"]))
+    if metadata["role"] != "main":
+        raise ChainHeadUnavailable("A research operation needs a project Main or chain session.")
+    chain_id = main_source_chain_id(session_id, source_run_id)
+    try:
+        record = store.get(chain_id)
+    except KeyError:
+        return source_run_id
+    if record.get("agent_session_id") != session_id:
+        raise ChainHeadConflict("The operation source belongs to a different session.")
+    return store.resolve_active_head(chain_id, requested_active_head_run_id=source_run_id)
 
 
 def ensure_chain_root(

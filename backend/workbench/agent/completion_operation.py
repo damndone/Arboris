@@ -4,7 +4,7 @@ from ..canonical import sha256_canonical
 from ..graph_model import NodeKind
 from ..graph_store import GraphStore
 from ..lineage.node_write_validation import build_rerun_operation_context
-from .chains import ChainStore
+from .chains import operation_source_head
 from .completion import enforce_request_scope, partial_notice
 from .completion_report import _call, _pending_card, _reason, finish_pending_card
 from .completion_status import decide
@@ -108,8 +108,7 @@ def _request(core, check, gaps):
                     return step.step_id, None, resolve_proposal(core.repository, core.session_id, ref).to_dict()
                 if status in {"rejected", "cancelled", "stale"}:
                     return None
-            chain_id = core.repository.get_metadata(core.session_id)["chain_id"]
-            head = ChainStore(core.repository.root, create=False).resolve_active_head(chain_id)
+            head = operation_source_head(core.repository, core.session_id, source["run_id"])
             snapshot = build_rerun_operation_context(root / "runs", request_id="completion-operation",
                 owner_run_id=source["run_id"], op_node_id=target["node_ref"], active_head_run_id=head)
             return step.step_id, {"operation_id": "operation.multi_step",
