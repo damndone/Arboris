@@ -759,7 +759,7 @@ def verify(project_root, plan, products, selected_evidence=None, *, answer_steps
                 if len(published) == 1:
                     from .completion_saved_report import selected_report_covers_evidence
                     if not selected_report_covers_evidence(project_root, approval['session_id'], plan, products,
-                            published[0]['artifacts'][0], spec['result_refs'], selected_evidence):
+                            published[0]['artifacts'][0], spec.get('result_refs', []), selected_evidence):
                         raise ValueError('registered_report_or_result_sources_unverified')
                 row['verified_artifacts'] = (published[0]['artifacts'] if len(published) == 1 else
                     _report_output(products, record, state, proof['artifacts'], source, selected_evidence))

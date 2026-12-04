@@ -334,6 +334,10 @@ class FinishMixin:
                             from ..plan_followup import review_summary
                             plan_summary = review_summary(result.output["follow_up"], result.output["plan"],
                                                           detect_language(self._user_text))
+                        if result.tool_id == "update_plan" and result.output.get("uncovered_requested_outputs"):
+                            from ..requested_fit_outputs import review_gaps
+                            warning = review_gaps(result.output["uncovered_requested_outputs"], detect_language(self._user_text))
+                            plan_summary = (plan_summary + "\n" if plan_summary else "") + warning
                         proposal = result.output.get("proposal")
                         if isinstance(proposal, Mapping):
                             self._ready_proposal = proposal

@@ -78,6 +78,19 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
             answer_steps = []
     checked = verify(project_root, plan, products, evidence, answer_steps=answer_steps)
     result['criteria_verification'] = checked
+    wanted = (plan.task_requirements or {}).get('fit_outputs') if plan else None
+    if (plan and plan.approved_version and plan.delivery_request_sha256 and (plan.task_requirements or {}).get('latest_request')
+            and plan.task_requirements['latest_request'].get('sha256') != plan.delivery_request_sha256):
+        from .plan_criteria import _approval_basis
+        approval, _ = _approval_basis(project_root, plan)
+        if approval and approval.get('session_id') == session_id:
+            wanted = (approval['plan_snapshot'].get('task_requirements') or {}).get('fit_outputs', wanted)
+    if plan and wanted:
+        from .requested_fit_outputs import observed_gaps
+        gaps = observed_gaps(plan, checked, products, wanted)
+        if gaps:
+            result['status'] = 'partial'
+            result['missing'].extend('requested_fit:' + gap for gap in gaps)
     if checked['status'] == 'partial':
         result['status'] = 'partial'
         result['missing'] = list(dict.fromkeys([*result['missing'], 'plan:approved_criteria_unverified']))
@@ -222,6 +235,18 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
                     result["next_step"] = ("Disclose that the selected primary fit has no verified pre-fit justification "
                                            "for departing from the delivered design advice. A later explanation cannot "
                                            "establish a prior reason. Do not refit simply to create that record.")
+    fit_gaps = [code for code in result["missing"] if code.startswith("requested_fit:")]
+    if (fit_gaps and session_id and plan and plan.status in {"approved", "completed"}
+            and result.get("recovery_action") is None):
+        origin = _latest_user_request(project_root, session_id, plan.task_requirements)
+        if origin and origin[0]["sha256"] == plan.delivery_request_sha256:
+            result.update(recovery_action="inspect_and_repair", recovery_scope="focused_evidence",
+                          recovery_question_sha256=plan.delivery_request_sha256,
+                          next_step="Use update_plan to propose the missing requested outputs under fresh approval. "
+                          "Keep the original question, criteria, typed requirements, source and completed steps. "
+                          "Add the new step with explicit input and output bindings. Reuse the registered fit. "
+                          "For a robustness comparison, choose a scientifically justified alternative or ask for the "
+                          "missing method choice. For a report, select the approved producing steps or exact results.")
     if (result.get('probability_change_clarification') and session_id
             and result['missing'] == ['question:requested_probability_change']):
         from .completion_dictionary import apply_dictionary
@@ -229,7 +254,10 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
         apply_dictionary(result, plan, products, evidence, latest)
     if session_id and plan and result.get('scope') == 'question' and checked.get('verified_proposal_outputs'):
         from .completion_saved_report import covers_saved_comparison, selected_question_report
-        if report := selected_question_report(project_root, session_id, plan, products, checked):
+        report = selected_question_report(project_root, session_id, plan, products, checked)
+        if report and 'estimates' not in report:
+            result['saved_question_report'] = report
+        elif report:
             result['selected_question_report'] = report
             if result['missing'] == ['target:computed_estimand_not_bound'] and covers_saved_comparison(plan, report, checked):
                 from .completion import partial_notice

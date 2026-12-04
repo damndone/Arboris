@@ -797,8 +797,11 @@ class OrchestrationTools:
             if self.execution_mode == "ask" and plan.status in {"draft", "needs_approval"}:
                 from .completion_probability import draft_method_guidance
                 method_guidance = draft_method_guidance(plan, known_operations)
+            from .requested_fit_outputs import planned_gaps
+            fit_gaps = planned_gaps(plan.completion, (plan.task_requirements or {}).get("fit_outputs"))
             return {
                 "saved": True,
+                **({"uncovered_requested_outputs": fit_gaps} if fit_gaps else {}),
                 **({"method_guidance": method_guidance} if method_guidance else {}),
                 **({"recovery": recovery} if recovery else {}),
                 **({"preflight": preflight} if preflight is not None else {}),

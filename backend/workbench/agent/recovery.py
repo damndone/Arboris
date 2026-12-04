@@ -45,6 +45,11 @@ def prepare_completion_recovery(core, payload, entry):
             or not core._has_step_left()):
         return False
     source = result.get('recovery_question_sha256')
+    if any(code.startswith("requested_fit:") for code in result.get("missing", [])):
+        from .task_requirements import CONTINUATION
+        question = getattr(core, "_user_text", "") or ""
+        if not source or sha256_canonical(question) != source and not CONTINUATION.fullmatch(question.strip()):
+            return False
     if not same_analysis_request(getattr(core, '_user_text', None), (source,) if source else ()):
         return False
     previous = [e for e in core.repository.get_branch(core.session_id)

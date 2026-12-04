@@ -82,11 +82,15 @@ def verify_steps(project_root, plan, products, records, *, answer_steps=None, re
                                or definition["operation"]["spec"] != item["spec"]):
                 mismatched.add(step.step_id)
                 continue
-            if (op == "report.compose" and definition and item["spec"].get("result_refs")
-                    and criteria_event == approval["event_id"]):
-                from .completion_saved_report import selected_report_output
+            if (op == "report.compose" and definition and criteria_event == approval["event_id"]
+                    and (not all_proofs_for or producer in all_proofs_for)
+                    and (item["spec"].get("result_refs") or item["spec"].get("required_steps"))):
+                from .completion_saved_report import required_report_output, selected_report_output
                 try:
-                    html = selected_report_output(products, record, state, source, item["spec"]["result_refs"])
+                    if refs := item["spec"].get("result_refs"):
+                        html = selected_report_output(products, record, state, source, refs)
+                    else:
+                        html, _ = required_report_output(project_root, approval["session_id"], products, record, item, state, source)
                     results = [{k: html[k] for k in ("run_id", "artifact_id")}]
                     verified_outputs.append({"step_id": producer, "operation_id": op, "artifacts": [html],
                                              "operation_record_id": record.record_id})

@@ -12,6 +12,32 @@ from .question_plan_obligations import verify_steps
 from .task_requirements import RequirementBinder, _empty
 
 
+def _same_request_extension(root, session_id, parent, arguments, proposed, requirements):
+    from .delivery import delivery_check
+    from .requested_fit_outputs import planned_gaps
+
+    if (parent.question != arguments["question"] or not requirements.get("fit_outputs")
+            or proposed.get("scope") != "question" or proposed.get("scope") != parent.completion.get("scope")
+            or {k: v for k, v in proposed.items() if k != "requirements"} !=
+               {k: v for k, v in parent.completion.items() if k != "requirements"}
+            or not all(d in proposed.get("requirements", []) for d in parent.completion.get("requirements", []))
+            or list(arguments["criteria"])[:len(parent.criteria)] != list(parent.criteria)):
+        return False
+    steps = {s["step_id"]: s for s in arguments["steps"]}
+    for old in parent.steps:
+        new = steps.get(old.step_id) or {}
+        if (new.get("title") != old.title or tuple(new.get("operation_ids", ())) != old.operation_ids
+                or tuple(new.get("depends_on", ())) != old.depends_on
+                or tuple(new.get("expected_outputs", ())) != old.expected_outputs):
+            return False
+    old_gaps = set(planned_gaps(parent.completion, requirements["fit_outputs"]))
+    improved = old_gaps - set(planned_gaps(proposed, requirements["fit_outputs"]))
+    if not improved:
+        return False
+    check = delivery_check(root, parent, session_id=session_id)
+    return any("requested_fit:" + gap in check["missing"] for gap in improved)
+
+
 def followup_request(repository, session_id, previous, arguments, completion, requirements):
     if (not previous or previous.status != "completed" or not previous.approved_version or not completion
             or not arguments.get("question") or not arguments.get("steps") or "criteria" not in arguments
@@ -23,6 +49,11 @@ def followup_request(repository, session_id, previous, arguments, completion, re
     origin, entry, _ = request
     if (origin["sha256"] == previous.delivery_request_sha256 or entry.payload["content"] == previous.question
             or datetime.fromisoformat(entry.created_at) <= datetime.fromisoformat(previous.updated_at)):
+        if (origin["sha256"] == previous.delivery_request_sha256
+                and _same_request_extension(repository.root.parent, session_id, previous, arguments, completion, requirements)):
+            bound = {**requirements, "follow_up_to": {"plan_id": previous.plan_id, "version": previous.version,
+                     "session_id": session_id, "request_entry_id": origin["entry_id"]}}
+            return entry.payload["content"], bound
         if arguments["question"] != previous.question:
             raise PlanError("A follow-up needs a new user request after the completed plan.")
         return None

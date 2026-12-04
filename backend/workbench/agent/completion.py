@@ -927,6 +927,17 @@ def partial_notice(result, language):
     completion tool and the recovery message; ids reach the reader as message sources.
     """
     zh = language == 'zh'
+    if any(code.startswith("requested_fit:") for code in result["missing"]):
+        labels = {"interval": ("the requested confidence interval", "所要求的置信区间"),
+                  "diagnostics": ("diagnostics tied to the fitted model", "与拟合模型绑定的诊断"),
+                  "robustness": ("a verified robustness comparison", "已核验的稳健性比较"),
+                  "report": ("the requested written report", "所要求的书面报告")}
+        gaps = [labels[code.split(":", 1)[1].partition("@")[0]][int(zh)]
+                + (" (" + code.partition("@")[2] + "%)" if "@" in code else "")
+                for code in result["missing"] if code.startswith("requested_fit:")]
+        rest = [code for code in result["missing"] if not code.startswith("requested_fit:")]
+        notice = ("仍需核验：" if zh else "Still needed: ") + ", ".join(gaps) + ("。" if zh else ".")
+        return notice + ("\n" + partial_notice({**result, "missing": rest}, language) if rest else "")
     if delivery := result.get('selected_question_report'):
         lines = ['已生成所选结果的报告。' if zh else 'The report from the selected results is ready.']
         lines.extend(f"{row['method']} · {row['estimand']} = {row['estimate']:.6g}" for row in delivery["estimates"])

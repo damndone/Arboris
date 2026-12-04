@@ -65,7 +65,7 @@ def _valid(value):
 def signature(value):
     """Cursor-only advances do not create another persisted plan snapshot."""
     return sha256_canonical({k: v for k, v in (value or {}).items()
-                             if k != 'cursor' and (k not in {'target_bindings', 'probability_changes'} or v)})
+                             if k != 'cursor' and (k not in {'target_bindings', 'probability_changes', 'fit_outputs'} or v)})
 
 
 def _leaf(repository, session_id):
@@ -100,6 +100,11 @@ class RequirementBinder:
                 value = _empty()
             else:
                 value.setdefault('probability_changes', [])
+        from .requested_fit_outputs import requested_fit_outputs
+        if 'fit_outputs' not in value:
+            from .delivery import verified_user_request
+            origin = verified_user_request(self.repository, session_id, value.get('latest_request') or {})
+            value['fit_outputs'] = requested_fit_outputs(origin[1].payload['content']) if origin else []
         head = _leaf(self.repository, session_id)
         current, pending, visited = head, [], set()
         stop = value.get('cursor')
@@ -114,6 +119,7 @@ class RequirementBinder:
         if stop is not None and current != stop:
             # A rewind must never reuse constraints from another branch.
             value = _empty()
+        value.setdefault('fit_outputs', [])
         for entry in reversed(pending):
             if entry.entry_type != 'message' or entry.payload.get('role') != 'user':
                 continue
@@ -130,6 +136,7 @@ class RequirementBinder:
             change = probability_change(text)
             if change and change not in changes:
                 changes.append(change)
+            outputs = requested_fit_outputs(text, value['fit_outputs'])
             provenance = {'kind': 'user_message', 'session_id': entry.session_id,
                 'entry_id': entry.entry_id, 'sha256': sha256_canonical(text)}
             # A changed question can keep the same scope/estimand vocabulary.
@@ -138,10 +145,10 @@ class RequirementBinder:
             value['latest_request'] = provenance
             if (value['status'] == 'verified' and scope == value['scope']
                     and estimands == value['estimands'] and bindings == value['target_bindings']
-                    and changes == value['probability_changes']):
+                    and changes == value['probability_changes'] and outputs == value['fit_outputs']):
                 continue
             value.update(status='verified', scope=scope, estimands=estimands, target_bindings=bindings,
-                         probability_changes=changes)
+                         probability_changes=changes, fit_outputs=outputs)
             if len(value['sources']) == 8:
                 value['sources'][-1] = provenance
             else:
@@ -155,12 +162,13 @@ def human_revision(repository, session_id, question, *, plan_id, version, change
     """Called exclusively by the human plan-control route, never update_plan."""
     source = {'kind': 'human_plan_edit', 'plan_id': plan_id, 'plan_version': version,
               'sha256': sha256_canonical(changes)}
+    from .requested_fit_outputs import requested_fit_outputs
     change = probability_change(question)
     return {'version': VERSION, 'status': 'verified',
             'scope': 'analysis' if FULL_ANALYSIS.search(question) else 'question',
             'estimands': sorted(requested_targets(question)),
             'target_bindings': requested_outcomes(question),
-            'probability_changes': [change] if change else [],
+            'probability_changes': [change] if change else [], 'fit_outputs': requested_fit_outputs(question),
             'sources': [source], 'latest_request': source, 'request_chain_sha256': sha256_canonical(source),
             'cursor': _leaf(repository, session_id)}
 

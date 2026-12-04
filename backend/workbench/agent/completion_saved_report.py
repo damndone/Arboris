@@ -94,7 +94,7 @@ def selected_question_report(root, session_id, plan, products, checked):
     if not current or (current.plan_id, current.version) != (plan.plan_id, plan.version):
         return None
     definitions = [d for d in plan.completion.get("requirements", []) if d["operation"]["operation_id"] == "report.compose"
-                   and d["operation"]["spec"].get("result_refs")]
+                   and (d["operation"]["spec"].get("result_refs") or d["operation"]["spec"].get("required_steps"))]
     if len(definitions) != 1:
         return None
     definition, = definitions
@@ -106,7 +106,9 @@ def selected_question_report(root, session_id, plan, products, checked):
     if len(rows) != 1 or len(rows[0]["verified_artifacts"]) != 1 or not latest or latest[0]["sha256"] != plan.delivery_request_sha256:
         return None
     estimates = []
-    selected = definition["operation"]["spec"]["result_refs"]
+    selected = definition["operation"]["spec"].get("result_refs", [])
+    if not selected:
+        return {"report": rows[0]["verified_artifacts"][0], "question_sha256": latest[0]["sha256"]}
     for option in effect_fit_candidates(root, session_id, plan, products):
         diagnostic = option.get("diagnostic") or {}
         if any(ref.get("role") == "diagnostic" and all(diagnostic.get(k) == ref.get(k) for k in ("run_id", "artifact_id"))
@@ -139,11 +141,34 @@ def covers_saved_comparison(plan, report, checked):
             and all(v["target"] in targets for v in report["estimates"]))
 
 
+def required_report_output(root, session_id, products, record, operation, state, source):
+    from .approved_report_sources import resolve_approved_report_sources
+    from .plan_criteria import _report_output
+
+    sources = resolve_approved_report_sources(root, session_id=session_id, target=record.target,
+                                              report_step=operation, _products=products)
+    if not sources:
+        raise ValueError("approved_report_dependencies_unverified")
+    expected = [(s["step_id"], s["operation_record_id"], a["run_id"], a["artifact_id"], a["sha256"])
+                for s in sources for a in s["artifacts"]]
+    refs = [{"run_id": record.target["run_id"], "artifact_id": name} for name in state["artifact_ids"]]
+    html, = [r for r in refs if (v := products.load(r)) and v.artifact_type == "report" and v.suffix == ".html"]
+    collection, = [v for r in refs if (v := products.load(r)) and v.artifact_type == "report_collection"
+                   and r["artifact_id"] in products.load(html).inputs]
+    if (collection.payload["workflow_id"] != record.execution["workflow_id"]
+            or collection.payload["workflow_plan_fingerprint"] != record.execution["workflow_plan_fingerprint"]
+            or expected != [(p["step_id"], p["operation_record_id"], p["run_id"], p["artifact_id"], p["sha256"])
+                            for p in collection.payload["result_sources"]]):
+        raise ValueError("approved_report_dependencies_unverified")
+    report, = _report_output(products, record, state, [html], source,
+                             {"results": [a for s in sources for a in s["artifacts"]]})
+    return report, len(sources)
+
+
 def interim_report(root, session_id, plan, products):
     """Expose the original HTML only when its registered collection pins every approved producer."""
     from .plans import PlanStore
-    from .approved_report_sources import resolve_approved_report_sources
-    from .plan_criteria import _approval_basis, _report_output
+    from .plan_criteria import _approval_basis
 
     reports = [s for s in plan.steps if "report.compose" in s.operation_ids]
     if len(reports) != 1 or reports[0].status != "done" or not reports[0].proposal_ref:
@@ -169,24 +194,10 @@ def interim_report(root, session_id, plan, products):
             return None
         original, = [r["operation"] for r in plan.completion["requirements"] if r["operation"]["step_id"] == step.step_id]
         operation, state = _upstream(record, step.step_id, {step.step_id: original})
-        sources = resolve_approved_report_sources(root, session_id=session_id, target=record.target,
-                                                  report_step=operation, _products=products)
-        if not sources or "html" not in original["spec"].get("formats", []):
+        if "html" not in original["spec"].get("formats", []):
             return None
-        expected = [(s["step_id"], s["operation_record_id"], a["run_id"], a["artifact_id"], a["sha256"])
-                    for s in sources for a in s["artifacts"]]
-        refs = [{"run_id": record.target["run_id"], "artifact_id": name} for name in state["artifact_ids"]]
-        html, = [r for r in refs if (v := products.load(r)) and v.artifact_type == "report" and v.suffix == ".html"]
-        collection, = [v for r in refs if (v := products.load(r)) and v.artifact_type == "report_collection"
-                       and r["artifact_id"] in products.load(html).inputs]
-        if (collection.payload["workflow_id"] != record.execution["workflow_id"]
-                or collection.payload["workflow_plan_fingerprint"] != record.execution["workflow_plan_fingerprint"]
-                or expected != [(p["step_id"], p["operation_record_id"], p["run_id"], p["artifact_id"], p["sha256"])
-                                for p in collection.payload["result_sources"]]):
-            return None
-        report, = _report_output(products, record, state, [html], plan.completion["source"],
-                                 {"results": [a for s in sources for a in s["artifacts"]]})
-        return {"report": report, "question_sha256": plan.delivery_request_sha256, "source_steps": len(sources)}
+        report, count = required_report_output(root, session_id, products, record, operation, state, plan.completion["source"])
+        return {"report": report, "question_sha256": plan.delivery_request_sha256, "source_steps": count}
     except (AttributeError, KeyError, OSError, TypeError, ValueError):
         return None
 
