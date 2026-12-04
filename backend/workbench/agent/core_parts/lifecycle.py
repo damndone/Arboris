@@ -26,6 +26,17 @@ class LifecycleMixin:
         tools = estimate_text_tokens(json.dumps(self.tools, ensure_ascii=False)) if self.tools else 0
         return estimate_messages_tokens(messages) + tools
 
+    def request_input_tokens(self, request, fallback_messages):
+        estimate = getattr(self.adapter, "estimated_input_tokens", None)
+        if callable(estimate):
+            try:
+                projected = estimate(request)
+            except (KeyError, TypeError, ValueError, OverflowError):
+                projected = None
+            if type(projected) is int and projected >= 0:
+                return projected
+        return self.context_tokens(fallback_messages)
+
     async def compact(
         self,
         trigger: str,
@@ -33,6 +44,7 @@ class LifecycleMixin:
         tokens_before: int,
         command_id: str | None = None,
         focus: str | None = None,
+        measure_after=None,
     ) -> Any:
         """Summarize the older conversation; on failure the turn goes on uncompacted."""
 
@@ -66,7 +78,10 @@ class LifecycleMixin:
                 command_id=command_id,
             )
             return None
-        tokens_after = self.context_tokens(self.context_builder.build(self.session_id).messages) if entry else tokens_before
+        tokens_after = tokens_before
+        if entry:
+            tokens_after = (await measure_after() if measure_after else
+                            self.context_tokens(self.context_builder.build(self.session_id).messages))
         self.events.emit(
             self.session_id,
             "compaction_end",
