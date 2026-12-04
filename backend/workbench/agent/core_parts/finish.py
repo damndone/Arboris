@@ -168,7 +168,7 @@ class FinishMixin:
             content = publication(original, result, language,
                                   request_text=getattr(self, "_user_text", ""))
         if (result.get("status") == "partial" and any(previous.get(key) and previous[key] != result.get(key)
-                for key in ("interim_report", "effect_fit_candidates"))):
+                for key in ("interim_report", "effect_fit_candidates", "selected_question_report"))):
             content = partial_notice(result, language)
         if (previous.get("approved_result_answer") and original.startswith(previous["approved_result_answer"])
                 and (evidence_changed or previous["approved_result_answer"] != result.get("approved_result_answer"))):

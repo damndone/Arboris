@@ -82,6 +82,16 @@ def verify_steps(project_root, plan, products, records, *, answer_steps=None, re
                                or definition["operation"]["spec"] != item["spec"]):
                 mismatched.add(step.step_id)
                 continue
+            if (op == "report.compose" and definition and item["spec"].get("result_refs")
+                    and criteria_event == approval["event_id"]):
+                from .completion_saved_report import selected_report_output
+                try:
+                    html = selected_report_output(products, record, state, source, item["spec"]["result_refs"])
+                    results = [{k: html[k] for k in ("run_id", "artifact_id")}]
+                    verified_outputs.append({"step_id": producer, "operation_id": op, "artifacts": [html],
+                                             "operation_record_id": record.record_id})
+                except (AttributeError, KeyError, OSError, TypeError, ValueError):
+                    continue
             if results and _statistical_capability(op) and step.proposal_ref and not definition:
                 try:
                     verified = _statistical_output(products, item, record, state, results, source,

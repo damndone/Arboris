@@ -51,6 +51,94 @@ def question_report(root, session_id, plan, evidence, products):
     return None
 
 
+def selected_report_output(products, record, state, source, refs):
+    """Verify the exact approved selection against the collection registered as input to the HTML."""
+    from .plan_criteria import _report_output
+
+    run = record.target["run_id"]
+    artifacts = [{"run_id": run, "artifact_id": name} for name in state["artifact_ids"]]
+    html, = [ref for ref in artifacts if (v := products.load(ref)) and v.artifact_type == "report"
+             and v.suffix == ".html"]
+    collection, = [v for ref in artifacts if (v := products.load(ref)) and v.artifact_type == "report_collection"
+                   and ref["artifact_id"] in products.load(html).inputs]
+    pins = [{**ref, "sha256": products.load(ref).sha256} for ref in refs]
+    if (collection.payload["workflow_id"] != record.execution["workflow_id"]
+            or collection.payload["workflow_plan_fingerprint"] != record.execution["workflow_plan_fingerprint"]
+            or pins != collection.payload["result_sources"]):
+        raise ValueError("approved_report_selection_unverified")
+    report, = _report_output(products, record, state, [html], source, {"results": [source, *refs]})
+    return report
+
+
+def selected_report_covers_evidence(root, session_id, plan, products, report, refs, evidence):
+    from .completion_effect_candidates import effect_fit_candidates
+
+    selected = [ref for key in ("models", "diagnostics", "sensitivity", "results") for ref in (evidence or {}).get(key, [])]
+    missing = report_missing_sources(products, report, selected)
+    if not missing:
+        return True
+    sources = {(ref["run_id"], ref["artifact_id"]) for ref in refs if ref.get("role") == "diagnostic"}
+    fits = {(o["model"]["run_id"], o["model"]["artifact_id"]) for o in effect_fit_candidates(root, session_id, plan, products)
+            if (d := o.get("diagnostic")) and (d["run_id"], d["artifact_id"]) in sources}
+    direct = [ref for key in ("models", "diagnostics", "sensitivity") for ref in (evidence or {}).get(key, [])]
+    return all(ref not in direct and (ref["run_id"], ref["artifact_id"]) in fits for ref in missing)
+
+
+def selected_question_report(root, session_id, plan, products, checked):
+    from ..engine.capabilities import MODEL_UI_META
+    from .completion_effect_candidates import effect_fit_candidates
+    from .delivery import _latest_user_request
+    from .plans import PlanStore
+
+    current = PlanStore(Path(root) / "workbench").current(session_id)
+    if not current or (current.plan_id, current.version) != (plan.plan_id, plan.version):
+        return None
+    definitions = [d for d in plan.completion.get("requirements", []) if d["operation"]["operation_id"] == "report.compose"
+                   and d["operation"]["spec"].get("result_refs")]
+    if len(definitions) != 1:
+        return None
+    definition, = definitions
+    if not any(v["operation_id"] == "report.compose" and v["step_id"] == definition["operation"]["step_id"]
+               for v in checked.get("verified_proposal_outputs", [])):
+        return None
+    rows = [row for row in checked["requirements"] if row["id"] == definition["id"] and row["status"] == "verified"]
+    latest = _latest_user_request(root, session_id, plan.task_requirements or {})
+    if len(rows) != 1 or len(rows[0]["verified_artifacts"]) != 1 or not latest or latest[0]["sha256"] != plan.delivery_request_sha256:
+        return None
+    estimates = []
+    selected = definition["operation"]["spec"]["result_refs"]
+    for option in effect_fit_candidates(root, session_id, plan, products):
+        diagnostic = option.get("diagnostic") or {}
+        if any(ref.get("role") == "diagnostic" and all(diagnostic.get(k) == ref.get(k) for k in ("run_id", "artifact_id"))
+               for ref in selected):
+            artifact = products.load(option["model"])
+            estimate = products.model(option["model"], artifact)["coefficients"]["ATT"]["estimate"]
+            target = {"estimand": "ATT", "outcome": option["specification"]["outcome"],
+                      "treatment": option["specification"]["cohort_col"]}
+            label = MODEL_UI_META.get(option["method"], {}).get("label", option["method"])
+            estimates.append({"method": label, "estimand": "ATT", "estimate": estimate, "target": target})
+    return {"status": "delivered", "report": rows[0]["verified_artifacts"][0], "question_sha256": latest[0]["sha256"], "estimates": estimates}
+
+
+def covers_saved_comparison(plan, report, checked):
+    from .completion_targets import contract_targets
+
+    contract = plan.completion
+    definitions = contract.get("requirements") or []
+    if (contract.get("scope") != "question" or not (plan.task_requirements or {}).get("follow_up_to") or contract.get("playbooks")
+            or len(definitions) != 1 or checked.get("status") != "requirements_met"
+            or len(plan.steps) != 1 or plan.steps[0].operation_ids != ("report.compose",)
+            or plan.steps[0].status != "done"):
+        return False
+    operation = definitions[0]["operation"]
+    selected = operation["spec"].get("result_refs") or []
+    targets = contract_targets(contract)
+    return (operation["operation_id"] == "report.compose" and bool(selected)
+            and len(report["estimates"]) == len(selected) and bool(targets)
+            and all(target in [v["target"] for v in report["estimates"]] for target in targets)
+            and all(v["target"] in targets for v in report["estimates"]))
+
+
 def interim_report(root, session_id, plan, products):
     """Expose the original HTML only when its registered collection pins every approved producer."""
     from .plans import PlanStore
@@ -112,6 +200,9 @@ def published_report(payload):
             or any(payload.get(k) for k in ("error", "numeric_check", "method_check", "tool_calls",
                                             "review_pending", "review_revision", "completion_report_pending"))):
         return None
+    if (check.get("scope") == "question" and check.get("selected_question_report")
+            and (payload.get("analysis_completion") or {}).get("status") in {"question", "partial"}):
+        return check["selected_question_report"]["report"]
     if (check.get("scope", "analysis") == "analysis" and check.get("status") == "partial"
             and (payload.get("analysis_completion") or {}).get("status") == "partial"):
         binding = check.get("interim_report") or {}

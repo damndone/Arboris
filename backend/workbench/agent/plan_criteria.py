@@ -753,7 +753,16 @@ def verify(project_root, plan, products, selected_evidence=None, *, answer_steps
                 row['verified_artifacts'] = _statistical_output(products, step, record, state, proof['artifacts'],
                     source, definitions_by_step)
             elif operation_id == 'report.compose':
-                row['verified_artifacts'] = _report_output(products, record, state, proof['artifacts'], source, selected_evidence)
+                published = [v for v in result.get('verified_proposal_outputs', []) if v['operation_id'] == operation_id
+                             and v['operation_record_id'] == record.record_id and v['step_id'] == step['step_id']
+                             and proof['artifacts'] == [{k: a[k] for k in ('run_id', 'artifact_id')} for a in v['artifacts']]]
+                if len(published) == 1:
+                    from .completion_saved_report import selected_report_covers_evidence
+                    if not selected_report_covers_evidence(project_root, approval['session_id'], plan, products,
+                            published[0]['artifacts'][0], spec['result_refs'], selected_evidence):
+                        raise ValueError('registered_report_or_result_sources_unverified')
+                row['verified_artifacts'] = (published[0]['artifacts'] if len(published) == 1 else
+                    _report_output(products, record, state, proof['artifacts'], source, selected_evidence))
             elif operation_id == 'iv.ar_confidence':
                 row['verified_artifacts'] = _iv_ar_output(products, definition, record, state, proof['artifacts'], source,
                     definitions_by_step, proofs, lambda p: _record(project_root, p, records), approved)

@@ -227,6 +227,21 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
         from .completion_dictionary import apply_dictionary
         latest = _latest_user_request(project_root, session_id, plan.task_requirements)
         apply_dictionary(result, plan, products, evidence, latest)
+    if session_id and plan and result.get('scope') == 'question' and checked.get('verified_proposal_outputs'):
+        from .completion_saved_report import covers_saved_comparison, selected_question_report
+        if report := selected_question_report(project_root, session_id, plan, products, checked):
+            result['selected_question_report'] = report
+            if result['missing'] == ['target:computed_estimand_not_bound'] and covers_saved_comparison(plan, report, checked):
+                from .completion import partial_notice
+                from .turn_messages import detect_language
+                report['covers_declared_targets'] = True
+                result.update(status='requirements_met', playbook_status='requirements_met', missing=[])
+                result.pop('unbound_targets', None)
+                result.pop('recovery_action', None)
+                result.pop('recovery_scope', None)
+                result['next_step'] = 'Present the saved estimates and registered comparison report.'
+                result['approved_result_answer'] = partial_notice(result, detect_language(plan.question))
+            result['verified_manifest_sha256'] = sha256_canonical([result['verified_manifest_sha256'], report])
     if session_id and plan and result.get('scope') == 'question' and result['status'] == 'requirements_met':
         from .completion_saved_report import question_report
         if report := question_report(project_root, session_id, plan, evidence, products):

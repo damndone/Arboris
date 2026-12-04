@@ -31,10 +31,12 @@ async def _call(core, tool_id, arguments, *, tool_context, candidate_id, report=
 
 def _reason(result):
     output = result.output or {}
+    if result.ok and not output.get("error") and not output.get("blocked") and output.get("executed") is not False:
+        return ""
     details = result.error_details or []
     first = details[0] if details and isinstance(details[0], dict) else {}
-    return str(output.get("reason") or output.get("guidance") or output.get("error")
-               or first.get("message") or result.error or "")[:500]
+    return str(output.get("reason") or output.get("error")
+               or first.get("message") or result.error or output.get("guidance") or "")[:500]
 
 
 def _pending_card(core, result):

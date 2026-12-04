@@ -638,6 +638,15 @@ _FULL_REQUEST = re.compile(r'完整分析|全部分析|全面分析|(?:full|comp
 
 
 def enforce_request_scope(result, request_text):
+    if delivery := result.get('selected_question_report'):
+        from ..canonical import sha256_canonical
+        from .task_requirements import CONTINUATION
+        if (not isinstance(request_text, str) or not request_text.strip()
+                or sha256_canonical(request_text) != delivery['question_sha256'] and not CONTINUATION.fullmatch(request_text.strip())):
+            result = {k: v for k, v in result.items() if k not in {'selected_question_report', 'approved_result_answer'}}
+            if delivery.get('covers_declared_targets'):
+                result = {**result, 'status': 'partial',
+                          'missing': list(dict.fromkeys([*result['missing'], 'target:computed_estimand_not_bound']))}
     if result.get('interim_report') or result.get('effect_fit_candidates'):
         from .completion_status import applies_to_request
         if not applies_to_request(result, request_text):
@@ -847,6 +856,8 @@ def _verification_scope(result, language):
 def publication(content: str, result: dict, language: str, *, final=True, request_text=""):
     """Publish the machine state; a rejected completion claim is not a result."""
     result = enforce_request_scope(result, request_text)
+    if final and result.get('selected_question_report'):
+        return partial_notice(result, language)
     active = result['missing'] != ['completion_contract:select_playbooks_and_source']
     claim = bool(_claim_spans(content, generic=active or bool(_FULL_REQUEST.search(request_text or '')),
                               request_text=request_text))
@@ -916,6 +927,25 @@ def partial_notice(result, language):
     completion tool and the recovery message; ids reach the reader as message sources.
     """
     zh = language == 'zh'
+    if delivery := result.get('selected_question_report'):
+        lines = ['已生成所选结果的报告。' if zh else 'The report from the selected results is ready.']
+        lines.extend(f"{row['method']} · {row['estimand']} = {row['estimate']:.6g}" for row in delivery["estimates"])
+        if delivery['estimates']:
+            lines.append('这些是已保存的估计。报告的交付不认证因果识别或平行趋势。' if zh else
+                     'These are the saved estimates. Causal identification and parallel trends remain unverified.')
+        if 'target:computed_estimand_not_bound' in result['missing']:
+            targets = result.get('unbound_targets') or contract_targets(result)
+            labels = ', '.join(f"{t['estimand']} ({t['outcome']}, {t['treatment']})" for t in targets)
+            lines.append(('仍无已核验的估计能回答该目标：' if zh else 'A verified estimate is still missing for ')
+                         + labels + ('。' if zh else '.'))
+        remaining = [gap for gap in result['missing'] if gap != 'target:computed_estimand_not_bound']
+        steps = (result.get("criteria_verification") or {}).get("missing_plan_steps") or []
+        if steps:
+            lines.append(('仍待核验的步骤：' if zh else 'Steps still awaiting verification: ')
+                         + ', '.join(step['title'] for step in steps))
+        if remaining:
+            lines.append(partial_notice({**result, 'selected_question_report': None, 'missing': remaining}, language))
+        return "\n".join(lines)
     if (result.get('interim_report') or result.get('effect_fit_candidates')) and result.get('scope', 'analysis') == 'analysis':
         gaps = []
         for code in result['missing']:
