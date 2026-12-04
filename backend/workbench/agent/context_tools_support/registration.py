@@ -299,6 +299,7 @@ class RegistrationMixin:
                     active_head_run_id=self._tool_active_head(chain_id, str(arguments["active_head_run_id"]), arguments.get("owner_run_id")),
                     operation_record_id=str(arguments["operation_record_id"]),
                     artifact_id=str(arguments["artifact_id"]),
+                    select=arguments.get("select") if isinstance(arguments.get("select"), dict) else None,
                 ),
                 chain_id=chain_id,
                 session_id=session_id,

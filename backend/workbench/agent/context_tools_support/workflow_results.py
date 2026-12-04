@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 from ..context_compiler import registered_artifact_suffix, resolve_registered_artifact
 from ..operations import OperationRecord, OperationRecordStore
+from .result_selection import MAX_VALUES, item_fields, omitted, select_items
 from ...jsonl_store import read_jsonl
 from ...services.results_service import read_model_results
 from ..tools import ToolVisibleError
@@ -305,11 +306,30 @@ class WorkflowResultsMixin:
                 "available from its recorded run and branch binding, or its registered content could not be verified."
             )
         artifact_type, artifact_sha256, payload = artifact
+        selection = None
+        if request.select and isinstance(payload.get("result"), dict):
+            field, wanted = str(request.select["field"]), list(request.select["values"])[:MAX_VALUES]
+            chosen, kept, of = select_items(payload["result"], field, wanted)
+            if not of:
+                raise ToolVisibleError(
+                    f"SELECT_FIELD_NOT_IN_RESULT: no list in this result has items with the field {field!r}. "
+                    "Fields that name its items: " + json.dumps(item_fields(payload["result"]), ensure_ascii=False))
+            payload = {**payload, "result": chosen}
+            selection = {"field": field, "values": wanted, "matched": kept, "of": of}
         public_result, omitted_sections = _public_operation_artifact_result(
             artifact_type,
             payload,
         )
+        if selection is None and public_result is not None and omitted(public_result):
+            fields = item_fields(payload.get("result"))
+            if fields:
+                omitted_sections = [*omitted_sections, "items_omitted_for_room"]
+                selection = {"how_to_read_omitted_items": (
+                    "Some list items were omitted for room. Read the ones you need by calling this tool again with "
+                    f"the same ids and select {json.dumps({'field': fields[0], 'values': ['<value>']}, ensure_ascii=False)}"
+                    f"; fields that name the items: {json.dumps(fields, ensure_ascii=False)}.")}
         return {
+            **({"selection": selection} if selection else {}),
             **canonical,
             "node": _bounded_node(node),
             "artifact_evidence": {

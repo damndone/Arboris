@@ -185,6 +185,18 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                     "active_head_run_id": {"type": "string"},
                     "operation_record_id": {"type": "string"},
                     "artifact_id": {"type": "string"},
+                    "select": {
+                        "type": "object",
+                        "description": "Read only the list items whose field equals one of values, such as "
+                                       "{field: node, values: [GUADAGNI]}; use it when items were omitted for room.",
+                        "required": ["field", "values"],
+                        "properties": {
+                            "field": {"type": "string", "minLength": 1},
+                            "values": {"type": "array", "minItems": 1, "maxItems": 16,
+                                       "items": {"type": ["string", "number"]}},
+                        },
+                        "additionalProperties": False,
+                    },
                 },
                 "additionalProperties": False,
             },

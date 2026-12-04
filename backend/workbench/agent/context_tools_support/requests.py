@@ -3,7 +3,8 @@
 from __future__ import annotations
 from dataclasses import dataclass
 import re
-from typing import Iterable, Protocol
+from collections.abc import Mapping
+from typing import Any, Iterable, Protocol
 from ..operations import OperationRegistry
 from ..tools import ToolDefinition
 
@@ -101,6 +102,7 @@ class InspectOperationArtifactRequest:
     active_head_run_id: str
     operation_record_id: str
     artifact_id: str
+    select: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)
