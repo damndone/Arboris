@@ -92,7 +92,8 @@ def _design_families(design, columns, outcome, panel, basis, confirm):
     measurement = design.get("outcome_type")
     linear_response = measurement in ("continuous", "binary", "count")
     timing = design.get("treatment_timing")
-    if timing is not None or any(key in design for roles in _TIMING_ROLES.values() for key in roles):
+    requested_twfe = design.get("requested_family") == "did"
+    if requested_twfe or timing is not None or any(key in design for roles in _TIMING_ROLES.values() for key in roles):
         designs += 1
         keys = _TIMING_ROLES.get(timing) if isinstance(timing, str) else None
         names = [design.get(key) for key in keys] if keys else []
@@ -103,6 +104,8 @@ def _design_families(design, columns, outcome, panel, basis, confirm):
             basis.update(zip(keys, names))
             if timing == "staggered":
                 confirm.append(STAGGERED_DID_COMPARISON)
+        elif requested_twfe and timing is None and panel and linear_response:
+            confirm.append(PANEL_DID_DISCOVERY)
         else:
             confirm.append("Verify panel keys, outcome coding, treatment timing and eligibility of comparison units.")
     if design.get("requested_family") == "iv_2sls" or "iv_endog" in design or "iv_instruments" in design:
@@ -223,8 +226,6 @@ def advise_design(facts: Mapping) -> dict:
                 confirm.append("Verify the ordered time axis and outcome measurement.")
         elif isinstance(measurement, str) and measurement in _OUTCOME_FAMILIES:
             families = ["panel_ols"] if panel and measurement == "continuous" else list(_OUTCOME_FAMILIES[measurement])
-            if panel and measurement in ("continuous", "binary", "count"):
-                confirm.append(PANEL_DID_DISCOVERY)
             if kind == "repeated_cross_section":
                 confirm.append("Distinguish changing sample composition across periods from a within-unit estimand.")
             if panel and measurement != "continuous":

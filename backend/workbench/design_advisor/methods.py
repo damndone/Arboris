@@ -8,7 +8,7 @@ STAGGERED_DID_COMPARISON = (
 )
 
 PANEL_DID_DISCOVERY = (
-    "If treatment adoption is at issue, confirm timing and controls. " + STAGGERED_DID_COMPARISON
+    "Confirm treatment timing and eligible controls. " + STAGGERED_DID_COMPARISON
     + " Other TWFE inputs: did_mode=two_by_two with did_treat_col + did_post_col for common adoption, "
     "or did_mode=status with did_status_col for an absorbing 0/1 path."
 )
