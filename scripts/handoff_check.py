@@ -15,6 +15,16 @@ Someone else working in the same branch meanwhile marks a commit ``(outside-hand
 It is listed in the report, and it fails when it touches a forbidden path, the ledger, or any path a
 task allows: two writers never share a file.
 
+Three situations every handoff meets are handled by rule, never by naming commits:
+
+- merging ``main`` into the branch: commits that arrive from ``main`` are not the receiver's work and
+  are not checked; in the merge commit, only files that differ from every parent (the conflict
+  resolutions) count, and a resolution may not touch a forbidden path or a ledger;
+- tightening a ratchet baseline (``scripts/lint_baselines/*.json``): a change that only lowers counts or
+  drops entries is allowed in any task, forbidden path or not; raising one is always a problem;
+- sibling ledgers committed in the same commit and folder: a commit that names only a sibling's
+  tasks is checked by that sibling's ledger, and sibling ledgers count as always allowed.
+
 Evidence logs are written by this script, so the exit code in them is the command's own (a
 ``cmd | tail`` pipeline reports tail's):
 
@@ -35,6 +45,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 STATUSES = {"open", "in_progress", "blocked", "done"}
 TEST_FILE = re.compile(r"^(tests/.*\.py|frontend/src/.*\.test\.tsx?)$")
+UPSTREAM_REFS = ("refs/heads/main", "refs/remotes/origin/main")
+RATCHET_BASELINES = ("scripts/lint_baselines/*.json",)
 
 
 def git(*args: str, root: Path = ROOT) -> str:
@@ -119,6 +131,67 @@ def _removed_test_lines(commit: str, root: Path) -> list[str]:
     return files
 
 
+def _upstream_refs(root: Path) -> list[str]:
+    return [ref for ref in UPSTREAM_REFS
+            if subprocess.run(["git", "rev-parse", "--verify", "--quiet", ref], cwd=root,
+                              capture_output=True).returncode == 0]
+
+
+def _is_ancestor(commit: str, ref: str, root: Path) -> bool:
+    return subprocess.run(["git", "merge-base", "--is-ancestor", commit, ref], cwd=root,
+                          capture_output=True).returncode == 0
+
+
+def _upstream_merges(base: str, root: Path) -> dict[str, list[str]]:
+    """Merge commits after ``base`` whose other parents all come from main, with those parents."""
+    refs = _upstream_refs(root)
+    merges = {}
+    for commit in git("rev-list", "--merges", f"{base}..HEAD", root=root).split():
+        others = git("show", "-s", "--format=%P", commit, root=root).split()[1:]
+        if refs and all(any(_is_ancestor(parent, ref, root) for ref in refs) for parent in others):
+            merges[commit] = others
+    return merges
+
+
+def _only_lowers(before, after) -> bool:
+    if isinstance(before, dict) and isinstance(after, dict):
+        return all(key in before and _only_lowers(before[key], value) for key, value in after.items())
+    numeric = (int, float)
+    return (isinstance(before, numeric) and isinstance(after, numeric) and not isinstance(after, bool)
+            and after <= before)
+
+
+def _ratchet_lowered(commit: str, path: str, root: Path) -> bool | None:
+    """True when the commit only lowers a ratchet baseline, False when it raises it, None if not one."""
+    if not _matches(path, list(RATCHET_BASELINES)):
+        return None
+    try:
+        after = json.loads(git("show", f"{commit}:{path}", root=root))
+    except subprocess.CalledProcessError:
+        return True
+    try:
+        before = json.loads(git("show", f"{commit}^:{path}", root=root))
+    except subprocess.CalledProcessError:
+        return False
+    return _only_lowers(before, after)
+
+
+def _sibling_ledgers(relative: str, base: str, root: Path) -> dict[str, dict]:
+    """Ledgers committed in the same commit and folder as this one: handed over together."""
+    folder = str(Path(relative).parent)
+    added = git("show", "--format=", "--name-only", "--diff-filter=A", base, root=root).split()
+    siblings = {}
+    for name in added:
+        if name == relative or str(Path(name).parent) != folder or not name.endswith(".json"):
+            continue
+        try:
+            other = json.loads((root / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(other, dict) and isinstance(other.get("tasks"), list):
+            siblings[name] = other
+    return siblings
+
 def check(ledger_path: Path, *, partial: bool, run: bool, root: Path = ROOT) -> tuple[list[str], list[str]]:
     relative = str(ledger_path.resolve().relative_to(root.resolve()))
     ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
@@ -137,18 +210,41 @@ def check(ledger_path: Path, *, partial: bool, run: bool, root: Path = ROOT) -> 
             problems.append(f"{key}: status must be one of {sorted(STATUSES)}")
 
     tag = re.compile(r"\(([A-Z]\d+(?:,\s*[A-Z]\d+)*)\)")
-    always = original.get("always_allowed", []) + [relative]
+    siblings = _sibling_ledgers(relative, base, root)
+    sibling_tasks = {task["id"] for other in siblings.values() for task in other["tasks"]} - set(tasks)
+    ledgers = [relative, *siblings]
+    always = original.get("always_allowed", []) + ledgers
     forbidden = original.get("forbidden_paths", [])
     declared = {(task_id, change.get("path")) for task_id, entry in progress.items()
                 for change in entry.get("test_changes", []) if change.get("reason", "").strip()}
     commits_by_task: dict[str, set[str]] = {task_id: set() for task_id in tasks}
     task_paths = [pattern for task in tasks.values() for pattern in task.get("allowed_paths", [])]
-    for commit in git("rev-list", "--reverse", f"{base}..HEAD", root=root).split():
+    merges = _upstream_merges(base, root)
+    excluded = [f"^{parent}" for parents in merges.values() for parent in parents]
+    for commit in git("rev-list", "--reverse", f"{base}..HEAD", *excluded, root=root).split():
         subject = git("show", "-s", "--format=%s", commit, root=root).strip()
+        short = commit[:8]
+        if commit in merges:
+            resolved = git("diff-tree", "--cc", "--name-only", "-r", "--format=", commit, root=root).split()
+            report.append(f"merge from main: {short}" + (f", resolved {', '.join(resolved)}" if resolved else ""))
+            for path in resolved:
+                if path in ledgers or _matches(path, forbidden):
+                    problems.append(f"{short}: the merge from main resolves {path} differently from main; "
+                                    "take main's version of forbidden paths and ledgers")
+            continue
         files = git("show", "--format=", "--name-only", commit, root=root).split()
         named = [task_id.strip() for group in tag.findall(subject) for task_id in group.split(",")]
+        if named and set(named) <= sibling_tasks:
+            report.append(f"sibling handoff: {short} {subject[:70]}")
+            continue
         named = [task_id for task_id in named if task_id in tasks]
-        short = commit[:8]
+        ratchets = {path: _ratchet_lowered(commit, path, root) for path in files}
+        for path, lowered in ratchets.items():
+            if lowered is False:
+                problems.append(f"{short}: {path} is a ratchet baseline and may only go down")
+        files = [path for path in files if ratchets[path] is None]
+        if ratchets and not files and not named:
+            continue
         if "(outside-handoff)" in subject:
             report.append(f"outside the handoff: {short} {subject[:70]}")
             for path in files:
