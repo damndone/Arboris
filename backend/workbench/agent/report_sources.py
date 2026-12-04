@@ -4,6 +4,7 @@ from __future__ import annotations
 from .completion import _Products
 from .completion_outcome import CHECKS_ARTIFACT_TYPE
 from .completion_targets import computed_result
+from .report_exploration_tables import exploration_table
 from .workflow import WorkflowExecutionError
 
 MAX_EVIDENCE_ROWS = 128
@@ -97,13 +98,14 @@ def report_refs_from_receipts(receipts):
     return refs
 
 
-def collect_report_sources(root, target, refs, *, active_dependencies=None):
+def collect_report_sources(root, target, refs, *, active_dependencies=None, structured_explorations=False):
     active_dependencies = active_dependencies or {}
     products = _Products(root)
     source = products.load(target)
     if source is None or source.artifact_type not in {'raw_data', 'processed_data', 'derived_data'}:
         raise WorkflowExecutionError('Report source is unavailable or changed.')
     result = {'references': [], 'models': [], 'diagnostic_rows': [], 'omitted_diagnostic_fields': 0}
+    result['exploration_tables'] = []
     result['has_ar_certification'] = False
     evidence = []
     selected_models = {}
@@ -156,6 +158,9 @@ def collect_report_sources(root, target, refs, *, active_dependencies=None):
                     or ('operation_record_id' not in ref and artifact.payload.get('fingerprint') != ref['fingerprint'])):
                 raise WorkflowExecutionError('A required exploration is not a verified statistical result.')
             values = artifact.payload['result']
+            if structured_explorations and (table := exploration_table(values, result['references'][-1])):
+                result['exploration_tables'].append(table)
+                continue
             if values.get('operation') == 'tabulate':
                 fields = ((f"{row['variable']} = {row['value']} / {key}", row[key])
                           for row in values.get('rows', []) for key in ('count', 'percent') if key in row)
@@ -174,6 +179,9 @@ def collect_report_sources(root, target, refs, *, active_dependencies=None):
                 raise WorkflowExecutionError('A diagnostic report reference is not registered diagnostic evidence.')
             payload = artifact.payload or {}
             values = payload.get('diagnostics', payload.get('result', payload))
+            if structured_explorations and artifact.artifact_type == 'statistical_exploration' and (table := exploration_table(values, result['references'][-1])):
+                result['exploration_tables'].append(table)
+                continue
             if isinstance(values, dict) and isinstance(values.get('anderson_rubin_95'), dict):
                 result['has_ar_certification'] |= 'global_certification' in values['anderson_rubin_95']
             if (artifact.artifact_type == "post_estimation" and isinstance(payload.get("result"), dict)

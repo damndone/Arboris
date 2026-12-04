@@ -3,6 +3,7 @@
 from __future__ import annotations
 from pathlib import Path
 import base64
+import textwrap
 from typing import Any, Mapping
 from ...artifacts import read_json, register_artifact, write_json
 from ...exports import export_pdf, export_xlsx
@@ -117,7 +118,7 @@ def _execute_workflow_report(
     if refs:
         from ..report_sources import collect_report_sources
         from ...report_view_model import build_regression_table, regression_table_export_rows
-        selected = collect_report_sources(root, draft.target, refs, active_dependencies=active_dependencies)
+        selected = collect_report_sources(root, draft.target, refs, active_dependencies=active_dependencies, structured_explorations=True)
         collection['result_sources'] = selected['references']
         regression_table = build_regression_table(selected['models'])
     curve = None
@@ -199,11 +200,33 @@ def _execute_workflow_report(
         for row in selected['diagnostic_rows']:
             owner = row.get('step_id') or f"{row['run_id']}:{row['artifact_id']}"
             facts.append(f"{owner} / {row['field']}: {row['value']}")
+    pdf_view = view_model
+    exploration_sheets = {}
+    if selected and selected['exploration_tables']:
+        tables = selected['exploration_tables']
+        view_model['exploration'] = {'tables': tables}
+        pdf_rows = []
+        index = []
+        for number, table in enumerate(tables, 1):
+            sheet = f"Exploration {number}"
+            source = table['source']
+            index.append({'Worksheet': sheet, 'Title': table['title'], **source, 'Notes': ' '.join(table['notes'])})
+            pdf_rows.append(f"{table['title']} ({source.get('step_id') or source['artifact_id']})")
+            pdf_rows.extend(table['notes'])
+            columns = table['columns']
+            exploration_sheets[sheet] = []
+            for row in table['rows']:
+                pdf_rows.extend(textwrap.wrap(' | '.join(f"{key}: {value if value is not None else 'Unavailable'}"
+                                                        for key, value in zip(columns, row)), width=75))
+                exploration_sheets[sheet].append({_sheet_text(key): _sheet_text(value) for key, value in zip(columns, row)})
+        exploration_sheets['Exploration sources'] = index
+        pdf_view = {**view_model, 'descriptive_stats': pdf_rows}
     render_html_report(view_model, run_root, filename=f"{draft.workflow_id}.html", artifact_id=html_id, inputs=[collection_id])
-    export_pdf(view_model, run_root, filename=f"{draft.workflow_id}.pdf", artifact_id=pdf_id, inputs=[collection_id])
+    export_pdf(pdf_view, run_root, filename=f"{draft.workflow_id}.pdf", artifact_id=pdf_id, inputs=[collection_id])
     export_xlsx(
         {
             **sections,
+            **exploration_sheets,
             **({'regression_table': regression_table_export_rows(regression_table),
                 'diagnostics': selected['diagnostic_rows'], 'result_sources': selected['references']} if selected else {}),
             **({"specification_curve": curve_view["rows"]} if curve_view else {}),
@@ -227,3 +250,7 @@ def _execute_workflow_report(
         row_counts={"steps": len(steps)},
         payload={"collection_id": collection_id},
     )
+
+
+def _sheet_text(value):
+    return "'" + value if isinstance(value, str) and value.startswith("=") else value

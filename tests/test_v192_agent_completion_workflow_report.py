@@ -40,7 +40,6 @@ def test_required_fit_and_exploration_receipts_reach_exports_in_plan_order(tmp_p
     html = (run / "reports/survey-report.html").read_text()
     assert "No model coefficient" not in html
     assert "Cox coefficients" not in html and "AR global certification" not in html
-    assert 'id="statistical-exploration"' not in html
     collection = json.loads((run / "artifacts/statistical_exploration/survey-report.json").read_text())
     pins = collection["result_sources"]
     assert pins[0]["artifact_id"] in state.steps["summary"].artifact_ids
@@ -56,8 +55,12 @@ def test_required_fit_and_exploration_receipts_reach_exports_in_plan_order(tmp_p
         col = rows[0].index(f'{pin["run_id"]}:{pin["artifact_id"]} estimate')
         assert next(row[col] for row in rows if row[0] == term) == float(format(model["coefficients"][term]["estimate"], ".16g"))
         assert term in html
-    assert str(frame.loc[frame.wave == 1, "size"].mean()) in html
-    assert "wave = 1 / size.mean" in html
+    summary = list(book["Exploration 1"].values)
+    assert summary[0] == ("wave", "Variable", "N", "Mean", "SD", "Min", "Max")
+    assert next(row for row in summary[1:] if row[0] == 1)[3] == frame.loc[frame.wave == 1, "size"].mean()
+    assert pins[0]["sha256"] in list(book["Exploration sources"].values)[1]
+    assert "wave = 1 / size.mean" not in html
+    assert "size" in (run / "reports/survey-report.pdf").read_bytes().decode("latin1")
     explicit_ref = {key: pins[-1][key] for key in ("run_id", "artifact_id")}
     explicit = _compile((run_id, artifact_id), frame, workflow_id="selected-report", steps=[
         steps[0], {"step_id": "report", "operation_id": "report.compose",
