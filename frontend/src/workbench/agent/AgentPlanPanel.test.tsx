@@ -299,3 +299,44 @@ it("shows the preflight estimate for the matching pending step in the timeline",
   await waitFor(() => expect(container.querySelector("li[data-status=pending]")).toHaveTextContent("Estimated run time: 18 s"));
   expect(container.querySelector("li[data-status=unverified]")).not.toHaveTextContent("18 s");
 });
+
+it("reviews both causal outcomes and revises their contract without starting a model", async () => {
+  const target = { estimand: "ATT", outcome: "wage", treatment: "training" };
+  const second = { ...target, outcome: "hours" };
+  const source = { run_id: "survey-2019", artifact_id: "survey.csv", sha256: "a".repeat(64) };
+  const completion = { scope: "analysis", playbooks: ["did"], source, requirements: [], targets: [target, second] };
+  state.agent.plan = { ...plan(), completion };
+  const { container } = render(<AgentPlanPanel />);
+  expect(container.querySelector("summary")).toHaveTextContent("ATT of training on wage");
+  expect(container.querySelector("summary")).toHaveTextContent("ATT of training on hours");
+  fireEvent.click(screen.getByText("Plan v3"));
+  const identity = screen.getByText("Source: survey.csv").closest("details")!;
+  expect(identity.open).toBe(false);
+  fireEvent.click(screen.getByText("Source: survey.csv"));
+  expect(identity).toHaveTextContent("Run: survey-2019");
+  expect(identity).toHaveTextContent(source.sha256);
+  fireEvent.click(screen.getByRole("button", { name: "Edit plan" }));
+  fireEvent.change(screen.getByLabelText("Outcome 2"), { target: { value: "wage" } });
+  expect(screen.getByRole("button", { name: "Save plan" })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("Outcome 2"), { target: { value: "income" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save plan" }));
+  await waitFor(() => expect(state.agent.savePlan).toHaveBeenCalledWith(expect.objectContaining({
+    completion: { ...completion, targets: [target, { ...second, outcome: "income" }] },
+  })));
+  expect(state.agent.sendPrompt).not.toHaveBeenCalled();
+});
+
+it("adds the omitted outcome to a single-target plan and saves only the plural binding", async () => {
+  const single = { estimand: "ATT", outcome: "wage", treatment: "training" };
+  const source = { run_id: "sample", artifact_id: "data", sha256: "b".repeat(64) };
+  state.agent.plan = { ...plan(), completion: { scope: "question", playbooks: [], source, target: single } };
+  render(<AgentPlanPanel />);
+  fireEvent.click(screen.getByRole("button", { name: "Edit plan" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add target" }));
+  expect(screen.getByRole("button", { name: "Save plan" })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("Outcome 2"), { target: { value: "hours" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save plan" }));
+  await waitFor(() => expect(state.agent.savePlan).toHaveBeenCalledWith(expect.objectContaining({
+    completion: { scope: "question", playbooks: [], source, targets: [single, { ...single, outcome: "hours" }] },
+  })));
+});

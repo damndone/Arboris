@@ -1212,6 +1212,9 @@
 .wb-agent-plan { box-sizing: border-box; flex: 0 0 auto; min-height: 0; overflow-wrap: anywhere; margin: 8px 12px 4px; border: 1px solid var(--separator); border-radius: 10px; font-size: 12px; color: var(--label); background: var(--bg-card); }
 .wb-agent-plan[open] { flex: 0 1 auto; max-height: 50%; overflow: auto; overscroll-behavior: contain; }
 .wb-agent-plan > summary { position: sticky; top: 0; display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 4px 8px 4px 12px; list-style: none; cursor: pointer; background: var(--bg-card); border-radius: 10px; }
+.wb-agent-plan > .wb-agent-plan__summary-targets { flex-wrap: wrap; }
+.wb-agent-plan__targets { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 2px 14px; }
+.wb-agent-plan__targets > span { min-width: 0; }
 .wb-agent-plan > summary::-webkit-details-marker { display: none; }
 .wb-agent-plan > summary::before { content: "›"; color: var(--label-tertiary); transition: transform var(--duration-fade, .15s) var(--ease-standard, ease); }
 .wb-agent-plan[open] > summary::before { transform: rotate(90deg); }
