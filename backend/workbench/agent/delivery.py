@@ -233,11 +233,18 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
             result['saved_question_report'] = report
     if (session_id and plan and (plan.completion or {}).get("scope", "analysis") == "analysis"
             and result["status"] == "partial" and plan.delivery_request_sha256):
+        from .completion_effect_candidates import effect_fit_candidates
         from .completion_saved_report import interim_report
+        if options := effect_fit_candidates(project_root, session_id, plan, products):
+            result["effect_fit_candidates"] = options
+            result["next_step"] = ("Review the approved group-time fits in effect_fit_candidates against the intended "
+                                   "estimand, aggregation and comparison group. The current DID completion rule cannot qualify "
+                                   "a group-time fit as primary. Document the scientific choice and diagnostic limits.")
         if report := interim_report(project_root, session_id, plan, products):
             result["interim_report"] = report
-            result["next_step"] = ("Review the existing report and approved results against each outstanding scientific "
-                                   "requirement. Identify the evidence still needed before proposing additional work.")
+            if not result.get("effect_fit_candidates"):
+                result["next_step"] = ("Review the existing report and approved results against each outstanding scientific "
+                                       "requirement. Identify the evidence still needed before proposing additional work.")
     if answer_steps and result['status'] == 'requirements_met' and not result.get('missing'):
         from .completion_approved_answers import render
         if answer := render(project_root, plan, answer_steps, products, checked):

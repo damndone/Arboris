@@ -638,10 +638,10 @@ _FULL_REQUEST = re.compile(r'完整分析|全部分析|全面分析|(?:full|comp
 
 
 def enforce_request_scope(result, request_text):
-    if result.get('interim_report'):
+    if result.get('interim_report') or result.get('effect_fit_candidates'):
         from .completion_status import applies_to_request
         if not applies_to_request(result, request_text):
-            result = {k: v for k, v in result.items() if k != 'interim_report'}
+            result = {k: v for k, v in result.items() if k not in {'interim_report', 'effect_fit_candidates'}}
     if requested_targets_unbound(result, requested_targets(request_text), requested_outcomes(request_text)):
         result = {**result, 'status': 'partial',
                   'missing': list(dict.fromkeys([*result['missing'], 'target:requested_estimand_unbound']))}
@@ -916,13 +916,19 @@ def partial_notice(result, language):
     completion tool and the recovery message; ids reach the reader as message sources.
     """
     zh = language == 'zh'
-    if result.get('interim_report') and result.get('scope', 'analysis') == 'analysis':
+    if (result.get('interim_report') or result.get('effect_fit_candidates')) and result.get('scope', 'analysis') == 'analysis':
         gaps = []
         for code in result['missing']:
             family, _, requirement = code.partition(':')
-            if family == 'report':
+            if family == 'report' and result.get('interim_report'):
                 label = ('最终报告仍需覆盖完整分析要求的结果。' if zh else
                          'The final report still needs to cover the results required for full delivery.')
+            elif family == 'did' and requirement.startswith('model:') and result.get('effect_fit_candidates'):
+                label = ('DID 完成规则尚不能把这些组别与时期估计核定为主结果。' if zh else
+                         'The DID delivery rule cannot yet verify a group-time estimate as the primary result.')
+            elif family == 'did' and requirement == 'diagnostics:computed_and_model_bound' and result.get('effect_fit_candidates'):
+                label = ('DID 完成条件仍缺少绑定主模型的残差证据及联合预趋势检验。' if zh else
+                         'The DID delivery check still needs residual evidence and a joint pre-trends test bound to the primary fit.')
             elif requirement.startswith('model:'):
                 name = PLAYBOOK_LABELS.get(family, (family, family))[int(zh)]
                 label = (name + '：主模型尚未核定。' if zh else name + ': a primary fit has not been verified.')
@@ -936,8 +942,33 @@ def partial_notice(result, language):
                 gaps.append(label)
         heading = ('阶段性报告已生成，涵盖已批准步骤的结果。完整分析仍需核验以下事项。' if zh else
                    'The interim report contains the results of the approved steps. Full delivery still requires the following.')
-        next_step = ('请先对照报告中的已有结果核定这些要求，再决定还需补充哪些证据。' if zh else
+        if not result.get('interim_report'):
+            heading = '完整分析仍需核验以下事项。' if zh else 'Full delivery still requires the following.'
+        candidates = result.get('effect_fit_candidates') or []
+        if candidates:
+            methods = ', '.join(dict.fromkeys(item['method'] for item in candidates))
+            saved = []
+            for item in candidates:
+                features = (item.get('diagnostic') or {}).get('observed') or {}
+                labels = []
+                if 'overlap' in features:
+                    labels.append('倾向评分重叠' if zh else 'propensity-score overlap')
+                if any(k in features for k in ('dropped_cells', 'support_zero_cells', 'omitted_cells')):
+                    labels.append('单元支持情况' if zh else 'cell support')
+                if 'collinear_cells' in features:
+                    labels.append('共线单元' if zh else 'collinear cells')
+                if labels:
+                    saved.append(item['method'] + ' (' + ', '.join(labels) + ')')
+            details = (('已登记诊断包括 ' if zh else 'Saved diagnostics cover ') + ', '.join(saved)
+                       + ('。' if zh else '. ')) if saved else ''
+            heading = (('已执行并核验来源的组别与时期效应估计包括 ' + methods + '。' if zh else
+                        'The approved group-time fits with verified sources are ' + methods + '. ') + details + heading)
+        next_step = ('请先对照已有结果核定这些要求，再决定还需补充哪些证据。' if zh else
                      'Review the existing results against these requirements to identify what further evidence is needed.')
+        if candidates:
+            next_step = ('请先比较估计目标、聚合方式与对照组，再确定主结果及适用的敏感性比较。' if zh else
+                         'Compare the estimands, aggregation and control groups before choosing a primary result '
+                         'or interpreting the fits as a sensitivity comparison.')
         return heading + '\n\n' + '\n'.join('- ' + gap for gap in gaps) + '\n\n' + next_step
     if result.get('recovery_scope') == 'focused_evidence':
         if any(code.startswith('field_measurement_level:') for code in result['missing']):
