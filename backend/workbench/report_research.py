@@ -19,12 +19,17 @@ def _row(cells):
     return "| " + " | ".join(str(cell).replace("\n", " ").replace("|", r"\|") for cell in cells) + " |"
 
 
-def _table(columns, records):
+def _table(columns, records, *, assumption_sources=None):
     keys = [key for key in columns if any(record.get(key) and record[key]["value"] is not None for record in records)]
     if not keys:
         return []
-    return [_row(columns[key] for key in keys), _row("---" for key in keys),
-            *[_row(_marker(record.get(key)) for key in keys) for record in records], ""]
+    labels = [columns[key] for key in keys]
+    rows = [[_marker(record.get(key)) for key in keys] for record in records]
+    if assumption_sources:
+        labels.append("Shared assumption sources")
+        for row, sources in zip(rows, assumption_sources, strict=True):
+            row.append(" ".join(f"[[c:{fact['id']}]]" for fact in sources))
+    return [_row(labels), _row("---" for _ in labels), *[_row(row) for row in rows], ""]
 
 
 def _plain_column(expression):
@@ -616,9 +621,21 @@ def research_draft(facts, limitations, figures):
         columns = {"test_id": "Comparison", "test_type": "Test", "statistic": "Statistic", "p_value": "p",
                    "effect_size/effect_size_name": "Effect measure", "effect_size/value": "Estimated effect",
                    "effect_size": "Effect size"}
-        lines.extend(_table(columns, [tests[index] for index in sorted(tests)]))
+        records = [tests[index] for index in sorted(tests)]
+        assumptions = [[fact for field, fact in record.items() if re.fullmatch(r"assumptions/\d+", field)
+                        and isinstance(fact["value"], str) and fact["value"].strip()] for record in records]
+        common = set.intersection(*[{f["value"] for f in group} for group in assumptions]) if len(records) > 1 else set()
+        sources = [[f for f in group if f["value"] in common] for group in assumptions] if common else []
+        if sources:
+            shared = {f["value"]: f for f in sources[0]}
+            label = "a shared assumption" if len(shared) == 1 else "shared assumptions"
+            lines += ["Every test in this table records " + ", ".join(_marker(fact) for fact in shared.values())
+                      + f" as {label}.", ""]
+        lines.extend(_table(columns, records, assumption_sources=sources))
         for idx, result in sorted(tests.items()):
             for field, fact in result.items():
+                if re.fullmatch(r"assumptions/\d+", field) and isinstance(fact["value"], str) and fact["value"] in common:
+                    continue
                 if field.startswith(("warnings/", "assumptions/")):
                     label = "Warning" if field.startswith("warnings/") else "Assumption"
                     lines.append(f"- {label} for {_marker(result.get('test_id'))}: {_marker(fact)}")
