@@ -404,6 +404,7 @@ def _honest_did_section(facts, models):
             lines += [f"{_marker(fields[prefix + 'method'])} gives a fixed-length confidence interval. "
                       "M bounds the change in slope of the untreated trend difference.", ""]
         rows = []
+        zero_findings = defaultdict(list)
         for key, setting in fields.items():
             match = re.fullmatch(re.escape(prefix + grid) + r"/(\d+)", key)
             if not match:
@@ -419,7 +420,20 @@ def _honest_did_section(facts, models):
                     and all(type(v) in (int, float) and math.isfinite(v) for v in (lower, upper))
                     and lower <= upper):
                 limits = f"{_marker(fields[base + 'lb'])} to {_marker(fields[base + 'ub'])}"
+                if lower > 0 or upper < 0:
+                    finding = "reported bounds exclude zero"
+                elif track == "sd" and value(prefix + "method") == "FLCI":
+                    finding = "the interval includes zero"
+                elif lower == 0 or upper == 0:
+                    finding = "zero is a reported endpoint"
+                else:
+                    finding = "reported endpoints span zero"
+                zero_findings[finding].append((bound, _marker(setting)))
             rows.append((int(match[1]), _row([_marker(setting), limits])))
+        if zero_findings:
+            findings = [f"{finding} at {parameter} = " + ", ".join(marker for _, marker in sorted(settings))
+                        for finding, settings in zero_findings.items()]
+            lines += ["On the recorded grid, " + ", and ".join(findings) + ".", ""]
         if rows:
             lines += [_row([parameter, "Post-average interval bounds"]), _row(["---", "---"]),
                       *[row for _, row in sorted(rows)], ""]
