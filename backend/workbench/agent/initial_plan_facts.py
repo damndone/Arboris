@@ -14,6 +14,7 @@ from ..graph_model import Graph, NodeKind
 from ..lineage.node_index import NODE_INDEX_FILENAME
 from .context_compiler import CONTEXT_DATA_PROFILE_REF, bounded_context_index_ready
 from .plan_preflight import registered_workflow_context
+from .request_design_methods import requested_design_family
 
 if TYPE_CHECKING:
     from .context_tools import NodeOperationContextProvider
@@ -326,8 +327,26 @@ def initial_plan_facts(
     }
 
 
+def _project_head_selection(entries, session_id):
+    payload = next((entry.payload for entry in reversed(entries) if entry.session_id == session_id
+                    and entry.entry_type == "custom_message" and entry.payload.get("name") == "workbench_context"), {})
+    try:
+        packet = json.loads(payload["content"].partition("\n")[2])
+        overview = packet["project_overview"]
+        head = overview["active_head_run_id"]
+        if (packet.get("packet_version") != "agent-project-context/v1" or packet.get("scope") != "global_project"
+                or not _name(head) or len([h for h in overview["heads"] if h.get("run_id") == head
+                                           and h.get("status") == "completed"]) != 1):
+            return None, {}
+        keys = [node["node_key"] for node in overview["nodes"] if head in node["runs"]
+                and node["node_key"].endswith("::" + _CLEANED_REF)]
+        return (head, {"forest_key": keys[0]}) if len(keys) == 1 else (None, {})
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None, {}
+
+
 def _bound_facts(orchestrator, chain_id: str, session_id: str, *, config, first_prefetch=False,
-                 declared_labels=False, fit_scope=False) -> dict | None:
+                 declared_labels=False, fit_scope=False, main_method=False) -> dict | None:
     from ..egress import EgressPolicyError, load_policy
     from .permission_config import permission_rules_document
 
@@ -335,17 +354,22 @@ def _bound_facts(orchestrator, chain_id: str, session_id: str, *, config, first_
         session = orchestrator.repository.get_metadata(session_id)
     except (KeyError, OSError, ValueError):
         return None
-    if session.get("role") != "chain" or session.get("chain_id") != chain_id:
+    role = "main" if main_method else "chain"
+    if session.get("role") != role or session.get("chain_id") != chain_id:
         return None
     if orchestrator._current_plan(session_id) is not None:
         return None
-    try:
-        head = orchestrator._resolve_chain_head(chain_id, None)
-    except (OSError, ValueError):
-        return None
+    entries = orchestrator.repository.get_branch(session_id, payload_entry_types=frozenset({"custom_message"}))
+    selection = {}
+    if main_method:
+        head, selection = _project_head_selection(entries, session_id)
+    else:
+        try:
+            head = orchestrator._resolve_chain_head(chain_id, None)
+        except (OSError, ValueError):
+            return None
     if head is None:
         return None
-    entries = orchestrator.repository.get_branch(session_id, payload_entry_types=frozenset({"custom_message"}))
     if first_prefetch and any(entry.session_id == session_id and entry.payload.get("name") == "workbench_data_prefetch"
                               and (entry.payload.get("metadata") or {}).get("source_run_id") == head for entry in entries):
         return None
@@ -356,11 +380,12 @@ def _bound_facts(orchestrator, chain_id: str, session_id: str, *, config, first_
     if focus.get("run_id") not in {None, head} or focus.get("kind") not in {None, "dataset", "node", "project"}:
         return None
     selected = focus.get("id")
-    selection = {}
     if focus.get("kind") in {"dataset", "node"}:
         if not isinstance(selected, str):
             return None
         if "::" in selected:
+            if main_method and selected != selection["forest_key"]:
+                return None
             selection["forest_key"], selected = selected, selected.partition("::")[2]
         run_focus = focus.get("kind") == "node" and selected == "" and focus.get("run_id") == head and not selection
         if not run_focus and selected != _CLEANED_REF and not selected.startswith("model:"):
@@ -452,6 +477,31 @@ def two_by_two_did_request(question):
     return bool(groups and periods)
 
 
+def main_method_prefetch(orchestrator, session_id, question, *, config):
+    """Select only the active registered source for an explicit project method request."""
+    from . import permissions
+
+    family = requested_design_family(question)
+    if not family or config is None or orchestrator.execution_mode not in ("ask", "auto"):
+        return None
+    rules = orchestrator.permission_rules or permissions.Rules()
+    mode = permissions.Mode(orchestrator.execution_mode)
+    if any(permissions.decide(mode, permissions.Request(name, permissions.PermissionClass.READ),
+                              rules).outcome != permissions.Outcome.ALLOW
+           for name in ("inspect_data_schema", "inspect_node_context")):
+        return None
+    chain_id = f"project:{orchestrator.repository.root.parent}"
+    facts = _bound_facts(orchestrator, chain_id, session_id, config=config, main_method=True)
+    if not facts or not facts.get("panel"):
+        return None
+    facts.setdefault("design", {})["requested_family"] = family
+    facts["method_request_scope"] = "current command"
+    if model := facts.get("model"):
+        facts["model"] = {k: model[k] for k in ("node_ref", "model_type", "outcome", "observed_outcome") if k in model}
+    return _facts_message(facts, "Use the selected source profile to check the requested method. "
+                          "Confirm the design roles and comparison units before proposing a fit.")
+
+
 def prefetch_message(orchestrator, chain_id: str, session_id: str, question: str, *, config=None,
                      declared_labels=False) -> str | None:
     from .request_projection import names_2sls
@@ -463,12 +513,15 @@ def prefetch_message(orchestrator, chain_id: str, session_id: str, question: str
                     and any(names_2sls(clause) and _FIT_ACTION.search(clause) for clause in
                             re.split(r"[.!?。！？;；\n]", _EXCLUDED_ALTERNATIVE.sub("", question))))
     did_request = orchestrator.execution_mode == "ask" and two_by_two_did_request(question)
-    if not (explicit_fit or did_request or declared_labels or _ASK_ANALYSIS.search(question) or asks_to_finish(question)):
+    family = requested_design_family(question)
+    if not (explicit_fit or did_request or family or declared_labels or _ASK_ANALYSIS.search(question) or asks_to_finish(question)):
         return None
     facts = _bound_facts(orchestrator, chain_id, session_id, config=config, first_prefetch=not explicit_fit,
                          declared_labels=declared_labels, fit_scope=explicit_fit)
     if facts is None:
         return None
+    if family and facts.get("panel"):
+        facts.setdefault("design", {})["requested_family"] = family
     if explicit_fit:
         facts.setdefault("design", {})["requested_family"] = "iv_2sls"
     if did_request and not facts.get("panel") and facts.get("design", {}).get("kind") != "panel":
@@ -651,6 +704,8 @@ def initial_plan_message(orchestrator, chain_id: str, session_id: str, question:
     facts = _bound_facts(orchestrator, chain_id, session_id, config=config)
     if facts is None:
         return None
+    if facts.get("panel") and (family := requested_design_family(question)):
+        facts.setdefault("design", {})["requested_family"] = family
     model = facts.get("model", {})
     guidance = (
         "For the research request above, submit the first draft now when only update_plan is offered. "

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from contextlib import aclosing
+from dataclasses import replace
 from typing import Any
 from uuid import uuid4
 
@@ -41,6 +42,55 @@ class TurnLoopMixin:
             "name": "workbench_initial_plan", "content": content,
         }, key=command_id, stage="initial_plan_context")
         return tool
+
+    async def _ordinary_request(self, context, normal_tools, *, detail_view, can_read_prefetch,
+                                fit_contract, command_id, continuation):
+        expanded, full_protocol = set(), False
+        if detail_view:
+            expanded, selected, full_protocol = requested_details(context.messages)
+            offered = {tool["tool_id"] for tool in normal_tools}
+            normal_messages = request_messages(context, self.repository, self.session_id, offered, selected)
+        else:
+            from ..context import project_published_contracts
+
+            context = project_published_contracts(context, normal_tools)
+            normal_messages = context.messages
+        if not can_read_prefetch:
+            normal_messages = [m for m in normal_messages if m.get("role") != "system"
+                               or m.get("name") not in PREFETCH_NAMES]
+        two_period_target = getattr(self, "two_period_contract_target", None)
+        if (two_period_target and detail_view
+                and any(m.get("name") == "workbench_data_prefetch" and
+                        '"two_group_two_period_did"' in m.get("content", "") for m in normal_messages)):
+            from ..prefetch_design import delivered_design_advice, focused_fit_recovery
+            from ..request_projection import continues_two_period_fit, first_fit_contract
+
+            initial_packet = normal_messages[-1].get("name") == "workbench_data_prefetch"
+            target = two_period_target(command_id, offered)
+            prior_ref = None
+            if target and not initial_packet and (
+                    continues_two_period_fit(normal_messages, normal_tools, target)
+                    or (normal_messages[-1].get("name") == "workbench_completion_recovery"
+                        and focused_fit_recovery(self.repository, self.session_id, command_id, self._user_text))):
+                receipt = delivered_design_advice(self.repository, self.session_id, source=target)
+                prior_ref = (receipt or {}).get("fit_ref")
+            if target and (initial_packet or prior_ref):
+                contract = await first_fit_contract(self.tool_runtime, normal_tools, self.session_id, target,
+                                                    playbook="two_group_two_period", command_id=command_id)
+                if (contract and two_period_target(command_id, {tool["tool_id"] for tool in self.tools}) == target
+                        and (initial_packet or json.loads(contract["content"])["observations"]["fit_ref"] == prior_ref)):
+                    fit_contract = contract
+        if detail_view and self._steps_used == 0 and "delegate_plan_step" in offered:
+            from ..request_projection import approved_research_step_addresses
+            addresses = approved_research_step_addresses(self.repository, self.session_id)
+            if addresses:
+                normal_messages = [*normal_messages[:-1], addresses, *normal_messages[-1:]]
+        if fit_contract is not None:
+            normal_messages = [*normal_messages, fit_contract]
+        request_type = GeminiToolRequest if continuation is not None else ModelRequest
+        return context, request_type(messages=normal_messages, tools=normal_tools,
+            expanded_tool_schemas=frozenset(expanded), full_workflow_protocol=full_protocol,
+            **({"continuation": continuation} if continuation is not None else {}))
 
     async def _run_turn(
         self,
@@ -116,7 +166,8 @@ class TurnLoopMixin:
                 self.repository.append_once(self.session_id, "custom_message", {
                     "message_type": "agent_data_prefetch", "audience": "model",
                     "name": "workbench_data_prefetch", "content": content,
-                    "metadata": {"source_run_id": source["run_id"]},
+                    "metadata": {"source_run_id": source["run_id"],
+                                 **({"request_command": command_id} if facts.get("method_request_scope") else {})},
                 }, key=command_id, stage="first_turn_prefetch")
         if not append_user and active_phase is None and self._steps_used == 0 and can_read_prefetch:
             refit = getattr(self, "_probability_prefetch", None)
@@ -138,13 +189,7 @@ class TurnLoopMixin:
         if append_user and active_phase is None and self.research_review_context is not None and review_requested(text):
             from ..research_review import requested_review
             return await requested_review(self, context=context, command_id=command_id, tool_context=tool_context)
-        if self.compaction_policy is not None and active_phase is None and initial_plan_tool is None:
-            tokens = self.context_tokens(context.messages)
-            if self.compaction_policy.should_compact(tokens):
-                if await self.compact("auto", tokens_before=tokens, command_id=command_id) is not None:
-                    context = self.context_builder.build(self.session_id, **build_options)
         self._active_context_fingerprint = context.fingerprint
-
         try:
             phase_request = active_phase.request(self._phase_messages) if active_phase is not None else None
         except Exception:
@@ -174,49 +219,28 @@ class TurnLoopMixin:
                     "episode_id": active_phase.episode_id, "message": message,
                 })
         normal_tools = [initial_plan_tool] if initial_plan_tool is not None else self.tools
-        expanded, full_protocol = set(), False
-        if detail_view:
-            expanded, selected, full_protocol = requested_details(context.messages)
-            offered = {tool["tool_id"] for tool in normal_tools}
-            normal_messages = request_messages(context, self.repository, self.session_id, offered, selected)
-        elif phase_request is None:
-            from ..context import project_published_contracts
+        async def prepare(snapshot):
+            return await self._ordinary_request(snapshot, normal_tools, detail_view=detail_view,
+                can_read_prefetch=can_read_prefetch, fit_contract=fit_contract, command_id=command_id,
+                continuation=continuation)
 
-            context = project_published_contracts(context, normal_tools)
-            self._active_context_fingerprint = context.fingerprint
-            normal_messages = context.messages
-        if phase_request is None and not can_read_prefetch:
-            normal_messages = [m for m in normal_messages if m.get("role") != "system"
-                               or m.get("name") not in PREFETCH_NAMES]
-        two_period_target = getattr(self, "two_period_contract_target", None)
-        if (two_period_target and detail_view
-                and any(m.get("name") == "workbench_data_prefetch" and
-                        '"two_group_two_period_did"' in m.get("content", "") for m in normal_messages)):
-            from ..prefetch_design import delivered_design_advice, focused_fit_recovery
-            from ..request_projection import continues_two_period_fit, first_fit_contract
+        if phase_request is None:
+            snapshot = context
+            context, request = await prepare(snapshot)
+            if self.compaction_policy is not None and initial_plan_tool is None:
+                tokens = self.request_input_tokens(request, snapshot.messages)
+                if self.compaction_policy.should_compact(tokens):
+                    async def rebuild():
+                        nonlocal context, request
+                        current = self.context_builder.build(self.session_id, **build_options)
+                        context, request = await prepare(current)
+                        return self.request_input_tokens(request, current.messages)
 
-            initial_packet = normal_messages[-1].get("name") == "workbench_data_prefetch"
-            target = two_period_target(command_id, offered)
-            prior_ref = None
-            if target and not initial_packet and (
-                    continues_two_period_fit(normal_messages, normal_tools, target)
-                    or (normal_messages[-1].get("name") == "workbench_completion_recovery"
-                        and focused_fit_recovery(self.repository, self.session_id, command_id, self._user_text))):
-                receipt = delivered_design_advice(self.repository, self.session_id, source=target)
-                prior_ref = (receipt or {}).get("fit_ref")
-            if target and (initial_packet or prior_ref):
-                contract = await first_fit_contract(self.tool_runtime, normal_tools, self.session_id, target,
-                                                    playbook="two_group_two_period", command_id=command_id)
-                if (contract and two_period_target(command_id, {tool["tool_id"] for tool in self.tools}) == target
-                        and (initial_packet or json.loads(contract["content"])["observations"]["fit_ref"] == prior_ref)):
-                    fit_contract = contract
-        if detail_view and self._steps_used == 0 and "delegate_plan_step" in available:
-            from ..request_projection import approved_research_step_addresses
-            addresses = approved_research_step_addresses(self.repository, self.session_id)
-            if addresses:
-                normal_messages = [*normal_messages[:-1], addresses, *normal_messages[-1:]]
-        if fit_contract is not None:
-            normal_messages = [*normal_messages, fit_contract]
+                    await self.compact("auto", tokens_before=tokens, command_id=command_id, measure_after=rebuild)
+        else:
+            request = ModelRequest(messages=phase_request.messages, tools=phase_request.tools,
+                                   response_schema=phase_request.response_schema)
+        self._active_context_fingerprint = context.fingerprint
         wait_s = self._provider_request_wait_s(phase_request.provider_timeout_s if phase_request is not None else None)
         provider_step = self._steps_used + 1
         request_started = False
@@ -246,18 +270,10 @@ class TurnLoopMixin:
         named_choice = getattr(self.adapter, "supports_named_tool_choice", None)
         if initial_plan_tool is not None and callable(named_choice) and named_choice():
             model_config = {"tool_choice": {"type": "function", "function": {"name": "update_plan"}}}
-        request_type = GeminiToolRequest if continuation is not None else ModelRequest
-        request = request_type(
-            **({"continuation": continuation} if continuation is not None else {}),
-            request_id=uuid4().hex,
-            messages=phase_request.messages if phase_request is not None else normal_messages,
-            tools=phase_request.tools if phase_request is not None else normal_tools,
-            response_schema=phase_request.response_schema if phase_request is not None else None,
+        request = replace(request,
             model_config=model_config,
             abort_event=self._new_abort_event(),
             turn_key=command_id,
-            expanded_tool_schemas=frozenset(expanded),
-            full_workflow_protocol=full_protocol,
             check_request_budget=check_request_budget,
             on_request_start=on_request_start,
         )
@@ -439,6 +455,17 @@ class TurnLoopMixin:
         if finish_reason == "stop" and not tool_calls and content.strip():
             evidence = correction_evidence(context.messages, project=self.repository.root.parent,
                                            config=getattr(self.adapter, "config", None), can_read=can_read_prefetch)
+            from ..numeric_grounding_contrasts import reconcile_contrast_claims, remove_unverified_restatements
+            revised = reconcile_contrast_claims(content, evidence, detect_language(getattr(self, "_user_text", None)))
+            if (completion_result and completion_result.get("status") == "requirements_met"
+                    and completion_result.get("approved_result_answer") and not completion_result.get("missing")):
+                revised = remove_unverified_restatements(revised, completion_result.get("approved_result_contrasts"))
+            if revised != content:
+                self.repository.append_once(self.session_id, "custom_message", {
+                    "message_type": "withdrawn_contrast_claim", "audience": "audit", "content": model_text,
+                    "command_id": command_id,
+                }, key=command_id, stage=f"contrast_claim:{self._steps_used}")
+                content = revised
         if (finish_reason == "stop" and not tool_calls and content.strip() and self._has_step_left()
                 and self._method_repairs_used(command_id) < method_check.MAX_REPAIRS):
             unserved = method_check.finding(content, evidence)

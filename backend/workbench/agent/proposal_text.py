@@ -63,16 +63,29 @@ def _explore(spec: Mapping[str, Any], labels: Labels) -> str:
 
 
 def _genesis(spec: Mapping[str, Any], labels: Labels) -> str:
+    from ..contracts.model.family import MODEL_FAMILY_CONTRACTS
+
     family = str(spec.get("model_family") or "model")
+    contract = MODEL_FAMILY_CONTRACTS.get(family)
     family = family.upper() if family == "ols" else family
     branches = []
     for branch in spec.get("branches") or ():
         if not isinstance(branch, Mapping):
             continue
         predictors = list(branch.get("predictors") or ()) + [f"C({item})" for item in branch.get("categorical") or ()]
-        branches.append(f"{_name(branch.get('outcome'), labels)} on {_names(predictors, labels) or 'a constant'}")
+        outcome = _name(branch.get("outcome"), labels)
+        branches.append(f"{outcome} on {_names(predictors, labels)}" if predictors else outcome)
     covariance = spec.get("covariance")
     text = f"Estimate {family}: " + "; ".join(branches) if branches else f"Estimate {family} model"
+    design = []
+    for field in contract.column_spec_fields if contract else ():
+        value = spec.get(field)
+        columns = [value] if isinstance(value, str) else value
+        if isinstance(columns, (list, tuple)) and columns:
+            role = field.removesuffix("_col").replace("_", " ")
+            design.append(f"{role}: {_names(columns, labels)}")
+    if design:
+        text += " (" + ", ".join(design) + ")"
     return (text + (f" ({covariance} standard errors)" if covariance else "")
             + (_EXPERIMENTAL_FAST_NOTICE if spec.get("estimation_engine") == "fast" else ""))
 

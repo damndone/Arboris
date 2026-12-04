@@ -384,6 +384,16 @@ class OpenAICompatibleModelAdapter:
 
         return {"provider_id": self.config.provider_id, "base_url": self.config.base_url, "model": self.config.model}
 
+    def estimated_input_tokens(self, request: ModelRequest) -> int | None:
+        """Estimate the adapter's projected text input before the egress/send boundary."""
+        from .compaction import estimate_text_tokens
+
+        if isinstance(request, GeminiToolRequest) or any(m.get("attachment_image") for m in request.messages):
+            return None
+        messages, tools = provider_request_parts(request, reasoning_source=self.reasoning_source())
+        wire = {"messages": messages, **({"tools": tools} if tools else {})}
+        return estimate_text_tokens(json.dumps(wire, ensure_ascii=False)) + 4 * len(messages)
+
     def supports_named_tool_choice(self) -> bool:
         """Return whether this provider accepts a named ``tool_choice``.
 
