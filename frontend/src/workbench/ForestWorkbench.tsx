@@ -679,7 +679,7 @@ export function ForestWorkbench({
   );
 
   return (
-    <div style={{ position: "relative", height: "100%", minHeight: 0, overflow: "hidden" }}>
+    <div className="wb-forest-frame">
       <ProjectRootProvider projectRoot={projectRoot}>
         <RailRefreshContext.Provider value={railRefreshToken}>
           {body}
