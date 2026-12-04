@@ -681,6 +681,14 @@ def summarize_guarded(message, reference, *, tool_id=None, workflow_steps=None):
             if proposal.reference is None:
                 return {**message, "content": _json({**payload, "output": {**output, "proposal_fields": fields}})}
         preview = _inspection_preview(output)
+        check = output.get("delivery_check")
+        if (tool_id == "run_operation" and output.get("executed") is True
+                and isinstance(check, dict) and "report_source_options" in check):
+            from .report_source_options import projected_report_source_options
+
+            selection = projected_report_source_options(check["report_source_options"])
+            if selection and len(_json(selection).encode()) <= 4096:
+                preview.setdefault("delivery_check", {})["report_source_options"] = selection
         if tool_id == "delegate_plan_step":
             preview.update(_selected(output, ("plan_step_id", "interpretation", "evidence_refs", "child_turn_id", "reused")))
         if tool_id == "inspect_operation_artifact":
