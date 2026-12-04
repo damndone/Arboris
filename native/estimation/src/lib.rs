@@ -473,7 +473,35 @@ pub unsafe extern "C" fn arboris_estimation_ols_moments(
     )
 }
 
+/// # Safety
+/// X is column-major n*k, y and residuals have n entries, beta has k and
+/// bread has k*k. Outputs must be aligned, writable and disjoint from inputs.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_estimation_ols_residual_bread(
+    n: usize,
+    k: usize,
+    y: *const f64,
+    x: *const f64,
+    beta: *mut f64,
+    residuals: *mut f64,
+    bread: *mut f64,
+) -> i32 {
+    if residuals.is_null() || bread.is_null() || n <= k {
+        return INVALID;
+    }
+    linear(
+        n,
+        k,
+        y,
+        x,
+        std::ptr::null(),
+        beta,
+        Some(LinearInference::ResidualBread(residuals, bread)),
+    )
+}
+
 enum LinearInference {
+    ResidualBread(*mut f64, *mut f64),
     Scores(*mut f64, *mut f64, *mut f64),
     Homoskedastic {
         residual_df: usize,
@@ -598,6 +626,21 @@ unsafe fn linear(
         let beta = solve(&design, &order, &scales, &mut rhs[0]);
         if !beta.iter().all(|v| v.is_finite()) {
             return Err(NUMERICAL_ERROR);
+        }
+        if let Some(LinearInference::ResidualBread(residuals, bread)) = moments {
+            let norm = |v: &[f64]| v.iter().fold(0.0_f64, |s, x| s.hypot(*x));
+            if norm(&rhs[0][k..]) <= (n as f64 * f64::EPSILON) * norm(y) {
+                return Err(4);
+            }
+            let residuals = slice::from_raw_parts_mut(residuals, n);
+            let bread = slice::from_raw_parts_mut(bread, k * k);
+            inverse_bread(&design, &order, &scales, bread);
+            for (i, r) in residuals.iter_mut().enumerate() {
+                *r = y[i] - (0..k).map(|j| x[j * n + i] * beta[j]).sum::<f64>();
+            }
+            if !residuals.iter().chain(bread.iter()).all(|v| v.is_finite()) {
+                return Err(NUMERICAL_ERROR);
+            }
         }
         if let Some(LinearInference::Scores(scores, bread, leverage)) = moments {
             let scores = slice::from_raw_parts_mut(scores, nx);

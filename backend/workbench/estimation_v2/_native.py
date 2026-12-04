@@ -34,6 +34,8 @@ def library():
     lib.arboris_estimation_first_stages.restype = ctypes.c_int32
     lib.arboris_estimation_excluded_wald.argtypes = [ctypes.c_size_t] * 2 + [double] * 3
     lib.arboris_estimation_excluded_wald.restype = ctypes.c_int32
+    lib.arboris_estimation_ols_residual_bread.argtypes = [ctypes.c_size_t] * 2 + [double] * 5
+    lib.arboris_estimation_ols_residual_bread.restype = ctypes.c_int32
     lib.arboris_estimation_linear.argtypes = [ctypes.c_size_t] * 2 + [double] * 4
     lib.arboris_estimation_linear.restype = ctypes.c_int32
     lib.arboris_estimation_ols_moments.argtypes = [ctypes.c_size_t] * 2 + [double] * 6

@@ -15,11 +15,11 @@ class IvPointEstimate:
 
 def fit_2sls_arrays(y, exog, endog, instruments):
     """Fit y on [exog, endog] using [exog, instruments], in input column order."""
-    beta, _, _, _ = _fit(y, exog, endog, instruments, moments=False)
+    beta, _, _, _, _ = _fit(y, exog, endog, instruments, moments=False)
     return IvPointEstimate(beta)
 
 
-def _fit(y, exog, endog, instruments, *, moments, stage_labels=None):
+def _fit(y, exog, endog, instruments, *, moments, stage_labels=None, wooldridge_regression=False):
     y, *blocks = (np.asarray(block) for block in (y, exog, endog, instruments))
     if any(block.dtype.kind not in "iuf" for block in (y, *blocks)):
         raise ValueError("IV input must use real numeric storage")
@@ -38,23 +38,29 @@ def _fit(y, exog, endog, instruments, *, moments, stage_labels=None):
     args = [y.size, len(x), len(z), *(a.ctypes.data_as(pointer) for a in (y, x, z, beta))]
     scores = bread = None
     first_stages = ()
+    regression = None
     if moments:
         scores = np.empty((y.size, len(x)))
         bread = np.empty((len(x), len(x)))
         args.extend(a.ctypes.data_as(pointer) for a in (scores, bread))
-        if stage_labels is None:
+        need_residuals = wooldridge_regression and len(z) < y.size
+        if stage_labels is None and not need_residuals:
             status = library().arboris_estimation_iv_moments(*args)
+            if wooldridge_regression and status == 0:
+                regression = IvExogeneityTest(None, endog.shape[1], None, "rank_deficient_augmented_design")
         else:
-            targets, names = stage_labels
-            output = _FirstStageBuffers(len(targets), z)
+            output = _FirstStageBuffers(endog.shape[1], z)
             status = library().arboris_estimation_iv_stages(
                 *args[:3], exog.shape[1], *args[3:], *output.pointers())
-            if status == 0:
+            if status == 0 and wooldridge_regression:
+                regression = _wooldridge_regression(y, x, output)
+            if status == 0 and stage_labels is not None:
+                targets, names = stage_labels
                 first_stages = output.tables(targets, names, instruments.shape[1], z)
     else:
         status = library().arboris_estimation_iv(*args)
     _check_status(status)
-    return beta, scores, bread, first_stages
+    return beta, scores, bread, first_stages, regression
 
 
 def _check_status(status):
@@ -101,25 +107,64 @@ class IvFirstStage:
 
 
 def _stage_table(target, names, excluded_count, design, coefficients, residuals, bread, resolved):
-    from scipy.special import chdtrc
     from ..inference import hc0_covariance_from_design, standard_errors
 
     covariance = hc0_covariance_from_design(design, residuals, bread)
     errors = standard_errors(covariance)
-    statistic = probability = None
-    if resolved:
-        value = ctypes.c_double()
-        pointer = ctypes.POINTER(ctypes.c_double)
-        status = library().arboris_estimation_excluded_wald(
-            len(names), excluded_count, coefficients.ctypes.data_as(pointer),
-            covariance.ctypes.data_as(pointer), ctypes.byref(value))
-        if status == 0:
-            statistic = value.value
-            probability = float(chdtrc(excluded_count, statistic))
-        elif status != 2:
-            raise ArithmeticError("nonfinite first-stage Wald calculation")
+    statistic, probability = _trailing_wald(coefficients, covariance, excluded_count) if resolved else (None, None)
     return IvFirstStage(target, names, coefficients, errors, covariance,
                         statistic, excluded_count, probability)
+
+
+def _trailing_wald(coefficients, covariance, count):
+    from scipy.special import chdtrc
+
+    value = ctypes.c_double()
+    pointer = ctypes.POINTER(ctypes.c_double)
+    status = library().arboris_estimation_excluded_wald(
+        len(coefficients), count, coefficients.ctypes.data_as(pointer),
+        covariance.ctypes.data_as(pointer), ctypes.byref(value))
+    if status == 2:
+        return None, None
+    if status:
+        raise ArithmeticError("nonfinite Wald calculation")
+    return value.value, float(chdtrc(count, value.value))
+
+
+@dataclass(frozen=True)
+class IvExogeneityTest:
+    statistic: float | None
+    df: int
+    pvalue: float | None
+    reason: str | None
+
+    @property
+    def reference_distribution(self):
+        return f"chi2({self.df})"
+
+
+def _wooldridge_regression(y, design, first):
+    from ..inference import hc0_covariance_from_design
+
+    count = len(first.resolved)
+    k = len(design) + count
+    if not first.resolved.all():
+        return IvExogeneityTest(None, count, None, "rank_deficient_augmented_design")
+    if len(y) <= k:
+        return IvExogeneityTest(None, count, None, "insufficient_residual_df")
+    augmented = np.vstack((design, first.residuals))
+    beta, residuals, bread = np.empty(k), np.empty(len(y)), np.empty((k, k))
+    pointer = ctypes.POINTER(ctypes.c_double)
+    status = library().arboris_estimation_ols_residual_bread(
+        len(y), k, *(a.ctypes.data_as(pointer) for a in (y, augmented, beta, residuals, bread)))
+    if status in (2, 4):
+        reason = "rank_deficient_augmented_design" if status == 2 else "undefined_residual_variance"
+        return IvExogeneityTest(None, count, None, reason)
+    _check_status(status)
+    covariance = hc0_covariance_from_design(augmented, residuals, bread)
+    statistic, probability = _trailing_wald(beta, covariance, count)
+    reason = "singular_restriction_covariance" if statistic is None else None
+    return IvExogeneityTest(statistic, count, probability, reason)
 
 
 @dataclass(frozen=True)
@@ -131,6 +176,7 @@ class IvEstimatingEquations:
     inverse_bread: np.ndarray
 
     first_stages: tuple[IvFirstStage, ...] = ()
+    wooldridge_regression: IvExogeneityTest | None = None
 
     def hc0_covariance(self):
         """Evaluate the admitted unadjusted sandwich through the B11 native builder."""
@@ -161,14 +207,15 @@ def _iv_sample(data, y, exog, endog, instruments, first_stage):
     return positions, values, end_exog, end_endog
 
 
-def fit_2sls_frame(data, *, y, exog, endog, instruments, first_stage=False):
-    """Fit an unweighted IV with an intercept and return total-bread B11 inputs."""
+def fit_2sls_frame(data, *, y, exog, endog, instruments, first_stage=False, wooldridge_regression=False):
+    """Fit unweighted IV. Optional Wooldridge inference tests joint exogeneity under HC0."""
     positions, values, end_exog, end_endog = _iv_sample(data, y, exog, endog, instruments, first_stage)
     included = np.column_stack((np.ones(len(values)), values[:, 1:end_exog]))
     stage_labels = (endog, ("Intercept", *exog, *instruments)) if first_stage else None
-    beta, scores, bread, stages = _fit(values[:, 0], included, values[:, end_exog:end_endog],
-                                       values[:, end_endog:], moments=True, stage_labels=stage_labels)
-    return IvEstimatingEquations(("Intercept", *exog, *endog), positions, beta, scores, bread, stages)
+    beta, scores, bread, stages, regression = _fit(values[:, 0], included, values[:, end_exog:end_endog],
+                                       values[:, end_endog:], moments=True, stage_labels=stage_labels,
+                                       wooldridge_regression=wooldridge_regression)
+    return IvEstimatingEquations(("Intercept", *exog, *endog), positions, beta, scores, bread, stages, regression)
 
 @dataclass(frozen=True)
 class IvFirstStageResult:
