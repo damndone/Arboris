@@ -43,11 +43,51 @@ def test_a_round_without_its_justification_is_refused(tmp_path, options, fix):
     assert not (tmp_path / round_registry.REGISTRY).exists()
 
 
+def _finish(tmp_path, out=ENTRY["out"], group=""):
+    record = tmp_path / out / group / "tasks" / "iv_weak.goal.r1" / "record.json"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text("{}")
+
+
 def test_an_identical_repeat_needs_a_repeat_reason(tmp_path):
     _register(tmp_path)
+    _finish(tmp_path)
     with pytest.raises(round_registry.RegistrationRefused, match="--repeat-reason"):
         _register(tmp_path)
     _register(tmp_path, repeat_reason="provider returned 503 on half the tasks; need the other half")
+
+
+def test_a_finished_task_in_a_mode_group_counts_as_a_result(tmp_path):
+    _register(tmp_path)
+    _finish(tmp_path, group="ask")
+    with pytest.raises(round_registry.RegistrationRefused, match="--repeat-reason"):
+        _register(tmp_path)
+
+
+def test_an_attempt_stopped_before_any_task_finished_does_not_block_its_rerun(tmp_path):
+    _register(tmp_path)
+    (tmp_path / ENTRY["out"] / "tasks" / "iv_weak.goal.r1").mkdir(parents=True)
+    _register(tmp_path)
+    _finish(tmp_path)
+    with pytest.raises(round_registry.RegistrationRefused, match="--repeat-reason"):
+        _register(tmp_path)
+
+
+def test_an_absolute_output_path_is_checked_where_it_is(tmp_path):
+    out = tmp_path / "elsewhere"
+    entry = {**ENTRY, "out": str(out)}
+    _register(tmp_path, entry=entry)
+    _register(tmp_path, entry=entry)
+    _finish(tmp_path, out=str(out))
+    with pytest.raises(round_registry.RegistrationRefused, match="--repeat-reason"):
+        _register(tmp_path, entry=entry)
+
+
+def test_an_entry_without_an_output_path_still_counts_as_a_result(tmp_path):
+    entry = {**ENTRY, "out": ""}
+    _register(tmp_path, entry=entry)
+    with pytest.raises(round_registry.RegistrationRefused, match="--repeat-reason"):
+        _register(tmp_path, entry=entry)
 
 
 def test_a_changed_product_is_not_a_repeat(tmp_path):
