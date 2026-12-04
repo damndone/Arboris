@@ -1,6 +1,8 @@
 """Registration: bounded read-only context projection."""
 
 from __future__ import annotations
+import dataclasses
+import inspect
 import json
 from typing import Any
 from ...analysis_loop.recovery import RECOVERY_ACTIONS
@@ -43,6 +45,33 @@ from .requests import (
 
 
 
+
+ADDRESS_PINS = ("active_head_run_id", "context_version", "context_fingerprint", "owner_resolution")
+
+
+def inspected_address(output: Any) -> dict[str, Any] | None:
+    """The target and preconditions a run_operation on the node just read copies unchanged, or None."""
+    if not isinstance(output, dict) or "inspected_address" in output:
+        return None
+    if not all(isinstance(output.get(key), str) and output[key] for key in ("owner_run_id", "op_node_id", *ADDRESS_PINS)):
+        return None
+    return {"target": {"run_id": output["owner_run_id"], "node_ref": output["op_node_id"]},
+            "preconditions": {key: output[key] for key in ADDRESS_PINS}}
+
+
+def with_inspected_address(definition: ToolDefinition) -> ToolDefinition:
+    """A read whose output names one node's context also hands back that node's ready-to-copy address."""
+    if definition.side_effect != "none" or inspect.iscoroutinefunction(definition.handler):
+        return definition
+    handler = definition.handler
+
+    def addressed(arguments: dict[str, Any], context: ToolContext) -> Any:
+        output = handler(arguments, context)
+        address = inspected_address(output)
+        return output if address is None else {**output, "inspected_address": address}
+
+    return dataclasses.replace(definition, handler=addressed)
+
 class RegistrationMixin:
     def tool_definitions(
         self,
@@ -79,7 +108,7 @@ class RegistrationMixin:
                     request_id=str(arguments.get("request_id") or "inspect-node-context"),
                     owner_run_id=str(arguments["owner_run_id"]),
                     op_node_id=self._tool_node_id(arguments),
-                    active_head_run_id=self._tool_active_head(chain_id, str(arguments["active_head_run_id"]), arguments.get("owner_run_id")),
+                    active_head_run_id=self._tool_read_head(chain_id, session_id, arguments),
                 )
             )
 
@@ -96,7 +125,7 @@ class RegistrationMixin:
                     ),
                     owner_run_id=str(arguments["owner_run_id"]),
                     op_node_id=self._tool_node_id(arguments),
-                    active_head_run_id=self._tool_active_head(chain_id, str(arguments["active_head_run_id"]), arguments.get("owner_run_id")),
+                    active_head_run_id=self._tool_read_head(chain_id, session_id, arguments),
                     operation_id=str(arguments["operation_id"]),
                     operation_version=str(arguments.get("operation_version") or "v1"),
                     step_operation_ids=tuple(str(item) for item in arguments.get("step_operation_ids") or ()),
@@ -128,7 +157,7 @@ class RegistrationMixin:
                     request_id=str(arguments.get("request_id") or "inspect-diagnostics"),
                     owner_run_id=str(arguments["owner_run_id"]),
                     op_node_id=self._tool_node_id(arguments),
-                    active_head_run_id=self._tool_active_head(chain_id, str(arguments["active_head_run_id"]), arguments.get("owner_run_id")),
+                    active_head_run_id=self._tool_read_head(chain_id, session_id, arguments),
                 )
             )
 
@@ -145,7 +174,7 @@ class RegistrationMixin:
                     ),
                     owner_run_id=str(arguments["owner_run_id"]),
                     op_node_id=self._tool_node_id(arguments),
-                    active_head_run_id=self._tool_active_head(chain_id, str(arguments["active_head_run_id"]), arguments.get("owner_run_id")),
+                    active_head_run_id=self._tool_read_head(chain_id, session_id, arguments),
                 )
             )
 
@@ -162,7 +191,7 @@ class RegistrationMixin:
                     ),
                     owner_run_id=str(arguments["owner_run_id"]),
                     op_node_id=self._tool_node_id(arguments),
-                    active_head_run_id=self._tool_active_head(chain_id, str(arguments["active_head_run_id"]), arguments.get("owner_run_id")),
+                    active_head_run_id=self._tool_read_head(chain_id, session_id, arguments),
                 )
             )
 
@@ -177,7 +206,7 @@ class RegistrationMixin:
                     request_id=str(arguments.get("request_id") or "inspect-result-summary"),
                     owner_run_id=str(arguments["owner_run_id"]),
                     op_node_id=self._tool_node_id(arguments),
-                    active_head_run_id=self._tool_active_head(chain_id, str(arguments["active_head_run_id"]), arguments.get("owner_run_id")),
+                    active_head_run_id=self._tool_read_head(chain_id, session_id, arguments),
                 )
             )
 
@@ -194,7 +223,7 @@ class RegistrationMixin:
                     ),
                     owner_run_id=str(arguments["owner_run_id"]),
                     op_node_id=self._tool_node_id(arguments),
-                    active_head_run_id=self._tool_active_head(chain_id, str(arguments["active_head_run_id"]), arguments.get("owner_run_id")),
+                    active_head_run_id=self._tool_read_head(chain_id, session_id, arguments),
                 )
             )
 
@@ -209,7 +238,7 @@ class RegistrationMixin:
                     request_id=str(arguments.get("request_id") or "inspect-repeated-measures-recipe"),
                     owner_run_id=str(arguments["owner_run_id"]),
                     op_node_id=self._tool_node_id(arguments),
-                    active_head_run_id=self._tool_active_head(chain_id, str(arguments["active_head_run_id"]), arguments.get("owner_run_id")),
+                    active_head_run_id=self._tool_read_head(chain_id, session_id, arguments),
                 )
             )
 
@@ -224,7 +253,7 @@ class RegistrationMixin:
                     request_id=str(arguments.get("request_id") or "inspect-artifact-preview"),
                     owner_run_id=str(arguments["owner_run_id"]),
                     op_node_id=self._tool_node_id(arguments),
-                    active_head_run_id=self._tool_active_head(chain_id, str(arguments["active_head_run_id"]), arguments.get("owner_run_id")),
+                    active_head_run_id=self._tool_read_head(chain_id, session_id, arguments),
                 )
             )
 
@@ -239,7 +268,7 @@ class RegistrationMixin:
                     request_id=str(arguments.get("request_id") or "inspect-data-schema"),
                     owner_run_id=str(arguments["owner_run_id"]),
                     op_node_id=self._tool_node_id(arguments),
-                    active_head_run_id=self._tool_active_head(chain_id, str(arguments["active_head_run_id"]), arguments.get("owner_run_id")),
+                    active_head_run_id=self._tool_read_head(chain_id, session_id, arguments),
                 )
             )
 
@@ -250,26 +279,7 @@ class RegistrationMixin:
             if context.session_id != session_id:
                 raise ValueError("tool session is outside the registered chain scope")
             owner = arguments["owner_run_id"]
-            if "active_head_run_id" in arguments:
-                head = self._tool_active_head(chain_id, arguments["active_head_run_id"], owner)
-            else:
-                from ..chains import ChainStore
-                from ..session import JsonlSessionRepository
-                from ..tools import tool_note
-
-                root = self.project_root / "workbench"
-                try:
-                    session = JsonlSessionRepository(root, create=False).get_metadata(session_id)
-                    chain = ChainStore(root, create=False).get(chain_id)
-                except KeyError:
-                    session, chain = {}, {}
-                head = chain.get("active_head_run_id")
-                if (session.get("role") != "chain" or session.get("chain_id") != chain_id
-                        or chain.get("chain_id") != chain_id or chain.get("agent_session_id") != session_id
-                        or chain.get("status") != "active" or not head or owner != head):
-                    raise ToolVisibleError("Supply active_head_run_id explicitly when the owner is not "
-                                           "bound to this session's current managed chain head.")
-                tool_note(f"Used this chain's active_head_run_id {head} for its current owner.")
+            head = self._tool_read_head(chain_id, session_id, arguments)
             return self.inspect_completed_operations(
                 InspectCompletedOperationsRequest(
                     request_id=str(
@@ -296,7 +306,7 @@ class RegistrationMixin:
                     ),
                     owner_run_id=str(arguments["owner_run_id"]),
                     op_node_id=self._tool_node_id(arguments),
-                    active_head_run_id=self._tool_active_head(chain_id, str(arguments["active_head_run_id"]), arguments.get("owner_run_id")),
+                    active_head_run_id=self._tool_read_head(chain_id, session_id, arguments),
                     operation_record_id=str(arguments["operation_record_id"]),
                     artifact_id=str(arguments["artifact_id"]),
                     select=arguments.get("select") if isinstance(arguments.get("select"), dict) else None,
@@ -319,7 +329,7 @@ class RegistrationMixin:
                     ),
                     owner_run_id=str(arguments["owner_run_id"]),
                     op_node_id=self._tool_node_id(arguments),
-                    active_head_run_id=self._tool_active_head(chain_id, str(arguments["active_head_run_id"]), arguments.get("owner_run_id")),
+                    active_head_run_id=self._tool_read_head(chain_id, session_id, arguments),
                 )
             )
 
@@ -477,7 +487,7 @@ class RegistrationMixin:
                 "download_url": f"/runs/{run_id}/artifacts/{result['artifact_id']}"}
 
         specs = chain_tool_specs(top_level_operation_ids=top_level_operation_ids)
-        return [
+        return [with_inspected_address(definition) for definition in [
             self.show_dataset_rows_tool(session_id=session_id, scope_requirements=("project", "chain")),
             *skill_tool_definitions(self.project_root, session_id=session_id),
             extension_tool(self.project_root, session_id=session_id),
@@ -507,7 +517,7 @@ class RegistrationMixin:
             ToolDefinition(**specs["inspect_time_series_summary"], handler=inspect_time_series_summary),
             ToolDefinition(**specs["inspect_repeated_measures_recipe"], handler=inspect_repeated_measures_recipe),
             ToolDefinition(**specs["inspect_artifact_preview"], handler=inspect_artifact_preview),
-        ]
+        ]]
 
     def show_dataset_rows_tool(
         self, *, session_id: str, scope_requirements: tuple[str, ...]

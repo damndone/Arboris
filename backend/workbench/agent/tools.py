@@ -611,7 +611,8 @@ def _specific_validation_errors(schema, arguments, prefix=()):
             yield best_match(error.context) if error.context else error, prefix
 
 
-def validation_details(schema: dict[str, Any], arguments: Any, *, workflow_reader_schema=None) -> list[dict[str, Any]]:
+def validation_details(schema: dict[str, Any], arguments: Any, *, workflow_reader_schema=None,
+                       address_readers: tuple[str, ...] = ()) -> list[dict[str, Any]]:
     """Explain why arguments failed a tool's schema, in terms the model can act on.
 
     Without this a rejection is just `invalid_tool_arguments`, and the model can
@@ -661,7 +662,28 @@ def validation_details(schema: dict[str, Any], arguments: Any, *, workflow_reade
     if details and workflow_reader_schema is not None:
         from .refusal_workflow import explain_workflow_envelope
         explain_workflow_envelope(arguments, details, workflow_reader_schema)
+    _point_to_inspected_address([*details, *additional_required], address_readers)
     return details + additional_required[:MAX_VALIDATION_ERRORS - len(details)]
+
+
+ADDRESS_FIELDS = frozenset({"run_id", "node_ref", "active_head_run_id", "context_version", "context_fingerprint",
+                            "owner_resolution", "target", "preconditions"})
+ADDRESS_READERS = ("inspect_node_context", "inspect_data_schema")
+
+
+def _point_to_inspected_address(details: list[dict[str, Any]], readers: tuple[str, ...]) -> None:
+    """A call that misses a node address field is told which offered read already holds the exact values."""
+    if not readers:
+        return
+    for detail in details:
+        top = str(detail.get("path") or "").split(".", 1)[0]
+        missing = set(detail.get("missing_fields") or ())
+        if detail.get("constraint") == "required" and "retry_hint" not in detail and (
+                top in {"target", "preconditions"} and missing <= ADDRESS_FIELDS
+                or top == "<root>" and missing and missing <= {"target", "preconditions"}):
+            detail["retry_hint"] = ("Copy inspected_address (its target and preconditions, unchanged) from your latest "
+                                    + " or ".join(readers) + " result for the node this call changes, then resubmit.")
+            return
 
 
 def _root_operation_ids(schema: dict[str, Any]) -> set[str]:
@@ -1058,7 +1080,11 @@ class ToolRegistry:
                     and ("request_tool_names" not in scope or reader.tool_id in scope["request_tool_names"])
                     and ("allowed_operations" not in scope or "operation.multi_step" in scope["allowed_operations"])):
                 reader_schema = reader.input_schema
-        details = validation_details(definition.input_schema, arguments, workflow_reader_schema=reader_schema)
+        offered = (metadata or {}).get("request_tool_names")
+        address_readers = tuple(name for name in ADDRESS_READERS
+                                if name in self._definitions and (offered is None or name in offered))
+        details = validation_details(definition.input_schema, arguments, workflow_reader_schema=reader_schema,
+                                     address_readers=address_readers)
         if details:
             if tool_id == "update_plan":
                 for detail in details:

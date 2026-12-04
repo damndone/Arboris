@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 from ..context_compiler import registered_artifact_suffix, resolve_registered_artifact
 from ..operations import OperationRecord, OperationRecordStore
+from ..operation_outcome import produced_run
 from .result_selection import MAX_VALUES, item_fields, omitted, select_items
 from ...jsonl_store import read_jsonl
 from ...services.results_service import read_model_results
@@ -285,6 +286,13 @@ class WorkflowResultsMixin:
                 tool_note(f"artifact {request.artifact_id} is {artifact_id} of this operation; read that.")
                 # Everything downstream, including the evidence reference, names the exact id.
                 request = dataclasses.replace(request, artifact_id=artifact_id)
+        produced = produced_run(record.to_dict())
+        if artifact_id not in allowed_artifacts and not declared_artifacts and produced:
+            raise ToolVisibleError(
+                f"OPERATION_ARTIFACT_NOT_DECLARED: this operation declares no artifacts; its result is the new run "
+                f"{produced}. Read it with read_reports(run_id={json.dumps(produced)}), or inspect_result_summary "
+                f"with owner_run_id={json.dumps(produced)}."
+            )
         if artifact_id not in allowed_artifacts:
             raise ToolVisibleError(
                 "OPERATION_ARTIFACT_NOT_DECLARED: the artifact was not emitted "
@@ -603,6 +611,12 @@ class WorkflowResultsMixin:
                             f" It ran on node {record.target.get('node_ref')} of run {record.target.get('run_id')}: "
                             f"call again with owner_run_id {record.target.get('run_id')}, op_node_id "
                             f"{record.target.get('node_ref')} and operation_record_id {record.record_id}.")
+                if record.status in {"failed", "cancelled", "rejected", "stale", "aborted"}:
+                    cause = str((record.error or {}).get("message") or "no cause was recorded")[:600]
+                    return ("OPERATION_RESULT_NOT_COMPLETED",
+                            f"operation {record.record_id} ended {record.status}: {cause}. It produced no artifacts, "
+                            "so there is nothing of it to read. Address that cause in a new proposal, or read an "
+                            "operation that inspect_completed_operations lists as completed.")
                 if (record.status in {"pending", "submitted", "running", "recovering"}
                         and record.target.get("run_id") == owner_run_id
                         and record.target.get("node_ref") == op_node_id):

@@ -91,6 +91,11 @@ def _operation_model_branches(step: dict[str, Any]) -> list[dict[str, str]]:
     ]
 
 
+def produced_run_reader(run_id: str) -> dict[str, Any]:
+    """The exact read for an operation whose result is a new run rather than artifacts of this node."""
+    return {"tool_id": "read_reports", "arguments": {"run_id": run_id}}
+
+
 def _bounded_completed_operation(record: OperationRecord) -> dict[str, Any]:
     workflow_state = record.outputs.get("workflow_state")
     steps = workflow_state.get("steps") if isinstance(workflow_state, dict) else None
@@ -126,9 +131,7 @@ def _bounded_completed_operation(record: OperationRecord) -> dict[str, Any]:
         "operation_version": record.operation_version,
         "status": record.status,
         "artifact_ids": _operation_artifact_ids(record)[:16],
-        # A rerun's result is a new run, not artifacts of this node: read it
-        # with inspect_project_model_coefficients(run_ids=[produced_run_id]).
-        **({"produced_run_id": produced} if produced else {}),
+        **({"produced_run_id": produced, "read_result_with": produced_run_reader(produced)} if produced else {}),
         "workflow": {
             "workflow_id": (
                 workflow_state.get("workflow_id")

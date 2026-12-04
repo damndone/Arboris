@@ -46,6 +46,7 @@ from .lmm_result_adapter import read_lmm_public_results
 REPORT_ID = re.compile(r"^mrpt_[A-Za-z0-9_-]{3,100}$")
 SAFE_FIGURE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 MAX_FACTS = 5000
+MAX_SERIES_ITEMS = 64
 COEFFICIENT_FIELDS = frozenset({
     "estimate", "std_error", "p_value", "t_stat", "z_stat", "statistic",
     "ci_lower", "ci_upper", "conf_int", "confidence_interval", "ci",
@@ -237,6 +238,16 @@ def _figures(run_root: Path) -> list[dict]:
 
 
 def build_manual_report_draft(run_root: Path) -> dict:
+    """The deterministic draft; past the fact limit, long series are left to their artifacts and named in limits."""
+    try:
+        return _build_manual_report_draft(run_root)
+    except WorkbenchAPIError as exc:
+        if exc.code != "MANUAL_REPORT_EVIDENCE_LIMIT":
+            raise
+    return _build_manual_report_draft(run_root, long_series=MAX_SERIES_ITEMS)
+
+
+def _build_manual_report_draft(run_root: Path, *, long_series: int | None = None) -> dict:
     records = _source_records(run_root)
     models = _registered_models(run_root, records)
     metrics = _registered_metrics(run_root, records)
@@ -247,8 +258,15 @@ def build_manual_report_draft(run_root: Path) -> dict:
         "Raw dataset rows and arbitrary artifact payloads are excluded. Missing inference fields are not inferred.",
     ]
 
+    omitted_series: list[str] = []
+
     def emit(value: Any, field: str, *, node: str, ref: str, artifacts: list[str] | None = None, _path: tuple | None = None, source_run_id: str | None = None):
         identity_path = (field,) if _path is None else _path
+        if long_series is not None and isinstance(value, (list, tuple)) and len(value) > long_series:
+            series = re.sub(r"/\d+(?=/|$)", "/*", field)
+            if series not in omitted_series:
+                omitted_series.append(series)
+            return
         if isinstance(value, dict):
             for key in sorted(value):
                 emit(value[key], f"{field}/{key}", node=node, ref=ref, artifacts=artifacts, _path=(*identity_path, key), source_run_id=source_run_id)
@@ -350,6 +368,10 @@ def build_manual_report_draft(run_root: Path) -> dict:
              artifacts=[record["artifact_id"]])
 
     emit_input_recipe(run_root, records, models, emit, _source_records, _registered_snapshot)
+    if omitted_series:
+        named = ", ".join(omitted_series[:8]) + (f" and {len(omitted_series) - 8} more" if len(omitted_series) > 8 else "")
+        limits.append(f"The full evidence exceeds the {MAX_FACTS}-fact report limit, so series longer than {long_series} "
+                      f"items are left to their registered artifacts and not listed as facts: {named}.")
     snapshot = {"run_id": run_root.name, "facts": facts, "figures": _figures(run_root), "limitations": limits}
     fingerprint = _digest({"project": str(run_root.parent.parent.resolve()), **snapshot})
     facts.extend(probability_change_display_facts(facts, capacity=MAX_FACTS - len(facts)))

@@ -58,11 +58,12 @@ def test_discovery_preserves_explicit_values_and_validates_the_node(tmp_path, ar
     assert not discover(registry, arguments).ok
 
 
-def test_current_head_does_not_satisfy_other_reads_or_writes(tmp_path):
+def test_current_head_serves_every_read_but_no_write(tmp_path):
     registry, _ = setup_read(tmp_path)
     arguments = {"owner_run_id": OWNER, "op_node_id": NODE}
     assert not discover(registry, arguments, session="main-session").ok
-    assert not discover(registry, arguments, tool="inspect_data_schema").ok
+    schema = discover(registry, arguments, tool="inspect_data_schema")
+    assert schema.ok and schema.output["active_head_run_id"] == OWNER
     assert not discover(registry, {"operation_id": "model.rerun", "target": {"run_id": OWNER, "node_ref": NODE},
                                    "changes": {"model_type": "ols"}}, tool="run_operation").ok
 
@@ -71,7 +72,11 @@ def test_discovery_rechecks_head_when_a_registered_chain_advances(tmp_path):
     registry, store = setup_read(tmp_path)
     _write_project_run(tmp_path, run_id="run-b")
     store.activate("chain-a", active_head_run_id="run-b")
-    assert not discover(registry, {"owner_run_id": OWNER, "op_node_id": NODE}).ok
+    implicit = discover(registry, {"owner_run_id": OWNER, "op_node_id": NODE})
+    explicit = discover(registry, {"owner_run_id": OWNER, "op_node_id": NODE, "active_head_run_id": "run-b"})
+    assert implicit.ok and explicit.ok and implicit.output["active_head_run_id"] == "run-b"
+    assert {k: v for k, v in implicit.output.items() if k != "workbench_notes"} == explicit.output
+    assert not discover(registry, {"owner_run_id": OWNER, "op_node_id": NODE, "active_head_run_id": OWNER}).ok
     assert discover(registry, {"owner_run_id": "run-b", "op_node_id": NODE}).ok
 
 

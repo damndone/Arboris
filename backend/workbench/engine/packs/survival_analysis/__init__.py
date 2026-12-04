@@ -498,6 +498,35 @@ def _curve(
     }
 
 
+def _rmst_naming_support(
+    curve: Mapping[str, Any],
+    tau: int | float,
+    prepared: _PreparedInput,
+    *,
+    ci_method: str,
+    confidence_level: float,
+) -> dict[str, Any]:
+    """Compute one group's RMST; an unsupported tau is refused with every group's largest admissible value."""
+    try:
+        return _rmst_payload(curve, tau)
+    except SurvivalAnalysisPackError as error:
+        if error.reason_code != "SURVIVAL_TAU_OUT_OF_SUPPORT":
+            raise
+        support_ends = {
+            str(group): _native_scalar(
+                _group_curve(prepared, position, ci_method=ci_method, confidence_level=confidence_level)[
+                    "event_table"][-1]["time"], "support end")
+            for position, group in enumerate(prepared.groups)
+        }
+        _reject(
+            "SURVIVAL_TAU_OUT_OF_SUPPORT",
+            f"tau {tau} exceeds the last observed duration of a declared group; tau may be at most "
+            f"{min(support_ends.values())}, the smallest last observed duration across groups {support_ends}",
+            {**error.details, "support_ends": support_ends},
+        )
+        raise
+
+
 def _rmst_payload(curve: Mapping[str, Any], tau: int | float) -> dict[str, Any]:
     event_table = list(curve["event_table"])
     support_end = _native_scalar(event_table[-1]["time"], "support end")
@@ -686,7 +715,9 @@ def fit_kaplan_meier(
             ci_method=ci_method,
             confidence_level=confidence_level,
         )
-        curve["rmst"] = _rmst_payload(curve, tau_value) if tau_value is not None else None
+        curve["rmst"] = (_rmst_naming_support(curve, tau_value, prepared, ci_method=ci_method,
+                                              confidence_level=confidence_level)
+                         if tau_value is not None else None)
         curve["rmst_status"] = "computed" if tau_value is not None else "not_requested"
         curves.append(curve)
     policy = {
@@ -759,7 +790,8 @@ def fit_rmst(
             ci_method=ci_method,
             confidence_level=confidence_level,
         )
-        rmst = _rmst_payload(curve, tau_value)
+        rmst = _rmst_naming_support(curve, tau_value, prepared, ci_method=ci_method,
+                                    confidence_level=confidence_level)
         curve["rmst"] = rmst
         curve["rmst_status"] = "computed"
         curves.append(curve)

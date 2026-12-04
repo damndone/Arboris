@@ -19,7 +19,6 @@
  "backend/workbench/agent/context_tools_support/requests.py": 3,
  "backend/workbench/agent/context_tools_support/summaries_diagnostics.py": 3,
  "backend/workbench/agent/context_tools_support/summaries_facts.py": 10,
- "backend/workbench/agent/context_tools_support/summaries_operations.py": 2,
  "backend/workbench/agent/context_tools_support/summaries_public.py": 19,
  "backend/workbench/agent/context_tools_support/summaries_public_values.py": 2,
  "backend/workbench/agent/context_tools_support/summaries_results.py": 17,

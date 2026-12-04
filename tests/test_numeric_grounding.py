@@ -326,3 +326,16 @@ def test_a_number_beside_punctuation_is_still_evidence():
     evidence = grounding.evidence_from_messages(messages)
     assert evidence.supports(grounding.Decimal("2760")) and evidence.supports(grounding.Decimal("0.25"))
     assert not grounding.check("The total is 2760 dollars.", messages)
+
+
+@pytest.mark.parametrize("reply", ["95% CI: 16.1%–18.3%", "95% CI: 16.1% – 18.3%", "区间 16.1%-18.3%",
+                                   "CI 0.1607–0.1834", "CI 0.1607 – 0.1834"])
+def test_a_dash_after_a_number_is_a_range_not_a_minus_sign(reply: str) -> None:
+    evidence = _tool({"estimate": 0.1721, "lower": 0.16066, "upper": 0.18343})
+    assert grounding.check(reply, [evidence]) == ()
+
+
+def test_a_dash_that_opens_a_number_is_still_its_sign() -> None:
+    evidence = _tool({"lower": 0.16066, "upper": 0.18343})
+    assert [f.text for f in grounding.check("区间 [−0.1607, 0.1834]", [evidence])] == ["−0.1607"]
+    assert [f.text for f in grounding.check("差为 -0.1834。", [evidence])] == ["-0.1834"]

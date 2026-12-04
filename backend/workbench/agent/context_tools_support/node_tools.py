@@ -55,6 +55,14 @@ from .summaries import (
 )
 
 
+def only_node_of_kind(requested: str, valid_ids: list[str]) -> str:
+    """Name the run's single node of the requested kind, such as a refit's renamed model node."""
+    kind = requested.partition(":")[0]
+    same_kind = [node_id for node_id in valid_ids if node_id.partition(":")[0] == kind]
+    if not kind or len(same_kind) != 1 or same_kind[0] == requested:
+        return ""
+    return f" The only {kind} node in this run is {same_kind[0]}; use it as op_node_id (target.node_ref) for this run."
+
 
 class NodeToolsMixin:
     def __init__(self, project_root: Path | str) -> None:
@@ -116,6 +124,32 @@ class NodeToolsMixin:
                 f"not {requested}. To read a result in another run (for example a model's branch run), pass "
                 f"that run as owner_run_id and keep active_head_run_id {head}."
             ) from exc
+
+    def _tool_read_head(self, chain_id: str, session_id: str, arguments: Mapping[str, Any]) -> str:
+        """The head a read tool uses: the one the call gives, else this managed chain session's current head.
+
+        A read changes nothing, and the head of a managed chain is the conversation's own, so a read that
+        omits it is checked exactly as if it had passed that head.
+        """
+        owner = arguments.get("owner_run_id")
+        if "active_head_run_id" in arguments:
+            return self._tool_active_head(chain_id, str(arguments["active_head_run_id"]), owner)
+        from ..session import JsonlSessionRepository
+        from ..tools import tool_note
+
+        root = self.project_root / "workbench"
+        try:
+            session = JsonlSessionRepository(root, create=False).get_metadata(session_id)
+            chain = ChainStore(root, create=False).get(chain_id)
+        except KeyError:
+            session, chain = {}, {}
+        head = chain.get("active_head_run_id")
+        if (session.get("role") != "chain" or session.get("chain_id") != chain_id
+                or chain.get("chain_id") != chain_id or chain.get("agent_session_id") != session_id
+                or chain.get("status") != "active" or not isinstance(head, str) or not head):
+            raise ToolVisibleError("Supply active_head_run_id: this conversation has no managed chain head to use.")
+        tool_note(f"Used this conversation's head {head} as active_head_run_id.")
+        return self._tool_active_head(chain_id, head, owner)
 
     def _derives_from(self, run_id: str, head: str, *, limit: int = 20) -> bool:
         """Whether ``run_id`` is ``head`` or was derived from it (dataset_source chain)."""
@@ -652,7 +686,7 @@ class NodeToolsMixin:
             targets = ", ".join(valid_ids[:24]) if valid_ids else "none"
             raise ToolVisibleError(
                 f"{prefix.upper()}: {message}. Valid node IDs for run "
-                f"{owner_run_id}: {targets}."
+                f"{owner_run_id}: {targets}.{only_node_of_kind(op_node_id, valid_ids)}"
             ) from exc
         graph = GraphStore(runs_root=runs_root).read(owner_run_id)
         graph_json = graph_to_json(graph)
@@ -662,6 +696,7 @@ class NodeToolsMixin:
             raise ToolVisibleError(
                 "INVALID_OPERATION_TARGET: invalid_operation_target: op_node_id. "
                 f"Valid node IDs for run {owner_run_id}: {valid_ids}."
+                f"{only_node_of_kind(op_node_id, list(graph_json['nodes']))}"
             )
         manifest = _read_manifest(runs_root / owner_run_id)
         return canonical.model_dump(), node, manifest

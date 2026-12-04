@@ -87,12 +87,14 @@ def test_nonterminal_status_is_not_disclosed_outside_existing_record_scope(tmp_p
     assert path.read_bytes() == before
 
 
-def test_failed_parent_keeps_the_existing_unavailable_result_refusal(tmp_path):
+def test_failed_parent_stays_closed_and_names_its_status(tmp_path):
     root, path, request = _recorded_read(tmp_path, RECORDED[0], change={"status": "failed"})
     before = path.read_bytes()
     with pytest.raises(ToolVisibleError) as caught:
         _load_provider_type()(root).inspect_operation_artifact(request, chain_id=CHAIN, session_id=SESSION)
-    assert str(caught.value) == GENERIC
+    message = str(caught.value)
+    assert message.startswith("OPERATION_RESULT_NOT_COMPLETED: operation ")
+    assert "ended failed" in message and "produced no artifacts" in message
     assert path.read_bytes() == before
 
 

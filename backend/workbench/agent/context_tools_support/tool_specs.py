@@ -107,7 +107,6 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                 "required": [
                     "owner_run_id",
                     "op_node_id",
-                    "active_head_run_id",
                 ],
                 "properties": {
                     "request_id": {"type": "string"},
@@ -124,8 +123,7 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
         "inspect_completed_operations": dict(
             tool_id="inspect_completed_operations",
             version="v1",
-            description="Only the current owner may omit head.",
-            input_schema={
+                        input_schema={
                 "type": "object",
                 "required": [
                     "owner_run_id",
@@ -135,8 +133,7 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                     "request_id": {"type": "string"},
                     "owner_run_id": {"type": "string"},
                     "op_node_id": {"type": "string"},
-                    "active_head_run_id": {"type": "string", "description":
-                        "May be omitted only when owner_run_id is this managed chain session's current head."},
+                    "active_head_run_id": {"type": "string"},
                 },
                 "additionalProperties": False,
             },
@@ -152,7 +149,6 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                 "required": [
                     "owner_run_id",
                     "op_node_id",
-                    "active_head_run_id",
                 ],
                 "properties": {
                     "request_id": {"type": "string"},
@@ -174,7 +170,6 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                 "required": [
                     "owner_run_id",
                     "op_node_id",
-                    "active_head_run_id",
                     "operation_record_id",
                     "artifact_id",
                 ],
@@ -255,7 +250,6 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                 "required": [
                     "owner_run_id",
                     "op_node_id",
-                    "active_head_run_id",
                 ],
                 "properties": {
                     "request_id": {"type": "string"},
@@ -277,7 +271,6 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                 "required": [
                     "owner_run_id",
                     "op_node_id",
-                    "active_head_run_id",
                     "operation_id",
                 ],
                 "properties": {
@@ -327,7 +320,6 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                 "required": [
                     "owner_run_id",
                     "op_node_id",
-                    "active_head_run_id",
                 ],
                 "properties": {
                     "request_id": {"type": "string"},
@@ -349,7 +341,6 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                 "required": [
                     "owner_run_id",
                     "op_node_id",
-                    "active_head_run_id",
                 ],
                 "properties": {
                     "request_id": {"type": "string"},
@@ -382,7 +373,6 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                 "required": [
                     "owner_run_id",
                     "op_node_id",
-                    "active_head_run_id",
                 ],
                 "properties": {
                     "request_id": {"type": "string"},
@@ -410,7 +400,6 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                 "required": [
                     "owner_run_id",
                     "op_node_id",
-                    "active_head_run_id",
                 ],
                 "properties": {
                     "request_id": {"type": "string"},
@@ -464,7 +453,6 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                 "required": [
                     "owner_run_id",
                     "op_node_id",
-                    "active_head_run_id",
                 ],
                 "properties": {
                     "request_id": {"type": "string"},
@@ -493,7 +481,6 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                 "required": [
                     "owner_run_id",
                     "op_node_id",
-                    "active_head_run_id",
                 ],
                 "properties": {
                     "request_id": {"type": "string"},
@@ -515,7 +502,6 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                 "required": [
                     "owner_run_id",
                     "op_node_id",
-                    "active_head_run_id",
                 ],
                 "properties": {
                     "request_id": {"type": "string"},

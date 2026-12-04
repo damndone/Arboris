@@ -6,6 +6,7 @@ including a fitted model's sample size. Other numbers must already be in this co
 """
 from __future__ import annotations
 
+import json
 import re
 from decimal import Decimal
 from pathlib import Path
@@ -114,7 +115,11 @@ def report_read_tool(project_root, *, session_id: str) -> ToolDefinition:
         wanted = arguments.get("report_id")
         chosen = next((r for r in [*written, *generated] if r.get("id") == wanted), None) if wanted else None
         if wanted and chosen is None:
-            raise ToolVisibleError(f"REPORT_NOT_FOUND: no version {wanted} in this run.")
+            saved = [item["report_id"] for item in versions][:16]
+            raise ToolVisibleError(f"REPORT_NOT_FOUND: no version {wanted} in this run. Saved versions: "
+                                   + (json.dumps(saved) if saved else "none")
+                                   + ". Omit report_id to read the newest version, or the draft built from the run's "
+                                   "computed evidence when none is saved.")
         draft = store.manual.build_manual_report_draft(run_root)
         if intent:
             from ..report_quality import JOURNAL_MIN_CJK_CHARACTERS, JOURNAL_MIN_LATIN_WORDS, JOURNAL_REQUIRED_SECTIONS
@@ -170,9 +175,10 @@ def report_save_tool(project_root, *, session_id: str) -> ToolDefinition:
         count_text, table_integers = _table_evidence(arguments["text"])
         findings = numeric_grounding.check(prose, messages)
         unverified = [finding.text for finding in findings if finding.kind != "group_comparison"]
+        problems = []
         if unverified:
-            raise ToolVisibleError("REPORT_NUMBER_UNVERIFIED: these numbers are in no result of this conversation: "
-                                   + ", ".join(unverified[:12]) + ". Read them first, or write them as [[v:<fact id>]].")
+            problems.append("REPORT_NUMBER_UNVERIFIED: these numbers are in no result of this conversation: "
+                            + ", ".join(unverified[:12]) + ". Read them first, or write them as [[v:<fact id>]].")
         try:
             draft = store.manual.build_manual_report_draft(run_root)
             written = store.manual.list_manual_reports(run_root)
@@ -191,19 +197,24 @@ def report_save_tool(project_root, *, session_id: str) -> ToolDefinition:
                 issue = agent_sample_size_error("", count_text, {f["id"]: f for f in evidence["facts"]},
                                                 run_root.name, bases, require_model_id=len(bases) > 1)
                 if issue:
-                    raise ToolVisibleError(f"REPORT_SAMPLE_SIZE_UNBOUND: {issue}")
+                    problems.append(f"REPORT_SAMPLE_SIZE_UNBOUND: {issue}")
             if table_integers:
                 observed = numeric_grounding.evidence_from_messages(messages)
-                for literal in sorted(table_integers):
-                    if not observed.supports_integer(Decimal(literal.replace(",", "").replace("−", "-"))):
-                        raise ToolVisibleError(f"REPORT_NUMBER_UNVERIFIED: no result supports table value {literal[:80]}.")
+                unsupported = [literal[:80] for literal in sorted(table_integers)
+                               if not observed.supports_integer(Decimal(literal.replace(",", "").replace("−", "-")))]
+                if unsupported:
+                    problems.append("REPORT_NUMBER_UNVERIFIED: no result supports table values "
+                                    + ", ".join(unsupported[:12]) + ".")
+            if problems:
+                raise ToolVisibleError(" ".join(problems) + (
+                    " Nothing was saved; correct every problem listed here in one revision." if len(problems) > 1 else ""))
             saved = store.manual.save_manual_report(run_root, store.manual.ManualReportRequest(
                 id=f"mrpt_{uuid4().hex}", source_fingerprint=draft["source_fingerprint"], title=arguments["title"],
                 text=arguments["text"], parent_report_id=parent["id"] if parent else None,
                 fact_ids=[fact["id"] for fact in evidence["facts"]],
                 figure_ids=[figure["artifact_id"] for figure in evidence["figures"]]), author="agent")
         except WorkbenchAPIError as exc:
-            raise ToolVisibleError(f"{exc.code}: {exc.message}") from exc
+            raise ToolVisibleError(" ".join([*problems, f"{exc.code}: {exc.message}"])) from exc
         record = saved["record"]
         return {"saved": True, **({"report_standard": "journal_full_v1", "source_report_id": intent.get("report_id")} if intent else {}),
                 "report_id": record["id"], "revision_number": record["revision_number"],
