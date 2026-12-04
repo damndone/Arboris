@@ -91,6 +91,8 @@ def build_regression_table(
     )
 
     model_views: list[dict[str, Any]] = []
+    first_fit: dict[tuple[str, ...], int] = {}
+    first_inference: dict[tuple[str, ...], int] = {}
     rows_by_term: dict[str, dict[str, Any]] = {}
     for model_id, model_result in model_results:
         model_key = str(model_id)
@@ -113,13 +115,36 @@ def build_regression_table(
                 "by_group": model_result.get("by_group"),
             }
         )
+        if model_result.get("nobs_basis") == "units":
+            model_views[-1].update(nobs_basis="units", n_rows=model_result.get("n_rows"))
+        column = model_views[-1]
+        column["outcome"] = model_result.get("y_column")
+        inference = model_result.get("inference_config")
+        if not isinstance(inference, Mapping):
+            inference = {}
+        column["covariance_estimator"] = model_result.get("covariance_estimator") or inference.get("covariance_estimator")
+        level = inference.get("confidence_level", model_result.get("confidence_level"))
+        if type(level) in (int, float) and 0 < level < 1:
+            column["confidence_label"] = f"{level * 100:g}% CI"
+        fit = tuple(model_result.get(key) for key in (
+            "dataset_snapshot_fingerprint", "analysis_sample_fingerprint", "point_estimation_fingerprint",
+        ))
+        inference_id = model_result.get("inference_config_fingerprint")
+        if all(isinstance(part, str) and part for part in (*fit, inference_id)):
+            position = len(model_views)
+            fit_position = first_fit.setdefault(fit, position)
+            inference_position = first_inference.setdefault((*fit, inference_id), position)
+            if inference_position != position:
+                column["same_settings_as"] = inference_position
+            elif fit_position != position:
+                column["same_fit_as"] = fit_position
         count_ratios = _count_ratio_view(model_result)
         if count_ratios:
             model_views[-1]["count_ratios"] = count_ratios
         coefficients = model_result.get("coefficients", {})
         if not isinstance(coefficients, Mapping):
             continue
-        for term, values in coefficients.items():
+        for term_number, (term, values) in enumerate(coefficients.items(), start=1):
             if not isinstance(values, Mapping):
                 continue
             term_key = str(term)
@@ -132,6 +157,8 @@ def build_regression_table(
                 },
             )
             cell = dict(values)
+            if cell.get("source_id"):
+                cell["report_source_anchor"] = f"coefficient-{len(model_views)}-{term_number}"
             cell["significance"] = _regression_significance_marker(
                 values.get("p_value"), ordered_cutoffs
             )

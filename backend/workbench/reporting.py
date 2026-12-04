@@ -101,6 +101,11 @@ def render_html_report(
     else:
         template = environment.get_template("report.html.j2")
         rendered_view_model = _normalize_to_view_model(view_model)
+        tables = (rendered_view_model.get("exploration") or {}).get("tables")
+        if tables:
+            from .report_event_figure import event_figure_axes
+
+            rendered_view_model = {**rendered_view_model, "event_axes": event_figure_axes(tables)}
     write_text_durable(html_path, template.render(view_model=rendered_view_model))
     register_artifact(run_root, artifact_id, html_path, "report", "reporting", list(inputs))
     return html_path

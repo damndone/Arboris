@@ -350,3 +350,47 @@ def test_analysis_history_keeps_failures_and_uncertainty_visible_and_ids_in_deta
     summary, _ = sections()
     assert "Pre-specified steps: 0" in summary and "Refused" in summary
     assert "Unverified classifications: 1" in summary
+
+
+def test_shared_test_assumptions_keep_per_comparison_sources_and_exceptions(report_case):
+    client, project, run, _ = report_case
+    baseline = {"test_type": "welch_t_test", "test_version": 1, "nobs": 24, "statistic": 2.9,
+                "p_value": .008, "effect_size": .7, "warnings": ["limited support"]}
+    assumptions = [["independent observations", "equal variances"], ["independent observations", "equal variances"],
+                   ["independent observations", "unequal variances"]]
+    results = [dict(baseline, test_id=f"contrast_{i}", assumptions=items) for i, items in enumerate(assumptions)]
+    packet = build_statistics_evidence_packet(results, dataset_sha256="a" * 64, lineage_parent="stage:raw")
+    path = run.root / "statistical_tests/evidence.json"
+    write_json(path, packet)
+    register_artifact(run.root, "statistics_evidence", path, "statistical_test", "statistical_tests", [])
+    snapshot = draft(report_case)
+    from workbench.services.manual_report_text import render_values
+    facts = {f["id"]: f for f in snapshot["facts"]}
+    body = render_values(snapshot["text"], facts).split("### Registered statistical tests")[1]
+    assert body.count("independent observations") == 1
+    assert body.count(": equal variances") == 2 and body.count(": unequal variances") == 1
+    assert body.count("limited support") == 3
+    sources = [f for f in facts.values() if f["value"] == "independent observations"]
+    assert len(sources) == 3
+    for fact in sources:
+        index = int(fact["field"].split("/")[2])
+        row = next(line for line in body.splitlines() if line.startswith(f"| contrast_{index} "))
+        assert f"[[c:{fact['id']}]]" in row
+    saved = post(report_case, request_for(snapshot, text=snapshot["text"]))
+    assert saved.status_code == 200, saved.text
+    exported = client.get(f"/runs/{run.run_id}/manual-reports/mrpt_first/export",
+                          params={"project_root": str(project.root), "format": "html"})
+    assert exported.status_code == 200
+    assert all(fact["id"] in exported.text for fact in sources)
+    import re
+    from html import unescape
+    import json
+    index = json.loads(unescape(re.search(r'<meta name="workbench-evidence-index" content="([^"]+)">', exported.text)[1]))
+    visible, appendix = exported.text.split("<body>", 1)[1].split('<details class="appendix">', 1)
+    assert visible.count("independent observations") == 1 and appendix.count("independent observations") == 3
+    assert "[[c:" not in visible and "[[v:" not in visible and not re.search(r"f_[0-9a-f]{10,}", visible)
+    for number, fact in index["facts"].items():
+        if fact["value"] == "independent observations":
+            test_number = fact["field"].split("/")[2]
+            row = re.search(rf"<tr><td>contrast_{test_number}</td>(.*?)</tr>", visible)[1]
+            assert row.endswith(f"<td>[{number}]</td>")
