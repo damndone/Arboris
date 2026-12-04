@@ -19,7 +19,7 @@ def _registered_results(record, state, products, source):
             yield ref
 
 
-def verify_steps(project_root, plan, products, records, *, answer_steps=None):
+def verify_steps(project_root, plan, products, records, *, answer_steps=None, receipts_only=False):
     ledger = read(project_root)
     fixed = [row for row in ledger if row.get("event_type") == "criteria_fixed"
              and row.get("actor") == row.get("authorized_by") == "user" and row.get("plan_id") == plan.plan_id
@@ -106,7 +106,7 @@ def verify_steps(project_root, plan, products, records, *, answer_steps=None):
         outstanding = list(remaining[key].elements())
         unbound_outputs = (not step.proposal_ref or len(step.expected_outputs) > 1) and any(
             (key, index) not in defined_slots for index in range(len(step.expected_outputs)))
-        if outstanding or not step.operation_ids or unbound_outputs:
+        if outstanding or (not receipts_only and (not step.operation_ids or unbound_outputs)):
             reason = ("approved_operation_receipt_missing" if any(
                 op not in seen_operations[key] for op in outstanding) else "approved_output_unverified")
             if outstanding and key in mismatched:

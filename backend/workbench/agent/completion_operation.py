@@ -1,4 +1,4 @@
-"""Recover an exact declared question operation through the ordinary proposal tool."""
+"""Recover an exact approved research operation through the ordinary proposal tool."""
 
 from ..canonical import sha256_canonical
 from ..graph_model import NodeKind
@@ -9,10 +9,9 @@ from .completion import enforce_request_scope, partial_notice
 from .completion_report import _call, _pending_card, _reason, finish_pending_card
 from .completion_status import decide
 from .context_compiler import registered_artifact_records
-from .plan_binding import unique_open_step
 from .plan_criteria import _approval_basis
 from .plan_preflight import _CONTEXT_FIELDS, registered_workflow_source, resolve_proposal
-from .plans import Plan, PlanProposalRef, PlanStore, _verified_done
+from .plans import Plan, PlanProposalRef, PlanStore, _ready_step_index, _verified_done
 from .proposals import ProposalStore
 from .turn_messages import detect_language
 
@@ -33,10 +32,29 @@ def _target(root, source):
     return None
 
 
-def _request(core, check):
-    gaps = check.get("criteria_verification", {}).get("missing_plan_steps") or []
-    if (check.get("scope") != "question" or check.get("status") != "partial" or not gaps
-            or core.research_review_mode() != "auto"
+def _gaps(core, check):
+    criteria = check.get("criteria_verification") or {}
+    if check.get("scope") == "question":
+        return criteria.get("missing_plan_steps") or []
+    if check.get("status") != "partial" or not criteria.get("plan_id"):
+        return []
+    root = core.repository.root.parent
+    plan = PlanStore(core.repository.root).current(core.session_id)
+    if (not plan or plan.status != "approved" or plan.question != core._user_text
+            or (plan.plan_id, plan.version) != (criteria["plan_id"], criteria["plan_version"])
+            or not (plan.completion or {}).get("requirements")
+            or (plan.completion or {}).get("scope", "analysis") != "analysis"
+            or sha256_canonical(core._user_text) not in check.get("analysis_request_sha256", ())):
+        return []
+    from .completion import _Products
+    from .question_plan_obligations import verify_steps
+
+    missing, _, _ = verify_steps(root, plan, _Products(root), {}, receipts_only=True)
+    return missing
+
+
+def _request(core, check, gaps):
+    if (check.get("status") != "partial" or not gaps or core.research_review_mode() != "auto"
             or "run_operation" not in {t["tool_id"] for t in core.tools}):
         return None
     root = core.repository.root.parent
@@ -50,7 +68,7 @@ def _request(core, check):
         return None
     approved = Plan.from_dict(approval["plan_snapshot"])
     missing = {gap["step_id"] for gap in gaps if gap["reason"] == "approved_operation_receipt_missing"}
-    ready = {s.step_id for s in plan.steps if _verified_done(s)}
+    ready = {s.step_id for s in plan.steps if _verified_done(s)} - {gap["step_id"] for gap in gaps}
     for step in plan.steps:
         if step.step_id not in missing or step.status not in {"pending", "awaiting"} or step.completed_operation_ids:
             continue
@@ -72,7 +90,7 @@ def _request(core, check):
             status = ProposalStore(core.repository.root, create=False).latest_status(proposal.proposal_id)
             return step.step_id, {"proposal_ref": step.proposal_ref.to_dict()}, proposal.to_dict() if status == "pending" else None
         if (len(operations) != 1 or step.operation_ids != (operations[0]["operation_id"],)
-                or unique_open_step(plan.steps, step.operation_ids) != plan.steps.index(step)):
+                or _ready_step_index(plan, list(step.operation_ids)) != plan.steps.index(step)):
             continue
         target = _target(root, source)
         if target and registered_workflow_source(root, target).sha256 == source["sha256"]:
@@ -105,9 +123,10 @@ async def advance(core, payload, entry, *, request_id, context_fingerprint, tool
             ("error", "method_check", "numeric_check", "tool_calls", "completion_operation_attempted"))):
         return None
     check = payload.get("completion_check") or {}
-    missing_steps = check.get("criteria_verification", {}).get("missing_plan_steps")
-    if (not missing_steps and not (core.turn_journal and check.get("scope") == "question"
-                                   and check.get("status") == "requirements_met")) or core.research_review_mode() != "auto":
+    if core.research_review_mode() != "auto":
+        return None
+    missing_steps = _gaps(core, check)
+    if not missing_steps and not (core.turn_journal and check.get("status") == "requirements_met"):
         return None
     command = core._active_command_id
     charges = {e.payload["identity"]: e.payload for e in core.repository.get_branch(
@@ -123,7 +142,7 @@ async def advance(core, payload, entry, *, request_id, context_fingerprint, tool
         if core._abort_requested:
             return core._persist_terminal_error("agent_timeout" if core._timeout_requested else "agent_aborted")
         try:
-            selected = _request(core, fresh)
+            selected = _request(core, fresh, missing_steps)
         except (KeyError, OSError, TypeError, ValueError):
             selected = None
         if not selected:
@@ -152,17 +171,20 @@ async def advance(core, payload, entry, *, request_id, context_fingerprint, tool
         if (card := _pending_card(core, result)) is not None:
             return finish_pending_card(core, card, payload, entry, context_fingerprint)
         fresh = enforce_request_scope(core.completion_check(), core._user_text)
-        missing = fresh.get("criteria_verification", {}).get("missing_plan_steps") or []
-        advanced = result.ok and (result.output or {}).get("executed") and not any(s["step_id"] == step_id for s in missing)
-        if not advanced or not missing:
+        missing_steps = _gaps(core, fresh)
+        advanced = result.ok and (result.output or {}).get("executed") and not any(s["step_id"] == step_id for s in missing_steps)
+        if not advanced or not missing_steps:
             break
     if result is None:
         return None
     answer = fresh.get("approved_result_answer") if fresh["status"] == "requirements_met" else None
-    if not answer and advanced and core._has_step_left():
+    full_evidence_ready = fresh["status"] == "requirements_met" and fresh.get("scope") != "question"
+    if not answer and (advanced or full_evidence_ready) and core._has_step_left():
         from .recovery import continue_completion_recovery
         return await continue_completion_recovery(core, payload, entry, request_id=request_id,
             context_fingerprint=context_fingerprint, tool_context=tool_context)
+    if full_evidence_ready:
+        return core._persist_terminal_error("agent_max_steps")
     language = detect_language(core._user_text)
     content = answer or partial_notice(fresh, language)
     if not answer and (reason := _reason(result)):

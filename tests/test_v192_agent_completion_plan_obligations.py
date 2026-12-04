@@ -454,3 +454,42 @@ def test_an_operation_name_without_a_method_uses_the_existing_provider_recovery(
     assert corrections[:2] == [False, True]
     assert call(runtime, "inspect_analysis_completion", {})["status"] == "requirements_met"
     assert not any(e.entry_type == "completion_operation_attempt" for e in runtime.repository.get_branch(SESSION))
+
+
+@pytest.mark.parametrize("budget,mode,count,card", [(5, "auto", 2, True), (2, "auto", 1, False), (5, "ask", 0, False)])
+def test_full_analysis_resumes_typed_descriptions_and_stops_at_the_first_model_card(tmp_path, budget, mode, count, card):
+    runtime = runtime_for(tmp_path)
+    question = "Describe regional counts and wage levels. Fit a wage model and write a full analysis."
+    runtime.repository.append(SESSION, "message", {"role": "user", "content": question})
+    operations = [_explore("counts", "region"),
+        {"step_id": "levels", "operation_id": "statistical.explore", "spec": {
+            "operation": "summarize", "selected_columns": ["wage"], "options": {"group_by": "region"}}},
+        {"step_id": "fit", "operation_id": "model.genesis", "spec": {
+            "model_family": "ols", "branches": [{"branch_id": "model", "outcome": "wage", "predictors": ["group"]}]}}]
+    steps = [step(o["step_id"], o["operation_id"], o["step_id"] + " output") for o in operations]
+    steps[1]["depends_on"] = ["counts"]
+    steps[2]["depends_on"] = ["levels"]
+    requirements = [{"id": o["step_id"], "covers": [{"criterion_index": i}], "operation": o}
+                    for i, o in enumerate(operations)]
+    draft = call(runtime, "update_plan", {"question": question, "steps": steps, "criteria": ["Counts", "Levels", "Fit"],
+        "allowed_classes": ["analyze", "derive"], "completion": {"scope": "analysis", "playbooks": ["panel"],
+        "source": {"run_id": runtime.run_id, "artifact_id": runtime.artifact_id}, "requirements": requirements}})
+    approve(runtime, draft["plan"]["version"])
+    answer, calls = recovery_prompt(runtime, max_steps=budget, mode=mode)
+    executed = [op for record in runtime.orchestrator.operation_store.list_records() for op in record.changes.get("steps", [])]
+    assert sorted(executed, key=lambda op: op["step_id"]) == operations[:count]
+    assert calls == 1
+    if card:
+        assert "confirm to run" in answer.lower()
+    assert call(runtime, "inspect_analysis_completion", {})["status"] == "partial"
+    cards = [c for c in runtime.orchestrator.proposal_store.latest_revisions_for_session(SESSION)
+             if runtime.orchestrator.proposal_store.latest_status(c.proposal_id) == "pending"]
+    assert [c.changes["steps"] for c in cards] == ([[operations[2]]] if card else [])
+    if card:
+        previous = runtime.orchestrator.operation_store.list_records()
+        repeated, calls = recovery_prompt(runtime, max_steps=budget)
+        assert calls == 1 and repeated == answer
+        assert runtime.orchestrator.operation_store.list_records() == previous
+        outstanding = [c.proposal_id for c in runtime.orchestrator.proposal_store.latest_revisions_for_session(SESSION)
+                       if runtime.orchestrator.proposal_store.latest_status(c.proposal_id) == "pending"]
+        assert outstanding == [cards[0].proposal_id]
