@@ -157,6 +157,7 @@ def test_regression_table_projects_multiple_models_side_by_side_with_configurabl
         "p_value": 0.15,
         "significance": "*",
         "source_id": "model_results.ols_1.coefficients.x",
+        "report_source_anchor": "coefficient-1-1",
     }
     assert rows["x"]["models"]["ols_2"]["significance"] == "**"
     assert rows["z"]["models"]["ols_1"]["significance"] == "***"

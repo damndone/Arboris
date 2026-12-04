@@ -103,7 +103,7 @@ def test_explicit_ar_persists_bound_evidence_and_does_not_change_old_results(pro
     final = {**refs, 'report': {'run_id': run.name, 'artifact_id': html['artifact_id']}}
     assert evaluate(project, contract, final)['status'] == 'requirements_met'
     text = (run/html['path']).read_text()
-    assert 'education' in text and 'anderson_rubin_95' in text and 'primary' in text
+    assert 'education' in text and 'anderson_rubin_95' in text and 'Primary — IV / 2SLS' in text
     assert value['anderson_rubin_95']['components']
     assert 'anderson_rubin_95.components[0].lower_closed' in text
     assert 'anderson_rubin_95.global_certification.root_brackets[0].lower_rational' in text

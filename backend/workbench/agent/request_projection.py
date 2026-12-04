@@ -151,8 +151,8 @@ def _plan_contract_fields(contract):
 
 
 _COMPACT_TOOL_DESCRIPTIONS = {
-    "export_dataset": "Propose a dataset export in Ask or Auto. Write only after confirmation.",
-    "export_analysis_script": "Propose a script export in Ask or Auto. Write the bundle only after confirmation.",
+    "export_dataset": "Propose a dataset export in Ask or Auto; it returns requires_confirmation and writes only after confirmation.",
+    "export_analysis_script": "Propose a script export in Ask or Auto; it returns requires_confirmation and writes the bundle only after confirmation.",
     "read_project_conversation": "Read a project conversation from its start or around a search result.",
     "search_project_conversations": "Find earlier questions, answers and decisions, including summarized project history.",
     "save_report_version": "Save a new version of this run's report on user request.",
