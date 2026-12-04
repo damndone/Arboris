@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+from functools import lru_cache
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -90,16 +92,60 @@ def read_records(ledger):
     return records
 
 
+def _local_store(path):
+    return next((parent for parent in path.resolve().parents if parent.name == 'local'), None)
+
+
+@lru_cache(maxsize=512)
+def _input_digest_at_identity(path, device, inode, size, change_time_ns):
+    return digest(path)
+
+
+def _registered_digests(directory, sizes):
+    found = set()
+    for source in directory.rglob('*'):
+        if not source.is_file() or source.stat().st_size not in sizes:
+            continue
+        manifest = source.with_name('source.json')
+        if manifest != source and manifest.is_file():
+            data = json.loads(manifest.read_bytes())
+            if isinstance(data, dict):
+                identity = data.get('source_stat') or {}
+                st = source.stat()
+                if (Path(data.get('source', '')).name == source.name
+                        and (identity.get('size'), identity.get('mtime_ns'), identity.get('inode'))
+                        == (st.st_size, st.st_mtime_ns, st.st_ino) and data.get('sha256')):
+                    found.add(data['sha256'])
+                    continue
+        st = source.stat()
+        found.add(_input_digest_at_identity(source, st.st_dev, st.st_ino, st.st_size, st.st_ctime_ns))
+    return found
+
+
 def archive_verified(tree, archive, files):
     """Publish a verified archive without overwriting an existing representative."""
-    expected = {f['path']: f for f in files}
+    local = _local_store(tree) or _local_store(archive) or Path(__file__).resolve().parents[1] / 'local'
+    registered = _registered_digests(local / 'perf-inputs', {item['size'] for item in files})
+    omitted = {item['path']: item['sha256'] for item in files if item['sha256'] in registered}
+    included = [item for item in files if item['path'] not in omitted]
+    expected = {item['path']: (item['size'], item['sha256']) for item in included}
+    manifest = 'registered-inputs.json'
+    if omitted:
+        if any(item['path'] == manifest for item in files):
+            raise ValueError('reserved registered input manifest name in evidence tree')
+        references = _encoded(omitted)
+        expected[manifest] = (len(references), hashlib.sha256(references).hexdigest())
     archive.parent.mkdir(parents=True, exist_ok=True)
     if archive.exists() or archive.is_symlink():
         raise FileExistsError(archive)
     with tempfile.TemporaryDirectory(prefix='.perf-archive-', dir=archive.parent) as staged:
         candidate = Path(staged) / archive.name
         with tarfile.open(candidate, 'w:gz', compresslevel=1, dereference=True) as tar:
-            for item in files:
+            if omitted:
+                info = tarfile.TarInfo(manifest)
+                info.size = len(references)
+                tar.addfile(info, io.BytesIO(references))
+            for item in included:
                 tar.add(tree/item['path'], arcname=item['path'], recursive=False)
         actual = {}
         with tarfile.open(candidate, 'r:gz') as tar:
@@ -109,7 +155,7 @@ def archive_verified(tree, archive, files):
                 with tar.extractfile(member) as stream:
                     sha = hashlib.file_digest(stream, 'sha256').hexdigest()
                 actual[member.name] = (member.size, sha)
-        if actual != {name:(f['size'], f['sha256']) for name, f in expected.items()}:
+        if actual != expected:
             raise ValueError('archive verification failed')
         with candidate.open('r+b') as stream:
             checksum = hashlib.file_digest(stream, 'sha256').hexdigest()
@@ -292,8 +338,11 @@ def migrate_legacy(parent, destination):
     for (case, release), (_, record, run) in sorted(representatives.items()):
         files = [dict(f, path=str(Path(f['path']).relative_to(run.relative_to(Path(record['tree'])))))
                  for f in record['files'] if (Path(record['tree'])/f['path']).is_relative_to(run)]
-        archive = destination/'representatives'/f'{release}-{case}.tar.gz'
-        archives[f'{release}:{case}'] = archive_verified(run, archive, files) | {'record_id':record['record_id']}
+        archive = _representative_path(destination/'representatives', release, case)
+        if archive.is_file():
+            archives[f'{release}:{case}'] = {'path': str(archive), 'origin': 'existing_release_sample'}
+        else:
+            archives[f'{release}:{case}'] = archive_verified(run, archive, files) | {'record_id':record['record_id']}
     # Every CSV outside run/project trees must have its fixed source preserved.
     # The caller creates canonical inputs before entering this destructive step.
     canonical = parent.parent/'perf-inputs'
@@ -361,6 +410,15 @@ def retain_worker_logs(active: Path, destination: Path, *, additional_paths=()) 
     return records
 
 
+def _representative_path(archive_dir, version, case):
+    local = _local_store(archive_dir)
+    if local is not None:
+        if any(not value or Path(value).name != value or value in {'.', '..'} for value in (version, case)):
+            raise ValueError('expected a release and family name without path components')
+        archive_dir = local / 'perf-evidence' / 'representatives' / case
+    return archive_dir/f'{version}-{case}.tar.gz'
+
+
 def finalize_active(active, *, ledger, record_id, metadata, archive_dir, version, case):
     if active.name != 'active' or active.is_symlink():
         raise ValueError('only the designated active benchmark tree can be removed')
@@ -378,7 +436,7 @@ def finalize_active(active, *, ledger, record_id, metadata, archive_dir, version
     if len(saved) != 1:
         raise ValueError('active journal count mismatch')
     verify_tree_records(active, saved)
-    archive = archive_dir/f'{version}-{case}.tar.gz'
+    archive = _representative_path(archive_dir, version, case)
     existing = archive.exists()
     if metadata.get('status') != 'failed' and not archive.exists():
         run_files = [dict(f, path=str(Path(f['path']).relative_to(run.relative_to(active))))
