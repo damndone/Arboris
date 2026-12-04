@@ -38,3 +38,31 @@ def test_grouped_table_keeps_source_and_distinguishes_zero_from_missing(tmp_path
     before_source, source_details = page.split("<summary>Table source</summary>")
     assert digest not in before_source and digest in source_details
     assert "summaries" in source_details and "distances" in source_details
+
+
+def test_event_time_comparison_shares_axes_and_preserves_unreported_periods(tmp_path):
+    run = create_run(create_project(tmp_path, "policy comparison").root, mode="auto")
+    columns = ["Event time", "Estimate", "SE", "Pointwise lower", "Pointwise upper",
+               "Simultaneous lower", "Simultaneous upper", "Supporting cohorts"]
+    common = {"kind": "event_study", "columns": columns, "confidence_level": 0.95,
+              "specification": {"outcome": "y", "entity_col": "unit", "time_col": "year", "cohort_col": "cohort"},
+              "source": {"run_id": "a", "artifact_id": "saved-diagnostic", "sha256": "ab" * 32},
+              "model_source": {"run_id": "a", "artifact_id": "fit-model", "sha256": "cd" * 32}}
+    first = {**common, "title": "First design", "overall": {"estimate": 1.25, "pointwise_ci": [0.5, 2]},
+             "rows": [[-3, -1, 0.1, -2, 0, -3, 1, 1], [1, 2, 0.3, 1, 3, 0, 4, 3]]}
+    second = {**common, "title": "Second design", "overall": {"estimate": 3.75, "pointwise_ci": [2, 5]},
+              "rows": [[-1, 0, None, None, None, None, None, 2], [1, 2, 0.5, 0, 4, None, None, 2]]}
+    page = render_html_report({"exploration": {"tables": [first, second]}}, run.root).read_text()
+    abstract = page.split('<section id="abstract">')[1].split("</section>")[0]
+    assert "1.25" in abstract and "3.75" in abstract and 'href="#event-table-1"' in abstract
+    charts = [ElementTree.fromstring("<svg " + piece.split("</svg>")[0] + "</svg>")
+              for piece in page.split("<svg ")[1:]]
+    assert len(charts) == 2
+    points = [chart.findall(".//circle") for chart in charts]
+    assert [[p.get("data-time") for p in series] for series in points] == [["-3", "1"], ["-1", "1"]]
+    assert points[0][-1].get("cx") == points[1][-1].get("cx")
+    assert points[0][-1].get("cy") == points[1][-1].get("cy")
+    assert page.rindex("</svg>") < page.index("<table>")
+    assert [len(chart.findall(".//line[@class='simultaneous']")) for chart in charts] == [2, 0]
+    assert [len(chart.findall(".//line[@class='pointwise']")) for chart in charts] == [2, 1]
+    assert "fit-model" in page and "saved-diagnostic" in page

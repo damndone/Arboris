@@ -2,6 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ view_model.title }}</title>
     <style>
       body { max-width: 68rem; margin: 3rem auto; padding: 0 1.25rem; color: #202124; font: 1rem/1.55 system-ui,sans-serif; }
@@ -15,6 +16,16 @@
       .caution { background: #fffff0; border-left: 4px solid #ee0; padding: 8px; margin: 4px 0; }
       .system-note { background: #f8f8f8; border-left: 4px solid #999; padding: 8px; margin: 4px 0; color: #666; }
       .fact-item { margin: 2px 0; }
+      .event-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,25rem),1fr)); gap: 1rem; }
+      .event-grid h3 { margin-bottom: .25rem; }
+      .event-grid figcaption { font-size: .9rem; }
+      @media (max-width: 32rem) { .event-grid .event-panel text { font-size: 19px; } }
+      .event-panel { margin: 1rem 0; max-width: 44rem; }
+      .event-panel svg { width: 100%; display: block; }
+      .event-panel text { font: 12px system-ui,sans-serif; fill: #344457; }
+      .event-panel .pointwise { stroke: #075c71; stroke-width: 4; }
+      .event-panel .simultaneous { stroke: #8598a3; stroke-width: 1.5; }
+      .event-panel circle { stroke: #173b48; stroke-width: 1.5; }
       table { border-collapse: collapse; width: 100%; }
       th, td { border: 1px solid #ddd; padding: 6px; text-align: left; }
       @media print {
@@ -57,6 +68,8 @@
         {{ number(cell.confidence_interval[0]) }} to {{ number(cell.confidence_interval[1]) }}
       {%- else -%}—{%- endif -%}
     {%- endmacro %}
+    {% set result_tables = view_model.exploration.tables if view_model.exploration else [] %}
+    {% set event_tables = result_tables | selectattr("kind", "defined") | selectattr("kind", "equalto", "event_study") | list %}
     <section id="abstract">
       <h2>Abstract</h2>
       {% if view_model.critical_errors %}
@@ -65,6 +78,11 @@
       {% set row = view_model.probability_change_rows[0] %}
       <p>Across {{ row.nobs }} fitted observations{% if view_model.probability_change_rows|length > 1 %} for {{ row.model }} (Source 1){% endif %}, the average predicted probability of {{ row.outcome }} was {{ row.direction }} after shifting {{ row.variable }} by {{ row.shift }} at each observation and keeping the other predictors at their observed values (change {{ row.estimate }} percentage points, SE {{ row.se }} percentage points{% if row.interval %}, {{ row.interval }}{% endif %}).</p>
       <p>This model-based association alone cannot establish a causal effect.</p>
+      {% elif event_tables %}
+      {% for table in event_tables %}
+      <p><a href="#event-table-{{ loop.index }}">{{ table.title }}</a>{% if table.overall and table.overall.estimate is number %} estimated an overall average effect on treated units of <strong>{{ "%.6g"|format(table.overall.estimate) }}</strong>{% if table.overall.pointwise_ci and table.overall.pointwise_ci|length == 2 and table.overall.pointwise_ci[0] is number and table.overall.pointwise_ci[1] is number %} ({{ "%.3g%% "|format(table.confidence_level * 100) if table.confidence_level is number }}CI {{ "%.6g"|format(table.overall.pointwise_ci[0]) }} to {{ "%.6g"|format(table.overall.pointwise_ci[1]) }}){% endif %}{% else %} reported event-time estimates{% endif %}.</p>
+      {% if table.pretrend_summary %}<p>{{ table.pretrend_summary }}</p>{% endif %}
+      {% endfor %}
       {% elif view_model.regression_table and view_model.regression_table.models %}
       {% set models = view_model.regression_table.models %}
       {% set terms_per_model = 2 if models|length == 1 else 1 %}
@@ -188,16 +206,29 @@
 
     {% if view_model.exploration and view_model.exploration.tables %}
     <section id="statistical-exploration">
-      <h2>Descriptive statistics</h2>
+      <h2>{{ "Event-time estimates" if event_tables and event_tables|length == result_tables|length else "Analysis results" if event_tables else "Descriptive statistics" }}</h2>
+      {% if event_tables %}<div class="event-grid">
+      {% for table in event_tables %}
+        {% set axes = view_model.event_axes[loop.index0] if view_model.event_axes else none %}
+        {% if axes %}<div><h3><a href="#event-table-{{ loop.index }}">{{ table.title }}</a></h3>
+          {% include "event_figure.html.j2" %}
+        </div>{% endif %}
+      {% endfor %}</div>{% endif %}
+      {% set figures = namespace(count=0) %}
       {% for table in view_model.exploration.tables %}
+      {% if table.kind == "event_study" %}
+      {% set figures.count = figures.count + 1 %}
+      <h3 id="event-table-{{ figures.count }}">{{ table.title }}</h3>
+      {% for note in table.notes if note != table.pretrend_summary %}<p>{{ note }}</p>{% endfor %}
+      {% endif %}
       <table>
-        <caption>{{ table.title }}</caption>
+        <caption>{{ "Recorded estimates and cohort support" if table.kind == "event_study" else table.title }}</caption>
         <thead><tr>{% for column in table.columns %}<th scope="col">{{ column }}</th>{% endfor %}</tr></thead>
         <tbody>{% for row in table.rows %}
           <tr>{% for value in row %}<td>{{ "—" if value is none else "%.6g"|format(value) if value is float else value }}</td>{% endfor %}</tr>
         {% endfor %}</tbody>
       </table>
-      {% for note in table.notes %}<p>{{ note }}</p>{% endfor %}
+      {% if table.kind != "event_study" %}{% for note in table.notes %}<p>{{ note }}</p>{% endfor %}{% endif %}
       {% if table.source %}
       <details><summary>Table source</summary>
         <dl>
@@ -206,6 +237,7 @@
           <dt>Artifact</dt><dd>{{ table.source.artifact_id }}</dd>
           {% if table.source.operation_record_id %}<dt>Operation record</dt><dd>{{ table.source.operation_record_id }}</dd>{% endif %}
           <dt>SHA-256</dt><dd><code>{{ table.source.sha256 }}</code></dd>
+          {% if table.model_source %}<dt>Fitted model</dt><dd>{{ table.model_source.artifact_id }} · {{ table.model_source.run_id }} · <code>{{ table.model_source.sha256 }}</code></dd>{% endif %}
         </dl>
       </details>
       {% endif %}
@@ -213,7 +245,7 @@
     </section>
     {% endif %}
 
-    {% if not view_model.probability_change_rows %}
+    {% if not view_model.probability_change_rows and (view_model.facts or not event_tables) %}
     <section id="facts">
       <h2>Data and methods</h2>
       <ul>
