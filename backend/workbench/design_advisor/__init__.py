@@ -5,7 +5,7 @@ import re
 from collections.abc import Mapping
 
 from ..canonical import sha256_canonical
-from .methods import candidate
+from .methods import PANEL_DID_DISCOVERY, STAGGERED_DID_COMPARISON, candidate
 
 _OUTCOME_FAMILIES = {"continuous": ("ols",), "binary": ("logit", "probit"),
                      "count": ("poisson", "negative_binomial"), "ordinal": ("ordinal_logit",),
@@ -101,6 +101,8 @@ def _design_families(design, columns, outcome, panel, basis, confirm):
             families.extend(_TIMING_FAMILIES[timing])
             basis["treatment_timing"] = timing
             basis.update(zip(keys, names))
+            if timing == "staggered":
+                confirm.append(STAGGERED_DID_COMPARISON)
         else:
             confirm.append("Verify panel keys, outcome coding, treatment timing and eligibility of comparison units.")
     if design.get("requested_family") == "iv_2sls" or "iv_endog" in design or "iv_instruments" in design:
@@ -221,6 +223,8 @@ def advise_design(facts: Mapping) -> dict:
                 confirm.append("Verify the ordered time axis and outcome measurement.")
         elif isinstance(measurement, str) and measurement in _OUTCOME_FAMILIES:
             families = ["panel_ols"] if panel and measurement == "continuous" else list(_OUTCOME_FAMILIES[measurement])
+            if panel and measurement in ("continuous", "binary", "count"):
+                confirm.append(PANEL_DID_DISCOVERY)
             if kind == "repeated_cross_section":
                 confirm.append("Distinguish changing sample composition across periods from a within-unit estimand.")
             if panel and measurement != "continuous":
