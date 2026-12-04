@@ -38,6 +38,12 @@ class FinishMixin:
             payload["analysis_completion"] = {**model_marker_evidence(model_text),
                                               "status": "model_evidence_only", "server_marker": False}
             return
+        if (check.get("status") == "requirements_met" and not check.get("missing")
+                and (answer := check.get("approved_result_answer")) and payload.get("stop_reason") == "stop" and not any(
+                payload.get(key) for key in ("error", "tool_calls", "numeric_check", "method_check"))):
+            draft = payload["content"].strip()
+            if not any(character.isdigit() for character in draft):
+                payload["content"] = "\n\n".join(part for part in (answer, draft) if part)
         current = applies_to_request(check, question)
         if current and payload.get("stop_reason") == "stop" and check.get("method_choices"):
             from ...analysis_ledger import record_method_choice_once
@@ -158,6 +164,10 @@ class FinishMixin:
         else:
             content = publication(original, result, language,
                                   request_text=getattr(self, "_user_text", ""))
+        if previous.get("approved_result_answer") and original.startswith(previous["approved_result_answer"]):
+            content = result.get("approved_result_answer") or (
+                "请重新核对当前结果后再引用先前答复。" if language == "zh" else
+                "Recheck the current results before citing the earlier answer.")
         reviewed = {**payload, "content": content, "completion_check": result}
         if state is not None:
             from ..research_review import publication_blocked

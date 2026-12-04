@@ -702,7 +702,15 @@ class WorkbenchOrchestrator(OrchestrationWorkflows, OrchestrationProposals, Orch
         # Before any plan is saved the request still binds its requirements; a full-analysis
         # request answered without a contract resumes rather than waiting for a nudge.
         requirements = self._bind_task_requirements(session_id, None) if plan is None else None
-        return delivery_check(project_root, plan, suggest=suggest, session_id=session_id, requirements=requirements)
+        answer_question = None
+        if not suggest and plan and (plan.completion or {}).get("scope") == "question":
+            chain = self._chains.get(self.repository.get_metadata(session_id).get("chain_id"))
+            if chain and chain[0] == session_id:
+                agent = chain[1]
+                if agent._active_command_id and any(tool.get("tool_id") == "inspect_operation_artifact" for tool in agent.tools):
+                    answer_question = getattr(agent, "_user_text", None)
+        return delivery_check(project_root, plan, suggest=suggest, session_id=session_id, requirements=requirements,
+                              answer_question=answer_question)
 
     def _bind_task_requirements(self, session_id, plan):
         from .task_requirements import RequirementBinder

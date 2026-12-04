@@ -544,7 +544,8 @@ def _reusable_blocking_review(branch, *, manifest_sha256, model, command_id, tas
 
 
 async def start_review(core, payload, entry, *, request_id, context_fingerprint, tool_context):
-    ctx = core.research_review_context(payload['content'])
+    from .compaction import model_history_message
+    ctx = core.research_review_context(model_history_message(payload)['content'])
     user_text = getattr(core, '_user_text', None)
     language = detect_language(payload['content'] if isinstance(user_text,str) and user_text.strip() == '/review' else user_text)
     packet = {**ctx['packet'], 'review_language':language}
@@ -614,11 +615,12 @@ async def requested_review(core, *, context, command_id, tool_context):
     history = core.repository.get_branch(core.session_id)
     previous = next((e for e in reversed(history) if e.entry_type == "message"
         and e.payload.get("role") == "assistant" and e.payload.get("stop_reason") == "stop"), None)
-    candidate = previous.payload["content"] if previous else ""
+    from .compaction import model_history_message
+    candidate = model_history_message(previous.payload)["content"] if previous else ""
     if previous and previous.payload.get("review_candidate_entry_id"):
         original = next((e for e in history if e.entry_id == previous.payload["review_candidate_entry_id"]), None)
         if original:
-            candidate = original.payload["content"]
+            candidate = model_history_message(original.payload)["content"]
     request_id = uuid4().hex
     payload = {"role": "assistant", "content": candidate, "stop_reason": "stop", "review_pending": True,
         "review_requested": True, "command_id": command_id,
@@ -632,13 +634,14 @@ async def requested_review(core, *, context, command_id, tool_context):
 
 
 async def continue_after_review(core, payload, entry, *, command_id, context_fingerprint, tool_context):
+    from .compaction import model_history_message
     review_id = payload["research_review"]["review_id"]
     feedback = ("The isolated research reviewer found blocking issues in the candidate. "
         "Correct the claims or perform only actions already authorized by the current plan and permissions. "
         "Do not change the question, source or acceptance criteria to evade the critique. "
         "If correction needs approval or unavailable evidence, explain the gap and pause that step. "
         "A corrected final answer will be reviewed once more within this same budget.\n"
-        + payload["content"])[:18_000]
+        + model_history_message(payload)["content"])[:18_000]
     core.repository.append_once(core.session_id, "custom_message", {
         "message_type": "research_review_revision", "audience":"model", "model_role":"user",
         "name":"workbench_research_review", "content":feedback, "command_id":command_id,

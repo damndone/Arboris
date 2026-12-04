@@ -19,7 +19,7 @@ def _registered_results(record, state, products, source):
             yield ref
 
 
-def verify_steps(project_root, plan, products, records):
+def verify_steps(project_root, plan, products, records, *, answer_steps=None):
     ledger = read(project_root)
     fixed = [row for row in ledger if row.get("event_type") == "criteria_fixed"
              and row.get("actor") == row.get("authorized_by") == "user" and row.get("plan_id") == plan.plan_id
@@ -90,6 +90,8 @@ def verify_steps(project_root, plan, products, records):
                 except (KeyError, TypeError, ValueError):
                     continue
             if results:
+                if answer_steps is not None:
+                    answer_steps.append((item, state, results))
                 if definition:
                     inferred.append({"requirement_id": definition["id"], "operation_record_id": record.record_id,
                                      "workflow_step_id": producer, "artifacts": results})

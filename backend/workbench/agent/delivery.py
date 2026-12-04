@@ -24,11 +24,12 @@ def review_plan_basis_sha256(*, question, criteria, completion):
     return sha256_canonical({'question': question, 'criteria': list(criteria), 'completion': completion})
 
 
-def delivery_check(project_root, plan, *, suggest=False, session_id=None, requirements=None):
-    return delivery_state(project_root, plan, suggest=suggest, session_id=session_id, requirements=requirements)[0]
+def delivery_check(project_root, plan, *, suggest=False, session_id=None, requirements=None, answer_question=None):
+    return delivery_state(project_root, plan, suggest=suggest, session_id=session_id, requirements=requirements,
+                          answer_question=answer_question)[0]
 
 
-def delivery_state(project_root, plan, *, suggest=False, session_id=None, requirements=None):
+def delivery_state(project_root, plan, *, suggest=False, session_id=None, requirements=None, answer_question=None):
     """The check and its selected references share one bounded product cache.
 
     ``requirements`` are the server-bound task requirements when no plan is saved yet; a
@@ -68,7 +69,14 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
     # requirements before adding the separate criteria verification result.
     analysis_missing = tuple(result['missing'])
     result['playbook_status'] = result['status']
-    checked = verify(project_root, plan, products, evidence)
+    answer_steps = None
+    if (answer_question and plan and plan.approved_version and plan.question == answer_question
+            and result.get('scope') == 'question' and result['status'] == 'requirements_met'
+            and sha256_canonical(answer_question) == plan.delivery_request_sha256):
+        latest = _latest_user_request(project_root, session_id, plan.task_requirements or {})
+        if latest and latest[0]['sha256'] == plan.delivery_request_sha256:
+            answer_steps = []
+    checked = verify(project_root, plan, products, evidence, answer_steps=answer_steps)
     result['criteria_verification'] = checked
     if checked['status'] == 'partial':
         result['status'] = 'partial'
@@ -215,6 +223,10 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
         from .completion_saved_report import question_report
         if report := question_report(project_root, session_id, plan, evidence, products):
             result['saved_question_report'] = report
+    if answer_steps and result['status'] == 'requirements_met' and not result.get('missing'):
+        from .completion_approved_answers import render
+        if answer := render(project_root, plan, answer_steps, products, checked):
+            result['approved_result_answer'] = answer
     return result, evidence
 
 
