@@ -250,6 +250,9 @@ def merge(previous: Plan | None, *, question: str, criteria: list[str], steps: t
             raise PlanError(f"step {step.step_id} has execution history; its proposal reference cannot be replaced")
         coverage = old.completed_operation_ids if old else step.completed_operation_ids
         status = step.status
+        if (old and previous.approved_version is not None and not human_revision and not old.added_after_results
+                and old.operation_ids and status == "skipped" and old.status != "skipped"):
+            status = old.status
         if old and old.status in {"done", "failed"}:
             # Preserve historical terminal records; missing old receipts remain
             # unverified, never an implicit request to rerun the old operation.
@@ -301,7 +304,13 @@ def merge(previous: Plan | None, *, question: str, criteria: list[str], steps: t
         (s.step_id, s.expected_outputs) for s in previous.steps if s.expected_outputs}
     binding_changed = {s.step_id: s.proposal_ref for s in steps if s.proposal_ref is not None} != {
         s.step_id: s.proposal_ref for s in previous.steps if s.proposal_ref is not None}
-    widened = completion_changed or outputs_changed or dependency_changed or binding_changed or (set(allowed) - set(previous.allowed_classes)) or question.strip() != previous.question.strip() or \
+    activities = {step.step_id: step.operation_ids for step in steps}
+    approved_operations_changed = any(step.operation_ids and not step.added_after_results
+        and activities.get(step.step_id) != step.operation_ids for step in previous.steps)
+    reopening_skipped = previous.status == "completed" and any(
+        step.status in {"pending", "awaiting", "running"} and step.step_id in old_steps
+        and old_steps[step.step_id].status == "skipped" for step in steps)
+    widened = reopening_skipped or approved_operations_changed or completion_changed or outputs_changed or dependency_changed or binding_changed or (set(allowed) - set(previous.allowed_classes)) or question.strip() != previous.question.strip() or \
         tuple(criteria) != previous.criteria or _bigger(budget, previous.budget)
     status = "needs_approval" if previous.status in {"approved", "needs_approval", "completed"} and widened else previous.status
     return replace(previous, version=previous.version + 1, status=status, completion=completion,
