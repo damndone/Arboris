@@ -113,6 +113,8 @@ def build_regression_table(
                 "by_group": model_result.get("by_group"),
             }
         )
+        if model_result.get("nobs_basis") == "units":
+            model_views[-1].update(nobs_basis="units", n_rows=model_result.get("n_rows"))
         count_ratios = _count_ratio_view(model_result)
         if count_ratios:
             model_views[-1]["count_ratios"] = count_ratios
