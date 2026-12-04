@@ -39,6 +39,7 @@ from agent_eval.recorder import provider_tape  # noqa: E402
 from agent_eval.runner import Policy, run_conversation  # noqa: E402
 from agent_eval.external import ExternalTask, blade_tasks, qrdata_fresh, qrdata_subset, replication_tasks  # noqa: E402
 from agent_eval.tasks import dev_tasks  # noqa: E402
+from agent_eval.retest_panels import PANELS  # noqa: E402
 from agent_eval.budget import BudgetStop, FreeRouteGuard, HeldoutProviderBudget, NvidiaFreeEndpointGuard, RoundBudget, TaskStop  # noqa: E402
 from agent_eval.budget import PinnedNvidiaEvaluationGuard  # noqa: E402
 from perf_evidence import MIN_FREE_BYTES  # noqa: E402
@@ -52,6 +53,12 @@ from workbench.events import get_event_manager  # noqa: E402
 from workbench.llm.config import load_llm_config  # noqa: E402
 from workbench.projects import create_project  # noqa: E402
 from workbench.services.run_service import _submit_run  # noqa: E402
+
+
+DEV8_ADMITTED = (
+    frozenset({"iv_weak.goal", "panel_fe.specific", "leverage.goal", "survival.open"}),
+    *sorted({frozenset(panel.tasks) for panel in PANELS.values() if panel.suite == "dev"}, key=sorted),
+)
 
 
 def _git(*args: str) -> str:
@@ -440,9 +447,9 @@ def main(*, guard_storage: bool = False) -> int:
     if selected - {task.id for task in tasks}:
         print(f"unknown task ids: {sorted(selected - {t.id for t in tasks})}", file=sys.stderr)
         return 2
-    if args.nvidia_free_round == "dev8" and (not selected or not selected <= {
-            "iv_weak.goal", "panel_fe.specific", "leverage.goal", "survival.open"}):
-        parser.error("NVIDIA dev8 accepts only explicit subsets of iv_weak.goal,panel_fe.specific,leverage.goal,survival.open")
+    if args.nvidia_free_round == "dev8" and (not selected or not any(selected <= admitted for admitted in DEV8_ADMITTED)):
+        parser.error("NVIDIA dev8 accepts only explicit subsets of " + " or of ".join(
+            ",".join(sorted(admitted)) for admitted in DEV8_ADMITTED))
     if args.nvidia_free_round == "qrdata40" and (not selected or not selected <= {task.id for task in [*qrdata_subset(), *qrdata_fresh()]}):
         parser.error("NVIDIA qrdata40 accepts only explicit subsets of the frozen QRData40 tasks or the fresh QRData tasks")
 

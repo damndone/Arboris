@@ -675,3 +675,30 @@ def test_under_the_record_and_retry_rule_unknown_usage_is_kept_not_settled_and_c
         state['reservations']['k3'] = {'output_bound': 8192}
     with pytest.raises(budget.BudgetStop):
         guard.settle('k3', {'prompt_tokens': 1, 'completion_tokens': 1, 'credit': 0.5})
+
+
+@pytest.mark.parametrize(('tasks', 'admitted'), [
+    ('leverage.open,survival.open', True),
+    ('iv_weak.goal,panel_fe.specific', True),
+    ('iv_weak.goal,leverage.open', False),
+    ('binary_logit.goal', False),
+])
+def test_dev8_admits_a_subset_of_the_dev8_tasks_or_of_one_registered_dev_panel(tmp_path, monkeypatch, capsys,
+                                                                               tasks, admitted):
+    module = run_module()
+    config = SimpleNamespace(provider_id='nvidia-nemotron-free', base_url=BASE, model=MODEL, is_configured=lambda: True)
+    monkeypatch.setattr(module, 'load_llm_config', lambda: config)
+    monkeypatch.setattr(module, 'dev_tasks', lambda: [SimpleNamespace(id=item) for item in tasks.split(',')])
+    monkeypatch.setattr(module.shutil, 'disk_usage', lambda root: SimpleNamespace(free=1))
+    monkeypatch.setattr(module, '_seed', lambda *a: pytest.fail('must stop before setup'))
+    monkeypatch.setattr(sys, 'argv', ['agent_eval_run.py', '--out', str(tmp_path / 'run'), '--tasks', tasks,
+        '--mode', 'auto', '--nvidia-free-ledger', str(tmp_path / 'ledger.json'), '--nvidia-free-round', 'dev8'])
+    if admitted:
+        assert module.main() == 86
+        return
+    with pytest.raises(SystemExit) as exc:
+        module.main()
+    assert exc.value.code == 2
+    error = capsys.readouterr().err
+    assert 'NVIDIA dev8 accepts only explicit subsets of iv_weak.goal' in error and 'leverage.open' in error
+    assert json.loads((tmp_path / 'ledger.json').read_text())['requests'] == 0

@@ -41,3 +41,5 @@ AGENTS.md 只写现行规则；每条规则从哪来、为什么，在这里按�
 | 2026-12-03 | 设立本决定日志；工作区与分支的操作细节放 README，AGENTS.md 只留规则 | 本文件，README |
 | 2026-12-04 | 只有固定复测题集（QRData 55、开发集 18 题 Ask/Auto）在同一产品树上跑完整、用冻结驱动与评分器、对照上一版同题集，才算 Agent 进步；其他真跑必须声明为探索轮，不计进步，碰过的题单列为“调过的题”；答对与交付分开报告；产品代码不得写评测题号或评测数据列名；六个冻结评测文件和题集钉哈希；能真跑的脚本必须先登记 | retest_panels.py、round_registry `--panel`/`--exploratory-reason`，lint `frozen-evaluation-files`、`live-eval-registers-round`、`no-evaluation-task-literals`，AGENTS §8 |
 | 2026-12-04 | Agent 回答原文保留，不再删句、不再整段替换；完成核验改为回答下方的结构化结果（已核验 / 未核验项），内部记账项（未保存计划、未绑定来源合同）不显示给用户；数字核对警告保留；只对评测协议用的字面标记“ANALYSIS COMPLETE”“分析完成”在未核验时改写，使冻结驱动行为与 v1.9.1 一致。用户在对话中选“原文保留、下方显示核验” | completion.verification_view，agent_route_projection，AgentPanel ReplyVerification |
+| 2026-12-04 | 不再适配手机，界面只需在笔记本到大屏上可用；当前唯一重点是 Agent 正确率：给一道复杂研究题，放手让 Agent 在预算内独立且正确地做完全部任务 | AGENTS §4 待用户批准改文 |
+| 2026-12-04 | NVIDIA dev8 预算守卫除原四题外，也接受已登记的开发集复测题集（dev18-ask/dev18-auto）的子集，但不混用两组题；用户在对话中对“允许 runner 在 NVIDIA dev8 守卫下跑 dev18 复测题吗？”回答“Allow it” | agent_eval_run.py `DEV8_ADMITTED`，tests/test_agent_eval_nvidia_guard.py |
