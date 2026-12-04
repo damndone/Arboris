@@ -681,7 +681,7 @@ def _native_arima_output(products, definition, record, state, refs, source, defi
     return [{**ref, 'sha256': artifact.sha256}]
 
 
-def verify(project_root, plan, products, selected_evidence=None):
+def verify(project_root, plan, products, selected_evidence=None, *, answer_steps=None):
     """Return small verification metadata; never write records or replay an effect."""
     from pathlib import Path
     project_root = Path(project_root)
@@ -694,7 +694,7 @@ def verify(project_root, plan, products, selected_evidence=None):
     inferred_proofs = []
     if focused and plan.approved_version is not None:
         from .question_plan_obligations import verify_steps
-        missing, inferred_proofs, verified_outputs = verify_steps(project_root, plan, products, records)
+        missing, inferred_proofs, verified_outputs = verify_steps(project_root, plan, products, records, answer_steps=answer_steps)
         if verified_outputs:
             result['verified_proposal_outputs'] = verified_outputs
         if missing:

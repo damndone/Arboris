@@ -38,6 +38,12 @@ class FinishMixin:
             payload["analysis_completion"] = {**model_marker_evidence(model_text),
                                               "status": "model_evidence_only", "server_marker": False}
             return
+        if (check.get("status") == "requirements_met" and not check.get("missing")
+                and (answer := check.get("approved_result_answer")) and payload.get("stop_reason") == "stop" and not any(
+                payload.get(key) for key in ("error", "tool_calls", "numeric_check", "method_check"))):
+            draft = payload["content"].strip()
+            if not any(character.isdigit() for character in draft):
+                payload["content"] = "\n\n".join(part for part in (answer, draft) if part)
         current = applies_to_request(check, question)
         if current and payload.get("stop_reason") == "stop" and check.get("method_choices"):
             from ...analysis_ledger import record_method_choice_once
@@ -136,6 +142,13 @@ class FinishMixin:
             return payload, entry
         language = detect_language(question)
         content = candidate_content(payload)
+        stale = previous.get("approved_result_answer")
+        if (stale and content.startswith(stale) and (
+                previous.get("verified_manifest_sha256") != result.get("verified_manifest_sha256")
+                or stale != result.get("approved_result_answer"))):
+            content = (result.get("approved_result_answer") or (
+                "请重新核对当前结果后再引用先前答复。" if language == "zh" else
+                "Recheck the current results before citing the earlier answer.")) + content[len(stale):]
         if result.get("status") != "requirements_met":
             content = qualify_protocol_markers(content, "交付状态待核验" if language == "zh" else "delivery status unverified",
                                                question)

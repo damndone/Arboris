@@ -41,7 +41,8 @@ class Passage:
 def _passage(session_id: str, entry: SessionTreeEntry) -> Passage | None:
     payload = entry.payload
     if entry.entry_type == "message" and payload.get("role") in {"user", "assistant"}:
-        text = payload.get("content")
+        from .compaction import model_history_message
+        text = model_history_message(payload).get("content")
         if isinstance(text, str) and text.strip():
             return Passage(session_id, entry.entry_id, str(payload["role"]), entry.created_at, text)
     if entry.entry_type == "compaction" and isinstance(payload.get("summary"), str):
