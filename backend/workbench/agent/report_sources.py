@@ -89,6 +89,7 @@ def collect_report_sources(root, target, refs, *, active_dependencies=None):
     if source is None or source.artifact_type not in {'raw_data', 'processed_data', 'derived_data'}:
         raise WorkflowExecutionError('Report source is unavailable or changed.')
     result = {'references': [], 'models': [], 'diagnostic_rows': [], 'omitted_diagnostic_fields': 0}
+    result['has_ar_certification'] = False
     evidence = []
     selected_models = {}
     changes = []
@@ -116,14 +117,35 @@ def collect_report_sources(root, target, refs, *, active_dependencies=None):
                            or (artifact.payload or {}).get("result", {}).get("operation") != "discrete_change"):
             raise WorkflowExecutionError("The selected comparison artifact differs from its receipt.")
         identity = {key: ref[key] for key in ['run_id', 'artifact_id', 'role']}
+        if 'step_id' in ref:
+            identity['step_id'] = ref['step_id']
         result['references'].append({**identity, 'sha256': artifact.sha256})
-        if ref['role'] in {'primary', 'sensitivity'}:
+        if ref['role'] in {'primary', 'sensitivity', 'model'}:
             model = products.model(ref, artifact)
             if model is None:
-                raise WorkflowExecutionError('A primary/sensitivity report reference is not a verified fitted model.')
+                raise WorkflowExecutionError('A report model reference is not a verified fitted model.')
             selected_models[(ref['run_id'], ref['artifact_id'])] = model
+            label = (f"{ref['step_id']} / {ref['branch_id']} — {model['model_type']}" if ref['role'] == 'model'
+                     else f"{ref['role']} — {model['model_type']} ({ref['run_id']})")
+            if ref['role'] == 'model' and model.get('by_group'):
+                group = model['by_group']
+                label += f" ({group['column']} = {group['value']})"
             result['models'].append((f"{ref['run_id']}:{ref['artifact_id']}", {
-                **model, 'model_label': f"{ref['role']} — {model['model_type']} ({ref['run_id']})"}))
+                **model, 'model_label': label}))
+        elif ref['role'] == 'descriptive':
+            if (artifact.artifact_type != 'statistical_exploration' or not computed_result(products, ref, artifact)
+                    or artifact.payload.get('fingerprint') != ref['fingerprint']):
+                raise WorkflowExecutionError('A required exploration is not a verified statistical result.')
+            values = artifact.payload['result']
+            if values.get('operation') == 'tabulate':
+                fields = ((f"{row['variable']} = {row['value']} / {key}", row[key])
+                          for row in values.get('rows', []) for key in ('count', 'percent') if key in row)
+            elif 'group_by' in values and 'groups' in values:
+                fields = ((f"{values['group_by']} = {group['value']} / {name}", value)
+                          for group in values['groups'] for name, value in scalars(group.get('variables', {})))
+            else:
+                fields = scalars(values)
+            evidence.append([{**identity, 'field': field, 'value': value} for field, value in fields])
         else:
             # A computed result the delivery gate binds (a descriptive exploration, a named test) must be
             # reportable, or the gate's own compose_report can never run (binary_logit.open.r1, b25d3a1b).
@@ -133,6 +155,8 @@ def collect_report_sources(root, target, refs, *, active_dependencies=None):
                 raise WorkflowExecutionError('A diagnostic report reference is not registered diagnostic evidence.')
             payload = artifact.payload or {}
             values = payload.get('diagnostics', payload.get('result', payload))
+            if isinstance(values, dict) and isinstance(values.get('anderson_rubin_95'), dict):
+                result['has_ar_certification'] |= 'global_certification' in values['anderson_rubin_95']
             if (artifact.artifact_type == "post_estimation" and isinstance(payload.get("result"), dict)
                     and payload["result"].get("operation") == "discrete_change"):
                 changes.append((ref, artifact, dependency))
