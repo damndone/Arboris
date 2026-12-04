@@ -444,15 +444,41 @@ def _bracket_scan(text: str) -> tuple[list[str], int | None]:
     return (["unterminated string"] if in_string else open_brackets), None
 
 
+MAX_INSERTED_CLOSERS = 8
+
+
+def _insert_single_missing_closers(text: str) -> str:
+    """Insert a closing bracket where exactly one is missing before a closer that matches the bracket beneath.
+
+    With one bracket missing, every earlier place would leave its remaining members inside the
+    enclosing container of the other kind, which no JSON parses; the break is its only place. With
+    two or more missing, members could belong to either level, and right after an opening bracket or
+    a separator closing would invent an empty value, so the text is left as it is.
+    """
+    closing = {"{": "}", "[": "]"}
+    for _ in range(MAX_INSERTED_CLOSERS):
+        open_brackets, mismatch = _bracket_scan(text)
+        if mismatch is None:
+            return text
+        before = text[:mismatch].rstrip()
+        if (len(open_brackets) < 2 or closing[open_brackets[-2]] != text[mismatch]
+                or not before or before[-1] in "{[,:"):
+            return text
+        text = text[:mismatch] + closing[open_brackets[-1]] + text[mismatch:]
+    return text
+
+
 def _close_open_brackets(text: str) -> str | None:
     """Text complete but for closing brackets has one way to close; anything else has no repair.
 
     Ending on an opening bracket or a separator means the text was cut, and closing it would invent
     an empty plan. It must end on a finished value.
     """
-    stripped = text.rstrip()
+    stripped = _insert_single_missing_closers(text.rstrip())
     open_brackets, mismatch = _bracket_scan(stripped)
-    if mismatch is not None or not open_brackets or open_brackets == ["unterminated string"] or stripped[-1] in "{[,:":
+    inserted = stripped != text.rstrip()
+    if (mismatch is not None or not (open_brackets or inserted) or open_brackets == ["unterminated string"]
+            or stripped[-1] in "{[,:"):
         return None
     return stripped + "".join("}" if bracket == "{" else "]" for bracket in reversed(open_brackets))
 
@@ -949,7 +975,10 @@ def _decode_encoded_fields(definition: "ToolDefinition", arguments: dict[str, An
                 continue
         if (isinstance(parsed, dict) and "object" in kinds) or (isinstance(parsed, list) and "array" in kinds):
             decoded[name] = parsed
-            tool_note(f"{name} arrived as JSON text; read as the {type(parsed).__name__} it encodes. "
+            repaired = "" if _bracket_scan(value.rstrip())[1] is None else (
+                " A closing bracket missing before a closer was added where it had its only possible place;"
+                " check the grouping in the result.")
+            tool_note(f"{name} arrived as JSON text; read as the {type(parsed).__name__} it encodes.{repaired} "
                       "Send it as a JSON value, not a string.")
     return decoded
 

@@ -1257,7 +1257,7 @@
  "tests/test_agent_step_usage.py": 3,
  "tests/test_agent_target_recovery.py": 2,
  "tests/test_agent_task_requirements.py": 5,
- "tests/test_agent_tool_argument_repairs.py": 5,
+ "tests/test_agent_tool_argument_repairs.py": 4,
  "tests/test_agent_tool_batch_cancellation.py": 2,
  "tests/test_agent_tool_contract_recovery.py": 7,
  "tests/test_agent_tool_error_help.py": 1,

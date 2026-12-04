@@ -82,8 +82,9 @@ _QR368 = ('{"steps": [{"step_id": "did_estimate", "operation_id": "model.genesis
     (_QR108, [(226, "}"), (225, "}")]),
     (_QR108 + "}", [(225, "}")]),
     (_QR368, [(277, "}")]),
+    (_QR108.replace('"dx90_1948"', '"' + 'x' * 4096 + '"'), [(8400, "}"), (8399, "}")]),
 ])
-def test_broken_workflow_offers_only_schema_checked_delimiter_positions(text, expected):
+def test_a_workflow_missing_one_closer_is_read_with_it_and_checked_like_any_value(text, expected):
     import json
     from jsonschema import Draft202012Validator
 
@@ -93,29 +94,25 @@ def test_broken_workflow_offers_only_schema_checked_delimiter_positions(text, ex
     calls = []
     def handler(args, context):
         calls.append(args)
+        return {"received": True}
     registry = build_chain_tool_registry(context_tools=(), proposal_tool_schema=OperationRegistry().proposal_tool_schema,
         update_plan=handler, run_operation=handler, plan_analysis=handler, inspect_analysis_completion=handler)
     schema = next(t["input_schema"] for t in registry.descriptors() if t["tool_id"] == "run_operation")
     args = {**_request(), "changes": text}
-    refused = _execute(registry, args)
-    assert not refused.ok and not calls and args["changes"] == text
-    detail = next(d for d in refused.error_details if d["path"] == "changes")
-    assert refused.error_details == [detail] and "text_before_break" not in detail
-    assert all(value not in json.dumps(refused.error_details) for value in ("dx90_", "deposits", "source-fingerprint"))
-    positions = detail["insert_before_char_in_order"]
-    assert positions == [{"char": i, "insert": closing} for i, closing in expected]
-    for item in positions:
-        i = item["char"]
-        text = text[:i] + item["insert"] + text[i:]
-    corrected = {**args, "changes": json.loads(text)}
+    corrected_text = text
+    for i, closing in expected:
+        corrected_text = corrected_text[:i] + closing + corrected_text[i:]
+    corrected = {**args, "changes": json.loads(corrected_text)}
     assert Draft202012Validator(schema).is_valid(corrected)
+    result = _execute(registry, args)
+    assert result.ok and calls == [corrected] and args["changes"] == text
+    assert "its only possible place" in json.dumps(result.output, ensure_ascii=False)
     from workbench.agent.workflow_contracts import OperationValidationError, validate_workflow_steps
     if "did_estimate" in text:
         with pytest.raises(OperationValidationError, match="did requires entity_col and time_col"):
             validate_workflow_steps(corrected["changes"]["steps"])
     else:
         assert validate_workflow_steps(corrected["changes"]["steps"])
-        assert _execute(registry, corrected).ok and calls == [corrected]
 
 
 @pytest.mark.parametrize("text", [
@@ -123,10 +120,10 @@ def test_broken_workflow_offers_only_schema_checked_delimiter_positions(text, ex
     _QR108.replace('"input_mode": "frame"', '"input_mode": NaN'),
     _QR108.replace('"paired_t_test"', 'null'),
     _QR108.replace('"dx90_1948"', '"unterminated', 1),
-    _QR108.replace('"dx90_1948"', '"' + 'x' * 4096 + '"', 1),
     '{"steps":[{]}',
+    _QR108.replace('}}]', ']'),
 ])
-def test_no_positional_correction_for_ambiguous_incomplete_or_oversized_requests(text):
+def test_no_correction_for_ambiguous_or_incomplete_requests(text):
     registry, _, calls = _registry()
     result = _execute(registry, {**_request(), "changes": text})
     assert not result.ok and not calls

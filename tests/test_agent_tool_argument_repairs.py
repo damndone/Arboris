@@ -9,19 +9,26 @@ from workbench.agent.toolsets import _question_scope_has_no_playbooks
 @pytest.mark.parametrize("text,expected", [
     ('{"steps": [{"a": [1, 2]', {"steps": [{"a": [1, 2]}]}),
     ('{"note": "a } in text", "b": {"c": 1}', {"note": "a } in text", "b": {"c": 1}}),
+    ('{"a": [1}', {"a": [1]}),
+    ('{"steps": [{"id": "s", "spec": {"items": [{"t": 1}]}]', {"steps": [{"id": "s", "spec": {"items": [{"t": 1}]}}]}),
+    ('[[{"a": "x"], [{"b": ["y"}]]', [[{"a": "x"}], [{"b": ["y"]}]]),
 ])
 def test_text_missing_only_its_closing_brackets_has_one_meaning(text, expected):
     assert tools_module._strict_json(tools_module._close_open_brackets(text)) == expected
 
 
 @pytest.mark.parametrize("text", [
-    '{"a": [1}',          # a bracket closes the wrong thing: where the missing one goes is a guess
     '{"a": 1}}',          # one too many
     '{"a": "cut off',     # stopped inside a value
     '{"a": 1,',           # stopped before the next field
     '{"a":',
     '{"steps": [',        # cut after an opening bracket: closing it would invent an empty plan
     '{"steps": [{',
+    '[{"a": {"b": 1, "c": 2]',
+    '{"a": [{"b": 1]]}',
+    '{"a": 1]',
+    '{"steps": [{]}',
+    '{"steps": [{"a": 1,]}',
 ])
 def test_text_with_more_than_one_reading_is_not_repaired(text):
     assert tools_module._close_open_brackets(text) is None
