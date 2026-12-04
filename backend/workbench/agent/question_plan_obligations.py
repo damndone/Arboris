@@ -19,7 +19,7 @@ def _registered_results(record, state, products, source):
             yield ref
 
 
-def verify_steps(project_root, plan, products, records, *, answer_steps=None, receipts_only=False):
+def verify_steps(project_root, plan, products, records, *, answer_steps=None, receipts_only=False, all_proofs_for=()):
     ledger = read(project_root)
     fixed = [row for row in ledger if row.get("event_type") == "criteria_fixed"
              and row.get("actor") == row.get("authorized_by") == "user" and row.get("plan_id") == plan.plan_id
@@ -43,7 +43,7 @@ def verify_steps(project_root, plan, products, records, *, answer_steps=None, re
     adopted = (approved.completion_evidence or {}).get("results", [])
     exact_proposals = {s.proposal_ref for s in required.values() if s.proposal_ref}
     for row in ledger:
-        if not any(remaining.values()):
+        if not any(remaining.values()) and not all_proofs_for:
             break
         if (row.get("session_id") != approval["session_id"] or row.get("source") != "operation.multi_step"
                 or row.get("status") != "completed" or not row.get("record_id")
@@ -66,7 +66,8 @@ def verify_steps(project_root, plan, products, records, *, answer_steps=None, re
             state = workflow["steps"].get(producer, {})
             if state.get("status") != "completed" or state.get("error"):
                 continue
-            candidates = [step for step in required.values() if remaining[step.step_id][op] and
+            candidates = [step for step in required.values() if (remaining[step.step_id][op] or
+                          (step.step_id in all_proofs_for and op in step.operation_ids)) and
                           (step.proposal_ref == proposal if step.proposal_ref else step.step_id == producer)]
             if len(candidates) != 1:
                 continue
@@ -96,9 +97,10 @@ def verify_steps(project_root, plan, products, records, *, answer_steps=None, re
                     inferred.append({"requirement_id": definition["id"], "operation_record_id": record.record_id,
                                      "workflow_step_id": producer, "artifacts": results})
                 needed = remaining[step.step_id]
-                needed[op] -= 1
-                if not needed[op]:
-                    del needed[op]
+                if needed[op]:
+                    needed[op] -= 1
+                    if not needed[op]:
+                        del needed[op]
     defined_slots = {(slot["step_id"], slot["output_index"]) for item in plan.completion.get("requirements", [])
                      for slot in item["covers"] if "step_id" in slot}
     missing = []

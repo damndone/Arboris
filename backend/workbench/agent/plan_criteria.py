@@ -302,7 +302,7 @@ def _model_kernel(products, record, state, branch, source):
     return ref
 
 
-def _model_output(products, definition, record, state, refs, source, definitions):
+def _model_output(products, definition, record, state, refs, source, definitions, *, executed_outcome=None):
     spec = definition['operation']['spec']
     step, _ = _upstream(record, definition['operation']['step_id'], definitions)
     input_source = _step_source(products, record, step, source, definitions)
@@ -342,6 +342,8 @@ def _model_output(products, definition, record, state, refs, source, definitions
                     or kernel.get('covariance_estimator') != frozen.get('covariance')):
                 raise ValueError('iv_runtime_definition_unverified')
             outcome = actual['outcome'][0]
+        if outcome is None and executed_outcome is not None:
+            outcome = executed_outcome(products, record, branch, input_source, definition['operation'], model)
         if (frozen.get('model_family') != spec.get('model_family', 'ols')
                 or frozen.get('outcome') != requested['outcome']
                 or frozen.get('predictors') != requested['predictors']

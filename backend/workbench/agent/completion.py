@@ -361,9 +361,9 @@ def validate_completion_evidence(project_root, contract, evidence):
     return evidence
 
 
-def source_receipt(project_root, ref):
+def source_receipt(project_root, ref, *, products=None):
     """Discover a registered dataset identity without exposing rows or paths."""
-    value = _Products(project_root).load(ref)
+    value = (products or _Products(project_root)).load(ref)
     if value is None or value.artifact_type not in _DATA_TYPES:
         return None
     return {'run_id': ref['run_id'], 'artifact_id': ref['artifact_id'], 'sha256': value.sha256}
