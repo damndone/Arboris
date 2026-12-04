@@ -354,7 +354,7 @@ run_quick() {
       frontend/*)
         has_frontend=1
         ;;
-      scripts/gate.sh|scripts/gate_lock.py|scripts/gate_metrics.py|scripts/storage_guard.py|scripts/lint_rules.py|scripts/source_comments.py|scripts/rules_sync.py|scripts/perf_host.py|scripts/agent_eval/round_registry.py|scripts/lint_baselines/*|tests/test_gate_script.py|tests/test_gate_lock.py|tests/test_gate_metrics.py|tests/test_storage_guard.py|tests/test_lint_rules.py|tests/test_rules_sync.py|tests/test_perf_host_memory.py|tests/test_round_registry.py)
+      scripts/gate.sh|scripts/gate_lock.py|scripts/gate_metrics.py|scripts/storage_guard.py|scripts/lint_rules.py|scripts/source_comments.py|scripts/rules_sync.py|scripts/perf_host.py|scripts/agent_eval/round_registry.py|scripts/agent_eval/retest_panels.py|scripts/lint_baselines/*|tests/test_gate_script.py|tests/test_gate_lock.py|tests/test_gate_metrics.py|tests/test_storage_guard.py|tests/test_lint_rules.py|tests/test_rules_sync.py|tests/test_perf_host_memory.py|tests/test_round_registry.py)
         has_gate_script=1
         ;;
       backend/workbench/development_control/*|tests/test_devline_control_*.py|scripts/devline_control.py|AGENTS.md|.agent/development-control/*)
