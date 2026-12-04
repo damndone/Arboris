@@ -423,6 +423,9 @@ def main():
     parser.add_argument("--repair-source", type=Path)
     parser.add_argument("--fix-round", type=Path)
     parser.add_argument("--cut", action="store_true", help=argparse.SUPPRESS)
+    with pilot.current_round_registry_path():
+        import round_registry
+    round_registry.add_registry_arguments(parser)
     args = parser.parse_args()
     if PUBLIC_QR and args.command in {"start", "resume", "_own", "_worker"}:
         os.environ["WORKBENCH_AGENT_MODEL"] = NVIDIA_MODEL
@@ -455,6 +458,13 @@ def main():
         result = recovery_drill.product_drill(root, api)
         print(json.dumps(result, indent=2))
         return 0 if result["scored_positions"] == len(POSITIONS) and result["duplicate_completed_requests"] == 0 else 86
+    if args.command == "start":
+        if PUBLIC_QR:
+            pilot.register_live_round(round_registry, args, out=root, tasks=["qrdata.368"], mode="ask", suite="external")
+        else:
+            pilot.register_live_round(round_registry, args, out=root,
+                                      tasks=[name.removesuffix(".r1") for name in POSITIONS],
+                                      mode=pilot.pilot_mode(), suite="dev")
     if args.command in {"start", "resume"}:
         return schedule(root, args.candidate, args.command, args.repair_source, args.failure, approval=args.approval)
     if args.command == "_own":

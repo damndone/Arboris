@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import hmac
 import importlib
@@ -215,6 +216,37 @@ def baseline(source):
 
 def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
+
+
+@contextmanager
+def current_round_registry_path():
+    """Put this checkout's evaluation package first, whichever product the driver bound."""
+    path = str(AE / "scripts/agent_eval")
+    sys.path.insert(0, path)
+    try:
+        yield
+    finally:
+        sys.path.remove(path)
+
+
+def register_live_round(registry, args, *, out, tasks, mode, suite):
+    """Register a live pilot round before its first request; refusal stops the launch."""
+    entry = {"out": str(out), "label": out.name, "git_head": git("rev-parse", "HEAD"),
+             "product_tree": {path: git("rev-parse", f"HEAD:{path}") for path in ("backend", "frontend")},
+             "product_diff": hashlib.sha256(git("diff", "HEAD", "--", "backend", "frontend").encode()).hexdigest(),
+             "tasks": sorted(tasks), "mode": mode, "suite": suite, "model": NVIDIA_MODEL,
+             "route": "nvidia-free", "replay_round": None}
+    try:
+        return registry.register(AE, entry, reason=args.reason, compare_round=args.compare_round,
+                                 repeat_reason=args.repeat_reason, paid_approval=args.paid_approval,
+                                 panel=args.panel, panel_round=args.panel_round,
+                                 exploratory_reason=args.exploratory_reason)
+    except registry.RegistrationRefused as exc:
+        raise SystemExit(f"round registration refused: {exc}") from exc
+
+
+def pilot_mode():
+    return "+".join(sorted({"auto" if name == AUTO_ID else "ask" for name in POSITIONS}))
 
 
 def macho_payload(path, checkout):
@@ -639,8 +671,11 @@ def launch(root, source, candidate):
 
 
 def main():
+    with current_round_registry_path():
+        import round_registry
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("inspect-runtime", "probe", "preflight", "run", "report", "_worker"))
+    round_registry.add_registry_arguments(parser)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--source", type=Path, default=DEFAULT_SOURCE)
     parser.add_argument("--candidate")
@@ -659,6 +694,10 @@ def main():
         print(json.dumps(offline_probe(root, args.source.resolve()), ensure_ascii=False, indent=2))
         return 0
     if args.command == "run":
+        if root.exists():
+            raise FileExistsError("pilot output already exists; it cannot be relaunched or reclaimed")
+        register_live_round(round_registry, args, out=root, tasks=[name.removesuffix(".r1") for name in POSITIONS],
+                            mode=pilot_mode(), suite="dev")
         return launch(root, args.source.resolve(), args.candidate)
     if args.command == "_worker":
         if args.position is None:
