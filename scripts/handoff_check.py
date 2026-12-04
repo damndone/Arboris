@@ -15,6 +15,16 @@ Someone else working in the same branch meanwhile marks a commit ``(outside-hand
 It is listed in the report, and it fails when it touches a forbidden path, the ledger, or any path a
 task allows: two writers never share a file.
 
+Three situations every handoff meets are handled by rule, never by naming commits:
+
+- merging ``main`` into the branch: commits that arrive from ``main`` are not the receiver's work and
+  are not checked; in the merge commit, only files that differ from every parent (the conflict
+  resolutions) count, and a resolution may not touch a forbidden path or a ledger;
+- tightening a ratchet baseline (``scripts/lint_baselines/*.json``): a change that only lowers counts or
+  drops entries is allowed in any task, forbidden path or not; raising one is always a problem;
+- sibling ledgers committed in the same commit and folder: a commit that names only a sibling's
+  tasks is checked by that sibling's ledger, and sibling ledgers count as always allowed.
+
 Evidence logs are written by this script, so the exit code in them is the command's own (a
 ``cmd | tail`` pipeline reports tail's):
 
@@ -35,6 +45,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 STATUSES = {"open", "in_progress", "blocked", "done"}
 TEST_FILE = re.compile(r"^(tests/.*\.py|frontend/src/.*\.test\.tsx?)$")
+UPSTREAM_REFS = ("refs/heads/main", "refs/remotes/origin/main")
+RATCHET_BASELINES = ("scripts/lint_baselines/*.json",)
 
 
 def git(*args: str, root: Path = ROOT) -> str:
@@ -119,23 +131,66 @@ def _removed_test_lines(commit: str, root: Path) -> list[str]:
     return files
 
 
-JOINT_HANDOFFS = {
-    "7806a487513024d8f3ec0d934024e29430104e26": {
-        "ledgers": ("docs/superpowers/handoffs/2026-12-03-rules-update-codex-tasks.json",
-                    "docs/superpowers/handoffs/2026-12-03-v1.9.2-storage-codex-tasks.json"),
-        "merge": "ed0e0c60f1b72997a8ca07e815868b3d47736dc2",
-        "upstream": "1e86639367cb71f443b28d9bd43f2fa9ed91f43d",
-        "tightening": "e7c1c5c0e2b06b3e0134e5f11c086c7ea5d7397f",
-        "checker_parent": "bf178225786e02952a1472c03c7eff27c9d6bb7a",
-    }
-}
-CHECKER_PATHS = {"scripts/handoff_check.py", "tests/test_handoff_check.py"}
-COMMENT_BASELINE = "scripts/lint_baselines/comments.json"
+def _upstream_refs(root: Path) -> list[str]:
+    return [ref for ref in UPSTREAM_REFS
+            if subprocess.run(["git", "rev-parse", "--verify", "--quiet", ref], cwd=root,
+                              capture_output=True).returncode == 0]
 
 
-def _lower_counts(before, after):
-    return all(type(count) is int and 0 < count <= before.get(path, 0) for path, count in after.items())
+def _is_ancestor(commit: str, ref: str, root: Path) -> bool:
+    return subprocess.run(["git", "merge-base", "--is-ancestor", commit, ref], cwd=root,
+                          capture_output=True).returncode == 0
 
+
+def _upstream_merges(base: str, root: Path) -> dict[str, list[str]]:
+    """Merge commits after ``base`` whose other parents all come from main, with those parents."""
+    refs = _upstream_refs(root)
+    merges = {}
+    for commit in git("rev-list", "--merges", f"{base}..HEAD", root=root).split():
+        others = git("show", "-s", "--format=%P", commit, root=root).split()[1:]
+        if refs and all(any(_is_ancestor(parent, ref, root) for ref in refs) for parent in others):
+            merges[commit] = others
+    return merges
+
+
+def _only_lowers(before, after) -> bool:
+    if isinstance(before, dict) and isinstance(after, dict):
+        return all(key in before and _only_lowers(before[key], value) for key, value in after.items())
+    numeric = (int, float)
+    return (isinstance(before, numeric) and isinstance(after, numeric) and not isinstance(after, bool)
+            and after <= before)
+
+
+def _ratchet_lowered(commit: str, path: str, root: Path) -> bool | None:
+    """True when the commit only lowers a ratchet baseline, False when it raises it, None if not one."""
+    if not _matches(path, list(RATCHET_BASELINES)):
+        return None
+    try:
+        after = json.loads(git("show", f"{commit}:{path}", root=root))
+    except subprocess.CalledProcessError:
+        return True
+    try:
+        before = json.loads(git("show", f"{commit}^:{path}", root=root))
+    except subprocess.CalledProcessError:
+        return False
+    return _only_lowers(before, after)
+
+
+def _sibling_ledgers(relative: str, base: str, root: Path) -> dict[str, dict]:
+    """Ledgers committed in the same commit and folder as this one: handed over together."""
+    folder = str(Path(relative).parent)
+    added = git("show", "--format=", "--name-only", "--diff-filter=A", base, root=root).split()
+    siblings = {}
+    for name in added:
+        if name == relative or str(Path(name).parent) != folder or not name.endswith(".json"):
+            continue
+        try:
+            other = json.loads((root / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(other, dict) and isinstance(other.get("tasks"), list):
+            siblings[name] = other
+    return siblings
 
 def check(ledger_path: Path, *, partial: bool, run: bool, root: Path = ROOT) -> tuple[list[str], list[str]]:
     relative = str(ledger_path.resolve().relative_to(root.resolve()))
@@ -154,62 +209,46 @@ def check(ledger_path: Path, *, partial: bool, run: bool, root: Path = ROOT) -> 
         elif entry.get("status", "open") not in STATUSES:
             problems.append(f"{key}: status must be one of {sorted(STATUSES)}")
 
-    joint = JOINT_HANDOFFS.get(base)
-    if joint and relative not in joint["ledgers"]:
-        joint = None
-    ledgers = {relative: original}
-    history_progress = dict(progress)
-    if joint:
-        for peer in joint["ledgers"]:
-            if peer == relative:
-                continue
-            registered = json.loads(git("show", f"{base}:{peer}", root=root))
-            current = json.loads((root / peer).read_text(encoding="utf-8"))
-            if _definitions(current) != _definitions(registered):
-                problems.append(f"{peer}: task definitions changed after joint registration")
-            ledgers[peer] = registered
-            history_progress.update(current.get("progress", {}))
-    owners = {task["id"]: path for path, spec in ledgers.items() for task in spec["tasks"]}
-    history_tasks = {task["id"]: task for spec in ledgers.values() for task in spec["tasks"]}
     tag = re.compile(r"\(([A-Z]\d+(?:,\s*[A-Z]\d+)*)\)")
-    always = list(ledgers) + list(set.intersection(*(set(spec.get("always_allowed", [])) for spec in ledgers.values())))
-    forbidden = [pattern for spec in ledgers.values() for pattern in spec.get("forbidden_paths", [])]
-    declared = {(task_id, change.get("path")) for task_id, entry in history_progress.items()
+    siblings = _sibling_ledgers(relative, base, root)
+    sibling_tasks = {task["id"] for other in siblings.values() for task in other["tasks"]} - set(tasks)
+    ledgers = [relative, *siblings]
+    always = original.get("always_allowed", []) + ledgers
+    forbidden = original.get("forbidden_paths", [])
+    declared = {(task_id, change.get("path")) for task_id, entry in progress.items()
                 for change in entry.get("test_changes", []) if change.get("reason", "").strip()}
-    commits_by_task: dict[str, set[str]] = {task_id: set() for task_id in history_tasks}
-    task_paths = [pattern for task in history_tasks.values() for pattern in task.get("allowed_paths", [])]
-    scope = [f"{base}..HEAD"]
-    if joint:
-        parents = git("show", "-s", "--format=%P", joint["merge"], root=root).split()
-        git("merge-base", "--is-ancestor", joint["merge"], "HEAD", root=root)
-        if parents != [base, joint["upstream"]]:
-            raise ValueError("the approved merge parents do not match joint registration")
-        scope.append("^" + joint["upstream"])
-    for commit in git("rev-list", "--reverse", *scope, root=root).split():
+    commits_by_task: dict[str, set[str]] = {task_id: set() for task_id in tasks}
+    task_paths = [pattern for task in tasks.values() for pattern in task.get("allowed_paths", [])]
+    merges = _upstream_merges(base, root)
+    excluded = [f"^{parent}" for parents in merges.values() for parent in parents]
+    for commit in git("rev-list", "--reverse", f"{base}..HEAD", *excluded, root=root).split():
         subject = git("show", "-s", "--format=%s", commit, root=root).strip()
+        short = commit[:8]
+        if commit in merges:
+            resolved = git("diff-tree", "--cc", "--name-only", "-r", "--format=", commit, root=root).split()
+            report.append(f"merge from main: {short}" + (f", resolved {', '.join(resolved)}" if resolved else ""))
+            for path in resolved:
+                if path in ledgers or _matches(path, forbidden):
+                    problems.append(f"{short}: the merge from main resolves {path} differently from main; "
+                                    "take main's version of forbidden paths and ledgers")
+            continue
         files = git("show", "--format=", "--name-only", commit, root=root).split()
         named = [task_id.strip() for group in tag.findall(subject) for task_id in group.split(",")]
-        named = [task_id for task_id in named if task_id in history_tasks]
-        short = commit[:8]
-        if joint:
-            parents = git("show", "-s", "--format=%P", commit, root=root).split()
-            if commit == joint["merge"] and "(outside-handoff)" in subject:
-                report.append(f"approved main merge: {short} from {joint['upstream'][:8]}")
-                continue
-            if len(parents) > 1:
-                problems.append(f"{short}: merge outside the approved joint scope")
-            if (parents == [joint["checker_parent"]] and named == ["R1"]
-                    and set(files) == CHECKER_PATHS and "(outside-handoff)" not in subject):
-                report.append(f"approved joint checker and regression tests: {short}")
-                commits_by_task["R1"].add(commit)
-                continue
-            if len({owners[task] for task in named}) > 1:
-                problems.append(f"{short}: one commit may only claim tasks from one handoff")
-                continue
+        if named and set(named) <= sibling_tasks:
+            report.append(f"sibling handoff: {short} {subject[:70]}")
+            continue
+        named = [task_id for task_id in named if task_id in tasks]
+        ratchets = {path: _ratchet_lowered(commit, path, root) for path in files}
+        for path, lowered in ratchets.items():
+            if lowered is False:
+                problems.append(f"{short}: {path} is a ratchet baseline and may only go down")
+        files = [path for path in files if ratchets[path] is None]
+        if ratchets and not files and not named:
+            continue
         if "(outside-handoff)" in subject:
             report.append(f"outside the handoff: {short} {subject[:70]}")
             for path in files:
-                if path in ledgers or _matches(path, forbidden) or _matches(path, task_paths):
+                if path == relative or _matches(path, forbidden) or _matches(path, task_paths):
                     problems.append(f"{short} (outside-handoff): {path} belongs to the handoff or is forbidden")
             continue
         if not named:
@@ -219,13 +258,8 @@ def check(ledger_path: Path, *, partial: bool, run: bool, root: Path = ROOT) -> 
             continue
         for task_id in named:
             commits_by_task[task_id].add(commit)
-        allowed = always + [pattern for task_id in named for pattern in history_tasks[task_id].get("allowed_paths", [])]
+        allowed = always + [pattern for task_id in named for pattern in tasks[task_id].get("allowed_paths", [])]
         for path in files:
-            if joint and commit == joint["tightening"] and named == ["R2"] and path == COMMENT_BASELINE:
-                before = json.loads(git("show", f"{commit}^:{path}", root=root))
-                after = json.loads(git("show", f"{commit}:{path}", root=root))
-                if _lower_counts(before, after):
-                    continue
             if _matches(path, forbidden):
                 problems.append(f"{short}: {path} is forbidden in this handoff")
             elif not _matches(path, allowed):

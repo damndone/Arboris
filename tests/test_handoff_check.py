@@ -156,39 +156,73 @@ def test_outside_commits_are_listed_and_may_not_share_a_task_file(repo):
     assert any("AGENTS.md belongs to the handoff or is forbidden" in p for p in problems)
 
 
-def test_joint_history_pins_merge_and_checks_each_owner_on_both_ledgers(repo, monkeypatch):
-    peer = "docs/storage.json"
-    second = {"handoff_id": "storage", "forbidden_paths": ["frozen.py"], "tasks": [
-        {"id": "S1", "title": "sample", "priority": "P0", "allowed_paths": ["sample.py"], "done_when": []}]}
-    first = json.loads((repo / LEDGER).read_text())
-    first_path = "docs/rules.json"
-    run(repo, "git", "branch", "upstream")
-    commit(repo, "register both", {peer: json.dumps(second), first_path: json.dumps(first)})
-    base = head(repo)
-    branch = run(repo, "git", "branch", "--show-current").strip()
-    run(repo, "git", "switch", "upstream")
-    commit(repo, "upstream rules", {"frozen.py": "upstream"})
-    upstream = head(repo)
-    run(repo, "git", "switch", branch)
-    run(repo, "git", "merge", "--no-ff", "upstream", "-m", "import (outside-handoff)")
-    monkeypatch.setitem(handoff_check.JOINT_HANDOFFS, base, {
-        "ledgers": (first_path, peer), "merge": head(repo), "upstream": upstream,
-        "checker_parent": "", "tightening": ""})
-    commit(repo, "implement (S1)", {"sample.py": "sample"})
-    commit(repo, "implement (C1)", {"src/a.py": "a"})
-    for ledger in (first_path, peer):
-        assert handoff_check.check(repo / ledger, partial=True, run=False, root=repo)[0] == []
-    commit(repo, "wrong owner (S1)", {"src/a.py": "changed"})
-    commit(repo, "forbidden (C1)", {"frozen.py": "changed"})
-    commit(repo, "mixed ownership (S1,C1)", {"src/b.py": "b"})
-    for ledger in (first_path, peer):
-        errors, _ = handoff_check.check(repo / ledger, partial=True, run=False, root=repo)
-        assert any("src/a.py is outside" in text for text in errors)
-        assert any("frozen.py is forbidden" in text for text in errors)
-        assert any("only claim tasks from one handoff" in text for text in errors)
+def _work_branch(repo: Path) -> None:
+    run(repo, "git", "branch", "-M", "main")
+    run(repo, "git", "checkout", "-q", "-b", "work")
 
 
-def test_tightening_rejects_new_files_and_higher_allowances():
-    assert handoff_check._lower_counts({"a": 3, "b": 1}, {"a": 2})
-    assert not handoff_check._lower_counts({"a": 3}, {"a": 4})
-    assert not handoff_check._lower_counts({"a": 3}, {"a": 2, "new": 1})
+def test_a_merge_from_main_checks_only_its_resolutions(repo):
+    _work_branch(repo)
+    run(repo, "git", "checkout", "-q", "main")
+    commit(repo, "main changes the rules", {"AGENTS.md": "new rules\n", "src/b.py": "b\n"})
+    run(repo, "git", "checkout", "-q", "work")
+    commit(repo, "fix a (C1)", {"src/a.py": "a\n"})
+    run(repo, "git", "merge", "-q", "--no-edit", "main")
+    problems, report = handoff_check.check(repo / LEDGER, root=repo, partial=True, run=False)
+    assert problems == []
+    assert any(line.startswith("merge from main:") for line in report)
+
+
+def test_a_merge_from_main_may_not_rewrite_a_forbidden_path(repo):
+    _work_branch(repo)
+    run(repo, "git", "checkout", "-q", "main")
+    commit(repo, "main changes the rules", {"AGENTS.md": "new rules\n"})
+    run(repo, "git", "checkout", "-q", "work")
+    commit(repo, "fix a (C1)", {"src/a.py": "a\n"})
+    run(repo, "git", "merge", "-q", "--no-commit", "main")
+    (repo / "AGENTS.md").write_text("rules the receiver prefers\n")
+    run(repo, "git", "commit", "-q", "-am", "merge main")
+    assert any("resolves AGENTS.md differently from main" in problem for problem in check(repo, run=False))
+
+
+@pytest.mark.parametrize("after, raised", [
+    ({"src/a.py": 1}, False),
+    ({}, False),
+    ({"src/a.py": 3}, True),
+    ({"src/a.py": 2, "src/new.py": 1}, True),
+])
+def test_a_ratchet_baseline_may_only_go_down_in_any_task(tmp_path, after, raised):
+    for args in (("init", "-q"), ("config", "user.email", "t@example.invalid"), ("config", "user.name", "t")):
+        run(tmp_path, "git", *args)
+    (tmp_path / ".gitignore").write_text("/local/\n")
+    baseline = "scripts/lint_baselines/comments.json"
+    ledger = {"handoff_id": "r", "forbidden_paths": [baseline], "always_allowed": [], "evidence_only_paths": [],
+              "tasks": [{"id": "C1", "priority": "P0", "title": "a", "allowed_paths": ["src/a.py"], "done_when": []}],
+              "progress": {}}
+    commit(tmp_path, "register", {LEDGER: json.dumps(ledger), baseline: json.dumps({"src/a.py": 2})})
+    commit(tmp_path, "tighten (C1)", {"src/a.py": "a\n", baseline: json.dumps(after)})
+    problems = check(tmp_path, run=False)
+    assert bool([p for p in problems if "may only go down" in p]) is raised
+    assert not any("is forbidden" in p for p in problems)
+
+
+def test_commits_for_a_sibling_ledger_registered_together_are_left_to_it(tmp_path):
+    for args in (("init", "-q"), ("config", "user.email", "t@example.invalid"), ("config", "user.name", "t")):
+        run(tmp_path, "git", *args)
+    (tmp_path / ".gitignore").write_text("/local/\n")
+    first = {"handoff_id": "a", "forbidden_paths": ["src/b.py"], "always_allowed": [], "evidence_only_paths": [],
+             "tasks": [{"id": "R1", "priority": "P0", "title": "a", "allowed_paths": ["src/a.py"], "done_when": []}],
+             "progress": {}}
+    second = {"handoff_id": "b", "forbidden_paths": [], "always_allowed": [], "evidence_only_paths": [],
+              "tasks": [{"id": "S1", "priority": "P0", "title": "b", "allowed_paths": ["src/b.py"], "done_when": []}],
+              "progress": {}}
+    commit(tmp_path, "register both", {"docs/a.json": json.dumps(first), "docs/b.json": json.dumps(second)})
+    commit(tmp_path, "do b (S1)", {"src/b.py": "b\n"})
+    second["progress"] = {"S1": {"status": "done"}}
+    commit(tmp_path, "record progress", {"docs/b.json": json.dumps(second)})
+    problems, report = handoff_check.check(tmp_path / "docs/a.json", root=tmp_path, partial=True, run=False)
+    assert problems == []
+    assert any(line.startswith("sibling handoff:") for line in report)
+    commit(tmp_path, "do b again (S9)", {"src/b.py": "bb\n"})
+    problems, _ = handoff_check.check(tmp_path / "docs/a.json", root=tmp_path, partial=True, run=False)
+    assert any("name its task" in problem for problem in problems)
