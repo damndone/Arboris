@@ -107,7 +107,6 @@ class Plan:
     completion_evidence: dict[str, Any] | None = None
     task_requirements: dict[str, Any] | None = None  # Server-owned; absent from Agent tool inputs.
 
-    # Private plan-store provenance. Unknown origins stay unknown across later requirements updates.
     delivery_request_sha256: str | None = field(default=None, compare=False, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
@@ -421,8 +420,6 @@ def _record_step_receipt(plan, index, operation_ids, status, proposal_ref):
     if (proposal_ref is not None and completed.status in {"done", "failed"}
             and unique_open_step(plan.steps, operation_ids) == index
             and all(s.proposal_ref != proposal_ref for s in plan.steps)):
-        # A direct request may finish under the existing generic plan permission.
-        # Its actual receipt can now identify the exact operation on the closed step.
         return replace(completed, proposal_ref=proposal_ref)
     return completed
 
@@ -516,8 +513,6 @@ class PlanStore:
         latest = next(rows, None)
         if latest is None or "delivery_request_sha256" in latest:
             return latest
-        # Old stores already contain every plan revision. Use the first row of this
-        # uninterrupted question, never the current mutable requirements or a later message.
         declaration = latest
         for row in rows:
             if (row["plan_id"], row["question"]) != (latest["plan_id"], latest["question"]):
@@ -578,7 +573,6 @@ class PlanStore:
         if previous and (previous["plan_id"], previous["question"]) == (plan.plan_id, plan.question):
             origin = previous["delivery_request_sha256"]
         elif previous is None and plan.delivery_request_sha256 is not None:
-            # A branch restore carries its original provenance, including a known absence.
             origin = plan.delivery_request_sha256
         else:
             origin = self._declared_request(row)

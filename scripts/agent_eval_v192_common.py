@@ -18,7 +18,6 @@ from workbench.projects import create_project
 CASES = {"cs_ovb.specific": ("ols", "log_wage", ["education", "experience", "test_score"]),
          "binary_logit.goal": ("logit", "owns_home", ["income_k", "age", "urban"]),
          "count_overdispersed.specific": ("glm:poisson", "visits", ["program", "age"])}
-# Coefficient-only mechanical capture; no inferential choices or claims about overdispersion.
 PYTHON_FIT = """
 import csv, json, sys
 from pathlib import Path

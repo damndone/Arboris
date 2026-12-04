@@ -13,7 +13,6 @@ fn product(a: &[f64], x: &[f64]) -> Vec<f64> {
     a.chunks_exact(x.len()).map(|row| dot(row, x)).collect()
 }
 
-// Cyclic Jacobi diagonalization of I-Q_g'Q_g. Its eigenvalues must be positive.
 fn adjustment(mut matrix: Vec<f64>, k: usize, power: i32, tolerance: f64) -> Result<Vec<f64>, i32> {
     let mut vectors = vec![0.; k * k];
     for i in 0..k {
@@ -240,8 +239,6 @@ pub unsafe extern "C" fn arboris_inference_cluster_qr_summary(
             cross: vec![0.; kk],
         })
         .collect();
-    // Under the identity target gamma_g is the squared norm of Q_g (c R^-1)'.
-    // Rescale each contrast once to preserve scale invariance for very small loadings.
     let mut effective = Vec::new();
     if !effective_counts.is_null() {
         for contrast in map.chunks_exact(k) {
@@ -286,7 +283,6 @@ pub unsafe extern "C" fn arboris_inference_cluster_qr_summary(
         let adjusted = product(map, &product(&correction, &score));
         outer(&mut covariance_result, &adjusted, &adjusted, 1.);
         for (contrast, moment) in map.chunks_exact(k).zip(&mut moments) {
-            // The Satterthwaite ratio is homogeneous of degree zero in the contrast.
             let scale = contrast
                 .iter()
                 .fold(0_f64, |largest, x| largest.max(x.abs()));

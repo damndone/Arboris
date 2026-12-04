@@ -45,8 +45,6 @@ def test_manual_count_ratios_match_the_saved_intervals(tmp_path):
         assert "count_ratios" not in build_regression_table([("poisson_1", invalid)])["models"][0]
 
     from workbench.report_research import research_draft
-    # Without the matching graph design, ratios must not be assigned to a
-    # one-unit additive change. Keep the evidence-bound coefficient summary.
     unmatched = [f for f in draft["facts"] if f["source"]["result_ref"] != "graph.json"]
     generic = research_draft(unmatched, [], [])
     assert "one-unit increase" not in generic and "IRR and 95% CI" not in generic
@@ -59,8 +57,6 @@ def test_count_interval_rounded_to_one_has_no_direction_claim():
     from workbench.services.manual_report_text import render_values
 
     for lower, upper in ((.998, .99996), (1.00004, 1.002), (1.0004, 1.002)):
-        # First two lose the distinction in the saved four-decimal IRR.
-        # The third loses it in the final four-significant-digit display.
         log_low, log_high = math.log(lower), math.log(upper)
         beta = (log_low + log_high) / 2
         se = (log_high - log_low) / (2 * 1.959963984540054)

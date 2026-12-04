@@ -52,7 +52,6 @@ def test_projected_visit_reads_the_completed_model_owner(owner):
     (0, 0, 0),
 ])
 def test_registered_contrast_matches_base_r(request, owner, delta, estimate, std_error):
-    # Reference program: 2026-11-29-v1.9.2-estimation-logit-finite-change.md.
     assert request.node.nodeid.split("[")[0] == COMPLETED_RUN_ORACLES["logit", "discrete_change"]
     root, kernel = owner
     result = run_operation("discrete_change", [kernel], {"variable": "x1", "delta": delta}, {"run_root": root})

@@ -312,8 +312,6 @@ def serialize_for_summary(entries: Sequence[SessionTreeEntry]) -> str:
                 tool = payload.get("name")
                 if (tool == "delegate_plan_step" or
                         tool == "inspect_operation_artifact" and entry.session_id.startswith("research_child_")):
-                    # These results are bound to the original recipient and policy. Flattening
-                    # them into a conversation transcript would discard that binding.
                     lines.append(f"[Tool result {tool}]: Inspect the original delegated receipt.")
                     continue
                 text = content
@@ -322,8 +320,6 @@ def serialize_for_summary(entries: Sequence[SessionTreeEntry]) -> str:
                 lines.append(f"[Tool result {payload.get('name') or ''}]: {text}")
         elif entry.entry_type == "custom_message" and payload.get("audience", "model") == "model":
             if payload.get("name") in PREFETCH_NAMES:
-                # Flattening a guarded profile into prose would lose its column
-                # attribution and prevent the egress policy from filtering it.
                 continue
             lines.append(f"[Workbench]: {payload.get('content')}")
     return "\n".join(lines)

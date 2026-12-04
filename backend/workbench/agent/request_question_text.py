@@ -4,8 +4,6 @@ from __future__ import annotations
 import re
 
 
-# Keep clauses intact when a formatting instruction also changes what is to be
-# analysed. An unknown token leaves the clause for the evidence verifier.
 _FORMAT_WORDS = frozenset("""
     a after allowed an analysis and answer answers as at be bullet by choice choices
     colon comma decimal decimals digit digits each end ending exactly final first for
@@ -29,7 +27,6 @@ def _presentation(clause):
         return True
     if not _PRESENTATION.match(clause) or '?' in clause or '？' in clause:
         return False
-    # Quoted options are literal output choices, never free-form instructions.
     if re.fullmatch(r'(?:please\s+)?(?:answer|reply|respond)(?: only)? (?:with|using) '
                     r'["\'][\w-]+["\'](?:\s*(?:,|or)\s*["\'][\w-]+["\'])+', clause, re.I):
         return True

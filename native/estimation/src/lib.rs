@@ -5,8 +5,6 @@ const INVALID: i32 = 1;
 const RANK_DEFICIENT: i32 = 2;
 const NUMERICAL_ERROR: i32 = 3;
 
-// Solves on scaled columns with column pivoting. Transforms all RHS columns in
-// the same order, leaving the leading rows in Q-transpose coordinates.
 fn factor(a: &mut [Vec<f64>], rhs: &mut [Vec<f64>]) -> Result<(Vec<usize>, Vec<f64>), i32> {
     let n = a[0].len();
     let k = a.len();
@@ -64,7 +62,6 @@ fn factor(a: &mut [Vec<f64>], rhs: &mut [Vec<f64>]) -> Result<(Vec<usize>, Vec<f
     Ok((order, scales))
 }
 
-// R solves in scaled pivot order; restore the units and order of the input.
 fn solve(r: &[Vec<f64>], order: &[usize], scales: &[f64], rhs: &mut [f64]) -> Vec<f64> {
     let k = order.len();
     let mut out = vec![0.0; k];
@@ -78,7 +75,6 @@ fn solve(r: &[Vec<f64>], order: &[usize], scales: &[f64], rhs: &mut [f64]) -> Ve
 
 fn inverse_bread(design: &[Vec<f64>], order: &[usize], scales: &[f64], out: &mut [f64]) {
     let k = order.len();
-    // Columns of the unpivoted, unscaled R inverse give A^-1 = L L'.
     out.fill(0.0);
     for j in 0..k {
         let mut unit = vec![0.0; k];
@@ -150,8 +146,6 @@ fn fit(
         }
         for (offset, coefficients) in stages[out.included..].iter().enumerate() {
             out.coefficients[offset * q..(offset + 1) * q].copy_from_slice(coefficients);
-            // An exact first-stage fit can have roundoff-sized residuals. Its
-            // HC0 covariance cannot identify a Wald test, even at full Z rank.
             let j = out.included + offset;
             if y.is_none() {
                 for i in 0..n {
@@ -172,8 +166,6 @@ fn fit(
         column.truncate(q);
     }
     let (design, outcome) = rhs.split_at_mut(k);
-    // The projection of a regressor orthogonal to the instruments can contain
-    // only rounding noise. Scaling this noise to unit size hides nonidentification.
     for (projected, original) in design.iter().zip(x.chunks_exact(n)) {
         let scale = original.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
         if scale == 0.0
@@ -509,8 +501,6 @@ pub unsafe extern "C" fn arboris_estimation_within_slopes(
     )
 }
 
-// Expand the saved reflectors into thin Q in their own storage, last reflector
-// first. Pivoting and column scaling preserve the fitted column space.
 fn hat_diagonal(design: &mut [Vec<f64>], leverage: &mut [f64]) {
     leverage.fill(0.0);
     for j in (0..design.len()).rev() {
@@ -618,17 +608,12 @@ unsafe fn linear(
             covariance,
         }) = moments
         {
-            // solve() only overwrites the first k transformed responses; the
-            // remaining Q' y coordinates have squared norm equal to the RSS.
             let residual_norm = rhs[0][k..].iter().fold(0.0_f64, |norm, &v| norm.hypot(v));
             let sigma = residual_norm / (residual_df as f64).sqrt();
             let cov = slice::from_raw_parts_mut(covariance, k * k);
             inverse_bread(&design, &order, &scales, cov);
             let ranges = slice::from_raw_parts(slope_ranges, k);
             for (j, &span) in ranges.iter().enumerate() {
-                // 1/sqrt(bread[j,j]) is the norm remaining after projecting
-                // slope j on all other slopes. Compare it with a roundoff
-                // threshold in the original units, before absorption.
                 let noise = span * (f64::EPSILON * n as f64) * (n as f64).sqrt();
                 let diagonal = cov[j * k + j];
                 if diagonal <= 0.0 || !diagonal.is_finite() {

@@ -17,8 +17,6 @@ def test_poisson_hc0_replicates_full_rank_count_fixture(tmp_path, language):
         "x": [-3, -2, -1, 1, 0, 1, 2, 3, 4, 5] * 6,
     })
     data = source(tmp_path, frame, "counts.csv", "counts")
-    # R glm(..., family=poisson(), control=glm.control(epsilon=1e-14)),
-    # sandwich::vcovHC(fit, type="HC0"). Stata's default robust is N/(N-1) larger.
     beta = dict(Intercept=2.365457366130961, z=-1.1522958537975905, x=.07049055880585758)
     variances = dict(Intercept=.015981622723793488, z=.02243992544221335, x=.0014491754511968612)
     cov_zx = -.0020138139392642633

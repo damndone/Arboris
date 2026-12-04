@@ -95,8 +95,6 @@ def compact(row, *, delivery=False):
         if write_delta(writes["before"], writes["after"]) == writes:
             result["worker_logical_write_bytes"] = writes["logical_bytes"]
             result["worker_diskio_bytes"] = writes["diskio_bytes"]
-    # No current v2 request-wide allocator or verified complete write stream exists in legacy journals.
-    # Observing the final files or worker-only block I/O does not measure overwritten/child bytes.
     return result
 
 
@@ -265,7 +263,6 @@ class Window:
         if reason:
             self.details["stop_reason"] = reason
         if self.ledger.is_file():
-            # Recover any journaled failures/partial pairs even if the original driver exited early.
             try:
                 counts = Counter(r["metadata"]["case"] for r in read_records(self.ledger))
                 for case, count in counts.items():
@@ -313,7 +310,6 @@ def historical_replay(journal, expected_sha, case, mode, baseline_sha, candidate
     if len(traced) != 1 or traced.pop() != "none":
         raise ValueError("historical uninstrumented comparison required")
     cal, pairs, gaps = ordered_rows(records, mode, reg, revisions, traced=False)
-    # Keep raw mathematical results separately from the eligibility of old evidence.
     missing_engine = {f"{r['label']}.actual_engine" for r in records if r.get("engine_used") is None}
     fatal = [error for error in gaps if error not in missing_engine]
     return {"case": case, "comparison": mode, "journal_sha256": expected_sha, "rows": len(records),

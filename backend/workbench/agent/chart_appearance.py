@@ -37,7 +37,6 @@ class ChartRevision(TypedDict):
     appearance: ChartAppearance
 
 
-# Match the entire request so a second instruction cannot be hidden in a style request.
 _INSTRUCTIONS = {
     "palette": {"colorblind": ("colorblind palette", "colorblind-friendly palette", "色盲友好配色"),
                 "monochrome": ("monochrome palette", "单色配色", "monochrome", "单色"), "default": ("default palette", "默认配色")},

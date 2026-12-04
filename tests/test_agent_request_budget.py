@@ -212,8 +212,6 @@ def test_inflight_comment_only_cancel_keeps_unknown_usage_stop(tmp_path, monkeyp
         core, _, _ = setup(tmp_path, adapter)
         first_comment_consumed = asyncio.Event()
         timeout_s = 0.05
-        # Exercise Core's real deadline and cancellation, but spend its wall budget
-        # only after the SSE reader has consumed the first comment and asks for more.
         monkeypatch.setattr(core, "_turn_budget_elapsed",
                             lambda: timeout_s if first_comment_consumed.is_set() else 0.0)
 

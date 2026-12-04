@@ -76,7 +76,6 @@ def test_live_budget_kills_worker_and_child_group(tmp_path, monkeypatch):
 
     host = {"free_bytes": {"data": 20 * 1024**3}, "swap_used_bytes": 0}
     monkeypatch.setattr(guard, "host_resources", lambda out: host)
-    # Trigger the resource threshold only after the child is alive and has touched its allocation.
     child = ("import os,time,pathlib; pathlib.Path('child').write_text(str(os.getpid())); "
              "hold=bytearray(48*1024**2); time.sleep(15)")
     leader = f"import subprocess,sys; subprocess.run([sys.executable, '-c', {child!r}])"

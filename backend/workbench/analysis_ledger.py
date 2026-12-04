@@ -281,7 +281,6 @@ def _record_event_once(project_root, event_id, event_type, payload):
             recorded = {k: v for k, v in matches[0].items() if k != "at"}
             expected = payload
             if event_type == "method_choice":
-                # Keep the first delivered request as the audit witness when identical advice is resent.
                 def without_resend_id(event):
                     return {**event, "method_choice": {
                         k: v for k, v in event["method_choice"].items() if k != "request_id"}}

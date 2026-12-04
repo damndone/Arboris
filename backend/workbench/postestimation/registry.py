@@ -86,13 +86,10 @@ OPERATIONS: Mapping[str, OperationSpec] = {
     "margins": OperationSpec("margins", 1, _run_margins, needs_estimation_data=True),
 }
 
-# These oracle tests exercise a registered operation with its bound, completed run.
 COMPLETED_RUN_ORACLES = {
     ("logit", "discrete_change"): "tests/test_v192_engine_discrete_change.py::test_registered_contrast_matches_base_r",
 }
 
-#: Admitted (model_type, operation) pairs and their fixture-based cases.
-#: Pairs backed exclusively by a completed-run oracle have no fixture cases.
 #: A case is "<family key>.<result key>"; `ols_robust` is the OLS fit with
 #: HC1 covariance and `ols_cluster` the CR1 fit, validated separately because
 #: their covariances and degrees of freedom differ.

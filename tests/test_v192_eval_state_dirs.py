@@ -43,7 +43,6 @@ def probe(mode, run, attempt):
     sys.addaudithook(forbid_network)
     if mode == "pressure":
         from scripts.agent_eval.offline_pressure import Pressure
-        # Each child and reconnection inherits the same environment of the pressure owner.
         if not attempt:
             env = Pressure(run, 4096).env
             (run / "child-env.json").write_text(json.dumps(env))
@@ -78,7 +77,6 @@ def probe(mode, run, attempt):
         seed = run / "seed"
         data = run / "input.csv"
         data.write_text("x\n1\n")
-        # Production resumes in a new generation; exercise its setup once, then reopen the same run.
         if not attempt:
             task = SimpleNamespace(id="test", scenario=SimpleNamespace(id="test"), variant="test",
                                    language="zh", prompt="test", seed_model={})

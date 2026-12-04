@@ -148,7 +148,6 @@ def saved_rerun_inputs(project_root: Path, run_id: str) -> dict[str, Any]:
     if (inputs.get("form") or {}).get("model_type") == "linear_mixed_effects":
         from .lmm_result_adapter import read_lmm_public_results
 
-        # LMM records terminal facts only through its admitted packet writer.
         receipts = {model["model_id"]: model["payload"][VERSIONS_KEY] for model in read_lmm_public_results(run_root)
                     if VERSIONS_KEY in model["payload"]}
         if receipts:

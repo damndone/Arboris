@@ -103,7 +103,6 @@ def gmm_ar(frame, active, modules):
     z = frame[["z"]].to_numpy()
     ex = np.column_stack((np.ones(len(frame)), frame.x1))
     gmm = iv.fit_gmm(y, ex, x, z, estimator="two_step")["result"]
-    # AR adds the intercept internally; explicit-matrix GMM uses the supplied one.
     confidence = ar.robust_set(y, x, z, frame[["x1"]].to_numpy())
     if confidence["kind"] == "unavailable":
         raise ValueError(confidence)

@@ -41,8 +41,6 @@ pub unsafe extern "C" fn arboris_type2_percentiles(
     0
 }
 
-// Coefficients of the Gaussian binomial for the smaller tail under the tie-free null.
-// Each division by (1-q^i) is followed by multiplication by (1-q^(large+i)).
 fn exact_u_tail(small: usize, large: usize, limit: usize) -> f64 {
     let mut counts = vec![0_u128; limit + 1];
     counts[0] = 1;
@@ -147,7 +145,6 @@ unsafe fn group_rank_test(
         let u = (doubled[0] - (a as i64) * (a as i64 + 1)) as f64 / 2.;
         let ab = (a as f64) * (b as f64);
         if tie_mass == 0 && a.min(b) <= 8 {
-            // Bound the exact distribution workspace and keep integer counts within u128.
             if ab > 65536. {
                 return 3;
             }

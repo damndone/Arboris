@@ -98,8 +98,6 @@ def export_script(plan: ScriptPlan, language: Language, *, require_native: bool=
                 lines += ctx.data_checks(step,{'nrows':snap.nrows,'columns':snap.columns})
             else:
                 predecessor=step.parameters['models'][0]
-                # A native fit produces a model result. Its input is the dataset
-                # available to subsequent steps. A snapshot model owns its dataset.
                 if predecessor in ctx.model_steps:
                     predecessor = ctx.model_steps[predecessor].inputs[0]
                 if predecessor not in ctx.datasets:refuse('Completed post-estimation has no verified dataset predecessor')

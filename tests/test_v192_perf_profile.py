@@ -77,7 +77,6 @@ def test_per_file_cpu_charges_only_owning_thread_and_cannot_exceed_process():
     import threading
     from perf_v192_profile import observe
 
-    # Distinct code filenames make a mistaken cross-thread charge visible.
     filename = "/test/backend/workbench/foreground.py"
     worker_code = compile("sum(index * index for index in range(3500))",
                           "/test/backend/workbench/background.py", "exec")

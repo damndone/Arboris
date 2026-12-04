@@ -29,13 +29,10 @@ class FinishMixin:
             decide(payload, language)
             return
         if check is None:
-            # An empty provider stop still owes an active analysis its delivery decision.
             check = enforce_request_scope(self.completion_check(), question)
             payload["completion_check"] = check
             if not payload["content"].strip() and check.get("status") == "partial" and check.get("analysis_request_sha256"):
                 payload["content"] = partial_notice(check, language)
-        # Standalone clients may supply the original evidence-only check. Only
-        # a delivery-aware check or a registered chain uses server publication.
         if (not self.completion_reports_enabled and "bound_by_workbench" not in check
                 and "analysis_request_sha256" not in check):
             payload["analysis_completion"] = {**model_marker_evidence(model_text),
@@ -130,7 +127,7 @@ class FinishMixin:
         previous = payload.get("completion_check") or {}
         state = payload.get("analysis_completion")
         if state and state.get("status") == "model_evidence_only":
-            state = None  # Evidence-only clients retain their original publication rules.
+            state = None
         current_request = state is not None and same_delivery_request(previous, result, question)
         unchanged = result == previous
         if unchanged and (state is None or current_request
@@ -139,8 +136,6 @@ class FinishMixin:
             return payload, entry
         language = detect_language(question)
         original = candidate_content(payload)
-        # A retained answer can lose its evidence even when the older check
-        # had no request binding. Recompute partial wording for that case.
         evidence_changed = previous.get("verified_manifest_sha256") != result.get("verified_manifest_sha256")
         recheck_partial = result.get("status") == "partial" and (
             previous.get("status") == "requirements_met" or evidence_changed)
@@ -399,7 +394,6 @@ class FinishMixin:
                 findings = numeric_grounding.check(content, evidence)
                 if unavailable:
                     label = "第一阶段诊断未核实" if language == "zh" else "Unverified first-stage diagnostic"
-                    # The visible notice already explains the missing evidence.
                     marker = numeric_grounding.Finding(label)
                     if not findings:
                         return content, (marker,)

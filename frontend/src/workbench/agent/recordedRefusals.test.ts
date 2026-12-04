@@ -2,8 +2,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { toolStatusLine } from "./AgentPanel";
 import { resultLines } from "./transcript/ActivityLog";
 
-// A15 recovery round v192-a02-recovery-k-20261121 and A01 QR368/380.
-// Match only receipt fields the transcript really receives.
 const cases = [
   ["ToolVisibleError", { message: "model_options rejected by the model pack (PANEL_MODEL_OPTIONS_UNKNOWN_FIELD): panel_ols model_options contains unsupported field(s): time_effects." }, "time effects", "时间效应"],
   ["PlanValidationError", { message: "COMPARISON_TARGET_REQUIRED: the source names no primary estimate; pass the coefficient to compare as target.result_id" }, "which coefficient", "哪个系数"],

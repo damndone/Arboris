@@ -549,7 +549,6 @@ def _paired_agent_measurements(row: dict) -> bool:
             return False
         if not all(_observed_number(value) for value in times):
             return False
-        # The frozen driver records null when a position did not receive a grade.
         if not all(type(value) is bool for value in outcomes):
             return False
         change += int(outcomes[1]) - int(outcomes[0])
@@ -638,13 +637,9 @@ def loop_evidence_is_supported(root: Path) -> Iterator[Violation]:
 def compaction_guards_precede_mutation(root: Path) -> Iterator[Violation]:
     relative = "scripts/agent_eval/compact_rounds.py"
     tree = ast.parse((root / relative).read_text(encoding="utf-8"))
-    # These helpers own the final mutation. A note in an optional branch
-    # cannot establish that every path to the mutation was journalled.
     functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
     for function in functions.values():
         for node in ast.walk(function):
-            # A check in the same block must precede a temporary working directory.
-            # This includes staging under the tape's "no existing gzip" branch.
             for field in ("body", "orelse", "finalbody"):
                 guarded = False
                 block = getattr(node, field, None)

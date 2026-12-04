@@ -68,7 +68,6 @@ def test_rejected_step_fields_offer_one_callable_lookup_within_recovery(panel_se
         assert "column" in fields["selected_columns"]
         assert "options.group_by" in fields["options"]
         assert "operator" in fields["filters"]
-        # Both periods are a tester choice. Only the registry's fields came from the refusal.
         steps = [{"step_id": f"period_{period}", "operation_id": operation, "spec": {
             "operation": "summarize", "selected_columns": ["dose"], "options": {"group_by": "site"},
             "filters": [{"column": "quarter", "operator": "eq", "value": period}]}} for period in (0, 1)]

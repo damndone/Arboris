@@ -49,7 +49,6 @@ class GeminiToolContinuation:
                 or self.call_count + len(calls) > self.max_calls):
             raise GeminiToolSignatureLimitError("Gemini tool continuation exceeds the per-command limit")
         if key in self.groups:
-            # A repeated response group is indistinguishable from a replay.
             self.groups[key] = None
             return
         self.groups[key] = signatures
@@ -100,7 +99,6 @@ def collect_signature(fragment, raw_call, remaining_bytes):
     if not isinstance(google, dict) or "thought_signature" not in google:
         return 0
     signature = google["thought_signature"]
-    # Conflicting fragments cannot identify one original, opaque signature.
     if (not isinstance(signature, str) or not signature
             or fragment.get("signature", signature) != signature):
         fragment["signature"] = None

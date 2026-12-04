@@ -8,8 +8,6 @@ from ..lineage.hashing import node_hash
 
 
 def model_node_hashes(stage_hashes: dict[str, str], versions: Mapping[str, ResultVersions]) -> dict[str, str]:
-    # Estimation always computes. Its traced input hash alone cannot identify
-    # which engine actually produced a model (auto routing happens after it).
     methods = {model: [selection.used, selection.policy] for model, selection in versions.items()
                if (selection.used, selection.policy) != (V1, LEGACY_POLICY)}
     if not methods:

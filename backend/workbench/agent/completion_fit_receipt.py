@@ -16,7 +16,6 @@ _ID = r"`?([^\W\d]\w*)`?"
 _FORMULA = re.compile(rf"(?:please\s+)?(?:fit|estimate|run)\s+(?:an?\s+)?(?:OLS|ordinary least squares)"
                       rf"(?:\s+(?:model|regression))?\s*[:：]?\s*{_ID}\s*~\s*{_ID}"
                       rf"|(?:请)?(?:用|使用|采用)?(?:普通最小二乘(?:法)?|OLS)(?:回归)?(?:估计|拟合)\s*{_ID}\s*~\s*{_ID}", re.I)
-# Requirements outside a single unweighted group-by-period point contrast need a different proof.
 _EXTRA = re.compile(r"\b(?:also|additionally|as well as|confidence|intervals?|uncertainty|weighted|weights?|adjusted|"
                     r"controlling|controls? for|restricted to|only among|conditional on|stratify|stratified|"
                     r"median|significance|significant|p[- ]?values?|standard errors?|robust|bootstrap|diagnos\w*|"
@@ -48,7 +47,6 @@ def _request(text):
     point = asks[0]
     if not re.search(r"effect|impact|change|increase|decrease|difference|estimate|fit|calculate|compute|DiD|双重差分|双差", point, re.I):
         return None
-    # Additional sentences must describe the data, its columns or their coding. A second task is not covered.
     for clause in clauses:
         if clause == point or _DATA_CONTEXT.search(clause):
             continue
@@ -61,14 +59,10 @@ def _request(text):
 
 
 def _roles_match(point, design):
-    # Explicit identifiers in the active request constrain the confirmed playbook.
-    # Prose descriptions and unspecified coding are resolved by the user's reviewed card.
     named = re.findall(r"(?:\b(?:effect|impact|estimate|contrast)\s+(?:on|for)|(?:因变量|结局变量)\s*(?:为|是|=|：))"
                        r"\s*`?([a-zA-Z_]\w*)`?(?=\s*(?:$|[,，。！？]))", point, re.I)
     if named and any(name != design["outcome"] for name in named):
         return False
-    # Isolate the named outcome from the treatment/population and method. A
-    # confirmed fit to another column cannot answer this explicit outcome question.
     phrase = re.search(r"\b(?:change|increase|decrease|difference|effect|impact)\s+(?:in|on)\s+(.+?)"
                        r"(?=\s+(?:by|using|under|after|before|per|between|from|in|for|among)\b|[,;]|$)", point, re.I)
     if phrase:
@@ -151,7 +145,6 @@ def _cells(registry, source, design, states):
 
 
 def _delivered_design(entry, record, intents):
-    # The proposal invocation, address and source are re-bound to the original user command.
     card = entry.payload["proposal"]
     design, source, ref = intents[(entry.idempotency or {})["key"]]
     if (entry.idempotency.get("stage") != "operation_proposal" or card["fingerprint"] != record.proposal_fingerprint
@@ -181,7 +174,6 @@ def _branch_model(registry, source, record, step, state, outcome, predictors, *,
                                          "covariance": "unadjusted", "categorical": [], "polynomials": []}
             or f"{run_id}:{model_id}" not in state["artifact_ids"] or model_id not in branch["artifact_ids"]):
         return None
-    # Use the fit's compact, receipt-pinned coefficient kernel, not the row-sized model JSON.
     model = registry.entry(run_id, model_id)
     kernel_ref = {"run_id": run_id, "artifact_id": "inference_kernel_" + model_id}
     kernel = registry.small_json(kernel_ref, "inference_kernel")
@@ -201,7 +193,6 @@ def _branch_model(registry, source, record, step, state, outcome, predictors, *,
     if lineage["source"] != {"run_id": expected["run_id"], "artifact_id": expected["artifact_id"],
                              "sha256": expected["content_sha256"] if derived else expected["sha256"]}:
         return None
-    # Resolve the model -> cleaned data -> imported upload chain from the same run.
     cleaned, = model["inputs"]
     clean = registry.entry(run_id, cleaned)
     raw_id, = clean["inputs"]
@@ -330,7 +321,6 @@ def _missing_step(project, record, workflow):
     for step in record.changes["steps"]:
         name = step["step_id"]
         state = workflow["steps"][name]
-        # Derive the producer's exact child identity; never scan historical operation records.
         pin = replace(parent, proposal_id=f"{workflow_id}_{name}", operation_id=step["operation_id"],
                       revision=1, fingerprint=state["fingerprint"], preconditions={})
         try:
@@ -413,7 +403,6 @@ def fit_delivery(project_root, question_text, entries, products):
                 if evidence:
                     return {"missing": [], "evidence": evidence, "next_step": "Answer using the verified fit and its registered estimate."}
         except (KeyError, IndexError, TypeError, ValueError, OSError, AttributeError):
-            # Earlier/partial schemas and unregistered products leave the request unresolved.
             continue
     return missing
 

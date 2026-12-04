@@ -336,7 +336,6 @@ def discrete_change(step, ctx):
             f"{result} <- list(beta=list(estimate=mean(wb_effect)), se=list(estimate=wb_se))",
         ]
     else:
-        # Stata's e(b) puts the intercept last. Read precisely the rows used by the fit.
         predictors = list(parent["x"])
         columns = literal(" ".join(identifier(col) for col in predictors), "stata")
         sample = ctx.model_indices[models[0]]

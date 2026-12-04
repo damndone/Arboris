@@ -44,8 +44,6 @@ def _figure_caption(figure: dict, data: bytes, extension: str) -> str:
     if extension == ".png":
         from PIL import Image, UnidentifiedImageError
 
-        # Read the PNG text header only. Leave axis units and interval semantics
-        # unspecified when the registered image does not declare them.
         try:
             with Image.open(io.BytesIO(data), formats=["PNG"]) as image:
                 def metadata(key):
@@ -399,7 +397,6 @@ def _docx_image_run(
         'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" '
         f'Target="media/{filename}"/>'
     )
-    # Fit the original figure inside the existing six-by-four-inch frame.
     cx, cy = 5486400, 3657600
     if asset["extension"] in {"png", "jpg", "jpeg"}:
         from PIL import Image
@@ -410,7 +407,6 @@ def _docx_image_run(
             scale = min(cx / width, cy / height)
             cx, cy = max(1, round(width * scale)), max(1, round(height * scale))
         except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
-            # Preserve the legacy layout for unreadable registered image headers.
             pass
     drawing = (
         f"<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">"
@@ -575,8 +571,6 @@ def export_report(
 ) -> tuple[bytes, str, str]:
     if format not in {"html", "docx", "tex", "pdf-print"}:
         raise ReportExportError(f"Unsupported report export format: {format}")
-    # Keep stable citation identities in the export, while using the same
-    # short reference everywhere a fact appears in the reading text.
     references = {fact["id"]: int(number) for number, fact in evidence_index["facts"].items()} if evidence_index is not None else {}
     def reference(match):
         identity = match[1]
@@ -594,8 +588,6 @@ def export_report(
     evidence_json = ""
     if evidence_index is not None:
         if assets:
-            # Identify the exact file delivered alongside the numeric fact index.
-            # The manual report service already pins selected bytes to the saved revision.
             figure_index = {
                 identity: {"source_run_id": evidence_index["run_id"], "media_type": asset["mime"],
                            "sha256": hashlib.sha256(asset["data"]).hexdigest(), "bytes": len(asset["data"])}

@@ -105,7 +105,6 @@ def browser(binary, folder):
                 try:
                     yield page
                 except Exception:
-                    # Retain what the user could see even when a selector or HTTP receipt fails.
                     try:
                         screenshot = page.command("Page.captureScreenshot", format="png")["data"]
                         (folder/"failed.png").write_bytes(base64.b64decode(screenshot))

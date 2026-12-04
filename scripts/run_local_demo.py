@@ -14,7 +14,6 @@ from urllib.request import build_opener, ProxyHandler
 
 
 def terminate(child):
-    # Vite can start an esbuild helper. Only signal this launcher's process group.
     try:
         os.killpg(child.pid, signal.SIGTERM)
     except ProcessLookupError:
@@ -29,7 +28,6 @@ def terminate(child):
 def run(root, api_port, ui_port):
     if api_port == ui_port or any(not 1 <= port <= 65535 for port in (api_port, ui_port)):
         raise ValueError("Choose two different ports between 1 and 65535.")
-    # An older local server must never satisfy the new processes' readiness probe.
     for port in (api_port, ui_port):
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", port))

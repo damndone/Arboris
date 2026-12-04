@@ -123,7 +123,6 @@ class RecoveryJournal:
 
     @contextmanager
     def owner(self):
-        # Worker leases additionally protect against surviving children of an abruptly killed owner.
         with FileLock(str(self.root / "owner.lock"), timeout=0):
             yield
 
@@ -193,14 +192,12 @@ class RecoveryJournal:
             if item["phase"] != "sent":
                 raise ValueError("receipt did not follow an identified send")
             item.update(phase="receipt", receipt=proof, received_at=time.time())
-            # Publish the account-wide cooldown before releasing a competing admission.
             if proof["status"] == 429:
                 self._backoff(state, name, item, proof)
 
     def _backoff(self, state, name, item, proof):
         if "retry" in item:
             return
-        # Count consecutive responses for this exact request. A fresh body starts a new chain.
         prior = state["positions"][name]["attempts"]
         n = 1
         for earlier in reversed(prior[:prior.index(item)]):
@@ -383,7 +380,6 @@ class RecoveryGuard(PinnedNvidiaEvaluationGuard):
         return {"reason": self.journal.state["blocked"]}
 
     def stop(self, reason):
-        # Free-text provider diagnoses stay inside private evidence.
         self.journal.block("provider_profile_or_response", self.name)
 
     def check_request(self, request):
@@ -448,6 +444,5 @@ class RecoveryGuard(PinnedNvidiaEvaluationGuard):
         pass
 
     def recover_unanswered_transport_error(self, *, response, raw, sent, error, key):
-        # The dispatch boundary is committed. An unanswered socket is never automatically replayed.
         self.journal.block("sent_without_receipt", self.name, key)
         raise BudgetStop("sent_without_receipt")

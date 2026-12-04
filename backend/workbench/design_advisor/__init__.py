@@ -10,7 +10,6 @@ from .methods import candidate
 _OUTCOME_FAMILIES = {"continuous": ("ols",), "binary": ("logit", "probit"),
                      "count": ("poisson", "negative_binomial"), "ordinal": ("ordinal_logit",),
                      "nominal": ("multinomial_logit",)}
-# Compare method families while keeping the exact selected kernel/variant in the ledger.
 _FAMILY_GROUPS = {"glm:binomial": "logit", "glm:poisson": "poisson", "glm:negative_binomial": "negative_binomial",
                   "ols_robust": "ols", "ols_clustered": "ols", "ols_hac": "ols"}
 _SOURCE = ("run_id", "node_ref", "artifact_id", "sha256")

@@ -14,8 +14,6 @@ from .nvidia_serial import shared_pace
 from .recorder import _usage_from_json
 
 
-# Four independently recorded development positions, in launch order. The Auto
-# cap matches the frozen sentinel. Each Ask position can cover its 15–25 old sends.
 POSITIONS = {"binary_logit.goal.r1": 32, "panel_fe.specific.r1": 15,
              "binary_logit.open.r1": 32, "binary_logit.specific.r1": 32}
 INTERVAL = 2.0
@@ -48,7 +46,6 @@ class PilotCampaign:
 
     @classmethod
     def create(cls, root, *, bind_launcher=False):
-        # Only the launcher creates this file, exclusively, before starting children.
         root = Path(root)
         initial = {"schema": "nvidia-four-position-pilot/v1", "limits": POSITIONS,
                    "min_start_interval_s": INTERVAL, "provider_id": NVIDIA_PROVIDER_ID,
@@ -128,8 +125,6 @@ class PilotCampaign:
             time.sleep(0.1)
 
     def admit(self, name, key, request_sha256):
-        # The per-position HTTP lease and shared pace run first. Recheck spacing
-        # and stop together after those waits: adjacent OS wakeups can reorder.
         while True:
             self.assert_open()
             wait_s = 0
@@ -200,8 +195,6 @@ class PilotGuard(PinnedNvidiaEvaluationGuard):
         try:
             self.campaign.admit(self.position, key, hashlib.sha256(body).hexdigest())
         except BudgetStop:
-            # The recorder has not entered its HTTP transport. Keep the local
-            # reservation's identity and distinguish this case from unknown usage.
             with self._change() as state:
                 state.setdefault("cancelled_before_send", {})[key] = state["reservations"].pop(key)
             self.close_request_slot()
@@ -217,8 +210,6 @@ class PilotGuard(PinnedNvidiaEvaluationGuard):
         try:
             self.campaign.assert_open()
         except BudgetStop:
-            # Recheck at the last transport boundary: a peer may have stopped
-            # the campaign after our admission but before our dispatch.
             with self._change() as state:
                 state.setdefault("cancelled_before_send", {})[key] = state["reservations"].pop(key)
             self.campaign.update_attempt(self.position, key, outcome="cancelled_before_send",
@@ -238,13 +229,10 @@ class PilotGuard(PinnedNvidiaEvaluationGuard):
         raise BudgetStop(self.state["reason"])
 
     def recover_complete_http_error(self, status, raw, key):
-        # Recorder invokes this for every completed exchange, after retaining its raw bytes.
         self.campaign.update_attempt(self.position, key, http_status=status, raw_sha256=hashlib.sha256(raw).hexdigest())
 
     def check_response(self, status, body):
         if status != 200:
-            # A complete provider-supplied usage object still goes through the
-            # pinned validator, including on requests already in flight at stop.
             if isinstance(_usage_from_json(body), dict):
                 if status != 429:
                     self.campaign.stop(f"NVIDIA HTTP {status} with reported usage")
@@ -263,8 +251,6 @@ class PilotGuard(PinnedNvidiaEvaluationGuard):
             raise BudgetStop(self.state["reason"])
 
     def release(self, key):
-        # Recorder calls this only for its explicit pre-send ConnectError/ConnectTimeout.
-        # It can call twice in that branch; only this exact terminal state is idempotent.
         item = self.campaign.state["attempts"][key]
         if item.get("sent") is not False or item["position"] != self.position:
             self.stop("pilot cannot release a dispatched or unrecognized reservation")
@@ -277,6 +263,4 @@ class PilotGuard(PinnedNvidiaEvaluationGuard):
         self.close_request_slot()
 
     def unreachable(self, error):
-        # The raw pre-send failure is already journaled. The normal product retry,
-        # if any, needs another reservation, a fresh scope check and the shared cooldown.
         return

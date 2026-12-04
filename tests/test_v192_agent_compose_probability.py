@@ -12,7 +12,6 @@ from workbench.artifacts import register_artifact, write_json
 
 
 def test_composed_probability_change_keeps_its_source_and_execution_commitment(fixture):
-    # The fit and its committed contrast exist even when the user's unit is unknown.
     run_contrast(fixture, "收入每增加 1 万元，拥有住房的概率变化多少？", {}, 10, False)
     plan = fixture.orchestrator.plan_store.current(SESSION)
     target = plan.completion["source"]

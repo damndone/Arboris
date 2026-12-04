@@ -447,7 +447,7 @@ def _parse_lmm_result_payload_v1(value: object) -> dict[str, object]:
     if version_fields:
         versions = ResultVersions.from_dict(payload[VERSIONS_KEY])
         if versions.used != V1:
-            _fail_payload()  # This locked packet identifies the statsmodels v1 fit.
+            _fail_payload()
     if type(payload["schema_version"]) is not int or payload["schema_version"] != 1:
         _fail_payload()
     literal_fields = {

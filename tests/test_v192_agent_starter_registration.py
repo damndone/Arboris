@@ -32,8 +32,6 @@ def test_registered_chain_binds_the_first_turn_reader_and_current_adapter(mode, 
         calls.append((owner, chain_id, session_id, question, config))
         return question
 
-    # This boundary test exercises registration itself; the wire-level Ask and
-    # Auto tests exercise the real reader and provider request in the companion lane.
     monkeypatch.setattr(initial_plan_facts, "prefetch_message", reader, raising=False)
     main = AgentCore(repository, events, IdleAdapter(), session_id="main")
     orch.register_main("main", main)

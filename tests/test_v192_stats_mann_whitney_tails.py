@@ -10,7 +10,6 @@ from workbench.stats_v2 import rank_test
 
 
 def test_exact_two_sided_p_across_entire_unequal_sample_null_distribution():
-    # Under exchangeability each of these 120 assignments has equal probability.
     pooled = tuple(range(10))
     assignments = []
     for left in combinations(pooled, 3):
@@ -32,7 +31,6 @@ def test_exact_two_sided_p_across_entire_unequal_sample_null_distribution():
     (9, 42, 0.5948534237883254),
 ])
 def test_named_test_switches_from_exact_to_continuity_corrected_at_nine(small_size, statistic, p_value):
-    # R 4.6.0 wilcox.test(x, y, exact=(length(x) == 8), correct=TRUE).
     left = list(range(2, 2 * small_size + 1, 2))
     right = [1, 3, 5, 7, 9, 11, 13, 20, 21, 22, 23]
     frame = pd.DataFrame({"value": left + right, "group": ["a"] * len(left) + ["b"] * len(right)})

@@ -34,7 +34,6 @@ def test_paired_bootstrap_resamples_intact_ratios_without_calibration():
 
 
 def test_noise_stops_before_pair_one_and_exact_five_percent_is_outside():
-    # Sample SD = 5, median = 100.
     rows = [row(rss=x) for x in [95, 95, 100, 105, 105]]
     assert not noise_stop(rows[:4])
     assert noise_stop(rows) == ["calibration.rss_bytes.noise_at_or_above_0.05"]

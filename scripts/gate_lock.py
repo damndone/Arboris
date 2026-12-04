@@ -37,7 +37,6 @@ def run_locked(command: list[str], *, lock_path: Path | str = LOCK_PATH) -> int:
                 try:
                     os.killpg(child.pid, signum)
                 except (ProcessLookupError, PermissionError):
-                    # Record the requested exit signal and keep supervising.
                     pass
 
         signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
@@ -57,7 +56,6 @@ def run_locked(command: list[str], *, lock_path: Path | str = LOCK_PATH) -> int:
                 except ProcessLookupError:
                     break
                 except PermissionError:
-                    # EPERM cannot establish that the process group is gone.
                     pass
                 time.sleep(.02)
             return 128 + received if received else (128 - status if status < 0 else status)

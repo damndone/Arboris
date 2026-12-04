@@ -92,7 +92,7 @@ class ContextBuilder:
                 if payload.get("audience", "model") != "model":
                     continue
                 if payload.get("name") in PREFETCH_NAMES and entry.session_id != session_id:
-                    continue  # A fork obtains its own selected-source packet.
+                    continue
                 content = payload.get("content")
                 if isinstance(content, str):
                     # A server message that asks the model to act now (e.g. the
@@ -298,8 +298,6 @@ def _project(branch: list[SessionTreeEntry], *, chronological_state: bool = Fals
     if chronological_state:
         volatile = {"workbench_context", "workbench_agent_focus", "workbench_project_recall"}
         head = [entry for entry in head if entry.payload["name"] not in volatile]
-        # Carry only the last state at the compaction boundary. After that the
-        # timeline stays append-only when a person changes the focused run.
         carried = {entry.payload["name"]: entry for entry in branch[:start]
                    if is_standing(entry) and entry.payload.get("name") in volatile}
         head.extend(carried.values())

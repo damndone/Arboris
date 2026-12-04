@@ -38,8 +38,6 @@ def report_example(directory):
         response = client.get(route+"/draft", params=params)
         assert response.status_code == 200, response.text
         draft = response.json()
-        # Reconstruct the previous public snapshot exactly: display conversions
-        # were absent but every raw fact, figure and source was already present.
         from workbench.services.manual_reports import _digest
         legacy = {key: draft[key] for key in ("run_id", "facts", "figures", "limitations")}
         legacy["facts"] = [f for f in draft["facts"] if not f["field"].endswith("_percentage_points")]
@@ -74,8 +72,6 @@ def test_registered_change_leads_manual_report(tmp_path):
     assert "units recorded in the data" in abstract and "degrees C" not in abstract
     assert "1.917" in html and "Average probability change" in html
 
-    # An unrelated fit remains visible even if its model id matches a model
-    # in another owner's workflow. Only the exact contrast owner is summarized once.
     from workbench.report_research import research_draft
     from workbench.services.manual_report_text import render_values
     from hashlib import sha256

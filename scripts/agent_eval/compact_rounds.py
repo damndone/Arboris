@@ -67,7 +67,6 @@ def note(journal, **record):
 
 
 def require_staging_space(path, size):
-    # Allow for incompressible data, gzip framing and filesystem metadata.
     if shutil.disk_usage(path.parent).free < FLOOR + size + size // 100 + (1 << 20):
         raise OSError(f"insufficient staging reserve for {path}")
 
@@ -76,7 +75,6 @@ def apfs_clone_info(path):
     """Return (clone ID, extent flags), or None if sharing cannot be established."""
     if sys.platform != "darwin":
         return None
-    # Darwin struct attrlist; ATTR_CMNEXT_CLONEID | ATTR_CMNEXT_EXT_FLAGS.
     attrs = struct.pack("=HH5I", 5, 0, 0, 0, 0, 0, 0x100 | 0x200)
     output = ctypes.create_string_buffer(20)
     getattrlist = ctypes.CDLL(None).getattrlist
@@ -117,7 +115,7 @@ def compact_tape(root, journal, path, before):
                 raise ValueError(f"gzip verification failed: {path}")
             prepare(stage, before)
             unchanged(path, before)
-            os.link(stage, target)  # Exclusive publish, including against a concurrently created target.
+            os.link(stage, target)
         sync_directory(path.parent)
         original = snapshot(target)
     unchanged(target, original)
@@ -145,8 +143,6 @@ def replace_verified(root, journal, kind, path, before, stage, sha, **details):
 
 def clone_metadata(path):
     info = path.lstat()
-    # cp -c -p copies ACLs and xattrs from the master. An existing target
-    # carrying extra metadata is ineligible unless provenance matches byte for byte.
     acl = subprocess.run(["/bin/ls", "-lde", str(path)], capture_output=True, check=True).stdout
     attrs = subprocess.run(["/usr/bin/xattr", str(path)], capture_output=True, check=True).stdout
     if attrs.splitlines() not in ([], [b"com.apple.provenance"]) or len(acl.splitlines()) != 1 or info.st_flags:
@@ -158,7 +154,6 @@ def clone_metadata(path):
 
 
 def preserve_clone_birthtime(path, stage):
-    # ATTR_CMN_CRTIME uses a packed length followed by struct timespec.
     attrlist = struct.pack("=HH5I", 5, 0, 0x200, 0, 0, 0, 0)
     libc = ctypes.CDLL(None)
     def read(source):
@@ -200,7 +195,7 @@ def compress_json(root, journal, path, before):
     if getattr(before, "st_flags", 0) & getattr(stat, "UF_COMPRESSED", 0):
         return 0
     info = apfs_clone_info(path)
-    if info is None or info[1] & (0x01 | 0x40):  # EF_MAY_SHARE_BLOCKS | EF_SHARES_ALL_BLOCKS
+    if info is None or info[1] & (0x01 | 0x40):
         return 0
     require_staging_space(path, before.st_size)
     sha = digest(path)
@@ -238,8 +233,6 @@ def compact_locked(root, skip):
              volume_free_before=volume_free_before, volume_free_after=shutil.disk_usage(root).free)
         raise
     result.update(volume_free_before=volume_free_before, volume_free_after=shutil.disk_usage(root).free)
-    # csv_bytes_cloned measures logical bytes processed. Volume free space is
-    # observed for the entire filesystem and includes other processes' writes.
     note(journal, kind="round", status="finished", **result)
     return result
 

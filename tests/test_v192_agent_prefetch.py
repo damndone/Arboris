@@ -225,7 +225,7 @@ def test_snapshot_reads_each_bound_metadata_file_once(panel_seed, monkeypatch):
 @pytest.mark.parametrize(("selected", "eligible"), [
     ("a" * 64 + "::" + MODEL_REF, True),
     ("b" * 64 + "::" + MODEL_REF, False),
-    ("", True),  # Selecting the active run in the browser's run rail.
+    ("", True),
     ("stage:raw", False),
 ])
 def test_browser_forest_focus_is_bound_to_its_indexed_node(panel_seed, monkeypatch, selected, eligible):

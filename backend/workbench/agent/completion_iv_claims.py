@@ -162,8 +162,6 @@ def corrected_first_stage(reply, messages, language):
     else:
         notice = "第一阶段诊断缺少可核实的所选模型回执。" if zh else "The first-stage diagnostic could not be verified for the selected model."
 
-    # A column heading can label values several lines later, and a conclusion
-    # can depend on a rejected value in the preceding paragraph.
     retained = []
     inserted = False
     for section in re.split(r"(?m)(?=^#{1,6}\s)", reply):

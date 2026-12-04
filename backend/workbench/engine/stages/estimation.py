@@ -365,7 +365,6 @@ class EstimationStage:
             if handler.model_type == "linear_mixed_effects":
                 if env.lmm_execution_admission is None:
                     raise ModelOptionsValidationError("LMM_EXECUTION_BINDING_REQUIRED", "LMM requires a live admission.")
-            # Explicit legacy fits already return their final packet and keep their publication order.
             pending_completion = {}
             if versions.requested == V2:
                 ctx.artifacts["_pending_fit_completion"] = pending_completion
@@ -404,7 +403,6 @@ class EstimationStage:
                     primary = result_versions.stamp(fit_packet)
                     _write_model_result(run_root, model_id, primary, inputs=model_input_ids)
                     evidence = pending_completion.pop(model_id, None)
-                    # A pooled or otherwise replaced fit cannot inherit a member's diagnostics.
                     if evidence is not None and evidence.fit_packet is fit_packet:
                         evidence.publish(run_root, primary)
                     model_versions[model_id] = result_versions

@@ -31,7 +31,6 @@ fn end_tie(values: &[f64], order: &[usize], lo: usize) -> usize {
     hi
 }
 
-// Fenwick prefix count over the ordered y ranks of strictly earlier x blocks.
 struct Counts(Vec<i64>);
 impl Counts {
     fn prefix(&self, mut index: usize) -> i64 {
@@ -50,8 +49,6 @@ impl Counts {
     }
 }
 
-// Inversion-count distribution for a tie-free permutation. For n > 33 this
-// is reached only when the smaller tail ends at zero or one inversion.
 fn exact_p(n: usize, tail: usize) -> f64 {
     if n > 33 {
         let mut p = if tail == 0 { 2. } else { 2. * n as f64 };

@@ -18,14 +18,12 @@ def test_incomplete_rectangle_matches_explicit_dummy_projection():
     frame = grunfeld_panel()
     columns = ["invest", "value", "capital"]
     result = project_two_way_frame(frame, columns=columns, entity="firm", time="year")
-    # Base R qr(model.matrix(~ factor(firm) + factor(year), data=frame))$rank.
     assert (result.n_entities, result.n_periods, result.n_components, result.absorbed_rank) == (5, 5, 1, 9)
     assert all(n > 2 for n in result.sweeps)
     expected = pd.get_dummies(frame[["firm", "year"]].astype(str), dtype=float).to_numpy()
     source = frame[columns].to_numpy()
     oracle = source - expected @ np.linalg.lstsq(expected, source, rcond=None)[0]
     np.testing.assert_allclose(result.within, oracle, atol=1e-10, rtol=0)
-    # Independent base R lm(invest ~ value + capital + factor(firm) + factor(year)).
     slopes = fit_linear_frame(result.within, y="invest", regressors=["value", "capital"])
     np.testing.assert_allclose(slopes.coefficients[1:], [.057637094688403369, -.352507337454928016],
                                atol=1e-10, rtol=0)
@@ -57,13 +55,10 @@ def test_absorbed_and_missing_rows_preserve_sample_identity():
 def test_selected_graph_rank_with_duplicate_singleton_and_excluded_bridge():
     from workbench.estimation_v2.within import project_two_way_frame
 
-    # Two duplicate observations in component 1, one singleton in component 2.
-    # The last rows would connect the components and add levels if selected.
     frame = pd.DataFrame({"g": [0, 0, 0, 1, 1, 2, 2, 3], "t": [0, 0, 1, 0, 1, 2, 1, 3],
                           "y": [1., 2., 3., 8., 5., 4., np.nan, np.nan]})
     result = project_two_way_frame(frame, columns=["y"], entity="g", time="t")
     np.testing.assert_array_equal(result.row_positions, np.arange(6))
-    # Base R qr(model.matrix(~ factor(g) + factor(t), data=na.omit(frame)))$rank = 4.
     assert (result.n_entities, result.n_periods, result.n_components, result.absorbed_rank) == (3, 3, 2, 4)
 
 
@@ -86,7 +81,6 @@ def test_two_way_alias_and_identifiable_cycle_at_different_units(unit_scale):
     frame = pd.DataFrame(rows, columns=["g", "t"])
     frame["y"] = np.arange(len(frame)) ** 2 % 13
     frame["x"] = (7 * frame.g + 3 * frame.t) * unit_scale
-    # One observed cycle departs from exact additivity by a few binary64 ulps.
     frame["pulse"] = np.zeros(len(frame))
     frame.loc[6, "pulse"] = unit_scale * 2.**-46
     frame["near"] = frame.x + frame.pulse
@@ -95,12 +89,10 @@ def test_two_way_alias_and_identifiable_cycle_at_different_units(unit_scale):
     np.testing.assert_array_equal(output.within.x, np.zeros(len(frame)))
     with pytest.raises(ValueError, match="rank deficient"):
         fit_linear_frame(output.within, y="y", regressors=["x"])
-    # M_F (x + pulse) == M_F pulse; compare at the perturbation's own scale.
     impulse = output.within.pulse / (unit_scale * 2.**-46)
     np.testing.assert_allclose(output.within.near / (unit_scale * 2.**-46), impulse, rtol=0, atol=1e-12)
     assert abs(impulse).max() > .25
     fit = fit_linear_frame(output.within, y="y", regressors=["near"])
-    # Base R projection of the unit pulse and y gives slope 9 before rescaling.
     assert fit.coefficients[1] * unit_scale * 2.**-46 == pytest.approx(9., abs=1e-12, rel=0)
 
     frame["near"] = frame.x + frame.pulse * 2.**32
@@ -165,7 +157,6 @@ def test_joint_alias_hidden_by_large_time_effect_cannot_produce_slope_intervals(
     rng = np.random.default_rng(0)
     frame = pd.DataFrame({"g": rng.integers(0, 8, 50), "t": rng.integers(0, 8, 50),
                           "x": rng.integers(0, 13, 50), "y": rng.uniform(size=50)})
-    # Exact integer identity on these rows: z - x is wholly a time effect.
     frame["z"] = frame.x + 2**30 * frame.t
     with pytest.raises(ValueError, match="rank"):
         fit_two_way_homoskedastic_frame(frame, y="y", regressors=["x", "z"], entity="g", time="t")

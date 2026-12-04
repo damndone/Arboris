@@ -44,7 +44,7 @@ def disposition(path):
         if names[1:2] == ("stages",):
             if any(word in stem for word in ("statistics", "test")):
                 return "R3"
-            return "python"  # workflow boundary; calls to numerical owners get separate file rows
+            return "python"
         if stem.startswith(("cs_", "sa_", "dcdh", "did_", "honest_did", "goodman_bacon", "event_study", "highs_")):
             return "R5"
         if stem.startswith(("iv_", "panel_", "inference_", "fit_")):
@@ -128,7 +128,6 @@ def inventory(root):
                 import tomllib
                 imports = sorted(tomllib.loads(manifest.read_text()).get("dependencies", {}))
             else:
-                # Keep direct system/standard and third-party header names visible.
                 imports = sorted(set(re.findall(r'^\s*#\s*include\s*<([^>]+)>', path.read_text(), re.M)))
         else:
             continue

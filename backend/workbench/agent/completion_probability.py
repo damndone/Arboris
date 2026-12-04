@@ -4,13 +4,8 @@ import re
 from decimal import Decimal
 
 
-# Bind a stated quantity, not a model family inferred from the topic. Limit each
-# clause so a quotation, discussion of a method, or unrelated sentence cannot
-# turn into an execution requirement.
 _INCREMENT = r'[0-9]+(?:\.[0-9]+)?'
 _FINITE_ZH = re.compile(rf'每(?P<direction>增加|减少|提高|降低)\s*(?P<amount>{_INCREMENT})\s*(?P<unit>[^，,。！？；\s]{{1,16}})[，,\s]+[^。！？；\n]{{0,70}}?概率(?:会)?(?:变化|改变|增加|降低|提高|下降)(?:了)?多少')
-# A standalone conditional must name both the intervention and the probability
-# question. The direction belongs to the intervention, never the outcome verb.
 _INTERVENTION_ZH = r'提高|降低|增加|减少|减去'
 _CONDITIONAL_ZH = re.compile(
     rf'(?:如果|若)(?:将|把)?(?:每户|每人|所有人的)?\s*(?P<variable>\w{{1,100}}?)\s*(?:都)?'
@@ -30,8 +25,6 @@ def requested_change(text, *, unquoted):
         return {'kind': 'average_derivative', 'variable': match[1]}
     conditional = _CONDITIONAL_ZH.fullmatch(unquoted.strip())
     if not conditional and not re.search(r'(?:不要|不用|无需|别|不必|不应)(?:再)?(?:计算|估计|回答)|只(?:需)?翻译', unquoted):
-        # A direct question may be embedded in a longer report request. Require
-        # a question boundary and explicit imperative, not a hypothetical example.
         clauses = re.findall(r'(?:回答|计算|估计|说明|分析)[：:]\s*((?:如果|若)[^。！？?；;\n]{1,350}[？?])', unquoted)
         if len(clauses) == 1 and len(re.findall(r'如果|若', unquoted)) == 1:
             conditional = _CONDITIONAL_ZH.fullmatch(clauses[0])
@@ -42,7 +35,6 @@ def requested_change(text, *, unquoted):
         if (re.search(r'(?:不|勿|别|未|没|没有|无需|不用)(?:将|把|$)', subject)
                 or re.search(rf'(?:{_INTERVENTION_ZH})\d', subject)):
             return None
-        # Compound and referential phrases cannot establish a column name.
         for role in ('variable', 'outcome'):
             if re.search(r'[和与或及]', fields[role]) or fields[role] in {'它', '该变量', '这个变量', '该指标'}:
                 fields[role] = None
@@ -51,8 +43,6 @@ def requested_change(text, *, unquoted):
         return {'kind': 'finite_change', **fields}
     match = _FINITE_ZH.search(unquoted) or _FINITE_EN.search(unquoted)
     if match and len(match['amount']) <= 24:
-        # Missing or ambiguous names leave the requirement open. Never infer
-        # a variable from a sole model coefficient or a column-name suffix.
         before, after = unquoted[:match.start()], unquoted[match.end():]
         if match.re is _FINITE_EN:
             outcome = re.search(r'probability of (.+?) change ', match[0], re.I)
@@ -62,7 +52,6 @@ def requested_change(text, *, unquoted):
             variable = re.fullmatch(r'([\w]{1,100})', subject)
             outcome = re.search(r'[，,]\s*([\w ]{1,100}?)的概率', match[0])
         if _FINITE_ZH.search(after) or _FINITE_EN.search(after):
-            # More than one contrast in this clause has no unique binding.
             variable = None
         return {'kind': 'finite_change', **match.groupdict(),
                 'variable': variable[1].strip() if variable else None,
@@ -85,8 +74,6 @@ def valid_changes(changes):
                     or not isinstance(item.get('direction'), str)
                     or item['direction'].lower() not in ('increase', 'decrease', '增加', '减少', '提高', '降低')):
                 return False
-            # Legacy user-bound records retained the increment alone. They
-            # cannot certify a named variable/outcome without a new binding.
             if 'variable' in item or 'outcome' in item:
                 if not all(name in item and (item[name] is None or isinstance(item[name], str)
                            and 0 < len(item[name]) <= 200) for name in ('variable', 'outcome')):
@@ -247,7 +234,6 @@ def _event_definition(products, source, result, item):
     positive = [code for code, label in levels.items() if label == requested]
     if positive == ['1']:
         return {**result, 'outcome_label': requested}
-    # A present map cannot be overridden by a coincidental column title.
     return {**result, 'outcome': None}
 
 
@@ -262,8 +248,6 @@ def _unverified_contrast_fields(item, result):
             return None
         if requested in (actual, label):
             continue
-        # An explicit field name or conflicting label is a different target.
-        # An untranslated description of an unlabelled identifier requires a dictionary.
         if (label or not actual.isascii() or not actual.isidentifier()
                 or (requested.isascii() and requested.isidentifier())):
             return None
@@ -280,8 +264,6 @@ def _unverified_contrast_fields(item, result):
         return None
     yuan = amount * yuan_scale(unit)
     if column_unit is None:
-        # Only request clarification if a supported denomination could reconcile
-        # the signed registered increment. Never select that denomination here.
         if any(yuan == delta * scale for scale in _YUAN.values()):
             return [*unknown, 'unit']
         return None

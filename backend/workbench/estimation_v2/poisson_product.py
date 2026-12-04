@@ -85,8 +85,6 @@ class NativePoissonFit:
 
 
 def _sample_fingerprint(index, rows):
-    # The inference-kernel contract hashes a compact JSON array of string
-    # labels. Stream that same byte sequence without a sample-sized list.
     digest = hashlib.sha256(b"[")
     for start in range(0, len(rows), 1024):
         if start:

@@ -210,7 +210,6 @@ def _model_facts(run: Path, graph: Graph, records: list[dict], source_id: str, c
     }
     detected = routing.get("data_detected_y_type")
     if routing.get("current_y") == outcome and detected in ("binary", "count", "continuous", "ordinal", "nominal"):
-        # Attach a value-derived fact to its column so egress can withhold it.
         model["observed_outcome"] = {"name": outcome, "role": "seed outcome", "detected_type": detected}
     if _name(contract.get("covariance")):
         model["covariance"] = contract["covariance"]
@@ -378,11 +377,9 @@ def _bound_facts(orchestrator, chain_id: str, session_id: str, *, config, first_
     try:
         policy = load_policy(root)
         if config is None:
-            # A custom adapter without a declared recipient has no basis for
-            # opting into a less restrictive provider exception.
             if any("metadata" not in classes for classes in policy.providers.values()):
                 return None
-            fit_scope = False  # Recipient is unknown, keep only the ordinary metadata prefetch.
+            fit_scope = False
         else:
             allowed = policy.allowed_classes(provider_id=config.provider_id, locality=config.data_location)
             if "metadata" not in allowed:
@@ -436,7 +433,6 @@ _EXCLUDED_ALTERNATIVE = re.compile(
 
 def two_by_two_did_request(question):
     """Recognize an explicitly requested design, without assigning any column roles."""
-    # "Use DID without panel IDs" requests DID; "use OLS rather than DID" does not.
     question = _EXCLUDED_ALTERNATIVE.sub("", question)
     if not any(_DID_ACTION.search(sentence) and _DID_METHOD.search(sentence)
                for sentence in re.split(r"[.!?。！？;；\n]", question)):
@@ -462,8 +458,6 @@ def prefetch_message(orchestrator, chain_id: str, session_id: str, question: str
     from .task_requirements import asks_to_finish
 
     if orchestrator.execution_mode == "auto" and _auto_plan_request(question):
-        # The existing first-plan route already considered this request, even
-        # when the bound profile was missing, invalid, or withheld.
         return None
     explicit_fit = (orchestrator.execution_mode == "ask" and names_2sls(question)
                     and any(names_2sls(clause) and _FIT_ACTION.search(clause) for clause in
@@ -481,8 +475,6 @@ def prefetch_message(orchestrator, chain_id: str, session_id: str, question: str
         facts.setdefault("design", {})["comparison_intent"] = "two_group_two_period_did"
     model = facts.get("model")
     if model:
-        # The complete rerun examples serve Auto's bounded draft; Ask can inspect
-        # a specific live contract when the analysis calls for that operation.
         if scope := model.get("rerun_context_request"):
             facts["seed_summary_read"] = {"tool_id": "inspect_result_summary", "arguments": scope}
         facts["model"] = {k: model[k] for k in ("node_ref", "model_type", "outcome", "predictors",
@@ -607,8 +599,6 @@ def admitted_refit_contrast(orchestrator, chain_id, session_id, *, config):
                 or record.agent_session_id != session_id or record.chain_id != chain_id
                 or record.target.get("run_id") != head or record.preconditions.get("active_head_run_id") != head):
             return None
-        # Inspect only the latest user turn and its registered first packet.
-        # A later user request or focus change invalidates the older research target.
         seed = None
         question = None
         for entry in reversed(dialogue[:-1]):
@@ -633,8 +623,6 @@ def admitted_refit_contrast(orchestrator, chain_id, session_id, *, config):
         if (not question or not seed or not seed.get("probability_change")
                 or seed["source"]["run_id"] != head or seed["model"]["node_ref"] != record.target.get("node_ref")):
             return None
-        # Inspect the child's own registered graph and dictionary. Keep its local
-        # graph root separate from the still-active head of the conversation.
         nodes = receipt.get("model_nodes")
         if not isinstance(nodes, dict) or len(nodes) != 1:
             return None

@@ -66,7 +66,6 @@ def tool_results(entries: list) -> dict:
     return results
 
 
-# Identify the first actionable fault per recorded rejection. The original diagnostic remains available.
 CAUSES = (
     ("broken JSON", "malformed_json"),
     ("'proposal_ref' was unexpected", "legacy_proposal_ref"),

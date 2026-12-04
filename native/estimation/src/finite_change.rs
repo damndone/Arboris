@@ -52,7 +52,6 @@ pub unsafe extern "C" fn arboris_logit_paired_change(
         }
         let (p0, q0) = logistic(e0);
         let (p1, q1) = logistic(e1);
-        // expm1 preserves small differences and either tail near saturation.
         sums[0] += if e1 >= e0 {
             p1 * q0 * -(e0 - e1).exp_m1()
         } else {
@@ -87,9 +86,7 @@ mod tests {
             )
         };
         assert_eq!(status, 0);
-        // R: plogis(40, lower.tail=FALSE)-plogis(41, lower.tail=FALSE)
         assert!((block[0] / 2.6854720659566001e-18 - 1.0).abs() < 1e-14);
-        // R: 41*dlogis(41)-40*dlogis(40)
         assert!((block[1] / -1.0585600044892902e-16 - 1.0).abs() < 1e-14);
     }
 }

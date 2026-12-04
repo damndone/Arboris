@@ -12,8 +12,6 @@ from workbench.agent.completion import source_receipt
 from workbench.orchestrator import run_workflow
 
 
-# These artifact identities belonged to the historical workflows. The other
-# results in each update keep their registered identities throughout the test.
 @pytest.mark.parametrize("scope,margin_ids,prefix_count", [
     pytest.param("question", ["workflow_postestimation_margins_e1bbfefa55fe9014_ef881d787c788ec4ba4b235f"],
                  0, id="binary_logit.goal.r1-tool10"),

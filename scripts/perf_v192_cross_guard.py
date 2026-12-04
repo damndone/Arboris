@@ -98,14 +98,12 @@ def guarded_observe(command, out, engine, baseline, *, budget=BUDGET, monitor=No
             result["stop_reason"] = f"{type(exc).__name__}: {exc}"
         finally:
             if worker is not None:
-                # Even on interruption, kill this isolated group before wait4 can release its PGID.
                 if not group_finished:
                     try:
                         os.killpg(worker.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
                     except PermissionError:
-                        # Darwin can return EPERM when the group became all zombies after sampling.
                         group = group_resources(worker.pid)
                         if not group["leader_exited"] or group["active_children"]:
                             raise

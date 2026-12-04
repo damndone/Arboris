@@ -28,7 +28,7 @@ from perf_evidence import (MIN_FREE_BYTES, archive_verified, create_active_proje
 from perf_host import monitored_worker, require_idle
 from perf_v192_profile_cases import CASES, tabular_operations
 
-ROOT = Path.cwd().resolve()  # Run the collector from the baseline product checkout.
+ROOT = Path.cwd().resolve()
 sys.path.insert(0, str(ROOT / "backend"))
 RESERVE = 500_000_000
 RELEASE = "10e3a175bd68990b35767e3d6079b14588cca73e"
@@ -300,7 +300,6 @@ def campaign(out, cases, *, definitions=CASES, worker_script=__file__):
         active = out / "active"
         retain_worker_logs(active, out / "logs" / case)
         if code or not host["valid"]:
-            # A failed run also keeps the full reproducible product, even if no model could be registered.
             archive_verified(active, out / "failed" / f"{case}.tar.gz", inventory(active))
         retained = finalize_active(active, ledger=out / "measurements.jsonl", record_id=case, metadata=metadata,
                                    archive_dir=out / "representatives", version="v191-diagnostic", case=case)

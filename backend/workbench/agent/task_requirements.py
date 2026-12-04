@@ -31,8 +31,6 @@ def asks_to_finish(text: str) -> bool:
 
 
 def probability_change(text):
-    # Column identifiers are often written as inline code. Keep an identifier
-    # while still excluding quoted sentences and other inline examples.
     named = re.sub(r'`([A-Za-z_][A-Za-z_0-9]{0,199})`', r'\1', text)
     return requested_change(text, unquoted=_QUOTED_TEXT.sub(' ', named))
 
@@ -98,8 +96,6 @@ class RequirementBinder:
         old_contrast = any(item.get('kind') == 'finite_change' and 'variable' not in item
                            for item in value.get('probability_changes', []))
         if 'probability_changes' not in value or old_contrast:
-            # Rebuild user-message snapshots once from their original branch.
-            # A recorded human edit remains the authority after a restart.
             if all(isinstance(source, dict) and source.get('kind') == 'user_message' for source in value['sources']):
                 value = _empty()
             else:

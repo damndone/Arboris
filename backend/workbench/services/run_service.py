@@ -713,7 +713,6 @@ def _submit_run(
     # LMM request therefore leaves neither executable evidence nor a run that
     # another boundary could later mistake for a C2-approved candidate.
     execution_profile = _require_lmm_frozen_containment(form.get("model_type", "auto"))
-    # The contained LMM boundary takes precedence over opening a parent for replay.
     overrides = op_overrides or {}
     if rerun_of is not None and dataset_source is None:
         from ..contracts.model.result_versions import ResultVersionError

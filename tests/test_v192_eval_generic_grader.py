@@ -25,8 +25,6 @@ def test_frozen_grader_consumes_generic_final_answer_but_needs_model_artifacts(t
     assert not score()["correct"]
     assert score()["unsupported_numbers"]
     record.update(suite="dev", scenario="cs_hetero", variant="open", project_root=str(tmp_path), seed_run_id="synthetic")
-    # Give the grader a real named OLS fit and its numeric evidence as Python stdout.
-    # An output-only generic arm has no Workbench model or operation artifacts.
     from agent_eval.dgps import SCENARIOS
     from scipy.stats import linregress
 

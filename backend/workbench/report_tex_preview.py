@@ -48,7 +48,6 @@ def _binary(env: str, name: str, runtime: str) -> Path:
 def _run(executable: Path, arguments: list[str], job: Path, read_roots: list[Path], *, label: str) -> None:
     if platform.system() != "Darwin" or not Path("/usr/bin/sandbox-exec").is_file():
         raise ReportSourceError("REPORT_COMPILER_UNAVAILABLE", "Report preview requires the macOS Seatbelt backend.")
-    # sandbox-exec accepts the same argument quoting as JSON for these literal path strings.
     paths = [Path("/System/Library"), Path("/usr/lib"), Path("/Library/Fonts"), *read_roots, job]
     readable = " ".join(f"(subpath {json.dumps(str(path), ensure_ascii=False)})" for path in paths)
     binary = json.dumps(str(executable), ensure_ascii=False)
@@ -79,7 +78,6 @@ def _run(executable: Path, arguments: list[str], job: Path, read_roots: list[Pat
                 try:
                     process.wait(timeout=.3)
                 except subprocess.TimeoutExpired:
-                    # The Seatbelt profile denies fork. Measure the compiler itself.
                     sample = subprocess.run(["/bin/ps", "-o", "rss=", "-p", str(process.pid)],
                                             capture_output=True, text=True, timeout=2)
                     if process.poll() is not None:
@@ -182,8 +180,6 @@ def compile_tex(source: bytes, tex_zip: bytes) -> bytes:
                             raise ReportSourceError("REPORT_COMPILE_LIMIT", "The rendered figures exceed the preview budget.")
                         (job / (item.filename + ".pdf")).write_bytes(derivative)
             if has_svg:
-                # graphicx reads the original filename from the editable source. Direct
-                # its dimension reader and PDF backend to the same-rendering derivative.
                 (job / "source.tex").write_bytes(source)
                 (job / "report.tex").write_text(
                     r"\makeatletter\AddToHook{package/graphicx/after}{"

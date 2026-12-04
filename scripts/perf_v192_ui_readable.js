@@ -1,5 +1,3 @@
-// Independent observer of a native pointer event and what the app actually rendered.
-// The Python driver supplies spec and sends each pointer/wheel input through Chromium.
 (spec => {
   const state = { start: null, ready: null, wheel: null };
   const button = document.querySelector('[data-testid="workspace-view-table"]');
@@ -42,7 +40,6 @@
       lastVisible = readable;
       const area = view.getBoundingClientRect(), target = center(row.cells[1]);
       const y = Math.min(area.bottom, innerHeight) - Math.min(120, area.height / 3);
-      // If clipped, ask the driver for a user wheel gesture within this pane.
       state.wheel = readable ? null : {x: Math.min(area.right - 15, Math.max(area.left + 15, target.x)),
         y, deltaY: Math.sign(target.y - y) * Math.min(500, Math.max(60, Math.abs(target.y - y)))};
     } else {

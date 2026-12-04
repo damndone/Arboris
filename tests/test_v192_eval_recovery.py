@@ -333,7 +333,7 @@ def test_five_ask_process_recovery(tmp_path, cut, phase, unknown):
 
     worker_code = "from agent_eval.five_ask_recovery import drill_worker; import sys; sys.exit(drill_worker(*sys.argv[1:]))"
     names = list(FiveAskMockJournal.position_limits)
-    done, interrupted = names[2:4]  # distinct repeats of binary_logit.open
+    done, interrupted = names[2:4]
     plan = {"schema": "five-ask-offline-pair-plan/v1", "status": "proposed_only",
             "authorized_new_requests": 0, "proposed_total_request_cap": len(names) * CAP,
             "positions": [{"name": n, "proposed_request_cap": CAP} for n in names]}

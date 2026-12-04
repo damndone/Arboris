@@ -26,8 +26,6 @@ pub unsafe extern "C" fn arboris_estimation_excluded_wald(
     if scales.iter().any(|&x| !(x > 0. && x.is_finite())) {
         return RANK_DEFICIENT;
     }
-    // Scale to correlations before the Cholesky rank check so changing an
-    // instrument's units cannot turn a singular restriction into a valid test.
     let mut lower = vec![0.; q * q];
     let mut solution = vec![0.; q];
     for i in 0..q {

@@ -20,8 +20,6 @@ def _only_contrast(text, request):
     match = _FINITE_ZH.search(text)
     if not match or not request['variable'] or not request['outcome']:
         return False
-    # Optional formatting and delivery words may surround the one estimand.
-    # Extra clauses or statistical requests must continue through the normal turn.
     name = re.escape(request['variable'])
     if re.search(r'和|与|并|再|先|比较|计算|汇总|检验', request['variable']):
         return False
@@ -93,15 +91,11 @@ def first_contrast(core, text, *, after_refit=False):
     levels = columns[outcome].get('value_labels', {}) if outcome else {}
     positive = [code for code, meaning in levels.items() if meaning == request['outcome']]
     coded = outcome and (positive == ['1'] or outcome == request['outcome'])
-    # Raw label mappings are never copied into custom prose; the normal packet
-    # projection rechecks metadata permissions on each outbound request.
     packet['guidance'] += (' For the finite probability difference in the originating request, use this metadata only while the target remains the same. '
                             'For a supported fitted Logit, propose postestimation.discrete_change using observed '
                             'paired predictions and the signed change in recorded units. Preserve approvals. '
                             'A derivative does not answer this contrast. Continue independent work while clarifying missing fields.')
     if variable and coded and variable != outcome and delta is not None:
-        # Attribute the conversion to both columns; if either becomes protected,
-        # the existing egress walker withholds the nested value on replay.
         facts['probability_change'] = {variable: {outcome: {'delta': str(delta)}}}
         model = facts.get("model", {})
         if (model.get("model_type") == "logit" and model.get("outcome") == outcome
@@ -114,7 +108,6 @@ def first_contrast(core, text, *, after_refit=False):
         return {'packet': json.dumps(packet, ensure_ascii=False, sort_keys=True, separators=(',', ':'))}
     if after_refit:
         return None
-    # Do not expose raw labels or positive-level values in model guidance.
     if not _only_contrast(text, request):
         facts['probability_change_needs'] = [field for field, missing in (
             ('predictor_column', not variable or variable == outcome), ('recorded_unit', delta is None),

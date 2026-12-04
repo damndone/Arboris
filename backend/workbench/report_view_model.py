@@ -28,8 +28,6 @@ def additive_count_terms(terms):
 
 
 def _count_ratio_view(model):
-    # This fitted policy uses a log link, numeric additive predictors and
-    # two-sided 95% normal intervals. Older packets can lack that provenance.
     receipt = model.get(VERSIONS_KEY)
     if (not isinstance(receipt, Mapping) or receipt.get("inference_policy_version") != POISSON_HC0_POLICY
             or model.get("confidence_level") not in (None, .95, 95)):
@@ -46,8 +44,6 @@ def _count_ratio_view(model):
     for term, cell in coefficients.items():
         if term not in terms or not isinstance(ratios.get(term), Mapping) or not isinstance(cell, Mapping):
             continue
-        # The retained IRR display may rescale a small slope by 100 while
-        # leaving its limits per unit. Use the same logged slope and limits.
         if cell.get("source_id") != f"model_results.{model['model_id']}.coefficients.{term}":
             continue
         logs = [cell.get(key) for key in ("estimate", "ci_lower", "ci_upper")]
@@ -55,7 +51,7 @@ def _count_ratio_view(model):
         if (any(type(v) not in (int, float) or not math.isfinite(v) for v in [*logs, se])
                 or se < 0 or not logs[1] <= logs[0] <= logs[2]):
             continue
-        radius = 1.959963984540054 * se  # two-sided 95% normal interval of this policy
+        radius = 1.959963984540054 * se
         if not all(math.isclose(bound, expected, rel_tol=1e-12, abs_tol=1e-14)
                    for bound, expected in zip(logs[1:], (logs[0] - radius, logs[0] + radius))):
             continue
@@ -238,8 +234,6 @@ def logit_main_effects(terms, predictors):
         contrast = categorical_level(term)
         column, level = contrast if contrast else (public_term(term), None)
         if column not in declared:
-            # Interactions and transformed terms can change the interpretation
-            # of the other main effects, too.
             return {}
         effects[term] = (column, level)
     return effects
@@ -369,8 +363,6 @@ def build_report_view_model(
             }
         )
 
-    # The estimation stage saves per-model receipts before rendering, including
-    # explicit v1 replays whose original model packet stays byte-identical.
     versions = {}
     if regression_table and (run_root / "run_inputs.json").is_file():
         receipts = read_json(run_root / "run_inputs.json").get(VERSIONS_KEY, {})

@@ -53,7 +53,6 @@ def test_clarification_requires_an_executed_contrast_of_the_right_source_scale_a
     [ref] = evidence["results"]
     artifact = products.load(ref)
     for field, value in [("scale", "link"), ("nobs", 1), ("at", "mean"), ("operation", "margins")]:
-        # Keep the same workflow receipt and vary just one result dimension at the reader boundary.
         result = {**artifact.payload["result"], field: value}
         products.cache[ref["run_id"], ref["artifact_id"]] = replace(
             artifact, payload={**artifact.payload, "result": result})

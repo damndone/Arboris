@@ -84,8 +84,6 @@ def read_model_results(run_root: Path) -> list[dict]:
             data = read_json(path)
             if isinstance(data, dict) and isinstance(data.get("coefficients"), dict):
                 results.append(data)
-    # An explicit legacy replay retains the original packet bytes. Its saved
-    # receipt belongs only to that model, including in a by-group run.
     companion = {}
     if any(VERSIONS_KEY not in result for result in results) and (run_root / "run_inputs.json").is_file():
         companion = read_json(run_root / "run_inputs.json").get(VERSIONS_KEY, {})

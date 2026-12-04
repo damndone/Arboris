@@ -29,7 +29,6 @@ def test_following_preparation_guidance_on_an_existing_ask_plan_opens_the_origin
     calls = [
         ("update_plan", {"steps": [first, step("compare", "test.proportions")]}),
         ("run_operation", {"plan_step_id": "compare"}),
-        # Fallback recommended by the old selector refusal: send the typed request again.
         ("run_operation", _arguments(fixture, [_test_step(["a", "b"])])),
     ]
 

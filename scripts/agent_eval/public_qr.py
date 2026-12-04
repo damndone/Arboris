@@ -65,8 +65,6 @@ class QRGuard(RecoveryGuard):
 
     def __init__(self, journal, config):
         super().__init__(journal, NAME, config)
-        # Completed actions are read from the original session. Only an interrupted
-        # provider stage may replay its one identified receipt on the same command.
         self.remaining = 0
         self.unsent_digest = None
 

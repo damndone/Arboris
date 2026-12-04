@@ -359,7 +359,7 @@ def _unexpected_field_help(error, prefix) -> dict[str, Any]:
             help_["unexpected_paths"] = paths
     guesses = {key: match[0] for key in unexpected
                if (match := difflib.get_close_matches(str(key), allowed, n=1, cutoff=0.6))
-               and match[0] != "model_type"}  # A spelling guess must never suggest changing the fitted family.
+               and match[0] != "model_type"}
     if guesses:
         help_["did_you_mean"] = guesses
     return help_
@@ -495,7 +495,6 @@ def _changes_delimiter_hint(schema, arguments, problem):
     if not closing or len(text) > 4000:
         return {}
     index = problem["text_breaks_at"]
-    # A missing value or empty container would require inventing intent.
     before = text[:index].rstrip()
     if not before or before[-1] in "{[,:":
         return {}
@@ -651,7 +650,6 @@ def validation_details(schema: dict[str, Any], arguments: Any, *, workflow_reade
             continue
         seen.add(key)
         if formatted["constraint"] == "required":
-            # One message per absent property, commonly for the same object.
             if formatted["path"] in required_paths:
                 if len(additional_required) < MAX_VALIDATION_ERRORS:
                     additional_required.append(formatted)
@@ -1105,13 +1103,10 @@ class ToolRegistry:
                                                           if len(text) <= MAX_VALIDATION_MESSAGE_CHARS), candidates[-1])
                                 hint = _changes_delimiter_hint(definition.input_schema, arguments, problem)
                                 if hint:
-                                    # The positions describe the repair without quoting any caller values.
                                     detail.pop("text_before_break", None)
                                     detail["message"] = f"{where}. {short_rest}"
                                     if len(json.dumps({**detail, **hint}, allow_nan=False)) < MAX_VALIDATION_DETAIL_CHARS:
                                         detail.update(hint)
-                                        # The entire corrected envelope validated; sibling union errors
-                                        # describe the same string and may quote its contents.
                                         details = [detail]
                                         break
             envelope = _operation_envelope_example(definition.input_schema, arguments)

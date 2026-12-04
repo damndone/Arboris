@@ -33,8 +33,6 @@ def _nb_alpha(y):
     flat = y.reshape(size,-1)
     narm = flat.shape[1]//2
     mu = flat.reshape(size,2,narm).mean(axis=2)
-    # Integer responses allow the digamma difference to be summed exactly
-    # as sum_{j=0}^{y-1} 1/(shape+j), without evaluating special functions.
     support = np.arange(int(flat.max()))
     tails = np.stack([(flat>j).sum(axis=1) for j in support],axis=1) if len(support) else np.zeros((size,0))
 
@@ -63,7 +61,6 @@ def _multinomial(counts,g,m):
     size = len(counts)
     arms = np.repeat([0,1],g//2)
     total = counts.reshape(size,2,g//2,3).sum(axis=2)
-    # Saturated multinomial likelihood, contrast of the two nonredundant log odds.
     good = (total>0).all(axis=(1,2))
     safe = np.maximum(total,1)
     odds = np.log(safe[:,:,1]/safe[:,:,0])
@@ -78,7 +75,6 @@ def _ordinal(counts,g,m):
     arm = np.repeat([0,1],g//2)
     totals = counts.reshape(size,2,g//2,3).sum(axis=2)
     theta = np.tile([special.logit(.3),special.logit(.7),0.],(size,1))
-    # Rows are the two cumulative-cutoff gradients within each treatment arm.
     v = np.array([[[1.,0.,0.],[0.,1.,0.]],[[1.,0.,-1.],[0.,1.,-1.]]])
     category_difference = np.array([[1.,0.],[-1.,1.],[0.,-1.]])
 
@@ -140,7 +136,6 @@ def cox_fit(times, event, arm, groups):
     score = np.sum(died*(a-p),axis=1)
     info = np.sum(died*p*(1-p),axis=1)
     good = (abs(score)<1e-7) & (info>1e-9) & (abs(b)<35)
-    # Compensator for everybody in each failure's risk set, up to their exit.
     cumulative_hazard = np.cumsum(died/risk,axis=1)
     cumulative_covariate = np.cumsum(died*p/risk,axis=1)
     residual = died*(a-p) - np.where(a==1,e,1.)*(a*cumulative_hazard-cumulative_covariate)

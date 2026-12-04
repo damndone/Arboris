@@ -101,7 +101,6 @@ def run_position(journal, name, cut):
 
 
 def child(role, root, name, cut):
-    # Import no product, evaluator or grader module until the selected checkout is on sys.path.
     from agent_eval_v192_ask_drill import check_checkout, deny_network, imports, save, worker_env
     from agent_eval_v192_ask_pair_plan import BASELINE
     sys.addaudithook(deny_network)

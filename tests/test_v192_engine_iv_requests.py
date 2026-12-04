@@ -25,7 +25,6 @@ def test_explicit_iv_resolves_the_specific_request(tmp_path, monkeypatch, covari
     calls = []
 
     def probe(ctx, env):
-        # Stop before publication. The isolated routing probe has no numerical results.
         raise ModelOptionsValidationError("ADMITTED_REQUEST_PROBE", "reached the robust adapter")
 
     def resolve_iv(ctx):

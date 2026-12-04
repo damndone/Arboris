@@ -57,7 +57,6 @@ def test_native_completion_binds_full_versioned_and_legacy_packets(tmp_path, fam
     if current[VERSIONS_KEY]["numerical_engine_version"] == "v1":
         assert {key: value for key, value in current.items() if key != VERSIONS_KEY} == legacy
 
-    # Even a re-registered packet must still match the independent companion.
     current[VERSIONS_KEY]["inference_policy_version"] = "changed"
     write_json(path, current)
     index_path = root / "artifacts_index.json"

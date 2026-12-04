@@ -97,8 +97,6 @@ class ModelFamilyContract:
     #: one (``<artifact>.<part>``). Empty means the primary expected artifact
     #: as a ``model_result``.
     published_artifacts: tuple[tuple[str, str], ...] = ()
-    # A declared default requires request-specific v2 admission, including
-    # when the native registration has no resolver for this family.
     v2_resolver_default_covariance: str | None = None
     v2_result_versions: Callable[[ResultVersions, Mapping[str, Any], str | None, Mapping[str, Any] | None],
                                  ResultVersions] | None = None

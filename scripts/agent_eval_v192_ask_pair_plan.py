@@ -69,7 +69,6 @@ def check_position(source, slot, pin):
             requests += 1
     if digest.hexdigest() != pin["tape_sha256"] or requests != pin["requests"]:
         raise ValueError(f"{name} tape identity or count mismatch")
-    # Budget raw writes even when the archived source tape is compressed.
     logical_bytes = tape_bytes + sum(p.stat().st_size for p in folder.rglob("*")
                                     if p != tape and p.is_file() and not p.is_symlink())
     return {**slot, "csv": csv_path.as_posix(), "csv_sha256": csv_sha,
@@ -96,8 +95,6 @@ def build_plan(candidate, source):
         if sha(git("show", f"{candidate}:{rule}")) != rules[rule]:
             raise ValueError(f"candidate changed frozen rule {rule}")
     rows = [check_position(source, slot, pins[slot["name"]]) for slot in meta["slots"]]
-    # As in A02 preflight: 2x the historical per-request footprint at cap,
-    # then 3x for seeds, recovery and offline failure replay. Recheck before dispatch.
     estimated_bytes = sum(6 * (r["historical_logical_bytes"] * CAP // r["historical_requests"] + 1) for r in rows)
     return {"schema": "five-ask-offline-pair-plan/v1", "status": "proposed_only",
             "authorized_new_requests": 0, "provider_requests_made": 0,

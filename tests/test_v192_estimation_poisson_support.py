@@ -8,7 +8,6 @@ from workbench.estimation_v2.poisson import fit_poisson_frame
 
 def test_sparse_counts_at_interior_level_match_r_glm():
     data = pd.DataFrame({"x": [-2, -1, 0, 0, 1, 3], "y": [0, 0, 1, 5, 0, 0]})
-    # R: coef(glm(y ~ x, data=d, family=poisson(), control=glm.control(epsilon=1e-14)))
     reference = [0.0057234826549125697, -0.0693592921986204841]
     fit = fit_poisson_frame(data, y="y", regressors=["x"])
     np.testing.assert_allclose(fit.coefficients, reference, rtol=0, atol=1e-10)

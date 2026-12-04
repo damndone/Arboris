@@ -91,7 +91,6 @@ def test_seeded_contingencies_agree_with_v1_and_repeat_exactly():
 
 
 def test_nearly_balanced_large_counts_retain_the_integer_residual():
-    # Exact for two matched rows whose third column exchanges one count.
     n = 2**50
     table = [[n - 1, n, n + 1], [n + 1, n, n - 1]]
     assert stats_v2.chi_square(table)[0] == 4 / n

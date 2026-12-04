@@ -69,8 +69,6 @@ def test_two_existing_coefficients_need_an_explicit_comparison_target():
         assert resolve_comparison_target(source, selected).result_id == selected
 
 
-# Three original QR108 calls share this prefix. The third included the final
-# outer brace. QR368's malformed request had the same mismatch inside DID.
 _QR108 = ('{"steps": [{"step_id": "paired_t_test", "operation_id": "test.evidence", "spec": '
           '{"input_mode": "frame", "column_bindings": {"columns": ["dx90_1948", "dx90_2018"]}, '
           '"options": {"paired_columns": [["dx90_1948", "dx90_2018"]]}}]')

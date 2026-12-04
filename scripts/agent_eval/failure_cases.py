@@ -40,7 +40,6 @@ def outcomes(record):
         call_entry, call = calls.get(payload.get("tool_call_id"), (None, {}))
         raw = json.loads(payload.get("content") or "{}")
         tool = payload.get("name") or "unknown"
-        # An arbitrary model string never becomes shareable label text.
         if tool not in {"inspect_data_schema", "inspect_operation_contract", "inspect_result_summary",
                         "inspect_analysis_completion", "inspect_plan", "update_plan", "run_operation",
                         "calculate", "plan_analysis", "inspect_model", "read_file"}:
@@ -353,7 +352,6 @@ def publish_bundles(journal, replayer):
         if existing:
             result = json.loads(existing[0].read_bytes())
         else:
-            # A prior interrupted replay keeps its partial output. A fresh directory is necessary.
             first = 1
             while (home / f"pass-{first}").exists():
                 first += 1

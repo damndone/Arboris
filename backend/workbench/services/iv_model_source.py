@@ -44,12 +44,8 @@ def bound_iv_model(run_root, model_id, expected_source, target_frame, refuse, *,
         if record is None or record['sha256'] != source['sha256']:
             refuse('The original IV analysis data is unavailable or changed.')
         if expected_source['sha256'] == source['sha256']:
-            # The workflow already loaded and bound these exact source bytes.
             frame = target_frame
         else:
-            # A model branch can materialize different derived columns/data.
-            # Read the original analysis input once, not as a duplicate
-            # copy of the target merely to validate it.
             selected = pinned.read_lmm_analysis_source(artifact_id=source['artifact_id'], sha256=source['sha256'])
             if selected is None:
                 refuse('The original IV analysis input cannot be opened with its registered binding.')
@@ -61,7 +57,6 @@ def bound_iv_model(run_root, model_id, expected_source, target_frame, refuse, *,
                       'sha256': parent.get('source_sha256')}
     if target not in (original, parent_binding):
         refuse('The workflow target is not the fixed IV analysis source.')
-    # Require a terminal owner; a completed operation receipt alone is not a fit.
     if json.loads((run_root/'run_manifest.json').read_text()).get('status') != 'completed':
         refuse('The original IV owner run has not completed.')
     summary = json.loads(read_registered_bytes(run_root, run_root/'diagnostic_summary.json'))

@@ -13,7 +13,6 @@ import pyarrow.parquet as pq
 from .core import PostestimationRefusal
 
 
-# Arrow can buffer a compressed column chunk even when decoded batches are small.
 _MAX_GROUP_BYTES = 128 * 2**20
 _MAX_FOOTER_BYTES = 16 * 2**20
 
@@ -82,8 +81,6 @@ def visit_parquet_sample(path: Path, digest, columns, kernel, consume):
         footer_size = int.from_bytes(footer[:4], "little")
         if footer[4:] != b"PAR1" or footer_size > min(_MAX_FOOTER_BYTES, size - 12):
             raise PostestimationRefusal("ESTIMATION_DATA_UNAVAILABLE", "invalid or oversized Parquet footer")
-        # Parse only metadata up front; Arrow normally reads a 64 KiB suffix
-        # that can include data chunks already scheduled for the forward pass.
         stream.seek(size - 8 - footer_size)
         footer = stream.read(footer_size) + footer
         metadata = pq.read_metadata(io.BytesIO(b"PAR1" + footer))
@@ -94,7 +91,6 @@ def visit_parquet_sample(path: Path, digest, columns, kernel, consume):
         pandas_info = schema.pandas_metadata or {}
         index = pandas_info.get("index_columns", [])
         if index:
-            # CleaningStage writes index=False; other layouts need their own row-label contract.
             raise PostestimationRefusal("SAMPLE_UNVERIFIED", "the projected reader requires the cleaned dataset's positional index")
         required = set(columns)
         physical = [name for name in parquet.schema.names if name in required]
@@ -120,7 +116,6 @@ def visit_parquet_sample(path: Path, digest, columns, kernel, consume):
             observed = frame[columns].dropna()
             if observed.empty:
                 continue
-            # The v1 fingerprint is the JSON array of decimal row labels, in order.
             if nobs:
                 row_hash.update(b",")
             row_hash.update(",".join(f'"{i}"' for i in observed.index).encode("ascii"))

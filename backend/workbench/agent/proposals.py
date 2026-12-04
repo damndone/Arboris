@@ -333,7 +333,6 @@ class ProposalStore:
                     and self.latest_status(proposal_id) in {"pending", "confirmed"}
                     and all(prior.to_dict()[field] == value for field, value in identity.items())):
                 return proposal_id, prior
-            # Declines, edits and stale proposals keep their original audit trail.
             key = _prepared_digest([key, prior.fingerprint, prior.revision])
 
     def create(
@@ -431,8 +430,6 @@ class ProposalStore:
                 if len(records) != 1:
                     raise ProposalAdmissionConflict("prepared proposal must contain one record")
                 row = records[0]
-                # Old prepared invocations predate fit indexing. Recover their exact
-                # request in place; dispatch still enforces the current policy.
                 if ("fit_scope" in request and "fit_scope" not in (row.get("request") or {})
                         and not str((row.get("revision") or {}).get("proposal_id", "")).startswith("proposal_fit_")
                         and is_single_fit(operation_id, changes, preconditions)):
@@ -467,8 +464,6 @@ class ProposalStore:
                 records = _read_complete_records(path)
                 committed = records[0]
                 if _canonical_prepared(committed) != _canonical_prepared(proposal.to_dict()):
-                    # A different invocation may have committed the same fit after
-                    # the original writer saved its prepared row and stopped.
                     if not proposal.proposal_id.startswith("proposal_fit_"):
                         raise ProposalAdmissionConflict("prepared proposal first revision conflict")
                     proposal = self._verified_prepared_revision(committed, request)

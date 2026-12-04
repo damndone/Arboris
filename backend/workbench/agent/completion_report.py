@@ -19,8 +19,6 @@ async def _call(core, tool_id, arguments, *, tool_context, candidate_id):
         "command_id": command, "source": "workbench_completion",
     }, key=command, stage=call_id)
     if core.turn_journal is None and tool_id == "inspect_analysis_completion":
-        # The short report request always binds to the real inspection's durable source,
-        # including for in-process callers without a resumable command.
         identity = invocation_id(core.session_id, command, core._steps_used, call_id)
         core.repository.append_once(core.session_id, "tool_intent", {
             "session_id": core.session_id, "command_id": command, "provider_step": core._steps_used,
@@ -50,8 +48,6 @@ def _pending_card(core, result):
         ref = PlanProposalRef.from_dict({key: card.get(key) for key in ("proposal_id", "revision", "fingerprint")})
         resolve_proposal(core.repository, core.session_id, ref)
     except (PlanError, PlanBindingError):
-        # The WAL can replay a successful proposal receipt after the person has
-        # decided or revised it. Recheck delivery below without repeating the operation.
         return None
     return card
 
@@ -99,8 +95,6 @@ async def advance_report(core, payload, entry, *, request_id, context_fingerprin
            await_review=core.research_review_context is not None and core.research_review_mode() == "auto")
     if review_needed(core, final):
         final["review_pending"] = True
-    # A replayed effect may have been followed by a change in live evidence. The
-    # publication is bound to that evidence, while the original operation keeps its identity.
     from ..canonical import sha256_canonical
     final_entry = core.repository.append_once(core.session_id,
         "analysis_candidate" if final.get("review_pending") else "message", final,

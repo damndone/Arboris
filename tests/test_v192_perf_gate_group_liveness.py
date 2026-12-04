@@ -36,7 +36,6 @@ def test_group_probe_permission_denied_keeps_lock_until_group_disappears(tmp_pat
         raise ProcessLookupError(errno.ESRCH, "group no longer exists")
 
     monkeypatch.setattr(os, "killpg", probe)
-    # The real supervisor handles TERM, forwards it, and reaps its direct child.
     body = "import os, signal, time; os.kill(os.getppid(), signal.SIGTERM); time.sleep(5)"
     assert gate_lock.run_locked([sys.executable, "-c", body], lock_path=lock) == 128 + signal.SIGTERM
     assert len(probes) == denials + 1 and len(set(probes)) == 1

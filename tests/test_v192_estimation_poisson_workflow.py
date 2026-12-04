@@ -40,12 +40,11 @@ def test_public_poisson_model_covariance_matches_r(tmp_path):
     assert kernel["nobs"] == 60
     assert kernel["estimation_sample_fingerprint"] == estimation_rows_fingerprint(range(60))
     assert kernel["vcov_scope"] == "full"
-    # Base R glm with fixed Poisson dispersion, 60-row case documented in R04.
     np.testing.assert_allclose(kernel["params"], [.005723482654912713, -.069359292198620429], atol=1e-10, rtol=0)
     np.testing.assert_allclose(kernel["vcov"], [[1/60, 0], [0, .0071483983092297644]], atol=1e-10, rtol=0)
     assert kernel["loglik"] == pytest.approx(-107.53150846852573, abs=1e-10)
     assert model["coefficients"]["x"]["std_error"] == pytest.approx(.08454820109990376, abs=1e-10)
-    assert model["irr"]["x"]["irr"] == .933  # public four-place display
+    assert model["irr"]["x"]["irr"] == .933
     effect, = model["marginal_effects"]
     assert effect["term"] == "x"
     assert effect["dy/dx"] == pytest.approx(-.06935929219862044, abs=1e-10)
@@ -80,8 +79,6 @@ def test_public_poisson_engine_boundary(tmp_path, engine, covariance, status):
 
 
 def test_public_multivariable_poisson_against_r(tmp_path):
-    # R: m <- glm(y ~ z+x, data=d, family=poisson(), control=glm.control(epsilon=1e-14))
-    # For numerical z and x: AME(j)=beta(j)*mean(mu) and delta SE from vcov(m).
     source = tmp_path / "count-regression.csv"
     y = [11, 5, 3, 2, 18, 3, 2, 1, 5, 27]
     z = [0, 1, 1, 0, 0, 1, 1, 0, 1, 0]
@@ -148,8 +145,6 @@ def test_explicit_poisson_hc0_packet_and_margins_match_base_r():
     kernel = recorded_inference_kernel(ctx, model_id)
     assert model["covariance_estimator"] == kernel["covariance_estimator"] == "HC0"
     assert kernel["vcov_scope"] == "full"
-    # Independent base R glm sandwich from the final fitted means and unscaled observation scores.
-    # Delta gradient of beta_x * mean(mu): c(0, mean(mu)) + beta_x * colMeans(X * mu).
     np.testing.assert_allclose(kernel["params"], [.005723482654912713, -.06935929219862043], rtol=0, atol=1e-10)
     np.testing.assert_allclose(kernel["vcov"], [[.05555215540523107, -.0011317022502931847],
                                                 [-.0011317022502931847, .006840605586010064]], rtol=0, atol=1e-10)

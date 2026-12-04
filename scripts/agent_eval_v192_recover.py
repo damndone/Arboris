@@ -28,7 +28,6 @@ import agent_eval_v192_pilot as pilot
 
 if __name__ == "__main__" and not PUBLIC_QR:
     pilot.bind_frozen_product()
-    # Reimport the driver dependencies it initially bound before choosing the frozen tree.
     import importlib
     pilot = importlib.reload(pilot)
 
@@ -114,7 +113,6 @@ def vacant_workers(journal):
 
 
 def schedule(root, candidate, action, repair_source=None, failure=None, *, approval=None):
-    # launchd gets one foreground owner. KeepAlive=false leaves recovery an explicit command.
     if sys.platform != "darwin" or not shutil.which("launchctl"):
         raise ValueError("the standalone pilot requires the user launchd domain")
     if PUBLIC_QR:
@@ -161,7 +159,6 @@ def schedule(root, candidate, action, repair_source=None, failure=None, *, appro
             plistlib.dump(job, stream)
         with journal._change() as state:
             state["scheduled_job"] = job["Label"]
-        # Submission may start the owner immediately. It waits for this short scheduling lock.
         subprocess.run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(plist)], check=True)
     print(json.dumps({"label": job["Label"], "out": str(root), "source_kind": journal.state["source_kind"]}))
     return 0
@@ -209,7 +206,6 @@ def seeded_conversation(task, dataset, spec, run, seed, ready=None, *, source_pr
     os.environ.update(worker_state_dirs(run))
     from agent_eval.runner import Policy, run_conversation
     from agent_eval_run import TestClient, _seed, app, create_project
-    # Freeze one real seed/run identity per position. APFS clones preserve its registered bytes across restarts.
     seed_receipt = seed / "seed.json"
     if not seed_receipt.exists():
         seed.mkdir(parents=True, exist_ok=True)
@@ -268,7 +264,6 @@ def worker(root, candidate, name, generation):
         try:
             run_position(journal, name, config, generation)
         except TaskStop:
-            # Frozen scorer retains the position's actual terminal reason and records it as unscorable.
             if journal.completed(name):
                 return 0
             directory = journal.directory(name)

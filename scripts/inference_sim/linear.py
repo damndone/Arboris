@@ -27,7 +27,6 @@ def linear_fit(x, y, weights, kind):
 
 
 def _tail(tstar, observed, constants):
-    # A constant nonzero multiplier reproduces the observed absolute statistic.
     exact = np.broadcast_to(constants, tstar.shape)
     less = (tstar < observed[:, None]) & ~exact
     equal = (tstar == observed[:, None]) | exact

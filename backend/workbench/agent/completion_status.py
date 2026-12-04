@@ -8,7 +8,6 @@ import re
 from .completion import _verification_scope, qualify_completion_claims
 
 
-# Exact, case-sensitive contract of the evaluation driver and its historical tapes.
 MARKERS = ("分析完成", "ANALYSIS COMPLETE")
 STATUS_LINES = {"zh": "Workbench：分析完成", "en": "Workbench: ANALYSIS COMPLETE"}
 _REPORT_GAPS = {"report:registered_nonempty", "report:result_sources"}
@@ -53,8 +52,6 @@ def applies_to_request(check, text):
         return False
     if sha256_canonical(text) in sources or CONTINUATION.fullmatch(text.strip()):
         return True
-    # Match an instruction to finish the same work. A request naming a new
-    # population, specification or data source needs its own declaration.
     if re.search(r"[?？]|\b(?:only|instead)\b|(?:仅|只)(?:想|需|要|回答|告诉)", text, re.I):
         return False
     first, *remainder = re.split(r"[.!。！]+", text.strip(), maxsplit=1)

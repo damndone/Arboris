@@ -99,8 +99,6 @@ class _Admissions:
         if (proposal.chain_id != "run:" + run or pre["active_head_run_id"] != run
                 or context not in receipt.contexts or not re.fullmatch(r"[0-9a-f]{64}", source)):
             raise ValueError("target, registered source or inspected context disagrees")
-        # These runtime identities have now been independently bound on each side.
-        # All other fields, including the registered source digest and every step input, compare exactly.
         semantic = {**request, "session_id": "<session>", "command_id": "<command>", "chain_id": "<chain>",
                     "target": {**target, "run_id": "<run>"},
                     "preconditions": {**pre, "active_head_run_id": "<run>", "context_fingerprint": "<context>"}}

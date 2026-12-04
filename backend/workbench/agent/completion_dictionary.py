@@ -20,8 +20,6 @@ def one_sentence_request(text):
 
 
 def prior_check(repository, session_id, ref, *, resume_command=None, allow_verified=False, allow_early=False):
-    # The first dialogue message is the reply's addressee. A fork, another user
-    # message, or an unrelated assistant answer breaks the exchange.
     for _ in range(40):
         if not ref or ref.session_id != session_id:
             break
@@ -71,7 +69,6 @@ def dictionary_fields(text, details):
             if not put('outcome', details['requested_outcome']):
                 return {}
             continue
-        # A split English dictionary clause may qualify the unit with its column.
         english = re.fullmatch(rf'(?:one|1) (?:recorded )?unit of {v} (?:is|equals) {money}', clause)
         if english:
             if not put('unit', int(english[1] or 1) * _YUAN.get(english[2], 1)):
@@ -92,8 +89,6 @@ def apply_dictionary(check, plan, products, evidence, latest):
         return
     source, entry, repository = latest
     if one_sentence_request(entry.payload['content']):
-        # The previous assistant receipt selects the original person on this branch.
-        # Reapply their actual disclosure against today's registered plan and result.
         from .delivery import verified_user_request
         prior = prior_check(repository, entry.session_id, entry.parent_ref, allow_verified=True)
         definition = prior.get('user_probability_definition') or {}
@@ -112,8 +107,6 @@ def apply_dictionary(check, plan, products, evidence, latest):
     prior = prior_check(repository, entry.session_id, entry.parent_ref, allow_early=True)
     details = check['probability_change_clarification']
     if early := prior.get('early_probability_question'):
-        # The question predates the fit. Verify the same dataset, the person's
-        # original target, and the independently verified result's actual columns.
         registered = early['source']
         if (any(registered.get(k) != plan.completion['source'].get(k) for k in ('run_id', 'artifact_id', 'sha256'))
                 or [early['request']] != plan.task_requirements.get('probability_changes')
@@ -128,12 +121,11 @@ def apply_dictionary(check, plan, products, evidence, latest):
     if not facts:
         return
     [ref] = evidence['results']
-    result = products.load(ref).payload['result']  # already verified by missing_change
+    result = products.load(ref).payload['result']
     previous = prior.get('user_probability_definition') or {}
     if previous and (previous['dataset_ref'] != plan.completion['source'] or previous['result_ref'] != ref):
         return
     if 'unit' in facts and 'unit' not in details['fields']:
-        # A reply may restate known column meanings but cannot override registered units.
         from .completion_probability import _label
         _, unit = _label(result.get('variable_label'))
         if yuan_scale(unit) != facts['unit']:

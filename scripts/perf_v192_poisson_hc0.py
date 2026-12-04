@@ -62,7 +62,6 @@ def fit(repo, manifest):
             or result["covariance_estimator"] != "HC0"):
         raise ValueError("unexpected engine, policy or estimation sample")
 
-    # Keep compact numerical products. Hash every fitted value and residual directly from array storage.
     science = {"result": result, "kernel": kernel,
                "array_sha256": {key: hashlib.sha256(getattr(fitted, key)).hexdigest()
                                 for key in ("params", "bse", "pvalues", "fittedvalues", "resid")}}

@@ -339,8 +339,6 @@ def test_recorded_logit_denial_is_not_a_review_card_and_refit_stays_permissioned
             assert adapter.request_count == 0
             assert proposals.latest_revisions_for_session(session) == []
             assert records.list_records() == []
-            # The historical prompt stops at a local dictionary question. This
-            # synthetic researcher answer starts the first provider-assisted turn.
             first = turn('合成研究者答复：income_k 表示收入，以千元人民币为单位；'
                          'owns_home=1 表示拥有住房，owns_home=0 表示没有住房。')
             assert adapter.request_count > 0

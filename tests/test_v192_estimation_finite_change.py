@@ -37,7 +37,6 @@ def test_logit_finite_change_r_oracle(fitted, increment, estimate, se):
         assert out["estimate"] == out["std_error"] == 0
         assert "ci_lower" not in out and "ci_upper" not in out
     else:
-        # qnorm(.975) with the independent R point estimate and delta SE above.
         half_width = 1.959963984540054 * se
         np.testing.assert_allclose([out["ci_lower"], out["ci_upper"]],
                                    [estimate - half_width, estimate + half_width],
@@ -51,7 +50,6 @@ def test_student_interval_uses_kernel_df():
     from workbench.estimation_v2.finite_change import _pointwise_interval
 
     result = _pointwise_interval({"reference_distribution": "t", "df_resid": 4}, -0.1, 0.02)
-    # qt(.975, 4) = 2.77644510519779.
     np.testing.assert_allclose([result["ci_lower"], result["ci_upper"]],
                                [-0.1555289021039558, -0.0444710978960442],
                                rtol=0, atol=1e-10)
@@ -159,8 +157,6 @@ def test_shift_is_bit_identical_across_reader_batch_boundaries(tmp_path, monkeyp
     monkeypatch.setattr(finite_change, "visit_completed_model_sample", split_batches)
     assert finite_change.logit_average_change(root, kernel, variable="x1", increment=-0.5) == expected
 
-    # The reader has already visited 1403 rows (including a full native
-    # reduction block) when its final digest check detects this mismatch.
     index_path = root / "artifacts_index.json"
     index = read_json(index_path)
     dataset, = (item for item in index["artifacts"]

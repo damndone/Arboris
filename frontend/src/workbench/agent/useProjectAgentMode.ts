@@ -21,11 +21,9 @@ export function useProjectAgentMode(projectRoot: string) {
     try {
       localStorage.setItem(state.key, state.preference);
     } catch {
-      // A preference still applies for this page when browser storage is unavailable.
     }
   }, [state.key, state.preference]);
 
-  // Older projects can resume their session's mode until the user chooses a preference.
   const setSessionMode = useCallback((mode: "ask" | "auto") => {
     setState(current => ({ ...current, sessionAuto: mode === "auto" }));
   }, []);

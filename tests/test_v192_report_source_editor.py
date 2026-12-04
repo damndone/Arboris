@@ -127,7 +127,6 @@ def test_transformed_svg_reuse_keeps_color_geometry_on_supported_host(tmp_path):
         pytest.skip("Requires host Seatbelt and a PDF renderer")
     renderer = shutil.which("pdftoppm")
     assert renderer
-    # Compare a transformed reusable path with a reference drawn directly in PDF coordinates.
     svg = b'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="120pt" height="60pt" viewBox="0 0 120 60"><defs><path id="shape" transform="scale(0.1)" d="M0 0H200V100H0Z"/></defs><rect width="120" height="60" fill="white"/><g fill="#286d9a"><use xlink:href="#shape" x="10" y="20"/></g></svg>'
     pdf = tmp_path / "figure.pdf"
     pdf.write_bytes(render_registered_svg(svg))

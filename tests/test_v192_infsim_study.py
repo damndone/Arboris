@@ -87,7 +87,6 @@ def test_cox_score_residuals_match_r_survival_3_8_6():
     out = cox_fit(np.minimum(failures, 1), failures<=1, np.repeat([0,1],6),
                   np.repeat(np.arange(6),2))
     result = [out["model"][0,0], *(out[key][0,1] for key in ("model","HC0","CR1S"))]
-    # survival::coxph(Surv(time, event)~a,ties="breslow") and residuals(type="score").
     np.testing.assert_allclose(result,[.297179495022942,.673426323053292,
                                       .617775165057365,.300659340354589],rtol=1e-12)
 

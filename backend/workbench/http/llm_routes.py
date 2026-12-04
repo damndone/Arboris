@@ -1431,8 +1431,6 @@ def _forbidden_numeric_tokens(violations: tuple[str, ...]) -> tuple[str, ...]:
 def _report_correction_evidence(packet: dict, contract: ReportPacketContract) -> dict:
     if contract.report_standard != JOURNAL_FULL_REPORT_STANDARD:
         return {}
-    # Keep copyable values in their original attributed fact records, under
-    # the same structured egress filter as the first request.
     facts = principal_result_facts(
         fact for fact in packet["fact_table"] if fact["id"] not in contract.excluded_fact_ids
     )

@@ -196,7 +196,6 @@ class _OrchestratorOperationHandler:
                 return self._export_receipt(record)
             if record.execution.get("export_started"):
                 raise ValueError("Export outcome unknown after an interruption. Inspect the registered downloads before requesting a new export.")
-            # A crash between publishing the file and saving its receipt must not repeat the write.
             self.orchestrator.operation_store.append_status(record.record_id, record.status,
                 execution={**record.execution, "export_started": True})
             return await asyncio.to_thread(execute_export, self.project_root, record)

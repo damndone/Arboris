@@ -23,7 +23,6 @@ def workflow_receipt(repo, *, count=2, registered=True):
                           "model_estimates": {"models": [model], "runs_not_shown": []},
                           "artifacts_without_result_view": ["long-artifact-name"] * 65}]}
     content = outcome_text(facts)
-    # Stored private metadata and the published view may differ.
     model["r_squared"] = 123456
     return repo.append("chain", "custom_message", {"audience": "model", "message_type": "agent_operation_result",
                        "name": "workbench_operation_result", "content": content, "metadata": facts})

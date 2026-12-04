@@ -58,6 +58,5 @@ def publish_completion_evidence(ctx, env, primary, *, point_definition, retained
     if pending is None:
         evidence.publish(env.run_root, primary)
     else:
-        # Fit-time diagnostics precede the versioned model's durable write.
         pending[model_id] = evidence
     return payload

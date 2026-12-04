@@ -71,8 +71,6 @@ def _selected_probability_change(products, ref, artifact, source, models, active
         return None
     model = models.get(key)
     if not models:
-        # A report can select the contrast alone. Verify its named fit through
-        # the same bounded product cache used for explicitly selected models.
         model_ref = {"run_id": key[0], "artifact_id": key[1]}
         model = products.model(model_ref, products.load(model_ref))
         if not any(a.sha256 == source.sha256 for a in products.ancestors(model_ref)):
@@ -138,8 +136,6 @@ def collect_report_sources(root, target, refs, *, active_dependencies=None):
             if (artifact.artifact_type == "post_estimation" and isinstance(payload.get("result"), dict)
                     and payload["result"].get("operation") == "discrete_change"):
                 changes.append((ref, artifact, dependency))
-                # The registered contrast has a dedicated bounded projection.
-                # Do not flatten arbitrary extra fields from its result into report prose.
                 values = _probability_change_scalars(payload["result"])
             evidence.append([{**identity, 'field': field, 'value': value if not isinstance(value, str) else value[:2000]}
                              for field, value in scalars(values)])

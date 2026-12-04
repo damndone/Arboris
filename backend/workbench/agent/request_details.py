@@ -11,7 +11,6 @@ from .tools import ToolDefinition, ToolVisibleError
 DETAIL_TOOL = "inspect_request_details"
 MIN_RESULT_CHARS = 1500
 STATE_NAME = "workbench_operation_result"
-# The diagnostic reader already bounds its risks, failed verification and omitted sections.
 VERBATIM_TOOLS = {"inspect_diagnostics", "inspect_design_advisories"}
 
 
@@ -93,8 +92,6 @@ def request_details_tool(project, session_id, scope):
         if references:
             repository = JsonlSessionRepository(project / "workbench", create=False)
             resolve_references(repository, session_id, references, offered)
-        # Only identifiers enter this tool's receipt. The provider sees source content
-        # solely as the original tool or system message under the current egress policy.
         return {"tools": tools, "references": references, "protocol": protocol}
 
     return ToolDefinition(tool_id="inspect_request_details", version="v1", side_effect="none", scope_requirements=scope,
@@ -183,7 +180,6 @@ def confirmed_fit_preview(facts):
 
 
 def request_messages(snapshot, repository, session_id, offered, requested):
-    # The snapshot keeps its original contents for numerical grounding, validation and WAL repair.
     project_scope = str(repository.root.resolve())
     messages = []
     missing = set(requested)
@@ -212,14 +208,12 @@ def request_messages(snapshot, repository, session_id, offered, requested):
                     reference = LocalOperationReference(reference)
                 message = {**message, REQUEST_RESULT_REF: reference}
         messages.append(message)
-    messages.extend(snapshot.messages[len(messages):])  # an optional caller-supplied context has no entry
+    messages.extend(snapshot.messages[len(messages):])
     if missing:
-        # Compaction can remove the original dialogue while the receipt is still on the branch.
-        # Re-present it explicitly as historical evidence, classified as the original source.
         try:
             earlier = resolve_references(repository, session_id, sorted(missing), offered)
         except ToolVisibleError:
-            return messages  # the current scope no longer admits this selection
+            return messages
         for reference, message in earlier.items():
             if message["role"] == "tool":
                 call_id = "recalled_" + reference.partition(".")[0]

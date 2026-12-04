@@ -17,7 +17,6 @@ from .session import _payload_digest
 from ..egress import load_policy
 
 
-# The caller supplies substantive clauses after answer-format instructions are removed.
 _FIELD = r'[`"“]?(?P<field>[^\W\d]\w{0,95}?)[`"”]?'
 _NOUN = r'(?:variable|column|field)'
 _TARGET = rf'(?:the )?(?:{_NOUN} )?{_FIELD}(?: {_NOUN})?'
@@ -141,8 +140,6 @@ def _boolean_domain(source, field, profile, run, inspected_at):
         return False
     import pyarrow.parquet as pq
 
-    # inspect_data_schema verified the registered bytes. Reuse that read only while
-    # the source and its addressing metadata predate the intent for that inspection.
     cutoff = datetime.fromisoformat(inspected_at).timestamp()
     if not bounded_context_index_ready(run, max_bytes=_METADATA_LIMIT, unchanged_before=cutoff):
         return False

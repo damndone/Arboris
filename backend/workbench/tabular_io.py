@@ -90,8 +90,6 @@ def _restore_numeric_columns(frame: pd.DataFrame, *, stata_meta: Any = None) -> 
             continue
         values = series.dropna()
         if values.empty and stata_meta is not None:
-            # With no observations, use the declared integer storage and numeric
-            # display format. Stata also uses integers for formatted dates.
             storage = stata_meta.readstat_variable_types.get(column)
             display = stata_meta.original_variable_types.get(column) or ""
             if storage in {"int8", "int16", "int32"} and re.match(r"%[-~]?\d", display):
@@ -350,8 +348,6 @@ def prepare_export(
     Preparation can then replace its columns and names in place.
     """
 
-    # Registered internal snapshots can be written as Parquet. Public export
-    # options continue to use the formats supported by the HTTP contract.
     if fmt not in (*EXPORT_FORMATS, "parquet"):
         raise StatisticalFileError(f"unsupported export format: {fmt}")
     if value_label_mode not in VALUE_LABEL_MODES:

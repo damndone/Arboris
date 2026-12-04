@@ -90,8 +90,6 @@ def _to_openai_wire_messages(
                 "content": str(message.get("content", "")),
                 **{key: message[key] for key in (REQUEST_RESULT_REF, REQUEST_TOOL_OUT_OF_SCOPE) if key in message},
             }
-        # Local adapters consume the original operation receipt. Only the HTTP
-        # adapter selects its bounded alternate, before egress filtering/audit.
         if role == "system" and message.get("name") == "workbench_operation_result":
             receipt = message.get(REQUEST_RESULT_REF)
             if isinstance(receipt, dict):

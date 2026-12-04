@@ -8,7 +8,6 @@ from typing import Any
 
 V1 = "v1"
 V2 = "v2"
-# The opt-in v1.9.1 IV implementation predates the versioned Rust engine.
 LEGACY_FAST = "v1.9.1-fast"
 LEGACY_POLICY = "v1"
 POISSON_HC0_POLICY = "v2"
@@ -72,8 +71,6 @@ class ResultVersions:
         return selection
 
     def stamp(self, result: dict[str, Any]) -> dict[str, Any]:
-        # Explicit legacy engines reproduce the original serialized packet. A
-        # new run's public envelope also carries its independently saved receipt.
         if self.requested in (V1, LEGACY_FAST):
             return result
         return {**result, VERSIONS_KEY: self.as_dict()}
@@ -91,8 +88,6 @@ def poisson_versions_after_fit(versions: ResultVersions, result: Mapping[str, An
         raise ResultVersionError("INFERENCE_POLICY_EVIDENCE_MISMATCH",
                                  "Poisson inference kernel disagrees with the requested covariance.")
     if robust:
-        # record_inference_kernel validated the dimensions. Require the
-        # same estimates and standard errors in the human-facing packet.
         terms = result.get("coefficients")
         names = kernel["param_names"]
         if (not isinstance(terms, Mapping) or set(terms) != set(names)

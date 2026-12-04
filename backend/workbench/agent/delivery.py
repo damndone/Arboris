@@ -101,8 +101,6 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
             result['next_step'] = ('The verified contrast is in recorded units. Report it conditionally. '
                                    + contrast_clarification(clarification, 'en'))
     elif focused is not None and result['missing']:
-        # The receipt checker named the missing evidence and how to obtain it.
-        # Only retry that repair when no independent delivery condition is outstanding.
         if result['missing'] == focused['missing']:
             result.update(recovery_action='inspect_and_repair', recovery_scope='focused_evidence')
             result['recovery_question_sha256'] = bound_requirements['latest_request']['sha256']
@@ -193,12 +191,11 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
         except KeyError as exc:
             if exc.args != (f"unknown session: {session_id}",):
                 raise
-            receipt = None  # Legacy offline inspections can name a session without a conversation log.
+            receipt = None
         if receipt:
             choices = primary_choices(Path(project_root), session_id, plan.completion, selected_primaries, products, receipt)
             if choices:
                 result["method_choices"] = choices
-                # Resending identical advice creates a new transport request, not a new method choice.
                 choice_basis = [{k: v for k, v in choice.items() if k != "request_id"} for choice in choices]
                 result["verified_manifest_sha256"] = sha256_canonical([result["verified_manifest_sha256"], choice_basis])
                 if any(choice["status"] == "reason_required" for choice in choices):
@@ -294,8 +291,6 @@ def _focused_question_result(project_root, session_id, requirements, products):
         verify = fit_delivery
     else:
         return None
-    # Select headers first. Never materialize prior conversations or parse the
-    # assistant's prose to decide whether a tool actually ran.
     branch = repository.get_branch(session_id, payload_entry_types=frozenset())
     cursor = requirements.get('cursor') or {}
     if not branch or (branch[-1].session_id, branch[-1].entry_id) != (session_id, cursor.get('entry_id')):
@@ -322,8 +317,6 @@ def _focused_question_result(project_root, session_id, requirements, products):
     if receipt is None:
         return None
     result = _result(receipt['missing'], products)
-    # This check is also exposed by inspect_analysis_completion. Keep observation
-    # summaries in their permission-scoped tools; publish only the proof references.
     proof = receipt['evidence']
     references = {key: proof[key] for key in ('kind', 'source', 'model', 'cell_sources',
                                               'operation_record_id', 'entry_id') if key in proof}

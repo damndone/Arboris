@@ -28,7 +28,6 @@ def _table(columns, records):
 
 
 def _plain_column(expression):
-    # Admit only plain identifiers or the writer's literal Patsy Q wrapper.
     match = re.fullmatch(r"""(?:([A-Za-z_]\w*)|Q\((['"])([A-Za-z_]\w*)\2\))""", expression.strip())
     return (match[1] or match[3]) if match else None
 
@@ -72,8 +71,6 @@ def _count_ratio_rows(model, graph, coefficients):
 
 def _count_finding(rows, graph):
     outcome, predictors = _registered_design(graph)
-    # Rows already follow the fitted coefficient order. A recorded focal
-    # role takes precedence over that order; a column name implies no role.
     def is_focal(term):
         for role in ("focal", "treatment"):
             prefix = f"param/e:role:{term}:{role}/"
@@ -124,8 +121,6 @@ def _linear_associations(model, graph, coefficients):
         return []
     if set(coefficients) - {"Intercept"} != set(predictors):
         return []
-    # Plain formula identifiers can name materialized features. RHS membership
-    # alone does not establish a substantive one-unit comparison.
     if len(predictors) > 1 and any(
         not any(graph.get(f"param/e:role:{term}:{role}/role", {}).get("value") == role
                 and not graph.get(f"param/e:role:{term}:{role}/dropped", {}).get("value")
@@ -140,7 +135,6 @@ def _linear_associations(model, graph, coefficients):
             continue
         prefix = key.removesuffix("unit")
         if graph.get(prefix + "role", {}).get("value") == role[2] and not graph.get(prefix + "dropped", {}).get("value"):
-            # Multiple role records do not uniquely establish the unit.
             units[role[1]] = "" if role[1] in units else f" ({_marker(fact)})"
     lines = []
     for term in predictors:
@@ -181,7 +175,6 @@ def _registered_changes(facts):
 
 
 def _yuan_shift(label, delta):
-    # Require the currency and the unit to be recorded together in the label.
     match = re.fullmatch(r"[^()（）]+[（(](元|千元|万元)人民币[)）]", label.strip()) if isinstance(label, str) else None
     if match and type(delta) in (int, float):
         yuan = delta * {"元": 1, "千元": 1000, "万元": 10000}[match[1]]
@@ -446,8 +439,6 @@ def research_draft(facts, limitations, figures):
             design = _registered_design(fit_fields.get(node, {}))
             effects = (logit_main_effects(coefficients, design[1]) if design and
                        model.get("model/model_type", {}).get("value") == "logit" else {})
-            # A short OLS design fits in the abstract. Its third column can
-            # carry the contrast of interest even when its role is unknown.
             short_ols = model.get("model/model_type", {}).get("value") in {"ols", "ols_robust"} and len(rows) == 3
             for term, stats in (rows if short_ols else rows[:2]):
                 sentence = f"The fitted coefficient for **{term}** was {_marker(stats['estimate'])}"
@@ -488,8 +479,6 @@ def research_draft(facts, limitations, figures):
             if predictors:
                 sentence += ", with predictors " + ", ".join(_marker(fact) for fact in predictors)
             lines += [sentence + ".", ""]
-    # The table below carries the coefficients. Preserve the estimator, sample,
-    # fit and registered workflow tests from the shared results narrative.
     summary_facts = [fact for fact in facts if not fact["field"].startswith("coefficient/")]
     model_sections = re.sub(r"(?m)^(#{2,3}) ", r"#\1 ", draft_text(summary_facts, limitations).strip())
     lines += ["## Results", "", *change_table, model_sections, ""]

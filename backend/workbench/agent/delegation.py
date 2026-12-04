@@ -14,7 +14,7 @@ from .tools import ToolDefinition, ToolRegistry, ToolVisibleError
 from .turn_journal import TurnJournal
 from .turn_store import TurnStore
 
-CHILD_CALLS = 2  # Read the evidence, then interpret it; no open-ended research loop.
+CHILD_CALLS = 2
 
 
 def charge_key(command_id, provider_step):
@@ -172,7 +172,6 @@ def delegation_tool(orchestrator, session, parent, run_operation):
                    "model": parent.model_config_identity,
                    **_sharing_identity(policy, config)}
         identity = sha256_canonical(binding)
-        # File generation covers a changed source with a stale registered digest on reconnect.
         binding["source_generation"] = _source_generation(source)
         child_id = f"research_child_{identity[:32]}"
         command_id = f"research_{identity}"

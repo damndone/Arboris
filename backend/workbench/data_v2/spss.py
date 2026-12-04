@@ -7,7 +7,6 @@ from .. import tabular_io
 from ..user_missing import normalize_user_missing
 
 
-# Formats transformed by the locked pyreadstat 1.3.6 read_sav decoder.
 _DATE = {"DATE", "ADATE", "EDATE", "JDATE", "SDATE"}
 _DATETIME = {"DATETIME", "YMDHMS"}
 _TIME = {"TIME", "DTIME"}
@@ -16,7 +15,6 @@ _ORIGIN = datetime(1582, 10, 14)
 
 
 def _display(seconds, fmt):
-    # Match the decoder's day floor, positive remainder and microsecond rounding.
     def convert(value):
         days = math.floor(value / 86400)
         if fmt in _DATE:
@@ -39,7 +37,6 @@ def read_projection(source, names, labels):
     formats = {}
     affected = set()
     if declared is None or any(name in declared for name in names):
-        # A header-only read chooses the decoder without reading observation rows.
         _, header = tabular_io._read_native(source, "sav", metadataonly=True,
                                             disable_datetime_conversion=True, usecols=names)
         source.seek(0)

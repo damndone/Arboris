@@ -15,7 +15,6 @@ import sys
 import time
 import uuid
 
-# Simulation resource settings, local to this standalone study process.
 if __name__ == "__main__":
     for variable in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
         os.environ[variable] = "1"
@@ -72,7 +71,6 @@ def output_space(path):
 
 
 def historical_verifier_matches(registered, current):
-    # Bind the whole archived B02 source manifest. Only the journal reader may differ.
     manifest = json.dumps(registered, sort_keys=True, separators=(",", ":")).encode()
     if hashlib.sha256(manifest).hexdigest() != "f32d231709edacf5abb9a7ab6ec3455c39889c2612dfcf6da812568bdd509ef2":
         return False

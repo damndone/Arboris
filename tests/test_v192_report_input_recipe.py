@@ -82,10 +82,8 @@ def test_report_projects_only_the_fitted_dataset_recipe(tmp_path, kind):
         assert "caused" not in text and "difference-in-differences" not in text
     else:
         assert all(word in text for word in ["county", "PalmBeach", "66", "0.8512"])
-    # A valid recipe from a different dataset is not evidence about this fit.
     write_json(child / "run_inputs.json", {**inputs, "upload": {"sha256": "b" * 64}})
     assert not project()
-    # Dereferencing either observation file would fail, even for the valid case.
     data.unlink()
     raw.unlink()
     write_json(child / "run_inputs.json", inputs)

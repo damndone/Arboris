@@ -97,7 +97,6 @@ def arboris_worker(method, source, y, regressors):
 
 
 def observe(command, out, engine):
-    # wait4 returns the resource usage of this specific child. Logs survive failure.
     with (out / f"{engine}.stdout").open("x") as stdout, (out / f"{engine}.stderr").open("x") as stderr:
         start = time.perf_counter()
         with subprocess.Popen(command, stdout=stdout, stderr=stderr, cwd=out) as worker:

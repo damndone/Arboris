@@ -46,7 +46,7 @@ def test_terminal_repeat_and_unknown_usage_block_other_positions_after_reopen(tm
     with pytest.raises(TaskStop):
         restarted.admit(done, BODY, 32)
     key = restarted.admit(uncertain, BODY, 32)
-    restarted.send(uncertain, key)  # journal boundary only; no receiver or transport
+    restarted.send(uncertain, key)
     assert not restarted.reconcile()
     for name in NAMES:
         with pytest.raises(BudgetStop):
@@ -61,7 +61,7 @@ def test_proposed_32_per_slot_caps_total_to_160_even_on_restarts(tmp_path, plan)
     for _ in range(CAP):
         for name in NAMES:
             j.admit(name, BODY, 32)
-        assert j.reconcile()  # local process stopped before send; reservation is still charged
+        assert j.reconcile()
     for name in NAMES:
         with pytest.raises(TaskStop):
             FiveAskMockJournal(j.root).admit(name, BODY, 32)

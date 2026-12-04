@@ -85,8 +85,6 @@ def logit_average_change(run_root, kernel, *, variable, increment):
         paired = library().arboris_logit_paired_change
     except OSError as exc:
         raise NativeBuildError("cannot load the estimation library; rebuild with native/estimation/build.py") from exc
-    # Accumulate the same 1024 complete rows per native call regardless of the
-    # physical Parquet batch boundaries, preserving the original summation order.
     baseline = np.empty((1024, len(names)))
     baseline[:, 0] = 1.0
     pending = 0
@@ -111,8 +109,6 @@ def logit_average_change(run_root, kernel, *, variable, increment):
             first_batch = False
         if event_label is not None:
             response = frame.iloc[:, 0]
-            # The product Logit formula uses a numeric response unchanged.
-            # Exclude booleans, categorical codes, and any other encodings.
             if response.dtype.kind in "iuf" and response.isin((0, 1)).all():
                 observed_codes.update(response.unique())
             else:

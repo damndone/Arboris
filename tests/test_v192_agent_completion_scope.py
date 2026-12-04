@@ -52,8 +52,6 @@ def test_report_only_legacy_check_cannot_request_assembly_without_a_bound_comman
 
 
 async def interrupt_after_candidate(core, question, payload, *, terminal):
-    # Create a genuine WAL and TurnStore lease. The retained response is deliberately
-    # written in the older format so AgentCore.resume exercises real checkpoint recovery.
     journal = core.turn_journal
     with journal.ownership():
         core._begin(AgentRunBudget(max_steps=3, timeout_s=60))
@@ -85,7 +83,6 @@ def test_restoring_an_older_complete_flag_rechecks_request_even_if_artifacts_are
         "analysis_completion": {"status": "completed", "server_marker": True, "model_marker": False},
     }, terminal=terminal))
     if not terminal:
-        # Even when the entire old-style check still compares equal.
         core.completion_check = lambda: old
     reply = asyncio.run(core.resume(turn_id))
     assert "Saved results." in reply
@@ -148,8 +145,6 @@ def test_a_later_user_cannot_take_ownership_of_an_unbound_persisted_legacy_plan(
     if report_exists:
         compose(case)
     stored = case.orchestrator.plan_store.current(SESSION).to_dict()
-    # This older session retains the plan, real source, and the registered fit.
-    # Its initial plan row did not have a causally attributable user request.
     legacy = {key: value for key, value in stored.items() if key not in {"task_requirements", "delivery_request_sha256"}}
     old_session = "restored-legacy-plan"
     case.repository.create_session(old_session, chain_id="legacy-chain", role="chain")

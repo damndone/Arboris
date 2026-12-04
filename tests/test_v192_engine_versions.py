@@ -16,8 +16,6 @@ from workbench.services.rerun_service import RerunService, RerunSubmissionReques
 from workbench.services.results_service import read_model_results
 
 
-# Produced twice with the v1.9.1 implementation at 10e3a175 on the locked host.
-# This covers every serialized value, including SEs, p values and fitted values.
 V1_OLS_SHA256 = "869ddd82289ab867b546899794d1641a4d1d26529cffc079e1db8a9af285706d"
 
 
@@ -111,7 +109,6 @@ def test_new_defaults_and_saved_replays_when_a_family_gains_v2(analysis, monkeyp
     calls = []
 
     def example_v2(ctx, env):
-        # Test-only dispatch probe. No numerical accuracy claim is made here.
         calls.append(env.run_id)
         return MODEL_REGISTRY["ols"].fit(ctx, env)
 

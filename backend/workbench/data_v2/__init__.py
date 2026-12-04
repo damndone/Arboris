@@ -27,7 +27,7 @@ def _readonly(array):
 class Column:
     logical_type: str
     values: np.ndarray
-    validity: np.ndarray  # packed least-significant bit first, one bit per source row
+    validity: np.ndarray
     levels: tuple | None
     ordered: bool
     value_labels: Mapping[str, str]
@@ -64,11 +64,9 @@ def _column(series, missing_codes, value_labels, physical=None):
         values = series.cat.codes.to_numpy()
         levels = tuple(series.cat.categories)
     elif isinstance(dtype, pd.ArrowDtype) and dtype.kind in "Mm":
-        # Arrow supplies the source time unit, including days for date32.
         temporal = series.array.__arrow_array__().to_numpy(zero_copy_only=False)
         values = temporal.view(np.int64)
     elif isinstance(dtype, pd.ArrowDtype) and dtype.type is time:
-        # Python time objects truncate nanoseconds. Keep Arrow ticks since midnight.
         clocks = series.array.__arrow_array__()
         physical_type = "int32" if clocks.type.bit_width == 32 else "int64"
         ticks = clocks.cast(physical_type).fill_null(0)
@@ -131,8 +129,6 @@ def _read_parquet_projection(source, names):
     table = pq.read_table(source, columns=list(names), use_pandas_metadata=True)
     if table.schema.pandas_metadata is not None:
         return table.to_pandas()
-    # External files have no pandas dtype hints. Nullable integers otherwise
-    # become float64 before the estimator sees them, rounding wide IDs.
     columns = {}
     for name, column in zip(table.column_names, table.columns, strict=True):
         if pa.types.is_integer(column.type) and column.null_count:

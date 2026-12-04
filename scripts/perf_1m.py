@@ -1003,8 +1003,6 @@ def run_ab(args, window):
         save()
         failed.extend(f'{case}:{key}' for key in case_report['failed'])
         if window:
-            # The original two reports stay intact. Route science/delivery integrity and absolute time
-            # budgets to the new decision alongside its own three resource metrics and paired interval.
             integrity = [key for key in case_report['failed'] if not key.startswith('measurement_noise:')
                          and key not in resource_metrics(GATE_MEMORY) and key != 'native_workspace_unaccounted']
             cap = case_report['absolute_seconds_cap']

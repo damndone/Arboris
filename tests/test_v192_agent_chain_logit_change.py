@@ -83,7 +83,6 @@ def test_ask_approved_existing_fit_publishes_its_own_comparison(tmp_path, shorth
                 yield ModelStreamEvent.done(request.request_id)
 
     params = {"project_root": str(root)}
-    # The explicit case has all formal parameters despite having no natural-language contrast prefetch.
     question = "请说明收入每增加 1 万元，拥有住房的概率变化多少。" if shorthand else "Run my selected steps."
     with headless_runtime_scope(adapter_factory=lambda _: Select(), config=_config()), TestClient(app) as client:
         init = client.post("/agent/sessions", params=params, json={"role": "chain", "chain_id": f"run:{run}",
@@ -132,7 +131,6 @@ def test_ask_approved_existing_fit_publishes_its_own_comparison(tmp_path, shorth
     store.append(replace(unfinished, steps={**unfinished.steps, "comparison": altered}))
     with pytest.raises(WorkflowExecutionError, match="completed result receipt"):
         collect_report_sources(root, source, [ref], active_dependencies=valid)
-    # Even a locally re-indexed payload and matching step receipt cannot replace its dataset.
     import hashlib
     comparison_path = artifacts[comparison]
     wrapper = json.loads(comparison_path.read_bytes())

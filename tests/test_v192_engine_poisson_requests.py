@@ -67,7 +67,6 @@ def test_hc0_public_standard_errors_must_come_from_the_persisted_sandwich():
     from workbench.engine.registry import ModelOptionsValidationError
     from workbench.estimation_engine.versions import versions_after_fit
 
-    # Same 60-row R fixture as the native Poisson covariance check.
     covariance = [[.05555215540523107, -.0011317022502931847], [-.0011317022502931847, .006840605586010064]]
     names = ["Intercept", "x"]
     coefficients = [.005723482654912713, -.069359292198620429]
@@ -81,6 +80,6 @@ def test_hc0_public_standard_errors_must_come_from_the_persisted_sandwich():
     args = {"family": "poisson", "covariance": "robust", "kernel": kernel}
     versions = ResultVersions("v2", "v2")
     assert versions_after_fit(versions, result, **args).policy == "v2"
-    result["coefficients"]["x"]["std_error"] = .08454820109990376  # model-based SE
+    result["coefficients"]["x"]["std_error"] = .08454820109990376
     with pytest.raises(ModelOptionsValidationError, match="standard errors"):
         versions_after_fit(versions, result, **args)

@@ -790,8 +790,6 @@ def _supports_literal(token: str, fact: dict, operator: str) -> bool:
                     "≥": value >= written, "<=": value <= written, ">=": value >= written}[operator]
         if value == written:
             return True
-        # Permit ordinary rounding to the decimals actually shown. Integer
-        # literals and displayed zeros must match exactly.
         if written == 0 or written.as_tuple().exponent >= 0:
             return False
         quantum = Decimal(1).scaleb(written.as_tuple().exponent)
@@ -801,8 +799,6 @@ def _supports_literal(token: str, fact: dict, operator: str) -> bool:
 
 
 def _number_citations(text: str):
-    # Mask only structural numbering and marker contents. Headings can also
-    # contain statistical claims, as can sentences adjacent to CJK characters.
     masked = list(text)
     for marker in (*_CITE_MARKER.finditer(text), *_FIGURE_MARKER.finditer(text), *_ORDERED_LIST_PREFIX.finditer(text)):
         _mask_span(masked, marker.start(), marker.end())

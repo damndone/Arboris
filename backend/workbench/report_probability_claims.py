@@ -5,8 +5,6 @@ import re
 
 
 def _entity_pattern(name):
-    # Use the variable itself or an ordinary inflection of its leading word.
-    # Technical suffixes such as "_flag" are often omitted in prose.
     if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*", name):
         return None
     stem = name.partition("_")[0]
@@ -24,7 +22,6 @@ def probability_claim_violations(text, facts):
         match = re.fullmatch(r"post_estimation:([^:]+):([^:]+)", field)
         if match:
             values = contrasts.setdefault(match[1], {})
-            # Two artifacts can reuse a workflow step name.
             if match[2] in values:
                 return []
             values[match[2]] = fact.get("value")
@@ -45,8 +42,6 @@ def probability_claim_violations(text, facts):
     if not predictor or not outcome:
         return []
 
-    # Anchor the subject and active verb at a sentence boundary. Embedded,
-    # negated, interrogative, and other actors' assertions are out of scope.
     shift = "increase" if delta > 0 else "decrease"
     subject = rf"(?:the |an? )?{predictor}\s+{shift}\s+"
     lower = r"(?:reduces|lowers|decreases)"

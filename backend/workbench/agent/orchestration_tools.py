@@ -918,8 +918,6 @@ class OrchestrationTools:
         if plan is None and self.execution_mode == "auto":
             return dict(_AUTO_WORKFLOW_PLAN_REQUIRED)
         if plan is None:
-            # Ask also accepts an ordinary workflow before a plan exists. Recheck the
-            # prepared bytes and use the same permission path, with no plan authority.
             step = PlanStep("prepared", "Prepared operation", tuple(operation_ids(proposal)), proposal_ref=ref)
         elif step is None or step.status in {"done", "skipped", "failed"}:
             return {"executed": False, "needs_plan_step": True, "operation_ids": operation_ids(proposal),

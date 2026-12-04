@@ -8,7 +8,6 @@ from workbench.inference import cluster_covariance_qr
 
 @pytest.mark.parametrize("method", ["CR2", "CR3"])
 def test_effective_cluster_counts_follow_the_contrast(method):
-    # All four clusters have two rows. The intercept and slope have different information.
     x = np.array([[1, v] for v in (-4, 3, -1, 0, -2, 1, 0, 3)])
     ids = np.repeat([9, -5, 88, 21], 2)
     q, r = np.linalg.qr(x)

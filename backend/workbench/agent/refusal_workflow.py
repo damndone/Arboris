@@ -38,7 +38,6 @@ def explain_workflow_envelope(arguments, details, reader_schema):
         if not isinstance(spec, dict):
             continue
         contract = WORKFLOW_STEP_SPEC_CONTRACTS[op]
-        # The workflow owns source, and supplies missing single-choice required fields.
         missing = [key for key in contract.required if spec.get(key) is None
                    and (key in spec or len(contract.field_enums.get(key, ())) != 1)]
         unknown = sorted(set(spec) - contract.allowed - {"source", "source_artifact_fingerprint"})
@@ -61,7 +60,6 @@ def _add_step_field_help(detail, operation_id):
         else:
             description = contract.fields.get(name, "")
             sentences = description.split(". ", 2)
-            # Keep a short introduction with the sentence that explains the field.
             count = 2 if len(sentences[0]) < 24 else 1
             explanation = ". ".join(sentences[:count])
             if not explanation:

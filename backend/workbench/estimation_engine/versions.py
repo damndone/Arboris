@@ -24,7 +24,6 @@ def v2_fit_for(family: str, ctx: ModelingContext) -> HandlerFn | None:
     resolver = getattr(implementation, "FITTER_RESOLVERS", {}).get(family)
     if resolver is not None:
         return resolver(ctx)
-    # These families require a resolver for the covariance and study design.
     contract = MODEL_FAMILY_CONTRACTS.get(family)
     if contract and contract.v2_resolver_default_covariance is not None:
         return None

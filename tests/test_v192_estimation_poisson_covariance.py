@@ -24,9 +24,6 @@ from workbench.estimation_v2 import poisson
       [-.03096817603084213, .01840210069506289, .00639453545083839]]),
 ])
 def test_poisson_complete_scores_and_covariances(frame, regressors, model, hc0):
-    # R: m <- glm(y~., data=d, family=poisson(), control=glm.control(epsilon=1e-14))
-    # X <- model.matrix(m); mu <- fitted(m); S <- X*(model.response(model.frame(m))-mu)
-    # B <- solve(crossprod(X*sqrt(mu))); H <- B %*% crossprod(S) %*% B
     point = poisson.fit_poisson_frame(frame, y="y", regressors=regressors)
     fit = poisson.fit_poisson_inference_frame(frame, y="y", regressors=regressors)
     assert fit.coefficients.tobytes() == point.coefficients.tobytes()

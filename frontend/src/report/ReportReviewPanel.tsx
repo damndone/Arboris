@@ -65,7 +65,6 @@ export function ReportReviewPanel({
     const choice = versions.find((version) => version.key === key);
     if (choice?.kind === "generated") {
       workspace.openReport(choice.record);
-      // The composer and picker share a generated record, including its next revision.
       setSelectedKey("generated");
     } else {
       setSelectedKey(key);

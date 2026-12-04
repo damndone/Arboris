@@ -69,7 +69,6 @@ def unique_open_step(steps, operations, *, excluded=()):
     requested = sorted(operations)
     if any(step.proposal_ref is not None and step.status in {"pending", "awaiting", "running"}
            and set(requested).intersection(step.operation_ids) for step in steps):
-        # An approved exact request reserves its operations even when a second step also names them.
         return None
     matches = [index for index, step in enumerate(steps)
                if step.status in _OPEN and step.proposal_ref is None and not step.completed_operation_ids

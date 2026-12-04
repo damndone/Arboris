@@ -23,8 +23,6 @@ def test_repair_of_unknown_operation_preserves_requested_output_without_locking_
     assert "original user request" in advice and "comparison increment" in advice
     assert "inspect_operation_contract" in advice and "unsupported" in advice
     if step["step_id"] == "compare_rates":
-        # A reasonable correction discards the Agent's unnecessary fit, then
-        # uses a registered comparison that actually answers this neighbour.
         revised = _execute_tool(fixture, "update_plan", {"question": question, "criteria": criteria,
             "steps": [step | {"operation_ids": ["test.proportions"]}]})
         assert revised.ok and revised.output["saved"], revised.output

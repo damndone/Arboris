@@ -47,8 +47,6 @@ def compute_first_stage(run_root, model_id, expected_source, target_frame):
     if sample != owner.sample or owner.nobs != len(fit.row_positions):
         _refuse("The retained rows differ from the completed IV model.")
 
-    # Match the saved producer's estimator-owned numerical inputs, including its
-    # unit weights. Row positions alone cannot detect reordering or changed values.
     point = sha256_canonical(iv_design_definition(
         True, [roles["y"]], ["Intercept", *roles["exog"]], roles["endog"], roles["instruments"],
         y=fit.outcome, w=fit.included, x=fit.endogenous, z=fit.instruments,

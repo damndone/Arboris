@@ -22,8 +22,6 @@ def _recipe_fields(recipe, kind, model, parent_id):
                 or recipe.get("inputs") != [left, right] or set(model["x_columns"]) != set(terms)
                 or set(model["coefficients"]) != {"Intercept", *terms} or model.get("intercept") is not True):
             return {}
-        # Admit only the two ordinary additive formula encodings. A transformed
-        # outcome or a different parameterization changes the slope interpretation.
         y, xs = model.get("y_column"), model["x_columns"]
         if not _identifier(y):
             return {}

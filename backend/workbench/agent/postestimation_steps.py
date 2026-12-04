@@ -236,8 +236,6 @@ def _resolve_model_binding(root: Path, target_run_id: str, step: Any, field: str
     if not manifest_path.is_file() or read_json(manifest_path).get("status") != "completed":
         raise _execution_error(f"model branch {branch_id} run has not completed")
     if step.operation_id == "iv.first_stage":
-        # This supplement verifies the producer's registered fit, completion and
-        # design fingerprint directly. It does not consume an inference kernel.
         return run_root, model_id
     path = run_root / kernel_relative_path(model_id)
     digest = branch.get("inference_kernel_sha256")
@@ -255,8 +253,6 @@ def execute_postestimation_step(root: Path, target_run_id: str, step: Any, *, pr
     run_root, model_id = _resolve_model_binding(root, target_run_id, step, "model_ref", previous or {})
     run_id = run_root.name
     kernels = [_load_kernel(run_root, model_id)]
-    # The finite contrast reads the completed owner's verified estimation sample.
-    # A client cannot supply a path or substitute the workflow target for that owner.
     context: dict[str, Any] = {"run_root": run_root} if operation == "discrete_change" else {}
     try:
         if operation == "lr":

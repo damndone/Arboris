@@ -48,8 +48,6 @@ def _messages(repository: JsonlSessionRepository, session_id: str) -> list[dict[
             appearances[(entry.session_id, entry.payload.get("chart_id"))] = entry
             continue
         if entry.entry_type == "custom_message" and entry.payload.get("message_type") == "completion_recovery":
-            # A completion recovery withdraws this exact draft in the live event stream.
-            # Preserve that disposition when the person reopens even an interrupted turn.
             if last_candidate and last_candidate[:3] == (
                 entry.session_id, entry.payload.get("command_id"), entry.payload.get("candidate_entry_id")
             ):

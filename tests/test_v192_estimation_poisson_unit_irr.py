@@ -9,7 +9,6 @@ from workbench.projects import create_project
 
 @pytest.mark.parametrize("covariance", ["unadjusted", "robust"])
 def test_public_poisson_small_slope_irr_is_per_unit(tmp_path, covariance):
-    # A 100-unit increase doubles the group mean from one to two.
     source = tmp_path / "counts.csv"
     source.write_text("x,y\n" + "0,0\n0,2\n100,1\n100,3\n" * 25)
     project = create_project(tmp_path, "unit-ratio")

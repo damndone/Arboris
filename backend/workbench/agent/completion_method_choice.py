@@ -49,8 +49,6 @@ def bind_declarations(orchestrator, session, arguments):
             raise ToolVisibleError("No delivered design candidates were verified for this source.")
         return arguments
     if arguments["operation_id"] == "model.rerun" and len(reasons) == 1:
-        # The canonical rerun target names one model. Some providers repeat its
-        # node as a workflow branch with a descriptive step label.
         item = reasons[0]
         if item.get("branch_id") == target.get("node_ref") and target.get("node_ref"):
             reasons = [{"reason": item["reason"]}]
@@ -221,7 +219,6 @@ def primary_choices(project, session, contract, primaries, products, receipt):
         repository = JsonlSessionRepository(project / "workbench", create=False)
         reason, proof = _prior_declaration(repository, session, ref, rerun_id)
         if proof and proof["declaration_advice_sha256"] != receipt["advice_sha256"]:
-            # A later recommendation cannot establish what this proposal followed or overrode.
             continue
         try:
             choice = assess_method_choice(advice, family, reason=reason)

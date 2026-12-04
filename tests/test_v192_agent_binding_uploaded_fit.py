@@ -56,7 +56,6 @@ def test_main_reviews_verified_upload_without_a_placeholder_run(tmp_path):
         url = f"/agent/sessions/{session}/proposals/{proposal['proposal_id']}/confirm"
         approved = {"revision": proposal["revision"], "fingerprint": proposal["fingerprint"]}
         assert c.post(url, params=params, json={**approved, "active_head_run_id": "draft:" + ref["draft_id"]}).status_code == 409
-        # Recover after the reviewed candidate was saved but dispatch did not start.
         from workbench.agent.genesis_upload import candidate
         from workbench.lineage.pipeline_drafts import PipelineDraftStore
         checkpoint, _ = candidate(root, ref, fit)

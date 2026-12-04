@@ -70,7 +70,7 @@ def read_witness(root, pinned_digest, inventory):
             if actual == "glm":
                 actual = "glm:" + raw["glm_family"]
             if actual == "ols_robust":
-                actual = "ols"  # Same coefficient estimator; no covariance comparison is made.
+                actual = "ols"
             if ((actual, form["model_type"], form["y"], form["x"].split(",")) != (family, family, outcome, predictors)
                     or raw.get("y_column", outcome) != outcome or raw.get("x_columns", predictors) != predictors):
                 raise ValueError("recorded product specification differs")

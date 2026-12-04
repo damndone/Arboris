@@ -24,10 +24,6 @@ fn fit(
     }
     let has_zeros = y.contains(&0.);
     if has_zeros && k == 2 {
-        // Profiling out the intercept equates the count-weighted predictor
-        // mean to the model mean. A finite slope exists exactly when that
-        // target lies strictly inside the predictor range. Check support
-        // directly so rounding a weighted mean cannot hide an interior point.
         let predictor = &x[n..];
         let low = predictor.iter().copied().fold(f64::INFINITY, f64::min);
         let high = predictor.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -36,7 +32,6 @@ fn fit(
             return Err(FINITE_MAXIMUM_UNCERTIFIED);
         }
     } else if has_zeros {
-        // For higher dimensions, full positive-count rank is sufficient.
 
         let positive = y.iter().filter(|v| **v > 0.).count();
         if positive < k {
@@ -81,8 +76,6 @@ fn fit(
             return Err(NUMERICAL_ERROR);
         }
         let max_change = delta.iter().copied().map(f64::abs).fold(0., f64::max);
-        // A full Newton step this close is more accurate than comparing two
-        // nearly equal likelihoods. Always test the undamped predictor step.
         let mut scale = 1.;
         if max_change > 1e-8 {
             loop {
@@ -109,8 +102,6 @@ fn fit(
         }
         if max_change <= 1e-12 {
             if let Some(mut moments) = moments {
-                // The last Newton update has already been applied. Reuse the
-                // workspace for the information and scores at the returned beta.
                 for i in 0..n {
                     let eta: f64 = (0..k).map(|j| x[j * n + i] * beta[j]).sum();
                     let mean = eta.exp();
@@ -251,8 +242,6 @@ unsafe fn poisson(
     }
 }
 
-// Half the Poisson deviance contribution. The odd-power series for the log
-// ratio avoids cancellation at nearly equal observed and fitted counts.
 fn deviance_half(y: f64, mean: f64) -> f64 {
     if y == 0. {
         return mean;
@@ -275,8 +264,6 @@ fn deviance_half(y: f64, mean: f64) -> f64 {
     y * (y.ln() - mean.ln()) + (mean - y)
 }
 
-// log Pr(Y=y | mu=y). Stirling's correction after the 1/y^9 term has
-// magnitude below 2e-16 for y >= 16, and avoids subtracting large factorials.
 fn saturated_loglik(y: f64) -> f64 {
     if y == 0. {
         return 0.;
@@ -355,7 +342,6 @@ mod tests {
 
     #[test]
     fn poisson_loglik_large_nearly_equal_counts_matches_r() {
-        // R: dpois(1e12, 1e12+1, log=TRUE); dpois(16,16,log=TRUE).
         let d = deviance_half(1e12, 1e12 + 1.);
         assert!((d / 5e-13 - 1.).abs() < 1e-12);
         assert!((saturated_loglik(1e12) - d + 14.73444909116953).abs() < 1e-13);

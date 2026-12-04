@@ -109,8 +109,6 @@ export interface AgentSurfaceContextValue {
   capabilityCatalog?: AgentCapabilityCatalog | null;
 }
 
-// Materializing the first run remounts the workspace. Consume the one pending
-// commentary only in its destination project, run, and approving conversation.
 let firstFitCommentary: { projectRoot: string; sessionId: string; run: string } | null = null;
 
 export const AgentSurfaceContext = createContext<AgentSurfaceContextValue | null>(null);
@@ -743,7 +741,6 @@ export function AgentSurfaceProvider({
       return;
     }
     if (pending.sessionId !== linkedSessionId || pending.run !== searchParams.get("run")) return;
-    // The result URL restores the approving session before its next turn starts.
     if (sessionId === linkedSessionId && currentSessionRef.current === sessionId) {
       firstFitCommentary = null;
       void runContinuation();

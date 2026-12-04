@@ -55,7 +55,6 @@ def test_native_model_then_snapshot_replays_downloaded_bundle(saved_contrast, la
         archive.extractall(tmp_path)
     monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parents[1] / "backend"))
     if language == "r":
-        # R silently returns NULL for a missing data-list entry.
         plan = json.loads((tmp_path / "plan.json").read_bytes())
         model, contrast = plan["steps"][-2:]
         script = "verify.R"

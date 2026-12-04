@@ -124,8 +124,6 @@ class TurnLoopMixin:
                 packet = json.loads(refit[1])
                 facts = packet["context"]["observations"]
                 if facts.get("refit_read_scope") and facts.get("probability_change"):
-                    # The initial packet already contains the profile and dictionary.
-                    # Only the newly bound contrast and fit need to travel again.
                     packet["context"]["observations"] = {k: facts[k] for k in (
                         "schema", "content_role", "source", "model", "refit_read_scope", "probability_change")}
                     self.repository.append_once(self.session_id, "custom_message", {
@@ -191,8 +189,6 @@ class TurnLoopMixin:
             normal_messages = [m for m in normal_messages if m.get("role") != "system"
                                or m.get("name") not in PREFETCH_NAMES]
         two_period_target = getattr(self, "two_period_contract_target", None)
-        # A restarted worker reconstructs the very same send from the journal.
-        # Only the bound command's live source, focus and policy may supply its address.
         if (two_period_target and detail_view
                 and any(m.get("name") == "workbench_data_prefetch" and
                         '"two_group_two_period_did"' in m.get("content", "") for m in normal_messages)):
@@ -211,7 +207,6 @@ class TurnLoopMixin:
             if target and (initial_packet or prior_ref):
                 contract = await first_fit_contract(self.tool_runtime, normal_tools, self.session_id, target,
                                                     playbook="two_group_two_period", command_id=command_id)
-                # The address and current policy can change while the local inspection yields.
                 if (contract and two_period_target(command_id, {tool["tool_id"] for tool in self.tools}) == target
                         and (initial_packet or json.loads(contract["content"])["observations"]["fit_ref"] == prior_ref)):
                     fit_contract = contract

@@ -14,8 +14,6 @@ from workbench.services.results_service import read_model_results
 
 @pytest.mark.parametrize("method", ["CR2", "CR3"])
 def test_b12_contrast_covariance_df_and_effective_counts_share_the_requested_order(method):
-    # Ask for a non-coefficient contrast first. Matrix dimensions alone cannot
-    # identify these rows as model coefficients.
     x = np.column_stack([np.ones(8), [-4, 3, -1, 0, -2, 1, 0, 3]])
     labels = np.repeat([9, -5, 88, 21], 2)
     q, r = np.linalg.qr(x)
@@ -66,8 +64,6 @@ def test_b12_installation_alone_cannot_publish_a_clustered_v2_ols(tmp_path, monk
     project = create_project(tmp_path, "cluster-admission").root
     source = tmp_path / "input.csv"
     _staggered().to_csv(source, index=False)
-    # The numerical BE module is installed. Model the precise registration state
-    # under test even after a future RE adapter is admitted.
     implementation = ModuleType("workbench.estimation_v2")
     monkeypatch.setitem(sys.modules, implementation.__name__, implementation)
     outcome = run_workflow(project, [source], mode="auto", model_type="ols", y="y", x=["x1"],

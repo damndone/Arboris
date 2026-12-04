@@ -65,8 +65,6 @@ def test_direct_save_and_archived_export_use_the_same_evidence_gate(tmp_path):
                "report_standard":"journal_full_v1"}
     saved = client.post(route+"/ai-reports",params=params,json=payload)
     assert saved.status_code == 422
-    # Materialize an immutable pre-gate snapshot, without letting the new public
-    # save route create it. History must retain the original; export rechecks.
     save_ai_report(run.root, payload)
     original = (run.root/"reports/ai_report_rpt_preserved.json").read_bytes()
     history = client.get(route+"/ai-reports",params=params)

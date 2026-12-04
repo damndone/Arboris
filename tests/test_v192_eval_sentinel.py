@@ -30,7 +30,7 @@ def test_refusal_denominator_is_unique_calls_and_requires_explicit_false():
         event("message", role="tool", tool_call_id="b", name="update_plan", content=json.dumps(success))]
     results = audit.tool_results(entries)
     assert list(results) == ["a", "b"]
-    assert results["a"]["entry"] == 2  # one-based durable receipt
+    assert results["a"]["entry"] == 2
     assert audit.refusal_cause(results["a"]["result"]) == "malformed_json"
     assert results["b"]["result"] == success
     with pytest.raises(ValueError, match="disagree"):

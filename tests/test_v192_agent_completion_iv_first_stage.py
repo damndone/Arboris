@@ -54,7 +54,6 @@ def test_first_stage_table_binds_the_statistic_to_its_numeric_cell():
         "| Full model F | 30.42 |",
         "| Model | F |\n|---|---:|\n| outcome | 30.42 |",
     ):
-        # Isolate the reference-family guard from the general numeric check.
         from workbench.agent.completion_iv_claims import first_stage_conflict
         assert first_stage_conflict(table, saved) is None, table
 

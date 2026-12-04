@@ -29,7 +29,6 @@ def _guard(root, name):
 
 def _worker(root, name, barrier):
     def reply(request):
-        # Each child is inside its own HTTP transport until all four arrive.
         barrier.wait(25)
         return httpx.Response(200, json={"usage": USAGE})
     async def run():
@@ -131,7 +130,6 @@ def test_accounted_429_and_unknown_429_are_different(campaign):
     known, = campaign.state["attempts"].values()
     assert known["outcome"] == "known_usage" and known["http_status"] == 429
     assert float((campaign.root / "pace").read_text()) >= known["admitted_at"] + 29
-    # Expire the local mock's cooldown without making another real-time 30s wait.
     (campaign.root / "pace").write_text("0")
     with pytest.raises(BudgetStop, match="429"):
         asyncio.run(exchange({"status": 429, "title": "Too Many Requests"}))
@@ -356,7 +354,6 @@ def test_surviving_worker_stops_after_its_real_launcher_exits(tmp_path):
     import sys
     import time
     from pathlib import Path
-    # Both processes are synthetic. No transport is created and no sockets are opened.
     survivor = """
 import os, sys, time
 from pathlib import Path

@@ -60,7 +60,6 @@ def _project_frame(data, columns, entity, time, max_sweeps, slope_ranges=None):
         matrix[j] = series.iloc[take].to_numpy(dtype=np.float64)
 
     if slope_ranges is not None:
-        # Compare the joint slope design with the original measured units.
         np.ptp(matrix[1:], axis=1, out=slope_ranges)
 
     def groups(name):
@@ -94,8 +93,6 @@ def _project_frame(data, columns, entity, time, max_sweeps, slope_ranges=None):
 
     steps, flags = project(matrix)
     for j in np.flatnonzero(flags == 1):
-        # Reuse the private column buffer so a failed cycle check or projection
-        # cannot overwrite the input frame or expose a partial result.
         matrix[j] = data[columns[j]].iloc[take].to_numpy(dtype=np.float64)
         status = lib.arboris_estimation_within_cycles(
             n, units, periods, *groups_ptr, matrix[j].ctypes.data_as(double))
@@ -144,7 +141,6 @@ def fit_two_way_homoskedastic_frame(data, *, y, regressors, entity, time, max_sw
     residual_df = n - projected.absorbed_rank - k
     if residual_df <= 0:
         raise ValueError("insufficient residual degrees of freedom for fixed-effect inference")
-    # Projection owns one contiguous vector per column; keep the outcome first.
     matrix = np.ascontiguousarray(projected.within.to_numpy(copy=False).T)
     beta = np.empty(k)
     covariance = np.empty((k, k))

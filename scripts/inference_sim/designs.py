@@ -25,7 +25,6 @@ def iv_cell(cell, rng, size):
     structural = y - b[:,None]*d
     se = np.sqrt(np.sum((dhat*structural)**2,axis=1))/ss
     first_resid = d - dhat
-    # n trace[Var(pi_hat)] under the first-stage HC0 sandwich, Z'Z=nI.
     trace = np.sum(first_resid**2 * np.sum(z*z,axis=1),axis=1)/n
     effective = ss / trace
     delta = .5
@@ -106,7 +105,6 @@ def survey_cell(cell, rng, size):
         dev = mean-mu[...,None]
         between = np.sum((shares*dev)**2,axis=2)
         design_var = between*m/(m-1)
-        # Four subject contributions per draw; same full-sample score derivative.
         iid_var = np.sum(shares**2*(4*dev**2+within),axis=2)/16
         iid_var *= 8*m/(8*m-2)
         estimate = eta[:,1]-eta[:,0]
@@ -181,7 +179,6 @@ def anova_cell(cell,rng,size):
     pooled = ((n0-1)*v0+(n1-1)*v1)/df
     ci = v0/n0+v1/n1
     nu = ci**2 / ((v0/n0)**2/(n0-1)+(v1/n1)**2/(n1-1))
-    # Absolute t and its t critical value are exactly the one-df F decision.
     return {"classical_F":wald(b,np.sqrt(pooled*(1/n0+1/n1)),.5,df),
             "HC3_Wald":wald(b,np.sqrt(v0/(n0-1)+v1/(n1-1)),.5,df),
             "Welch":wald(b,np.sqrt(ci),.5,nu)}

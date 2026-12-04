@@ -85,8 +85,6 @@ class ModelToolsMixin:
         if len(roots) <= 1:
             models = _read_requested_models(roots[0], request.terms) if roots else []
         else:
-            # Validate the full batch first. Workers share no mutable result or session
-            # state. Preserve the caller's context and the requested order independently.
             with ThreadPoolExecutor(max_workers=2, thread_name_prefix="coefficient-read") as pool:
                 futures = [pool.submit(copy_context().run, _read_requested_models, root, request.terms)
                            for root in roots]

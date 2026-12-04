@@ -28,8 +28,6 @@ def bind_frozen_product():
     sys.dont_write_bytecode = True
     sys.path[:0] = [str(FROZEN / "backend"), str(FROZEN / "scripts")]
     package = importlib.import_module("agent_eval")
-    # The frozen recorder predates concurrent-stop/transport instrumentation.
-    # Bind only this evaluation adapter and the new pilot module to the AE tree.
     for name in ("recorder", "pilot"):
         full_name = f"agent_eval.{name}"
         path = AE / "scripts/agent_eval" / (name + ".py")
@@ -190,8 +188,6 @@ def baseline(source):
         measured = summarize_rows(rows, None if name == AUTO_ID else starts)
         positions[name] = {**position, "metrics": measured, "directory_bytes": directory_bytes(directory)}
         if name == AUTO_ID:
-            # Only the final admission survives in the old budget. The other 14
-            # requests have a tape bound, not an identified admission timestamp.
             if [charge["key"] for charge in auto_budget["charges"]] != [row["budget_reservation"] for row in rows]:
                 raise ValueError("historical Auto budget charge order changed")
             last = rows[-1]
@@ -207,8 +203,6 @@ def baseline(source):
     all_metrics = pool([p["metrics"] for p in positions.values()])
     ask = pool([p["metrics"] for n, p in positions.items() if n != AUTO_ID])
     auto = positions[AUTO_ID]
-    # Raw Auto durations are upper bounds: its admission followed the recorder's clock.
-    # The known last admission tightens the extrema of the pooled historical median.
     last_duration = auto["last_admission"]["post_admission_s"]
     unknown_auto = auto["metrics"]["e2e_s"][:-1]
     bounds = [statistics.median([*ask["post_admission_s"], last_duration, *v])
@@ -232,15 +226,15 @@ def macho_payload(path, checkout):
     cursor, install = 32, None
     for _ in range(count):
         command, size = struct.unpack_from("<II", raw, cursor)
-        if command == 0xD:  # LC_ID_DYLIB
+        if command == 0xD:
             start = cursor + struct.unpack_from("<I", raw, cursor + 8)[0]
             end = raw.index(0, start, cursor + size)
             name = Path(raw[start:end].decode())
             install = name.relative_to(checkout).as_posix()
             raw[start:end] = bytes(end - start)
-        elif command == 0x1B:  # LC_UUID
+        elif command == 0x1B:
             raw[cursor + 8:cursor + size] = bytes(size - 8)
-        elif command == 0x1D:  # LC_CODE_SIGNATURE
+        elif command == 0x1D:
             start, length = struct.unpack_from("<II", raw, cursor + 8)
             if start + length != len(raw):
                 raise ValueError("unexpected code signature layout")
@@ -325,8 +319,6 @@ def preflight(source):
     config = load_llm_config()
     profile = provider_profile(config)
     reference = baseline(source)
-    # Reserve twice each historical per-position byte rate, scaled to its cap.
-    # New outputs are measured after each position. The five-GB floor remains in force.
     estimate = sum(2 * (p["directory_bytes"] * p["max_requests"] // p["metrics"]["attempts"] + 1)
                    for p in reference["positions"].values())
     parent = next(p for p in (ROUND_PARENT, *ROUND_PARENT.parents) if p.is_dir())
@@ -533,7 +525,6 @@ def report(root):
                         "directory_bytes": directory_bytes(directory), **storage,
                         "status": (json.loads((directory / "record.json").read_bytes())["status"]
                                    if (directory / "record.json").exists() else "no_terminal_record")}
-    # Start/finish boundaries are observed at the recorded HTTP transport here.
     peak = max((sum(a <= t < b for a, b in intervals) for t, _ in intervals), default=0)
     minute = per_minute(dispatches)
     admissions = sorted(v["admitted_at"] for v in state["attempts"].values())
@@ -612,8 +603,6 @@ def launch(root, source, candidate):
     dump(root / "preflight.json", plan)
     campaign = PilotCampaign.create(root, bind_launcher=True)
     challenge = secrets.token_hex(32)
-    # Only an ephemeral challenge/response is inherited. Neither the credential
-    # nor its verifier goes in a durable receipt or in a process argument.
     account = hmac.new(challenge.encode(), load_llm_config().api_key.encode(), "sha256").hexdigest()
     env = {**os.environ, "WORKBENCH_A02_CHALLENGE": challenge, "WORKBENCH_A02_ACCOUNT_BINDING": account,
            "PYTHONDONTWRITEBYTECODE": "1", "WORKBENCH_EVAL_SHARED_PACE": str(root / "pace"),

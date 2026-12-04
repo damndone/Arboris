@@ -7,8 +7,6 @@ import pytest
 def test_poisson_named_rows_and_r_coefficients():
     from workbench.estimation_v2.poisson import fit_poisson_frame
 
-    # R 4.6.0: coef(glm(y ~ z + x, family=poisson(), data=d,
-    #                control=glm.control(epsilon=1e-14)))
     frame = pd.DataFrame({"y": [1, 0, 3, 2, 8, 3, 2, 1, 5, 7],
                           "z": [0, 1, 1, 0, 0, 1, 1, 0, 1, 0],
                           "x": [-3, -2, -1, np.nan, 0, 1, 2, 3, 4, 5]})

@@ -36,7 +36,7 @@ def test_ask_identifies_denied_step_before_the_first_operation(fixture):
     [blocker] = result["preflight"]["blockers"]
     assert (blocker["step_id"], blocker["operation_id"], blocker["code"]) == ("fit", "model.genesis", "PROJECT_OPERATION_DENIED")
     assert "revise" in result["guidance"].lower()
-    assert not result.get("recovery")  # No editable model in this project.
+    assert not result.get("recovery")
     assert fixture.orchestrator.operation_store.list_records() == []
     revised = plan(fixture, [("fit", "model.rerun"), *operations[1:]])
     assert revised["saved"] and not revised.get("preflight") and not revised.get("requires_confirmation")

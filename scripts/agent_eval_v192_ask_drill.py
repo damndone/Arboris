@@ -126,7 +126,6 @@ def grade(plan, root, frozen):
 
 def child(role, root, checkout):
     sys.addaudithook(deny_network)
-    # Direct invocation of an internal worker must inherit the same sealed profile.
     clean_env = worker_env(root)
     os.environ.clear()
     os.environ.update(clean_env)

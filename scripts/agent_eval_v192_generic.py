@@ -9,8 +9,6 @@ from agent_eval.external import qrdata_fresh, qrdata_subset
 from agent_eval.tasks import dev_tasks
 
 
-# One question per frozen scenario, cycling the three question forms in frozen
-# scenario order. Explicit IDs keep future inventory changes visible to review.
 PROPOSED_DEV = (
     "cs_hetero.open", "cs_ovb.specific", "iv_valid.goal",
     "iv_weak.open", "panel_fe.specific", "did_2x2.goal",

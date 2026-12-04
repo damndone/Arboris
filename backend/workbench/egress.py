@@ -72,7 +72,7 @@ LOCAL_DEFAULT_ALLOW = frozenset(CONTENT_CLASSES)
 TOOL_CONTENT_CLASSES: Mapping[str, str] = {
     # Agent (main and chain sessions)
     "calculate": "workbench_state",
-    "inspect_request_details": "workbench_state",  # selection identifiers only
+    "inspect_request_details": "workbench_state",
     # What the person and the Agent said earlier; tool results are excluded.
     "search_project_conversations": "workbench_state",
     "read_project_conversation": "workbench_state",
@@ -336,9 +336,9 @@ def _delegated_evidence_denial(tool_id, payload, policy, provider_id, locality, 
     if not isinstance(output, Mapping):
         return None
     if tool_id == "inspect_operation_artifact" and "results" not in output:
-        return None  # Ordinary operation readers return a single artifact_evidence record.
+        return None
     if tool_id == "delegate_plan_step" and "interpretation" not in output:
-        return None  # A refused execution may return an ordinary status receipt.
+        return None
     for content_class in ("workbench_state", "aggregate", "model_result"):
         if content_class not in allowed:
             return content_class
@@ -434,7 +434,6 @@ def _grouped_columns(value):
 
 
 def _individual_summary(value):
-    # A singleton mean equals an individual observation. Truncated support is unknown.
     groups = value.get("groups")
     if not isinstance(groups, list):
         return True
@@ -628,7 +627,7 @@ def _fit_section(content):
         except ValueError:
             pass
     if not line.startswith(": ", offset):
-        return intro, "", "", list  # malformed embedded evidence is withheld
+        return intro, "", "", list
     offset += 2
     return intro + marker + line[:offset], line[offset:], newline + tail, list
 
@@ -728,8 +727,6 @@ def guard_outgoing_messages(
             outgoing["content"] = (prose or "") + packet_text
             columns = tuple(sorted({*prose_columns, *columns}))
         elif fit_section is not None:
-            # Preserve the producer's prose, and redact the embedded JSON as
-            # structured evidence just like an ordinary model-result tool.
             intro, text, tail, expected = fit_section
             published = _parse_json(text)
             estimates = _expanded(published)
@@ -744,7 +741,7 @@ def guard_outgoing_messages(
                 intro + values + tail, None, columns_for_fit, allowed)
             columns = tuple(sorted({*prose_columns, *fit_columns}))
             if expected is list and not columns and not protocols:
-                workflow_steps = published  # Only admitted values from the published body.
+                workflow_steps = published
                 scope_marker = _WORKFLOW_RESULTS_LINE + ", all read_with "
                 if scope_marker in intro:
                     scope = _parse_json(intro.partition(scope_marker)[2].removesuffix(": "))
@@ -762,8 +759,6 @@ def guard_outgoing_messages(
             columns = tuple(sorted({*columns, *reasoning_columns}))
             protocols = tuple(sorted({*protocols, *reasoning_protocols}))
         if request_ref and not protocols and not columns:
-            # Projection sees only currently admissible content. Withheld content,
-            # protected field context and the source tool classification stay intact.
             from .agent.request_projection import summarize_guarded
             outgoing = summarize_guarded(outgoing, request_ref, tool_id=tool_id, workflow_steps=workflow_steps)
         decision = "withheld_in_part" if protocols else "redacted" if columns else "sent"
@@ -822,7 +817,6 @@ def _withhold_evidence(value: Any, allowed: frozenset[str], withheld: set[str], 
         observations = value["observations"]
         if (protocol == _INITIAL_PLAN_FACTS_PROTOCOL and isinstance(observations, Mapping)
                 and "refit_read_scope" in observations and "workbench_state" not in allowed):
-            # A continued contrast binds metadata to a confirmed operation.
             content_class = "workbench_state"
         if content_class not in allowed:
             withheld.add(protocol)

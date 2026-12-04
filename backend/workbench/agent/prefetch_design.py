@@ -97,8 +97,6 @@ def project_guarded_prefetch(message, *, offered_tools=frozenset()):
                 "requested roles match, draft a plan using a registered family that serves the outcome. "
                 "Use operation IDs for plan steps; tools for reading and arithmetic are separate. "
                 "Clarify missing roles or units before interpreting the estimate.")
-    # A saved Ask packet can be replayed with narrower tools. Publish its address
-    # only when the current wire offers the named readers and the source is visible.
     read = facts.pop("seed_summary_read", None)
     read_tools = {"inspect_result_summary", "inspect_completed_operations", "inspect_operation_artifact"}
     if read and message["name"] == "workbench_data_prefetch" and read_tools <= offered_tools:
@@ -203,8 +201,6 @@ def acknowledge_design_delivery(messages):
             **({"fit_ref": fit_ref} if fit_ref else {}),
         })
     except Exception as exc:
-        # Local persistence failed after the provider accepted this request.
-        # Transport retry logic must never treat that as a transient provider failure.
         raise RuntimeError("Cannot record the accepted request's design advice") from exc
 
 

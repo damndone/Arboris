@@ -37,8 +37,6 @@ def pack(valid):
     flags = np.ascontiguousarray(valid).view(np.uint8)
     packed = np.empty((flags.size + 7) // 8, dtype=np.uint8)
     if lib.arboris_data_pack(flags.ctypes.data, flags.size, packed.ctypes.data, packed.size) != 0:
-        # ABI v1 accepts only 0 and 1. NumPy boolean storage can contain
-        # other nonzero bytes, which packbits also treats as true.
         if flags.max(initial=0) > 1:
             return np.packbits(flags, bitorder="little")
         raise ValueError("invalid registered column validity flags")

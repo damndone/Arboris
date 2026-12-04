@@ -34,7 +34,6 @@ def validate_text(text, selected):
         value = by_id[identity]["value"]
         marker = f"[[c:{identity}]]"
         return f"{value} {marker}" if type(value) in (int, float) else marker
-    # Validate numerical claims against their registered values before export formatting.
     quality = validate_report_quality(VALUE_MARKER.sub(citation, text), fact_ids=frozenset(by_id),
         fact_table=tuple(selected["facts"]), figure_ids=frozenset(f["artifact_id"] for f in selected["figures"]),
         report_standard="journal_full_v1", require_figure_markers=False)

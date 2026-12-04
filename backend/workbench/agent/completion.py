@@ -669,8 +669,6 @@ def _claim_spans(content, *, generic, request_text=None):
         end = match.end()
         quote = next(((left, right) for left, right in quotes if left <= start and end <= right), None)
         if quote:
-            # A quoted status heading leading a requested full analysis still asserts
-            # delivery. Quoted names within prose and answers about a label do not.
             left, right = quote
             heading = (full_request and not content[:left].strip(' \t\n#*') and start == left + 1 and end == right - 1
                        and re.match(r'[ \t]*(?:[—–:：-]|\n)', content[right:]))

@@ -193,8 +193,6 @@ def report_save_tool(project_root, *, session_id: str) -> ToolDefinition:
                 if issue:
                     raise ToolVisibleError(f"REPORT_SAMPLE_SIZE_UNBOUND: {issue}")
             if table_integers:
-                # A small integer in ordinary prose may just enumerate items. A numeric
-                # result cell, like a sample count, needs an observed value or a marker.
                 observed = numeric_grounding.evidence_from_messages(messages)
                 for literal in sorted(table_integers):
                     if not observed.supports_integer(Decimal(literal.replace(",", "").replace("−", "-"))):

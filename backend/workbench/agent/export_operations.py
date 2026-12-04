@@ -146,6 +146,5 @@ def execute_export(root, record):
         outputs = {k: exported[k] for k in ("artifact_id", "filename", "language", "fully_native", "coverage",
                                              "required_packages", "sha256", "bytes")}
         outputs["download_url"] = f"/runs/{run_id}/artifacts/{exported['artifact_id']}"
-    # Persist the metadata before binding the effect, so recovery needs no second export.
     return OperationEffect(outputs=outputs, execution={"export_result": outputs},
                            bindings={"artifact_id": outputs["artifact_id"]}, verification={"passed": True})

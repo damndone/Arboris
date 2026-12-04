@@ -178,7 +178,6 @@ def _tex_number_sites(source: str, values: dict) -> dict:
     breaks = [match.start() for match in re.finditer("\n", source)]
     body = re.search(r"\\begin\{document\}", source)
     start = body.end() if body else 0
-    # Keep offsets while excluding TeX comments and the exporter's literal code blocks.
     masked = re.sub(r"\\begin\{verbatim\}.*?\\end\{verbatim\}|(?<!\\)%[^\n]*",
                     lambda m: " " * len(m[0]), source, flags=re.DOTALL)
     for match in _TEX_CITE.finditer(masked, start):
@@ -221,8 +220,6 @@ def edited_tex_value_changes(source: str, tex_zip: bytes) -> list[dict]:
         current_counts = Counter(context for context, _, _ in current_sites)
         for context, current, line in current_sites:
             candidates = originals.get(context, [])
-            # Repeated passages with indistinguishable bindings are safe only if their
-            # count and original display agree. Never pair by source line or order.
             if not candidates or len(candidates) != current_counts[context] or len(set(candidates)) != 1:
                 continue
             previous = candidates[0]
@@ -241,7 +238,6 @@ def _tex_comparison_note(changes: list[dict]) -> str:
         return ""
     lines = [r"\AtBeginDocument{\noindent\textbf{Edited values and their saved sources}\par"]
     for change in changes:
-        # Only numeric tokens and the validated integer line number enter the TeX.
         lines.append(r"\noindent " + f"Source line {change['line']}: the edited text displays "
                      f"{change['current_display']}. The original displayed {change['original_display']}. "
                      f"The saved value is {change['source_value']}." + r"\par")
@@ -260,7 +256,6 @@ def edited_tex_bundle(source: str, tex_zip: bytes) -> bytes:
         if (wrapped and "report-author.tex" in names) or any(name.casefold() + ".pdf" in names for name in vectors):
             raise ReportSourceError("REPORT_SOURCE_INVALID", "Existing filenames overlap the editable TeX support files.")
         if vectors:
-            # The XeTeX driver reads image dimensions from Gin@base + Gin@ext.
             note += (r"\makeatletter\AddToHook{package/graphicx/after}{"
                      r"\def\Gread@wbsvg{\def\Gin@ext{.svg.pdf}\Gread@pdf}"
                      r"\let\Ginclude@wbsvg\Ginclude@pdf"

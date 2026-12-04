@@ -110,7 +110,6 @@ def deterministic(pairs, key, blocked=None):
         return result
     a = statistics.median(a for a, _ in values)
     b = statistics.median(b for _, b in values)
-    # Compare in bytes. A real observed zero baseline allows only a real zero candidate.
     status = "pass" if b <= LIMIT * a else "regression"
     return {**result, "status": status, "reason": "median_at_or_below_limit" if status == "pass"
             else "median_above_limit", "baseline_median": a, "candidate_median": b}

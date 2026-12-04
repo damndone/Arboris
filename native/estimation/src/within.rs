@@ -91,8 +91,6 @@ pub unsafe extern "C" fn arboris_estimation_two_way_within(
             if !column.iter().all(|x| x.is_finite()) {
                 return Err(INVALID);
             }
-            // A group-specific translation lies in the absorbed space. Removing
-            // it first preserves precision for large levels with small within variation.
             sums[..entities].fill(f64::NAN);
             for (value, &id) in column.iter_mut().zip(entity) {
                 if sums[id].is_nan() {
@@ -102,7 +100,7 @@ pub unsafe extern "C" fn arboris_estimation_two_way_within(
             }
             let before = column.iter().map(|v| v.abs()).fold(0., f64::max);
             if before == 0. {
-                *flag = 2; // Exactly constant within every entity.
+                *flag = 2;
                 *used = 0;
                 continue;
             }
@@ -112,8 +110,6 @@ pub unsafe extern "C" fn arboris_estimation_two_way_within(
                 let b = sweep(column, time, &time_counts, &mut sums)?;
                 let scale = column.iter().map(|v| v.abs()).fold(0., f64::max);
                 if a.max(b) <= RELATIVE_TOLERANCE * scale {
-                    // A relative threshold selects columns for an exact cycle
-                    // check. Only that check decides whether a column is aliased.
                     *flag = u8::from(scale / before <= f64::EPSILON * n as f64);
                     *used = pass;
                     break;
@@ -128,7 +124,6 @@ pub unsafe extern "C" fn arboris_estimation_two_way_within(
     result.err().unwrap_or(0)
 }
 
-// Knuth TwoSum. A zero error certifies the sum of the actual binary64 inputs.
 fn exact_add(a: f64, b: f64) -> Result<f64, i32> {
     let sum = a + b;
     let part_b = sum - a;
@@ -140,7 +135,6 @@ fn exact_add(a: f64, b: f64) -> Result<f64, i32> {
     }
 }
 
-// Join two distinct roots by height. Return the root that became a child.
 fn join(a: usize, b: usize, parent: &mut [usize], height: &mut [u8]) -> usize {
     if height[a] < height[b] {
         parent[a] = b;
@@ -216,7 +210,6 @@ pub unsafe extern "C" fn arboris_estimation_two_way_components(
     0
 }
 
-// offset[v] is the potential of v minus its parent's potential.
 fn locate(mut v: usize, parent: &[usize], offset: &[f64]) -> Result<(usize, f64), i32> {
     let mut delta = 0.;
     while parent[v] != v {
@@ -269,7 +262,6 @@ pub unsafe extern "C" fn arboris_estimation_within_cycles(
             }
             let (a, da) = locate(u, &parent, &offset)?;
             let (b, db) = locate(entities + t, &parent, &offset)?;
-            // In an additive column value = potential(unit) - potential(time).
             let diff = exact_add(*value, -exact_add(da, -db)?)?;
             if a == b {
                 *value = diff;

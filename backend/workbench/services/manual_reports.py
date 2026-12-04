@@ -524,8 +524,6 @@ def _evidence_description(fact: dict) -> str:
     value = format_fact_value(fact)
     if parts[-1] in {"p_value", "p_value_corrected"} and type(fact["value"]) is float and 0 < fact["value"] < .001:
         value = f"{fact['value']:.4g}"
-    # Technical values can themselves be fingerprints. Their exact strings
-    # remain in the machine-readable mapping alongside the complete field path.
     desc = f"{label}: {value} ({source})"
     return re.sub(r"(?i)(?:sha256:|f_)?[a-f0-9]{64}", "registered identifier", " ".join(desc.split()))
 
@@ -552,10 +550,8 @@ def export_manual_report(run_root: Path, report_id: str, format: str, *, editor_
                       "report_id": record["id"], "run_id": record["run_id"],
                       "source_fingerprint": record["source_fingerprint"],
                       "facts": {str(i): fact for i, fact in enumerate(shown, start=1)},
-                      # Preserve the exact source keys that older HTML exports exposed.
                       "source_keys": [f"{f['source']['result_ref']}; {f['id']}" for f in shown]}
     remaining = [f for f in record["figures"] if f"[[fig:{f['artifact_id']}]]" not in body]
-    # A large diagnostic gallery belongs with the supporting material.
     primary = remaining if len(remaining) <= 2 else [f for f in remaining if f["artifact_id"] == "coef_plot"]
     if primary:
         markdown += "\n\n## Figures\n\n" + "\n\n".join(f"[[fig:{f['artifact_id']}]]" for f in primary)
@@ -674,7 +670,6 @@ def _match_edition(run_root: Path, kind: str, report_id: str, fingerprint: str) 
 
 
 def _editor_evidence(run_root: Path, facts: list[dict]) -> list[dict]:
-    # Older saved facts name the registered model through result_ref but have an empty artifact_ids list.
     models = {entry["artifact_id"]: entry for entry in _read_artifacts_index(run_root).get("artifacts", [])
               if entry.get("artifact_type") == "model_result"
               and entry.get("path") == f"model_results/{entry.get('artifact_id')}.json"}

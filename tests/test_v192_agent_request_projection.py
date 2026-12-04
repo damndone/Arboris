@@ -199,8 +199,6 @@ def test_restoring_a_compacted_receipt_requires_original_tool_call_and_current_a
 
     repo, registry, ask = setup(tmp_path, monkeypatch)
     payload = {"rows": [["private-cell"] * 300]}
-    # The WAL contains a receipt with an inconsistent tool name. Replaying it
-    # as a lower-class schema tool would change the data-sharing decision.
     repo.append("chain", "message", {"role": "assistant", "content": "", "tool_calls": [
         {"tool_id": "show_dataset_rows", "tool_call_id": "misspelled", "arguments": {}}]})
     malformed = repo.append("chain", "message", {"role": "tool", "tool_call_id": "misspelled",

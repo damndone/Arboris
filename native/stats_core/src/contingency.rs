@@ -44,7 +44,6 @@ pub unsafe extern "C" fn arboris_chi_square(
     for (r, row) in table.chunks_exact(cols).enumerate() {
         for (c, &n) in row.iter().enumerate() {
             let marginal_product = u128::from(row_sums[r]) * u128::from(col_sums[c]);
-            // Take the exact difference before converting nearly equal large counts to float.
             let diff = (u128::from(n) * total).abs_diff(marginal_product);
             let deviation = if corrected {
                 (2 * diff).saturating_sub(total) as f64 / 2.

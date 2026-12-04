@@ -53,8 +53,6 @@ def test_manual_discrete_change_and_agent_completion(fixture, question, labels, 
     assert result["status"] == ("requirements_met" if expected else "partial"), result
     assert ("question:requested_probability_change" in result["missing"]) == (not expected)
     if expected:
-        # A changed file plus a refreshed registry digest still lacks the
-        # original execution's content commitment.
         owner = root / "runs" / run
         index_path = owner / "artifacts_index.json"
         index = json.loads(index_path.read_text())
@@ -92,7 +90,7 @@ def test_chain_proposal_uses_existing_confirmation_and_publishes_the_contrast(fi
         "prepare_only": True})
     assert result.ok and result.output.get("proposal_ref"), result
     reference = result.output["proposal_ref"]
-    fixture.orchestrator.read_only_runner = None  # Exercise the existing interactive confirmation path.
+    fixture.orchestrator.read_only_runner = None
     pending = _execute_tool(fixture, "run_operation", {"proposal_ref": reference})
     assert pending.ok and pending.output.get("requires_confirmation"), pending
     proposal = fixture.orchestrator.proposal_store.latest_revision(pending.output["proposal"]["proposal_id"])
