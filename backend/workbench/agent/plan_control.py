@@ -155,6 +155,11 @@ class PlanControl:
                 from .task_requirements import human_revision
                 plan = replace(plan, task_requirements=human_revision(self.repository, self.session_id, question,
                     plan_id=plan.plan_id, version=plan.version, changes=changes))
+            from .task_requirements import edits_targets, human_target_revision
+            if edits_targets(previous.completion, changes):
+                plan = replace(plan, task_requirements=human_target_revision(
+                    self.repository, self.session_id, plan.task_requirements, completion=changes["completion"],
+                    plan_id=plan.plan_id, version=plan.version, changes=changes))
             def execution_scope(items):
                 return [(step.step_id, step.operation_ids, step.depends_on, step.expected_outputs, step.proposal_ref)
                         for step in items]

@@ -207,7 +207,7 @@ class _Products:
     def diagnostic(self, ref, artifact):
         return self.native_diagnostics.get((ref['run_id'], ref['artifact_id']), artifact.payload if artifact else None)
 
-    def ancestors(self, ref):
+    def ancestors(self, ref, *, matching_source=None):
         seen, pending, found = set(), [ref], []
         while pending and len(seen) < 256:
             current = pending.pop()
@@ -224,7 +224,9 @@ class _Products:
                         or any(not isinstance(pin, dict) or not isinstance(pin.get('sha256'), str)
                             or (owned := self.load(pin)) is None or owned.sha256 != pin['sha256'] for pin in pins)):
                     continue
-            found.append(value)
+            if (matching_source is None or (current['run_id'] == matching_source['run_id']
+                    and current['artifact_id'] == matching_source['artifact_id'] and value.sha256 == matching_source['sha256'])):
+                found.append(value)
             pending.extend({'run_id': current['run_id'], 'artifact_id': item} for item in value.inputs)
             if value.artifact_type == 'report_collection' and value.payload:
                 collection = value.payload
@@ -369,7 +371,8 @@ def source_receipt(project_root, ref):
     return {'run_id': ref['run_id'], 'artifact_id': ref['artifact_id'], 'sha256': value.sha256}
 
 
-def evaluate(project_root, contract, evidence, *, suggest=False, options=False, _products=None, _selected_primaries=None):
+def evaluate(project_root, contract, evidence, *, suggest=False, options=False, _products=None, _selected_primaries=None,
+             target_source=None):
     """Recheck actual products on every final answer, including after restart.
 
     Missing or unsupported evidence stays partial. There is no model-call path,
@@ -397,9 +400,15 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
     def bound(ref):
         return source is not None and any(a.sha256 == source.sha256 for a in products.ancestors(ref))
 
+    def target_bound(ref):
+        if target_source is None:
+            return bound(ref)
+        return (source is not None and contract['source'] == target_source
+                and bool(products.ancestors(ref, matching_source=target_source)))
+
     targets = contract_targets(contract)
     unbound = [target for target in targets
-               if not any(bound(ref) and matches_target(target, products.load(ref), contract['source']['sha256'])
+               if not any(target_bound(ref) and matches_target(target, products.load(ref), contract['source']['sha256'])
                           for ref in evidence.get('results', []))]
     if unbound:
         missing.append('target:computed_estimand_not_bound')
@@ -704,6 +713,9 @@ def _missing_label(code, language):
         'target:requested_estimand_unbound': (
             'The causal quantity you asked for has not been estimated; a regression coefficient does not stand in for it.',
             '你要求的因果目标量还没有估计出来，普通回归系数不能代替它。'),
+        'target:requested_source_unbound': (
+            'The current source does not match the dataset you selected for these causal targets.',
+            '当前数据来源与您为这些因果目标指定的数据集不一致。'),
         'target:computed_estimand_not_bound': (
             'No result estimates the causal quantity you asked for with its variables.',
             '还没有结果估计出你要求的因果目标量。'),
@@ -794,6 +806,10 @@ def _missing_label(code, language):
         'survival:diagnostics:delayed_entry_not_validated': (
             'The Cox PH test with delayed entry has not been validated.',
             '延迟入组情形的 Cox 比例风险检验尚未验证。')}
+    if code.startswith('plan:step:'):
+        step_id = code.removeprefix('plan:step:')
+        return (f'尚未核验计划步骤 {step_id}。' if language == 'zh' else
+                f'Approved plan step {step_id} still needs verification.')
     if code in special:
         return special[code][1 if language == 'zh' else 0]
 
@@ -929,7 +945,12 @@ def partial_notice(result, language):
     if result['missing'] == ['question:requested_probability_change'] and result.get('user_probability_definition'):
         from .completion_dictionary import local_answer
         return local_answer(result, language)
-    missing = list(dict.fromkeys(_missing_label(item, language) for item in result['missing']))
+    definition_gaps = {
+        'plan:step:' + step['step_id']: step['title']
+        for step in (result.get('criteria_verification') or {}).get('missing_plan_steps', [])
+        if step['reason'] == 'approved_output_definition_missing'
+    }
+    missing = list(dict.fromkeys(definition_gaps.get(item) or _missing_label(item, language) for item in result['missing']))
     lines = ['**部分完成，还缺：**' if zh else '**Partially complete, still missing:**']
     lines += ['- ' + item for item in missing[:8]]
     if len(missing) > 8:
@@ -938,6 +959,11 @@ def partial_notice(result, language):
             if any(str(item).split(':')[-1] == key for item in result.get('bound_by_workbench') or ())]
     if have:
         lines += ['', ('已有：' + '、'.join(have) + '。') if zh else ('Already in place: ' + ', '.join(have) + '.')]
+    if definition_gaps:
+        lines += ['', ('请确认上述产物的计算规格（如比较哪些列和组）。确认后可核对已有结果。' if zh else
+                       'Confirm the calculation for the listed output, including the columns or groups to compare. '
+                       'Workbench can then check the existing result.')]
+        return '\n'.join(lines)
     steps = [(zh and text[2]) or text[1] for text in _NEXT_STEPS
              if any(text[0] in code for code in result['missing'])][:2]
     steps = steps or ['补齐上面这些。' if zh else 'Fill the gaps above.']

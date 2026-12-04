@@ -685,7 +685,7 @@ class OrchestrationTools:
                         named = contract_targets(completion)
                         requested = enforce({'scope': completion.get('scope', 'analysis'),
                             **({'targets': named} if len(named) > 1 else {'target': named[0]} if named else {}),
-                            'status': 'requirements_met', 'missing': []}, requirements)
+                            'status': 'requirements_met', 'missing': []}, requirements, source=completion['source'])
                         if requested['missing']:
                             raise plan_module.PlanError('Completion contract conflicts with the user request: '
                                 + ', '.join(requested['missing']) + '. Keep the server-bound task requirements; only a human plan revision can narrow them.')
