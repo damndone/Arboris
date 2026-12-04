@@ -272,6 +272,8 @@ def _numeric_columns(frame: pd.DataFrame, selected: tuple[str, ...]) -> list[str
 
 
 def _apply_filters(frame: pd.DataFrame, filters: tuple[FilterSpec, ...]) -> pd.DataFrame:
+    if not filters:
+        return frame
     mask = pd.Series(True, index=frame.index)
     for item in filters:
         column = _require_column(frame, item.column)
@@ -331,17 +333,17 @@ def _safe_number(value: Any) -> int | float | None:
 
 def _summary_variables(frame: pd.DataFrame, selected: tuple[str, ...]) -> dict[str, dict[str, Any]]:
     columns = _numeric_columns(frame, selected)
-    summaries: dict[str, dict[str, Any]] = {}
-    for column in columns:
-        series = frame[column].dropna()
-        summaries[column] = {
-            "obs": int(series.size),
-            "mean": _safe_number(series.mean()),
-            "std_dev": _safe_number(series.std(ddof=1)),
-            "min": _safe_number(series.min()),
-            "max": _safe_number(series.max()),
-        }
-    return summaries
+    return {column: _summary_of_complete(frame[column].dropna()) for column in columns}
+
+
+def _summary_of_complete(series: pd.Series) -> dict[str, Any]:
+    return {
+        "obs": int(series.size),
+        "mean": _safe_number(series.mean()),
+        "std_dev": _safe_number(series.std(ddof=1)),
+        "min": _safe_number(series.min()),
+        "max": _safe_number(series.max()),
+    }
 
 
 def _quantile_method(options: Mapping[str, Any]) -> str:
@@ -398,8 +400,9 @@ def _detail_variables(
     percentiles = (1, 5, 10, 25, 50, 75, 90, 95, 99)
     quantile_method = _quantile_method(options or {})
     details: dict[str, dict[str, Any]] = {}
-    for column, summary in _summary_variables(frame, tuple(columns)).items():
+    for column in columns:
         complete = frame[column].dropna()
+        summary = _summary_of_complete(complete)
         series = complete.astype(float)
         version = (options or {}).get("percentile_engine_version", "v1")
         if version == "v2":

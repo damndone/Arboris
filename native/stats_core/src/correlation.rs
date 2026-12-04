@@ -49,6 +49,27 @@ impl Counts {
     }
 }
 
+fn prepare_y_ranks(y: &[f64]) -> (Vec<(usize, i64)>, Ties, Counts) {
+    let n = y.len();
+    let mut yranks = vec![(0usize, 0i64); n];
+    let mut yt = Ties::default();
+    let yorder = order(y);
+    let mut groups = 0;
+    let mut lo = 0;
+    while lo < n {
+        let hi = end_tie(y, &yorder, lo);
+        groups += 1;
+        yt.add(hi - lo);
+        let centered = (lo + hi) as i64 - n as i64;
+        for &row in &yorder[lo..hi] {
+            yranks[row] = (groups, centered);
+        }
+        lo = hi;
+    }
+    drop(yorder);
+    (yranks, yt, Counts(vec![0; groups + 1]))
+}
+
 fn exact_p(n: usize, tail: usize) -> f64 {
     if n > 33 {
         let mut p = if tail == 0 { 2. } else { 2. * n as f64 };
@@ -97,27 +118,12 @@ pub unsafe extern "C" fn arboris_rank_correlations(
     if x.iter().chain(y).any(|v| !v.is_finite()) {
         return 1;
     }
-    let mut yranks = vec![(0usize, 0i64); n];
-    let mut yt = Ties::default();
-    let yorder = order(y);
-    let mut lo = 0;
-    while lo < n {
-        let hi = end_tie(y, &yorder, lo);
-        yt.add(hi - lo);
-        let centered = (lo + hi) as i64 - n as i64;
-        for &row in &yorder[lo..hi] {
-            yranks[row] = (lo + 1, centered);
-        }
-        lo = hi;
-    }
-    drop(yorder);
-
+    let (yranks, yt, mut counts) = prepare_y_ranks(y);
     let xorder = order(x);
     let mut xt = Ties::default();
-    let mut counts = Counts(vec![0; n + 1]);
     let (mut xx, mut yy, mut xy) = (0_i64, 0_i64, 0_i64);
     let mut score = 0_i64;
-    lo = 0;
+    let mut lo = 0;
     while lo < n {
         let hi = end_tie(x, &xorder, lo);
         xt.add(hi - lo);
@@ -157,4 +163,19 @@ pub unsafe extern "C" fn arboris_rank_correlations(
         kind,
     ]);
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::prepare_y_ranks;
+
+    #[test]
+    fn counts_use_one_slot_per_y_group_plus_the_prefix_sentinel() {
+        let (ranks, _, counts) = prepare_y_ranks(&[4., -0., 4., 0., -2., 4., 0.]);
+        assert_eq!(counts.0.len(), 4);
+        assert_eq!(
+            ranks,
+            [(3, 4), (2, -2), (3, 4), (2, -2), (1, -6), (3, 4), (2, -2)]
+        );
+    }
 }
