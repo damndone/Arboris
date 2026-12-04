@@ -3,11 +3,48 @@
 from __future__ import annotations
 from pathlib import Path
 import base64
+import textwrap
 from typing import Any, Mapping
 from ...artifacts import read_json, register_artifact, write_json
 from ...exports import export_pdf, export_xlsx
 from ...reporting import render_html_report
 from ..workflow import WorkflowDraft, WorkflowExecutionError, WorkflowStepResult
+
+
+def _required_result_refs(root, draft, previous, required):
+    from ..completion import _Products
+
+    products = _Products(root)
+
+    refs = {}
+    target_run = draft.target["run_id"]
+    operations = {member.step_id: member.operation_id for member in draft.steps}
+    for step_id in required:
+        result = previous.get(step_id)
+        if result is None:
+            raise WorkflowExecutionError(f"Required report step {step_id} has no completed receipt.")
+        for branch in result.payload.get("branches", []):
+            run_id = branch["run_id"]
+            model_ids = [branch["model_id"]] if branch.get("model_id") else []
+            if not model_ids and branch.get("branch_spec", {}).get("by_group"):
+                collection_id = "by_group_collection"
+                collection = products.load({"run_id": run_id, "artifact_id": collection_id})
+                if (f"{run_id}:{collection_id}" not in result.artifact_ids or not collection
+                        or (collection.payload or {}).get("combinator") != "by_group"):
+                    raise WorkflowExecutionError(f"Required grouped model {step_id} has no verified collection.")
+                model_ids = collection.inputs
+            for artifact_id in model_ids:
+                if artifact_id not in branch["artifact_ids"] or f"{run_id}:{artifact_id}" not in result.artifact_ids:
+                    raise WorkflowExecutionError(f"Required model {step_id} differs from its artifact receipt.")
+                refs[(run_id, artifact_id)] = {"run_id": run_id, "artifact_id": artifact_id, "role": "model",
+                                               "step_id": step_id, "branch_id": branch["branch_id"]}
+        if operations.get(step_id) == "statistical.explore":
+            if not result.artifact_ids:
+                raise WorkflowExecutionError(f"Required exploration {step_id} has no result receipt.")
+            artifact_id = result.artifact_ids[0]
+            refs[(target_run, artifact_id)] = {"run_id": target_run, "artifact_id": artifact_id, "role": "descriptive",
+                                                "step_id": step_id, "fingerprint": result.result_fingerprint}
+    return list(refs.values())
 
 
 def _execute_workflow_report(
@@ -62,6 +99,8 @@ def _execute_workflow_report(
     selected = None
     regression_table = None
     refs = list(step.spec.get("result_refs", [])) if step else []
+    if step and not refs:
+        refs = _required_result_refs(root, draft, previous, step.spec.get("required_steps", ()))
     active_dependencies = {}
     for prior_step in draft.steps:
         if (step is None or prior_step.operation_id != "postestimation.discrete_change"
@@ -79,7 +118,7 @@ def _execute_workflow_report(
     if refs:
         from ..report_sources import collect_report_sources
         from ...report_view_model import build_regression_table, regression_table_export_rows
-        selected = collect_report_sources(root, draft.target, refs, active_dependencies=active_dependencies)
+        selected = collect_report_sources(root, draft.target, refs, active_dependencies=active_dependencies, structured_explorations=True)
         collection['result_sources'] = selected['references']
         regression_table = build_regression_table(selected['models'])
     curve = None
@@ -132,32 +171,64 @@ def _execute_workflow_report(
     view_model = {
         "title": "Statistical workflow report",
         "facts": [
-            f"Workflow steps completed: {len(steps)}.",
+            f"Steps completed in this workflow, including report generation: {len(steps)}.",
             f"Workflow id: {draft.workflow_id}",
             f"Source rows: {source_rows}",
         ],
         "claims": [],
         "warnings": [],
         "descriptive_stats": [],
-        "exploration": collection,
         "research_specifications": sections,
         **({"specification_curve": curve_view} if curve_view else {}),
         **({"research_review": review, "research_review_rows": review_table} if review else {}),
     }
     if selected:
+        if len(selected['references']) > 24:
+            view_model['facts'].append('The completion checker verifies collections with at most 24 result sources.')
         view_model['regression_table'] = regression_table
         view_model['observed_probability_changes'] = selected['observed_probability_changes']
-        view_model['facts'].extend([
-            'Selected existing results are source-verified; identification, inference validity and report completeness are not certified by provenance.',
-            'Coefficients retain the native model scale; Cox coefficients are log hazard coefficients, not hazard ratios.',
-            'AR global certification concerns the confidence-set inversion; instrument validity and sampling coverage remain assumptions.',
-            f"Omitted diagnostic scalar fields: {selected['omitted_diagnostic_fields']}. Refer to the pinned artifacts for complete details.",
-            *(f"{row['run_id']}:{row['artifact_id']} / {row['field']}: {row['value']}" for row in selected['diagnostic_rows'])])
+        facts = view_model['facts']
+        result_count = len({(ref['run_id'], ref['artifact_id']) for ref in selected['references']})
+        facts.append(f'Verified result artifacts cited: {result_count}.')
+        facts.append('Selected existing results are source-verified; identification, inference validity and report completeness are not certified by provenance.')
+        if selected['models']:
+            facts.append('Coefficients retain the native model scale.')
+        if any(model.get('hazard_ratios') for _, model in selected['models']):
+            facts.append('Cox coefficients are on the log hazard scale.')
+        if selected['has_ar_certification']:
+            facts.append('AR global certification concerns the confidence-set inversion; instrument validity and sampling coverage remain assumptions.')
+        if selected['omitted_diagnostic_fields']:
+            facts.append(f"Omitted diagnostic scalar fields: {selected['omitted_diagnostic_fields']}. Refer to the pinned artifacts for complete details.")
+        for row in selected['diagnostic_rows']:
+            owner = row.get('step_id') or f"{row['run_id']}:{row['artifact_id']}"
+            facts.append(f"{owner} / {row['field']}: {row['value']}")
+    pdf_view = view_model
+    exploration_sheets = {}
+    if selected and selected['exploration_tables']:
+        tables = selected['exploration_tables']
+        view_model['exploration'] = {'tables': tables}
+        pdf_rows = []
+        index = []
+        for number, table in enumerate(tables, 1):
+            sheet = f"Exploration {number}"
+            source = table['source']
+            index.append({'Worksheet': sheet, 'Title': table['title'], **source, 'Notes': ' '.join(table['notes'])})
+            pdf_rows.append(f"{table['title']} ({source.get('step_id') or source['artifact_id']})")
+            pdf_rows.extend(table['notes'])
+            columns = table['columns']
+            exploration_sheets[sheet] = []
+            for row in table['rows']:
+                pdf_rows.extend(textwrap.wrap(' | '.join(f"{key}: {value if value is not None else 'Unavailable'}"
+                                                        for key, value in zip(columns, row)), width=75))
+                exploration_sheets[sheet].append({_sheet_text(key): _sheet_text(value) for key, value in zip(columns, row)})
+        exploration_sheets['Exploration sources'] = index
+        pdf_view = {**view_model, 'descriptive_stats': pdf_rows}
     render_html_report(view_model, run_root, filename=f"{draft.workflow_id}.html", artifact_id=html_id, inputs=[collection_id])
-    export_pdf(view_model, run_root, filename=f"{draft.workflow_id}.pdf", artifact_id=pdf_id, inputs=[collection_id])
+    export_pdf(pdf_view, run_root, filename=f"{draft.workflow_id}.pdf", artifact_id=pdf_id, inputs=[collection_id])
     export_xlsx(
         {
             **sections,
+            **exploration_sheets,
             **({'regression_table': regression_table_export_rows(regression_table),
                 'diagnostics': selected['diagnostic_rows'], 'result_sources': selected['references']} if selected else {}),
             **({"specification_curve": curve_view["rows"]} if curve_view else {}),
@@ -181,3 +252,7 @@ def _execute_workflow_report(
         row_counts={"steps": len(steps)},
         payload={"collection_id": collection_id},
     )
+
+
+def _sheet_text(value):
+    return "'" + value if isinstance(value, str) and value.startswith("=") else value

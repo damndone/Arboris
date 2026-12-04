@@ -1,9 +1,12 @@
 """Verify and render explicitly selected existing report evidence, without refitting."""
 from __future__ import annotations
 
+from collections import Counter
+
 from .completion import _Products
 from .completion_outcome import CHECKS_ARTIFACT_TYPE
 from .completion_targets import computed_result
+from .report_exploration_tables import exploration_table
 from .workflow import WorkflowExecutionError
 
 MAX_EVIDENCE_ROWS = 128
@@ -82,15 +85,34 @@ def _selected_probability_change(products, ref, artifact, source, models, active
             "source_run_id": ref["run_id"], "source_artifact_id": ref["artifact_id"]}
 
 
-def collect_report_sources(root, target, refs, *, active_dependencies=None):
+def report_refs_from_receipts(receipts):
+    refs = []
+    for receipt in receipts:
+        for artifact in receipt['artifacts']:
+            kind = artifact['artifact_type']
+            if kind not in {'model_result', 'statistical_exploration'}:
+                raise WorkflowExecutionError('The approved receipt has an unsupported report product.')
+            ref = {**artifact, 'role': 'model' if kind == 'model_result' else 'descriptive',
+                   'step_id': receipt['step_id'], 'operation_record_id': receipt['operation_record_id']}
+            if kind == 'model_result' and len(receipt['artifacts']) > 1:
+                ref['branch_id'] = f"{artifact['run_id']}:{artifact['artifact_id']}"
+            refs.append(ref)
+    return refs
+
+
+def collect_report_sources(root, target, refs, *, active_dependencies=None, structured_explorations=False):
     active_dependencies = active_dependencies or {}
     products = _Products(root)
     source = products.load(target)
     if source is None or source.artifact_type not in {'raw_data', 'processed_data', 'derived_data'}:
         raise WorkflowExecutionError('Report source is unavailable or changed.')
     result = {'references': [], 'models': [], 'diagnostic_rows': [], 'omitted_diagnostic_fields': 0}
+    result['exploration_tables'] = []
+    result['has_ar_certification'] = False
     evidence = []
     selected_models = {}
+    public_labels = None
+    header_keys = []
     changes = []
 
     def scalars(value, path='', depth=0):
@@ -111,19 +133,49 @@ def collect_report_sources(root, target, refs, *, active_dependencies=None):
         artifact = products.load(ref)
         if artifact is None or not any(a.sha256 == source.sha256 for a in products.ancestors(ref)):
             raise WorkflowExecutionError('A selected report result is unavailable, changed, or bound to another source.')
+        if 'operation_record_id' in ref and (ref['sha256'] != artifact.sha256 or ref['artifact_type'] != artifact.artifact_type):
+            raise WorkflowExecutionError('The report product differs from its approved receipt.')
         dependency = active_dependencies.get((ref["run_id"], ref["artifact_id"]))
         if dependency and (artifact.sha256 != dependency[3] or artifact.artifact_type != "post_estimation"
                            or (artifact.payload or {}).get("result", {}).get("operation") != "discrete_change"):
             raise WorkflowExecutionError("The selected comparison artifact differs from its receipt.")
         identity = {key: ref[key] for key in ['run_id', 'artifact_id', 'role']}
+        identity.update({key: ref[key] for key in ('step_id', 'operation_record_id') if key in ref})
         result['references'].append({**identity, 'sha256': artifact.sha256})
-        if ref['role'] in {'primary', 'sensitivity'}:
+        if ref['role'] in {'primary', 'sensitivity', 'model'}:
             model = products.model(ref, artifact)
             if model is None:
-                raise WorkflowExecutionError('A primary/sensitivity report reference is not a verified fitted model.')
+                raise WorkflowExecutionError('A report model reference is not a verified fitted model.')
             selected_models[(ref['run_id'], ref['artifact_id'])] = model
+            if public_labels is None:
+                from ..engine.capabilities import build_capabilities
+
+                public_labels = {item['key']: item['label'] for item in build_capabilities()['model_types']}
+            family = model.get('model_type') or 'Fitted model'
+            label = public_labels.get(family, family.replace('_', ' '))
+            if ref['role'] != 'model':
+                label = f"{ref['role'].capitalize()} — {label}"
+            group = model['by_group'] if isinstance(model.get('by_group'), dict) else {}
+            header_keys.append((label, group.get('column'), group.get('key')))
             result['models'].append((f"{ref['run_id']}:{ref['artifact_id']}", {
-                **model, 'model_label': f"{ref['role']} — {model['model_type']} ({ref['run_id']})"}))
+                **model, 'model_label': label}))
+        elif ref['role'] == 'descriptive':
+            if (artifact.artifact_type != 'statistical_exploration' or not computed_result(products, ref, artifact)
+                    or ('operation_record_id' not in ref and artifact.payload.get('fingerprint') != ref['fingerprint'])):
+                raise WorkflowExecutionError('A required exploration is not a verified statistical result.')
+            values = artifact.payload['result']
+            if structured_explorations and (table := exploration_table(values, result['references'][-1])):
+                result['exploration_tables'].append(table)
+                continue
+            if values.get('operation') == 'tabulate':
+                fields = ((f"{row['variable']} = {row['value']} / {key}", row[key])
+                          for row in values.get('rows', []) for key in ('count', 'percent') if key in row)
+            elif 'group_by' in values and 'groups' in values:
+                fields = ((f"{values['group_by']} = {group['value']} / {name}", value)
+                          for group in values['groups'] for name, value in scalars(group.get('variables', {})))
+            else:
+                fields = scalars(values)
+            evidence.append([{**identity, 'field': field, 'value': value} for field, value in fields])
         else:
             # A computed result the delivery gate binds (a descriptive exploration, a named test) must be
             # reportable, or the gate's own compose_report can never run (binary_logit.open.r1, b25d3a1b).
@@ -133,12 +185,23 @@ def collect_report_sources(root, target, refs, *, active_dependencies=None):
                 raise WorkflowExecutionError('A diagnostic report reference is not registered diagnostic evidence.')
             payload = artifact.payload or {}
             values = payload.get('diagnostics', payload.get('result', payload))
+            if structured_explorations and artifact.artifact_type == 'statistical_exploration' and (table := exploration_table(values, result['references'][-1])):
+                result['exploration_tables'].append(table)
+                continue
+            if isinstance(values, dict) and isinstance(values.get('anderson_rubin_95'), dict):
+                result['has_ar_certification'] |= 'global_certification' in values['anderson_rubin_95']
             if (artifact.artifact_type == "post_estimation" and isinstance(payload.get("result"), dict)
                     and payload["result"].get("operation") == "discrete_change"):
                 changes.append((ref, artifact, dependency))
                 values = _probability_change_scalars(payload["result"])
             evidence.append([{**identity, 'field': field, 'value': value if not isinstance(value, str) else value[:2000]}
                              for field, value in scalars(values)])
+    totals = Counter(header_keys)
+    ordinals = Counter()
+    for key, (_, model) in zip(header_keys, result['models']):
+        if totals[key] > 1:
+            ordinals[key] += 1
+            model['model_label'] += f" — specification {ordinals[key]}"
     result['observed_probability_changes'] = []
     for ref, artifact, dependency in changes:
         change = _selected_probability_change(products, ref, artifact, source, selected_models, dependency)
