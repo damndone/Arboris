@@ -761,25 +761,26 @@ def _is_agent_input_fault(exc: BaseException) -> bool:
     reaches the provider.
     """
 
+    # PlanValidationError rejects the Agent's own Analysis Loop intent with a code
+    # and a message; shown as its class name only, the Agent retried blind twice
+    # (free-route round, panel_fe.specific).
+    return isinstance(exc, _agent_input_fault_types())
+
+
+def _agent_input_fault_types() -> tuple[type[BaseException], ...]:
     from .context_tools import OperationContractUnavailableError
     from ..contracts.common.errors import OperationValidationError
     from ..analysis_loop.plan import PlanValidationError
     from ..analysis_loop.resolver import AnalysisLoopSourceResolutionError
     from .operation_definitions import UnknownOperationError
 
-    # PlanValidationError rejects the Agent's own Analysis Loop intent with a code
-    # and a message; shown as its class name only, the Agent retried blind twice
-    # (free-route round, panel_fe.specific).
-    return isinstance(
-        exc,
-        (
-            OperationValidationError,
-            OperationContractUnavailableError,
-            AnalysisLoopSourceResolutionError,
-            PlanValidationError,
-            UnknownOperationError,
-        ),
-    )
+    return (OperationValidationError, OperationContractUnavailableError, AnalysisLoopSourceResolutionError,
+            PlanValidationError, UnknownOperationError)
+
+
+def agent_input_fault_names() -> frozenset[str]:
+    """Error names of refusals raised while the Agent's own request was validated, before anything ran."""
+    return frozenset(kind.__name__ for kind in _agent_input_fault_types())
 
 
 def _with_help(message: str) -> str:

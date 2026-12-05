@@ -6,7 +6,7 @@ import hashlib
 import json
 
 from .recovery import record_failure
-from .tools import ToolRegistry, ToolResult
+from .tools import ToolRegistry, ToolResult, agent_input_fault_names
 from .turn_journal import invocation_id
 from .tool_activity import describe_tool_call
 
@@ -68,6 +68,12 @@ async def _invoke(core, call, tool_context):
         return ToolResult(tool_call_id=call_id,tool_id=str(call.get('tool_id','')),ok=False,error='tool_runtime_error')
 
 
+def ran_nothing(core, result):
+    """A refused read, or a request refused while it was validated: the failure changed nothing and produced no result."""
+    read_only = isinstance(core.tool_runtime, ToolRegistry) and core.tool_runtime.is_read_only(result.tool_id)
+    return not result.ok and (read_only or result.error in agent_input_fault_names())
+
+
 def _publish(core, call, result, recovered=None):
     repeated = False
     if result.ok and isinstance(core.tool_runtime, ToolRegistry) and core.tool_runtime.is_read_only(result.tool_id):
@@ -89,7 +95,8 @@ def _publish(core, call, result, recovered=None):
         payload = core._annotate_step_budget(payload)
     recovery = payload.get('bounded_recovery') if recovered is not None else None
     if recovery is None:
-        recovery = record_failure(core.repository,core.session_id,core._active_command_id,core._steps_used,call,payload)
+        recovery = record_failure(core.repository,core.session_id,core._active_command_id,core._steps_used,call,payload,
+            ran_nothing=ran_nothing(core,result))
     if recovery is not None:
         if recovered is None:
             payload = {**payload,'bounded_recovery':recovery}

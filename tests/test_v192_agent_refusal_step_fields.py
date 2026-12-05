@@ -51,16 +51,17 @@ def test_rejected_step_fields_offer_one_callable_lookup_within_recovery(panel_se
                     {"name": "run_operation", "arguments": json.dumps(args)}}]}]
 
     def wire(exhausted, offered=reader):
-        recovery = {"attempts": 2 if exhausted else 1, "limit": 2, "exhausted": exhausted}
-        receipt = {**result.to_payload(), "bounded_recovery": recovery}
+        recovery = None if exhausted is None else {"attempts": 2 if exhausted else 1, "limit": 2, "exhausted": exhausted}
+        receipt = {**result.to_payload(), **({} if recovery is None else {"bounded_recovery": recovery})}
         with egress_project(provider.project_root):
             packet = _chat_request_payload([*messages, {"role": "tool", "tool_call_id": "a",
                 "content": json.dumps(receipt)}], REMOTE, [{"type": "function", "function": {"name": offered}}])
         sent = json.loads(packet["messages"][-1]["content"])
-        assert sent["bounded_recovery"] == recovery
+        assert sent.get("bounded_recovery") == recovery
         return sent["error_details"][0]
 
     detail = wire(False)
+    assert wire(None) == detail
     assert len(json.dumps(detail)) <= MAX_VALIDATION_DETAIL_CHARS
     if operation == "statistical.explore":
         fields = detail["step_field_help"]

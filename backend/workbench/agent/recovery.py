@@ -118,16 +118,23 @@ async def continue_completion_recovery(core, payload, entry, *, request_id, cont
     return await core._run_turn(None, append_user=False, tool_context=tool_context)
 
 
-def record_failure(repository, session_id, command_id, provider_step, call, payload):
+def record_failure(repository, session_id, command_id, provider_step, call, payload, *, ran_nothing=False):
+    """Count one failed attempt of a logical step and say whether its two attempts are spent.
+
+    Only attempts that ran something spend the budget: an executed operation that failed, a project denial, or a
+    target decision. A refusal that ran nothing (malformed arguments, a refused read, an operation refused while its
+    request was validated) produces no result to tune against, so it is answered with its reason and costs nothing,
+    as Codex and Claude Code answer a failed tool call.
+    """
     output = payload.get('output')
     output = output if isinstance(output, Mapping) else {}
+    if ran_nothing and output.get('denied') is not True and output.get('status') != 'needs_target_decision':
+        return None
     operation = output.get('operation')
     operation = operation if isinstance(operation, Mapping) else {}
     failed = (payload.get('ok') is False or operation.get('status') == 'failed'
               or output.get('status') in {'failed', 'needs_target_decision'}
               or output.get('executed') is False and (output.get('error') or output.get('denied')))
-    # Malformed arguments ran nothing: they are answered with the schema error, as in Codex,
-    # and do not spend the step's two analysis attempts (a live turn stopped after one).
     if not failed or payload.get('error') in {'agent_aborted', 'agent_timeout', 'tool_runtime_error', 'analysis_recovery_limit',
                                               'invalid_tool_arguments'}:
         return None

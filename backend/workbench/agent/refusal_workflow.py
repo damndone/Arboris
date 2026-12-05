@@ -86,8 +86,8 @@ def project_contract_retry(messages):
         feedback = json.loads(reply["content"])
         detail = feedback["error_details"][0]
         recovery = feedback.get("bounded_recovery")
-        if (feedback["error"] == "OperationValidationError" and isinstance(recovery, dict)
-                and recovery.get("exhausted") is False):
+        if feedback["error"] == "OperationValidationError" and not (isinstance(recovery, dict)
+                                                                    and recovery.get("exhausted") is not False):
             hint = workflow_step_hint(detail.get("rejected_step_operation_id"))
         elif feedback["error"] == "invalid_tool_arguments" and not recovery:
             hint = detail.get("retry_hint")

@@ -57,7 +57,7 @@ def test_output_truncation_publishes_checked_gaps_without_certifying_the_draft(t
 # Error excerpts from dev8 survival.open.r1 / iv_weak.goal.r1, 2026-10-29.
 # Replay the actual failure receipts, not a reference answer or a new fit.
 @pytest.mark.parametrize('family,failure,nested', [
-    ('survival', 'model.genesis survival_cox model_options requires: event_column', False),
+    ('survival', 'model.genesis survival_cox model_options requires: event_column', True),
     ('survival', 'P7 pack survival.rmst failed closed: SURVIVAL_TAU_REQUIRED: tau must be explicitly declared', True),
     ('iv', 'model iv_2sls_1 in run 20261029_043422_951006_b84b0b73 has no inference kernel; '
      'it was fitted before kernels were recorded, so rerun it to use post-estimation', True),

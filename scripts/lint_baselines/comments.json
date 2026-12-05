@@ -106,7 +106,7 @@
  "backend/workbench/agent/recipes/arma_garch.py": 15,
  "backend/workbench/agent/recipes/arma_garch_vocabulary.py": 20,
  "backend/workbench/agent/recipes/registry.py": 1,
- "backend/workbench/agent/recovery.py": 11,
+ "backend/workbench/agent/recovery.py": 9,
  "backend/workbench/agent/report_sources.py": 3,
  "backend/workbench/agent/report_tools.py": 2,
  "backend/workbench/agent/research_review.py": 24,
