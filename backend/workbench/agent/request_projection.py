@@ -25,6 +25,10 @@ In compact tool signatures, ? marks optional fields and untyped fields are strin
 """
 
 
+STEP_FIELDS_HEADING = ("Workflow step fields (the spec of each step; inspect_operation_contract adds constraints and "
+                       "allowed values):\n")
+
+
 @lru_cache(maxsize=1)
 def _catalog():
     from .protocol import CHAIN_AGENT_PROTOCOL, step_vocabulary_lines
@@ -33,8 +37,10 @@ def _catalog():
     expected = "d9e6ced40a581f075976db2d4c1573207ab268067176e8a4c13d47cf3ad5b215"
     if hashlib.sha256(CHAIN_AGENT_PROTOCOL.encode()).hexdigest() != expected:
         return None, None
-    detailed = CHAIN_AGENT_PROTOCOL.replace("{step_vocabulary}", step_vocabulary_lines())
-    compact = _CHAIN_GUIDE + "Registered workflow step IDs: " + ", ".join(workflow_step_vocabulary()["step_operations"]) + ".\n"
+    vocabulary = step_vocabulary_lines()
+    detailed = CHAIN_AGENT_PROTOCOL.replace("{step_vocabulary}", vocabulary)
+    compact = (_CHAIN_GUIDE + "Registered workflow step IDs: " + ", ".join(workflow_step_vocabulary()["step_operations"])
+               + ".\n" + STEP_FIELDS_HEADING + vocabulary + "\n")
     return detailed, compact
 
 

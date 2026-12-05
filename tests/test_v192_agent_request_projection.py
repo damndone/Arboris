@@ -9,7 +9,7 @@ from workbench.agent.core import AgentCore
 from workbench.agent.events import AgentEventStream
 from workbench.agent.model import OpenAICompatibleModelAdapter
 from workbench.agent.operations import OperationRegistry
-from workbench.agent.protocol import chain_agent_protocol
+from workbench.agent.protocol import chain_agent_protocol, step_vocabulary_lines
 from workbench.agent.session import JsonlSessionRepository
 from workbench.agent.toolsets import build_chain_tool_registry
 from workbench.egress import egress_project, policy_path
@@ -73,7 +73,8 @@ def test_wire_offers_every_action_with_large_schemas_on_demand(tmp_path, monkeyp
     assert "oneOf" in run["input_schema"] and "oneOf" not in published["run_operation"]["parameters"]
     assert set(published["run_operation"]["parameters"]["properties"]) == set(run["input_schema"]["properties"])
     assert "inspect_operation_contract" in body["messages"][0]["content"]
-    assert len(body["messages"][0]["content"]) < len(chain_agent_protocol(OperationRegistry())) // 2
+    assert len(body["messages"][0]["content"]) < len(chain_agent_protocol(OperationRegistry()))
+    assert step_vocabulary_lines() in body["messages"][0]["content"]
     ack = request_details(repo, registry, tools=["run_operation"])
     assert ack.ok
     loaded = ask("Use the requested contract.")
@@ -148,7 +149,7 @@ def test_compact_protocol_can_restore_builtin_guidance_but_keeps_project_instruc
                                           "audience": "model", "content": original + custom})
     body = ask("Inspect the methods.")
     brief = body["messages"][0]["content"]
-    assert len(brief.encode()) < 12_000
+    assert len(brief) < len(original) and step_vocabulary_lines() in brief
     assert brief.endswith(custom)
     assert request_details(repo, registry, protocol=True).ok
     assert ask("Read the full rules.")["messages"][0]["content"] == original + custom
