@@ -9,6 +9,13 @@ requests a minute.
 
     python3 scripts/agent_eval/frozen_baseline.py --tree .worktrees/eval-v191-frozen --panel dev18-ask \\
         --panel-round dev18-ask-v191-nvidia60 --llm-config <nvidia-only providers.json> --reason ... --compare-round none
+
+A bisection between two releases runs a subset of a panel on an archived intermediate tree, each task several times,
+as an exploratory round (it locates a regression and is never a panel score):
+
+    python3 scripts/agent_eval/frozen_baseline.py --tree .worktrees/bisect-9311c875 --panel dev18-ask \\
+        --panel-round bisect-9311c875 --tasks collinear.open,leverage.open --repeats 2 \\
+        --exploratory-reason ... --llm-config ... --reason ... --compare-round dev18-ask-v191-nvidia60
 """
 
 from __future__ import annotations
@@ -73,6 +80,13 @@ def task_command(tree: Path, check: str, panel: str, task: str, out: Path, args:
             json.dumps(admitted), *runner_args]
 
 
+def run_dirs(root: Path, tasks: list[str], repeats: int) -> list[tuple[str, Path]]:
+    """One output directory per run: the task's own for a single run, numbered siblings for repeats."""
+    if repeats == 1:
+        return [(task, root / task) for task in tasks]
+    return [(task, root / f"{task}.{index}") for task in tasks for index in range(1, repeats + 1)]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--tree", type=Path, required=True)
@@ -88,17 +102,21 @@ def main() -> int:
     parser.add_argument("--storage-guard", type=Path, default=MAIN / "scripts/storage_guard.py",
                         help="main's scripts/storage_guard.py, which AGENTS.md requires for an older checkout")
     parser.add_argument("--tasks", default="", help="comma-separated subset of the panel, to resume a stopped round")
+    parser.add_argument("--repeats", type=int, default=1, help="independent runs per task, each with its own ledger")
+    parser.add_argument("--exploratory-reason", default="",
+                        help="register an exploratory round instead of a panel round (bisection, defect location)")
     args = parser.parse_args()
     tree = args.tree.resolve()
     check = frozen_admission_check(tree)
     panel = PANELS[args.panel]
     tasks = [task for task in panel.tasks if not args.tasks or task in args.tasks.split(",")]
+    if args.repeats < 1 or (args.repeats > 1 and not args.exploratory_reason):
+        raise SystemExit("--repeats above 1 is for exploratory rounds; a panel round runs each task once")
     root = tree / "local/agent-eval" / args.panel_round
     environment = {**{key: value for key, value in os.environ.items() if not key.startswith("WORKBENCH_LLM_")},
                    "WORKBENCH_LLM_CONFIG_PATH": str(args.llm_config.resolve()), "LC_ALL": "en_US.UTF-8",
                    "LANG": "en_US.UTF-8", "WORKBENCH_AGENT_MODEL": NVIDIA_MODEL, "WORKBENCH_REASONING_EFFORT": "high"}
-    for task in tasks:
-        out = root / task
+    for task, out in run_dirs(root, tasks, args.repeats):
         if (out / "tasks").is_dir():
             print(f"{task}: already has a record under {out}; skipped", flush=True)
             continue
@@ -109,7 +127,11 @@ def main() -> int:
                 "product_diff": product_diff(tree), "tasks": [task], "mode": panel.mode, "suite": panel.suite,
                 "model": NVIDIA_MODEL, "route": "nvidia-free", "estimate_gb": args.estimate_gb, "replay_round": None,
                 "runner": f"frozen {RUNNER} through scripts/agent_eval/frozen_baseline.py",
-            }, reason=args.reason, compare_round=args.compare_round, panel=args.panel, panel_round=args.panel_round)
+            }, reason=args.reason, compare_round=args.compare_round,
+                repeat_reason=(f"{args.repeats} independent runs per task measure run-to-run variance of one tree"
+                               if args.repeats > 1 else ""),
+                **({"exploratory_reason": args.exploratory_reason} if args.exploratory_reason else
+                   {"panel": args.panel, "panel_round": args.panel_round}))
         except RegistrationRefused as exc:
             print(f"{task}: registration refused: {exc}", file=sys.stderr)
             return 2
