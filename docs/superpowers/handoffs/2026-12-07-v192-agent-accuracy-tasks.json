@@ -1,207 +1,207 @@
 {
-  "handoff_id": "2026-12-07-v192-agent-accuracy",
-  "worktree": ".worktrees/v192-agent-reads",
-  "readme": "docs/superpowers/handoffs/2026-12-07-v192-agent-accuracy-handoff.md",
-  "integration_branch": "v192-agent-reads",
-  "lane_branch_pattern": "v192-agent-reads",
-  "max_concurrent_lanes": 1,
-  "forbidden_paths": [
-    "AGENTS.md",
-    "scripts/lint_baselines/comments.json",
-    "scripts/rules_sync.py",
-    "scripts/agent_eval/round_registry.py",
-    "scripts/agent_eval/retest_panels.py",
-    "scripts/agent_eval/budget.py",
-    "scripts/agent_eval_grade.py",
-    "scripts/storage_guard.py",
-    "scripts/handoff_check.py",
-    "tests/test_handoff_check.py",
-    "docs/superpowers/objectives/*",
-    "evaluations/*"
-  ],
-  "always_allowed": [
-    ".agent/devlines/v1-9-2/*",
-    "docs/superpowers/decisions.md"
-  ],
-  "evidence_only_paths": [
-    "docs/*",
-    ".agent/devlines/*"
-  ],
-  "tasks": [
+ "handoff_id": "2026-12-07-v192-agent-accuracy",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/handoffs/2026-12-07-v192-agent-accuracy-handoff.md",
+ "integration_branch": "v192-agent-reads",
+ "lane_branch_pattern": "v192-agent-reads",
+ "max_concurrent_lanes": 1,
+ "forbidden_paths": [
+  "AGENTS.md",
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/storage_guard.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "A1",
+   "priority": "P0",
+   "lane": "A",
+   "title": "User decides on the widened outcome_family primary scope of 47498f1b; revert completion_outcome.py and same_outcome_families if refused",
+   "objective_items": [
+    "accuracy"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "backend/workbench/agent/completion.py",
+    "backend/workbench/agent/completion_outcome.py",
+    "tests/test_agent_completion_outcome.py",
+    "tests/test_v192_agent_quantile_options_verification.py"
+   ],
+   "done_when": [
     {
-      "id": "A1",
-      "priority": "P0",
-      "lane": "A",
-      "title": "User decides on the widened outcome_family primary scope of 47498f1b; revert completion_outcome.py and same_outcome_families if refused",
-      "objective_items": [
-        "accuracy"
-      ],
-      "depends_on": [],
-      "allowed_paths": [
-        "backend/workbench/agent/completion.py",
-        "backend/workbench/agent/completion_outcome.py",
-        "tests/test_agent_completion_outcome.py",
-        "tests/test_v192_agent_quantile_options_verification.py"
-      ],
-      "done_when": [
-        {
-          "kind": "command",
-          "run": "sh -c 'grep -n \"outcome_family\" docs/superpowers/decisions.md | tail -2'",
-          "why": "a decisions.md row quotes the user's answer on the outcome_family scope"
-        }
-      ]
-    },
-    {
-      "id": "A2",
-      "priority": "P0",
-      "lane": "A",
-      "title": "Measure the five-task set x2 on a fixed checkout of the lane tip and write findings",
-      "objective_items": [
-        "accuracy"
-      ],
-      "depends_on": [],
-      "allowed_paths": [],
-      "done_when": [
-        {
-          "kind": "command",
-          "run": "sh -c 'cat ../v192-agent-measure/local/agent-eval/exp-lane-*/findings.txt | tail -40'",
-          "why": "per-task composite results, request counts and failure causes for the measured tip"
-        }
-      ]
-    },
-    {
-      "id": "A3",
-      "priority": "P1",
-      "lane": "A",
-      "title": "Fix the delivery-path refusals the Agent repeats (report steps outside the workflow, unregistered diagnostics, rerun preconditions, reading report files) by general rules",
-      "objective_items": [
-        "accuracy",
-        "tokens"
-      ],
-      "depends_on": [
-        "A2"
-      ],
-      "allowed_paths": [
-        "backend/workbench/agent/*",
-        "backend/workbench/design_advisor/*",
-        "tests/test_v192_agent_*.py",
-        "tests/test_agent_*.py"
-      ],
-      "done_when": [
-        {
-          "kind": "log",
-          "name": "agent-tests",
-          "suggested_command": "PYTHONPATH=backend .venv/bin/python -m pytest -q -p no:cacheprovider tests -k \"advisor or prefetch or initial_plan or profil or egress or method_choice or completion or design or request or router or quality or focused or delivery or finish or criteria or outcome or quantile or workflow or playbook or report\"",
-          "must_match": "\\d+ passed",
-          "must_not_match": "\\b\\d+ (failed|errors?)\\b"
-        },
-        {
-          "kind": "log",
-          "name": "lint-rules",
-          "suggested_command": "python3 scripts/lint_rules.py",
-          "must_match": "^\\d+ rules, 0 violations",
-          "must_not_match": "^FAIL "
-        }
-      ]
-    },
-    {
-      "id": "A4",
-      "priority": "P1",
-      "lane": "A",
-      "title": "Replay qr55 on the lane tip and compare with replay-qr55-full-declarations-20261206d",
-      "objective_items": [
-        "accuracy"
-      ],
-      "depends_on": [
-        "A3"
-      ],
-      "allowed_paths": [],
-      "done_when": [
-        {
-          "kind": "command",
-          "run": "sh -c 'ls -d local/agent-eval/replay-qr55-* | tail -3'",
-          "why": "a replay directory for the current tip exists beside the 20261206d comparison"
-        }
-      ]
-    },
-    {
-      "id": "A5",
-      "priority": "P1",
-      "lane": "A",
-      "title": "A/B the profile stage change (min, skewness) against v1.9.1 on an idle host; elapsed, RSS and bytes within 1.05",
-      "objective_items": [
-        "performance"
-      ],
-      "depends_on": [],
-      "allowed_paths": [
-        "backend/workbench/profiling.py",
-        "tests/test_profiling_validation.py",
-        "tests/test_v192_advisor_outcome_scale.py"
-      ],
-      "done_when": [
-        {
-          "kind": "command",
-          "run": "python3 scripts/perf_host.py",
-          "why": "host was idle when the A/B ran; the bootstrap 95% interval of the ratio is reported in findings"
-        }
-      ]
-    },
-    {
-      "id": "A6",
-      "priority": "P2",
-      "lane": "A",
-      "title": "Decide whether guidance that only the old compact guide carried belongs in the full protocol",
-      "objective_items": [
-        "accuracy"
-      ],
-      "depends_on": [
-        "A2"
-      ],
-      "allowed_paths": [
-        "backend/workbench/agent/*",
-        "tests/test_v192_agent_request_*.py"
-      ],
-      "done_when": [
-        {
-          "kind": "command",
-          "run": "sh -c 'grep -n \"compact guide\\|protocol\" docs/superpowers/decisions.md | tail -2'",
-          "why": "the decision and its replay evidence are recorded"
-        }
-      ]
+     "kind": "command",
+     "run": "sh -c 'grep -n \"outcome_family\" docs/superpowers/decisions.md | tail -2'",
+     "why": "a decisions.md row quotes the user's answer on the outcome_family scope"
     }
-  ],
-  "progress": {
-    "A1": {
-      "status": "done",
-      "notes": "User approved on 2026-12-07 (decisions.md row, devline event d79c3c6b). The widened outcome_family scope stays; reports must label the mean-effect comparison as a different estimand."
-    },
-    "A2": {
-      "status": "in_progress",
-      "notes": "Round exp-lane-47498f1b at 47498f1b finished with 5 valid of 10 (3 correct: cs_hetero, quantile, survival) and findings.txt written. The repaired tip cfad00783 is measuring in exp-lane-cfad00783c (5 tasks x2), in progress."
-    },
-    "A3": {
-      "status": "in_progress",
-      "notes": "Commits and the task each one serves (recorded here because the earlier four subjects cannot be rewritten on an existing ref): 8ec0dd69 influence comparison holds the primary terms, the numeric-check withdrawal names the sign, the report-file refusal names the JSON artifacts, the pre-fit hook tolerates a branch without an id, the quadratic refusals name what to send; f937e8b8 and d82d5b53 copy a run whose form records the release engine; 7af44e33 a report step without a receipt names both ways forward. OUT OF LEDGER, listed by itself: backend/workbench/model_terms.py (the polynomial degree refusal names the entry to send) is not in any task's allowed_paths, so it cannot be attributed to A3 without changing the task definition, which the ledger forbids. Still open from A3: an unregistered diagnostic reference (no occurrence in the current tapes, so it needs older rounds before any rule is written) and model.rerun preconditions (see below). Preconditions: filling the current values in the tool layer is refused as a loosened safety check (the fingerprint is a concurrency guard); the only approved shape is a refusal message that prints the four current values. A6 landed as 489bad3c (the selected-chain protocol now names rendered reports as not results); the address refusals landed as 2ea8c0de; W2 was tried, measured too broad and reverted (2f387b6a), recorded in 9ffad989; A3-2 closed as no-evidence with 0 hits for its message in 107 tapes.",
-      "test_changes": [
-        {
-          "path": "tests/test_v192_agent_request_dictionary_history.py",
-          "reason": "The history message now carries the delivery gap, so the assertion checks the recorded reply by prefix instead of exact content."
-        },
-        {
-          "path": "tests/test_v192_agent_delivery_gap_history.py",
-          "reason": "The note follows a partial check rather than a completion phrase; the acknowledgement case expects the note and a summary without the phrase is added."
-        }
-      ]
-    },
-    "A4": {
-      "status": "in_progress",
-      "notes": "First replay at cfad00783 matched the comparison round exactly (55 tasks, 6 diverged, 26 refusals to 22, first divergence byte-identical). A replay on tip 1e04fafe could not run: storage_guard now fails its preflight with 'FAIL [dup] 0.01 GB of byte-identical files do not share blocks' and every task exits 2 (0 of 0). Needs --fix-clones approval or a replay-tool fix; the three newer commits are replay-blind anyway."
-    },
-    "A5": {
-      "status": "open"
-    },
-    "A6": {
-      "status": "open"
+   ]
+  },
+  {
+   "id": "A2",
+   "priority": "P0",
+   "lane": "A",
+   "title": "Measure the five-task set x2 on a fixed checkout of the lane tip and write findings",
+   "objective_items": [
+    "accuracy"
+   ],
+   "depends_on": [],
+   "allowed_paths": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "sh -c 'cat ../v192-agent-measure/local/agent-eval/exp-lane-*/findings.txt | tail -40'",
+     "why": "per-task composite results, request counts and failure causes for the measured tip"
     }
+   ]
+  },
+  {
+   "id": "A3",
+   "priority": "P1",
+   "lane": "A",
+   "title": "Fix the delivery-path refusals the Agent repeats (report steps outside the workflow, unregistered diagnostics, rerun preconditions, reading report files) by general rules",
+   "objective_items": [
+    "accuracy",
+    "tokens"
+   ],
+   "depends_on": [
+    "A2"
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/design_advisor/*",
+    "tests/test_v192_agent_*.py",
+    "tests/test_agent_*.py"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "agent-tests",
+     "suggested_command": "PYTHONPATH=backend .venv/bin/python -m pytest -q -p no:cacheprovider tests -k \"advisor or prefetch or initial_plan or profil or egress or method_choice or completion or design or request or router or quality or focused or delivery or finish or criteria or outcome or quantile or workflow or playbook or report\"",
+     "must_match": "\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "log",
+     "name": "lint-rules",
+     "suggested_command": "python3 scripts/lint_rules.py",
+     "must_match": "^\\d+ rules, 0 violations",
+     "must_not_match": "^FAIL "
+    }
+   ]
+  },
+  {
+   "id": "A4",
+   "priority": "P1",
+   "lane": "A",
+   "title": "Replay qr55 on the lane tip and compare with replay-qr55-full-declarations-20261206d",
+   "objective_items": [
+    "accuracy"
+   ],
+   "depends_on": [
+    "A3"
+   ],
+   "allowed_paths": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "sh -c 'ls -d local/agent-eval/replay-qr55-* | tail -3'",
+     "why": "a replay directory for the current tip exists beside the 20261206d comparison"
+    }
+   ]
+  },
+  {
+   "id": "A5",
+   "priority": "P1",
+   "lane": "A",
+   "title": "A/B the profile stage change (min, skewness) against v1.9.1 on an idle host; elapsed, RSS and bytes within 1.05",
+   "objective_items": [
+    "performance"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "backend/workbench/profiling.py",
+    "tests/test_profiling_validation.py",
+    "tests/test_v192_advisor_outcome_scale.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "python3 scripts/perf_host.py",
+     "why": "host was idle when the A/B ran; the bootstrap 95% interval of the ratio is reported in findings"
+    }
+   ]
+  },
+  {
+   "id": "A6",
+   "priority": "P2",
+   "lane": "A",
+   "title": "Decide whether guidance that only the old compact guide carried belongs in the full protocol",
+   "objective_items": [
+    "accuracy"
+   ],
+   "depends_on": [
+    "A2"
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "tests/test_v192_agent_request_*.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "sh -c 'grep -n \"compact guide\\|protocol\" docs/superpowers/decisions.md | tail -2'",
+     "why": "the decision and its replay evidence are recorded"
+    }
+   ]
   }
+ ],
+ "progress": {
+  "A1": {
+   "status": "done",
+   "notes": "User approved on 2026-12-07 (decisions.md row, devline event d79c3c6b). The widened outcome_family scope stays; reports must label the mean-effect comparison as a different estimand."
+  },
+  "A2": {
+   "status": "in_progress",
+   "notes": "Round exp-lane-47498f1b at 47498f1b finished with 5 valid of 10 (3 correct: cs_hetero, quantile, survival) and findings.txt written. Round exp-lane-41442101 at tree 41442101 (the A1 delivery gate plus the influence and numeric fixes, before W2 and W5) ran 7 attempts of a 5-task set: 4 valid, 4 correct (collinear.open.1 49 requests, collinear.open.2 40, quantile.open.2 46, survival.open.1 60), and 3 attempts died at the 60-request cap without an answer (cs_hetero.open.1, quantile.open.1, survival.open.2). Every valid attempt was composite-correct; the remaining cost is the cap, not the answer. Leverage and quantile.sensitivity were not measured in this round."
+  },
+  "A3": {
+   "status": "in_progress",
+   "notes": "Commits and the task each one serves (recorded here because the earlier four subjects cannot be rewritten on an existing ref): 8ec0dd69 influence comparison holds the primary terms, the numeric-check withdrawal names the sign, the report-file refusal names the JSON artifacts, the pre-fit hook tolerates a branch without an id, the quadratic refusals name what to send; f937e8b8 and d82d5b53 copy a run whose form records the release engine; 7af44e33 a report step without a receipt names both ways forward. OUT OF LEDGER, listed by itself: backend/workbench/model_terms.py (the polynomial degree refusal names the entry to send) is not in any task's allowed_paths, so it cannot be attributed to A3 without changing the task definition, which the ledger forbids. Still open from A3: an unregistered diagnostic reference (no occurrence in the current tapes, so it needs older rounds before any rule is written) and model.rerun preconditions (see below). Preconditions: filling the current values in the tool layer is refused as a loosened safety check (the fingerprint is a concurrency guard); the only approved shape is a refusal message that prints the four current values. A6 landed as 489bad3c (the selected-chain protocol now names rendered reports as not results); the address refusals landed as 2ea8c0de; W2 was tried, measured too broad and reverted (2f387b6a), recorded in 9ffad989; A3-2 closed as no-evidence with 0 hits for its message in 107 tapes. W2 landed in the order the user chose: (b) ece68636 makes the delivery-gap note follow a partial check whatever the prose says; (a) 6026ecd71 teaches the claim detector the report announcement itself (126 of 8495 recorded assistant replies said 'report is generated/saved/exported' and reached no check), keeping the interrogative and present-passive forms out. Both subjects carry the task id in the form '(W2, b, A3)', which handoff_check's (A1) tag pattern does not parse; later subjects use the bare '(A3)' form.",
+   "test_changes": [
+    {
+     "path": "tests/test_v192_agent_request_dictionary_history.py",
+     "reason": "The history message now carries the delivery gap, so the assertion checks the recorded reply by prefix instead of exact content."
+    },
+    {
+     "path": "tests/test_v192_agent_delivery_gap_history.py",
+     "reason": "The note follows a partial check rather than a completion phrase; the acknowledgement case expects the note and a summary without the phrase is added."
+    }
+   ]
+  },
+  "A4": {
+   "status": "in_progress",
+   "notes": "First replay at cfad00783 matched the comparison round exactly (55 tasks, 6 diverged, 26 refusals to 22, first divergence byte-identical). A replay on tip 1e04fafe could not run: storage_guard now fails its preflight with 'FAIL [dup] 0.01 GB of byte-identical files do not share blocks' and every task exits 2 (0 of 0). Needs --fix-clones approval or a replay-tool fix; the three newer commits are replay-blind anyway."
+  },
+  "A5": {
+   "status": "open"
+  },
+  "A6": {
+   "status": "open"
+  }
+ }
 }
