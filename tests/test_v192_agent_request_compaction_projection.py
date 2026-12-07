@@ -20,7 +20,7 @@ class ProjectedTape(Scripted):
 
 @pytest.mark.parametrize(("adapter_type", "history", "description", "expected"), [
     (ProjectedTape, "short", "y", False), (ProjectedTape, "short", "y" * 20000, True),
-    (ProjectedTape, "x" * 12000, "y", True), (Scripted, "short", "y", True)
+    (ProjectedTape, "x" * 12000, "y", True), (Scripted, "short", "y" * 20000, True)
 ], ids=["sent-input-fits", "sent-tool-declaration-overflows", "retained-history-overflows", "unknown-adapter"])
 def test_compaction_measures_the_sent_request_or_the_existing_fallback(tmp_path, adapter_type, history, description,
                                                                        expected):

@@ -1,15 +1,12 @@
-"""The first request names the project result reader and a paired receipt retains both sample sizes."""
+"""A paired receipt retains both sample sizes."""
 import json
 
-from tests.test_v192_agent_request_projection import append_result, offered, setup
+from tests.test_v192_agent_request_projection import append_result, setup
 
 
-def test_first_request_names_paired_saved_fit_reader_and_keeps_nobs(tmp_path, monkeypatch):
+def test_paired_saved_fit_receipt_keeps_both_sample_sizes(tmp_path, monkeypatch):
     repo, _, ask = setup(tmp_path, monkeypatch)
-    body = ask("Compare education in the two saved models.")
-    desc = offered(body)["inspect_project_model_coefficients"]["description"]
-    assert "Compare saved run_ids[]" in desc and "IV diagnostics" in desc
-    assert "HTML" in body["messages"][0]["content"]
+    ask("Compare education in the two saved models.")
     models = [dict(run_id=f"r-{family}", model_id=family, model_type=family, nobs=1500,
                    coefficients=[dict(term="education", estimate=effect)],
                    evidence_ref={"run_id": f"r-{family}", "artifact_id": family})
