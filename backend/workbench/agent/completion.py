@@ -664,7 +664,10 @@ _CLAIM = re.compile(
     r'|(?:本|当前|该)?问题(?:的)?(?:全部|所有)(?:要求)?(?:已|均已)?满足(?=$|[\s。！？.!?（(，,；;])'
     r'|(?:^|\n)[ \t✅✓*#-]*(?:判断标准)?全部满足(?=$|[\s。！？.!?（(，,；;：:])'
     r'|(?:focused\s+)?question\s+(?:(?:is|has been)\s+)?complete[d]?\b'
-    r'|(?:focused\s+)?question\s+requirements\s+(?:are\s+)?satisfied\b(?!\s+(?:(?:only\s+)?partially|in\s+part)\b)', re.I)
+    r'|(?:focused\s+)?question\s+requirements\s+(?:are\s+)?satisfied\b(?!\s+(?:(?:only\s+)?partially|in\s+part)\b)'
+    r'|(?:交付|分析|统计|工作流)?报告(?:文件)?(?:已|已经|现已)(?:生成|保存|导出|写出|输出|完成)'
+    r'|(?:report|deliverable)(?:\s+file)?\s+(?:has\s+been|was)\s+(?:successfully\s+)?'
+    r'(?:generated|saved|exported|written|created|produced)(?=\s*[(\[]|\s*(?:[.,;:!?]|$))', re.I)
 _GENERIC_CLAIM = re.compile(r'全部完成|everything\s+is\s+(?:done|complete)', re.I)
 _FULL_REQUEST = re.compile(r'完整分析|全部分析|全面分析|(?:full|complete|entire|end.to.end)\s+analysis', re.I)
 
