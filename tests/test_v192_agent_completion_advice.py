@@ -91,6 +91,7 @@ def test_two_high_risk_fits_bind_their_own_prefit_reasons_and_confirmed_paramete
     packet = receipt(case, "binary")
     delivered(case, packet)
     reason = "Estimate the change in mean rent per unit of density on the original scale."
+    comparison_reason = "Report the linear probability scale beside the primary fit."
     steps = [{"step_id": step, "operation_id": "model.genesis", "spec": {"model_family": "ols",
               "branches": [{"branch_id": "main", "outcome": "rent", "predictors": ["density"]}]}}
              for step in ("primary", "comparison")]
@@ -101,6 +102,11 @@ def test_two_high_risk_fits_bind_their_own_prefit_reasons_and_confirmed_paramete
             {"tool_call_id": "fit", "tool_id": "run_operation", "arguments": arguments}, session_id=SESSION))
     invalid = run({**args, "method_choice_reasons": [{"step_id": "wrong", "branch_id": "main", "reason": reason}]})
     assert not invalid.ok
+    unexplained = run(args)
+    assert not unexplained.ok and unexplained.error == "OperationValidationError"
+    assert "step_id comparison, branch_id main" in str(unexplained.error_details)
+    assert "step_id primary" not in str(unexplained.error_details)
+    args["method_choice_reasons"].append({"step_id": "comparison", "branch_id": "main", "reason": comparison_reason})
     offered = run(args)
     assert offered.ok and offered.output["requires_confirmation"], offered
     assert report_count(case) == 0
@@ -114,7 +120,7 @@ def test_two_high_risk_fits_bind_their_own_prefit_reasons_and_confirmed_paramete
     assert record.status == "completed", record.error
     states = record.outputs["workflow_state"]["steps"]
     plan = case.orchestrator._bound_plan(SESSION)
-    for step, expected in (("primary", "override"), ("comparison", "reason_required")):
+    for step, expected_reason in (("comparison", comparison_reason), ("primary", reason)):
         [branch] = states[step]["model_branches"]
         ref = {"run_id": branch["run_id"], "artifact_id": branch["model_id"]}
         other = states["comparison" if step == "primary" else "primary"]["model_branches"][0]
@@ -122,11 +128,11 @@ def test_two_high_risk_fits_bind_their_own_prefit_reasons_and_confirmed_paramete
             {"run_id": other["run_id"], "artifact_id": other["model_id"]}]})
         check = delivery_check(case.project, selected, session_id=SESSION)
         [choice] = check["method_choices"]
-        assert choice["status"] == expected, choice
+        assert choice["status"] == "override", choice
         assert choice["primary"]["run_id"] == ref["run_id"]
-        if expected == "override":
-            assert choice["reason"] == reason and choice["operation_record_id"] == record.record_id
-            assert choice["fingerprint"] == proposal.fingerprint and choice["step_id"] == step
+        assert choice["reason"] == expected_reason and choice["operation_record_id"] == record.record_id
+        assert choice["fingerprint"] == proposal.fingerprint and choice["step_id"] == step
+        if step == "primary":
             case.orchestrator.plan_store.update(SESSION, lambda active: replace(active, completion_evidence=selected.completion_evidence))
             core = attach(case, "Only the prespecified primary fit is used.")
             core._user_text = "Continue the analysis"

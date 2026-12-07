@@ -236,6 +236,14 @@ def advise_design(facts: Mapping) -> dict:
     return result
 
 
+def departs_from_advice(advice: Mapping, family: str) -> bool:
+    """Whether a family fixed before fitting lies outside the advised candidates; a family whose variant is chosen
+    at fit time is judged after the fit."""
+    names = [item["family"] for item in advice.get("candidates", [])]
+    fixed_before_fit = not any(key.startswith(family + ":") for key in _FAMILY_GROUPS)
+    return bool(names) and fixed_before_fit and _FAMILY_GROUPS.get(family, family) not in names
+
+
 def assess_method_choice(advice: Mapping, family: str, *, reason: str | None = None) -> dict:
     """Bind the actual requested family and model's reason to server-generated advice for the ledger."""
     if (advice.get("schema") != "workbench.design_advisor.v1" or not _source(advice)

@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from ..canonical import sha256_canonical
-from ..design_advisor import assess_method_choice
+from ..contracts.common.errors import OperationValidationError
+from ..design_advisor import assess_method_choice, departs_from_advice
 from .operation_records import OperationRecordStore
 from .proposals import ProposalStore
 from .session import JsonlSessionRepository
@@ -15,16 +16,15 @@ def bind_declarations(orchestrator, session, arguments):
     """Only server-issued references enter a proposal fingerprint; no operation is approved here."""
     from .plan_preflight import registered_workflow_source
     from .prefetch_design import delivered_design_advice
-    from .tools import ToolVisibleError
 
     reasons = arguments.get("method_choice_reasons", [])
     refs = arguments.get("evidence_refs", [])
     if any(ref.startswith(PREFIX) for ref in refs):
-        raise ToolVisibleError("Method choice references are issued by Workbench. Provide method_choice_reasons.")
+        raise OperationValidationError("Method choice references are issued by Workbench. Provide method_choice_reasons.")
     steps = arguments["changes"].get("steps", [])
     if arguments["operation_id"] != "model.rerun" and not any(s.get("operation_id") == "model.genesis" for s in steps):
         if reasons:
-            raise ToolVisibleError("A model choice reason needs an actual model fit.")
+            raise OperationValidationError("A model choice reason needs an actual model fit.")
         return arguments
     target = arguments["target"]
     plan = orchestrator._current_plan(session)
@@ -32,7 +32,7 @@ def bind_declarations(orchestrator, session, arguments):
     if source and (target["run_id"] != source["run_id"] or arguments["operation_id"] == "operation.multi_step"
                    and target.get("artifact_id") != source["artifact_id"]):
         if reasons:
-            raise ToolVisibleError("The model target differs from the source of the plan's design advice.")
+            raise OperationValidationError("The model target differs from the source of the plan's design advice.")
         return arguments
     if not source:
         node = target["node_ref"] if arguments["operation_id"] == "operation.multi_step" else "stage:cleaned"
@@ -41,12 +41,12 @@ def bind_declarations(orchestrator, session, arguments):
                                                 {"run_id": target["run_id"], "node_ref": node}).view()
         except (OSError, KeyError, ValueError) as exc:
             if reasons:
-                raise ToolVisibleError("The proposed model source is unverified.") from exc
+                raise OperationValidationError("The proposed model source is unverified.") from exc
             return arguments
     receipt = delivered_design_advice(orchestrator.repository, session, source=source)
     if not receipt or not receipt["advice"]["candidates"]:
         if reasons:
-            raise ToolVisibleError("No delivered design candidates were verified for this source.")
+            raise OperationValidationError("No delivered design candidates were verified for this source.")
         return arguments
     if arguments["operation_id"] == "model.rerun" and len(reasons) == 1:
         item = reasons[0]
@@ -58,21 +58,47 @@ def bind_declarations(orchestrator, session, arguments):
         reason = item["reason"]
         if (key in seen or not reason.strip() or len(reason) > 1000
                 or any(not c.isprintable() and c not in "\r\n\t" for c in reason)):
-            raise ToolVisibleError("Supply one explicit reason for each selected model.")
+            raise OperationValidationError("Supply one explicit reason for each selected model.")
         seen.add(key)
         if arguments["operation_id"] == "operation.multi_step":
             branches = [b for s in steps if s["step_id"] == key[0] and s["operation_id"] == "model.genesis"
                         for b in s["spec"].get("branches", []) if b["branch_id"] == key[1]]
             if len(branches) != 1 or branches[0]["outcome"] != receipt["advice"]["outcome"]:
-                raise ToolVisibleError("Name the model.genesis step and branch for the advised outcome.")
+                raise OperationValidationError("Name the model.genesis step and branch for the advised outcome.")
         elif arguments["operation_id"] != "model.rerun" or key != (None, None):
-            raise ToolVisibleError("Independent model.rerun targets one model. Send one method_choice_reasons item with only reason; omit step_id and branch_id.")
+            raise OperationValidationError("Independent model.rerun targets one model. Send one method_choice_reasons item with only reason; omit step_id and branch_id.")
+    unexplained = _unexplained_departures(arguments, steps, receipt["advice"], reasons)
+    if unexplained:
+        raise OperationValidationError(unexplained)
     declaration = {"request_id": receipt["request_id"], "advice_sha256": receipt["advice_sha256"],
                    "operation_id": arguments["operation_id"], "target": target,
                    "changes_sha256": sha256_canonical(arguments["changes"]), "reasons": reasons}
     entry = orchestrator.repository.append_once(session, ENTRY, declaration, key=sha256_canonical(declaration),
                                                  stage="before_proposal")
     return {**arguments, "evidence_refs": [*refs, PREFIX + entry.entry_id]}
+
+
+def _unexplained_departures(arguments, steps, advice, reasons):
+    """Name each fit of the advised outcome whose family departs from the advice and has no pre-fit reason."""
+    given = {(item.get("step_id"), item.get("branch_id")) for item in reasons}
+    if arguments["operation_id"] == "model.rerun":
+        family = arguments["changes"].get("model_type")
+        selected = [((None, None), family)] if isinstance(family, str) else []
+    else:
+        selected = [((step["step_id"], branch["branch_id"]), step["spec"].get("model_family"))
+                    for step in steps if step.get("operation_id") == "model.genesis"
+                    for branch in step["spec"].get("branches", []) if branch.get("outcome") == advice["outcome"]]
+    missing = [(key, family) for key, family in selected
+               if key not in given and isinstance(family, str) and departs_from_advice(advice, family)]
+    if not missing:
+        return None
+    advised = ", ".join(item["family"] for item in advice["candidates"])
+    families = ", ".join(sorted({family for _, family in missing}))
+    where = ("one item with only reason" if arguments["operation_id"] == "model.rerun" else
+             "one item per fit: " + "; ".join(f"step_id {step}, branch_id {branch}" for (step, branch), _ in missing))
+    return (f"{families} for outcome {advice['outcome']} departs from the delivered design advice ({advised}). "
+            f"A reason given after the fit cannot justify the choice. Add method_choice_reasons with {where}, "
+            "each stating the pre-fit reason, or fit an advised family. No operation was proposed.")
 
 
 def _registered_run_model(project, ref):
