@@ -30,7 +30,7 @@ def _catalog():
     from .protocol import CHAIN_AGENT_PROTOCOL, step_vocabulary_lines
     from .workflow_contracts import workflow_step_vocabulary
 
-    expected = "d9e6ced40a581f075976db2d4c1573207ab268067176e8a4c13d47cf3ad5b215"
+    expected = "d3d2a23feb6ffa15b92985e0cd41b5eba215bfb05f6472cee720012568af5050"
     if hashlib.sha256(CHAIN_AGENT_PROTOCOL.encode()).hexdigest() != expected:
         return None, None
     detailed = CHAIN_AGENT_PROTOCOL.replace("{step_vocabulary}", step_vocabulary_lines())

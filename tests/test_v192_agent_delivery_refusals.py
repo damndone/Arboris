@@ -67,3 +67,15 @@ def test_a_report_step_without_a_receipt_names_both_ways_forward(tmp_path):
     assert 'describe_panel' in message and 'has no completed receipt' in message
     assert 'run describe_panel with the report step after it' in message
     assert 'cite the steps that did complete (explore, fit)' in message
+
+
+def test_the_chain_protocol_says_a_rendered_report_is_not_a_result():
+    """collinear.open.1 and leverage.open.2 read .html/.txt/.xlsx reports six times and were refused each time.
+    The project-scope protocol forbade reading a report file; the selected-chain protocol, which these runs use,
+    only forbade raw rows, paths and title inference, so the Agent had nothing to recognise the boundary by."""
+
+    from workbench.agent.protocol import CHAIN_AGENT_PROTOCOL, MAIN_AGENT_PROTOCOL
+
+    assert "A rendered report (.html, .txt, .xlsx, .pdf) is not a result" in CHAIN_AGENT_PROTOCOL
+    assert "read those results instead of the report file" in CHAIN_AGENT_PROTOCOL
+    assert "read a report file" in MAIN_AGENT_PROTOCOL
