@@ -42,3 +42,17 @@ def test_a_rerun_that_switches_family_needs_one_reason():
     assert "one item with only reason" in _unexplained_departures(rerun, [], ADVICE, [])
     assert _unexplained_departures(rerun, [], ADVICE, [{"reason": "censored durations"}]) is None
     assert _unexplained_departures({"operation_id": "model.rerun", "changes": {}}, [], ADVICE, []) is None
+
+
+@pytest.mark.parametrize(("key", "named"), [
+    ((None, None), "no step_id or branch_id"), (("report", "main"), "step_id report, branch_id main"),
+])
+def test_a_misplaced_reason_lists_the_fits_and_says_advised_fits_need_none(key, named):
+    """dev5 leverage (2026-12-07): the Agent attached a generic reason to an OLS workflow and a diagnostics step and
+    spent its requests on refusals that never said the reason was unnecessary."""
+    from workbench.agent.completion_method_choice import _unmatched_reason
+
+    _, steps = workflow("ols")
+    message = _unmatched_reason(key, steps, ADVICE)
+    assert named in message and "step_id fit, branch_id main (ols)" in message
+    assert "remove method_choice_reasons" in message

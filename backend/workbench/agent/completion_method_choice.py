@@ -24,7 +24,8 @@ def bind_declarations(orchestrator, session, arguments):
     steps = arguments["changes"].get("steps", [])
     if arguments["operation_id"] != "model.rerun" and not any(s.get("operation_id") == "model.genesis" for s in steps):
         if reasons:
-            raise OperationValidationError("A model choice reason needs an actual model fit.")
+            raise OperationValidationError("A model choice reason needs an actual model fit. This request fits no "
+                                           "model: remove method_choice_reasons.")
         return arguments
     target = arguments["target"]
     plan = orchestrator._current_plan(session)
@@ -46,7 +47,8 @@ def bind_declarations(orchestrator, session, arguments):
     receipt = delivered_design_advice(orchestrator.repository, session, source=source)
     if not receipt or not receipt["advice"]["candidates"]:
         if reasons:
-            raise OperationValidationError("No delivered design candidates were verified for this source.")
+            raise OperationValidationError("No delivered design candidates were verified for this source, so no "
+                                           "model choice needs a reason here: remove method_choice_reasons.")
         return arguments
     if arguments["operation_id"] == "model.rerun" and len(reasons) == 1:
         item = reasons[0]
@@ -64,7 +66,7 @@ def bind_declarations(orchestrator, session, arguments):
             branches = [b for s in steps if s["step_id"] == key[0] and s["operation_id"] == "model.genesis"
                         for b in s["spec"].get("branches", []) if b["branch_id"] == key[1]]
             if len(branches) != 1 or branches[0]["outcome"] != receipt["advice"]["outcome"]:
-                raise OperationValidationError("Name the model.genesis step and branch for the advised outcome.")
+                raise OperationValidationError(_unmatched_reason(key, steps, receipt["advice"]))
         elif arguments["operation_id"] != "model.rerun" or key != (None, None):
             raise OperationValidationError("Independent model.rerun targets one model. Send one method_choice_reasons item with only reason; omit step_id and branch_id.")
     unexplained = _unexplained_departures(arguments, steps, receipt["advice"], reasons)
@@ -76,6 +78,20 @@ def bind_declarations(orchestrator, session, arguments):
     entry = orchestrator.repository.append_once(session, ENTRY, declaration, key=sha256_canonical(declaration),
                                                  stage="before_proposal")
     return {**arguments, "evidence_refs": [*refs, PREFIX + entry.entry_id]}
+
+
+def _unmatched_reason(key, steps, advice):
+    """Say which fits may carry a reason and when none is needed."""
+    fits = [(step["step_id"], branch["branch_id"], step["spec"].get("model_family"))
+            for step in steps if step.get("operation_id") == "model.genesis"
+            for branch in step["spec"].get("branches", []) if branch.get("outcome") == advice["outcome"]]
+    named = "no step_id or branch_id" if key == (None, None) else f"step_id {key[0]}, branch_id {key[1]}"
+    choices = "; ".join(f"step_id {step}, branch_id {branch} ({family})" for step, branch, family in fits)
+    advised = ", ".join(item["family"] for item in advice["candidates"])
+    return (f"A method_choice_reasons item names {named}, which is not a model.genesis branch for the advised "
+            f"outcome {advice['outcome']}. Fits of that outcome here: {choices or 'none'}. A reason is needed only "
+            f"for a fit whose family is outside the advice ({advised}); when every fit uses an advised family, "
+            "remove method_choice_reasons.")
 
 
 def _unexplained_departures(arguments, steps, advice, reasons):
