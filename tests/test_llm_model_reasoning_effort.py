@@ -175,3 +175,17 @@ def test_an_evaluation_run_can_pick_another_model_of_the_provider(api, monkeypat
     assert load_provider_store().providers[0].model == "workbuddy-ai/deepseek-v4.1-flash"  # the selection is unchanged
     monkeypatch.setenv("WORKBENCH_AGENT_MODEL", "not-listed")
     assert not load_llm_config().is_configured()
+
+
+def test_parallel_tool_calls_is_requested_only_when_tools_are_sent():
+    """Every recorded reply in five runs carried exactly one tool call, while the route answers a request that
+    sets parallel_tool_calls with two calls in one reply (probe 2026-12-07: slots clock and calendar)."""
+
+    config = LLMConfig(base_url="https://integrate.api.nvidia.com/v1", api_key="k", model="nvidia/nemotron-3-ultra-550b-a55b")
+    tools = [{"type": "function", "function": {"name": "clock", "parameters": {"type": "object"}}}]
+    messages = [{"role": "user", "content": "hi"}]
+    with_tools = _chat_request_payload(messages, config, tools)
+    assert with_tools["parallel_tool_calls"] is True and with_tools["tools"] == tools
+    assert "parallel_tool_calls" not in _chat_request_payload(messages, config, None)
+    other = LLMConfig(base_url="http://127.0.0.1:3425/v1", api_key="k", model="deepseek-v4.1-flash")
+    assert "parallel_tool_calls" not in _chat_request_payload(messages, other, tools)

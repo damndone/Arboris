@@ -591,6 +591,8 @@ def _chat_request_payload(
         payload["stream_options"] = {"include_usage": True}
     if tools:
         payload["tools"] = tools
+        if is_nvidia_ultra(config):
+            payload["parallel_tool_calls"] = True
     if model_config:
         # Only server-owned, provider-neutral request controls cross this
         # boundary. The planner never forwards arbitrary model parameters.
