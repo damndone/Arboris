@@ -520,3 +520,22 @@ def test_recipe_and_range_refusals_say_what_to_write():
         "column": "educ", "output": "hs", "rules": [{"from": {"low": 0, "high": 11}, "to": 0}, {"from": {"low": 12}, "to": 1}]}}]
     with pytest.raises(OperationValidationError, match=r"rules\[1\]\.from\.high is required"):
         validate_workflow_steps(recode)
+
+
+def test_broken_json_text_names_where_it_breaks_for_any_object_field():
+    """cs_hetero.open.1 (2026-12-07) spent ten of its sixty requests resending the same broken `completion`
+    string: the refusal said only "expected an object, got string", so nothing told it where the text broke."""
+
+    schema = {"type": "object", "required": ["completion"], "properties": {"completion": {"type": "object"}}}
+    calls = []
+    registry = ToolRegistry()
+    registry.register(ToolDefinition(tool_id="plan_tool", version="v1", input_schema=schema,
+                                     side_effect="proposal", handler=lambda arguments, context: calls.append(arguments)))
+    broken = '{"playbooks": ["ols"], "source": {"id": "x"]'
+    refused = asyncio.run(registry.execute({"tool_call_id": "replay", "tool_id": "plan_tool",
+                                            "arguments": {"completion": broken}}, session_id="session"))
+
+    detail = next(item for item in refused.error_details if item["path"] == "completion")
+    assert "completion: broken JSON at char" in detail["message"]
+    assert "send completion as a JSON object" in detail["message"]
+    assert not calls

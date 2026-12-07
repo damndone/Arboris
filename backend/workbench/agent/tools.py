@@ -1193,8 +1193,6 @@ class ToolRegistry:
         tool_id = str(tool_call.get("tool_id", ""))
         call_id = str(tool_call.get("tool_call_id", ""))
         arguments = tool_call.get("arguments") or {}
-        caller_supplied_changes_string = (tool_id == "run_operation" and isinstance(arguments, dict)
-                                          and isinstance(arguments.get("changes"), str))
         if isinstance(arguments, dict):
             arguments = _decode_encoded_fields(definition, _split_leaked_markers(arguments))
         submitted = arguments
@@ -1231,42 +1229,49 @@ class ToolRegistry:
                         }
                         if len(json.dumps({**detail, "retry_hint": hint}, allow_nan=False)) < MAX_VALIDATION_DETAIL_CHARS:
                             detail["retry_hint"] = hint
-            if caller_supplied_changes_string:
-                for detail in details:
-                    if (detail.get("path") == "changes" and detail.get("expected_type") == "object"
-                            and detail.get("actual_type") == "string"):
-                        detail["message"] = (
-                            "changes: expected object, got string. The caller supplied the string; the operation was not executed. "
-                            "The server did not convert an object to string. Put a JSON object at arguments.changes; "
-                            "inspect_operation_contract lists fields."
-                        )
-                        if isinstance(arguments.get("changes"), str):
-                            problem = _json_text_problem(arguments["changes"])
-                            detail.update(problem)
-                            if problem:
-                                # A string that parses is decoded above, so this one is broken JSON; say where
-                                # first (all 7 such refusals in the 2026-11-02 rounds were broken text).
-                                rest = ("The caller supplied the string; the operation was not executed; the server did "
-                                        "not convert an object to string. Use an object at arguments.changes; see "
-                                        "inspect_operation_contract.")
-                                where = f"changes: broken JSON at char {problem['text_breaks_at']}"
-                                if "text_expected_close" in problem:
-                                    unclosed = "object" if problem["text_expected_close"] == "}" else "array"
-                                    where += (f": {problem['text_found']!r} comes before the {unclosed} opened last "
-                                              f"is closed; write {problem['text_expected_close']!r} first")
-                                short_rest = "Use an object at arguments.changes; the operation was not executed."
-                                candidates = (f"{where} near {problem['text_before_break'][-12:]!r}. {rest}",
-                                              f"{where}. {rest}", f"{where}. {short_rest}")
-                                detail["message"] = next((text for text in candidates
-                                                          if len(text) <= MAX_VALIDATION_MESSAGE_CHARS), candidates[-1])
-                                hint = _changes_delimiter_hint(definition.input_schema, arguments, problem)
-                                if hint:
-                                    detail.pop("text_before_break", None)
-                                    detail["message"] = f"{where}. {short_rest}"
-                                    if len(json.dumps({**detail, **hint}, allow_nan=False)) < MAX_VALIDATION_DETAIL_CHARS:
-                                        detail.update(hint)
-                                        details = [detail]
-                                        break
+            for detail in details:
+                if not (detail.get("expected_type") in {"object", "array"}
+                        and detail.get("actual_type") == "string"):
+                    continue
+                path = str(detail.get("path") or "")
+                value = arguments.get(path) if path and path != "<root>" else None
+                if not isinstance(value, str):
+                    continue
+                problem = _json_text_problem(value)
+                if not problem:
+                    continue
+                # A string that parses is decoded before validation, so this one is broken JSON: say
+                # where, for every object or array field rather than only for `changes`. The 2026-11-02
+                # rounds lost 7 calls to a broken `changes`, and `completion` as broken text cost
+                # cs_hetero.open.1 ten requests of sixty (2026-12-07).
+                detail.update(problem)
+                where = f"{path}: broken JSON at char {problem['text_breaks_at']}"
+                if "text_expected_close" in problem:
+                    unclosed = "object" if problem["text_expected_close"] == "}" else "array"
+                    where += (f": {problem['text_found']!r} comes before the {unclosed} opened last "
+                              f"is closed; write {problem['text_expected_close']!r} first")
+                kind = detail["expected_type"]
+                attributed = (path == "changes" and tool_id == "run_operation"
+                              and isinstance((submitted or {}).get(path), str))
+                rest = (("The caller supplied the string; the operation was not executed; the server did not "
+                         "convert an object to string. Use an object at arguments.changes; see "
+                         "inspect_operation_contract.") if attributed else
+                        (f"The call was not executed: send {path} as a JSON {kind}, not as text. The text you sent "
+                         "ends before its own JSON does."))
+                short_rest = (f"Use an object at arguments.changes; the operation was not executed." if attributed
+                              else f"Send {path} as a JSON {kind}; the call was not executed.")
+                candidates = (f"{where} near {problem['text_before_break'][-12:]!r}. {rest}",
+                              f"{where}. {rest}", f"{where}. {short_rest}")
+                detail["message"] = next((text for text in candidates
+                                          if len(text) <= MAX_VALIDATION_MESSAGE_CHARS), candidates[-1])
+                hint = _changes_delimiter_hint(definition.input_schema, arguments, problem) if path == "changes" else None
+                if hint:
+                    detail.pop("text_before_break", None)
+                    detail["message"] = f"{where}. {short_rest}"
+                    if len(json.dumps({**detail, **hint}, allow_nan=False)) < MAX_VALIDATION_DETAIL_CHARS:
+                        detail.update(hint)
+                        details = [detail]
+                        break
             envelope = _operation_envelope_example(definition.input_schema, arguments)
             if envelope is not None:
                 example, patch = envelope
