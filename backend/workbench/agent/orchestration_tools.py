@@ -436,7 +436,11 @@ class OrchestrationTools:
                     canonical = self._canonicalize_proposal_arguments(bound_proposal.operation_id, arguments,
                         session_id=session_id, chain_id=bound_proposal.chain_id)
                     if not plan_binding.matches_request(bound_proposal, canonical):
-                        raise ToolVisibleError("The supplied request differs from the referenced proposal.")
+                        fields = ", ".join(plan_binding.request_differences(bound_proposal, canonical)) or "its fields"
+                        raise ToolVisibleError(
+                            f"The supplied request differs from the referenced proposal in {fields}. To run the "
+                            "prepared step, send only plan_step_id or proposal_ref; to run a different request, "
+                            "omit both and send the typed operation.")
                 arguments = bound_proposal.to_dict()
             fit_ref = arguments.get("fit_ref")
             if fit_ref is not None:

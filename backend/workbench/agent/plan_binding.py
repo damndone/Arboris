@@ -43,6 +43,17 @@ def matches_request(proposal, arguments):
     return exact_request(expected) == exact_request(arguments)
 
 
+def request_differences(proposal, arguments):
+    """The request fields that differ from the prepared proposal, by name."""
+    expected = vars(OperationRequest.from_arguments(proposal.to_dict()))
+    supplied = vars(OperationRequest.from_arguments(arguments))
+    if "source_artifact_fingerprint" not in arguments["preconditions"]:
+        expected["preconditions"] = {k: v for k, v in expected["preconditions"].items()
+                                     if k != "source_artifact_fingerprint"}
+    return sorted(key for key in expected if json.dumps(expected[key], sort_keys=True, default=str)
+                  != json.dumps(supplied.get(key), sort_keys=True, default=str))
+
+
 def pending_report(repository, session_id, arguments):
     """Reuse a matching pending review card only when its publication is on this branch."""
     from .plan_preflight import PlanBindingError, resolve_proposal

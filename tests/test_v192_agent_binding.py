@@ -133,6 +133,8 @@ def test_legacy_reference_cannot_override_contradictory_workflow_parameters(fixt
     altered = _arguments(fixture, [_test_step(["b", "a"])])
     result = _execute_tool(fixture, "run_operation", {**altered, "proposal_ref": ref})
     assert not result.ok
+    assert "differs from the referenced proposal in changes." in str(result.error_details)
+    assert "send only plan_step_id or proposal_ref" in str(result.error_details)
     assert fixture.orchestrator.proposal_store.latest_status(ref["proposal_id"]) == "plan_prepared"
     assert fixture.orchestrator.operation_store.list_records() == []
 
