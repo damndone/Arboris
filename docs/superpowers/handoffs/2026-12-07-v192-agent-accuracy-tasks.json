@@ -33,7 +33,9 @@
       "priority": "P0",
       "lane": "A",
       "title": "User decides on the widened outcome_family primary scope of 47498f1b; revert completion_outcome.py and same_outcome_families if refused",
-      "objective_items": ["accuracy"],
+      "objective_items": [
+        "accuracy"
+      ],
       "depends_on": [],
       "allowed_paths": [
         "backend/workbench/agent/completion.py",
@@ -54,7 +56,9 @@
       "priority": "P0",
       "lane": "A",
       "title": "Measure the five-task set x2 on a fixed checkout of the lane tip and write findings",
-      "objective_items": ["accuracy"],
+      "objective_items": [
+        "accuracy"
+      ],
       "depends_on": [],
       "allowed_paths": [],
       "done_when": [
@@ -70,8 +74,13 @@
       "priority": "P1",
       "lane": "A",
       "title": "Fix the delivery-path refusals the Agent repeats (report steps outside the workflow, unregistered diagnostics, rerun preconditions, reading report files) by general rules",
-      "objective_items": ["accuracy", "tokens"],
-      "depends_on": ["A2"],
+      "objective_items": [
+        "accuracy",
+        "tokens"
+      ],
+      "depends_on": [
+        "A2"
+      ],
       "allowed_paths": [
         "backend/workbench/agent/*",
         "backend/workbench/design_advisor/*",
@@ -100,8 +109,12 @@
       "priority": "P1",
       "lane": "A",
       "title": "Replay qr55 on the lane tip and compare with replay-qr55-full-declarations-20261206d",
-      "objective_items": ["accuracy"],
-      "depends_on": ["A3"],
+      "objective_items": [
+        "accuracy"
+      ],
+      "depends_on": [
+        "A3"
+      ],
       "allowed_paths": [],
       "done_when": [
         {
@@ -116,7 +129,9 @@
       "priority": "P1",
       "lane": "A",
       "title": "A/B the profile stage change (min, skewness) against v1.9.1 on an idle host; elapsed, RSS and bytes within 1.05",
-      "objective_items": ["performance"],
+      "objective_items": [
+        "performance"
+      ],
       "depends_on": [],
       "allowed_paths": [
         "backend/workbench/profiling.py",
@@ -136,8 +151,12 @@
       "priority": "P2",
       "lane": "A",
       "title": "Decide whether guidance that only the old compact guide carried belongs in the full protocol",
-      "objective_items": ["accuracy"],
-      "depends_on": ["A2"],
+      "objective_items": [
+        "accuracy"
+      ],
+      "depends_on": [
+        "A2"
+      ],
       "allowed_paths": [
         "backend/workbench/agent/*",
         "tests/test_v192_agent_request_*.py"
@@ -151,5 +170,27 @@
       ]
     }
   ],
-  "progress": {}
+  "progress": {
+    "A1": {
+      "status": "done",
+      "notes": "User approved on 2026-12-07 (decisions.md row, devline event d79c3c6b). The widened outcome_family scope stays; reports must label the mean-effect comparison as a different estimand."
+    },
+    "A2": {
+      "status": "in_progress",
+      "notes": "Round exp-lane-47498f1b at 47498f1b finished with 5 valid of 10 (3 correct: cs_hetero, quantile, survival) and findings.txt written. The repaired tip cfad00783 is measuring in exp-lane-cfad00783c (5 tasks x2), in progress."
+    },
+    "A3": {
+      "status": "in_progress",
+      "notes": "Reading report files now names the JSON artifacts to read instead. Still open from this task: a report step outside the workflow, an unregistered diagnostic reference, and model.rerun preconditions. Five further lane defects were repaired on 2026-12-07: the influence comparison holds the primary terms, the numeric-check withdrawal names the sign, a branch without branch_id no longer raises KeyError, the quadratic refusals name what to send, and a run recording engine v1 can be copied again."
+    },
+    "A4": {
+      "status": "open"
+    },
+    "A5": {
+      "status": "open"
+    },
+    "A6": {
+      "status": "open"
+    }
+  }
 }
