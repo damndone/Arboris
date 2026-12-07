@@ -288,7 +288,18 @@ def report_sample_size_labels(text: str, start: int, end: int, *, bound: bool = 
 
 
 def has_report_sample_size_literal(text: str) -> bool:
-    return any(report_sample_size_labels(text, match.start(), match.end()) for match in _REPLY_NUMBER.finditer(text))
+    return report_sample_size_literal(text) is not None
+
+
+def report_sample_size_literal(text: str) -> str | None:
+    """The line around the first written number that reads as a sample size."""
+    for match in _REPLY_NUMBER.finditer(text):
+        if report_sample_size_labels(text, match.start(), match.end()):
+            start = text.rfind("\n", 0, match.start()) + 1
+            end = text.find("\n", match.end())
+            line = text[start:end if end != -1 else len(text)].strip()
+            return line if len(line) <= 160 else line[:157] + "..."
+    return None
 
 
 _POINT_UNIT = re.compile(r"^\s*(?:个百分点|percentage[ -]points?\b)", re.I)

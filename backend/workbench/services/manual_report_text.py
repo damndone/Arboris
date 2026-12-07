@@ -153,8 +153,11 @@ def agent_sample_size_error(title: str, text: str, facts: Mapping[str, Mapping[s
             or any(numeric_grounding.report_sample_size_labels(title, *match.span()) for match in VALUE_MARKER.finditer(title))):
         return "Put the sample size in the report body using a model/nobs value marker from read_reports."
     prose = CITATION_MARKER.sub(" ", text)
-    if numeric_grounding.has_report_sample_size_literal(VALUE_MARKER.sub(" ", prose)):
-        return "Show the sample size using a model/nobs value marker [[v:<fact id>]] from read_reports."
+    written = numeric_grounding.report_sample_size_literal(VALUE_MARKER.sub(" ", prose))
+    if written is not None:
+        return (f"Show the sample size using a model/nobs value marker [[v:<fact id>]] from read_reports. "
+                f"This line writes a count as a sample size: \"{written}\". Replace that count with its value "
+                "marker or leave it out.")
     owners = {fact_id: _model_owner(fact, run_id) for fact_id, fact in facts.items()
               if fact.get("field") in {MODEL_ID_FIELD, MODEL_SAMPLE_SIZE_FIELD}}
     offset = 0
