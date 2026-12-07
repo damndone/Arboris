@@ -217,7 +217,10 @@ class ChainStore(_JsonRecordStore):
         ):
             raise ChainHeadConflict(
                 f"active head mismatch for {chain_id}: "
-                f"expected {active_head}, received {requested_active_head_run_id}"
+                f"expected {active_head}, received {requested_active_head_run_id}. "
+                f"The head moved after you read it, so your address is stale: read the node again "
+                f"(inspect_node_context or inspect_data_schema) and resend this call with its "
+                f"active_head_run_id {active_head}, context_version and context_fingerprint, unchanged."
             )
         return active_head
 

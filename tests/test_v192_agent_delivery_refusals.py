@@ -118,3 +118,22 @@ def test_a_rerun_operation_inside_a_workflow_step_is_named_as_its_own_call():
     [detail] = [item for item in details if item.get("path") == "changes.steps.1.operation_id"]
     assert "not a workflow step" in detail["retry_hint"]
     assert "operation_id=model.rerun" in detail["retry_hint"]
+
+
+def test_a_stale_chain_head_reaches_the_model_with_its_repair(tmp_path):
+    """924 refusals across 26 recorded runs were the bare word ChainHeadConflict: chains.py explained the
+    mismatch, and the dispatcher dropped the explanation because the class was not an input fault."""
+
+    from workbench.agent.chains import ChainHeadConflict, ChainStore
+    from workbench.agent.tools import _is_agent_input_fault
+
+    store = ChainStore(tmp_path / "workbench")
+    store.create_root(chain_id="chain-a", run_family_id="family", active_head_run_id="run-b",
+                      agent_session_id="session")
+    with pytest.raises(ChainHeadConflict) as error:
+        store.resolve_active_head("chain-a", requested_active_head_run_id="run-a")
+
+    message = str(error.value)
+    assert "expected run-b, received run-a" in message
+    assert "inspect_node_context" in message and "active_head_run_id run-b" in message
+    assert _is_agent_input_fault(error.value) is True

@@ -812,6 +812,7 @@ def _is_agent_input_fault(exc: BaseException) -> bool:
 
 
 def _agent_input_fault_types() -> tuple[type[BaseException], ...]:
+    from .chains import ChainHeadConflict
     from .context_tools import OperationContractUnavailableError
     from ..contracts.common.errors import OperationValidationError
     from ..analysis_loop.plan import PlanValidationError
@@ -819,7 +820,7 @@ def _agent_input_fault_types() -> tuple[type[BaseException], ...]:
     from .operation_definitions import UnknownOperationError
 
     return (OperationValidationError, OperationContractUnavailableError, AnalysisLoopSourceResolutionError,
-            PlanValidationError, UnknownOperationError)
+            PlanValidationError, UnknownOperationError, ChainHeadConflict)
 
 
 def agent_input_fault_names() -> frozenset[str]:
