@@ -131,7 +131,7 @@ PYTHONPATH=backend:scripts python3 /Users/jiayuanren/项目规划/scripts/storag
 
 ## 7. 已定位但未解决的问题（按优先级）
 
-1. **P0 用户待批：`47498f1b` 扩大了交付门接受的主模型范围。** 阈值没有放宽，但按 AGENTS.md “门的改动先问”，需要用户明确同意。如果用户拒绝，撤回 `backend/workbench/agent/completion_outcome.py` 和 `completion.py` 里 `same_outcome_families` 的改动，并同步改回测试。
+1. **已批准（2026-12-07）：`47498f1b` 扩大了交付门接受的主模型范围。** 阈值没有放宽，按 AGENTS.md “门的改动先问”，用户已明确同意保留；`decisions.md` 与 devline 事件 `d79c3c6b` 记录了批准及附带约束——报告须把同结果类型的 OLS 均值效应标为不同估计量，不得写成稳健性通过。若要撤回，撤销 `backend/workbench/agent/completion_outcome.py` 和 `completion.py` 里 `same_outcome_families` 的改动并同步改回测试。
 2. **P0 测量 `47498f1b` 并逐题看轨迹。** 重点看三件事：
    - cs_hetero 是否收到预取，是否选了 log(wage)（真值为对数工资回报 0.08）。
    - quantile 能否通过交付核验。
@@ -176,7 +176,7 @@ PYTHONPATH=backend:scripts python3 /Users/jiayuanren/项目规划/scripts/storag
 
 ## 9. 交接时的状态快照
 
-- 车道 tip `47498f1b`，工作树干净（`local/` 已被忽略）。
+- 车道 tip `cfad00783`（在 `47498f1b` 之后 4 个提交，见 §7 与 `decisions.md` 2026-12-07 各行），工作树干净（`local/` 已被忽略）。
 - 测量检出在 `47498f1b`，`exp-lane-47498f1b` 轮已完成（5 次连接中断作废，待补跑）。
 - 未推送，未合并，未打新 tag。
 - 存储：测量检出 `local/` 约 0.3 GB，磁盘余量约 24 GB（2026-12-07 压缩后）。
