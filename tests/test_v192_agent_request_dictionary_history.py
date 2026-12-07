@@ -47,9 +47,8 @@ def test_local_dictionary_prompt_stays_in_project_history(panel_seed, monkeypatc
         assert original.payload["content"] == answer and private in original.payload["early_probability_question"]["columns"]
         snapshot = ContextBuilder(core.repository).build(core.session_id)
         assert snapshot.messages[snapshot.source_entry_ids.index(original.entry_id)] == assistant
-        assert {"role": "assistant", "content": "Recorded."} in [
-            {k: m[k] for k in ("role", "content")} for m in snapshot.messages
-        ]
+        assert any(m["role"] == "assistant" and m["content"].startswith("Recorded.")
+                   for m in snapshot.messages)
         plan = CutPlan((original,), None, None, True)
         asyncio.run(write_summary(core.adapter, plan))
         summary_request = json.dumps(requests[1], ensure_ascii=False)

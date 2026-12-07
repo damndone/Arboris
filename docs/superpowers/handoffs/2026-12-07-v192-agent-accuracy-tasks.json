@@ -181,7 +181,17 @@
     },
     "A3": {
       "status": "in_progress",
-      "notes": "Commits and the task each one serves (recorded here because the earlier four subjects cannot be rewritten on an existing ref): 8ec0dd69 influence comparison holds the primary terms, the numeric-check withdrawal names the sign, the report-file refusal names the JSON artifacts, the pre-fit hook tolerates a branch without an id, the quadratic refusals name what to send; f937e8b8 and d82d5b53 copy a run whose form records the release engine; 7af44e33 a report step without a receipt names both ways forward. OUT OF LEDGER, listed by itself: backend/workbench/model_terms.py (the polynomial degree refusal names the entry to send) is not in any task's allowed_paths, so it cannot be attributed to A3 without changing the task definition, which the ledger forbids. Still open from A3: an unregistered diagnostic reference (no occurrence in the current tapes, so it needs older rounds before any rule is written) and model.rerun preconditions (see below). Preconditions: filling the current values in the tool layer is refused as a loosened safety check (the fingerprint is a concurrency guard); the only approved shape is a refusal message that prints the four current values. A6 landed as 489bad3c (the selected-chain protocol now names rendered reports as not results); the address refusals landed as 2ea8c0de; W2 was tried, measured too broad and reverted (2f387b6a), recorded in 9ffad989; A3-2 closed as no-evidence with 0 hits for its message in 107 tapes."
+      "notes": "Commits and the task each one serves (recorded here because the earlier four subjects cannot be rewritten on an existing ref): 8ec0dd69 influence comparison holds the primary terms, the numeric-check withdrawal names the sign, the report-file refusal names the JSON artifacts, the pre-fit hook tolerates a branch without an id, the quadratic refusals name what to send; f937e8b8 and d82d5b53 copy a run whose form records the release engine; 7af44e33 a report step without a receipt names both ways forward. OUT OF LEDGER, listed by itself: backend/workbench/model_terms.py (the polynomial degree refusal names the entry to send) is not in any task's allowed_paths, so it cannot be attributed to A3 without changing the task definition, which the ledger forbids. Still open from A3: an unregistered diagnostic reference (no occurrence in the current tapes, so it needs older rounds before any rule is written) and model.rerun preconditions (see below). Preconditions: filling the current values in the tool layer is refused as a loosened safety check (the fingerprint is a concurrency guard); the only approved shape is a refusal message that prints the four current values. A6 landed as 489bad3c (the selected-chain protocol now names rendered reports as not results); the address refusals landed as 2ea8c0de; W2 was tried, measured too broad and reverted (2f387b6a), recorded in 9ffad989; A3-2 closed as no-evidence with 0 hits for its message in 107 tapes.",
+      "test_changes": [
+        {
+          "path": "tests/test_v192_agent_request_dictionary_history.py",
+          "reason": "The history message now carries the delivery gap, so the assertion checks the recorded reply by prefix instead of exact content."
+        },
+        {
+          "path": "tests/test_v192_agent_delivery_gap_history.py",
+          "reason": "The note follows a partial check rather than a completion phrase; the acknowledgement case expects the note and a summary without the phrase is added."
+        }
+      ]
     },
     "A4": {
       "status": "in_progress",
