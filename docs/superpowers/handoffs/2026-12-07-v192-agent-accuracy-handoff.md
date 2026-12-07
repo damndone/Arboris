@@ -124,14 +124,10 @@ PYTHONPATH=backend:scripts python3 /Users/jiayuanren/项目规划/scripts/storag
 | `exp-full-declarations-prefit-reason-d0aae5c1` | 混合树（测量期间车道有提交） | 6/10 | 车道 `local/agent-eval/`，见 `findings.txt` |
 | `exp-lane-61c096b4` | 61c096b4 | 5/9 有效 | 测量检出 `local/agent-eval/`，见 `findings.txt` |
 | `exp-lane-08c9c82e` | 08c9c82e | 3/9 有效（另 2 次连接中断作废） | 测量检出 `local/agent-eval/`，见 `findings.txt` |
-| `exp-lane-47498f1b` | 47498f1b | **交接时正在跑，结果未知** | 测量检出 `local/agent-eval/exp-lane-47498f1b/` |
+| `exp-lane-47498f1b` | 47498f1b | 3/5 有效：cs_hetero、quantile、survival 各 1 次答对（cs_hetero 和 quantile 在本车道首次答对）；collinear 用满 60 次请求；leverage 估计值不对。另 5 次因 NVIDIA 连接中断作废，未重跑 | 测量检出 `local/agent-eval/exp-lane-47498f1b/`，见 `findings.txt` |
 
-`exp-lane-47498f1b` 由上一个会话的后台进程启动，会话结束后可能被终止。接手后先检查：
-
-- `ps aux | grep agent_eval_run`：看进程是否还在。
-- 每个运行目录的 `run.log` 末尾。
-
-如果中断，用同一驱动、同一轮名续跑（已完成的会跳过）。没跑完的运行目录先移到 `interrupted/` 再重跑。
+`exp-lane-47498f1b` 已跑完。作废的 5 次在 `interrupted/` 里，用同一驱动、同一轮名续跑即可补齐（已完成的会跳过）。
+接下来先看两件事：leverage.2 为什么估计值不对；collinear.1 为什么用满 60 次请求。
 
 ## 7. 已定位但未解决的问题（按优先级）
 
@@ -181,6 +177,6 @@ PYTHONPATH=backend:scripts python3 /Users/jiayuanren/项目规划/scripts/storag
 ## 9. 交接时的状态快照
 
 - 车道 tip `47498f1b`，工作树干净（`local/` 已被忽略）。
-- 测量检出在 `47498f1b`，`exp-lane-47498f1b` 轮进行中。
+- 测量检出在 `47498f1b`，`exp-lane-47498f1b` 轮已完成（5 次连接中断作废，待补跑）。
 - 未推送，未合并，未打新 tag。
 - 存储：测量检出 `local/` 约 0.3 GB，磁盘余量约 24 GB（2026-12-07 压缩后）。
