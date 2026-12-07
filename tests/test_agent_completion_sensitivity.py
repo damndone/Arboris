@@ -193,3 +193,22 @@ def test_a_different_functional_form_on_the_cleaned_rows_does_not_answer_the_inf
     assert all('polynomials' not in step['spec']['branches'][0]
                for item in suggested['sensitivity_options'] for step in item['workflow']['steps']
                if step['operation_id'] == 'model.genesis')
+
+
+def test_a_run_that_records_the_release_engine_is_still_copyable(tmp_path):
+    """leverage.open.2 (2026-12-07): the bound primary was a robust rerun whose form records estimation_engine v1,
+    which the genesis schema does not name, so primary_specification returned None and the gate offered no refit."""
+
+    from workbench.agent.completion_sensitivity import primary_specification
+
+    run = tmp_path / 'runs' / 'run-1'
+    run.mkdir(parents=True)
+    form = {'mode': 'auto', 'model_type': 'ols', 'covariance': 'robust', 'y': 'rent', 'x': 'density',
+            'estimation_engine': 'v1', 'model_options': {'covariance': 'robust'}}
+    (run / 'run_inputs.json').write_text(json.dumps({'form': form}))
+    spec, focal = primary_specification(tmp_path, 'run-1')
+    assert spec['estimation_engine'] == 'reference' and spec['covariance'] == 'robust' and focal == []
+    assert primary_specification(tmp_path, 'run-1')[0]['branches'][0]['predictors'] == ['density']
+    form['estimation_engine'] = 'v9'
+    (run / 'run_inputs.json').write_text(json.dumps({'form': form}))
+    assert primary_specification(tmp_path, 'run-1') is None
