@@ -152,7 +152,8 @@ def validate_branch_terms(branch: Mapping[str, Any]) -> None:
         if isinstance(degree, bool) or not isinstance(degree, int):
             raise ModelTermError(
                 f"polynomial degree for {column} must be a whole number "
-                f"(got: {degree!r})"
+                f"(got: {degree!r}); send it on the entry, as "
+                f'{{"column": {column!r}, "degree": 2}}'
             )
         if degree < 2 or degree > MAX_POLYNOMIAL_DEGREE:
             raise ModelTermError(

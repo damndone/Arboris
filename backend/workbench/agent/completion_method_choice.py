@@ -63,9 +63,9 @@ def bind_declarations(orchestrator, session, arguments):
             raise OperationValidationError("Supply one explicit reason for each selected model.")
         seen.add(key)
         if arguments["operation_id"] == "operation.multi_step":
-            branches = [b for s in steps if s["step_id"] == key[0] and s["operation_id"] == "model.genesis"
-                        for b in s["spec"].get("branches", []) if b["branch_id"] == key[1]]
-            if len(branches) != 1 or branches[0]["outcome"] != receipt["advice"]["outcome"]:
+            branches = [b for s in steps if s.get("step_id") == key[0] and s.get("operation_id") == "model.genesis"
+                        for b in (s.get("spec") or {}).get("branches", []) if b.get("branch_id") == key[1]]
+            if len(branches) != 1 or branches[0].get("outcome") != receipt["advice"]["outcome"]:
                 raise OperationValidationError(_unmatched_reason(key, steps, receipt["advice"]))
         elif arguments["operation_id"] != "model.rerun" or key != (None, None):
             raise OperationValidationError("Independent model.rerun targets one model. Send one method_choice_reasons item with only reason; omit step_id and branch_id.")
@@ -82,9 +82,10 @@ def bind_declarations(orchestrator, session, arguments):
 
 def _unmatched_reason(key, steps, advice):
     """Say which fits may carry a reason and when none is needed."""
-    fits = [(step["step_id"], branch["branch_id"], step["spec"].get("model_family"))
+    fits = [(step.get("step_id"), branch.get("branch_id"), (step.get("spec") or {}).get("model_family"))
             for step in steps if step.get("operation_id") == "model.genesis"
-            for branch in step["spec"].get("branches", []) if branch.get("outcome") == advice["outcome"]]
+            for branch in (step.get("spec") or {}).get("branches", [])
+            if branch.get("branch_id") and branch.get("outcome") == advice["outcome"]]
     named = "no step_id or branch_id" if key == (None, None) else f"step_id {key[0]}, branch_id {key[1]}"
     choices = "; ".join(f"step_id {step}, branch_id {branch} ({family})" for step, branch, family in fits)
     advised = ", ".join(item["family"] for item in advice["candidates"])
@@ -101,9 +102,10 @@ def _unexplained_departures(arguments, steps, advice, reasons):
         family = arguments["changes"].get("model_type")
         selected = [((None, None), family)] if isinstance(family, str) else []
     else:
-        selected = [((step["step_id"], branch["branch_id"]), step["spec"].get("model_family"))
+        selected = [((step.get("step_id"), branch.get("branch_id")), (step.get("spec") or {}).get("model_family"))
                     for step in steps if step.get("operation_id") == "model.genesis"
-                    for branch in step["spec"].get("branches", []) if branch.get("outcome") == advice["outcome"]]
+                    for branch in (step.get("spec") or {}).get("branches", [])
+                    if branch.get("branch_id") and branch.get("outcome") == advice["outcome"]]
     missing = [(key, family) for key, family in selected
                if key not in given and isinstance(family, str) and departs_from_advice(advice, family)]
     if not missing:

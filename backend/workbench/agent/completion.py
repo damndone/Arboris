@@ -8,12 +8,13 @@ from __future__ import annotations
 import math
 import json
 import re
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from ..canonical import sha256_canonical
 from .context_compiler import read_completion_artifact, read_completion_dataset_source, read_arima_completion_product, read_garch_completion_product, completion_candidate_refs, registered_model_completion_ref
-from .completion_sensitivity import INFLUENCE_DISCLOSURE, MAX_OPTIONS, SENSITIVITY_NEXT_STEP, influence_option, specification_options
+from .completion_sensitivity import INFLUENCE_DISCLOSURE, INFLUENCE_NEXT_STEP, MAX_OPTIONS, SENSITIVITY_NEXT_STEP, influence_option, specification_options
 from .completion_profiles import NATIVE_COMPANIONS, companion_model, iv_ar_wrapper, native_diagnostics, native_findings, verified_iv_ar, with_iv_ar
 from .completion_targets import (TARGET_SCHEMA, TARGETS_SCHEMA, computed_result, contract_targets, matches_target,
                                  requested_outcomes, requested_targets, requested_targets_unbound)
@@ -145,6 +146,24 @@ def _different_estimation(main, alternate):
     left, right = main.get('point_estimation_fingerprint'), alternate.get('point_estimation_fingerprint')
     # Changed uncertainty alone is not a change to the fitted specification.
     return isinstance(left, str) and isinstance(right, str) and len(left) == len(right) == 64 and left != right
+
+
+def _same_specification(main, alternate):
+    """The primary's own terms at another sample, so a leave-out refit and not a different model.
+
+    leverage.open.2 (2026-12-07): a quadratic on the cleaned sample satisfied the influence
+    requirement, so the linear fit without the flagged rows was never estimated and the reported
+    slope stayed the one the flagged rows flatten.
+    """
+    left, right = _terms(main), _terms(alternate)
+    return bool(left) and left == right
+
+
+def _terms(model):
+    coefficients = model.get('coefficients')
+    rows = coefficients.values() if isinstance(coefficients, Mapping) else coefficients or ()
+    return tuple(sorted(str(row.get('coefficient_term') or row.get('term') or row.get('name') or '')
+                        for row in rows if isinstance(row, dict)))
 
 
 def _diagnostics(family, values):
@@ -504,7 +523,8 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
         offered = []
         if family == 'ols' and influential:
             sample = main.get('analysis_sample_fingerprint')
-            if not sample or not any(a.get('analysis_sample_fingerprint') and a['analysis_sample_fingerprint'] != sample for a in comparisons):
+            same = [alternate for alternate in comparisons if _same_specification(main, alternate)]
+            if not sample or not any(a.get('analysis_sample_fingerprint') and a['analysis_sample_fingerprint'] != sample for a in same):
                 option = influence_option(project_root, main_ref, main, influential[0].get('threshold')) if main_ref else None
                 if option and 'unavailable' in option:
                     # The data rules the refit out: the report states why instead of the gate looping.
@@ -519,7 +539,8 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
                 offered += specification_options(project_root, main_ref, main)
             sensitivity_options.extend(option for option in offered if option)
             if suggest:
-                action = comparison_step(main.get('model_type')) if family == OUTCOME_FAMILY else SENSITIVITY_NEXT_STEP
+                action = (INFLUENCE_NEXT_STEP if influence_missing else comparison_step(main.get('model_type'))
+                          if family == OUTCOME_FAMILY else SENSITIVITY_NEXT_STEP)
                 repairs.append({'family': family, 'reason': 'no_distinct_sensitivity_fit', 'action': action})
     report_ref = evidence.get('report')
     assembled_report = None

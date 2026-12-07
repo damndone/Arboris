@@ -32,6 +32,13 @@ SENSITIVITY_NEXT_STEP = (
     'The Workbench binds the new fit as sensitivity; compose the report after it.')
 #: Above this many rows the influence refit is not computed inside the completion check.
 MAX_INFLUENCE_ROWS = 200_000
+INFLUENCE_NEXT_STEP = (
+    'The influence diagnostic flags observations that change the primary estimate, and no fit of the primary '
+    'specification without them is bound. Propose the sensitivity_options entry for those rows (run_operation, '
+    'operation.multi_step, with its workflow target and steps exactly as given), or refit the primary itself '
+    'without them: same family, outcome, predictors and polynomial terms. A different functional form or an '
+    'added predictor is a different specification and does not answer this requirement. Compose the report '
+    'after it.')
 INFLUENCE_DISCLOSURE = (
     'The high-influence refit cannot be computed for this data (see reason). State in the report that the '
     "influence diagnostic flagged observations, why no leave-out comparison was fitted, and what that means for "

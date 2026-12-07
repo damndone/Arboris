@@ -1,0 +1,54 @@
+"""A refusal on the delivery path names the one repair, so the model does not retry it (2026-12-07).
+
+leverage.open.2 spent eleven run_operation calls on refusals and one KeyError surfaced as "Unexpected tool
+failure"; collinear.open.1 lost five artifact reads to .xlsx/.txt/.html reports. Each refusal either named no
+repair or named one that schema validation would have made plain, so the Agent guessed.
+"""
+from __future__ import annotations
+
+import pytest
+
+from workbench.agent.completion_method_choice import _unexplained_departures, _unmatched_reason
+from workbench.agent.workflow_contract_parts.validation import validate_model_genesis_spec
+from workbench.contracts.common.errors import OperationValidationError
+from workbench.model_terms import ModelTermError, validate_branch_terms
+
+ADVICE = {"outcome": "rent", "candidates": [{"family": "ols"}]}
+
+
+def _multi_step(family="survival_cox", branch="main"):
+    step = {"step_id": "fit", "operation_id": "model.genesis",
+            "spec": {"model_family": family, "branches": [{"branch_id": branch, "outcome": "rent"}]}}
+    return {"operation_id": "operation.multi_step", "changes": {"steps": [step]}}, [step]
+
+
+def test_a_branch_without_an_id_is_left_to_schema_validation():
+    arguments, steps = _multi_step()
+    steps[0]["spec"]["branches"][0].pop("branch_id")
+    assert _unexplained_departures(arguments, steps, ADVICE, []) is None
+    assert "branch_id None" not in _unmatched_reason(("fit", "main"), steps, ADVICE)
+
+
+def test_a_reason_naming_a_branch_without_an_id_lists_the_fits_that_carry_one():
+    arguments, steps = _multi_step()
+    steps[0]["spec"]["branches"][0].pop("branch_id")
+    message = _unmatched_reason(("fit", "ols_quadratic"), steps, ADVICE)
+    assert "Fits of that outcome here: none" in message
+
+
+def test_a_quadratic_branch_without_predictors_names_the_column_to_send():
+    spec = {"model_family": "ols",
+            "branches": [{"branch_id": "ols_quadratic", "outcome": "rent",
+                          "polynomials": [{"column": "density", "degree": 2}]}]}
+    with pytest.raises(OperationValidationError) as error:
+        validate_model_genesis_spec(spec)
+    assert "requires predictors" in str(error.value)
+    assert "must be among them: density" in str(error.value)
+
+
+def test_a_polynomial_entry_without_a_degree_names_the_entry_to_send():
+    branch = {"outcome": "rent", "predictors": ["density"],
+              "polynomials": [{"column": "density"}]}
+    with pytest.raises(ModelTermError) as error:
+        validate_branch_terms(branch)
+    assert '"degree": 2' in str(error.value)

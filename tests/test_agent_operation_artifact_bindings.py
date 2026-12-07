@@ -198,3 +198,27 @@ def test_estimates_name_the_terms_they_leave_out(tmp_path):
     [model] = _load_provider_type()(root).executed_workflow_results(record)[0]["model_estimates"]["models"]
     assert len(model["coefficients"]) == ESTIMATED_TERMS
     assert model["terms_not_shown"] == list(terms)[ESTIMATED_TERMS:]
+
+
+def test_a_report_file_refusal_names_the_declared_json_artifacts(tmp_path):
+    """collinear.open.1 (2026-12-07): five reads of .xlsx/.txt/.html reports, each refused without naming what to
+    read instead, so the Agent guessed other ids and lost them to NOT_IN_SCOPE and NOT_DECLARED."""
+
+    root, record, artifact_id = _completed_branch(tmp_path)
+    child = root / "runs" / "run-child"
+    content = "Price and demand\n\ncoefficient -3.71"
+    (child / "report.txt").write_text(content)
+    index = json.loads((child / "artifacts_index.json").read_text())
+    index["artifacts"].append({"artifact_id": "report", "artifact_type": "report", "path": "report.txt",
+                               "sha256": hashlib.sha256(content.encode()).hexdigest()})
+    (child / "artifacts_index.json").write_text(json.dumps(index))
+    store = OperationRecordStore(root / "workbench")
+    outputs = store.get(record.record_id).outputs
+    step = outputs["workflow_state"]["steps"]["summary"]
+    step["artifact_ids"] = [*step["artifact_ids"], "run-child:report"]
+    step["model_branches"][0]["artifact_ids"] = [*step["model_branches"][0]["artifact_ids"], "report"]
+    record = store.append_status(record.record_id, "completed", outputs=outputs)
+    with pytest.raises(ToolVisibleError, match="OPERATION_ARTIFACT_UNAVAILABLE") as error:
+        _inspect(root, _request(record, "run-child:report"))
+    assert f"run-child:{artifact_id}" in str(error.value)
+    assert "not a JSON result" in str(error.value)

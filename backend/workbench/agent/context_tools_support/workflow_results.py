@@ -322,10 +322,13 @@ class WorkflowResultsMixin:
         if artifact is None:
             suffix = registered_artifact_suffix(self.project_root / "runs" / source_run_id, registered_id)
             if suffix not in {None, ".json"}:
+                others = [item for item in declared_artifacts[:16] if item != artifact_id]
+                instead = (json.dumps(others[:8], ensure_ascii=False) if others else
+                           "this operation declared no JSON result; read the step results with inspect_result_summary")
                 raise ToolVisibleError(
                     f"OPERATION_ARTIFACT_UNAVAILABLE: this artifact is a {suffix} file (such as the workflow's "
                     "report), not a JSON result. Its numbers come from the operation's analysis steps: read "
-                    "their result artifacts (the other artifact ids of this operation) instead."
+                    f"these instead: {instead}"
                 )
             raise ToolVisibleError(
                 "OPERATION_ARTIFACT_UNAVAILABLE: the declared artifact is not "

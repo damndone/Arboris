@@ -339,3 +339,15 @@ def test_a_dash_that_opens_a_number_is_still_its_sign() -> None:
     evidence = _tool({"lower": 0.16066, "upper": 0.18343})
     assert [f.text for f in grounding.check("区间 [−0.1607, 0.1834]", [evidence])] == ["−0.1607"]
     assert [f.text for f in grounding.check("差为 -0.1834。", [evidence])] == ["-0.1834"]
+
+
+def test_a_dropped_minus_sign_is_named_and_a_copied_number_is_only_rounded() -> None:
+    """collinear.open.1 (2026-12-07): -3.709 was written as 3.71; the reply was withdrawn, and the Agent
+    called calculate on the bare constants and rewrote the whole summary until its request budget ran out."""
+
+    evidence = _tool({"price": -3.7091644783360636, "price_with_tax": -3.636238798910445})
+    (finding,) = grounding.check("价格系数为 3.71。", [evidence])
+    text = grounding.correction_message([finding])
+    assert "the result is negative, so write it with its minus sign" in text
+    assert "rounded and never recalculated" in text
+    assert "changing only the numbers listed above" in text

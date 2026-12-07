@@ -485,13 +485,22 @@ def group_comparison_findings(reply: str, messages: Sequence[Mapping[str, Any]])
     return (Finding(", ".join(named), shown, kind="group_comparison"),)
 
 
+def _negative(finding: Finding) -> bool:
+    """Every closest value is negative, so the reply lost a minus sign rather than a digit."""
+
+    return bool(finding.closest) and all(value.lstrip().startswith(("-", "\u2212", "\u2013"))
+                                         for value in finding.closest)
+
+
 def _finding_line(finding: Finding, language: str) -> str:
     if not finding.closest:
         return finding.text
     closest = ", ".join(finding.closest)
     if language == "zh":
-        return f"{finding.text}（最接近的结果值：{closest}）"
-    return f"{finding.text} (closest result values: {closest})"
+        sign = "；这个结果是负数，要带负号写" if _negative(finding) else ""
+        return f"{finding.text}（最接近的结果值：{closest}{sign}）"
+    sign = "; the result is negative, so write it with its minus sign" if _negative(finding) else ""
+    return f"{finding.text} (closest result values: {closest}{sign})"
 
 
 def _group_comparison_correction(finding: Finding) -> str:
@@ -524,11 +533,13 @@ def correction_message(findings: Sequence[Finding]) -> str:
         "last answer do not match any result you were given, at the digits you wrote them:\n"
         f"{lines}\n"
         "That answer has been withdrawn. Answer the user's question again, in full and in the user's "
-        "language. Round numbers for reading (about four significant digits), always from the full "
+        "language, changing only the numbers listed above and keeping every sentence that carries none. "
+        "Round numbers for reading (about four significant digits), always from the full "
         "value in the results: 0.098491 is 0.098 or 0.0985, never 0.099; do not paste full precision. "
-        "For a number derived from results -- a difference, ratio, percentage, sum or odds ratio -- "
-        "call the calculate tool and quote its value. Leave out any number you cannot source. Do not "
-        "mention this check."
+        "A number you copied from a result is rounded and never recalculated: write it with its own "
+        "digits and sign. For a number derived from results -- a difference, ratio, percentage, sum or "
+        "odds ratio -- call the calculate tool and quote its value. Leave out any number you cannot "
+        "source. Do not mention this check."
         + "".join(" " + _group_comparison_correction(finding) for finding in comparisons)
     )
 

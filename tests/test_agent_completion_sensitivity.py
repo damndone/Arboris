@@ -172,3 +172,24 @@ def test_the_offered_positional_refit_meets_the_influence_requirement(tmp_path):
     assert _run_option(project, run_id, option, tmp_path).status == 'completed'
     checked, _ = _check(project, contract)
     assert checked['missing'] == ['report:registered_nonempty'], checked['missing']
+
+
+def test_a_different_functional_form_on_the_cleaned_rows_does_not_answer_the_influence_requirement(fitted, tmp_path):
+    """leverage.open.2 (2026-12-07): a quadratic on the cleaned sample satisfied the influence requirement, so
+    the linear fit without the flagged rows was never estimated and the answer kept the flattened slope."""
+
+    project, run_id, contract = fitted
+    checked, _ = _check(project, contract)
+    option = checked['sensitivity_options'][0]
+    option['workflow']['steps'][1]['spec']['branches'][0]['polynomials'] = [{'column': 'density', 'degree': 2}]
+    assert _run_option(project, run_id, option, tmp_path).status == 'completed'
+    checked, _ = _check(project, contract)
+    assert 'ols:sensitivity:influence_sample_comparison' in checked['missing'], checked['missing']
+    assert 'ols:sensitivity:distinct_point_estimation' not in checked['missing'], checked['missing']
+    evidence, _ = derive_evidence(project, contract, None)
+    suggested = evaluate(project, contract, evidence, suggest=True, options=True)
+    repair = next(step for step in suggested['repair_steps'] if step['reason'] == 'no_distinct_sensitivity_fit')
+    assert 'same family, outcome, predictors and polynomial terms' in repair['action']
+    assert all('polynomials' not in step['spec']['branches'][0]
+               for item in suggested['sensitivity_options'] for step in item['workflow']['steps']
+               if step['operation_id'] == 'model.genesis')

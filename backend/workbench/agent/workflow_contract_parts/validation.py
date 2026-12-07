@@ -224,7 +224,12 @@ def validate_model_genesis_spec(spec: Mapping[str, Any]) -> ModelFamilyContract:
         if not isinstance(predictors, list) or (
             contract.requires_nonempty_predictors and not predictors
         ):
-            raise OperationValidationError(f"model branch {branch_id} requires predictors")
+            declared = [str(item.get("column")) for item in branch.get("polynomials") or ()
+                        if isinstance(item, dict) and item.get("column")]
+            raise OperationValidationError(
+                f"model branch {branch_id} requires predictors"
+                + (f", and its polynomial column(s) must be among them: {', '.join(declared)}" if declared else "")
+            )
         if not branch.get("outcome"):
             raise OperationValidationError(f"model branch {branch_id} requires an outcome")
         if branch.get("outcome") in predictors:
