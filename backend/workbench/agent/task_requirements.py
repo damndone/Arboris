@@ -17,8 +17,9 @@ VERSION = 'agent.task-requirements/v1'
 FULL_ANALYSIS = re.compile(r'完整分析|全部分析|全面分析|(?:full|complete|entire|end.to.end)\s+analysis', re.I)
 #: The person asked for the work to be finished or handed over, not only for an answer.
 FINISH_REQUEST = re.compile(
-    r'请完成|做完|做出来|完成(?:这|此|该|全部|分析|任务)'
-    r'|\b(?:finish|complete)\s+(?:this|the|it|all|everything)\b|\bget\s+(?:this|it)\s+done\b', re.I)
+    r'请完成|做完|做出来|完成(?:这|此|该|全部|分析|任务)|完成(?:一|这|此|该)?(?:项|个|份|次)[^。！？；\n]{0,20}分析'
+    r'|\b(?:finish|complete)\s+(?:this|the|it|all|everything)\b|\bget\s+(?:this|it)\s+done\b'
+    r'|\b(?:finish|complete|do|carry out|perform)\s+(?:a|an)\s+[^.?!\n]{0,40}\banalysis\b', re.I)
 _QUOTED_TEXT = re.compile(r'"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’|「[^」\n]*」|『[^』\n]*』|`[^`\n]*`')
 _NEGATED_FINISH = re.compile(r"(?:\b(?:do\s+not|don['’]t|never|not)|不要|不用|无需|不必|不需要|别)\s*$", re.I)
 CONTINUATION = re.compile(r'^(?:continue|resume|go on|proceed|ok|okay|yes|继续|接着|好的|确认)[.!。！\s]*$', re.I)

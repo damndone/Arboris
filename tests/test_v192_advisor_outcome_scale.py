@@ -133,3 +133,11 @@ def test_prefetch_marks_a_distribution_question_and_delivers_quantile_advice(pan
     raw = prefetch_message(orch, "a", "session", question, config=REMOTE)
     design = json.loads(raw)["context"]["observations"]["design"]
     assert design["estimand_scope"] == "outcome_distribution"
+
+
+def test_a_request_to_complete_a_described_analysis_receives_the_data_prefetch(panel_seed, monkeypatch):
+    """dev5 cs_hetero (2026-12-07): words between 完成 and 分析 kept the prefetch, and so all design advice, away."""
+    orch, _, _ = chain(panel_seed, monkeypatch)
+    question = "我想知道 dose 每增加一单位，outcome 会高多少？请帮我完成一项完整、经得起审稿的分析。"
+    raw = prefetch_message(orch, "a", "session", question, config=REMOTE)
+    assert json.loads(raw)["context"]["protocol_version"] == "initial-plan-facts/v1"

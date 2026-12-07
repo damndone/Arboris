@@ -99,6 +99,10 @@ def test_a_plain_computed_question_stays_quiet(tmp_path, question):
     ("这个系数显著吗？", False),
     ("Is the analysis complete?", False),
     ("已经完成了吗？", False),
+    ("我想知道多受一年教育，工资会高多少？请帮我完成一项完整、经得起审稿的分析。", True),
+    ("Please complete a full, review-ready analysis of this survey.", True),
+    ("这一项分析完成了吗？", False),
+    ("Was a complete analysis done last year?", False),
 ])
 def test_finish_request_wording(text, asked):
     from workbench.agent.task_requirements import asks_to_finish
