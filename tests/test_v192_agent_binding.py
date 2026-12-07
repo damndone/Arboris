@@ -87,6 +87,15 @@ def test_a_bound_step_can_be_run_by_its_plan_name_under_existing_permissions(fix
     assert fixture.orchestrator.operation_store.list_records() == []
 
 
+def test_running_an_unprepared_or_unknown_step_by_name_says_what_to_send(fixture):
+    assert _plan(fixture).ok
+    unprepared = _execute_tool(fixture, "run_operation", {"plan_step_id": "compare"})
+    assert not unprepared.ok and "has no prepared operation" in str(unprepared.error_details)
+    assert "without plan_step_id" in str(unprepared.error_details)
+    unknown = _execute_tool(fixture, "run_operation", {"plan_step_id": "missing"})
+    assert "no step 'missing'. Open steps: compare" in str(unknown.error_details)
+
+
 def test_a_direct_proposal_binds_the_unique_open_step_without_prepare(fixture):
     fixture.orchestrator.execution_policy = "proposal_only"
     assert _plan(fixture).ok

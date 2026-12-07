@@ -27,6 +27,18 @@ _AUTO_WORKFLOW_PLAN_REQUIRED = {
 }
 
 
+def _unrunnable_step_reason(plan, step, named_step):
+    """Say why plan_step_id cannot run here and what to send instead."""
+    if step is None:
+        open_steps = [s.step_id for s in plan.steps if s.status in {"pending", "awaiting"}] if plan else []
+        return (f"The plan has no step {named_step!r}. Open steps: {', '.join(open_steps) or 'none'}. "
+                "Send the typed operation without plan_step_id, or use update_plan first.")
+    if step.status not in {"pending", "awaiting"}:
+        return (f"Step {named_step!r} is {step.status}; it cannot run again. Read its recorded result, or send a "
+                "typed operation without plan_step_id for new work.")
+    return (f"Step {named_step!r} has no prepared operation. Send its typed operation (operation_id, target, "
+            "preconditions, changes) without plan_step_id.")
+
 class OrchestrationTools:
     _clustered_analysis_loop_intent = staticmethod(_clustered_analysis_loop_intent)
 
@@ -421,7 +433,7 @@ class OrchestrationTools:
                     plan = self._current_plan(session_id)
                     step = next((s for s in plan.steps if s.step_id == named_step), None) if plan else None
                     if step is None or step.proposal_ref is None or step.status not in {"pending", "awaiting"}:
-                        raise ToolVisibleError("This step has no open prepared operation. Inspect the plan or send the typed operation.")
+                        raise ToolVisibleError(_unrunnable_step_reason(plan, step, named_step))
                     ref = step.proposal_ref
                 else:
                     ref = PlanProposalRef.from_dict(arguments["proposal_ref"])
