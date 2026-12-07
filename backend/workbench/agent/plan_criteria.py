@@ -302,6 +302,13 @@ def _model_kernel(products, record, state, branch, source):
     return ref
 
 
+def _run_outcome(products, ref):
+    """The outcome a family without y_column in its result was fitted on, from the run manifest _model_kernel verified."""
+    from ..artifacts import read_json
+    manifest = read_json(products.runs / ref['run_id'] / 'run_manifest.json')
+    return manifest.get('y') if isinstance(manifest, dict) else None
+
+
 def _model_output(products, definition, record, state, refs, source, definitions):
     spec = definition['operation']['spec']
     step, _ = _upstream(record, definition['operation']['step_id'], definitions)
@@ -324,7 +331,7 @@ def _model_output(products, definition, record, state, refs, source, definitions
         if model is None or model.get('model_id') != ref['artifact_id'] or not _source(products, source, ref):
             raise ValueError('model_or_source_unverified')
         frozen = branch.get('branch_spec') or {}
-        outcome = model.get('y_column')
+        outcome = model['y_column'] if 'y_column' in model else _run_outcome(products, ref)
         if model.get('model_type') == 'iv_2sls':
             actual = model.get('point_definition')
             kernel = products.load({**ref, 'artifact_id': 'inference_kernel_' + ref['artifact_id']}).payload

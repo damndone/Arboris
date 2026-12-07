@@ -348,6 +348,8 @@ def _execute_model_genesis_branches(
                     "predictors": [str(item) for item in branch["predictors"]],
                     "categorical": [str(item) for item in branch.get("categorical", []) or []],
                     "polynomials": [dict(item) for item in branch.get("polynomials", []) or []],
+                    **({"model_options": dict(branch_spec["model_options"])}
+                       if branch_spec.get("model_options") else {}),
                 },
                 "predictor_columns": list(branch_predictors),
                 "term_groups": _declared_branch_term_groups(

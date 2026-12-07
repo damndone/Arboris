@@ -17,7 +17,7 @@ from .completion_sensitivity import INFLUENCE_DISCLOSURE, MAX_OPTIONS, SENSITIVI
 from .completion_profiles import NATIVE_COMPANIONS, companion_model, iv_ar_wrapper, native_diagnostics, native_findings, verified_iv_ar, with_iv_ar
 from .completion_targets import (TARGET_SCHEMA, TARGETS_SCHEMA, computed_result, contract_targets, matches_target,
                                  requested_outcomes, requested_targets, requested_targets_unbound)
-from .completion_outcome import NOT_SERVED, OUTCOME_FAMILY, checks_hold, checks_ref, comparison_step, not_served_step, outcome_family_types, unserved
+from .completion_outcome import NOT_SERVED, OUTCOME_FAMILY, checks_hold, checks_ref, comparison_step, not_served_step, outcome_family_types, same_outcome_families, unserved
 from .plan_criteria import REQUIREMENTS_SCHEMA, PROOFS_SCHEMA
 
 VERSION = 'analysis-completion/v1'
@@ -492,8 +492,10 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
                         'action': f"Bind {record['artifact_id']} of run {record['run_id']}, the primary fit's own check "
                                   "record, in diagnostics: it is what this requirement reads."})
         missing.extend(native_findings(family, diagnostic_values))
+        compared = (set(names) | set(same_outcome_families(main.get('model_type')))
+                    if family == OUTCOME_FAMILY and main else names)
         alternates = [model for ref, artifact in groups['sensitivity']
-                      if (model := products.model(ref, artifact)) is not None and model.get('model_type') in names and bound(ref)]
+                      if (model := products.model(ref, artifact)) is not None and model.get('model_type') in compared and bound(ref)]
         comparisons = [alternate for alternate in alternates if main and _different_estimation(main, alternate)]
         if not comparisons:
             missing.append(f'{family}:sensitivity:distinct_point_estimation')

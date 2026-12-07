@@ -35,12 +35,18 @@ def _binary_project(project):
 
 
 def test_the_outcome_family_playbook_is_read_from_the_registry_declarations():
+    from workbench.engine.packs.loader import bootstrap_builtin_packs
+    bootstrap_builtin_packs()
     owned = {name for names in completion.PLAYBOOKS.values() for name in names}
     families = outcome_family_types(owned)
     assert {"logit", "probit", "glm"} <= set(families)
     assert not owned & set(families)
+    from workbench.contracts.model.family import model_family_contract
     for name in families:
-        assert set(MODEL_REGISTRY[name].serves_y_types) - {"continuous"}
+        assert (set(MODEL_REGISTRY[name].serves_y_types) - {"continuous"}
+                or not model_family_contract(name).context_spec_fields)
+    assert "quantile_regression" in families
+    assert not {"panel_ols", "iv_2sls", "cs_did", "sa_did", "dcdh"} & set(families)
     assert completion.playbook_types(OUTCOME_FAMILY) == families
     assert OUTCOME_FAMILY in completion.CONTRACT_SCHEMA["properties"]["playbooks"]["items"]["enum"]
 
