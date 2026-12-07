@@ -699,6 +699,8 @@ def validation_details(schema: dict[str, Any], arguments: Any, *, workflow_reade
 
 ADDRESS_FIELDS = frozenset({"run_id", "node_ref", "active_head_run_id", "context_version", "context_fingerprint",
                             "owner_resolution", "target", "preconditions"})
+READER_ADDRESS_FIELDS = ADDRESS_FIELDS | frozenset({"op_node_id", "owner_run_id"})
+RECEIPT_ID_FIELDS = frozenset({"operation_record_id", "artifact_id"})
 ADDRESS_READERS = ("inspect_node_context", "inspect_data_schema")
 
 
@@ -729,14 +731,24 @@ def _point_to_inspected_address(details: list[dict[str, Any]], readers: tuple[st
     if not readers:
         return
     for detail in details:
+        if detail.get("constraint") != "required" or "retry_hint" in detail:
+            continue
         top = str(detail.get("path") or "").split(".", 1)[0]
         missing = set(detail.get("missing_fields") or ())
-        if detail.get("constraint") == "required" and "retry_hint" not in detail and (
-                top in {"target", "preconditions"} and missing <= ADDRESS_FIELDS
-                or top == "<root>" and missing and missing <= {"target", "preconditions"}):
-            detail["retry_hint"] = ("Copy inspected_address (its target and preconditions, unchanged) from your latest "
-                                    + " or ".join(readers) + " result for the node this call changes, then resubmit.")
-            return
+        if not missing and top == "<root>":
+            continue
+        wanted = missing if top == "<root>" else {top, *missing}
+        if not wanted or not wanted <= READER_ADDRESS_FIELDS | RECEIPT_ID_FIELDS:
+            continue
+        pieces = []
+        if wanted & READER_ADDRESS_FIELDS:
+            pieces.append("copy inspected_address (its target, preconditions and node identity, unchanged) from your "
+                          "latest " + " or ".join(readers) + " result for the node this call changes")
+        if wanted & RECEIPT_ID_FIELDS:
+            pieces.append("copy " + ", ".join(sorted(wanted & RECEIPT_ID_FIELDS))
+                          + " from inspect_completed_operations, which lists this node's completed operations")
+        detail["retry_hint"] = " then ".join(pieces) + ", then resubmit."
+        return
 
 
 def _root_operation_ids(schema: dict[str, Any]) -> set[str]:

@@ -79,3 +79,18 @@ def test_the_chain_protocol_says_a_rendered_report_is_not_a_result():
     assert "A rendered report (.html, .txt, .xlsx, .pdf) is not a result" in CHAIN_AGENT_PROTOCOL
     assert "read those results instead of the report file" in CHAIN_AGENT_PROTOCOL
     assert "read a report file" in MAIN_AGENT_PROTOCOL
+
+
+def test_a_missing_node_identity_points_at_the_reader_that_holds_it():
+    """Across 107 recorded tapes, 32 refusals were a bare "'op_node_id' is a required property" or
+    "'operation_record_id' is a required property" with no repair; the address hint covered only target and
+    preconditions."""
+
+    from workbench.agent.tools import validation_details
+
+    schema = {"type": "object", "required": ["op_node_id", "operation_record_id"], "properties": {
+        "op_node_id": {"type": "string"}, "operation_record_id": {"type": "string"}}}
+    details = validation_details(schema, {}, address_readers=("inspect_node_context", "inspect_data_schema"))
+    hints = [detail.get("retry_hint") for detail in details]
+    assert any(hint and "inspected_address" in hint for hint in hints)
+    assert all(hint for hint in hints if hint is not None)

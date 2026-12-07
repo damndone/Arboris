@@ -686,7 +686,8 @@ class NodeToolsMixin:
             targets = ", ".join(valid_ids[:24]) if valid_ids else "none"
             raise ToolVisibleError(
                 f"{prefix.upper()}: {message}. Valid node IDs for run "
-                f"{owner_run_id}: {targets}.{only_node_of_kind(op_node_id, valid_ids)}"
+                f"{owner_run_id}: {targets}. Use one of them exactly as op_node_id."
+                f"{only_node_of_kind(op_node_id, valid_ids)}"
             ) from exc
         graph = GraphStore(runs_root=runs_root).read(owner_run_id)
         graph_json = graph_to_json(graph)
@@ -695,7 +696,7 @@ class NodeToolsMixin:
             valid_ids = ", ".join(sorted(graph_json["nodes"])[:24]) or "none"
             raise ToolVisibleError(
                 "INVALID_OPERATION_TARGET: invalid_operation_target: op_node_id. "
-                f"Valid node IDs for run {owner_run_id}: {valid_ids}."
+                f"Valid node IDs for run {owner_run_id}: {valid_ids}. Use one of them exactly as op_node_id."
                 f"{only_node_of_kind(op_node_id, list(graph_json['nodes']))}"
             )
         manifest = _read_manifest(runs_root / owner_run_id)
