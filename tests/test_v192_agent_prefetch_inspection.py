@@ -120,39 +120,9 @@ def test_current_short_protocol_includes_discrete_change():
     assert "postestimation.discrete_change" in index.split(", ")
 
 
-def test_run_operation_wire_preserves_the_registered_invocation_forms(tmp_path, monkeypatch):
-    from jsonschema import Draft202012Validator
+def test_run_operation_wire_is_the_registered_schema(tmp_path, monkeypatch):
     from tests.test_v192_agent_request_projection import offered
 
     _, registry, ask = setup(tmp_path, monkeypatch)
-    wire = Draft202012Validator(offered(ask("Plan the next operation."))["run_operation"]["parameters"])
-    full_schema = next(t["input_schema"] for t in registry.descriptors() if t["tool_id"] == "run_operation")
-    for variant in full_schema["oneOf"]:
-        props = variant["properties"]
-        if set(variant["required"]) == {"fit_ref", "playbook"}:
-            fit = {"fit_ref": "a" * 64, "playbook": {"id": "two_group_two_period", "outcome": "y",
-                   "group": "g", "period": "t", "control": 0, "treated": 1, "pre": 0, "post": 1}}
-            for validator in (wire, Draft202012Validator(variant)):
-                assert validator.is_valid(fit)
-                assert not validator.is_valid({"fit_ref": fit["fit_ref"]})
-                assert not validator.is_valid({"playbook": fit["playbook"]})
-                assert not validator.is_valid({**fit, "changes": {}})
-            continue
-        if "operation_id" not in props:
-            field, = variant["required"]
-            value = "opreq:" + "a" * 32 + ":0" if field == "request_ref" else "a"
-            assert wire.is_valid({field: value})
-            assert not wire.is_valid({field: value, "changes": {}})
-            continue
-        operation = props["operation_id"]["const"]
-        required = {"operation_id": operation, "target": {}, "preconditions": {}, "changes": {},
-                    "evidence_refs": ["source"], "expected_effect": ["effect"], "risks": ["risk"]}
-        assert wire.is_valid(required)
-        if props.get("operation_version", {}).get("const") == "v1":
-            assert not wire.is_valid({**required, "operation_version": "unregistered"})
-        assert not wire.is_valid({**required, "plan_step_id": "step"})
-        assert not wire.is_valid({**required, "request_ref": "ref"})
-        assert not wire.is_valid({k: v for k, v in required.items() if k != "changes"})
-        for field, value in (("prepare_only", True), ("method_choice_reasons", [{"reason": "design"}])):
-            assert wire.is_valid({**required, field: value}) == (field in props)
-    assert not wire.is_valid({})
+    wire = offered(ask("Plan the next operation."))["run_operation"]["parameters"]
+    assert wire == next(t["input_schema"] for t in registry.descriptors() if t["tool_id"] == "run_operation")

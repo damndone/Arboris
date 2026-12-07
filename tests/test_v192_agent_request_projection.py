@@ -63,21 +63,14 @@ def offered(body):
     return {t["function"]["name"]: t["function"] for t in body["tools"]}
 
 
-def test_wire_offers_every_action_with_large_schemas_on_demand(tmp_path, monkeypatch):
-    repo, registry, ask = setup(tmp_path, monkeypatch)
+def test_wire_carries_the_registered_protocol_and_every_tool_declaration(tmp_path, monkeypatch):
+    _, registry, ask = setup(tmp_path, monkeypatch)
     body = ask("Inspect the model.")
+    assert body["messages"][0]["content"] == chain_agent_protocol(OperationRegistry())
     published = offered(body)
-    assert "inspect_request_details" in published
     assert set(published) == {d["tool_id"] for d in registry.descriptors()}
-    run = next(d for d in registry.descriptors() if d["tool_id"] == "run_operation")
-    assert "oneOf" in run["input_schema"] and "oneOf" not in published["run_operation"]["parameters"]
-    assert set(published["run_operation"]["parameters"]["properties"]) == set(run["input_schema"]["properties"])
-    assert "inspect_operation_contract" in body["messages"][0]["content"]
-    assert len(body["messages"][0]["content"]) < len(chain_agent_protocol(OperationRegistry())) // 2
-    ack = request_details(repo, registry, tools=["run_operation"])
-    assert ack.ok
-    loaded = ask("Use the requested contract.")
-    assert offered(loaded)["run_operation"]["parameters"] == run["input_schema"]
+    for descriptor in registry.descriptors():
+        assert published[descriptor["tool_id"]]["parameters"] == descriptor["input_schema"]
 
 
 def request_details(repo, registry, session="chain", **selection):
@@ -140,30 +133,13 @@ def test_unknown_tool_content_stays_withheld(tmp_path, monkeypatch):
     assert any("egress_withheld" in m.get("content", "") for m in body["messages"])
 
 
-def test_compact_protocol_can_restore_builtin_guidance_but_keeps_project_instructions(tmp_path, monkeypatch):
-    repo, registry, ask = setup(tmp_path, monkeypatch)
+def test_project_instructions_follow_the_full_protocol(tmp_path, monkeypatch):
+    repo, _, ask = setup(tmp_path, monkeypatch)
     original = chain_agent_protocol(OperationRegistry())
     custom = "\nProject rule: retain the registered sampling strata."
     repo.append("chain", "custom_message", {"name": "workbench_agent_protocol",
                                           "audience": "model", "content": original + custom})
-    body = ask("Inspect the methods.")
-    brief = body["messages"][0]["content"]
-    assert len(brief.encode()) < 12_000
-    assert brief.endswith(custom)
-    assert request_details(repo, registry, protocol=True).ok
-    assert ask("Read the full rules.")["messages"][0]["content"] == original + custom
-
-
-def test_tool_contracts_remain_callable_and_index_fits_the_initial_request(tmp_path, monkeypatch):
-    repo, registry, ask = setup(tmp_path, monkeypatch)
-    initial = ask("List available actions.")
-    tools = initial["tools"]
-    assert len(json.dumps(tools, separators=(",", ":"), ensure_ascii=False).encode()) < 13_000
-    for tool in tools:
-        fn = tool["function"]
-        full = next(d for d in registry.descriptors() if d["tool_id"] == fn["name"])
-        for field in full["input_schema"].get("properties", {}):
-            assert field in fn["parameters"].get("properties", {}) or field in fn.get("description", "")
+    assert ask("Inspect the methods.")["messages"][0]["content"] == original + custom
 
 
 def test_same_session_ids_in_project_copies_cannot_share_result_references(tmp_path, monkeypatch):

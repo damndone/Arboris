@@ -15,16 +15,13 @@ from workbench.agent.model import ModelRequest, provider_request_parts
       {"role": "tool", "tool_call_id": "edit", "name": "update_plan", "content": '{"ok":false}'}], True),
     ([{"role": "user", "content": "Ask an unrelated question."}], False),
 ])
-def test_completion_result_schema_survives_one_repair_and_resets_on_another_question(tmp_path, monkeypatch, followup, recovering):
+def test_completion_result_schema_is_declared_in_every_request(tmp_path, monkeypatch, followup, recovering):
     _, registry, _ = setup(tmp_path, monkeypatch)
     tools = registry.descriptors()
     recovery = {"role": "user", "name": "workbench_completion_recovery", "content": "Bind the verified result."}
     _, specs = provider_request_parts(ModelRequest(messages=[recovery, *followup], tools=tools), reasoning_source=None)
     declared = next(t["function"] for t in specs if t["function"]["name"] == "update_plan")["parameters"]
     schema = declared["properties"]["completion_evidence"]
-    if not recovering:
-        assert schema == {"type": "object"}
-        return
     registered = next(t for t in tools if t["tool_id"] == "update_plan")["input_schema"]
     assert schema == registered["properties"]["completion_evidence"]
     validator = Draft202012Validator(schema)

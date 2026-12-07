@@ -203,24 +203,13 @@ def tool_continuation_scope(adapter, *, owner, repository, session, command, ord
 def provider_request_parts(request: ModelRequest, *, reasoning_source):
     """Build the wire inputs that the provider client's egress check receives."""
     from .request_details import DETAIL_TOOL
-    from .request_projection import compact_protocol, inspected_proposal_fields, request_tools
+    from .request_projection import inspected_proposal_fields
 
     messages, tools = request.messages, request.tools
-    detail_tool_offered = any(tool.get("tool_id") == DETAIL_TOOL for tool in tools)
-    initial_plan = (len(tools) == 1 and tools[0].get("tool_id") == "update_plan"
-                    and any(m.get("name") == "workbench_initial_plan" for m in messages))
-    if detail_tool_offered or initial_plan:
-        messages = [{**m, "content": compact_protocol(m["content"])}
-                    if not request.full_workflow_protocol and m.get("name") == "workbench_agent_protocol"
-                    and m.get("role") == "system" else m
-                    for m in messages]
-    if detail_tool_offered:
+    if any(tool.get("tool_id") == DETAIL_TOOL for tool in tools):
         user_message = next((m for m in reversed(messages) if m.get("role") == "user"), {})
         fit_denied = any(m.get("role") == "system" and m.get("name") == "workbench_fit_policy" for m in messages)
-        question = None if fit_denied else user_message.get("content")
-        messages = inspected_proposal_fields(messages, tools, question=question)
-        tools = request_tools(tools, request.expanded_tool_schemas, question=question,
-                              completion_recovery=user_message.get("name") == "workbench_completion_recovery")
+        messages = inspected_proposal_fields(messages, tools, question=None if fit_denied else user_message.get("content"))
     return _to_openai_wire_messages(messages, reasoning_source=reasoning_source), _to_openai_tool_descriptors(tools)
 
 
