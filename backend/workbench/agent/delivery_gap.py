@@ -18,6 +18,9 @@ def with_delivery_gap(message: dict[str, Any], payload: Mapping[str, Any]) -> di
             or check.get("status") != "partial" or not check.get("missing")
             or not isinstance(message.get("content"), str) or message["content"] != payload.get("content")):
         return message
+    from .completion import claims_completion
+    if not claims_completion(message["content"]):
+        return message
     missing = [str(code) for code in check["missing"][:MAX_MISSING]]
     note = "Workbench delivery check after this reply: partial. Missing: " + ", ".join(missing) + "."
     next_step = check.get("next_step")
