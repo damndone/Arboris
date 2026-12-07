@@ -694,6 +694,7 @@ def validation_details(schema: dict[str, Any], arguments: Any, *, workflow_reade
         explain_workflow_envelope(arguments, details, workflow_reader_schema)
     _point_to_inspected_address([*details, *additional_required], address_readers)
     _name_other_forms(schema, arguments, details)
+    _name_operation_outside_a_workflow(arguments, details)
     return details + additional_required[:MAX_VALIDATION_ERRORS - len(details)]
 
 
@@ -749,6 +750,37 @@ def _point_to_inspected_address(details: list[dict[str, Any]], readers: tuple[st
                           + " from inspect_completed_operations, which lists this node's completed operations")
         detail["retry_hint"] = " then ".join(pieces) + ", then resubmit."
         return
+
+
+def _name_operation_outside_a_workflow(arguments: Any, details: list[dict[str, Any]]) -> None:
+    """A rerun operation put inside a workflow's steps is named as the call that runs it instead.
+
+    The step enum lists a hundred operations the Agent has already read; naming that value as
+    "not one of" them says nothing about the one call that would work (model.rerun at
+    changes.steps.5, recorded rounds 2026-12-07).
+    """
+    from .operation_definitions import is_rerun_operation
+
+    for detail in details:
+        if detail.get("constraint") != "enum" or detail.get("retry_hint"):
+            continue
+        if not re.fullmatch(r"changes\.steps\.\d+\.operation_id", str(detail.get("path") or "")):
+            continue
+        value: Any = arguments
+        for part in str(detail["path"]).split("."):
+            if isinstance(value, dict):
+                value = value.get(part)
+            elif isinstance(value, list) and part.isdigit() and int(part) < len(value):
+                value = value[int(part)]
+            else:
+                value = None
+            if value is None:
+                break
+        if not is_rerun_operation(value):
+            continue
+        detail["retry_hint"] = (
+            f"{value} is not a workflow step: it reruns an existing model node. Propose it on its own, with "
+            f"operation_id={value} and no changes.steps.")
 
 
 def _root_operation_ids(schema: dict[str, Any]) -> set[str]:

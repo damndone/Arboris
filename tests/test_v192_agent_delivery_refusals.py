@@ -94,3 +94,27 @@ def test_a_missing_node_identity_points_at_the_reader_that_holds_it():
     hints = [detail.get("retry_hint") for detail in details]
     assert any(hint and "inspected_address" in hint for hint in hints)
     assert all(hint for hint in hints if hint is not None)
+
+
+def test_a_rerun_operation_inside_a_workflow_step_is_named_as_its_own_call():
+    """101 refusals in three runs: "'model.rerun' is not one of ['categorical.cramers_v', ...]" named a
+    hundred operations the model had already read and not the one call that reruns a model node."""
+
+    from workbench.agent.tools import validation_details
+
+    step = {"type": "object", "properties": {"operation_id": {"type": "string",
+                                                            "enum": ["data.aggregate", "data.dedupe"]},
+                                            "spec": {"type": "object"}},
+            "required": ["operation_id"], "additionalProperties": False}
+    schema = {"type": "object", "required": ["operation_id", "changes"], "additionalProperties": False,
+              "properties": {"operation_id": {"const": "operation.multi_step"},
+                             "changes": {"type": "object", "required": ["steps"],
+                                         "properties": {"steps": {"type": "array", "items": step}}}}}
+    arguments = {"operation_id": "operation.multi_step", "changes": {"steps": [
+        {"operation_id": "data.aggregate"}, {"operation_id": "model.rerun"}]}}
+
+    details = validation_details(schema, arguments)
+
+    [detail] = [item for item in details if item.get("path") == "changes.steps.1.operation_id"]
+    assert "not a workflow step" in detail["retry_hint"]
+    assert "operation_id=model.rerun" in detail["retry_hint"]
