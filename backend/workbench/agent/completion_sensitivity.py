@@ -24,8 +24,7 @@ MAX_OPTIONS = 4
 #: Form fields that carry no specification beyond what the options copy.
 _PASSIVE_FORM_FIELDS = frozenset({'mode', 'model_type', 'y', 'x', 'covariance', 'model_options', 'labels',
                                   'sheet_name', 'transpose', 'focal_x', 'model_options_binding'})
-#: ``run_inputs.json`` records the engine by release (v1, v2); the genesis schema names the path it selects.
-_ENGINE_NAMES = {'v1': 'reference', 'v2': 'fast', 'reference': 'reference', 'fast': 'fast'}
+_ENGINE_PATHS = {'v1': 'reference', 'v2': 'fast', 'reference': 'reference', 'fast': 'fast'}
 SENSITIVITY_NEXT_STEP = (
     'A fit that changes the point estimate is missing, and a report composed before it cannot cover it. Propose '
     'the sensitivity_options entry that best answers the research question -- run_operation, operation.multi_step, '
@@ -94,7 +93,7 @@ def primary_specification(project_root: Path | str, run_id: str) -> tuple[dict[s
         if _unset(value):
             continue
         if field == 'estimation_engine':
-            engine = _ENGINE_NAMES.get(value.strip().lower()) if isinstance(value, str) else None
+            engine = _ENGINE_PATHS.get(value.strip().lower()) if isinstance(value, str) else None
             if engine is None:
                 return None
             spec[field] = engine
