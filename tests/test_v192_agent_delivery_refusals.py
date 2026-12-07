@@ -137,3 +137,47 @@ def test_a_stale_chain_head_reaches_the_model_with_its_repair(tmp_path):
     assert "expected run-b, received run-a" in message
     assert "inspect_node_context" in message and "active_head_run_id run-b" in message
     assert _is_agent_input_fault(error.value) is True
+
+
+ADDRESS = {"target": {"run_id": "20261207_022639_732737_3302bfdc", "node_ref": "model:ols_1"},
+           "preconditions": {"active_head_run_id": "20261207_022639_732737_3302bfdc",
+                             "context_version": "nocv1", "context_fingerprint": "nocv1:c9aa7775",
+                             "owner_resolution": "local"}}
+
+
+def test_a_missing_address_field_hint_prints_the_values_the_read_returned():
+    """The hint said where to copy from; the values were already in the reader's own result, so print them
+    rather than make the model find them in a bounded payload. Nothing is applied, only shown."""
+
+    from workbench.agent.tools import validation_details
+
+    fields = ("owner_run_id", "op_node_id", "active_head_run_id", "context_version", "context_fingerprint",
+              "owner_resolution")
+    schema = {"type": "object", "required": list(fields), "properties": {key: {"type": "string"} for key in fields}}
+    [detail] = [item for item in validation_details(schema, {}, address_readers=("inspect_node_context",),
+                                                   address_snapshot=ADDRESS)
+                if item.get("retry_hint")]
+
+    hint = detail["retry_hint"]
+    assert "inspect_node_context" in hint and "resubmit" in hint
+    assert "20261207_022639_732737_3302bfdc" in hint
+    assert "nocv1:c9aa7775" in hint and "local" in hint
+
+
+def test_a_missing_target_hint_prints_its_run_and_node():
+    from workbench.agent.tools import validation_details
+
+    schema = {"type": "object", "required": ["target"], "properties": {"target": {"type": "object"}}}
+    [detail] = validation_details(schema, {}, address_readers=("inspect_data_schema",), address_snapshot=ADDRESS)
+
+    assert "model:ols_1" in detail["retry_hint"] and "20261207_022639_732737_3302bfdc" in detail["retry_hint"]
+
+
+def test_a_receipt_only_hint_prints_no_address_values():
+    from workbench.agent.tools import validation_details
+
+    schema = {"type": "object", "required": ["operation_record_id"], "properties": {"operation_record_id": {"type": "string"}}}
+    [detail] = validation_details(schema, {}, address_readers=("inspect_node_context",), address_snapshot=ADDRESS)
+
+    assert "inspect_completed_operations" in detail["retry_hint"]
+    assert "In that result they are" not in detail["retry_hint"]

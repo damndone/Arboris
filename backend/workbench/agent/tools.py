@@ -642,7 +642,7 @@ def _specific_validation_errors(schema, arguments, prefix=()):
 
 
 def validation_details(schema: dict[str, Any], arguments: Any, *, workflow_reader_schema=None,
-                       address_readers: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+                       address_readers: tuple[str, ...] = (), address_snapshot: Any = None) -> list[dict[str, Any]]:
     """Explain why arguments failed a tool's schema, in terms the model can act on.
 
     Without this a rejection is just `invalid_tool_arguments`, and the model can
@@ -692,7 +692,7 @@ def validation_details(schema: dict[str, Any], arguments: Any, *, workflow_reade
     if details and workflow_reader_schema is not None:
         from .refusal_workflow import explain_workflow_envelope
         explain_workflow_envelope(arguments, details, workflow_reader_schema)
-    _point_to_inspected_address([*details, *additional_required], address_readers)
+    _point_to_inspected_address([*details, *additional_required], address_readers, address_snapshot)
     _name_other_forms(schema, arguments, details)
     _name_operation_outside_a_workflow(arguments, details)
     return details + additional_required[:MAX_VALIDATION_ERRORS - len(details)]
@@ -727,8 +727,13 @@ def _name_other_forms(schema: dict[str, Any], arguments: Any, details: list[dict
                 f"remove {key} from this one." for key, fields in forms.items())
 
 
-def _point_to_inspected_address(details: list[dict[str, Any]], readers: tuple[str, ...]) -> None:
-    """A call that misses a node address field is told which offered read already holds the exact values."""
+def _point_to_inspected_address(details: list[dict[str, Any]], readers: tuple[str, ...],
+                                address: Any = None) -> None:
+    """A call that misses a node address field is told which offered read already holds the exact values.
+
+    ``address`` is that read's ``inspected_address`` (or a callable returning it): printed, never applied,
+    so the model copies the values instead of searching a bounded reader result for them.
+    """
     if not readers:
         return
     for detail in details:
@@ -748,8 +753,32 @@ def _point_to_inspected_address(details: list[dict[str, Any]], readers: tuple[st
         if wanted & RECEIPT_ID_FIELDS:
             pieces.append("copy " + ", ".join(sorted(wanted & RECEIPT_ID_FIELDS))
                           + " from inspect_completed_operations, which lists this node's completed operations")
-        detail["retry_hint"] = " then ".join(pieces) + ", then resubmit."
+        hint = " then ".join(pieces) + ", then resubmit."
+        values = _address_values(address, wanted)
+        detail["retry_hint"] = hint + (f" In that result they are: {values}." if values else "")
         return
+
+
+def _address_values(address: Any, wanted: set[str]) -> str:
+    """The named fields' current values as the reader returned them, bounded, or an empty string."""
+    if callable(address):
+        address = address()
+    if not isinstance(address, Mapping):
+        return ""
+    target = address.get("target") if isinstance(address.get("target"), Mapping) else {}
+    preconditions = address.get("preconditions") if isinstance(address.get("preconditions"), Mapping) else {}
+    shown: dict[str, Any] = {}
+    for field in sorted(wanted):
+        if field in {"target", "preconditions"}:
+            shown.update({key: value for key, value in
+                          (target.items() if field == "target" else preconditions.items()) if isinstance(value, str)})
+        elif isinstance(target.get(field), str):
+            shown[field] = target[field]
+        elif isinstance(preconditions.get(field), str):
+            shown[field] = preconditions[field]
+    if not shown or sum(len(str(value)) for value in shown.values()) > 400:
+        return ""
+    return json.dumps(shown, ensure_ascii=False, sort_keys=True)
 
 
 def _name_operation_outside_a_workflow(arguments: Any, details: list[dict[str, Any]]) -> None:
@@ -1186,7 +1215,8 @@ class ToolRegistry:
         address_readers = tuple(name for name in ADDRESS_READERS
                                 if name in self._definitions and (offered is None or name in offered))
         details = validation_details(definition.input_schema, arguments, workflow_reader_schema=reader_schema,
-                                     address_readers=address_readers)
+                                     address_readers=address_readers,
+                                     address_snapshot=(metadata or {}).get("address_snapshot"))
         if details:
             if tool_id == "update_plan":
                 for detail in details:

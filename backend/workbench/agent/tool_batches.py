@@ -6,7 +6,7 @@ import hashlib
 import json
 
 from .recovery import record_failure
-from .tools import ToolRegistry, ToolResult, agent_input_fault_names
+from .tools import ADDRESS_READERS, ToolRegistry, ToolResult, agent_input_fault_names
 from .turn_journal import invocation_id
 from .tool_activity import describe_tool_call
 
@@ -45,6 +45,29 @@ def _cancelled(core, call):
         ok=False, error='agent_timeout' if core._timeout_requested else 'agent_aborted')
 
 
+def _latest_address(core):
+    """The address the last node read returned, so a refusal can print the values instead of pointing at them.
+
+    Read only when a refusal names an address field: the branch of an 8 MB session costs time on every
+    step, and the common case is that no address field is missing.
+    """
+    try:
+        for entry in reversed(core.repository.get_branch(core.session_id)):
+            payload = getattr(entry, "payload", None) or {}
+            if payload.get("role") != "tool" or payload.get("name") not in ADDRESS_READERS:
+                continue
+            try:
+                content = json.loads(payload.get("content") or "")
+            except (TypeError, ValueError):
+                continue
+            address = (content.get("output") or {}).get("inspected_address") if isinstance(content, dict) else None
+            if isinstance(address, dict):
+                return address
+    except Exception:
+        return None
+    return None
+
+
 async def _invoke(core, call, tool_context):
     call_id = str(call.get('tool_call_id',''))
     tool_id = str(call.get('tool_id', ''))
@@ -59,6 +82,7 @@ async def _invoke(core, call, tool_context):
         request_scope = {"request_tool_names": [t.get("tool_id") for t in core.tools]} if tool_id in {DETAIL_TOOL, "run_operation"} else {}
         return await core.tool_runtime.execute(call, session_id=core.session_id, metadata={
             **(tool_context or {}), **request_scope, 'command_id':core._active_command_id, 'provider_step':core._steps_used,
+            'address_snapshot':lambda: _latest_address(core),
             'tool_call_id':call_id, 'invocation_id':invocation_id(core.session_id,core._active_command_id,core._steps_used,call_id)})
     except asyncio.CancelledError:
         if core._timeout_requested or core._abort_requested:

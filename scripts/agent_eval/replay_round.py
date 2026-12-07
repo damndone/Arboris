@@ -34,7 +34,7 @@ def _recorded_tasks(round_folder: Path) -> list[str]:
 
 
 def _replay_one(task: str, round_folder: Path, out: Path, registration: list[str],
-                estimate_gb: float) -> tuple[str, int]:
+                estimate_gb: float = 0.05) -> tuple[str, int]:
     folder = out / "qrdata40" / "ask" / task
     folder.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "PYTHONPATH": str(ROOT / "backend"), "LC_ALL": "en_US.UTF-8", "LANG": "en_US.UTF-8",
