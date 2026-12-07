@@ -482,6 +482,7 @@ def _validate_step_spec(operation_id: str, spec: Mapping[str, Any]) -> None:
             if len(inputs) != expected_count or len(set(inputs)) != len(inputs):
                 raise OperationValidationError(
                     f"derive_numeric {operator} requires {expected_count} distinct input column(s)"
+                    + (_self_product_hint(inputs) if operator == "multiply" else "")
                 )
             if (
                 not isinstance(output_name, str)
@@ -933,6 +934,14 @@ def _json_kind(value: Any) -> str:
     return {str: "string", list: "array", type(None): "null"}.get(type(value), "object" if isinstance(value, Mapping) else "")
 
 
+def _self_product_hint(columns: Any) -> str:
+    """A column multiplied by itself is a model term, not a derived column."""
+    names = [item for item in columns if isinstance(item, str)] if isinstance(columns, list) else []
+    column = names[0] if names and (len(names) == 1 or len(set(names)) < len(names)) else "<column>"
+    return (f" A column times itself is a polynomial model term: add polynomials [{{\"column\": \"{column}\", "
+            "\"degree\": 2}] to the model.genesis branch instead of deriving a column.")
+
+
 def _schema_leaf_mismatch(value: Any, schema: Mapping[str, Any], path: str) -> str:
     if "enum" in schema:
         return f"{path} must be one of: {', '.join(map(str, schema['enum']))}"
@@ -941,6 +950,13 @@ def _schema_leaf_mismatch(value: Any, schema: Mapping[str, Any], path: str) -> s
             return f"{path} must be at least {schema['minimum']}"
         if "exclusiveMinimum" in schema and value <= schema["exclusiveMinimum"]:
             return f"{path} must be greater than {schema['exclusiveMinimum']}"
+    if isinstance(value, list):
+        if schema.get("uniqueItems") and len({repr(item) for item in value}) < len(value):
+            return f"{path} must not contain duplicates"
+        if "minItems" in schema and len(value) < schema["minItems"]:
+            return f"{path} needs at least {schema['minItems']} item(s)"
+        if "maxItems" in schema and len(value) > schema["maxItems"]:
+            return f"{path} allows at most {schema['maxItems']} item(s)"
     if isinstance(value, (str, list)) and ("minLength" in schema or "minItems" in schema):
         return f"{path} is too short"
     if "const" in schema:
@@ -978,7 +994,8 @@ def _validate_data_management_step(operation_id: str, spec: Mapping[str, Any]) -
         ):
             raise OperationValidationError(f"{operation_id} {label} must be a non-empty string list")
         if len(set(value)) != len(value):
-            raise OperationValidationError(f"{operation_id} {label} must not contain duplicates")
+            raise OperationValidationError(f"{operation_id} {label} must not contain duplicates"
+                                           + (_self_product_hint(value) if label == "inputs" else ""))
         return list(value)
 
     if operation == "feature_recipe":
@@ -1017,11 +1034,13 @@ def _validate_data_management_step(operation_id: str, spec: Mapping[str, Any]) -
                 + _schema_mismatch(parameters, parameter_schema, "parameters") + "." + hint
             )
         if recipe_operation in {"interaction", "ratio"} and len(inputs) != 2:
-            raise OperationValidationError(f"{operation_id} {recipe_operation} requires two inputs")
+            raise OperationValidationError(f"{operation_id} {recipe_operation} requires two inputs"
+                                           + (_self_product_hint(inputs) if recipe_operation == "interaction" else ""))
         if recipe_operation in {"log", "recode"} and len(inputs) != 1:
             raise OperationValidationError(f"{operation_id} {recipe_operation} requires one input")
         if recipe_operation == "derived_variable" and len(inputs) != 2:
-            raise OperationValidationError(f"{operation_id} derived_variable requires two inputs")
+            raise OperationValidationError(f"{operation_id} derived_variable requires two inputs"
+                                           + (_self_product_hint(inputs) if parameters.get("operator") == "multiply" else ""))
         for key in ("left", "right", "input", "numerator", "denominator"):
             if key in parameters and parameters[key] not in inputs:
                 # QRData 380 (3f281a47 round) wrote "fullbefore + partbefore" as a denominator.
@@ -1084,4 +1103,7 @@ def _validate_declared_field_types(
         and not _schema_value_matches(spec[field_name], schema)
     ]
     if problems:
-        raise OperationValidationError(f"{operation_id} field " + "; ".join(problems))
+        repeated_operand = ("inputs must not contain duplicates" in problems
+                            and spec.get("recipe_operation_id") in {"interaction", "derived_variable"})
+        raise OperationValidationError(f"{operation_id} field " + "; ".join(problems)
+                                       + (_self_product_hint(spec.get("inputs")) if repeated_operand else ""))
