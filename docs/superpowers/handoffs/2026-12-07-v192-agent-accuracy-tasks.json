@@ -181,10 +181,11 @@
     },
     "A3": {
       "status": "in_progress",
-      "notes": "Reading report files now names the JSON artifacts to read instead. Still open from this task: a report step outside the workflow, an unregistered diagnostic reference, and model.rerun preconditions. Five further lane defects were repaired on 2026-12-07: the influence comparison holds the primary terms, the numeric-check withdrawal names the sign, a branch without branch_id no longer raises KeyError, the quadratic refusals name what to send, and a run recording engine v1 can be copied again."
+      "notes": "Reading report files names the JSON artifacts to read; a report step without a receipt now names both ways forward and the steps that did complete (74 refusals in dev18-ask c55f22be). Still open: an unregistered diagnostic reference (no occurrence in the current tapes) and model.rerun preconditions (121 related refusals in earlier rounds; needs the live precondition values echoed)."
     },
     "A4": {
-      "status": "open"
+      "status": "in_progress",
+      "notes": "Replayed once at 7af44e33: 55 tasks, 6 diverged, refusals 26 to 22, first divergence byte-identical to replay-qr55-full-declarations-20261206d. Neither the repaired paths nor the old report-step message appear in the replay, so this is a no-regression result, not a fix result. Repeat when the remaining A3 items land."
     },
     "A5": {
       "status": "open"
