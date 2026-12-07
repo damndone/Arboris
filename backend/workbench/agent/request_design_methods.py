@@ -49,3 +49,23 @@ def requested_design_family(question: str) -> str | None:
                     and any(_term(clause, term) for term in declaration.design_terms)):
                 return declaration.family
     return None
+
+
+_DISTRIBUTION_TERMS = re.compile(
+    r"\b(?:quantiles?|percentiles?|deciles?|quartiles?|median regression|distributional"
+    r"|(?:across|along|throughout|over) the (?:\w+ ){0,2}distribution|(?:upper|lower) tail|tails of)\b"
+    r"|分位|中位数回归|(?:整个|不同|各个|沿)[^，。？！?!]{0,6}分布|分布的?(?:两端|不同位置|各处|上下)|两端|尾部",
+    re.I)
+_CONTRAST_LOW_HIGH = re.compile(
+    r"\b(?:low|lower|bottom|poor)(?:er)?[- ]\w*[^.?!]{0,40}\b(?:and|vs\.?|versus|or|than|as (?:much|well) as|compared (?:to|with))\s+"
+    r"(?:the\s+)?(?:high|higher|top|rich)\w*\b"
+    r"|低[^，。？！?!]{0,16}(?:和|与|及|、|跟|还是|以及|对比|相比)[^，。？！?!]{0,3}高", re.I)
+_EFFECT_VARIES = re.compile(r"\b(?:same|differ\w*|vary|varies|heterogene\w*|equal|similar)\b"
+                            r"|一样|相同|不同|差异|异质|有别|区别", re.I)
+
+
+def asks_outcome_distribution(question: str) -> bool:
+    """Whether the request asks how an effect varies across the outcome's distribution."""
+    question = _QUOTED_TEXT.sub(" ", question)
+    return bool(_DISTRIBUTION_TERMS.search(question)
+                or _CONTRAST_LOW_HIGH.search(question) and _EFFECT_VARIES.search(question))

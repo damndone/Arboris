@@ -15,6 +15,7 @@ _FAMILY_GROUPS = {"glm:binomial": "logit", "glm:poisson": "poisson", "glm:negati
 _SOURCE = ("run_id", "node_ref", "artifact_id", "sha256")
 _TIMING_ROLES = {"common": ("did_treat_col", "did_post_col"), "staggered": ("did_cohort_col",),
                  "switching": ("did_status_col",)}
+_RIGHT_SKEW = 1.0
 _TIMING_FAMILIES = {"common": ("did",), "staggered": ("cs_did", "sa_did"), "switching": ("dcdh",)}
 
 
@@ -232,8 +233,33 @@ def advise_design(facts: Mapping) -> dict:
                 confirm.append("Select the marginal or unit-specific estimand and account for repeated outcomes.")
         else:
             confirm.append("Confirm the outcome measurement level; the seed model does not establish it.")
+    if measurement == "continuous" and families:
+        _scale_and_distribution(facts, design, outcome, families, basis, confirm)
     result["candidates"] = [candidate(family, clustered=clustered) for family in families]
     return result
+
+
+def _scale_and_distribution(facts, design, outcome, families, basis, confirm):
+    """Outcome shape and a distributional estimand refine the continuous-outcome advice."""
+    shape = _mapping(facts.get("outcome_shape"))
+    skewness = shape.get("skewness")
+    if (shape.get("column") == outcome and shape.get("strictly_positive") is True
+            and type(skewness) in (int, float) and skewness >= _RIGHT_SKEW):
+        basis["outcome_scale"] = "strictly_positive_right_skewed"
+        confirm.append(
+            f"{outcome} is strictly positive and right-skewed (sample skewness {skewness}). Choose the effect scale "
+            "before the primary fit: a proportional or percentage effect (a return, growth rate or elasticity) is "
+            f"the slope on log({outcome}), derived with data.feature_recipe recipe_operation_id=log; an additive "
+            "effect uses the level. State the chosen scale and report the other as a sensitivity check.")
+    if design.get("estimand_scope") == "outcome_distribution" and "quantile_regression" not in families:
+        families.append("quantile_regression")
+        basis["estimand_scope"] = "outcome_distribution"
+        confirm.append(
+            f"The question asks whether the effect differs at low and high levels. If those are levels of {outcome} "
+            "itself, fit quantile_regression on the full sample at the quantiles that answer it (model_options."
+            "quantiles, for example [0.1, 0.25, 0.5, 0.75, 0.9]) with model_options.bootstrap_reps (for example 200), "
+            "so Workbench compares adjacent quantile effects. Splitting or selecting the sample by the outcome itself "
+            "biases each effect. Report the mean effect beside the quantile effects.")
 
 
 def departs_from_advice(advice: Mapping, family: str) -> bool:

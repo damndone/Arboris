@@ -15,10 +15,12 @@ def _numeric_summary(series: pd.Series) -> dict[str, float | None]:
     numeric = pd.to_numeric(series, errors="coerce")
     non_missing = numeric.dropna().astype("float64")
     if non_missing.empty:
-        return {"mean": None, "std": None}
+        return {"mean": None, "std": None, "min": None, "skewness": None}
     return {
         "mean": _json_safe_float(non_missing.mean()),
         "std": _json_safe_float(non_missing.std()),
+        "min": _json_safe_float(non_missing.min()),
+        "skewness": _json_safe_float(non_missing.skew()),
     }
 
 

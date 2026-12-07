@@ -46,6 +46,12 @@ _GUIDANCE = {
         ("The response categories are unordered and mutually exclusive.", "The relative odds satisfy IIA."),
         ("Verify reference level, category support, separation and alternative-specific substitution.",),
     ),
+    "quantile_regression": (
+        ("The estimand is a conditional quantile effect, not a mean effect.",
+         "Each quantile is a linear function of the chosen terms."),
+        ("Compare adjacent quantile effects with bootstrap standard errors.",
+         "Check sparse data at extreme quantiles and crossing fitted quantiles."),
+    ),
     "linear_mixed_effects": (
         ("The outcome is continuous and the subject-level random-effect distribution suits the estimand.",),
         ("Check subjects per group, repeated visits, random-effects structure and singular or boundary fits.",),

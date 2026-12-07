@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from collections.abc import Callable
 from itertools import islice
@@ -14,7 +15,7 @@ from ..graph_model import Graph, NodeKind
 from ..lineage.node_index import NODE_INDEX_FILENAME
 from .context_compiler import CONTEXT_DATA_PROFILE_REF, bounded_context_index_ready
 from .plan_preflight import registered_workflow_context
-from .request_design_methods import requested_design_family
+from .request_design_methods import asks_outcome_distribution, requested_design_family
 
 if TYPE_CHECKING:
     from .context_tools import NodeOperationContextProvider
@@ -131,6 +132,14 @@ def _profile_column(name: str, metadata: dict, rows: int) -> dict:
     if type(missing) in (int, float) and 0 <= missing <= 1:
         column["missing_rate"] = missing
     return column
+
+
+def _outcome_shape(outcome: str, metadata: dict) -> dict:
+    """Sign and sample skewness of the outcome, from its registered profile."""
+    low, skewness = metadata.get("min"), metadata.get("skewness")
+    if not all(type(value) in (int, float) and math.isfinite(value) for value in (low, skewness)):
+        return {}
+    return {"column": outcome, "strictly_positive": low > 0, "skewness": round(skewness, 2)}
 
 
 def _panel_roles(router: dict, columns: dict) -> dict[str, str]:
@@ -312,6 +321,8 @@ def initial_plan_facts(
         ), _MAX_COLUMNS))
         labels = (_declared_labels(run, records, public_columns, label_column_allowed)
                   if label_column_allowed is not None else {})
+        outcome = model.get("outcome")
+        shape = _outcome_shape(outcome, columns[outcome]) if isinstance(columns.get(outcome), dict) else {}
     except (KeyError, OSError, TypeError, ValueError, RuntimeError):
         return None
     return {
@@ -321,6 +332,7 @@ def initial_plan_facts(
         "dataset": {"row_count": rows, "column_count": count, "columns": public_columns,
                     "columns_omitted": count - len(public_columns)},
         **({"declared_labels": labels} if labels else {}),
+        **({"outcome_shape": shape} if shape else {}),
         **({"panel": panel} if panel else {}),
         **({"design": design} if design else {}),
         **({"model": model} if model else {}),
@@ -405,11 +417,13 @@ def _bound_facts(orchestrator, chain_id: str, session_id: str, *, config, first_
             if any("metadata" not in classes for classes in policy.providers.values()):
                 return None
             fit_scope = False
+            aggregates = all("aggregate" in classes for classes in policy.providers.values())
         else:
             allowed = policy.allowed_classes(provider_id=config.provider_id, locality=config.data_location)
             if "metadata" not in allowed:
                 return None
             fit_scope = fit_scope and "workbench_state" in allowed
+            aggregates = "aggregate" in allowed
     except EgressPolicyError:
         return None  # The provider's normal egress path reports the invalid policy.
     if declared_labels:
@@ -418,6 +432,10 @@ def _bound_facts(orchestrator, chain_id: str, session_id: str, *, config, first_
     facts = initial_plan_facts(orchestrator.context_provider, owner_run_id=head, active_head_run_id=head, **selection)
     if facts is None:
         return None
+    locality = "local" if config is not None and config.data_location == "local" else "remote"
+    shape = facts.get("outcome_shape", {})
+    if shape and (not aggregates or policy.protected_column(shape["column"], locality=locality)):
+        facts.pop("outcome_shape")
     model = facts.get("model", {})
     if (isinstance(selected, str) and selected.startswith(("model:", "stage:"))
             and selected not in {facts["source"].get("node_ref"), model.get("node_ref")}):
@@ -526,6 +544,8 @@ def prefetch_message(orchestrator, chain_id: str, session_id: str, question: str
         facts.setdefault("design", {})["requested_family"] = "iv_2sls"
     if did_request and not facts.get("panel") and facts.get("design", {}).get("kind") != "panel":
         facts.setdefault("design", {})["comparison_intent"] = "two_group_two_period_did"
+    if asks_outcome_distribution(question):
+        facts.setdefault("design", {})["estimand_scope"] = "outcome_distribution"
     model = facts.get("model")
     if model:
         if scope := model.get("rerun_context_request"):
