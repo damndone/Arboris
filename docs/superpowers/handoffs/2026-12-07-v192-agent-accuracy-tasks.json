@@ -195,13 +195,20 @@
   },
   "A4": {
    "status": "in_progress",
-   "notes": "Replay at 6026ecd71 (source candidate-08cfac50-qr55-20261103/qr55, 55 tasks, one worker, out local/agent-eval/replay-qr55-w2-20261207c): 1 of 55 tasks diverged from replay-qr55-full-declarations-20261206d, recorded refusals 13 and replayed 14. The one divergence is qrdata.070 at result 2, a test.proportions group_order refusal introduced by the v1.9.1 release commit 10e3a175b, not by this lane. W2 is replay-blind as expected: it changes model history and claim handling, never a request's bytes. Earlier attempt at cfad00783 matched the comparison exactly (55 tasks, 6 diverged, 26 refusals to 22). replay_round.py now passes --estimate-gb (the launcher refuses a round without one); that file is outside every task's allowed_paths, so its commit carries the (outside-handoff) tag."
+   "notes": "Replay at 6026ecd71 (source candidate-08cfac50-qr55-20261103/qr55, 55 tasks, one worker, out local/agent-eval/replay-qr55-w2-20261207c): 1 of 55 tasks diverged from replay-qr55-full-declarations-20261206d, recorded refusals 13 and replayed 14. The one divergence is qrdata.070 at result 2, a test.proportions group_order refusal introduced by the v1.9.1 release commit 10e3a175b, not by this lane. W2 is replay-blind as expected: it changes model history and claim handling, never a request's bytes. Earlier attempt at cfad00783 matched the comparison exactly (55 tasks, 6 diverged, 26 refusals to 22). replay_round.py now passes --estimate-gb (the launcher refuses a round without one); OUT OF LEDGER, listed by itself: scripts/agent_eval/replay_round.py (the launcher now refuses a round without --estimate-gb, so the replay tool must pass one) is in no task's allowed_paths; it landed inside 76b4298d and c137b431. The four earlier subjects that handoff_check cannot parse cannot be rewritten on an existing ref either."
   },
   "A5": {
    "status": "open"
   },
   "A6": {
-   "status": "open"
+   "status": "open",
+   "test_changes": [
+    {
+     "path": "tests/test_agent_protocol_inline_signatures.py",
+     "reason": "The selected-chain protocol gained the rendered-report clause, so the byte-identical pin of that text moves with it; the assertion itself is unchanged."
+    }
+   ],
+   "notes": "Loaded 489bad3c: the selected-chain protocol now says a rendered report is not a result. The other two candidate clauses stay out for lack of tape evidence."
   }
  }
 }
