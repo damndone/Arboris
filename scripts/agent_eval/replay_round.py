@@ -33,7 +33,8 @@ def _recorded_tasks(round_folder: Path) -> list[str]:
                    if "attempt0" not in str(path)})
 
 
-def _replay_one(task: str, round_folder: Path, out: Path, registration: list[str]) -> tuple[str, int]:
+def _replay_one(task: str, round_folder: Path, out: Path, registration: list[str],
+                estimate_gb: float) -> tuple[str, int]:
     folder = out / "qrdata40" / "ask" / task
     folder.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "PYTHONPATH": str(ROOT / "backend"), "LC_ALL": "en_US.UTF-8", "LANG": "en_US.UTF-8",
@@ -41,7 +42,8 @@ def _replay_one(task: str, round_folder: Path, out: Path, registration: list[str
            "WORKBENCH_EVAL_RETRY_DELAYS_S": "0"}
     command = [sys.executable, str(ROOT / "scripts/agent_eval_run.py"), "--out", str(folder), "--suite", "external",
                "--tasks", task, "--repeat", "1", "--mode", "ask", "--transport", "headless", "--max-nudges", "8",
-               "--max-wall-s", "1800", "--replay-round", str(round_folder), *registration]
+               "--max-wall-s", "1800", "--estimate-gb", str(estimate_gb),
+               "--replay-round", str(round_folder), *registration]
     with open(folder / "run.log", "w") as log:
         code = subprocess.run(command, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT).returncode
     return task, code
@@ -155,12 +157,16 @@ def main() -> int:
                         help="what changed since the recorded round and which result the replay can move")
     parser.add_argument("--compare-round", default="", help="the round this replay is compared with")
     parser.add_argument("--repeat-reason", default="", help="why an identical replay must run again")
+    parser.add_argument("--estimate-gb", type=float, default=0.05,
+                        help="disk this task copy is expected to take; the round launcher refuses a round without one")
     args = parser.parse_args()
     round_folder, out = args.round_folder.resolve(), args.out.resolve()
     tasks = [task for task in args.tasks.split(",") if task] or _recorded_tasks(round_folder)
     out.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
-        for task, code in pool.map(lambda task: _replay_one(task, round_folder, out, registration_arguments(args)), tasks):
+        for task, code in pool.map(
+                lambda task: _replay_one(task, round_folder, out, registration_arguments(args), args.estimate_gb),
+                tasks):
             print(f"{task} exit {code}", flush=True)
     report = compare(round_folder, out)
     (out / "replay_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1))

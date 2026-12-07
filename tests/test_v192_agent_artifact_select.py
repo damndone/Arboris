@@ -86,3 +86,22 @@ def test_select_items_matches_numbers_and_text_but_not_booleans_as_numbers():
 def test_item_fields_prefers_the_longest_list():
     assert item_fields({"short": [{"term": "a"}, {"term": "b"}], "long": [{"node": "x", "v": 1}] * 3}) == ["node", "term"]
     assert item_fields({"x": 1}) == []
+
+
+def test_select_on_a_result_without_a_list_says_to_read_it_without_select(tmp_path):
+    """The refusal named no possible next call when the result had no list at all ("Fields that name its
+    items: []"), so the only repair is to read the same result without select."""
+
+    project_root = tmp_path / "project"
+    _write_project_run(project_root)
+    record_id, artifact_id = _write_completed_workflow_result(
+        project_root, artifact_type="workflow_capability_result", artifact_id="summary",
+        artifact_payload={"result": {"operation_id": "statistical.explore",
+                                     "result": {"n_observations": 80, "mean": 3.25}}})
+    orchestrator = _make_orchestrator(tmp_path, context_provider=_load_provider_type()(project_root))
+    result = _inspect_artifact(
+        orchestrator, owner_run_id="run-a", op_node_id="model:ols_1", active_head_run_id="run-a",
+        operation_record_id=record_id, artifact_id=artifact_id, select={"field": "node", "values": ["x"]})
+    message = json.dumps(result.to_payload())
+    assert result.ok is False
+    assert "SELECT_FIELD_NOT_IN_RESULT" in message and "without select" in message

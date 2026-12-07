@@ -246,6 +246,21 @@ class WorkflowResultsMixin:
             "omitted_sections": ["raw_artifact_payloads"],
         }
 
+    def _json_declared_ids(self, record: OperationRecord, declared: list[str], limit: int = 16) -> list[str]:
+        """The declared ids this operation can serve as JSON evidence.
+
+        The alternative offered to a caller whose id names a rendered report must be one a read
+        can succeed on: the operation's own registered suffixes decide, not the id's spelling.
+        """
+        local_run = str(record.target.get("run_id") or "")
+        kept = []
+        for item in declared[:limit]:
+            source = _operation_artifact_source(record, item)
+            run_id, registered = source if source else (local_run, item)
+            if registered_artifact_suffix(self.project_root / "runs" / run_id, registered) == ".json":
+                kept.append(item)
+        return kept
+
     def inspect_operation_artifact(
         self,
         request: InspectOperationArtifactRequest,
@@ -322,7 +337,7 @@ class WorkflowResultsMixin:
         if artifact is None:
             suffix = registered_artifact_suffix(self.project_root / "runs" / source_run_id, registered_id)
             if suffix not in {None, ".json"}:
-                others = [item for item in declared_artifacts[:16] if item != artifact_id]
+                others = [item for item in self._json_declared_ids(record, declared_artifacts) if item != artifact_id]
                 instead = (json.dumps(others[:8], ensure_ascii=False) if others else
                            "this operation declared no JSON result; read the step results with inspect_result_summary")
                 raise ToolVisibleError(
@@ -340,9 +355,15 @@ class WorkflowResultsMixin:
             field, wanted = str(request.select["field"]), list(request.select["values"])[:MAX_VALUES]
             chosen, kept, of = select_items(payload["result"], field, wanted)
             if not of:
+                fields = item_fields(payload["result"])
+                if fields:
+                    raise ToolVisibleError(
+                        f"SELECT_FIELD_NOT_IN_RESULT: no list in this result has items with the field {field!r}. "
+                        "Fields that name its items: " + json.dumps(fields, ensure_ascii=False)
+                        + ". Read the result without select, or select one of those fields.")
                 raise ToolVisibleError(
-                    f"SELECT_FIELD_NOT_IN_RESULT: no list in this result has items with the field {field!r}. "
-                    "Fields that name its items: " + json.dumps(item_fields(payload["result"]), ensure_ascii=False))
+                    f"SELECT_FIELD_NOT_IN_RESULT: this result has no list of items, so no item carries {field!r} "
+                    "and select has nothing to keep. Read the result without select.")
             payload = {**payload, "result": chosen}
             selection = {"field": field, "values": wanted, "matched": kept, "of": of}
         public_result, omitted_sections = _public_operation_artifact_result(

@@ -222,3 +222,33 @@ def test_a_report_file_refusal_names_the_declared_json_artifacts(tmp_path):
         _inspect(root, _request(record, "run-child:report"))
     assert f"run-child:{artifact_id}" in str(error.value)
     assert "not a JSON result" in str(error.value)
+
+
+def test_a_report_file_refusal_names_only_the_alternatives_a_read_can_open(tmp_path):
+    """qdata rounds (2026-12-07): the alternative list carried the _pdf and _xlsx renderings of the same
+    report, so following the advice led straight back into the same refusal."""
+
+    root, record, artifact_id = _completed_branch(tmp_path)
+    child = root / "runs" / "run-child"
+    index = json.loads((child / "artifacts_index.json").read_text())
+    for name, suffix in (("report", "txt"), ("report_pdf", "pdf"), ("report_xlsx", "xlsx")):
+        content = f"{name} rendered"
+        (child / f"{name}.{suffix}").write_text(content)
+        index["artifacts"].append({"artifact_id": name, "artifact_type": "report", "path": f"{name}.{suffix}",
+                                   "sha256": hashlib.sha256(content.encode()).hexdigest()})
+    (child / "artifacts_index.json").write_text(json.dumps(index))
+    store = OperationRecordStore(root / "workbench")
+    outputs = store.get(record.record_id).outputs
+    step = outputs["workflow_state"]["steps"]["summary"]
+    step["artifact_ids"] = [*step["artifact_ids"], "run-child:report", "run-child:report_pdf",
+                            "run-child:report_xlsx"]
+    step["model_branches"][0]["artifact_ids"] = [*step["model_branches"][0]["artifact_ids"], "report",
+                                                "report_pdf", "report_xlsx"]
+    record = store.append_status(record.record_id, "completed", outputs=outputs)
+
+    with pytest.raises(ToolVisibleError, match="OPERATION_ARTIFACT_UNAVAILABLE") as error:
+        _inspect(root, _request(record, "run-child:report"))
+
+    message = str(error.value)
+    assert f"run-child:{artifact_id}" in message
+    assert "report_pdf" not in message and "report_xlsx" not in message
