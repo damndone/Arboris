@@ -22,7 +22,12 @@ def _required_result_refs(root, draft, previous, required):
     for step_id in required:
         result = previous.get(step_id)
         if result is None:
-            raise WorkflowExecutionError(f"Required report step {step_id} has no completed receipt.")
+            completed = sorted(str(step) for step in previous)
+            raise WorkflowExecutionError(
+                f"Required report step {step_id} has no completed receipt. A report may reference only steps that "
+                f"completed in the workflow that carries it: run {step_id} with the report step after it, or drop "
+                f"that reference and cite the steps that did complete"
+                f" ({', '.join(completed) or 'none'}).")
         for branch in result.payload.get("branches", []):
             run_id = branch["run_id"]
             model_ids = [branch["model_id"]] if branch.get("model_id") else []

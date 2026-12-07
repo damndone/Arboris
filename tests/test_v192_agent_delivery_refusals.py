@@ -52,3 +52,18 @@ def test_a_polynomial_entry_without_a_degree_names_the_entry_to_send():
     with pytest.raises(ModelTermError) as error:
         validate_branch_terms(branch)
     assert '"degree": 2' in str(error.value)
+
+
+def test_a_report_step_without_a_receipt_names_both_ways_forward(tmp_path):
+    """dev18-ask v192 c55f22be (2026-12-04): `Required report step X has no completed receipt.` was the whole
+    message 74 times, naming no repair and no completed step, so the Agent recomposed the report and lost turns."""
+
+    from workbench.agent.workflow_runtime_parts.reports import _required_result_refs
+
+    draft = type('Draft', (), {'target': {'run_id': 'run-1'}, 'steps': []})()
+    with pytest.raises(Exception) as error:
+        _required_result_refs(tmp_path, draft, {'explore': object(), 'fit': object()}, ['describe_panel'])
+    message = str(error.value)
+    assert 'describe_panel' in message and 'has no completed receipt' in message
+    assert 'run describe_panel with the report step after it' in message
+    assert 'cite the steps that did complete (explore, fit)' in message
