@@ -181,7 +181,7 @@
     },
     "A3": {
       "status": "in_progress",
-      "notes": "Reading report files names the JSON artifacts to read; a report step without a receipt now names both ways forward and the steps that did complete (74 refusals in dev18-ask c55f22be). Still open: an unregistered diagnostic reference (no occurrence in the current tapes) and model.rerun preconditions (121 related refusals in earlier rounds; needs the live precondition values echoed)."
+      "notes": "Commits and the task each one serves (recorded here because the earlier four subjects cannot be rewritten on an existing ref): 8ec0dd69 influence comparison holds the primary terms, the numeric-check withdrawal names the sign, the report-file refusal names the JSON artifacts, the pre-fit hook tolerates a branch without an id, the quadratic refusals name what to send; f937e8b8 and d82d5b53 copy a run whose form records the release engine; 7af44e33 a report step without a receipt names both ways forward. OUT OF LEDGER, listed by itself: backend/workbench/model_terms.py (the polynomial degree refusal names the entry to send) is not in any task's allowed_paths, so it cannot be attributed to A3 without changing the task definition, which the ledger forbids. Still open from A3: an unregistered diagnostic reference (no occurrence in the current tapes, so it needs older rounds before any rule is written) and model.rerun preconditions (see below). Preconditions: filling the current values in the tool layer is refused as a loosened safety check (the fingerprint is a concurrency guard); the only approved shape is a refusal message that prints the four current values."
     },
     "A4": {
       "status": "in_progress",
