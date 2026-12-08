@@ -98,8 +98,38 @@ def ran_nothing(core, result):
     return not result.ok and (read_only or result.error in agent_input_fault_names())
 
 
+REFUSAL_STREAK_NOTICE = 4
+
+
+def _refusal_note(core, result, refused_before):
+    """What a refused call adds when it repeats an earlier refusal, or when refusals run without a result."""
+    note = {}
+    if refused_before > 1:
+        note["refused_before_this_turn"] = refused_before
+        note["guidance"] = ("This call repeats one already refused in this turn, with the same arguments. The "
+                            "refusal will not change until the arguments or the state it names change.")
+        core.events.emit(core.session_id, 'loop_guard',
+                         {'tool_id': result.tool_id, 'reason': 'repeated_refusal',
+                          'refusal_count': refused_before}, command_id=core._active_command_id)
+    if core._refusal_streak >= REFUSAL_STREAK_NOTICE and "guidance" not in note:
+        note["refusal_streak"] = core._refusal_streak
+        note["guidance"] = (f"{core._refusal_streak} calls in a row were refused and nothing executed. Change what "
+                            "the refusals name, or answer with what is verified and say what blocks the rest.")
+        core.events.emit(core.session_id, 'loop_guard',
+                         {'tool_id': result.tool_id, 'reason': 'refusal_streak',
+                          'refusal_count': core._refusal_streak}, command_id=core._active_command_id)
+    return note
+
+
 def _publish(core, call, result, recovered=None):
     repeated = False
+    if not result.ok:
+        fingerprint = core._tool_call_fingerprint(call)
+        refused_before = core._refused_tool_calls.get(fingerprint, 0) + 1
+        core._refused_tool_calls[fingerprint] = refused_before
+        core._refusal_streak += 1
+    else:
+        core._refusal_streak = 0
     if result.ok and isinstance(core.tool_runtime, ToolRegistry) and core.tool_runtime.is_read_only(result.tool_id):
         fingerprint = core._tool_call_fingerprint(call)
         data = json.dumps(result.output, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
@@ -116,6 +146,8 @@ def _publish(core, call, result, recovered=None):
                 'Stop inspecting and either submit a proposal or answer the user.'}
             core.events.emit(core.session_id,'loop_guard',{'tool_id':result.tool_id,'reason':'repeated_inspection_replayed'},
                 command_id=core._active_command_id)
+        if not result.ok:
+            payload = {**payload, **_refusal_note(core, result, refused_before)}
         payload = core._annotate_step_budget(payload)
     recovery = payload.get('bounded_recovery') if recovered is not None else None
     if recovery is None:

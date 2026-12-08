@@ -209,6 +209,8 @@ class CommandMixin:
         self._last_tool_call_fingerprint = None
         self._consecutive_identical_tool_calls = 0
         self._answered_tool_calls = {}
+        self._refused_tool_calls = {}
+        self._refusal_streak = 0
         # Facts for the server-written closing message (see turn_messages).
         self._tools_used: list[str] = []
         self._last_tool_failure: str | None = None
@@ -236,6 +238,8 @@ class CommandMixin:
         self._last_tool_call_fingerprint = None
         self._consecutive_identical_tool_calls = 0
         self._answered_tool_calls = {}
+        self._refused_tool_calls = {}
+        self._refusal_streak = 0
         self._active_turn_started = False
         self._active_request_id = None
         self._active_message_started = False
