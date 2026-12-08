@@ -1240,10 +1240,8 @@ class ToolRegistry:
                 problem = _json_text_problem(value)
                 if not problem:
                     continue
-                # A string that parses is decoded before validation, so this one is broken JSON: say
-                # where, for every object or array field rather than only for `changes`. The 2026-11-02
-                # rounds lost 7 calls to a broken `changes`, and `completion` as broken text cost
-                # cs_hetero.open.1 ten requests of sixty (2026-12-07).
+                # Parsed text is decoded before validation, so a string here is broken JSON: say where, for any field.
+                # `changes` lost 7 calls this way in the 2026-11-02 rounds; `completion` lost cs_hetero.open.1 ten of its sixty.
                 detail.update(problem)
                 where = f"{path}: broken JSON at char {problem['text_breaks_at']}"
                 if "text_expected_close" in problem:
