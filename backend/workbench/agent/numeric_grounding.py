@@ -100,6 +100,13 @@ _MAGNITUDE_AFTER = re.compile(
     r"(?:more|fewer|less|lower|higher)\b",
     re.IGNORECASE,
 )
+_MAGNITUDE_BEFORE = re.compile(
+    r"(?:下降|降低|减少|减小|下跌|回落|少了|\b(?:decreas|declin|reduc)(?:e|es|ed)\s+(?:by\s+)?"
+    r"|\b(?:falls?|fell|drops?|dropped)\s+(?:by\s+)?|\blower\s+by\s+)"
+    r"(?:了|约为|约|大约|大概|approximately|about|roughly|\*|\s)*"
+    r"(?:\d+(?:\.\d+)?\s*\**\s*(?:–|—|-|~|～|到|至|to)\s*(?:\*|\s)*)?$",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -398,7 +405,9 @@ def check(reply: str, messages: Sequence[Mapping[str, Any]]) -> tuple[Finding, .
         if _is_threshold(reply, match.start(), match.end(), value) or supported:
             continue
         opposite = not count and evidence.supports(-value)
-        if opposite and text[0] not in "+−–-" and _MAGNITUDE_AFTER.match(reply[match.end():match.end() + 40]):
+        if opposite and text[0] not in "+−–-" and (
+                _MAGNITUDE_AFTER.match(reply[match.end():match.end() + 40])
+                or _MAGNITUDE_BEFORE.search(reply[max(0, match.start() - 40):match.start()])):
             continue
         seen.add(text)
         findings.append(Finding(text, evidence.closest(-value if opposite else value)))
