@@ -9,6 +9,7 @@ import re
 from typing import NamedTuple
 
 from ..egress import REQUEST_RESULT_REF, REQUEST_TOOL_OUT_OF_SCOPE
+from .fit_attention import receipt_attention, split_attention
 from .request_details import DETAIL_TOOL, STATE_NAME, LocalOperationReference, registered_fit_artifact
 
 
@@ -553,8 +554,12 @@ def _inspected_proposal_address(fields, output, *, requested_2sls):
 
 
 def _bounded_workflow_fits(steps):
-    """Keep complete small estimates only when the branch and registered artifact agree."""
-    fits = []
+    """Keep complete small estimates only when the branch and registered artifact agree.
+
+    Returns the fits and, apart from them, what each fit's checks found, so a long finding never
+    pushes the estimates themselves over their budget.
+    """
+    fits, attention = [], []
     for step in steps or ():
         if not isinstance(step, dict) or "model_estimates" not in step:
             continue
@@ -563,10 +568,10 @@ def _bounded_workflow_fits(steps):
         if (step.get("status") != "completed" or not isinstance(estimates, dict)
                 or not isinstance(branches, list) or not isinstance(estimates.get("models"), list)
                 or not estimates["models"] or estimates.get("runs_not_shown") != []):
-            return None
+            return None, None
         for model in estimates["models"]:
             if not isinstance(model, dict):
-                return None
+                return None, None
             run, model_id = model.get("run_id"), model.get("model_id")
             rows = model.get("coefficients")
             if (not isinstance(run, str) or not run or not isinstance(model_id, str) or not model_id
@@ -574,9 +579,14 @@ def _bounded_workflow_fits(steps):
                                for b in branches)
                     or not isinstance(rows, list) or len(rows) > 8
                     or registered_fit_artifact(model, run, model_id) is None):
-                return None
-        fits.append(_selected(step, ("step_id", "operation_id", "model_branches", "model_estimates")))
-    return fits if fits and len(_json(fits).encode()) <= 3072 else None
+                return None, None
+        models, found = split_attention(estimates["models"])
+        attention.extend(found)
+        fits.append({**_selected(step, ("step_id", "operation_id", "model_branches")),
+                     "model_estimates": {**estimates, "models": models}})
+    if not fits:
+        return None, None
+    return (fits if len(_json(fits).encode()) <= 3072 else None), receipt_attention(attention)
 
 
 def _summary_cells(result):
@@ -658,12 +668,14 @@ def summarize_guarded(message, reference, *, tool_id=None, workflow_steps=None):
             return message
         summary["receipt"] = first
         if isinstance(reference, LocalOperationReference):
-            fits = _bounded_workflow_fits(workflow_steps)
+            fits, fit_checks = _bounded_workflow_fits(workflow_steps)
             summaries = _bounded_workflow_summaries(workflow_steps)
             if summaries:
                 summary["workflow_summaries"] = summaries
             if fits:
                 summary["workflow_fits"] = fits
+            if fit_checks:
+                summary["fit_checks"] = fit_checks
     elif message.get("role") == "tool":
         try:
             payload = json.loads(content)

@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 from typing import Any
 from ..context_compiler import registered_artifact_suffix, resolve_registered_artifact
+from ..fit_attention import FIELD as ATTENTION_FIELD, fit_attention
 from ..operations import OperationRecord, OperationRecordStore
 from ..operation_outcome import produced_run
 from .result_selection import MAX_VALUES, item_fields, omitted, select_items
@@ -500,6 +501,9 @@ class WorkflowResultsMixin:
             for model in view.get("models") or ():
                 if len(terms) > ESTIMATED_TERMS:
                     model = {**model, "terms_not_shown": terms[ESTIMATED_TERMS:]}
+                attention = fit_attention(run_root, model)
+                if attention is not None:
+                    model = {**model, ATTENTION_FIELD: attention}
                 models.append(model)
         shown = {model.get("run_id") for model in models}
         return {
