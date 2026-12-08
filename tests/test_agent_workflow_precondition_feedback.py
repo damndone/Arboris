@@ -146,3 +146,22 @@ def test_error_correlation_separates_call_identity_without_hashing_input_or_priv
     identities = [invoke(session='s2')['error_id'], invoke(call='call2')['error_id'],
                   invoke(tool='second_tool')['error_id'], original['error_id']]
     assert len(set(identities)) == 4
+
+
+def test_an_internal_failure_tells_the_model_what_the_id_is_for(tmp_path, caplog):
+    """A bare `KeyError` and a 64-character id left the model nothing to do but resend (66 such refusals in two
+    recorded rounds). The id now comes with what it means and the log line carries the site that raised it."""
+
+    def fail(*args):
+        raise KeyError('private backend detail')
+
+    host = binding(tmp_path, fail)
+    payload = execute(host, arguments('seed-run')).to_payload()
+
+    assert payload['error'] == 'KeyError'
+    assert payload['error_id'][:16] in payload['guidance']
+    assert 'changed nothing' in payload['guidance'] and 'Do not resend' in payload['guidance']
+    assert 'private backend detail' not in json.dumps(payload)
+    [record] = [record for record in caplog.records if getattr(record, 'error_id', None) == payload['error_id']]
+    assert record.error_site.split(':')[0].endswith('.py') and record.error_site.rsplit(':', 1)[1].isdigit()
+    assert record.error_class == 'KeyError' and len(record.call_sha256) == 64

@@ -8,7 +8,9 @@ import contextvars
 import hashlib
 import json
 import logging
+import pathlib
 import re
+import traceback
 from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -857,6 +859,15 @@ def agent_input_fault_names() -> frozenset[str]:
     return frozenset(kind.__name__ for kind in _agent_input_fault_types())
 
 
+def _error_site(exc: BaseException) -> str:
+    """The innermost frame of an internal failure, as module:line; the id in the payload finds it in the log."""
+    frames = traceback.extract_tb(exc.__traceback__)
+    if not frames:
+        return "unknown"
+    last = frames[-1]
+    return f"{pathlib.Path(last.filename).name}:{last.lineno}"
+
+
 def _with_help(message: str) -> str:
     from .contract_help import help_for
 
@@ -918,6 +929,10 @@ class ToolResult:
             payload["error_details"] = self.error_details
         if self.error_id is not None:
             payload["error_id"] = self.error_id
+            payload["guidance"] = (
+                f"Internal Workbench failure, id {self.error_id[:16]}: this call changed nothing, and the same "
+                "arguments will fail the same way. Do not resend them: continue another way, or answer and quote "
+                "this id so a person can find the trace.")
         return payload
 
 
@@ -1346,9 +1361,14 @@ class ToolRegistry:
                 error_id = hashlib.sha256(json.dumps([
                     "workbench.agent.tool-error.v1", session_id, call_id, tool_id,
                 ], separators=(",", ":")).encode()).hexdigest()
+                call_sha256 = hashlib.sha256(json.dumps([
+                    "workbench.agent.tool-call.v1", tool_id, submitted,
+                ], separators=(",", ":"), default=str).encode()).hexdigest()
                 logging.getLogger(__name__).exception(
-                    "Unexpected tool failure; error_id=%s", error_id,
-                    extra={"error_id": error_id, "tool_id": tool_id,
+                    "Unexpected tool failure; error_id=%s site=%s call_sha256=%s",
+                    error_id, _error_site(exc), call_sha256,
+                    extra={"error_id": error_id, "tool_id": tool_id, "call_sha256": call_sha256,
+                           "error_site": _error_site(exc), "error_class": type(exc).__name__,
                            "tool_call_id": call_id, "session_id": session_id},
                 )
             return ToolResult(

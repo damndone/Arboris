@@ -168,6 +168,10 @@ def _publish(core, call, result, recovered=None):
                 command_id=core._active_command_id)
         if not result.ok:
             payload = {**payload, **_idle_note(core, result, refused_before)}
+        if getattr(result, "error_id", None):
+            core.events.emit(core.session_id, 'tool_error',
+                             {'error_id': result.error_id, 'tool_id': result.tool_id,
+                              'error_class': result.error}, command_id=core._active_command_id)
         _close_proposals(core, result)
         payload = core._annotate_step_budget(payload)
     recovery = payload.get('bounded_recovery') if recovered is not None else None
