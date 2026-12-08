@@ -106,3 +106,75 @@ def test_the_idle_limit_closes_tools_and_asks_for_the_verified_part(tmp_path):
         assert project.calls == []
 
     asyncio.run(scenario())
+
+
+class ReadAdapter:
+    """One read per request whose arguments differ while the evidence it names does not."""
+
+    def __init__(self, answers: list[dict]) -> None:
+        self.answers = answers
+        self.requests: list[ModelRequest] = []
+
+    async def stream(self, request: ModelRequest) -> AsyncIterator[ModelStreamEvent]:
+        self.requests.append(request)
+        index = len(self.requests) - 1
+        if index >= len(self.answers):
+            yield ModelStreamEvent.text_delta(request.request_id, "verified part only")
+            yield ModelStreamEvent.done(request.request_id, finish_reason="stop")
+            return
+        yield ModelStreamEvent.tool_call_delta(request.request_id, {
+            "tool_call_id": f"read-{index}", "tool_id": "read_node",
+            "arguments": {"node_ref": f"model:{index}", "answer": self.answers[index]}})
+        yield ModelStreamEvent.done(request.request_id, finish_reason="tool_calls")
+
+
+def test_reads_that_name_no_new_evidence_close_the_turn_too(tmp_path):
+    async def scenario():
+        project = CountingProject(tmp_path)
+
+        def read_node(arguments, _context):
+            return {"node_ref": arguments["node_ref"], "artifact_id": arguments["answer"]["artifact_id"]}
+
+        project.tools.register(ToolDefinition(tool_id="read_node", version="v1", side_effect="none",
+                                              handler=read_node,
+                                              input_schema={"type": "object", "properties": {
+                                                  "node_ref": {"type": "string"},
+                                                  "answer": {"type": "object"}}}))
+        project.agent.tools = project.tools.descriptors()
+        adapter = ReadAdapter([{"artifact_id": "a1"} for _ in range(9)])
+        project.agent.adapter = adapter
+        await project.agent.prompt("inspect it", budget={"max_steps": 12, "max_idle_steps": 8})
+
+        wrap_ups = [entry for entry in project.repository.get_branch("session-a")
+                    if entry.entry_type == "custom_message" and entry.payload.get("message_type") == "idle_wrap_up"]
+        assert len(wrap_ups) == 1
+        assert adapter.requests[-1].tools == []
+
+    asyncio.run(scenario())
+
+
+def test_a_new_artifact_id_resets_the_idle_count(tmp_path):
+    async def scenario():
+        project = CountingProject(tmp_path)
+
+        def read_node(arguments, _context):
+            return {"node_ref": arguments["node_ref"], "artifact_id": arguments["answer"]["artifact_id"]}
+
+        project.tools.register(ToolDefinition(tool_id="read_node", version="v1", side_effect="none",
+                                              handler=read_node,
+                                              input_schema={"type": "object", "properties": {
+                                                  "node_ref": {"type": "string"},
+                                                  "answer": {"type": "object"}}}))
+        project.agent.tools = project.tools.descriptors()
+        adapter = ReadAdapter([{"artifact_id": "a1"}, {"artifact_id": "a2"}, {"artifact_id": "a3"},
+                               {"artifact_id": "a4"}, {"artifact_id": "a5"}, {"artifact_id": "a6"},
+                               {"artifact_id": "a7"}, {"artifact_id": "a8"}])
+        project.agent.adapter = adapter
+        await project.agent.prompt("inspect it", budget={"max_steps": 10, "max_idle_steps": 4})
+
+        wrap_ups = [entry for entry in project.repository.get_branch("session-a")
+                    if entry.entry_type == "custom_message" and entry.payload.get("message_type") == "idle_wrap_up"]
+        assert wrap_ups == []
+        assert adapter.requests[-1].tools != []
+
+    asyncio.run(scenario())

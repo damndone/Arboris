@@ -77,6 +77,7 @@ class AgentCore(PhaseDriverMixin, CommandMixin, TurnLoopMixin, FinishMixin, Life
         self._refused_tool_calls: dict[str, int] = {}
         self._idle_steps = 0
         self._proposals_closed = False
+        self._seen_evidence: set[str] = set()
         # Compaction (agent/compaction.py): None keeps the whole conversation.
         self.compaction_policy = compaction_policy
         self.model_name = model_name

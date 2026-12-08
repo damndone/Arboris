@@ -212,6 +212,7 @@ class CommandMixin:
         self._refused_tool_calls = {}
         self._idle_steps = 0
         self._proposals_closed = False
+        self._seen_evidence = set()
         # Facts for the server-written closing message (see turn_messages).
         self._tools_used: list[str] = []
         self._last_tool_failure: str | None = None
@@ -242,6 +243,7 @@ class CommandMixin:
         self._refused_tool_calls = {}
         self._idle_steps = 0
         self._proposals_closed = False
+        self._seen_evidence = set()
         self._active_turn_started = False
         self._active_request_id = None
         self._active_message_started = False

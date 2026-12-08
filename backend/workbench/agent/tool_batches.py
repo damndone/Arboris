@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from collections.abc import Mapping
 
 from .recovery import record_failure
 from .tools import ADDRESS_READERS, ToolRegistry, ToolResult, agent_input_fault_names
@@ -143,6 +144,39 @@ def _close_proposals(core, result):
     }, key=core._active_command_id, stage='idle_wrap_up')
 
 
+EVIDENCE_KEYS = frozenset({'artifact_id', 'operation_record_id', 'result_ref', 'run_id'})
+
+
+def _evidence_ids(output, limit: int = 40) -> set[str]:
+    """The ids a result names, two levels deep: a new one means the step produced something."""
+    found: set[str] = set()
+
+    def walk(node, depth: int) -> None:
+        if depth > 2:
+            return
+        if isinstance(node, Mapping):
+            for key, value in node.items():
+                if isinstance(value, str) and key in EVIDENCE_KEYS and 0 < len(value) <= 200:
+                    found.add(f"{key}:{value}")
+                walk(value, depth + 1)
+        elif isinstance(node, list):
+            for item in node[:limit]:
+                walk(item, depth + 1)
+
+    walk(output, 0)
+    return found
+
+
+def _fresh_evidence(core, result) -> bool:
+    """A result that names an id this turn had not seen yet, or names none, moved the work forward."""
+    if not result.ok:
+        return False
+    ids = _evidence_ids(getattr(result, "output", None))
+    fresh = ids - core._seen_evidence
+    core._seen_evidence |= ids
+    return bool(fresh) or not ids
+
+
 def _publish(core, call, result, recovered=None):
     repeated = False
     refused_before = 0
@@ -155,7 +189,8 @@ def _publish(core, call, result, recovered=None):
         digest = hashlib.sha256(data.encode()).hexdigest()
         repeated = core._answered_tool_calls.get(fingerprint) == digest
         core._answered_tool_calls[fingerprint] = digest
-    core._idle_steps = 0 if (result.ok and not repeated) else core._idle_steps + 1
+    fresh = _fresh_evidence(core, result)
+    core._idle_steps = 0 if (result.ok and not repeated and fresh) else core._idle_steps + 1
     if recovered is not None:
         payload = recovered
     else:
