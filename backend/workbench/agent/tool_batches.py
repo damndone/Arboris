@@ -144,7 +144,7 @@ def _close_proposals(core, result):
     }, key=core._active_command_id, stage='idle_wrap_up')
 
 
-EVIDENCE_KEYS = frozenset({'artifact_id', 'operation_record_id', 'result_ref', 'run_id'})
+EVIDENCE_KEYS = frozenset({'artifact_id', 'operation_record_id', 'result_ref', 'run_id', 'schema_id'})
 
 
 def _evidence_ids(output, limit: int = 40) -> set[str]:

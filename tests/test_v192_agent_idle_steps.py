@@ -208,3 +208,24 @@ def test_the_tool_free_wrap_up_still_carries_the_turns_evidence(tmp_path):
         assert any('"a1"' in str(message.get("content")) for message in results)
 
     asyncio.run(scenario())
+
+
+def test_reading_a_new_operation_contract_is_progress_and_rereading_one_is_not(tmp_path):
+    """exp-lane-03d307d3 cs_hetero.open.2: five contract reads for five different operations named the same
+    run and node, counted as steps that produced nothing, and helped close the turn at eight."""
+    from workbench.agent import tool_batches
+
+    class Core:
+        _seen_evidence: set = set()
+
+    class Result:
+        ok = True
+
+        def __init__(self, schema_id):
+            self.output = {"owner_run_id": "r1", "contract": {"schema_id": schema_id, "target": {"run_id": "r1"}}}
+
+    core = Core()
+    core._seen_evidence = {"run_id:r1"}
+    assert tool_batches._fresh_evidence(core, Result("model.genesis@v1"))
+    assert tool_batches._fresh_evidence(core, Result("data.feature_recipe@v1"))
+    assert not tool_batches._fresh_evidence(core, Result("model.genesis@v1"))
