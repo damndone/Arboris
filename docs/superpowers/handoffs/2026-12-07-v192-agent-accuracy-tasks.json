@@ -194,6 +194,10 @@
     {
      "path": "tests/test_v192_agent_refusal_streak.py",
      "reason": "Renamed to tests/test_v192_agent_idle_steps.py when the counter became idle_steps (refusals and replayed reads alike) and the wrap-up test was added; the old name and its two assertions are superseded by the five tests in the new file."
+    },
+    {
+     "path": "tests/test_v192_agent_fit_attention.py",
+     "reason": "bd4f751c moved fit checks off _bounded_workflow_fits onto the outcome message's own line (read_fit_checks), so the receipt carries checks of steps not shown for room. The old assertions on the (fits, checks) tuple are superseded: the same behaviour (checks survive estimates over budget, an unbound fit gives no estimates) is now asserted through outcome_text and read_fit_checks, and new tests cover the stub step, the refit and malformed lines."
     }
    ]
   },
