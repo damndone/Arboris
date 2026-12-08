@@ -71,6 +71,9 @@ def _latest_address(core):
 async def _invoke(core, call, tool_context):
     call_id = str(call.get('tool_call_id',''))
     tool_id = str(call.get('tool_id', ''))
+    if getattr(core, "_proposals_closed", False):
+        return ToolResult(tool_call_id=call_id, tool_id=tool_id, ok=False, error="proposals_closed",
+                          error_details=[{"message": WRAP_UP.format(steps=core._idle_steps)}])
     if (tool_id != "update_plan" and core._steps_used in {1, 2}
             and getattr(core, "initial_plan_context", None) is not None
             and core._initial_plan_context_recorded(core._active_command_id)):
@@ -98,11 +101,14 @@ def ran_nothing(core, result):
     return not result.ok and (read_only or result.error in agent_input_fault_names())
 
 
-REFUSAL_STREAK_NOTICE = 4
+IDLE_STREAK_NOTICE = 4
+WRAP_UP = ("{steps} steps in a row produced nothing: calls were refused, or replayed evidence that had not changed. "
+           "Proposals and reads are closed for this turn. Answer now with what is already verified, and name exactly "
+           "what blocks the rest. Do not call tools again; the next call will not execute.")
 
 
-def _refusal_note(core, result, refused_before):
-    """What a refused call adds when it repeats an earlier refusal, or when refusals run without a result."""
+def _idle_note(core, result, refused_before):
+    """What a call adds when it repeats an earlier refusal, or when a run of steps produced nothing."""
     note = {}
     if refused_before > 1:
         note["refused_before_this_turn"] = refused_before
@@ -111,31 +117,45 @@ def _refusal_note(core, result, refused_before):
         core.events.emit(core.session_id, 'loop_guard',
                          {'tool_id': result.tool_id, 'reason': 'repeated_refusal',
                           'refusal_count': refused_before}, command_id=core._active_command_id)
-    if core._refusal_streak >= REFUSAL_STREAK_NOTICE and "guidance" not in note:
-        note["refusal_streak"] = core._refusal_streak
-        note["guidance"] = (f"{core._refusal_streak} calls in a row were refused and nothing executed. Change what "
-                            "the refusals name, or answer with what is verified and say what blocks the rest.")
+    if core._idle_steps >= IDLE_STREAK_NOTICE and "guidance" not in note:
+        note["idle_steps"] = core._idle_steps
+        note["guidance"] = ("{0} steps in a row produced nothing. Change what the refusals name, or answer with what "
+                            "is verified and say what blocks the rest.".format(core._idle_steps))
         core.events.emit(core.session_id, 'loop_guard',
-                         {'tool_id': result.tool_id, 'reason': 'refusal_streak',
-                          'refusal_count': core._refusal_streak}, command_id=core._active_command_id)
+                         {'tool_id': result.tool_id, 'reason': 'idle_streak',
+                          'idle_steps': core._idle_steps}, command_id=core._active_command_id)
     return note
+
+
+def _close_proposals(core, result):
+    """At the idle limit the turn stops offering tools and asks for what is verified, as Codex and Claude Code do."""
+    limit = core._budget.max_idle_steps
+    if core._proposals_closed or core._idle_steps < limit:
+        return
+    core._proposals_closed = True
+    core.events.emit(core.session_id, 'loop_guard',
+                     {'tool_id': result.tool_id, 'reason': 'proposals_closed', 'idle_steps': core._idle_steps},
+                     command_id=core._active_command_id)
+    core.repository.append_once(core.session_id, 'custom_message', {
+        'message_type': 'idle_wrap_up', 'audience': 'model', 'model_role': 'user',
+        'name': 'workbench_idle_wrap_up', 'content': WRAP_UP.format(steps=core._idle_steps),
+        'command_id': core._active_command_id,
+    }, key=core._active_command_id, stage='idle_wrap_up')
 
 
 def _publish(core, call, result, recovered=None):
     repeated = False
+    refused_before = 0
+    fingerprint = core._tool_call_fingerprint(call)
     if not result.ok:
-        fingerprint = core._tool_call_fingerprint(call)
         refused_before = core._refused_tool_calls.get(fingerprint, 0) + 1
         core._refused_tool_calls[fingerprint] = refused_before
-        core._refusal_streak += 1
-    else:
-        core._refusal_streak = 0
-    if result.ok and isinstance(core.tool_runtime, ToolRegistry) and core.tool_runtime.is_read_only(result.tool_id):
-        fingerprint = core._tool_call_fingerprint(call)
+    elif isinstance(core.tool_runtime, ToolRegistry) and core.tool_runtime.is_read_only(result.tool_id):
         data = json.dumps(result.output, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
         digest = hashlib.sha256(data.encode()).hexdigest()
         repeated = core._answered_tool_calls.get(fingerprint) == digest
         core._answered_tool_calls[fingerprint] = digest
+    core._idle_steps = 0 if (result.ok and not repeated) else core._idle_steps + 1
     if recovered is not None:
         payload = recovered
     else:
@@ -147,7 +167,8 @@ def _publish(core, call, result, recovered=None):
             core.events.emit(core.session_id,'loop_guard',{'tool_id':result.tool_id,'reason':'repeated_inspection_replayed'},
                 command_id=core._active_command_id)
         if not result.ok:
-            payload = {**payload, **_refusal_note(core, result, refused_before)}
+            payload = {**payload, **_idle_note(core, result, refused_before)}
+        _close_proposals(core, result)
         payload = core._annotate_step_budget(payload)
     recovery = payload.get('bounded_recovery') if recovered is not None else None
     if recovery is None:

@@ -218,7 +218,8 @@ class TurnLoopMixin:
                 self.repository.append(self.session_id, "phase_message", {
                     "episode_id": active_phase.episode_id, "message": message,
                 })
-        normal_tools = [initial_plan_tool] if initial_plan_tool is not None else self.tools
+        normal_tools = ([] if getattr(self, "_proposals_closed", False) else
+                        ([initial_plan_tool] if initial_plan_tool is not None else self.tools))
         async def prepare(snapshot):
             return await self._ordinary_request(snapshot, normal_tools, detail_view=detail_view,
                 can_read_prefetch=can_read_prefetch, fit_contract=fit_contract, command_id=command_id,

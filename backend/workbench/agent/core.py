@@ -75,7 +75,8 @@ class AgentCore(PhaseDriverMixin, CommandMixin, TurnLoopMixin, FinishMixin, Life
         self._consecutive_identical_tool_calls = 0
         self._answered_tool_calls: dict[str, str] = {}
         self._refused_tool_calls: dict[str, int] = {}
-        self._refusal_streak = 0
+        self._idle_steps = 0
+        self._proposals_closed = False
         # Compaction (agent/compaction.py): None keeps the whole conversation.
         self.compaction_policy = compaction_policy
         self.model_name = model_name
