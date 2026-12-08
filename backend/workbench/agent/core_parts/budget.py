@@ -30,8 +30,6 @@ class AgentRunBudget:
     # The first repeat is answered with "already answered, stop inspecting"; at 2
     # the loop guard fired on that same call, so the model never saw it.
     max_consecutive_identical_tool_calls: int = 3
-    # Steps in a row that produced nothing — refused, or replayed a read whose evidence did not
-    # change. At max_idle_steps the turn stops offering tools and asks for what is verified.
     max_idle_steps: int = 8
 
     @classmethod
