@@ -7,7 +7,8 @@ import json
 
 from tests.test_v192_agent_request_projection import setup
 from workbench.agent.fit_attention import (
-    FIELD, MODEL_BYTES, RECEIPT_BYTES, UNUSABLE_INFERENCE, fit_attention, receipt_attention, split_attention)
+    FIELD, FIT_CHECKS_LINE, MODEL_BYTES, RECEIPT_BYTES, UNUSABLE_INFERENCE, fit_attention, read_fit_checks,
+    receipt_attention, split_attention)
 from workbench.agent.operation_outcome import outcome_text
 
 
@@ -126,18 +127,79 @@ def test_a_single_failing_check_with_long_text_is_shortened_never_dropped(tmp_pa
     assert len(json.dumps(attention, separators=(",", ":")).encode()) <= MODEL_BYTES
 
 
+def _bound_step(step_id, run, attention=None, coefficients=None):
+    ref = {"run_id": run, "model_id": "ols", "artifact_id": "ols", "binding_status": "registered",
+           "completion_ref": {"run_id": run, "artifact_id": "ols"}}
+    model = {"run_id": run, "model_id": "ols", "evidence_ref": ref,
+             "coefficients": coefficients or [{"term": "x", "estimate": 0.23}]}
+    if attention is not None:
+        model[FIELD] = attention
+    return {"status": "completed", "operation_id": "model.genesis", "step_id": step_id,
+            "model_branches": [{"branch_id": step_id, "run_id": run, "model_id": "ols"}],
+            "model_estimates": {"models": [model], "runs_not_shown": []}}
+
+
+def _sent_content(tmp_path, monkeypatch, facts):
+    repo, _, ask = setup(tmp_path, monkeypatch)
+    repo.append("chain", "custom_message", {"audience": "model", "message_type": "agent_operation_result",
+                "name": "workbench_operation_result", "content": outcome_text(facts), "metadata": facts})
+    return next(m["content"] for m in ask("Report the confirmed fit.")["messages"]
+                if m.get("name") == "workbench_operation_result")
+
+
+def _sent_receipt(tmp_path, monkeypatch, facts):
+    return json.loads(_sent_content(tmp_path, monkeypatch, facts))
+
+
+def test_checks_of_a_step_not_shown_for_room_still_reach_the_receipt(tmp_path, monkeypatch):
+    """exp-lane-03d307d3 collinear.open.1: five fits overflowed the results room, the VIF 2814 caution
+    sat on a step named only as a stub, and the receipt carried no fit_checks at all."""
+    collinear = {"items": [{"check_id": "collinearity.gvif", "status": "caution",
+                            "summary": "price_with_tax is strongly collinear (VIF 2814.3)."}]}
+    steps = [_bound_step(f"fit_{i}", f"run{i}", coefficients=[
+        {"term": f"x{j}", "estimate": 0.1, "note": "n" * 300} for j in range(8)]) for i in range(4)]
+    steps.append(_bound_step("fit_all", "run_all", collinear))
+    text = outcome_text({"status": "completed", "proposal_id": "p", "operation_id": "operation.multi_step",
+                         "results": steps})
+    assert "Not shown for room" in text and "run_all" in text.partition("Not shown for room")[2]
+    assert text.count("collinearity.gvif") == 1 and FIELD not in text
+    receipt = _sent_receipt(tmp_path, monkeypatch, {"status": "completed", "proposal_id": "p",
+                                                     "operation_id": "operation.multi_step", "results": steps})
+    assert receipt["fit_checks"] == [{"run_id": "run_all", "model_id": "ols", **collinear}]
+
+
+def test_a_confirmed_refit_receipt_carries_its_checks(tmp_path, monkeypatch):
+    attention = {"items": [{"check_id": "fit.separation", "status": "fails", "summary": "Complete separation."}]}
+    estimates = _bound_step("refit", "refit_run", attention)["model_estimates"]
+    facts = {"status": "completed", "proposal_id": "p", "operation_id": "model.refit",
+             "produced_run_id": "refit_run", "model_estimates": estimates}
+    text = outcome_text(facts)
+    assert FIELD not in text.partition("model_estimates: ")[2].splitlines()[0]
+    sent = _sent_content(tmp_path, monkeypatch, facts)
+    assert read_fit_checks(sent) == [{"run_id": "refit_run", "model_id": "ols", **attention}]
+
+
 def test_estimates_too_large_for_the_receipt_still_leave_their_checks_on_it():
     from workbench.agent.request_projection import _bounded_workflow_fits
 
-    ref = {"run_id": "fit", "model_id": "ols", "artifact_id": "ols", "binding_status": "registered",
-           "completion_ref": {"run_id": "fit", "artifact_id": "ols"}}
     attention = {"items": [{"check_id": "fit.separation", "status": "fails", "summary": "Complete separation."}]}
-    model = {"run_id": "fit", "model_id": "ols", "evidence_ref": ref, FIELD: attention,
-             "coefficients": [{"term": f"x{i}", "estimate": 0.1, "note": "n" * 400} for i in range(8)]}
-    step = {"status": "completed", "step_id": "fit", "operation_id": "model.genesis",
-            "model_branches": [{"run_id": "fit", "model_id": "ols"}],
-            "model_estimates": {"models": [model], "runs_not_shown": []}}
-    fits, checks = _bounded_workflow_fits([step])
-    assert fits is None and checks == [{"run_id": "fit", "model_id": "ols", **attention}]
-    unbound = {**step, "model_estimates": {"models": [{**model, "evidence_ref": {}}], "runs_not_shown": []}}
-    assert _bounded_workflow_fits([unbound]) == (None, None)
+    step = _bound_step("fit", "fit", attention, [{"term": f"x{i}", "estimate": 0.1, "note": "n" * 400} for i in range(8)])
+    assert _bounded_workflow_fits([step]) is None
+    text = outcome_text({"status": "completed", "proposal_id": "p", "operation_id": "m", "results": [step]})
+    assert read_fit_checks(text) == [{"run_id": "fit", "model_id": "ols", **attention}]
+    fitted, = _bounded_workflow_fits([_bound_step("fit", "fit", attention)])[0]["model_estimates"]["models"]
+    assert FIELD not in fitted
+
+
+def test_only_well_formed_fit_checks_within_budget_are_read():
+    good = [{"run_id": "r", "model_id": "m", "items": [{"check_id": "c", "status": "fails", "summary": "s"}]}]
+    assert read_fit_checks("x\n" + FIT_CHECKS_LINE + json.dumps(good)) == good
+    assert read_fit_checks(FIT_CHECKS_LINE + "{not json") is None
+    assert read_fit_checks(FIT_CHECKS_LINE + json.dumps([{**good[0], "items": [{"status": "holds"}]}])) is None
+    assert read_fit_checks(FIT_CHECKS_LINE + json.dumps(good * 40)) is None
+    assert read_fit_checks("no checks here") is None
+    separated = [{**good[0], "items": [{**good[0]["items"][0], "summary": "a\u2028b\u0085c"}]}]
+    assert read_fit_checks("x\n" + FIT_CHECKS_LINE + json.dumps(separated, ensure_ascii=False)) == separated
+    assert outcome_text({"status": "running", "proposal_id": "p", "operation_id": "m",
+                         "results": [_bound_step("fit", "fit", good[0] | {"items": good[0]["items"]})]}).count(
+        FIT_CHECKS_LINE) == 0

@@ -132,3 +132,51 @@ def receipt_attention(attention: list[dict[str, Any]]) -> list[dict[str, Any]] |
                      for entry in attention]
         attention = [entry for entry in attention if entry["items"]]
     return attention if attention and _size(attention) <= RECEIPT_BYTES else None
+
+
+FIT_CHECKS_LINE = "Fit checks needing attention (each fit's own checks; read them all with inspect_diagnostics): "
+
+
+def published_attention(results: Any, estimates: Any) -> tuple[Any, Any, list[dict[str, Any]]]:
+    """The workflow results and refit estimates without their attention fields, and every fit's attention.
+
+    A step that does not fit the outcome message's room is named, not shown; its fits' checks must
+    still reach the Agent, so they are gathered from every step before any is left out.
+    """
+    attention: list[dict[str, Any]] = []
+
+    def stripped(value: Any) -> Any:
+        if not isinstance(value, dict) or not isinstance(value.get("models"), list):
+            return value
+        models, found = split_attention([model for model in value["models"] if isinstance(model, dict)])
+        attention.extend(found)
+        return {**value, "models": models}
+
+    if isinstance(results, list):
+        results = [{**step, "model_estimates": stripped(step["model_estimates"])}
+                   if isinstance(step, dict) and "model_estimates" in step else step for step in results]
+    return results, stripped(estimates), attention
+
+
+def fit_checks_line(attention: list[dict[str, Any]]) -> str | None:
+    """The outcome message's line carrying every fit's attention, within the receipt budget."""
+    kept = receipt_attention(attention)
+    return FIT_CHECKS_LINE + json.dumps(kept, ensure_ascii=False, separators=(",", ":")) if kept else None
+
+
+def read_fit_checks(content: str) -> list[dict[str, Any]] | None:
+    """The fit checks an outcome message published, when they are well formed and within budget."""
+    for line in content.split("\n"):
+        if not line.startswith(FIT_CHECKS_LINE):
+            continue
+        try:
+            found = json.loads(line[len(FIT_CHECKS_LINE):])
+        except ValueError:
+            return None
+        well_formed = isinstance(found, list) and found and all(
+            isinstance(entry, dict) and isinstance(entry.get("run_id"), str) and isinstance(entry.get("model_id"), str)
+            and isinstance(entry.get("items"), list) and entry["items"]
+            and all(isinstance(item, dict) and item.get("status") in ATTENTION for item in entry["items"])
+            for entry in found)
+        return found if well_formed and _size(found) <= RECEIPT_BYTES else None
+    return None

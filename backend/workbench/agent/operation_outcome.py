@@ -175,6 +175,9 @@ def outcome_text(facts: Mapping[str, Any]) -> str:
         f"and the Workbench executed it: status {facts.get('status')}."
     )
     lines = [head]
+    from .fit_attention import fit_checks_line, published_attention
+
+    workflow_results, estimates, attention = published_attention(facts.get("results"), facts.get("model_estimates"))
     if facts.get("error"):
         lines.append(f"It failed: {json.dumps(facts['error'], ensure_ascii=False)[:600]}. Nothing it would have produced exists.")
     run_id = facts.get("produced_run_id")
@@ -199,22 +202,21 @@ def outcome_text(facts: Mapping[str, Any]) -> str:
                 f"- The same {node} already existed in run(s) {', '.join(runs)} (identical inputs, so identical results); "
                 "the lineage shows them as one node. Say so: the result is not new."
             )
-        estimates = facts.get("model_estimates")
         shown = json.dumps(estimates, ensure_ascii=False) if estimates else ""
-        if not facts.get("results") and estimates and len(shown) <= ESTIMATES_CHARS:
+        if not workflow_results and estimates and len(shown) <= ESTIMATES_CHARS:
             lines.append(
                 f"Its model_estimates, below, are what inspect_project_model_coefficients returns for run {run_id}: "
                 "report them. Call inspect_project_model_coefficients only to compare with another run or for "
                 "runs_not_shown or terms_not_shown. Do not say you could not execute it: confirming executed it."
             )
             lines.append("model_estimates: " + shown)
-        elif not facts.get("results"):
+        elif not workflow_results:
             lines.append(
                 f"Read the new results with inspect_project_model_coefficients using run_ids [{run_id}] "
                 "(add the original run to compare), and report them. Do not say you could not execute it: confirming executed it."
             )
-    if facts.get("results"):
-        results = [result for result in facts["results"] if isinstance(result, Mapping)]
+    if workflow_results:
+        results = [result for result in workflow_results if isinstance(result, Mapping)]
         model_runs = list(dict.fromkeys(
             branch["run_id"] for result in results
             for branch in result.get("model_branches", []) if isinstance(branch, Mapping) and branch.get("run_id")
@@ -229,6 +231,9 @@ def outcome_text(facts: Mapping[str, Any]) -> str:
                      "Entries for unavailable artifacts are not numerical evidence, nor are artifacts_without_result_view; "
                      "use their stated reader where supplied.")
         lines.append(results_text(results))
+    checks = fit_checks_line(attention) if facts.get("status") in TERMINAL else None
+    if checks:
+        lines.append(checks)
     if facts.get("plan_steps_marked"):
         marked = facts["plan_steps_marked"]
         lines.append(f"Plan step(s) {', '.join(marked['steps'])} marked {marked['status']} by the Workbench.")
