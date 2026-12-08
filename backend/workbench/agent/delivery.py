@@ -96,6 +96,10 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
         question=plan.question if plan else '', criteria=plan.criteria if plan else (),
         completion=plan.completion if plan else None)
     result['bound_by_workbench'] = bound['bound_by_workbench']
+    if bound.get('unnamed_sample_fits') and 'ols:sensitivity:influence_sample_comparison' in result['missing']:
+        result.setdefault('repair_steps', []).insert(0, {
+            'reason': 'sample_fit_exists_not_named', 'sensitivity': bound['unnamed_sample_fits'],
+            'action': UNNAMED_SAMPLE_FIT_STEP})
     if bound['dropped']:
         # Named back to the Agent: a reference that does not resolve to the right kind
         # of verified product is not evidence, whatever it was meant to be.
@@ -136,6 +140,9 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
         import json
         result['next_step'] = (ar_repair['action'] + ' Operation: '
                                + json.dumps(ar_repair['operation'], ensure_ascii=False))
+    elif any(step.get('reason') == 'sample_fit_exists_not_named' for step in result.get('repair_steps', [])):
+        result['next_step'] = UNNAMED_SAMPLE_FIT_STEP + ' References: ' + ', '.join(
+            f"{ref['run_id']}:{ref['artifact_id']}" for ref in bound['unnamed_sample_fits'])
     elif result.get('sensitivity_options') and result['status'] == 'partial':
         # off3 leverage.goal composed its report three times before the sensitivity fit it lacked.
         from .completion_sensitivity import SENSITIVITY_NEXT_STEP
@@ -258,6 +265,10 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
     return result, evidence
 
 
+UNNAMED_SAMPLE_FIT_STEP = (
+    'A fit of the primary specification on another sample already exists but is not in the sensitivity you '
+    'named: add these references to completion_evidence.sensitivity with update_plan, then compose the report '
+    'with them. Do not refit it.')
 _NO_CONTRACT_STEP = ('No completion contract was saved. Call update_plan with completion: select scope '
     'and playbooks from the user request, and bind the registered dataset source. '
     'When adding steps, omit status or use pending; only stored execution receipts can mark them done. '

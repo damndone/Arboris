@@ -1090,6 +1090,9 @@ def derive_evidence(project_root, contract, evidence, *, _products=None, session
                 reports.append((ref, artifact))
             elif (model := products.model(ref, artifact)) is not None and bound(ref):
                 models.append((ref, model))
+    if contract['source']['run_id'] not in runs and (products.runs / contract['source']['run_id']).is_dir():
+        reports += [(ref, artifact) for ref in completion_candidate_refs(products.runs / contract['source']['run_id'])
+                    if (artifact := products.load(ref)) is not None and artifact.artifact_type == 'report']
 
     def usable_report(ref):
         artifact = products.load(ref)
@@ -1140,6 +1143,14 @@ def derive_evidence(project_root, contract, evidence, *, _products=None, session
         if alternates:
             notes['bound_by_workbench'].append('sensitivity')
     result['sensitivity'] = list({(r['run_id'], r['artifact_id']): r for r in alternates}.values())[:24]
+    if given_alternates:
+        named_keys = primary_keys | {(r['run_id'], r['artifact_id']) for r in result['sensitivity']}
+        main_models = [model for ref, model in models if plain(ref) in primaries]
+        notes['unnamed_sample_fits'] = [
+            plain(ref) for ref, model in models if (ref['run_id'], ref['artifact_id']) not in named_keys
+            and any(_same_specification(main, model) and model.get('analysis_sample_fingerprint')
+                    and model['analysis_sample_fingerprint'] != main.get('analysis_sample_fingerprint')
+                    for main in main_models)][:6]
     given_diagnostics = [plain(ref) for ref in given.get('diagnostics') or []
                          if isinstance(ref, dict) and products.load(ref) is not None]
     notes['dropped'] += [{'diagnostics': ref} for ref in given.get('diagnostics') or []
