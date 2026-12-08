@@ -93,6 +93,16 @@ def _hold_machine_awake() -> None:
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def _place_dataset(source: Path, target: Path) -> None:
+    """Place the task data where the run reads it, as an APFS clone so identical inputs share blocks."""
+    target.unlink(missing_ok=True)
+    if sys.platform == "darwin" and shutil.which("cp"):
+        if subprocess.run(["cp", "-c", str(source), str(target)],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            return
+    target.write_bytes(source.read_bytes())
+
+
 def _taped_replies(round_folder: Path, task_name: str) -> Path:
     """The tape of `task_name` in an earlier round, skipping attempts set aside as stopped."""
     found = sorted(path for path in round_folder.rglob(f"tasks/{task_name}/provider_tape.jsonl*")
@@ -606,7 +616,7 @@ def main(*, guard_storage: bool = False) -> int:
                         json.dump({"deny": [{"class": "external"}, {"class": "high"}]}, stream)
                 if external:
                     dataset = directory / task.data_path.name
-                    dataset.write_bytes(task.data_path.read_bytes())
+                    _place_dataset(task.data_path, dataset)
                     # External questions must be reachable before any model is
                     # chosen. Keep the frozen suite selection unchanged; record
                     # this setup change for comparison with the historical run.
