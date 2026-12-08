@@ -120,7 +120,15 @@ def report_read_tool(project_root, *, session_id: str) -> ToolDefinition:
                                    + (json.dumps(saved) if saved else "none")
                                    + ". Omit report_id to read the newest version, or the draft built from the run's "
                                    "computed evidence when none is saved.")
-        draft = store.manual.build_manual_report_draft(run_root)
+        try:
+            draft = store.manual.build_manual_report_draft(run_root)
+        except WorkbenchAPIError as exc:
+            saved = [item["report_id"] for item in versions][:16]
+            raise ToolVisibleError(
+                f"REPORT_DRAFT_UNAVAILABLE {exc.code}: {exc.message} This run's report draft cannot be built, so "
+                "read_reports cannot read it. Read the computed results directly with inspect_result_summary or "
+                "inspect_operation_artifact" + (f"; saved report versions: {json.dumps(saved)}" if saved else "")
+                + ". Sending the same call again gives the same refusal.") from exc
         if intent:
             from ..report_quality import JOURNAL_MIN_CJK_CHARACTERS, JOURNAL_MIN_LATIN_WORDS, JOURNAL_REQUIRED_SECTIONS
             from .report_intent import selection

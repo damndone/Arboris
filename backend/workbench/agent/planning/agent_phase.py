@@ -1,7 +1,8 @@
 """Publish source-bound Notebook planning into the current Agent's proposal cards."""
+import json
 from dataclasses import replace
 
-from ..notebook import NotebookService
+from ..notebook import NotebookNotFound, NotebookService
 from ..trace import TraceWriter
 from ..tools import ToolVisibleError
 from .factory import build_planner, _baseline_planning_evidence
@@ -52,7 +53,14 @@ class AnalysisPlanningPhase:
 
 def create_phase(*, core, orchestrator, chain_id, arguments):
     service = orchestrator.notebook_service or NotebookService(orchestrator.repository.root.parent)
-    notebook = service.get_notebook(arguments["notebook_id"])
+    try:
+        notebook = service.get_notebook(arguments["notebook_id"])
+    except NotebookNotFound as exc:
+        known = [item.notebook_id for item in service.list_notebooks()][:16]
+        raise ToolVisibleError(
+            f"NOTEBOOK_NOT_FOUND: no notebook {arguments['notebook_id']} in this project. plan_analysis needs the "
+            "notebook_id of an existing Notebook" + (f": {json.dumps(known)}" if known else "; this project has none")
+            + ". To plan without a Notebook, draft the plan with update_plan.") from exc
     service.set_focus(notebook.notebook_id, user_focus={**notebook.user_focus, "goal":arguments["question"]})
     context = service.compile_context(notebook.notebook_id)
     if context.projection_source is None:
