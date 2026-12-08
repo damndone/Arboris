@@ -178,3 +178,33 @@ def test_a_new_artifact_id_resets_the_idle_count(tmp_path):
         assert adapter.requests[-1].tools != []
 
     asyncio.run(scenario())
+
+
+def test_the_tool_free_wrap_up_still_carries_the_turns_evidence(tmp_path):
+    """exp-lane-03d307d3 cs_hetero.open.2: the wrap-up request offered no tools, so every earlier tool
+    result was sent as out of scope; asked for the verified part, the Agent had no evidence left and
+    said every call had been refused."""
+    from workbench.egress import REQUEST_TOOL_OUT_OF_SCOPE
+
+    async def scenario():
+        project = CountingProject(tmp_path)
+
+        def read_node(arguments, _context):
+            return {"node_ref": arguments["node_ref"], "artifact_id": arguments["answer"]["artifact_id"]}
+
+        for tool_id, handler in (("read_node", read_node), ("inspect_request_details", lambda *_: {})):
+            project.tools.register(ToolDefinition(tool_id=tool_id, version="v1", side_effect="none", handler=handler,
+                                                  input_schema={"type": "object", "properties": {
+                                                      "node_ref": {"type": "string"}, "answer": {"type": "object"}}}))
+        project.agent.tools = project.tools.descriptors()
+        adapter = ReadAdapter([{"artifact_id": "a1"} for _ in range(9)])
+        project.agent.adapter = adapter
+        await project.agent.prompt("inspect it", budget={"max_steps": 12, "max_idle_steps": 8})
+
+        wrap_up = adapter.requests[-1]
+        assert wrap_up.tools == []
+        results = [message for message in wrap_up.messages if message.get("role") == "tool"]
+        assert results and not any(message.get(REQUEST_TOOL_OUT_OF_SCOPE) for message in results)
+        assert any('"a1"' in str(message.get("content")) for message in results)
+
+    asyncio.run(scenario())

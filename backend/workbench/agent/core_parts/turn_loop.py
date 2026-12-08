@@ -49,7 +49,8 @@ class TurnLoopMixin:
         if detail_view:
             expanded, selected, full_protocol = requested_details(context.messages)
             offered = {tool["tool_id"] for tool in normal_tools}
-            normal_messages = request_messages(context, self.repository, self.session_id, offered, selected)
+            agent_tools = {tool["tool_id"] for tool in self.tools} | offered
+            normal_messages = request_messages(context, self.repository, self.session_id, agent_tools, selected)
         else:
             from ..context import project_published_contracts
 
