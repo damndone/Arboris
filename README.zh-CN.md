@@ -8,7 +8,7 @@
 每个结果都能追溯到数据，所有能力都能在图形界面里手动完成。**
 
 [![Release](https://img.shields.io/github/v/release/damndone/Arboris?label=release&color=2f6feb)](https://github.com/damndone/Arboris/releases/latest)
-[![License](https://img.shields.io/badge/license-not%20yet%20chosen-lightgrey)](#许可证)
+[![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-3776ab)](#环境要求)
 [![Node.js](https://img.shields.io/badge/node-20.19%2B-5fa04e)](#环境要求)
 
@@ -227,4 +227,10 @@ bash scripts/gate.sh --full                     # 完整发版 gate
 
 ## 许可证
 
-目前还没有选定许可证。在加入许可证之前适用默认的版权规则：可以在这里阅读代码，但不能复用或再分发。
+Copyright (C) 2026 damndone.
+
+Arboris 是自由软件，采用 [GNU Affero 通用公共许可证第 3 版（仅此版本）](LICENSE)（AGPL-3.0-only）。
+你可以使用、研究、修改和分享它。如果你分发修改后的版本，或者通过网络让别人使用修改后的版本，
+就必须按同一许可证向他们提供完整源代码。
+
+如需不受这些条款约束的商业授权，请通过 [GitHub](https://github.com/damndone) 联系作者。

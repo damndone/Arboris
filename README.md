@@ -8,7 +8,7 @@
 AI Agent, every step traceable back to the data, and every capability available by hand in the GUI.**
 
 [![Release](https://img.shields.io/github/v/release/damndone/Arboris?label=release&color=2f6feb)](https://github.com/damndone/Arboris/releases/latest)
-[![License](https://img.shields.io/badge/license-not%20yet%20chosen-lightgrey)](#license)
+[![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-3776ab)](#requirements)
 [![Node.js](https://img.shields.io/badge/node-20.19%2B-5fa04e)](#requirements)
 
@@ -246,5 +246,11 @@ Rules for contributors and coding agents are in [`AGENTS.md`](AGENTS.md).
 
 ## License
 
-No license has been chosen yet. Until one is added, the default copyright rules apply: you may read the
-code here, but not reuse or redistribute it.
+Copyright (C) 2026 damndone.
+
+Arboris is free software, licensed under the [GNU Affero General Public License, version 3 only](LICENSE)
+(AGPL-3.0-only). You may use, study, change and share it. If you distribute a modified version, or let
+others use one over a network, you must offer them its complete source code under the same license.
+
+For a commercial license without these terms, contact the author through
+[GitHub](https://github.com/damndone).

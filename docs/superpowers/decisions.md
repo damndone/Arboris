@@ -40,3 +40,4 @@ AGENTS.md 只写现行规则；每条规则从哪来、为什么，在这里按�
 | 2026-12-03 | 测量前机器必须空闲：可用内存 ≥ 6 GiB、压缩区 ≤ 2 GiB、swap ≤ 4 GiB、无其他测试 | perf_host.py，AGENTS §9 |
 | 2026-12-03 | 设立本决定日志；工作区与分支的操作细节放 README，AGENTS.md 只留规则 | 本文件，README |
 | 2026-12-04 | 只有固定复测题集（QRData 55、开发集 18 题 Ask/Auto）在同一产品树上跑完整、用冻结驱动与评分器、对照上一版同题集，才算 Agent 进步；其他真跑必须声明为探索轮，不计进步，碰过的题单列为“调过的题”；答对与交付分开报告；产品代码不得写评测题号或评测数据列名；六个冻结评测文件和题集钉哈希；能真跑的脚本必须先登记 | retest_panels.py、round_registry `--panel`/`--exploratory-reason`，lint `frozen-evaluation-files`、`live-eval-registers-round`、`no-evaluation-task-literals`，AGENTS §8 |
+| 2026-12-09 | 项目采用 AGPL-3.0-only：先选能放宽、收得回的许可，挡住闭源托管分叉，同时保留另售商业授权；版权全归作者本人（`damndone` 与 `CVoperator` 是同一人）；以后接受外部贡献须先签 CLA，才能保留双重授权 | `LICENSE`，README “License” |
