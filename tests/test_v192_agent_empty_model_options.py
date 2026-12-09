@@ -82,13 +82,16 @@ def test_the_executed_empty_options_declaration_is_verified(empty_options_fit, s
     assert [item["artifact_id"] for item in verified] == [ref["artifact_id"]]
 
 
-@pytest.mark.parametrize("where", ["spec", "branch"])
-def test_a_declared_option_the_fit_did_not_record_stays_unverified(empty_options_fit, where):
+@pytest.mark.parametrize("where,refusal", [("spec", "model_scientific_spec_changed"),
+                                           ("branch", "model_scientific_fields_unverified")])
+def test_a_declared_option_the_fit_did_not_record_is_refused(empty_options_fit, where, refusal):
+    """A step-level option is part of the recorded form, so a record without it is a changed fit; a branch-level
+    option is not recorded at all, so it cannot be verified."""
     def declare(step):
         holder = step["spec"] if where == "spec" else step["spec"]["branches"][0]
         holder["model_options"] = {"covariance": "robust"}
     fit, declaration = _with_executed_step(empty_options_fit, "spec_level", declare)
-    with pytest.raises(ValueError, match="model_scientific_fields_unverified"):
+    with pytest.raises(ValueError, match=refusal):
         _verify(fit, "spec_level", declaration)
 
 

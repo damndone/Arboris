@@ -35,6 +35,7 @@ from ...services.draft_service import execute_genesis_draft
 from ..workflow import WorkflowDraft, WorkflowExecutionError, WorkflowStepResult
 from ..workflow_contracts import genesis_run_params
 from ...contracts.model.family import family_context_columns, model_family_contract
+from ..branch_spec import branch_covariance as covariance_of_branch, frozen_branch_spec
 
 
 def _execute_model_auto(
@@ -135,10 +136,7 @@ def _execute_model_genesis_branches(
     workflow_step_id = str(step.step_id) if step is not None else "legacy-model-genesis"
     for branch in branch_spec["branches"]:
         branch_id = str(branch["branch_id"])
-        branch_covariance = (
-            branch.get("covariance") or branch_spec.get("covariance")
-            or family_contract.default_covariance
-        )
+        branch_covariance = covariance_of_branch(branch_spec, branch, family_contract)
         # Expand branch terms from the selected, verified dataset.
         try:
             branch_frame, branch_predictors, references = expand_branch_terms(
@@ -332,25 +330,11 @@ def _execute_model_genesis_branches(
                     else None
                 ),
                 "artifact_ids": ids,
-                "branch_spec": {
-                    "model_family": model_family,
-                    # Post-estimation refits this branch, and the covariance
-                    # estimator changes what a joint test answers. Without it
-                    # recorded here the refit could only guess, and would
-                    # report inference for a model nobody estimated.
-                    "covariance": branch_covariance,
-                    **({"by_group": str(by_group)} if by_group else {}),
-                    **{
-                        field_name: branch_spec.get(field_name)
-                        for field_name in family_contract.context_spec_fields
-                    },
-                    "outcome": str(branch["outcome"]),
-                    "predictors": [str(item) for item in branch["predictors"]],
-                    "categorical": [str(item) for item in branch.get("categorical", []) or []],
-                    "polynomials": [dict(item) for item in branch.get("polynomials", []) or []],
-                    **({"model_options": dict(branch_spec["model_options"])}
-                       if branch_spec.get("model_options") else {}),
-                },
+                # Post-estimation refits this branch, and the covariance
+                # estimator changes what a joint test answers. Without it
+                # recorded here the refit could only guess, and would
+                # report inference for a model nobody estimated.
+                "branch_spec": frozen_branch_spec(branch_spec, branch, family_contract),
                 "predictor_columns": list(branch_predictors),
                 "term_groups": _declared_branch_term_groups(
                     branch,

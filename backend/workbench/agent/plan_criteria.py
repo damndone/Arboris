@@ -309,9 +309,35 @@ def _run_outcome(products, ref):
     return manifest.get('y') if isinstance(manifest, dict) else None
 
 
-def _executed_empty(executed, key, value):
-    """An empty mapping the confirmed step itself carried sets no option, so a frozen spec omitting it is the same fit."""
-    return isinstance(value, dict) and not value and isinstance(executed, dict) and executed.get(key) == {}
+def _declares_nothing(value):
+    """An empty mapping or list sets nothing, so a field the fit does not record may carry one."""
+    return isinstance(value, (dict, list)) and not value
+
+
+def _recorded(spec):
+    from ..contracts.model.family import model_family_contract
+    from .branch_spec import recorded_fields
+
+    from ..contracts.common.errors import OperationValidationError
+
+    try:
+        return recorded_fields(model_family_contract(spec.get('model_family', 'ols')))
+    except (KeyError, ValueError, OperationValidationError):
+        raise ValueError('model_scientific_spec_changed') from None
+
+
+def _declared_freeze(spec, branch):
+    """The approved declaration in the form the fit records, by the function the runtime freezes with."""
+    from ..contracts.model.family import model_family_contract
+    from .branch_spec import frozen_branch_spec
+
+    from ..contracts.common.errors import OperationValidationError
+
+    family = spec.get('model_family', 'ols')
+    try:
+        return frozen_branch_spec({**spec, 'model_family': family}, branch, model_family_contract(family))
+    except (KeyError, TypeError, ValueError, OperationValidationError):
+        raise ValueError('model_scientific_spec_changed') from None
 
 
 def _model_output(products, definition, record, state, refs, source, definitions):
@@ -356,28 +382,20 @@ def _model_output(products, definition, record, state, refs, source, definitions
                     or kernel.get('covariance_estimator') != frozen.get('covariance')):
                 raise ValueError('iv_runtime_definition_unverified')
             outcome = actual['outcome'][0]
-        if (frozen.get('model_family') != spec.get('model_family', 'ols')
-                or frozen.get('outcome') != requested['outcome']
-                or frozen.get('predictors') != requested['predictors']
-                or frozen.get('categorical', []) != requested.get('categorical', [])
-                or frozen.get('polynomials', []) != requested.get('polynomials', [])
-                or outcome != requested['outcome']):
-            raise ValueError('model_scientific_spec_changed')
+        step_fields, branch_fields = _recorded(spec)
         for key, value in spec.items():
-            if key in {'branches', 'source'} or key not in frozen and _executed_empty(step['spec'], key, value):
+            if key in {'branches', 'source'}:
                 continue
-            if key not in frozen:
+            if (key not in step_fields and not _declares_nothing(value) or key not in step['spec']
+                    or key == 'model_options' and not isinstance(value, dict)):
                 raise ValueError('model_scientific_fields_unverified: ' + key)
-            expected_value = requested.get('covariance', value) if key == 'covariance' else value
-            if frozen[key] != expected_value:
-                raise ValueError('model_scientific_spec_changed')
         for key, value in requested.items():
-            if key == 'branch_id' or key not in frozen and _executed_empty(executed_branch, key, value):
+            if key == 'branch_id':
                 continue
-            if key not in frozen:
+            if key not in branch_fields and not _declares_nothing(value) or key not in executed_branch:
                 raise ValueError('model_scientific_fields_unverified: branches.' + key)
-            if frozen[key] != value:
-                raise ValueError('model_scientific_spec_changed')
+        if frozen != _declared_freeze(spec, requested) or outcome != requested['outcome']:
+            raise ValueError('model_scientific_spec_changed')
         if model.get('model_type') in {'panel_ols', 'iv_2sls', 'survival_cox', 'did'}:
             companion = products.load({**ref, 'artifact_id': branch['model_id'] + '.completion'})
             if companion is None:
