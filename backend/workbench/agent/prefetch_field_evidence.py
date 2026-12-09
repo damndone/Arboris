@@ -58,6 +58,8 @@ def _requested_field(text):
 
 _LEVELS = {"nominal": "categorical", "ordinal": "categorical", "count": "numerical", "scale": "numerical"}
 _BOOLEAN_PAIRS = ({"yes", "no"}, {"true", "false"}, {"是", "否"})
+_ADDRESS_FIELDS = ("owner_run_id", "active_head_run_id", "op_node_id")
+_REQUIRED_ADDRESS = ("owner_run_id", "op_node_id")
 _METADATA_LIMIT = 256 * 1024
 _MAX_FOOTER_BYTES = 256 * 1024
 
@@ -91,8 +93,8 @@ def _receipts(entries, field):
                 continue
             output = result["output"]
             args = intent["tool_call"]["arguments"]
-            if any(not isinstance(args.get(k), str) or args[k] != output.get(k)
-                   for k in ("owner_run_id", "active_head_run_id", "op_node_id")):
+            if any(not isinstance(output.get(k), str) or args.get(k, output[k]) != output[k]
+                   for k in _ADDRESS_FIELDS) or any(k not in args for k in _REQUIRED_ADDRESS):
                 continue
             schema = output["data_schema"]
             columns = [c for c in schema["columns"] if c["name"] == field]

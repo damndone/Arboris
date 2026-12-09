@@ -14,15 +14,15 @@ from workbench.artifacts import write_json
 QUESTION = 'Is the site variable numerical or categorical? Answer with "numerical" or "categorical".'
 
 
-def inspection(run, *, field="site", dtype="int64", level=None, ok=True):
-    call = dict(tool_call_id="read", tool_id="inspect_data_schema", arguments=dict(
-        owner_run_id=RUN_ID, active_head_run_id=RUN_ID, op_node_id=SOURCE_REF))
+def inspection(run, *, field="site", dtype="int64", level=None, ok=True, sent=None, resolved=None):
+    address = dict(owner_run_id=RUN_ID, active_head_run_id=RUN_ID, op_node_id=SOURCE_REF)
+    call = dict(tool_call_id="read", tool_id="inspect_data_schema", arguments=dict(address if sent is None else sent))
     identity = dict(session_id="session", command_id="ask", provider_step=1, tool_call_id="read",
                     invocation_id="invoke")
     schema = dict(available=True, columns=[dict(name=field, dtype=dtype)])
     if level:
         schema["declared_metadata"] = {"measurement_level": {field: level}}
-    output = dict(**call["arguments"], data_schema=schema, node_hash="b" * 64)
+    output = dict(**(address if resolved is None else resolved), data_schema=schema, node_hash="b" * 64)
     result = dict(ok=ok, error=None, output=output)
     payload = dict(**_identity(**identity, tool_call=call), tool_result=result)
     write_json(run / "node_index.json", {SOURCE_REF: {"node_hash": "b" * 64}})
@@ -66,9 +66,10 @@ def test_named_csv_must_feed_the_inspected_node(panel_seed):
     assert result["missing"]
 
 
+@pytest.mark.parametrize("sent", [None, dict(owner_run_id=RUN_ID, op_node_id=SOURCE_REF)])
 @pytest.mark.parametrize(("values", "answer"), [(["Yes", "No"], "categorical"), (["1", "2"], None),
                                                  (["dog", "tree"], None), (["Yes", "No", "Unknown"], None)])
-def test_registered_text_domain(panel_seed, values, answer):
+def test_registered_text_domain(panel_seed, values, answer, sent):
     import json
     import pyarrow as pa
     import pyarrow.parquet as pq
@@ -86,7 +87,7 @@ def test_registered_text_domain(panel_seed, values, answer):
     write_json(profile, dict(row_count=len(values), columns={"site": {"dtype": "str", "unique_count": len(values)}}))
     register_artifact(run, "data_profile", profile, "profile", "profiling", ["cleaned_dataset"])
 
-    entries = inspection(run, dtype="str")
+    entries = inspection(run, dtype="str", sent=sent)
     result = delivery(panel_seed, entries)
     assert result["evidence"].get("classification") == answer
     assert bool(result["missing"]) == (answer is None)
@@ -143,3 +144,25 @@ def test_varied_field_questions_without_dataset_or_format_assumptions(question):
 ])
 def test_mixed_format_and_substantive_clauses_are_preserved(extra):
     assert not is_field_question("Is region categorical or numerical?" + extra)
+
+
+def test_the_head_the_tool_resolved_binds_a_call_that_left_it_out(panel_seed):
+    sent = dict(owner_run_id=RUN_ID, op_node_id=SOURCE_REF)
+    result = delivery(panel_seed, inspection(panel_seed[1], level="nominal", sent=sent))
+    assert result["missing"] == []
+    assert result["evidence"]["classification"] == "categorical"
+
+
+@pytest.mark.parametrize(("sent", "resolved"), [
+    (dict(owner_run_id=RUN_ID, op_node_id=SOURCE_REF, active_head_run_id="other_head"), None),
+    (dict(owner_run_id="other_run", op_node_id=SOURCE_REF), None),
+    (dict(owner_run_id=RUN_ID, op_node_id="stage:other"), None),
+    (dict(owner_run_id=RUN_ID), None),
+    (dict(op_node_id=SOURCE_REF), None),
+    (dict(owner_run_id=RUN_ID, op_node_id=SOURCE_REF), dict(owner_run_id=RUN_ID, op_node_id=SOURCE_REF)),
+    (dict(owner_run_id=RUN_ID, op_node_id=SOURCE_REF), dict(owner_run_id=RUN_ID, op_node_id=SOURCE_REF,
+                                                            active_head_run_id=7)),
+])
+def test_an_address_the_call_sent_must_be_the_one_inspected(panel_seed, sent, resolved):
+    result = delivery(panel_seed, inspection(panel_seed[1], level="nominal", sent=sent, resolved=resolved))
+    assert result["missing"] == ["field_measurement_level:site"]
