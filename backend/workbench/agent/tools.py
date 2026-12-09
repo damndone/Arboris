@@ -28,6 +28,8 @@ from ..analysis_loop.lifecycle import AnalysisLoopSelectionError
 MAX_VALIDATION_ERRORS = 5
 MAX_VALIDATION_MESSAGE_CHARS = 240
 MAX_VALIDATION_DETAIL_CHARS = 1200
+ARGUMENT_REPAIR_SCOPE = ("Applying exactly this patch to the same call makes it valid; nothing was executed. "
+                         "Resend the corrected call; normal source, method preflight and approval still apply.")
 
 # Schema admission is expensive and registries are rebuilt on each user turn.
 # Cache only successful checks of immutable content keys, never mutable schema
@@ -1299,6 +1301,13 @@ class ToolRegistry:
                     "example_scope": "Schema-only format suggestion; not executed. Correct the arguments and resubmit. Normal source, method preflight and approval still apply."}
                 if len(json.dumps(illustrated, allow_nan=False)) < MAX_VALIDATION_DETAIL_CHARS:
                     details[0] = illustrated
+            if not any("example_arguments_patch" in detail for detail in details):
+                from .argument_repair import argument_repair
+
+                repair = argument_repair(definition.input_schema, arguments)
+                offered = {**details[0], "example_arguments_patch": repair, "example_scope": ARGUMENT_REPAIR_SCOPE}
+                if repair and len(json.dumps(offered, allow_nan=False)) < MAX_VALIDATION_DETAIL_CHARS:
+                    details[0] = offered
             return ToolResult(
                 tool_call_id=call_id,
                 tool_id=tool_id,
