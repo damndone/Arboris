@@ -100,6 +100,10 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
         result.setdefault('repair_steps', []).insert(0, {
             'reason': 'sample_fit_exists_not_named', 'sensitivity': bound['unnamed_sample_fits'],
             'action': UNNAMED_SAMPLE_FIT_STEP})
+    unfitted = _unfitted_playbooks(products, result)
+    for step in result.get('repair_steps', []):
+        if step.get('family') in unfitted and step.get('reason') == 'no_eligible_primary':
+            step.update(reason='declared_playbook_unfitted', action=unfitted[step['family']])
     if bound['dropped']:
         # Named back to the Agent: a reference that does not resolve to the right kind
         # of verified product is not evidence, whatever it was meant to be.
@@ -110,6 +114,8 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
         result['next_step'] = _NO_CONTRACT_STEP
     elif NOT_SERVED in result['missing'] and result.get('outcome_not_served'):
         result['next_step'] = not_served_step(result['outcome_not_served'])
+    elif unfitted:
+        result['next_step'] = ' '.join(unfitted.values())
     elif probability_gap:
         result['next_step'], clarification = probability_gap
         if (clarification and result.get('scope') == 'question' and not bound['dropped']
@@ -269,6 +275,29 @@ UNNAMED_SAMPLE_FIT_STEP = (
     'A fit of the primary specification on another sample already exists but is not in the sensitivity you '
     'named: add these references to completion_evidence.sensitivity with update_plan, then compose the report '
     'with them. Do not refit it.')
+UNFITTED_PLAYBOOK_STEP = (
+    'The contract declares the {family} playbook, and no fit of its families ({types}) exists in the recent runs. '
+    'Fit one only if the research question calls for it. Otherwise the playbook does not apply to this analysis: '
+    'say so in your answer and ask the user for a human plan revision that removes it. update_plan cannot remove '
+    'a declared playbook, so do not retry it.')
+
+
+def _unfitted_playbooks(products, result):
+    """Declared playbooks with no primary because no fit of their families exists at all, by family."""
+    from .completion import DERIVE_RUN_LIMIT, completion_candidate_refs, playbook_types
+
+    families = [step['family'] for step in result.get('repair_steps', [])
+                if step.get('reason') == 'no_eligible_primary' and not step.get('candidates') and not step.get('refit')]
+    if not families or not products.runs.is_dir():
+        return {}
+    runs = sorted((path for path in products.runs.iterdir()
+                   if path.is_dir() and not path.name.startswith(('_', '.'))), reverse=True)[:DERIVE_RUN_LIMIT]
+    fitted = {model.get('model_type') for run in runs for ref in completion_candidate_refs(run)
+              if (artifact := products.load(ref)) is not None and (model := products.model(ref, artifact)) is not None}
+    return {family: UNFITTED_PLAYBOOK_STEP.format(family=family, types=', '.join(playbook_types(family)))
+            for family in families if not fitted & set(playbook_types(family))}
+
+
 _NO_CONTRACT_STEP = ('No completion contract was saved. Call update_plan with completion: select scope '
     'and playbooks from the user request, and bind the registered dataset source. '
     'When adding steps, omit status or use pending; only stored execution receipts can mark them done. '

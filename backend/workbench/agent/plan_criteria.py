@@ -309,6 +309,11 @@ def _run_outcome(products, ref):
     return manifest.get('y') if isinstance(manifest, dict) else None
 
 
+def _executed_empty(executed, key, value):
+    """An empty mapping the confirmed step itself carried sets no option, so a frozen spec omitting it is the same fit."""
+    return isinstance(value, dict) and not value and isinstance(executed, dict) and executed.get(key) == {}
+
+
 def _model_output(products, definition, record, state, refs, source, definitions):
     spec = definition['operation']['spec']
     step, _ = _upstream(record, definition['operation']['step_id'], definitions)
@@ -323,6 +328,8 @@ def _model_output(products, definition, record, state, refs, source, definitions
         if len(candidates) != 1:
             raise ValueError('model_branch_ambiguous')
         branch = candidates[0]
+        executed_branch = next((b for b in step['spec'].get('branches') or []
+                                if isinstance(b, dict) and b.get('branch_id') == requested['branch_id']), {})
         ref = _model_kernel(products, record, state, branch, input_source)
         if ref not in refs or f"{ref['run_id']}:{ref['artifact_id']}" not in state.get('artifact_ids', []):
             raise ValueError('model_not_published_by_this_step')
@@ -357,7 +364,7 @@ def _model_output(products, definition, record, state, refs, source, definitions
                 or outcome != requested['outcome']):
             raise ValueError('model_scientific_spec_changed')
         for key, value in spec.items():
-            if key in {'branches', 'source'}:
+            if key in {'branches', 'source'} or key not in frozen and _executed_empty(step['spec'], key, value):
                 continue
             if key not in frozen:
                 raise ValueError('model_scientific_fields_unverified: ' + key)
@@ -365,7 +372,7 @@ def _model_output(products, definition, record, state, refs, source, definitions
             if frozen[key] != expected_value:
                 raise ValueError('model_scientific_spec_changed')
         for key, value in requested.items():
-            if key == 'branch_id':
+            if key == 'branch_id' or key not in frozen and _executed_empty(executed_branch, key, value):
                 continue
             if key not in frozen:
                 raise ValueError('model_scientific_fields_unverified: branches.' + key)
