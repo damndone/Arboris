@@ -64,7 +64,8 @@ def test_inherited_workflow_stays_behind_its_branch_reference(tmp_path, monkeypa
 
     repo, _, _ = setup(tmp_path, monkeypatch)
     entry = workflow_receipt(repo)
-    repo.create_session("fork", chain_id="fork", role="chain", inherited_parent_ref=EntryRef("chain", entry.entry_id))
+    answered = repo.append("chain", "message", {"role": "assistant", "content": "Read."})
+    repo.create_session("fork", chain_id="fork", role="chain", inherited_parent_ref=EntryRef("chain", answered.entry_id))
     snapshot = ContextBuilder(repo).build("fork")
     messages = request_messages(snapshot, repo, "fork", set(), set())
     receipt = next(m for m in messages if m.get("name") == "workbench_operation_result")
@@ -85,7 +86,7 @@ def test_other_fits_keep_the_inspected_address_without_iv_guidance(tmp_path, mon
               "operation": {"operation_id": "operation.multi_step", "operation_version": "v1"},
               "contract": {"step_vocabulary": workflow_step_vocabulary()}}
     append_result(repo, "chain", "inspect_operation_contract", "contract", output)
-    msg = next(m["content"] for m in ask(question)["messages"] if m.get("tool_call_id") == "contract")
+    msg = next(m["content"] for m in ask(question, answered=False)["messages"] if m.get("tool_call_id") == "contract")
     fields = json.loads(msg)["output"]["proposal_fields"]
     assert fields["inspected_address"]["target"] == {"run_id": "owner", "node_ref": node}
     assert "iv_workflow_fields" not in fields

@@ -44,7 +44,17 @@ def setup(project, monkeypatch, session="chain", *, respond=None, first_plan=Fal
                      session_id=session, tools=registry.descriptors(), tool_runtime=registry)
     if first_plan:
         core.initial_plan_context = lambda question: "Draft the plan for this bound source."
-    def ask(text):
+    def ask(text, *, answered=True):
+        """A new question normally follows the model's reply to the last result; answered=False sends it
+        while a result is still unread, as after an interrupted turn. A details lookup is answered by the
+        next request itself, which carries the receipts it selected."""
+        if answered:
+            seen = [e.payload for e in repo.get_branch(session) if e.entry_type == "message"
+                    or e.entry_type == "custom_message" and e.payload.get("name") == "workbench_operation_result"]
+            last = seen[-1] if seen else {}
+            if (last.get("name") == "workbench_operation_result"
+                    or last.get("role") == "tool" and last.get("name") != "inspect_request_details"):
+                repo.append(session, "message", {"role": "assistant", "content": "Read."})
         with egress_project(project):
             asyncio.run(core.prompt(text, budget={"max_steps": 3, "timeout_s": 300}))
         return bodies[-1]

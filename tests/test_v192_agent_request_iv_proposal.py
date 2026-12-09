@@ -19,7 +19,7 @@ def test_inspected_workflow_address_and_iv_fields_reach_next_request(tmp_path, m
               "contract": {"op_type": "operation.multi_step",
                            "step_vocabulary": {"step_operations": {"model.genesis": genesis}}}}
     append_result(repo, "chain", "inspect_operation_contract", "contract", output)
-    msg = next(m["content"] for m in ask("Prepare this 2SLS model.")["messages"] if m.get("tool_call_id") == "contract")
+    msg = next(m["content"] for m in ask("Prepare this 2SLS model.", answered=False)["messages"] if m.get("tool_call_id") == "contract")
     result = json.loads(msg)["output"]
     assert result["proposal_fields"]["inspected_address"] == {
         "target": {"node_ref": node, "run_id": "owner"}, "preconditions": pins}

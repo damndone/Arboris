@@ -179,12 +179,20 @@ def confirmed_fit_preview(facts):
     return result
 
 
+def first_unseen_result(messages):
+    """Results after the model's last reply have not been read by it yet, so they go in full; only results it
+    has already answered are shortened to a reference it can open again."""
+    replies = [index for index, message in enumerate(messages) if message.get("role") == "assistant"]
+    return replies[-1] + 1 if replies else 0
+
+
 def request_messages(snapshot, repository, session_id, offered, requested):
     project_scope = str(repository.root.resolve())
     messages = []
     missing = set(requested)
     producers = {}
-    for entry_id, message in zip(snapshot.source_entry_ids, snapshot.messages):
+    unseen_from = first_unseen_result(snapshot.messages)
+    for index, (entry_id, message) in enumerate(zip(snapshot.source_entry_ids, snapshot.messages)):
         content = message.get("content")
         role = message.get("role")
         if role == "assistant" and message.get("tool_calls"):
@@ -194,7 +202,8 @@ def request_messages(snapshot, repository, session_id, offered, requested):
                                or producers.get(message.get("tool_call_id")) != message.get("name")):
             messages.append({**message, REQUEST_TOOL_OUT_OF_SCOPE: True})
             continue
-        if name and name not in VERBATIM_TOOLS and isinstance(content, str) and len(content) >= MIN_RESULT_CHARS:
+        if (name and name not in VERBATIM_TOOLS and isinstance(content, str) and len(content) >= MIN_RESULT_CHARS
+                and index < unseen_from):
             reference = result_reference(project_scope, session_id, entry_id, name, content)
             if reference in requested:
                 missing.discard(reference)

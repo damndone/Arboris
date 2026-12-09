@@ -23,7 +23,7 @@ def test_guarded_contract_keeps_registered_proposal_address_fields(tmp_path, mon
         "op_node_id": "model:ols_1", "owner_run_id": "head",
         "contract": {"op_type": "ols", "schema_id": "ols@v1", "editable_schema": {"notes": "x" * notes_size}},
     })
-    packet = ask("Propose the inspected operation.")
+    packet = ask("Propose the inspected operation.", answered=False)
     receipt = json.loads(next(m["content"] for m in packet["messages"] if m.get("tool_call_id") == "inspected"))
     fields = receipt["output"]["proposal_fields"]
     assert fields["operation_id"] == operation
@@ -32,13 +32,13 @@ def test_guarded_contract_keeps_registered_proposal_address_fields(tmp_path, mon
         assert set(fields[name]["optional"]) == set(branch[name]["properties"]) - set(branch[name]["required"])
     assert set(fields["preconditions"]["required"]) == preconditions
     assert "node_ref" in fields["target"]["required"] and "model_id" not in fields["target"]["optional"]
-    assert ("result_ref" in receipt) is bool(notes_size)
+    assert "result_ref" not in receipt and receipt["output"]["contract"]["editable_schema"]["notes"] == "x" * notes_size
     assert offered(packet)["run_operation"]["parameters"]["properties"]["target"] == {"type": "object"}
 
     next_packet = ask("Now review the completed action.")
     previous = json.loads(next(m["content"] for m in next_packet["messages"] if m.get("tool_call_id") == "inspected"))
     assert "proposal_fields" not in previous["output"]
-    assert previous.get("result_ref") == receipt.get("result_ref")
+    assert ("result_ref" in previous) is bool(notes_size)
     assert next_packet["tools"] == packet["tools"]
     original = next(e for e in repo.get_branch("chain") if e.payload.get("tool_call_id") == "inspected")
     assert "proposal_fields" not in original.payload["content"]
