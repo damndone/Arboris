@@ -4,8 +4,8 @@
 
 # Arboris
 
-**A local-first statistics and econometrics workbench — easier than Stata, with a built-in AI Agent,
-a lineage graph of every step, and every capability available by hand in the GUI.**
+**A local-first, general-purpose tool for statistical data analysis: easy to start with, a built-in
+AI Agent, every step traceable back to the data, and every capability available by hand in the GUI.**
 
 [![Release](https://img.shields.io/github/v/release/damndone/Arboris?label=release&color=2f6feb)](https://github.com/damndone/Arboris/releases/latest)
 [![License](https://img.shields.io/badge/license-not%20yet%20chosen-lightgrey)](#license)
@@ -20,10 +20,10 @@ a lineage graph of every step, and every capability available by hand in the GUI
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/graph-dark.webp">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/graph-light.webp">
-  <img alt="Arboris lineage graph: a CSV import, cleaned data, an OLS model and an IV/2SLS model, each with its result" src="docs/assets/readme/graph-light.webp" width="100%">
+  <img alt="Arboris Analysis view: a CSV import, cleaned data, an OLS model and an IV/2SLS model, each with its result" src="docs/assets/readme/graph-light.webp" width="100%">
 </picture>
 
-<sub>The lineage graph after the Quick start below: one import, one OLS run from the GUI and one IV/2SLS run from the CLI,
+<sub>The <b>Analysis</b> view after the Quick start below: each step of the project, connected from data to result — one import, one OLS run from the GUI and one IV/2SLS run from the CLI,
 on the bundled <code>examples/datasets/iv_returns_to_schooling.csv</code>. Captured from a real local run of <code>main</code>, no AI provider configured.</sub>
 
 </div>
@@ -32,12 +32,12 @@ on the bundled <code>examples/datasets/iv_returns_to_schooling.csv</code>. Captu
 
 ## What is Arboris?
 
-Arboris is a statistics workbench that runs on your own computer. Open an SPSS, Stata, Excel or CSV
-file, then work in three equivalent ways:
+Arboris is a general-purpose statistical data analysis tool that runs on your own computer. Open a
+CSV, `.xlsx`, `.sav` or `.dta` file, then work in three equivalent ways:
 
-- **By hand** — menus, a data editor and result tables, like Stata or SPSS but easier to start with.
-- **In the lineage graph** — every import, cleaning step, model and report is a node you can inspect,
-  rerun or branch from.
+- **By hand** — menus, a data editor and result tables, designed to be easy to start with.
+- **Step by step in the Analysis view** — every import, cleaning step, model and report appears as a
+  connected step, so you can see where each result came from, inspect it, rerun it or branch from it.
 - **With the Agent** — ask in Chinese or English. The model plans and explains; a deterministic engine
   computes every number.
 
@@ -76,7 +76,7 @@ PCA, factor analysis, clustering, survival curves, meta-analysis, ROC, spatial s
 ridge and random forests.
 
 **Reports** — drafted from a run's evidence, every number cited, exported to HTML, Word or LaTeX.
-Reproducible scripts export to Stata, R or Python.
+Every analysis exports as a reproducible script.
 
 **Agent** — a visible, editable plan before anything runs. Three modes: *Review every step*,
 *Run read-only analyses* or *Auto within approved plan*. Editing raw data, export and sending data
@@ -159,12 +159,12 @@ In that profile sandboxed code execution and linear mixed models are refused; ev
    (300 rows, simulated), then **Save table**.
 3. **Model** — *Model type* **OLS (linear)**, *Dependent variable* `wage`, *Regressors* `educ, age`,
    then **Save model**.
-4. **Run → Validate and run.** The run appears in the lineage graph; open **Tables** for the
+4. **Run → Validate and run.** The run appears in the Analysis view; open **Tables** for the
    coefficients (`educ` ≈ 1.043 with robust HC1 errors).
 
 ### 4. Or from the command line
 
-The CLI calls the same services as the GUI and the Agent, and its runs appear in the same graph:
+The CLI calls the same services as the GUI and the Agent, and its runs appear in the same Analysis view:
 
 ```bash
 .venv/bin/workbench create ~/arboris-projects demo
@@ -184,12 +184,12 @@ API key and a model. The Agent appears in the right-hand panel; ask it something
 
 More in the manual: [Getting started](docs/manual/user/01-getting-started.md) ·
 [Working with data](docs/manual/user/02-data.md) · [Analysis](docs/manual/user/03-analysis.md) ·
-[The Agent](docs/manual/user/04-agent.md) · [Coming from Stata or SPSS](docs/manual/user/06-stata-spss.md).
+[The Agent](docs/manual/user/04-agent.md).
 
 ## How results are validated
 
-Estimators are checked against reference implementations: Stata 18, and R packages such as `fixest`,
-`did`, `HonestDiD`, `DIDmultiplegtDYN` and `survey`, typically to 1e-10 or better. A change to a
+Each estimator is checked against at least two independent reference implementations across its
+settings, typically to 1e-10 or better. A change to a
 default-path number ships only as a documented behaviour change. Before v1.9.1 shipped, the full gate passed: 14,280 backend tests,
 23 golden, invariant and snapshot suites at zero drift, 2,336 frontend tests, the TypeScript check and
 ESLint. Evidence for each release is in [`docs/superpowers/evaluations/`](docs/superpowers/evaluations/).
@@ -198,7 +198,7 @@ ESLint. Evidence for each release is in [`docs/superpowers/evaluations/`](docs/s
 
 | | |
 |---|---|
-| **Released — v1.9.1** (2026-11-20) | The Agent's two modes, visible and editable plans, steering and rewind, project permission rules, native numerical cores (1M-row import + OLS: 3.67 s, about 26 s in v1.9.0). The pre-registered formal Agent evaluation was **not** completed for this release and is not claimed. [Release notes](docs/releases/v1.9.1-release-notes.md) |
+| **Released — v1.9.1** (2026-11-20) | The Agent's run modes, visible and editable plans, steering and rewind, project permission rules, native numerical cores (1M-row import + OLS: 3.67 s, about 26 s in v1.9.0). The pre-registered formal Agent evaluation was **not** completed for this release and is not claimed. [Release notes](docs/releases/v1.9.1-release-notes.md) |
 | **In development — v1.9.2** | Goals, not released features: a statistics-specialised Agent measured against a general one; versioned inference defaults (such as HC0–HC3 for OLS); a Rust numerical engine (engine v2) for new analyses, with engine v1 kept bit-identical. |
 | **Planned** | A research pack for quantitative finance: factor research and strategy validation. See the [roadmap notes](docs/superpowers/roadmap/). |
 
@@ -207,8 +207,7 @@ Every version: [release notes](docs/releases/) · [GitHub Releases](https://gith
 
 ## Documentation
 
-- [User manual](docs/manual/README.md) — getting started, data, analysis, the Agent, trust and records,
-  Stata and SPSS equivalents.
+- [User manual](docs/manual/README.md) — getting started, data, analysis, the Agent, trust and records.
 - [Developer handbook](docs/manual/README.md#for-people-extending-arboris) — architecture, extending,
   testing and release.
 - [Trust and records](docs/manual/user/05-trust.md) — the analysis ledger, data sharing with AI
@@ -238,7 +237,7 @@ Rules for contributors and coding agents are in [`AGENTS.md`](AGENTS.md).
 | Path | Contents |
 |---|---|
 | `backend/workbench/` | Engine, model packs, contracts, HTTP layer, Agent |
-| `frontend/src/` | React UI: data editor, lineage graph, results, Agent panel, reports |
+| `frontend/src/` | React UI: data editor, Analysis view, results, Agent panel, reports |
 | `native/` | Rust and C++ numerical cores |
 | `tests/` | Backend suite, reference oracles, golden and invariant snapshots |
 | `docs/manual/` | User manual and developer handbook |

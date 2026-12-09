@@ -4,8 +4,8 @@
 
 # Arboris
 
-**本地优先的统计与计量工作台：比 Stata 更易上手，原生带 AI Agent，
-每一步都记在谱系图（lineage graph）里，所有能力都能在图形界面里手动完成。**
+**本地优先的通用统计数据分析工具：上手容易，原生带 AI Agent，
+每个结果都能追溯到数据，所有能力都能在图形界面里手动完成。**
 
 [![Release](https://img.shields.io/github/v/release/damndone/Arboris?label=release&color=2f6feb)](https://github.com/damndone/Arboris/releases/latest)
 [![License](https://img.shields.io/badge/license-not%20yet%20chosen-lightgrey)](#许可证)
@@ -20,10 +20,10 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/graph-dark.webp">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/graph-light.webp">
-  <img alt="Arboris 谱系图：一次 CSV 导入、清洗后的数据、一个 OLS 模型和一个 IV/2SLS 模型，各自连着结果" src="docs/assets/readme/graph-light.webp" width="100%">
+  <img alt="Arboris 的 Analysis 视图：一次 CSV 导入、清洗后的数据、一个 OLS 模型和一个 IV/2SLS 模型，各自连着结果" src="docs/assets/readme/graph-light.webp" width="100%">
 </picture>
 
-<sub>按下面“快速上手”操作后的谱系图：一次导入、一次在界面里跑的 OLS、一次在命令行里跑的 IV/2SLS，
+<sub>按下面“快速上手”操作后的 <b>Analysis</b> 视图：项目里的每一步从数据连到结果——一次导入、一次在界面里跑的 OLS、一次在命令行里跑的 IV/2SLS，
 数据是仓库自带的 <code>examples/datasets/iv_returns_to_schooling.csv</code>。截图来自本地真实运行的 <code>main</code>，未配置 AI 服务商。产品界面为英文。</sub>
 
 </div>
@@ -32,10 +32,11 @@
 
 ## Arboris 是什么？
 
-Arboris 是在你自己电脑上运行的统计工作台。打开 SPSS、Stata、Excel 或 CSV 文件后，有三种等价的用法：
+Arboris 是在你自己电脑上运行的通用统计数据分析工具。打开 CSV、`.xlsx`、`.sav` 或 `.dta` 文件后，有三种等价的用法：
 
-- **手动**：菜单、数据编辑器和结果表，像 Stata、SPSS 一样，但更容易上手。
-- **在谱系图里**：每次导入、清洗、建模和报告都是一个节点，可以查看、重跑，或者从它分出新分支。
+- **手动**：菜单、数据编辑器和结果表，设计得容易上手。
+- **在 Analysis 视图里一步步看**：每次导入、清洗、建模和报告都连成一步步的流程，能看到每个结果从哪来，
+  也可以查看、重跑，或者从某一步分出新的分析。
 - **和 Agent 对话**：用中文或英文提问。模型负责规划和解释，所有数字由确定性的统计引擎计算。
 
 没有哪项能力只有 Agent 能用。不配置 AI 服务商时，除了 Agent 和 AI 撰写的文字，其余功能都能用。
@@ -67,7 +68,7 @@ de Chaisemartin–D'Haultfœuille，加 Honest-DiD 敏感性分析、匹配、�
 **时间序列及其他**：ARIMA/SARIMA、ETS、ARMA–GARCH、VAR/VECM、单位根与协整检验、主成分、因子分析、
 聚类、生存曲线、元分析、ROC、空间统计、lasso、岭回归和随机森林。
 
-**报告**：根据一次运行的证据起草，每个数字都有引用，导出 HTML、Word 或 LaTeX。可复现脚本可导出为 Stata、R 或 Python。
+**报告**：根据一次运行的证据起草，每个数字都有引用，导出 HTML、Word 或 LaTeX。每个分析都能导出为可复现的脚本。
 
 **Agent**：任何操作之前先给出可见、可编辑的计划。三种模式：*Review every step*（每步都问）、
 *Run read-only analyses*（只读分析直接跑）和 *Auto within approved plan*（批准的计划内自动执行）。
@@ -146,11 +147,11 @@ cd frontend && npm run dev
 1. **New project**：填 *parent folder*（绝对路径）和 *project name*，点 **Create project**。
 2. **Import data**：选仓库里的 `examples/datasets/iv_returns_to_schooling.csv`（300 行模拟数据），点 **Save table**。
 3. **Model**：*Model type* 选 **OLS (linear)**，*Dependent variable* 选 `wage`，*Regressors* 填 `educ, age`，点 **Save model**。
-4. **Run → Validate and run**。运行出现在谱系图里；打开 **Tables** 看系数（稳健 HC1 标准误下 `educ` ≈ 1.043）。
+4. **Run → Validate and run**。运行出现在 Analysis 视图里；打开 **Tables** 看系数（稳健 HC1 标准误下 `educ` ≈ 1.043）。
 
 ### 4. 或者用命令行
 
-命令行和界面、Agent 调用同一套服务，跑出来的结果出现在同一张图里：
+命令行和界面、Agent 调用同一套服务，跑出来的结果出现在同一个 Analysis 视图里：
 
 ```bash
 .venv/bin/workbench create ~/arboris-projects demo
@@ -169,12 +170,11 @@ Agent 在右侧面板里，可以这样问：*“把到大学的距离当工具�
 
 手册（英文）：[Getting started](docs/manual/user/01-getting-started.md) ·
 [Working with data](docs/manual/user/02-data.md) · [Analysis](docs/manual/user/03-analysis.md) ·
-[The Agent](docs/manual/user/04-agent.md) · [Coming from Stata or SPSS](docs/manual/user/06-stata-spss.md)。
+[The Agent](docs/manual/user/04-agent.md)。
 
 ## 结果如何验证
 
-估计量与参考实现对照：Stata 18，以及 R 包 `fixest`、`did`、`HonestDiD`、`DIDmultiplegtDYN`、`survey` 等，
-一般在 1e-10 或更小的误差内一致。默认路径上的数字如有变化，只会作为有说明的行为变化发布。
+每个估计量都在各种设置下与至少两个独立的参考实现对照，一般在 1e-10 或更小的误差内一致。默认路径上的数字如有变化，只会作为有说明的行为变化发布。
 v1.9.1 发布前完整 gate 通过：后端 14,280 项测试，golden、invariant、snapshot 共 23 项零漂移，前端 2,336 项测试，
 TypeScript 检查和 ESLint。各版本证据在 [`docs/superpowers/evaluations/`](docs/superpowers/evaluations/)。
 
@@ -182,7 +182,7 @@ TypeScript 检查和 ESLint。各版本证据在 [`docs/superpowers/evaluations/
 
 | | |
 |---|---|
-| **已发布：v1.9.1**（2026-11-20） | Agent 两种模式、可见可编辑的计划、插话纠正与回退、项目权限规则、原生数值核心（100 万行导入 + OLS：3.67 秒，v1.9.0 约 26 秒）。本版预注册的正式 Agent 评测**没有**跑完，不宣称达标。[发布说明](docs/releases/v1.9.1-release-notes.md) |
+| **已发布：v1.9.1**（2026-11-20） | Agent 运行模式、可见可编辑的计划、插话纠正与回退、项目权限规则、原生数值核心（100 万行导入 + OLS：3.67 秒，v1.9.0 约 26 秒）。本版预注册的正式 Agent 评测**没有**跑完，不宣称达标。[发布说明](docs/releases/v1.9.1-release-notes.md) |
 | **开发中：v1.9.2** | 以下是目标，不是已发布功能：统计专用 Agent，并与通用 Agent 对比测量；分版本的推断默认（例如 OLS 的 HC0–HC3）；新分析使用 Rust 数值引擎（engine v2），engine v1 保持逐位一致。 |
 | **规划中** | 量化金融研究包：因子研究与策略验证。见 [路线图笔记](docs/superpowers/roadmap/)。 |
 
@@ -191,7 +191,7 @@ TypeScript 检查和 ESLint。各版本证据在 [`docs/superpowers/evaluations/
 
 ## 文档
 
-- [使用手册](docs/manual/README.md)（英文）：上手、数据、分析、Agent、可信与记录、Stata 和 SPSS 对照。
+- [使用手册](docs/manual/README.md)（英文）：上手、数据、分析、Agent、可信与记录。
 - [开发者手册](docs/manual/README.md#for-people-extending-arboris)（英文）：架构、扩展、测试与发版。
 - [Trust and records](docs/manual/user/05-trust.md)（英文）：分析台账、向 AI 服务商共享数据、准确性证据。
 
@@ -218,7 +218,7 @@ bash scripts/gate.sh --full                     # 完整发版 gate
 | 路径 | 内容 |
 |---|---|
 | `backend/workbench/` | 引擎、模型包、契约、HTTP 层、Agent |
-| `frontend/src/` | React 界面：数据编辑器、谱系图、结果、Agent 面板、报告 |
+| `frontend/src/` | React 界面：数据编辑器、Analysis 视图、结果、Agent 面板、报告 |
 | `native/` | Rust 和 C++ 数值核心 |
 | `tests/` | 后端测试、参考实现对照、golden 与 invariant 快照 |
 | `docs/manual/` | 使用手册和开发者手册 |
