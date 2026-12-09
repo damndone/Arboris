@@ -33,6 +33,10 @@ SENSITIVITY_NEXT_STEP = (
     'The Workbench binds the new fit as sensitivity; compose the report after it.')
 #: Above this many rows the influence refit is not computed inside the completion check.
 MAX_INFLUENCE_ROWS = 200_000
+LEAVE_OUT_KEEPS_FLAGGED_STEP = (
+    'A refit of the primary on another sample still contains observations the influence diagnostic flags, so it '
+    'does not show the estimate without them. Use the sensitivity_options entry, which drops every flagged row; '
+    'keep the partial refit as a further comparison if it answers the question.')
 INFLUENCE_NEXT_STEP = (
     'The influence diagnostic flags observations that change the primary estimate, and no fit of the primary '
     'specification without them is bound. Propose the sensitivity_options entry for those rows (run_operation, '
@@ -153,30 +157,35 @@ def specification_options(project_root, main_ref, main) -> list[dict[str, Any]]:
     return options[:MAX_OPTIONS]
 
 
-def influence_option(project_root, main_ref, main, threshold) -> dict[str, Any] | None:
-    """The primary refitted without the rows whose Cook's distance exceeds the diagnostic's own threshold.
-
-    Rows are named by a column whose values identify them (unique, no missing)
-    so the subset is reviewable; without one, by their zero-based positions in
-    the model's input dataset (Hy3 Auto iv_weak, 2026-10-23: no ID column, no
-    option, and the gate looped). ``None`` when the primary or its dataset
-    cannot be resolved; ``{'unavailable': reason}`` when the data itself rules
-    the refit out, which the gate reports as a disclosure instead of looping.
-    """
-
+def _model_frame(project_root, run_id, model_id):
     from ..data_operations import _read_frame, resolve_data_column_cast_context
 
-    copied = primary_specification(project_root, main_ref['run_id'])
-    dataset = _dataset(project_root, main_ref['run_id'], main.get('model_id'))
-    if copied is None or dataset is None or not isinstance(threshold, (int, float)):
+    dataset = _dataset(project_root, run_id, model_id)
+    if dataset is None:
         return None
-    spec, _ = copied
-    branch = spec['branches'][0]
     try:
-        context = resolve_data_column_cast_context(project_root, source_run_id=main_ref['run_id'], source_node_id=dataset)
-        frame = _read_frame(Path(project_root) / 'runs' / main_ref['run_id'] / context['source_artifact_path'])
+        context = resolve_data_column_cast_context(project_root, source_run_id=run_id, source_node_id=dataset)
+        return dataset, _read_frame(Path(project_root) / 'runs' / run_id / context['source_artifact_path'])
     except Exception:
         return None
+
+
+def _flagged_rows(project_root, main_ref, main, threshold) -> dict[str, Any] | None:
+    """The primary's sample rows whose Cook's distance exceeds the diagnostic's own threshold.
+
+    ``None`` when the primary or its dataset cannot be resolved or nothing is flagged;
+    ``{'unavailable': reason}`` when the data itself rules the refit out.
+    """
+
+    copied = primary_specification(project_root, main_ref['run_id'])
+    if copied is None or not isinstance(threshold, (int, float)):
+        return None
+    read = _model_frame(project_root, main_ref['run_id'], main.get('model_id'))
+    if read is None:
+        return None
+    dataset, frame = read
+    spec, _ = copied
+    branch = spec['branches'][0]
     used = [branch['outcome'], *branch['predictors']]
     if any(column not in frame for column in used):
         return None
@@ -203,6 +212,57 @@ def influence_option(project_root, main_ref, main, threshold) -> dict[str, Any] 
         return None
     if len(flagged) >= n - k - 1:
         return {'unavailable': 'too_many_flagged'}
+    return {'spec': spec, 'branch': branch, 'dataset': dataset, 'frame': frame, 'used': used, 'flagged': flagged}
+
+
+def leave_out_keeps_flagged(project_root, main_ref, main, threshold, alternate_ref, alternate) -> bool:
+    """Whether a refit on another sample still contains rows the primary's influence diagnostic flags.
+
+    Rows are matched by their values in the primary's outcome and predictors, counting repeats, so a
+    subset that dropped only some flagged rows is found whatever columns or order it kept. ``False``
+    when either sample cannot be read: the check then adds no requirement.
+    exp-lane-80b22207 leverage.open.2 (2026-12-08): two of six flagged rows were dropped, the
+    refit counted as the influence comparison, and the slope the other four flatten was reported.
+    """
+
+    found = _flagged_rows(project_root, main_ref, main, threshold)
+    if found is None or 'unavailable' in found:
+        return False
+    read = _model_frame(project_root, alternate_ref['run_id'], alternate.get('model_id'))
+    used = found['used']
+    if read is None or any(column not in read[1] for column in used):
+        return False
+    frame = read[1]
+    from collections import Counter
+
+    def rows(table):
+        try:
+            return Counter(map(tuple, table[used].dropna().to_numpy(dtype=float).tolist()))
+        except (TypeError, ValueError):
+            return None
+
+    primary, kept, flagged = rows(found['frame']), rows(frame), rows(found['frame'].loc[found['flagged']])
+    if primary is None or kept is None or flagged is None:
+        return False
+    return any(kept[values] > primary[values] - count for values, count in flagged.items())
+
+
+def influence_option(project_root, main_ref, main, threshold) -> dict[str, Any] | None:
+    """The primary refitted without the rows whose Cook's distance exceeds the diagnostic's own threshold.
+
+    Rows are named by a column whose values identify them (unique, no missing)
+    so the subset is reviewable; without one, by their zero-based positions in
+    the model's input dataset (Hy3 Auto iv_weak, 2026-10-23: no ID column, no
+    option, and the gate looped). ``None`` when the primary or its dataset
+    cannot be resolved; ``{'unavailable': reason}`` when the data itself rules
+    the refit out, which the gate reports as a disclosure instead of looping.
+    """
+
+    found = _flagged_rows(project_root, main_ref, main, threshold)
+    if found is None or 'unavailable' in found:
+        return found
+    spec, branch, dataset, frame = found['spec'], found['branch'], found['dataset'], found['frame']
+    used, flagged = found['used'], found['flagged']
     identifier = next((column for column in frame.columns if column not in used
                        and frame[column].notna().all() and frame[column].is_unique
                        and (is_string_dtype(frame[column]) or is_integer_dtype(frame[column]))), None)
