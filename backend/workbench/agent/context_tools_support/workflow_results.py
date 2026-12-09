@@ -164,10 +164,19 @@ def _notebook_option_revision_key(value: Any) -> str | None:
 
 RECORD_ID_SHAPE = re.compile(r"oprec_[0-9a-f]{24}")
 RUN_ID_SHAPE = re.compile(r"\d{8}_\d{6}_\d{6}_[0-9a-f]{8}")
+ENTRY_ID_SHAPE = re.compile(r"[0-9a-f]{32}")
+DIGEST_SHAPE = re.compile(r"[0-9a-f]{64}")
 
 
-def reader_for_requested_id(requested: str) -> str:
-    """The read that matches the shape of the id a caller sent; it depends on the request alone, never on records."""
+def reader_for_requested_id(requested: str, artifact_id: str = "") -> str:
+    """The read that matches the shape of the id a caller sent; it depends on the request alone, never on records.
+
+    A result_ref is a conversation entry id and a digest joined by a dot, so its two halves sent as
+    operation_record_id and artifact_id name that reference exactly."""
+    if ENTRY_ID_SHAPE.fullmatch(requested) and DIGEST_SHAPE.fullmatch(artifact_id or ""):
+        reference = json.dumps(f"{requested}.{artifact_id}")
+        return (f" {requested} and {artifact_id} are the two halves of the result_ref {reference} from this "
+                f"conversation, not an operation: read it with inspect_request_details(references=[{reference}]).")
     if RECORD_ID_SHAPE.fullmatch(requested):
         return " Use an operation_record_id that inspect_completed_operations lists for this node."
     if RUN_ID_SHAPE.fullmatch(requested):
@@ -306,7 +315,8 @@ class WorkflowResultsMixin:
                 raise ToolVisibleError(code + ": " + message)
             raise ToolVisibleError(
                 "OPERATION_RESULT_NOT_IN_SCOPE: the completed operation is not "
-                "available in this Chain and node scope." + reader_for_requested_id(request.operation_record_id)
+                "available in this Chain and node scope."
+                + reader_for_requested_id(request.operation_record_id, request.artifact_id)
             )
         declared_artifacts = _operation_artifact_ids(record)
         allowed_artifacts = set(declared_artifacts)
