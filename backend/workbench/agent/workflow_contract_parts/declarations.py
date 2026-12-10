@@ -389,7 +389,8 @@ def _data_management_step_contracts() -> dict[str, StepSpecContract]:
                   ("numerator", "denominator", "zero_policy")),
         "recode": ({"input": column_parameter, "mapping": {"type": "object", "additionalProperties": {}},
                     "default": {}}, ("input", "mapping")),
-        "derived_variable": ({"operator": {"type": "string", "enum": ["add", "subtract", "multiply"]}},
+        "derived_variable": ({"operator": {"type": "string", "enum": ["add", "subtract", "multiply"],
+                                           "description": "For division use recipe_operation_id ratio."}},
                              ("operator",)),
     }
     recipe_branches = tuple({

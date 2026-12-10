@@ -1022,6 +1022,10 @@ def _validate_data_management_step(operation_id: str, spec: Mapping[str, Any]) -
         if recipe_operation == "derived_variable":
             # QRData 106 and 380 (3f281a47 round) named the operands as left/right or numerator/denominator.
             hint += " derived_variable computes inputs[0] <operator> inputs[1]: the operands are the inputs, in order."
+            if _asks_for_division(parameters):
+                hint += (" Division is its own recipe: recipe_operation_id ratio with parameters "
+                         + json.dumps({"numerator": inputs[0], "denominator": inputs[-1], "zero_policy": "fail_closed"})
+                         + "; it refuses a zero or missing denominator.")
         unknown = set(parameters) - allowed
         missing = required - set(parameters)
         if unknown or missing:
@@ -1112,3 +1116,14 @@ def _validate_declared_field_types(
                             and spec.get("recipe_operation_id") in {"interaction", "derived_variable"})
         raise OperationValidationError(f"{operation_id} field " + "; ".join(problems)
                                        + (_self_product_hint(spec.get("inputs")) if repeated_operand else ""))
+
+
+_DIVISION_OPERATORS = frozenset({"divide", "division", "div", "ratio", "/", "÷", "quotient"})
+
+
+def _asks_for_division(parameters: Mapping[str, Any]) -> bool:
+    """A derived_variable written as a division: a division operator, or numerator and denominator parameters."""
+
+    operator = parameters.get("operator")
+    return ((isinstance(operator, str) and operator.strip().lower() in _DIVISION_OPERATORS)
+            or {"numerator", "denominator"} <= set(parameters))
