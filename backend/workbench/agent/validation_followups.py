@@ -51,6 +51,40 @@ def earlier_step_note(message: str, revisions: Sequence[Any], status_of: Callabl
     return " ".join(notes) or None
 
 
+def without_completed_dependencies(arguments: dict[str, Any], completed: Callable[[], set[str]]) -> dict[str, Any]:
+    """depends_on entries naming steps this conversation already ran to completion are met, so they are removed.
+
+    2,119 live runs: about 60 requests were refused because depends_on named a step of an earlier request
+    (describe, did_model, cox) that had run; ordering after it is already true. A step that has not run, or one
+    a step reads through source, is left for validation to refuse with the proposal that holds it.
+    """
+    from .tools import tool_note
+
+    changes = arguments.get("changes")
+    steps = changes.get("steps") if isinstance(changes, dict) else None
+    if arguments.get("operation_id") != "operation.multi_step" or not isinstance(steps, list):
+        return arguments
+    own = {step.get("step_id") for step in steps if isinstance(step, dict)}
+    finished: set[str] | None = None
+    rewritten = []
+    for step in steps:
+        depends = step.get("depends_on") if isinstance(step, dict) else None
+        earlier = [item for item in depends or () if isinstance(item, str) and item not in own]
+        source = (step.get("spec") or {}).get("source") if isinstance(step, dict) else None
+        read = source.get("from_step") if isinstance(source, dict) else None
+        if not earlier or read in earlier:
+            rewritten.append(step)
+            continue
+        finished = completed() if finished is None else finished
+        if not set(earlier) <= finished:
+            rewritten.append(step)
+            continue
+        rewritten.append({**step, "depends_on": [item for item in depends if item not in earlier]})
+        tool_note(f"step {step.get('step_id')}: {', '.join(earlier)} already ran in this conversation, so the order "
+                  "is met; removed from depends_on. Its results are read with inspect_operation_artifact.")
+    return {**arguments, "changes": {**changes, "steps": rewritten}}
+
+
 def _step(revision: Any, step_id: str) -> dict[str, Any] | None:
     changes = getattr(revision, "changes", None)
     steps = changes.get("steps") if isinstance(changes, dict) else None

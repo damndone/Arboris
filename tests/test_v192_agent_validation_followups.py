@@ -85,3 +85,56 @@ def test_the_changes_schema_says_steps_reference_only_their_own_request():
     branch = next(b for b in schemas["run_operation"]["oneOf"]
                   if b.get("properties", {}).get("operation_id", {}).get("const") == "operation.multi_step")
     assert "name only steps of this same request" in branch["properties"]["changes"]["description"]
+
+
+def _workflow(*steps):
+    return {"operation_id": "operation.multi_step", "changes": {"steps": list(steps)}}
+
+
+def test_a_dependency_on_a_step_this_conversation_completed_is_met():
+    """About 60 live refusals: depends_on named a step an earlier request had already run (describe, cox)."""
+    from workbench.agent.validation_followups import without_completed_dependencies
+
+    asked = []
+    arguments = _workflow({"step_id": "km", "operation_id": "survival.kaplan_meier", "depends_on": ["describe", "own"]},
+                          {"step_id": "own", "operation_id": "statistical.explore"})
+    result = without_completed_dependencies(arguments, lambda: asked.append(1) or {"describe"})
+    assert result["changes"]["steps"][0]["depends_on"] == ["own"] and asked == [1]
+
+
+@pytest.mark.parametrize("step,completed", [
+    ({"step_id": "km", "depends_on": ["describe"]}, set()),
+    ({"step_id": "km", "depends_on": ["describe", "other"]}, {"describe"}),
+    ({"step_id": "km", "depends_on": ["prep"], "spec": {"source": {"from_step": "prep"}}}, {"prep"}),
+])
+def test_a_dependency_not_yet_run_or_read_as_a_source_is_left_for_validation(step, completed):
+    from workbench.agent.validation_followups import without_completed_dependencies
+
+    arguments = _workflow(step)
+    assert without_completed_dependencies(arguments, lambda: completed) == arguments
+
+
+def test_records_are_not_read_when_every_dependency_is_in_the_request():
+    from workbench.agent.validation_followups import without_completed_dependencies
+
+    arguments = _workflow({"step_id": "a"}, {"step_id": "b", "depends_on": ["a"]})
+    assert without_completed_dependencies(arguments, lambda: pytest.fail("read records")) == arguments
+
+
+def test_only_steps_this_conversation_completed_count_as_met():
+    from workbench.agent.orchestration_tools import OrchestrationTools
+
+    def record(session, status, step_status):
+        return SimpleNamespace(status=status, chain_id="chain", agent_session_id=session,
+                               outputs={"workflow_state": {"steps": {"describe": {"status": step_status}}}})
+
+    def met(*records):
+        owner = SimpleNamespace(operation_store=SimpleNamespace(list_records=lambda: list(records)))
+        arguments = _workflow({"step_id": "km", "depends_on": ["describe"]})
+        result = OrchestrationTools._without_completed_dependencies(owner, arguments, session_id="s", chain_id="chain")
+        return result["changes"]["steps"][0]["depends_on"] == []
+
+    assert met(record("s", "completed", "completed"))
+    assert not met(record("other", "completed", "completed"))
+    assert not met(record("s", "failed", "completed"))
+    assert not met(record("s", "completed", "failed"))

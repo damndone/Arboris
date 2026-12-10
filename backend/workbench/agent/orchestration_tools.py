@@ -893,9 +893,24 @@ class OrchestrationTools:
             run_operation=run_operation,
             plan_analysis=plan_analysis,
             inspect_analysis_completion=inspect_analysis_completion,
-            normalize_target=lambda arguments: normalize_operation_target(self.operation_registry,
-                plan_binding.normalize_legacy_selector(self.repository, session_id, arguments)),
+            normalize_target=lambda arguments: self._without_completed_dependencies(
+                normalize_operation_target(self.operation_registry,
+                    plan_binding.normalize_legacy_selector(self.repository, session_id, arguments)),
+                session_id=session_id, chain_id=chain_id),
         )
+
+    def _without_completed_dependencies(self, arguments: dict[str, Any], *, session_id: str,
+                                        chain_id: str) -> dict[str, Any]:
+        from .validation_followups import without_completed_dependencies
+
+        def completed() -> set[str]:
+            return {step_id for record in self.operation_store.list_records()
+                    if record.status == "completed" and record.chain_id == chain_id
+                    and record.agent_session_id == session_id
+                    for step_id, state in (((record.outputs or {}).get("workflow_state") or {}).get("steps") or {}).items()
+                    if isinstance(state, dict) and state.get("status") == "completed"}
+
+        return without_completed_dependencies(arguments, completed)
 
     def _validation_followup(self, message: str, arguments: dict[str, Any], session_id: str) -> str | None:
         """Add what this session's record shows about a refused workflow: the proposal an earlier step is in."""

@@ -638,7 +638,14 @@ def _operation_envelope_example(schema, arguments):
 
 
 def _specific_validation_errors(schema, arguments, prefix=()):
+    """Errors against the branch the operation_id selects, or none when another branch accepts the call.
+
+    run_operation's {operation_id, operation_version, proposal_ref} matched the proposal_ref branch but was
+    refused from the operation's own branch for a missing target (252 live refusals).
+    """
     selected = _discriminated_branch(schema, arguments) or schema
+    if selected is not schema and Draft202012Validator(schema).is_valid(arguments):
+        return
     for error in Draft202012Validator(selected).iter_errors(arguments):
         nested = _discriminated_branch(error.schema, error.instance) if error.context else None
         if nested is not None:

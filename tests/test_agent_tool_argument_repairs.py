@@ -207,3 +207,34 @@ def test_alpha_is_never_read_as_a_confidence_level():
     assert nested["options"] == {"alpha": 0.05}
     assert flat["alpha"] == 0.3 and "confidence_level" not in flat.get("options", {})
     assert ridge["confidence_level"] == 0.95 and "alpha" not in ridge.get("options", {})
+
+
+@pytest.mark.parametrize("arguments,accepted", [
+    ({"operation_id": "operation.multi_step", "operation_version": "v1", "proposal_ref": "REF"}, True),
+    ({"operation_id": "operation.multi_step", "plan_step_id": "s1"}, True),
+    ("FULL+plan_step_id", True),
+    ("FULL+both", False),
+    ({"operation_id": "operation.multi_step", "operation_version": "v1"}, False),
+])
+def test_run_operation_accepts_each_form_its_handler_checks(arguments, accepted):
+    """252 live refusals of {operation_id, operation_version, proposal_ref}: validation reported the operation's
+    own branch (missing target) although the proposal_ref branch accepted the call."""
+    import asyncio
+
+    from tests.test_agent_tool_contract_recovery import _request
+    from workbench.agent.toolsets import build_chain_tool_registry
+
+    ref = {"proposal_id": "proposal_x", "revision": 1, "fingerprint": "a" * 64}
+    if arguments == "FULL+plan_step_id":
+        arguments = {**_request(), "plan_step_id": "s1"}
+    elif arguments == "FULL+both":
+        arguments = {**_request(), "plan_step_id": "s1", "proposal_ref": ref}
+    elif arguments.get("proposal_ref") == "REF":
+        arguments = {**arguments, "proposal_ref": ref}
+    registry = build_chain_tool_registry(
+        context_tools=(), proposal_tool_schema=OperationRegistry().proposal_tool_schema,
+        update_plan=lambda *_: {}, run_operation=lambda *_: {"ran": True}, plan_analysis=lambda *_: {},
+        inspect_analysis_completion=lambda *_: {})
+    result = asyncio.run(registry.execute({"tool_id": "run_operation", "tool_call_id": "c", "arguments": arguments},
+                                          session_id="s"))
+    assert result.ok is accepted

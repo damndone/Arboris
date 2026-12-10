@@ -75,17 +75,29 @@ def _run_schema(operation_schema):
 
 
 def _legacy_run_schema(schema):
-    """Old callers may submit a pinned proposal alone or repeat its typed envelope."""
+    """A pinned proposal or plan step may be sent alone, with its operation id and version, or with its
+    whole typed envelope; the handler refuses any of them that differ from the proposal it names.
+
+    2,119 live runs: {operation_id, operation_version, proposal_ref} was refused for a missing target
+    252 times, and a full proposal naming its plan_step_id 64 times, although the handler checks both.
+    """
+    plan_step = next(branch["properties"]["plan_step_id"] for branch in schema["oneOf"]
+                     if branch.get("required") == ["plan_step_id"])
+    named = {"operation_id": schema["properties"]["operation_id"],
+             "operation_version": schema["properties"]["operation_version"]}
+    references = {"proposal_ref": _PROPOSAL_REF_SCHEMA, "plan_step_id": plan_step}
     branches = []
     for branch in schema["oneOf"]:
         properties = branch["properties"]
         if "operation_id" in properties:
-            branch = {**branch, "properties": {**properties, "proposal_ref": _PROPOSAL_REF_SCHEMA}}
+            branch = {**branch, "properties": {**properties, **references}, "not": {
+                "required": ["proposal_ref", "plan_step_id"]}}
+        elif branch.get("required") == ["plan_step_id"]:
+            branch = {**branch, "properties": {**properties, **named}}
         branches.append(branch)
     branches.append({"type": "object", "required": ["proposal_ref"],
-        "properties": {"proposal_ref": _PROPOSAL_REF_SCHEMA}, "additionalProperties": False})
-    return {**schema, "properties": {**schema["properties"], "proposal_ref": _PROPOSAL_REF_SCHEMA},
-            "oneOf": branches}
+        "properties": {"proposal_ref": _PROPOSAL_REF_SCHEMA, **named}, "additionalProperties": False})
+    return {**schema, "properties": {**schema["properties"], **references}, "oneOf": branches}
 
 
 def _model_run_schema(schema: dict[str, Any]) -> dict[str, Any]:

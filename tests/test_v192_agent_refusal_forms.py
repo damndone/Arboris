@@ -52,32 +52,13 @@ def test_a_null_where_null_is_allowed_is_left_alone():
     assert argument_repair(schema, {"note": None, "count": "3"}) is None
 
 
-def test_a_prepared_step_run_with_extra_identity_fields_is_offered_the_plan_step_form():
-    registry, schemas, calls = _registry()
-    arguments = {"operation_id": "operation.multi_step", "operation_version": "v1", "plan_step_id": "estimate_att"}
-    result = _execute(registry, "run_operation", arguments)
-    assert not result.ok and calls == []
-    detail = _offered(result)
-    assert detail["example_arguments_patch"] == [{"op": "remove", "path": "/operation_id"},
-                                                 {"op": "remove", "path": "/operation_version"}]
-    assert _patched(arguments, detail["example_arguments_patch"]) == {"plan_step_id": "estimate_att"}
-    assert Draft202012Validator(schemas["run_operation"]).is_valid({"plan_step_id": "estimate_att"})
-
-
-def test_the_plan_step_refusal_names_both_ways_forward():
-    registry, _, _ = _registry()
-    result = _execute(registry, "run_operation",
-                      {"operation_id": "operation.multi_step", "operation_version": "v1", "plan_step_id": "estimate_att"})
-    messages = " ".join(detail["message"] for detail in result.error_details)
-    assert "send only plan_step_id" in messages
-
-
-def test_a_full_proposal_that_also_names_a_plan_step_gets_no_form_patch():
-    registry, _, _ = _registry()
-    arguments = {**_request(), "plan_step_id": "estimate_att"}
-    result = _execute(registry, "run_operation", arguments)
-    detail = _offered(result)
-    assert detail is None or {"op": "remove", "path": "/changes"} not in detail["example_arguments_patch"]
+def test_a_prepared_step_named_with_its_operation_or_its_whole_proposal_reaches_the_handler():
+    """64 live refusals sent a full proposal with plan_step_id; the handler checks both against the plan step."""
+    registry, _, calls = _registry()
+    for arguments in ({"operation_id": "operation.multi_step", "operation_version": "v1", "plan_step_id": "estimate_att"},
+                      {**_request(), "plan_step_id": "estimate_att"}):
+        assert _execute(registry, "run_operation", arguments).ok
+    assert len(calls) == 2
 
 
 def test_the_patch_never_mutates_the_call():
