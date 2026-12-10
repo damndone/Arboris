@@ -514,7 +514,8 @@ def _swap_transposed_closers(text: str) -> str | None:
     ``["a", "b"]]}`` written for ``["a", "b"]}]``: the scan stops at a closer that does not match the
     bracket opened last, and the next character after it (JSON whitespace aside) is the closer that
     bracket needed. The swap is kept only if the whole text then parses as JSON with one meaning
-    (see _strict_json); anything else has no repair and the refusal stands.
+    (see _strict_json), as it stands or with only its final closers added (the text was otherwise
+    complete); anything else has no repair and the refusal stands.
     """
     open_brackets, mismatch = _bracket_scan(text)
     if mismatch is None or not open_brackets:
@@ -525,11 +526,15 @@ def _swap_transposed_closers(text: str) -> str | None:
     if partner >= len(text) or text[partner] != expected:
         return None
     swapped = text[:mismatch] + expected + text[mismatch + 1:partner] + text[mismatch] + text[partner + 1:]
-    try:
-        _strict_json(swapped)
-    except (ValueError, RecursionError):
-        return None
-    return swapped
+    for candidate in (swapped, _close_open_brackets(swapped)):
+        if candidate is None:
+            continue
+        try:
+            _strict_json(candidate)
+        except (ValueError, RecursionError):
+            continue
+        return candidate
+    return None
 
 
 def _json_text_problem(text: str) -> dict[str, Any]:

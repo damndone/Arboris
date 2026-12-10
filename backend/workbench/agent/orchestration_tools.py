@@ -362,7 +362,8 @@ class OrchestrationTools:
                     str(preconditions.get("active_head_run_id")),
                 )
             except ChainHeadConflict as exc:
-                raise ValueError("active_head_run_id: " + str(exc)) from exc
+                from .tools import ToolVisibleError
+                raise ToolVisibleError("ACTIVE_HEAD_MISMATCH: preconditions.active_head_run_id: " + str(exc)) from exc
         snapshot = inspect(
             InspectNodeContextRequest(
                 request_id=f"propose:{target.get('run_id')}",

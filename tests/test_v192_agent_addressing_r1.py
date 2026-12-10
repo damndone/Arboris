@@ -122,8 +122,11 @@ def test_a_model_branch_a_record_produced_is_in_scope_and_a_run_only_proposed_is
     assert not provider._in_read_scope("run-named", HEAD, **scope)
 
 
-def test_a_mutation_keeps_its_exact_head_precondition(tmp_path, caplog):
-    """Only reads take the conversation's head: a proposal with a wrong precondition head is still refused."""
+def test_a_mutation_keeps_its_exact_head_precondition_and_says_why(tmp_path):
+    """Only reads take the conversation's head: a proposal with a wrong precondition head is still refused.
+
+    R1 lane report: that refusal used to come back as a bare ValueError with no reason; it now names the head.
+    """
     _, registry = _setup(tmp_path)
     _write_project_run(tmp_path, run_id="run-child")
     _record(tmp_path, "oprec_child", child_run="run-child")
@@ -132,8 +135,9 @@ def test_a_mutation_keeps_its_exact_head_precondition(tmp_path, caplog):
         "target": {"run_id": "run-child", "node_ref": NODE},
         "preconditions": {"active_head_run_id": "run-child"}, "changes": {"model_type": "ols"},
         "evidence_refs": ["x"], "expected_effect": ["x"], "risks": ["x"]})
-    assert not result.ok and result.error_id
-    assert any("active head mismatch" in str(record.exc_info[1]) for record in caplog.records if record.exc_info)
+    assert not result.ok
+    message = " ".join(str(item.get("message")) for item in result.error_details or ())
+    assert "ACTIVE_HEAD_MISMATCH" in message and "expected" in message
 
 
 def _rows_registry(tmp_path, monkeypatch, rows):
@@ -194,14 +198,12 @@ def test_two_swapped_closers_are_swapped_back_when_that_alone_parses(text, expec
 @pytest.mark.parametrize("text", [
     '{"a": 1}',
     '{"a": [{"b": 1]]}',
-    '{"a": [{"b": [1]]}',
-    '{"steps": [{"value": ["a"]]}',
     '{"a": "]]}", "b": [{"c": 1]]}',
     '{"a": [{"b": 1, "b": 2]}}',
     '{"a": 1]',
 ])
-def test_a_swap_that_does_not_alone_make_the_text_parse_is_not_made(text):
-    """Qrdata 381's texts were swapped and also cut short: two defects, so no repair and the refusal stands."""
+def test_a_swap_that_does_not_make_the_text_parse_is_not_made(text):
+    """No partner closer, a defect besides the swap and the final closers, or a value with two meanings: refused."""
     assert tools_module._swap_transposed_closers(text) is None
 
 
@@ -218,3 +220,20 @@ def test_a_swapped_field_is_decoded_with_a_note_and_a_broken_one_is_left_for_val
         tools_module._TOOL_NOTES.reset(token)
     assert decoded == {"changes": {"a": [{"b": [1]}]}} and "swapped order" in notes[0]
     assert kept == {"changes": '{"a": [{"b": 1]]}'} and len(notes) == 1
+
+
+@pytest.mark.parametrize("text,expected", [
+    ('{"steps": [{"value": ["a"]]}', {"steps": [{"value": ["a"]}]}),
+    ('{"a": [{"b": [1]]}', {"a": [{"b": [1]}]}),
+    ('{"steps": [{"spec": {"filters": [{"op": "in", "value": ["x", "y"]]}, "source": {"from_step": "s"}}, '
+     '"step_id": "f"}]', {"steps": [{"spec": {"filters": [{"op": "in", "value": ["x", "y"]}],
+                                              "source": {"from_step": "s"}}, "step_id": "f"}]}),
+])
+def test_swapped_closers_in_a_text_cut_only_at_its_end_are_swapped_back_and_closed(text, expected):
+    """Panel qr55-ask-4684a355 (381): three of four refused texts were swapped and lacked only their final closers.
+
+    Both repairs were approved (2026-12-10, "五个根因全都要修"); together they still need the whole text to parse
+    with one meaning after the one swap and the final closers, and nothing else is changed.
+    """
+    assert tools_module._strict_json(tools_module._swap_transposed_closers(text)) == expected
+
