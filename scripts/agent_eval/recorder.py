@@ -97,6 +97,14 @@ def _minted_ids(kind: re.Pattern, value: Any) -> list[str]:
     return list(dict.fromkeys(kind.findall(json.dumps(value, ensure_ascii=False))))
 
 
+def _by_prefix(ids: list[str]) -> dict[str, list[str]]:
+    groups: dict[str, list[str]] = {}
+    for identifier in ids:
+        named = re.fullmatch(r"([a-z][a-z0-9_]*?)_[0-9a-f]{24}", identifier)
+        groups.setdefault(named.group(1) if named else "", []).append(identifier)
+    return groups
+
+
 class _MintedIdMap:
     """Old -> new identifiers, learned by lining up the replayed request with the recorded one.
 
@@ -108,15 +116,20 @@ class _MintedIdMap:
         self.old_to_new: dict[str, str] = {}
 
     def learn(self, recorded_request: Any, replayed_request: Any) -> None:
+        """Pairs are formed within one prefix (oprec, statistical_exploration, ...), so a receipt that lists
+        record and artifact ids in a new order never pairs an artifact with a record (2213d3ea replay)."""
         recorded = (recorded_request or {}).get("messages") or []
         replayed = (replayed_request or {}).get("messages") or []
         for old_message, new_message in zip(recorded, replayed):
             for kind in _MINTED_ID_KINDS:
-                old_ids, new_ids = _minted_ids(kind, old_message), _minted_ids(kind, new_message)
-                if len(old_ids) == len(new_ids):
-                    for old, new in zip(old_ids, new_ids):
-                        if old != new:
-                            self.old_to_new.setdefault(old, new)
+                old_groups = _by_prefix(_minted_ids(kind, old_message))
+                new_groups = _by_prefix(_minted_ids(kind, new_message))
+                for prefix, old_ids in old_groups.items():
+                    new_ids = new_groups.get(prefix, [])
+                    if len(old_ids) == len(new_ids):
+                        for old, new in zip(old_ids, new_ids):
+                            if old != new:
+                                self.old_to_new.setdefault(old, new)
 
     def rewrite(self, text: str) -> str:
         for kind in _MINTED_ID_KINDS:

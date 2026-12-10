@@ -30,3 +30,13 @@ def test_a_kind_whose_counts_differ_in_a_message_is_not_paired_there_but_other_k
     ids.learn(_request(f"{OLD_RUN} {OLD_RECORD} and {'oprec_' + 'c' * 24}"),
               _request(f"{NEW_RUN} {NEW_RECORD}"))
     assert ids.old_to_new == {OLD_RUN: NEW_RUN}
+
+
+def test_ids_of_different_prefixes_are_never_paired_when_a_receipt_reorders_them():
+    """2213d3ea replay: a receipt moved the record id after the artifacts, and the k-th artifact id was paired
+    with a record id, so the recorded reply read a record id as an artifact."""
+    old_artifact, new_artifact = "statistical_exploration_" + "1" * 24, "statistical_exploration_" + "2" * 24
+    ids = _MintedIdMap()
+    ids.learn(_request(f"read_with {OLD_RECORD}; artifact {old_artifact}"),
+              _request(f"artifact {new_artifact}; record {NEW_RECORD}"))
+    assert ids.rewrite(f"{old_artifact} {OLD_RECORD}") == f"{new_artifact} {NEW_RECORD}"
