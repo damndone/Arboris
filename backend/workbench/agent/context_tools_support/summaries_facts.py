@@ -62,11 +62,13 @@ def _read_diagnostic_summary(run_root: Path) -> tuple[dict[str, Any] | None, str
 def _bounded_family_diagnostic(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
         return {}
+    levels = _bounded_labels(value.get("outcome_levels"))
     return {
         "contract": _bounded_label(value.get("contract")),
         "model_type": _bounded_label(value.get("model_type")),
         "nobs": _public_positive_int(value.get("nobs")),
-        "outcome_levels": _bounded_labels(value.get("outcome_levels")),
+        "outcome_levels": levels.value,
+        **({"outcome_levels_omitted": levels.omitted} if levels.omitted else {}),
         "base_category": _bounded_label(value.get("base_category")),
         "validation": {
             str(key)[:64]: str(label)[:128]
