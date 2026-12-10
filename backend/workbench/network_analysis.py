@@ -200,11 +200,9 @@ def network_centrality(frame: pd.DataFrame, options: Mapping[str, Any]) -> dict[
         "directed": directed,
         "connected_components": components,
         "isolated_nodes": isolated,
-        **({"closeness_note": "the network is not connected, so a node's unreachable_nodes change its closeness by "
-                              "convention: closeness, closeness_normalized and closeness_wasserman_faust sum over "
-                              "the reachable nodes only and leave the unreachable ones out; closeness_unreachable_at_n "
-                              "is the one that sums over every other node, each unreachable node at distance n. Use "
-                              "the field whose definition matches the one asked for."}
+        **({"closeness_note": "Not connected. Summed over every other node, unreachable ones at distance n: "
+                              "closeness_unreachable_at_n. Over reachable nodes only: closeness, "
+                              "closeness_normalized, closeness_wasserman_faust. Report the one the question defines."}
            if any(count < n - 1) else {}),
         "definitions": {
             "closeness": "1 / sum of shortest-path lengths to the reachable other nodes (igraph closeness)",

@@ -44,7 +44,7 @@ def test_centralities_match_the_published_florentine_values():
     assert guadagni["closeness"] == pytest.approx(1 / 30)
     assert guadagni["closeness_normalized"] == pytest.approx(14 / 30)
     assert guadagni["closeness_unreachable_at_n"] == pytest.approx(1 / (30 + 16))
-    assert "not connected" in result["closeness_note"]
+    assert "Not connected" in result["closeness_note"]
     assert guadagni["betweenness"] == pytest.approx(23.1666667)
     assert medici["eigenvector"] == 1.0
     assert nodes["PUCCI"]["closeness"] is None and nodes["PUCCI"]["eigenvector"] == 0.0
@@ -148,7 +148,7 @@ def test_a_disconnected_network_names_each_nodes_unreachable_nodes_and_the_all_n
     nodes = _by_node(result)
     assert (nodes["GUADAGNI"]["unreachable_nodes"], nodes["GUADAGNI"]["unreachable_count"]) == (["PUCCI"], 1)
     assert nodes["PUCCI"]["unreachable_count"] == 15 and len(nodes["PUCCI"]["unreachable_nodes"]) == 10
-    assert "closeness_unreachable_at_n is the one that sums over every other node" in result["closeness_note"]
+    assert result["closeness_note"].startswith("Not connected. Summed over every other node, unreachable ones at distance n: closeness_unreachable_at_n.")
     connected = network_centrality(pd.DataFrame(MARRIAGES, columns=["from", "to"]),
                                    {"input_form": "edge_list", "source_column": "from", "target_column": "to"})
     assert "closeness_note" not in connected
@@ -168,3 +168,9 @@ def test_the_capability_assumptions_name_the_convention_of_every_closeness_field
     [reach] = [text for text in payload["assumptions"] if "reach" in text]
     fields = [name for name in payload["result"]["definitions"] if name.startswith("closeness")]
     assert fields and all(name in reach for name in fields)
+
+
+def test_the_closeness_note_survives_the_shortest_string_a_result_view_keeps():
+    """Panel qr55-ask-4684a355 (403): the results view cut the note before the field that sums over every node."""
+    note = network_centrality(_matrix_frame(), _matrix_options())["closeness_note"]
+    assert len(note) <= 240 and "closeness_unreachable_at_n" in note[:110]

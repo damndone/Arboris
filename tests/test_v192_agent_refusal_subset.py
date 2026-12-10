@@ -77,3 +77,19 @@ def test_a_missing_name_close_to_one_readable_column_is_named_for_the_agent_to_c
         validate_workflow_steps([step], available_columns=["acciaiuol", "castellan", "medici", "pka", "pkc"])
     text = str(refused.value)
     assert "acciaiuoli -> acciaiuol" in text and "castellano -> castellan" in text and "pkb ->" not in text
+
+
+def test_a_field_another_step_of_the_family_declares_names_that_step_and_how_to_chain_it():
+    """Panel qr55-ask-4684a355 (381): data.aggregate was sent filters four times."""
+    import pytest
+
+    from workbench.agent.workflow_contract_parts.validation import _field_of_a_sibling_step
+    from workbench.contracts.common.errors import OperationValidationError
+    from workbench.agent.workflow_contract_parts import validation
+
+    assert _field_of_a_sibling_step("data.aggregate", ["filters"]).startswith(" filters is a field of data.subset:")
+    assert _field_of_a_sibling_step("data.aggregate", ["no_such_field"]) == ""
+    with pytest.raises(OperationValidationError, match="filters is a field of data.subset"):
+        validation._validate_step_spec("data.aggregate", {
+            "group_by": ["g"], "aggregations": [{"column": "x", "func": "sum", "output": "s"}],
+            "filters": [{"column": "g", "op": "eq", "value": "a"}]})

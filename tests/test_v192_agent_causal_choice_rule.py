@@ -28,3 +28,9 @@ def test_a_treated_versus_control_comparison_reads_the_outcome_after_treatment(t
 
 def test_the_compact_protocol_still_matches_its_pin():
     assert _catalog() != (None, None)
+
+
+@pytest.mark.parametrize("text", [ANALYSIS_INTEGRITY_RULES, _compact()])
+def test_a_quantity_with_several_conventions_is_answered_by_the_matching_definition(text):
+    """Panel qr55-ask-4684a355 (403): the plain closeness field was reported where the question summed over all nodes."""
+    assert "conventions for one quantity" in text

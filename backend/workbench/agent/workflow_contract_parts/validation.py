@@ -15,6 +15,26 @@ from ...contracts.model.family import (
 from .contracts import StepSpecContract, _REPORTED_PERCENTILES
 from .registry import WORKFLOW_STEP_SPEC_CONTRACTS
 
+
+def _field_of_a_sibling_step(operation_id: str, unknown: list[str]) -> str:
+    """Name the step of the same family that declares a field this one does not, and how to chain it.
+
+    Panel qr55-ask-4684a355 (381): data.aggregate was sent filters four times; filters belong to data.subset.
+    """
+
+    family = operation_id.split(".", 1)[0] + "."
+    hints = []
+    for field_name in unknown:
+        owners = sorted(other for other, contract in WORKFLOW_STEP_SPEC_CONTRACTS.items()
+                        if other != operation_id and other.startswith(family) and field_name in contract.allowed)
+        if owners and len(owners) <= 3:
+            hints.append(f"{field_name} is a field of {' or '.join(owners)}")
+    if not hints:
+        return ""
+    return (" " + "; ".join(hints) + ": put it in that step and read its table in this one with "
+            "source {from_step: that step's step_id, output: produced_dataset}.")
+
+
 def genesis_run_params(spec: Mapping[str, Any]) -> dict[str, Any]:
     """Run-level declarations a genesis step carries, for any family.
 
@@ -339,6 +359,7 @@ def _validate_step_spec(operation_id: str, spec: Mapping[str, Any]) -> None:
             + ". Supported fields: "
             + ", ".join(sorted(allowed))
             + guidance
+            + _field_of_a_sibling_step(operation_id, unknown)
         )
     if contract is not None:
         missing = sorted(
