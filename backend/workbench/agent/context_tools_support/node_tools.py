@@ -265,10 +265,9 @@ class NodeToolsMixin:
                 from ...services.rerun_service import run_record_node
                 record_node = run_record_node(self.project_root, request.owner_run_id)
                 if record_node is None:
+                    from ..operation_handlers.proposal_arguments import run_without_model_message
                     raise OperationContractUnavailableError(
-                        f"{request.operation_id} is recorded by re-estimating run {request.owner_run_id} from a model "
-                        "node, and this run has none yet; the Variable view refuses it too. Fit a model first and "
-                        "edit that run, or go on without the edit.")
+                        run_without_model_message(request.operation_id, request.owner_run_id))
                 contract_payload = {
                     "recorded_from": record_node,
                     "op_type": operation.operation_id,

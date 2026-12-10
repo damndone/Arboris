@@ -24,6 +24,18 @@ def _overrides_from_proposal_changes(changes: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def run_without_model_message(operation_id: str, run_id: str) -> str:
+    """Why a run-wide edit cannot be recorded on a run without a model, and that the answer does not need it.
+
+    Panel qr55-ask-4684a355: told to fit a model first, the Agent fitted four models only to record a
+    measurement level it had already read.
+    """
+
+    return (f"{operation_id} is recorded by re-estimating run {run_id} from a model node, and this run has none; "
+            "the Variable view refuses it too. Go on without the edit: a measurement level, label or missing code "
+            "is not needed to read, tabulate or test the column, and do not fit a model only to record it.")
+
+
 def _require_editable_rerun_target(
     run_root: Path, run_id: str, arguments: dict[str, Any]
 ) -> None:
@@ -52,11 +64,7 @@ def _require_editable_rerun_target(
 
     operation_id = str(arguments.get("operation_id") or "model.rerun")
     if operation_id != "model.rerun" and not candidates:
-        raise ToolVisibleError(
-            f"RUN_HAS_NO_EDITABLE_NODE: {operation_id} is recorded by re-estimating run {run_id} from a model node, "
-            "and this run has none yet; the Variable view refuses it too. Fit a model first and edit that run, "
-            "or go on without the edit."
-        )
+        raise ToolVisibleError("RUN_HAS_NO_EDITABLE_NODE: " + run_without_model_message(operation_id, run_id))
     raise ToolVisibleError(
         f"MODEL_RERUN_TARGET_NOT_EDITABLE: {node_ref} cannot be rerun. {operation_id} "
         "edits a model node; target "

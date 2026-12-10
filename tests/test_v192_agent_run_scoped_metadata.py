@@ -68,7 +68,7 @@ def test_the_contract_of_a_whole_run_operation_reads_on_any_node(fitted_run, mon
     contract = provider.inspect_operation_contract(request, operation_registry=OperationRegistry())["contract"]
     assert contract["applies_to"] == "the whole run" and contract["recorded_from"].startswith("model:")
     monkeypatch.setattr(rerun_service, "editable_rerun_nodes", lambda *_: [])
-    with pytest.raises(Exception, match="has none yet; the Variable view refuses it too"):
+    with pytest.raises(Exception, match="do not fit a model only to record it"):
         provider.inspect_operation_contract(request, operation_registry=OperationRegistry())
 
 
@@ -83,3 +83,17 @@ def test_a_run_without_a_model_says_why_a_metadata_edit_cannot_be_recorded(fitte
     monkeypatch.setattr(rerun_service, "editable_rerun_nodes", lambda *_: [])
     with pytest.raises(ToolVisibleError, match=code):
         _require_editable_rerun_target(root / "runs" / run_id, run_id, _edit(operation_id, run_id, "stage:cleaned"))
+
+
+def test_a_run_without_a_model_never_suggests_fitting_one_to_record_an_edit(fitted_run, monkeypatch):
+    """Panel qr55-ask-4684a355: "Fit a model first" led the Agent to fit four models to record one level."""
+    from workbench.agent.operation_handlers.proposal_arguments import _require_editable_rerun_target
+    from workbench.agent.tools import ToolVisibleError
+    from workbench.services import rerun_service
+
+    root, run_id = fitted_run
+    monkeypatch.setattr(rerun_service, "editable_rerun_nodes", lambda *_: [])
+    with pytest.raises(ToolVisibleError) as refused:
+        _require_editable_rerun_target(root / "runs" / run_id, run_id, _edit("metadata.edit", run_id, "stage:cleaned"))
+    message = str(refused.value)
+    assert "Go on without the edit" in message and "Fit a model first" not in message
