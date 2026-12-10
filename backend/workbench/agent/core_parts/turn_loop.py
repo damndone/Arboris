@@ -8,7 +8,7 @@ from dataclasses import replace
 from typing import Any
 from uuid import uuid4
 
-from .. import convention_check, method_check, numeric_grounding, option_check
+from .. import convention_check, convention_field_check, method_check, numeric_grounding, option_check, period_check
 from ..model import GeminiToolRequest, LLMRequestBudgetExceeded, ModelRequest, ModelStreamEvent, tool_continuation_scope
 from ..prefetch_design import PREFETCH_NAMES, correction_evidence, observe_design_delivery
 from ..request_details import DETAIL_TOOL, request_messages, requested_details
@@ -473,6 +473,8 @@ class TurnLoopMixin:
                                                        context=context, tool_context=tool_context)
         question = getattr(self, "_user_text", "") or ""
         for check, found in ((convention_check, lambda: convention_check.finding(question, content, evidence)),
+                             (convention_field_check, lambda: convention_field_check.finding(question, content, evidence)),
+                             (period_check, lambda: period_check.finding(question, content, evidence)),
                              (option_check, lambda: option_check.finding(question, content))):
             if (finish_reason == "stop" and not tool_calls and content.strip() and self._has_step_left()
                     and self._method_repairs_used(command_id, check.MESSAGE_NAME) < check.MAX_REPAIRS

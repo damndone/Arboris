@@ -332,6 +332,10 @@ export function withdrawnReason(message: AgentMessage): string {
       return "Earlier draft, withdrawn: it gave a percentage change without saying which scale it used, so the Agent rewrote the answer below.";
     case "option_check":
       return "Earlier draft, withdrawn: it never stated its chosen option in the question's words, so the Agent rewrote the answer below.";
+    case "convention_field_check":
+      return "Earlier draft, withdrawn: its answer used one convention where the conventions disagree, so the Agent checked the question's definition and rewrote the answer below.";
+    case "period_check":
+      return "Earlier draft, withdrawn: it read only the earlier period where the question named none, so the Agent chose the period and rewrote the answer below.";
     default:
       return `Earlier draft, withdrawn by the number check: ${withdrawnNumbers(message)} matched no result, so the Agent rewrote the answer below.`;
   }

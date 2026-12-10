@@ -204,6 +204,9 @@ def network_centrality(frame: pd.DataFrame, options: Mapping[str, Any]) -> dict[
                               "closeness_unreachable_at_n. Over reachable nodes only: closeness, "
                               "closeness_normalized, closeness_wasserman_faust. Report the one the question defines."}
            if any(count < n - 1) else {}),
+        **({"conventions": {"closeness": ["closeness", "closeness_normalized", "closeness_wasserman_faust",
+                                          "closeness_unreachable_at_n"]}}
+           if any(count < n - 1) else {}),
         "definitions": {
             "closeness": "1 / sum of shortest-path lengths to the reachable other nodes (igraph closeness)",
             "closeness_normalized": "closeness x number of reachable other nodes (igraph normalized=TRUE)",

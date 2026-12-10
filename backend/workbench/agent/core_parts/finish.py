@@ -8,11 +8,12 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-from .. import convention_check, method_check, numeric_grounding, option_check
+from .. import convention_check, convention_field_check, method_check, numeric_grounding, option_check, period_check
 from ..turn_messages import detect_language, matches_language, proposal_summary
 
 
-_METHOD_CHECKS = frozenset({method_check.MESSAGE_NAME, convention_check.MESSAGE_NAME, option_check.MESSAGE_NAME})
+_METHOD_CHECKS = frozenset({method_check.MESSAGE_NAME, convention_check.MESSAGE_NAME, option_check.MESSAGE_NAME,
+                            convention_field_check.MESSAGE_NAME, period_check.MESSAGE_NAME})
 
 class FinishMixin:
     """Part of AgentCore; see agent/core.py."""

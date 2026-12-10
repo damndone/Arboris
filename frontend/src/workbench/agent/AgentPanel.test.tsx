@@ -907,7 +907,7 @@ describe("AgentPanel", () => {
           role: "assistant",
           content: "p 值为 0.099。",
           stop_reason: "revised",
-          numeric_check: { unverified: [{ text: "0.099", closest: ["0.098491234"], kind: "number" }] },
+          numeric_check: { unverified: [{ text: "0.099", closest: ["0.098491234"], kind: "number", unsourced: [] }] },
         }),
         agentMessageFixture({ entry_id: "a2", role: "assistant", content: "p 值为 0.098。", stop_reason: "stop" }),
       ],
