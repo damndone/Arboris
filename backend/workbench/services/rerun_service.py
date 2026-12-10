@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from ..canonical import sha256_canonical
 from ..events import get_event_manager
+from ..graph_model import NodeKind, Stage
 from ..graph_store import GraphStore
 from ..lineage.op_contract import (
     OpOverrideError,
@@ -57,10 +58,57 @@ def editable_rerun_nodes(project_root: Path | str, run_id: str) -> list[str]:
     )
 
 
-def run_record_node(project_root: Path | str, run_id: str) -> str | None:
-    """The node a whole-run edit (variable metadata) is recorded from: the run's first editable stage."""
+_DATA_RECORD_STAGES = (Stage.CLEAN, Stage.SOURCE)
+
+
+def data_record_node(project_root: Path | str, run_id: str) -> str | None:
+    """The dataset node a whole-run edit is recorded from when the run has no model.
+
+    It is the pipeline dataset the run's analyses read (the cleaned stage, else
+    the source), and only when the run's saved request reproduces the run: its
+    form names the run's own pipeline mode. A rerun from it repeats that request
+    with the new declarations and nothing else.
+    """
+
+    runs_root = Path(project_root) / "runs"
+    run_root = runs_root / run_id
+    manifest = _read_manifest(run_root)
+    try:
+        inputs = read_run_inputs(run_root)
+    except (OSError, ValueError):
+        return None
+    form = inputs.get("form") if isinstance(inputs, dict) else None
+    if not isinstance(form, dict) or form.get("mode", "auto") != manifest.get("mode"):
+        return None
+    graph = GraphStore(runs_root=runs_root).read(run_id)
+    for stage in _DATA_RECORD_STAGES:
+        nodes = sorted(node_id for node_id, node in graph.nodes.items()
+                       if node.kind == NodeKind.DATASET_STAGE and node.stage == stage)
+        if nodes:
+            return nodes[0]
+    return None
+
+
+def metadata_record_nodes(project_root: Path | str, run_id: str) -> list[str]:
+    """Nodes a whole-run metadata edit may be recorded from: the run's model nodes, else its data record node."""
 
     nodes = editable_rerun_nodes(project_root, run_id)
+    if nodes:
+        return nodes
+    data_node = data_record_node(project_root, run_id)
+    return [data_node] if data_node is not None else []
+
+
+def run_record_node(project_root: Path | str, run_id: str) -> str | None:
+    """The node a whole-run edit (variable metadata) is recorded from.
+
+    A run with a model records it from its first model node (the run is
+    re-estimated); a run with only data records it from its data record node
+    (the data is re-imported with the new declarations). None only when the run
+    has neither.
+    """
+
+    nodes = metadata_record_nodes(project_root, run_id)
     return nodes[0] if nodes else None
 
 
@@ -239,6 +287,23 @@ def _validate_workbench_context(
         raise RerunServiceError(code, message) from exc
 
 
+def _require_data_record_edit(project_root: Path, request: RerunSubmissionRequest) -> None:
+    """Admit a rerun from a node without a model contract only as a metadata edit from the run's data record node."""
+
+    if not request.metadata_edit or request.from_node not in metadata_record_nodes(
+        project_root, request.source_run_id
+    ):
+        raise RerunServiceError(
+            "node_not_editable",
+            f"Node {request.from_node} is not editable.",
+        )
+    if set(request.op_overrides) != {"labels"} or not isinstance(request.op_overrides["labels"], dict):
+        raise RerunServiceError(
+            "invalid_overrides",
+            "A metadata edit recorded from data changes only labels.",
+        )
+
+
 class RerunService:
     """Prepare and submit a rerun without depending on FastAPI request types."""
 
@@ -266,15 +331,13 @@ class RerunService:
         stage = node.stage.value if node.stage is not None else None
         contract = resolve_operation_contract(stage=stage, manifest=manifest)
         if contract is None:
-            raise RerunServiceError(
-                "node_not_editable",
-                f"Node {request.from_node} is not editable.",
-            )
-        try:
-            target = resolve_overrides_target(contract, request.op_overrides)
-            validate_overrides(target, request.op_overrides)
-        except OpOverrideError as exc:
-            raise RerunServiceError("invalid_overrides", str(exc)) from exc
+            _require_data_record_edit(self.project_root, request)
+        else:
+            try:
+                target = resolve_overrides_target(contract, request.op_overrides)
+                validate_overrides(target, request.op_overrides)
+            except OpOverrideError as exc:
+                raise RerunServiceError("invalid_overrides", str(exc)) from exc
 
         _validate_workbench_context(self.project_root / "runs", request)
 

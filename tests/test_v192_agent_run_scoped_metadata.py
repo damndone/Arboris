@@ -25,6 +25,14 @@ def fitted_run(tmp_path_factory):
     return project.root, run_id
 
 
+def _without_model_or_data(monkeypatch):
+    """A run with neither a model nor data its saved request reproduces; a run with only data records from it."""
+    from workbench.services import rerun_service
+
+    monkeypatch.setattr(rerun_service, "editable_rerun_nodes", lambda *_: [])
+    monkeypatch.setattr(rerun_service, "data_record_node", lambda *_: None)
+
+
 def _resolved(root, arguments):
     notes: list[str] = []
     token = _TOOL_NOTES.set(notes)
@@ -59,7 +67,6 @@ def test_a_model_rerun_keeps_the_node_it_names(fitted_run):
 def test_the_contract_of_a_whole_run_operation_reads_on_any_node(fitted_run, monkeypatch):
     from workbench.agent.context_tools import NodeOperationContextProvider
     from workbench.agent.context_tools_support.requests import InspectOperationContractRequest
-    from workbench.services import rerun_service
 
     root, run_id = fitted_run
     request = InspectOperationContractRequest(request_id="r", owner_run_id=run_id, op_node_id="stage:cleaned",
@@ -67,32 +74,30 @@ def test_the_contract_of_a_whole_run_operation_reads_on_any_node(fitted_run, mon
     provider = NodeOperationContextProvider(root)
     contract = provider.inspect_operation_contract(request, operation_registry=OperationRegistry())["contract"]
     assert contract["applies_to"] == "the whole run" and contract["recorded_from"].startswith("model:")
-    monkeypatch.setattr(rerun_service, "editable_rerun_nodes", lambda *_: [])
+    _without_model_or_data(monkeypatch)
     with pytest.raises(Exception, match="do not fit a model only to record it"):
         provider.inspect_operation_contract(request, operation_registry=OperationRegistry())
 
 
 @pytest.mark.parametrize("operation_id,code", [("metadata.edit", "RUN_HAS_NO_EDITABLE_NODE: metadata.edit"),
                                                 ("model.rerun", "MODEL_RERUN_TARGET_NOT_EDITABLE")])
-def test_a_run_without_a_model_says_why_a_metadata_edit_cannot_be_recorded(fitted_run, monkeypatch, operation_id, code):
+def test_a_run_without_a_model_or_data_says_why_a_metadata_edit_cannot_be_recorded(fitted_run, monkeypatch, operation_id, code):
     from workbench.agent.operation_handlers.proposal_arguments import _require_editable_rerun_target
     from workbench.agent.tools import ToolVisibleError
-    from workbench.services import rerun_service
 
     root, run_id = fitted_run
-    monkeypatch.setattr(rerun_service, "editable_rerun_nodes", lambda *_: [])
+    _without_model_or_data(monkeypatch)
     with pytest.raises(ToolVisibleError, match=code):
         _require_editable_rerun_target(root / "runs" / run_id, run_id, _edit(operation_id, run_id, "stage:cleaned"))
 
 
-def test_a_run_without_a_model_never_suggests_fitting_one_to_record_an_edit(fitted_run, monkeypatch):
+def test_a_run_without_a_model_or_data_never_suggests_fitting_one_to_record_an_edit(fitted_run, monkeypatch):
     """Panel qr55-ask-4684a355: "Fit a model first" led the Agent to fit four models to record one level."""
     from workbench.agent.operation_handlers.proposal_arguments import _require_editable_rerun_target
     from workbench.agent.tools import ToolVisibleError
-    from workbench.services import rerun_service
 
     root, run_id = fitted_run
-    monkeypatch.setattr(rerun_service, "editable_rerun_nodes", lambda *_: [])
+    _without_model_or_data(monkeypatch)
     with pytest.raises(ToolVisibleError) as refused:
         _require_editable_rerun_target(root / "runs" / run_id, run_id, _edit("metadata.edit", run_id, "stage:cleaned"))
     message = str(refused.value)
