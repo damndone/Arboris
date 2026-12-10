@@ -426,6 +426,17 @@ class OrchestrationTools:
                              *(tool for tool in context_tools if tool.tool_id in source_tools))
 
         async def run_operation(arguments: dict[str, Any], context) -> dict[str, Any]:
+            from ..contracts.common.errors import OperationValidationError
+
+            try:
+                return await _run_operation(arguments, context)
+            except OperationValidationError as exc:
+                note = self._validation_followup(str(exc), arguments, session_id)
+                if note is None:
+                    raise
+                raise OperationValidationError(f"{exc} {note}") from exc
+
+        async def _run_operation(arguments: dict[str, Any], context) -> dict[str, Any]:
             if context.session_id != session_id:
                 raise ValueError("tool session is outside the registered chain scope")
             if "method_choice_reasons" in arguments and ("proposal_ref" in arguments or "plan_step_id" in arguments):
@@ -885,6 +896,27 @@ class OrchestrationTools:
             normalize_target=lambda arguments: normalize_operation_target(self.operation_registry,
                 plan_binding.normalize_legacy_selector(self.repository, session_id, arguments)),
         )
+
+    def _validation_followup(self, message: str, arguments: dict[str, Any], session_id: str) -> str | None:
+        """Add what this session's record shows about a refused workflow: an earlier step, or the columns to keep."""
+
+        from .validation_followups import earlier_step_note, subset_columns_note, unknown_step_ids
+
+        if unknown_step_ids(message):
+            return earlier_step_note(message, self.proposal_store.latest_revisions_for_session(session_id),
+                                     self.proposal_store.latest_status)
+        target = arguments.get("target") if isinstance(arguments.get("target"), dict) else None
+        if target is None or "missing required field(s): columns" not in message:
+            return None
+        from ..data_operations import resolve_data_column_cast_context
+
+        project_root = Path(getattr(self.context_provider, "project_root", self.repository.root.parent)).expanduser().resolve()
+        try:
+            context = resolve_data_column_cast_context(
+                project_root, source_run_id=str(target["run_id"]), source_node_id=str(target["node_ref"]))
+        except (OSError, ValueError, KeyError):
+            return None
+        return subset_columns_note(message, arguments, [column["name"] for column in context["columns"]])
 
     def _bind_plan_workflow_source(self, arguments, session_id, chain_id):
         from .operation_handlers.proposal_arguments import _workflow_dataset_node
