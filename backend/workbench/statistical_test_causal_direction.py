@@ -180,7 +180,9 @@ def check_columns(frame: pd.DataFrame, columns: list[str]) -> None:
     if binary:
         raise StatisticalTestContractError(
             "causal_direction needs continuous variables (LiNGAM's linear model with continuous disturbances); "
-            "binary or constant: " + ", ".join(binary))
+            "binary or constant: " + ", ".join(binary) + ". The joint distribution of two binary variables does not "
+            "identify which causes the other: measure their association with test.chi_square, and take the "
+            "direction from the mechanism, the time order or an intervention, saying that it rests on that")
 
 
 def check_frame(frame: pd.DataFrame, options: dict[str, Any]) -> None:

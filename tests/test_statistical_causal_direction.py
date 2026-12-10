@@ -191,7 +191,7 @@ def test_the_workflow_step_runs_it_and_preflight_refuses_binary_columns():
     [row] = payload["result"]["results"]
     assert payload["family"] == "causal_direction"
     assert row["effect"]["direct_edge"] is None or row["effect"]["direction_determined"] is False
-    with pytest.raises(WorkflowCapabilityAdapterError, match="binary or constant: flag"):
+    with pytest.raises(WorkflowCapabilityAdapterError, match="binary or constant: flag.*test.chi_square.*the mechanism"):
         preflight_statistical(frame, {**raw, "column_bindings": {"columns": ["x", "flag"]}, "options": {}})
     options = workflow_capability_request_schema("statistical_test", operation_id="test.causal_direction")[
         "properties"]["options"]["properties"]
