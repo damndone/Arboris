@@ -674,6 +674,9 @@ def p7_workflow_step_contracts() -> dict[str, object]:
             contracts[operation_id] = pack_step_contract(
                 # The index line carries the fields; this summary only names the family.
                 summary=f"{declaration.pack_family.replace('_', ' ').capitalize()}.",
+                ui_description=(
+                    f"{declaration.pack_family.replace('_', ' ').capitalize()} method (typed adapter)."
+                ),
                 fields={
                     "input_mode": (
                         "Registry-declared adapter input mode; it is not inferred from the data."

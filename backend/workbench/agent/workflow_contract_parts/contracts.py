@@ -294,6 +294,7 @@ def pack_step_contract(
     consumes_input_frame: bool = True,
     accepted_dataset_kinds: tuple[str, ...] = ("derived_data", "prepared_data"),
     top_level_exposure_note: str | None = None,
+    ui_description: str | None = None,
 ) -> StepSpecContract:
     """Build a non-top-level pack declaration for workflow composition."""
 
@@ -308,7 +309,7 @@ def pack_step_contract(
         column_extractor_key="p7.pack",
         output_schema_ref=output_schema_ref,
         dispatcher_key=dispatcher_key,
-        ui_description=summary,
+        ui_description=summary if ui_description is None else ui_description,
         capability_kind="pack",
         natural_language_enabled=False,
         produces_dataset=False,
