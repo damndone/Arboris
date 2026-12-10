@@ -96,3 +96,71 @@ def test_the_conversation_index_says_older_conversations_exist(tmp_path):
     assert len(items) == 2 and items[-1]["older_conversations_not_listed"] == 1
     assert "1 older conversations are not listed" in index_text(items)
     assert "older_conversations_not_listed" not in conversation_index(repository)[-1]
+
+
+def test_unexpected_fields_past_the_shown_paths_are_counted():
+    """R6: the paths of unexpected fields were cut to five without a count."""
+    from types import SimpleNamespace
+
+    from workbench.agent.tools import MAX_VALIDATION_ERRORS, _unexpected_field_help
+
+    extra = {f"extra_{index}": 1 for index in range(MAX_VALIDATION_ERRORS + 2)}
+    error = SimpleNamespace(schema={"properties": {"kept": {}}}, instance={"kept": 1, **extra}, absolute_path=[])
+    help_ = _unexpected_field_help(error, ())
+    assert len(help_["unexpected_paths"]) == MAX_VALIDATION_ERRORS and help_["unexpected_paths_omitted"] == 2
+    few = SimpleNamespace(schema={"properties": {"kept": {}}}, instance={"kept": 1, "extra": 1}, absolute_path=[])
+    assert "unexpected_paths_omitted" not in _unexpected_field_help(few, ())
+
+
+def test_an_unknown_tool_names_how_many_registered_tools_it_did_not_list(tmp_path):
+    import asyncio
+
+    from tests.test_v192_agent_addressing_r1 import _setup
+
+    _, registry = _setup(tmp_path)
+    count = len(registry.descriptors())
+    result = asyncio.run(registry.execute({"tool_call_id": "c", "tool_id": "no_such_tool", "arguments": {}},
+                                          session_id="chain-session"))
+    message = result.error_details[0]["message"]
+    assert not result.ok and count > 24 and message.endswith(f"and {count - 24} more")
+
+
+def test_design_findings_past_the_twelve_shown_are_counted(tmp_path):
+    import json
+
+    from tests.test_agent_context_tools import _write_project_run
+    from workbench.agent.context_tools import NodeOperationContextProvider
+    from workbench.agent.context_tools_support.requests import InspectResultSummaryRequest
+
+    _write_project_run(tmp_path)
+    folder = tmp_path / "runs" / "run-a" / "measurement"
+    folder.mkdir(parents=True, exist_ok=True)
+    request = InspectResultSummaryRequest(request_id="r", owner_run_id="run-a", op_node_id="model:ols_1",
+                                          active_head_run_id="run-a")
+    provider = NodeOperationContextProvider(tmp_path)
+    (folder / "design_precheck.json").write_text(json.dumps({"findings": [{"kind": "k", "index": i} for i in range(15)]}))
+    payload = provider.inspect_design_advisories(request)
+    assert len(payload["design_findings"]) == 12 and payload["design_findings_omitted"] == 3
+    (folder / "design_precheck.json").write_text(json.dumps({"findings": [{"kind": "k"}]}))
+    assert "design_findings_omitted" not in provider.inspect_design_advisories(request)
+
+
+def test_an_executed_step_counts_model_branches_past_the_sixteen_it_names(tmp_path):
+    from tests.test_agent_operation_artifact_bindings import _completed_branch
+    from tests.test_agent_context_tools import _load_provider_type
+    from workbench.agent.operations import OperationRecordStore
+
+    root, record, artifact_id = _completed_branch(tmp_path)
+    outputs = record.outputs
+    outputs["workflow_state"]["steps"]["summary"]["model_branches"] = [
+        {"branch_id": f"b{index}", "run_id": "run-child", "model_id": "ols_1"} for index in range(18)]
+    record = OperationRecordStore(root / "workbench").append_status(record.record_id, "completed", outputs=outputs)
+    entry = _load_provider_type()(root).executed_workflow_results(record)[0]
+    assert len(entry["model_branches"]) == 16 and entry["model_branches_omitted"] == 2
+
+
+def test_item_fields_names_every_field_for_the_caller_to_cut():
+    from workbench.agent.context_tools_support.result_selection import item_fields
+
+    rows = [{f"f{index}": "x" for index in range(10)}] * 2
+    assert item_fields({"rows": rows}) == [f"f{index}" for index in range(10)]

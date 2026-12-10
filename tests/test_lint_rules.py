@@ -465,3 +465,16 @@ def test_head_and_listed_say_how_many_were_left_out():
 
     assert head(range(5), 3) == ([0, 1, 2], 2) and head([1], 3) == ([1], 0)
     assert listed(["a", "b", "c"], 2) == "a, b and 1 more" and listed(["a"], 2) == "a"
+
+
+def test_a_call_of_an_import_the_function_rebinds_is_found():
+    import ast
+
+    from lint_rules import _calls_of_rebound_imports
+
+    rebound = ast.parse("from bounds import head\ndef f(facts):\n    head = facts['head']\n    return head([1], 1)\n")
+    renamed = ast.parse("from bounds import head\ndef f(facts):\n    run = facts['head']\n    return head([run], 1)\n")
+    argument = ast.parse("import inspect\ndef f(inspect):\n    return inspect()\n")
+    assert list(_calls_of_rebound_imports(rebound)) == [(4, "head")]
+    assert list(_calls_of_rebound_imports(renamed)) == []
+    assert list(_calls_of_rebound_imports(argument)) == [(3, "inspect")]

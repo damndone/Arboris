@@ -25,9 +25,9 @@ def test_seed_summary_address_reaches_the_registered_reader(panel_seed, monkeypa
     facts, = initial_packets(body)
     read = facts["seed_summary_read"]
     assert read["tool_id"] == "inspect_result_summary"
-    assert read["arguments"] == {"owner_run_id": facts["source"]["run_id"],
+    assert read["arguments"] == {"run_id": facts["source"]["run_id"],
                                  "active_head_run_id": facts["source"]["run_id"],
-                                 "op_node_id": facts["model"]["node_ref"]}
+                                 "node_id": facts["model"]["node_ref"]}
     reply = asyncio.run(orch.tool_registry("a").execute({**read, "tool_call_id": "check"}, session_id="session"))
     assert reply.ok and reply.output["node"]["id"] == facts["model"]["node_ref"]
     assert "result_summary" in reply.output

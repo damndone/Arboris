@@ -244,7 +244,7 @@ def _model_facts(run: Path, graph: Graph, records: list[dict], source_id: str, c
     model["rerun"] = rerun
     # A current forest fingerprint is server-owned. Reading it here would scan
     # other runs. When needed on the wire, obtain it from this scoped tool.
-    model["rerun_context_request"] = {"owner_run_id": run.name, "op_node_id": node_ref, "active_head_run_id": run.name}
+    model["rerun_context_request"] = {"run_id": run.name, "node_id": node_ref, "active_head_run_id": run.name}
     if not selectors or not panel:
         return model
     group = panel["entity_col"]
@@ -712,7 +712,7 @@ def admitted_refit_contrast(orchestrator, chain_id, session_id, *, config):
                 or model["outcome"] != seed["model"]["outcome"] or model["predictors"] != seed["model"]["predictors"]):
             return None
         facts["model"] = {k: model[k] for k in ("node_ref", "model_type", "outcome", "predictors")}
-        facts["refit_read_scope"] = {"owner_run_id": owner, "active_head_run_id": head, "op_node_id": node}
+        facts["refit_read_scope"] = {"run_id": owner, "active_head_run_id": head, "node_id": node}
         return question, _facts_message(facts, "Use the confirmed refit and its recorded read scope.")
     except (KeyError, OSError, ValueError, TypeError, EgressPolicyError):
         return None

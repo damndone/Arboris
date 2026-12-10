@@ -110,7 +110,7 @@ def test_initial_plan_facts_gives_exact_scoped_seed_references_without_opening_d
         "target": {"run_id": RUN_ID, "node_ref": MODEL_REF},
         "preconditions": {"active_head_run_id": RUN_ID},
     }
-    assert model["rerun_context_request"] == {"owner_run_id": RUN_ID, "op_node_id": MODEL_REF,
+    assert model["rerun_context_request"] == {"run_id": RUN_ID, "node_id": MODEL_REF,
                                               "active_head_run_id": RUN_ID}
     assert model["clustered_ols_rerun"] == {
         **model["rerun"], "target": {**model["rerun"]["target"], "result_id": SELECTOR},

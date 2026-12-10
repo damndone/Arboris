@@ -26,7 +26,7 @@ def explain_workflow_envelope(arguments, details, reader_schema):
     hint = {
         "tool_id": "inspect_operation_contract",
         "arguments_patch": {"operation_id": "operation.multi_step", "step_operation_ids": list(dict.fromkeys(named))},
-        "message": "Inspect the selected source using owner_run_id, op_node_id and active_head_run_id. "
+        "message": "Inspect the selected source using run_id, node_id and active_head_run_id. "
                    "Use its inspected_address and step vocabulary. Clarify an ambiguous source before resubmitting.",
     }
     if len(json.dumps({**details[0], "retry_hint": hint})) <= MAX_VALIDATION_DETAIL_CHARS:
@@ -121,7 +121,7 @@ def project_contract_retry(messages):
                 or any(target[k] != node for k in ("node_ref", "node_id") if k in target)
                 or args["preconditions"].get("active_head_run_id", owner) != owner):
             return messages
-        hint["arguments"] = {**hint["arguments_patch"], "owner_run_id": owner, "op_node_id": node,
+        hint["arguments"] = {**hint["arguments_patch"], "run_id": owner, "node_id": node,
                              "active_head_run_id": owner}
         detail["retry_hint"] = hint
         if len(json.dumps(detail)) > MAX_VALIDATION_DETAIL_CHARS:

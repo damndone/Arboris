@@ -92,15 +92,6 @@ def _operation_model_branch_view(step: dict[str, Any]) -> tuple[list[dict[str, s
     ), 16)
 
 
-def _operation_model_branches(step: dict[str, Any]) -> list[dict[str, str]]:
-    """Only the durable model ids needed by the existing coefficient reader.
-
-    At most 16; a view that shows them states the rest with _operation_model_branch_view.
-    """
-
-    return _operation_model_branch_view(step)[0]
-
-
 def produced_run_reader(run_id: str) -> dict[str, Any]:
     """The exact read for an operation whose result is a new run rather than artifacts of this node."""
     return {"tool_id": "read_reports", "arguments": {"run_id": run_id}}

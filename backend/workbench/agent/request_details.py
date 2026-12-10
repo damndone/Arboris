@@ -146,9 +146,9 @@ def confirmed_fit_preview(facts):
     """Address a produced model from its recorded outcome, before request egress filtering."""
     if not isinstance(facts, dict) or facts.get("status") != "completed" or facts.get("error"):
         return {}
-    head, owner = facts.get("conversation_head_run_id"), facts.get("produced_run_id")
+    head_run, owner = facts.get("conversation_head_run_id"), facts.get("produced_run_id")
     nodes = facts.get("model_nodes")
-    if not (isinstance(head, str) and head and isinstance(owner, str) and owner
+    if not (isinstance(head_run, str) and head_run and isinstance(owner, str) and owner
             and isinstance(nodes, dict) and nodes):
         return {}
     models = {key: {"op_node_id": key} for key in nodes
@@ -168,7 +168,7 @@ def confirmed_fit_preview(facts):
     shown, more = head(models.values(), 8)
     result = {"status": "completed", "proposal_id": facts.get("proposal_id"),
               "operation_id": facts.get("operation_id"),
-              "read_scope_at_confirmation": {"active_head_run_id": head, "owner_run_id": owner},
+              "read_scope_at_confirmation": {"active_head_run_id": head_run, "owner_run_id": owner},
               "models": shown}
     if more:
         result["additional_model_nodes"] = more

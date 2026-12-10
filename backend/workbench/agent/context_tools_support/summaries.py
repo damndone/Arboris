@@ -42,7 +42,7 @@ from .summaries_operations import (  # noqa: F401
     _bounded_completed_operation,
     _operation_artifact_ids,
     _operation_artifact_source,
-    _operation_model_branches,
+    _operation_model_branch_view,
 )
 from .summaries_diagnostics import (  # noqa: F401
     RECIPE_RESULT_PROJECTIONS,

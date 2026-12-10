@@ -5,6 +5,7 @@ import json
 import re
 from pathlib import Path
 from typing import Any
+from .bounds import head
 from .chains import ChainHeadConflict
 from .context_tools import InspectNodeContextRequest
 from .playbook_chains import bind_two_period_workflow, expand_workflow_playbook
@@ -109,10 +110,10 @@ class OrchestrationTools:
         as it already does for reruns.
         """
 
-        inspect = getattr(self.context_provider, "inspect_node_context", None)
+        inspect_node = getattr(self.context_provider, "inspect_node_context", None)
         target = dict(arguments.get("target") or {})
         preconditions = dict(arguments.get("preconditions") or {})
-        if inspect is None or not target.get("run_id") or not target.get("node_ref"):
+        if inspect_node is None or not target.get("run_id") or not target.get("node_ref"):
             return arguments
         from .context_tools import InspectNodeContextRequest
 
@@ -137,8 +138,8 @@ class OrchestrationTools:
                         f"head; target.run_id {head} is. The operation was not executed. Copy {head} exactly into "
                         "preconditions.active_head_run_id and propose again; target is unchanged."
                     ) from exc
-                read_arguments = {"owner_run_id": str(target["run_id"]),
-                    "op_node_id": str(target["node_ref"]), "active_head_run_id": head}
+                read_arguments = {"run_id": str(target["run_id"]),
+                    "node_id": str(target["node_ref"]), "active_head_run_id": head}
                 raise ToolVisibleError(
                     f"ACTIVE_HEAD_MISMATCH: current conversation head is {head}, not {active_head}. "
                     "The operation was not executed; target.run_id and target.node_ref remain unchanged. "
@@ -146,7 +147,7 @@ class OrchestrationTools:
                     + json.dumps(read_arguments, ensure_ascii=False)
                     + "; then re-propose only after checking that source and fresh preconditions."
                 ) from exc
-        snapshot = inspect(
+        snapshot = inspect_node(
             InspectNodeContextRequest(
                 request_id=f"propose:{target['run_id']}",
                 owner_run_id=str(target["run_id"]),
@@ -187,8 +188,8 @@ class OrchestrationTools:
         if project_root is None:
             raise ValueError("analysis_loop_project_root_unavailable")
         provider = self.context_provider
-        inspect = getattr(provider, "inspect_node_context", None)
-        if inspect is None:
+        inspect_node = getattr(provider, "inspect_node_context", None)
+        if inspect_node is None:
             raise ValueError("analysis_loop_context_provider_unavailable")
 
         target = dict(arguments.get("target") or {})
@@ -216,7 +217,7 @@ class OrchestrationTools:
         if not active_head_run_id:
             raise ValueError("analysis_loop_active_head_required")
 
-        snapshot = inspect(
+        snapshot = inspect_node(
             InspectNodeContextRequest(
                 request_id=f"analysis-loop-proposal:{source_run_id}:{source_node_ref}",
                 owner_run_id=source_run_id,
@@ -346,8 +347,8 @@ class OrchestrationTools:
             )
         if self.context_provider is None or operation_id not in {*RERUN_OPERATIONS, "graph.fork"}:
             return arguments
-        inspect = getattr(self.context_provider, "inspect_node_context", None)
-        if inspect is None:
+        inspect_node = getattr(self.context_provider, "inspect_node_context", None)
+        if inspect_node is None:
             return arguments
         from .context_tools import InspectNodeContextRequest
 
@@ -364,7 +365,7 @@ class OrchestrationTools:
             except ChainHeadConflict as exc:
                 from .tools import ToolVisibleError
                 raise ToolVisibleError("ACTIVE_HEAD_MISMATCH: preconditions.active_head_run_id: " + str(exc)) from exc
-        snapshot = inspect(
+        snapshot = inspect_node(
             InspectNodeContextRequest(
                 request_id=f"propose:{target.get('run_id')}",
                 owner_run_id=str(target.get("run_id")),
@@ -734,8 +735,13 @@ class OrchestrationTools:
                     # of criteria needing approval again (paid fix2 round, panel, Auto).
                     question = (str(arguments["question"]).strip()[:1000] if "question" in arguments
                                 else previous.question if previous is not None else "")
-                    criteria = ([str(c)[:300] for c in arguments.get("criteria") or ()][:12] if "criteria" in arguments
-                                else list(previous.criteria) if previous is not None else [])
+                    if "criteria" in arguments:
+                        criteria, criteria_dropped = head((str(c)[:300] for c in arguments.get("criteria") or ()), 12)
+                        if criteria_dropped:
+                            from .tools import tool_note
+                            tool_note(f"A plan keeps at most 12 criteria; the last {criteria_dropped} were not kept.")
+                    else:
+                        criteria = list(previous.criteria) if previous is not None else []
                     basis = previous
                     if (previous is not None and previous.completion is not None and completion is not None
                             and previous.completion.get('scope') == 'question'
@@ -793,7 +799,9 @@ class OrchestrationTools:
                         if denied_steps or has_bound_steps:
                             other_blockers = [{"step_id": step_id, "message": check["message"]}
                                               for step_id, check in checks if check["code"] != PROJECT_OPERATION_DENIED]
-                            preflight = {"status": report["status"], "blockers": denied_steps + other_blockers[:5]}
+                            shown_blockers, blockers_omitted = head(other_blockers, 5)
+                            preflight = {"status": report["status"], "blockers": denied_steps + shown_blockers,
+                                         **({"blockers_omitted": blockers_omitted} if blockers_omitted else {})}
                     if (previous is not None and previous.approved_version is not None
                             and plan.question != previous.question):
                         from ..analysis_ledger import record_plan_event_once

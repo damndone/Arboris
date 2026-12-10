@@ -65,7 +65,7 @@ def test_a_long_finding_list_keeps_the_failures_and_names_where_to_read_the_rest
     attention = fit_attention(tmp_path, _model())
     assert len(json.dumps(attention, separators=(",", ":")).encode()) <= MODEL_BYTES
     assert attention["items"][0]["check_id"] == "fit.separation" and attention["items_not_shown"] > 0
-    assert attention["read_all_with"] == "inspect_diagnostics with owner_run_id r1, op_node_id model:ols_1"
+    assert attention["read_all_with"] == "inspect_diagnostics with run_id r1, node_id model:ols_1"
 
 
 def test_the_receipt_budget_falls_back_to_failures_only():

@@ -25,6 +25,7 @@ from ...estimation_engine import engine_provenance
 from ...analysis_loop.time_series_compare import read_time_series_artifacts as _read_time_series_artifacts
 from ..operations import OperationRegistry
 from ..recipes.registry import build_option_vocabulary, validate_model_options_patch
+from ..bounds import head, listed
 from ..tools import ToolVisibleError
 from .coefficients import (
     _lmm_published_results,
@@ -56,6 +57,7 @@ from .summaries import (
 
 
 _RUN_NAMING_KEYS = frozenset({"run_id", "child_run_id", "target_run_id"})
+_PUBLISHED_FIELDS = {"owner_run_id": "run_id", "op_node_id": "node_id"}
 
 
 def _runs_named_by(record: Any) -> set[str]:
@@ -82,7 +84,7 @@ def only_node_of_kind(requested: str, valid_ids: list[str]) -> str:
     same_kind = [node_id for node_id in valid_ids if node_id.partition(":")[0] == kind]
     if not kind or len(same_kind) != 1 or same_kind[0] == requested:
         return ""
-    return f" The only {kind} node in this run is {same_kind[0]}; use it as op_node_id (target.node_ref) for this run."
+    return f" The only {kind} node in this run is {same_kind[0]}; use it as node_id (target.node_ref) for this run."
 
 
 class NodeToolsMixin:
@@ -361,7 +363,7 @@ class NodeToolsMixin:
                     editable = editable_rerun_nodes(self.project_root, request.owner_run_id)
                 except Exception:
                     editable = []
-                where = (f" It edits a model node; in run {request.owner_run_id} pass op_node_id "
+                where = (f" It edits a model node; in run {request.owner_run_id} pass node_id "
                          + " or ".join(editable) + ".") if editable else ""
                 raise OperationContractUnavailableError(
                     f"no contract for {request.operation_id}@{request.operation_version} on "
@@ -543,19 +545,20 @@ class NodeToolsMixin:
         )
         run_root = self.project_root / "runs" / request.owner_run_id
 
-        def _read(relative: str, key: str) -> list[dict[str, Any]]:
+        def _read(relative: str, key: str) -> tuple[list[dict[str, Any]], int]:
             path = run_root / relative
             if not path.exists():
-                return []
+                return [], 0
             try:
                 payload = read_json(path)
             except (OSError, ValueError):
-                return []
+                return [], 0
             entries = payload.get(key) or []
             # Bounded like every other agent-facing projection: a questionnaire
             # can raise a finding per column, and the whole list would crowd out
             # the rest of the context.
-            return [dict(entry) for entry in entries[:12]]
+            shown, omitted = head(entries, 12)
+            return [dict(entry) for entry in shown], omitted
 
         from ...measurement import split_proposable
 
@@ -563,15 +566,17 @@ class NodeToolsMixin:
         # whose value labels evidence a declaration from the ones that merely
         # share a shape with them. Batching the second kind into a proposal is a
         # guess the user cannot see afterwards.
-        proposable, uncertain = split_proposable(
-            _read("measurement/advisory.json", "entries")
-        )
+        advisories, advisories_omitted = _read("measurement/advisory.json", "entries")
+        proposable, uncertain = split_proposable(advisories)
+        findings, findings_omitted = _read("measurement/design_precheck.json", "findings")
         return {
             **canonical,
             "node": _bounded_node(node),
             "measurement_advisories": proposable,
             "measurement_uncertain": uncertain,
-            "design_findings": _read("measurement/design_precheck.json", "findings"),
+            **({"measurement_entries_omitted": advisories_omitted} if advisories_omitted else {}),
+            "design_findings": findings,
+            **({"design_findings_omitted": findings_omitted} if findings_omitted else {}),
             "note": (
                 "Computed by the engine. Quote these figures rather than deriving "
                 "your own, and raise them as questions, not conclusions."
@@ -747,7 +752,9 @@ class NodeToolsMixin:
             )
         except ValueError as exc:
             message = str(exc)
-            prefix = message.partition(":")[0]
+            prefix, _, field = message.partition(":")
+            if field.strip() in _PUBLISHED_FIELDS:
+                message = f"{prefix}: {_PUBLISHED_FIELDS[field.strip()]}"
             if prefix not in {
                 "invalid_operation_target",
                 "context_stale",
@@ -758,20 +765,20 @@ class NodeToolsMixin:
                 valid_ids = sorted(GraphStore(runs_root=runs_root).read(owner_run_id).nodes)
             except Exception:
                 valid_ids = []
-            targets = ", ".join(valid_ids[:24]) if valid_ids else "none"
+            targets = listed(valid_ids, 24) or "none"
             raise ToolVisibleError(
                 f"{prefix.upper()}: {message}. Valid node IDs for run "
-                f"{owner_run_id}: {targets}. Use one of them exactly as op_node_id."
+                f"{owner_run_id}: {targets}. Use one of them exactly as node_id."
                 f"{only_node_of_kind(op_node_id, valid_ids)}"
             ) from exc
         graph = GraphStore(runs_root=runs_root).read(owner_run_id)
         graph_json = graph_to_json(graph)
         node = graph_json["nodes"].get(op_node_id)
         if not isinstance(node, dict):
-            valid_ids = ", ".join(sorted(graph_json["nodes"])[:24]) or "none"
+            valid_ids = listed(sorted(graph_json["nodes"]), 24) or "none"
             raise ToolVisibleError(
-                "INVALID_OPERATION_TARGET: invalid_operation_target: op_node_id. "
-                f"Valid node IDs for run {owner_run_id}: {valid_ids}. Use one of them exactly as op_node_id."
+                "INVALID_OPERATION_TARGET: invalid_operation_target: node_id. "
+                f"Valid node IDs for run {owner_run_id}: {valid_ids}. Use one of them exactly as node_id."
                 f"{only_node_of_kind(op_node_id, list(graph_json['nodes']))}"
             )
         manifest = _read_manifest(runs_root / owner_run_id)

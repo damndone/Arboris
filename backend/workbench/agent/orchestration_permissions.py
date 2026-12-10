@@ -181,7 +181,7 @@ class OrchestrationPermissions:
                         "model.rerun refits a verified existing model on this exact dataset: it keeps that "
                         "model's outcome, predictors, terms and sample, and may change its estimator "
                         "(model_type) to a family declared for the outcome. Inspect its contract with "
-                        "op_node_id set to the existing model node"
+                        "node_id set to the existing model node"
                         + (f" ({', '.join(nodes)})" if nodes else "") + ". If that refit answers the "
                         "research question, propose it; it has its own permission and approval. Predictors "
                         "or terms the existing model lacks stay blocked: state them as a limitation, never "

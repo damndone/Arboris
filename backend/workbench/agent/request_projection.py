@@ -9,6 +9,7 @@ import re
 from typing import NamedTuple
 
 from ..egress import REQUEST_RESULT_REF, REQUEST_TOOL_OUT_OF_SCOPE
+from .bounds import head
 from .fit_attention import read_fit_checks, split_attention
 from .request_details import DETAIL_TOOL, STATE_NAME, LocalOperationReference, registered_fit_artifact
 
@@ -482,8 +483,8 @@ async def first_fit_contract(runtime, tools, session_id, source, *, denied=False
     result = await runtime.execute({
         "tool_id": "inspect_operation_contract", "tool_call_id": "first-fit-contract",
         "arguments": {"operation_id": operation, "step_operation_ids": ["model.genesis"],
-                      "owner_run_id": source["run_id"], "active_head_run_id": source["run_id"],
-                      "op_node_id": source["node_ref"]},
+                      "run_id": source["run_id"], "active_head_run_id": source["run_id"],
+                      "node_id": source["node_ref"]},
     }, session_id=session_id)
     output = result.output
     if (not result.ok or not isinstance(output, dict) or output.get("owner_run_id") != source["run_id"]
@@ -715,8 +716,9 @@ def summarize_guarded(message, reference, *, tool_id=None, workflow_steps=None):
                 preview["models"] = models
         if proposal is not None:
             preview["proposal_fields"] = fields
-        summary.update(ok=True, error=None, output=preview,
-                       available_fields=[key for key in output if key not in preview][:36])
+        available, available_omitted = head((key for key in output if key not in preview), 36)
+        summary.update(ok=True, error=None, output=preview, available_fields=available,
+                       **({"available_fields_omitted": available_omitted} if available_omitted else {}))
         if payload.get("already_answered_this_turn") is True:
             summary.update(_selected(payload, ("already_answered_this_turn", "guidance")))
     else:

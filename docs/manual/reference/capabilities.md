@@ -198,7 +198,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `graph.fork` | Create a new Chain branch from the current verified node. |
 | `iv.ar_confidence` | Compute the 95% Anderson-Rubin confidence set for a fixed native IV model. |
 | `iv.first_stage` | Show first-stage coefficients and HC0 standard errors for a completed robust IV model. |
-| `metadata.edit` | Declare or change variable labels, value labels, measurement levels or missing-value codes for any column. Never changes which variables are in the model; the run is re-estimated with the new metadata (missing codes change the sample). |
+| `metadata.edit` | Declare or change variable labels, value labels, measurement levels or missing-value codes for any column. Never changes which variables are in the model; the run is re-estimated, or re-imported when it has no model, with the new metadata (missing codes change the sample). |
 | `model.custom` | Run one explicitly admitted custom capability through the Proposal/Risk and containment gates. |
 | `model.genesis` | Create a first-run model Draft from a verified dataset source. |
 | `model.joint_f_test` | Run a joint F test over terms already present in a completed, unadjusted OLS branch. |

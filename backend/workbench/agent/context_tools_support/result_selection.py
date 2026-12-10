@@ -45,8 +45,8 @@ def select_items(value: Any, field: str, wanted: Sequence[Any]) -> tuple[Any, in
     return value, 0, 0
 
 
-def item_fields(value: Any, limit: int = 8) -> list[str]:
-    """Text fields that name the items of the result's lists, longest list first."""
+def item_fields(value: Any) -> list[str]:
+    """Text fields that name the items of the result's lists, longest list first; every one, for the caller to cut."""
     lists: list[list[Mapping[str, Any]]] = []
 
     def walk(node: Any) -> None:
@@ -66,7 +66,7 @@ def item_fields(value: Any, limit: int = 8) -> list[str]:
         for key, item in rows[0].items():
             if isinstance(key, str) and isinstance(item, str) and key not in fields:
                 fields.append(key)
-    return fields[:limit]
+    return fields
 
 
 def omitted(value: Any) -> bool:
