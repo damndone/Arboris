@@ -35,6 +35,7 @@ from scipy.sparse.csgraph import shortest_path
 
 #: A dense n x n matrix and an O(n * ties) path count stay small up to here.
 MAX_NODES = 5_000
+UNREACHABLE_NAMES_SHOWN = 10
 #: A node outside the leading component has eigenvector centrality 0; eigh leaves about 1e-17 there.
 ROUNDING_FLOOR = 1e-12
 
@@ -175,6 +176,9 @@ def network_centrality(frame: pd.DataFrame, options: Mapping[str, Any]) -> dict[
             row["degree"] = int(matrix[index].sum())
         row.update({
             "reachable_nodes": int(count[index]),
+            **({"unreachable_nodes": [names[other] for other in np.flatnonzero(~np.isfinite(distances[index]))
+                                      ][:UNREACHABLE_NAMES_SHOWN],
+                "unreachable_count": int(n - 1 - count[index])} if count[index] < n - 1 else {}),
             "sum_of_distances": _number(farness[index]) if count[index] else None,
             "closeness": _number(closeness[index]),
             "closeness_normalized": _number(closeness[index] * count[index]),
@@ -196,8 +200,12 @@ def network_centrality(frame: pd.DataFrame, options: Mapping[str, Any]) -> dict[
         "directed": directed,
         "connected_components": components,
         "isolated_nodes": isolated,
-        **({"closeness_note": "the network is not connected: closeness conventions differ on unreachable nodes; "
-                              "the closeness fields give each, with its definition"} if components and components > 1 else {}),
+        **({"closeness_note": "the network is not connected, so a node's unreachable_nodes change its closeness by "
+                              "convention: closeness, closeness_normalized and closeness_wasserman_faust sum over "
+                              "the reachable nodes only and leave the unreachable ones out; closeness_unreachable_at_n "
+                              "is the one that sums over every other node, each unreachable node at distance n. Use "
+                              "the field whose definition matches the one asked for."}
+           if any(count < n - 1) else {}),
         "definitions": {
             "closeness": "1 / sum of shortest-path lengths to the reachable other nodes (igraph closeness)",
             "closeness_normalized": "closeness x number of reachable other nodes (igraph normalized=TRUE)",

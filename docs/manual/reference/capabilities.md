@@ -31,11 +31,12 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `model.time_series.arma_garch` | Execute time_series.arma_garch through its registered model pack. |
 | `model.time_series.ets` | Execute time_series.ets through its registered model pack. |
 
-## Statistical tests (9)
+## Statistical tests (10)
 
 | Id | What it does |
 |---|---|
 | `test.anova` | One-way ANOVA of a numeric outcome across a categorical group with three or more levels. |
+| `test.causal_direction` | Pairwise LiNGAM: which variable causes which. |
 | `test.chi_square` | Chi-square test of independence between two categorical columns. |
 | `test.correlations` | Pearson correlation for every pair of numeric analysis columns. |
 | `test.evidence` | Advanced evidence packet: effect sizes, ANOVA post-hoc comparisons, variance tests, and paired or one-sample tests for declared targets. |

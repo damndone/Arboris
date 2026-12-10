@@ -48,6 +48,7 @@ from .statistical_test_pairs import (
     _summary_row,
 )
 from .statistical_test_proportions import check_groups, check_roles, proportion_columns, two_proportions
+from .statistical_test_causal_direction import CAUSAL_DIRECTION_PARAMETERS, causal_directions, check_frame
 from .statistical_test_evidence import (
     _statistics_evidence_payload,
     _build_advanced_evidence_results,
@@ -133,6 +134,13 @@ TEST_FAMILIES: dict[str, TestFamilyContract] = {
         PROPORTION_PARAMETERS,
         automatic=False,
         preflight=check_groups,
+    ),
+    "causal_direction": TestFamilyContract(
+        "causal_direction.json",
+        "Pairwise LiNGAM: which variable causes which.",
+        CAUSAL_DIRECTION_PARAMETERS,
+        automatic=False,
+        preflight=check_frame,
     ),
     "evidence": TestFamilyContract(
         "evidence.json",
@@ -591,6 +599,8 @@ def run_named_statistical_test(
                 f"({', '.join(declared) or 'none declared'}); got {', '.join(columns)}"
             )
         payload["results"].append(two_proportions(frame, family_options))
+    elif family == "causal_direction":
+        payload["results"].extend(causal_directions(frame, columns, family_options))
     elif family == "evidence":
         if not numeric and not reference_means and not paired_columns:
             raise StatisticalTestContractError(

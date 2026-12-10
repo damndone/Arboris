@@ -1194,6 +1194,16 @@ One-way ANOVA of a numeric outcome across a categorical group with three or more
 | `column_bindings` | yes | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
+## `test.causal_direction`
+
+Pairwise LiNGAM: which variable causes which.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
 ## `test.chi_square`
 
 Chi-square test of independence between two categorical columns.

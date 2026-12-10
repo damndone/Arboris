@@ -7396,6 +7396,8 @@ export interface components {
             kind: "number" | "group_comparison";
             /** Text */
             text: string;
+            /** Unsourced */
+            unsourced: string[];
         };
         /** ForestEdge */
         ForestEdge: {

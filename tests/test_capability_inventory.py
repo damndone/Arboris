@@ -267,7 +267,7 @@ def test_natural_language_reachability_guard_pins_current_truth() -> None:
         len(report.reachable),
         len(report.exempt),
         len(report.gaps),
-    ) == (185, 7, 176, 183, 2, 0)
+    ) == (186, 7, 177, 184, 2, 0)
     [first_stage] = [item for item in report.composition_reachable if item.capability_id == "iv.first_stage"]
     assert first_stage.composition_reachable_by == ("iv.first_stage",)
     assert first_stage.directly_reachable_by == ()

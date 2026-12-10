@@ -140,3 +140,17 @@ def test_rows_in_time_order_can_be_numbered_and_used_as_the_time_of_a_granger_te
     granger = results["granger"].payload["result"]
     assert (granger["status"], granger["n_observations"]) == ("completed", 40)
     assert [lag["lag"] for lag in granger["result"]["lags"]] == [1, 2]
+
+
+def test_a_disconnected_network_names_each_nodes_unreachable_nodes_and_the_all_node_convention():
+    """Fixed-panel rounds read closeness over reachable nodes for a question defining it over all other nodes."""
+    result = network_centrality(_matrix_frame(), _matrix_options())
+    nodes = _by_node(result)
+    assert (nodes["GUADAGNI"]["unreachable_nodes"], nodes["GUADAGNI"]["unreachable_count"]) == (["PUCCI"], 1)
+    assert nodes["PUCCI"]["unreachable_count"] == 15 and len(nodes["PUCCI"]["unreachable_nodes"]) == 10
+    assert "closeness_unreachable_at_n is the one that sums over every other node" in result["closeness_note"]
+    connected = network_centrality(pd.DataFrame(MARRIAGES, columns=["from", "to"]),
+                                   {"input_form": "edge_list", "source_column": "from", "target_column": "to"})
+    assert "closeness_note" not in connected
+    assert all("unreachable_nodes" not in row for row in connected["nodes"])
+
