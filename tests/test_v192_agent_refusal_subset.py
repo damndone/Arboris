@@ -48,3 +48,32 @@ def test_explicit_projection_survives_validation_and_other_errors_remain_distinc
     step["spec"]["columns"] = []
     result = checked_request([step])
     assert not result.ok and "retry_hint" not in result.error_details[0]
+
+
+def _fit_after(subset_spec):
+    return [{"step_id": "rows", "operation_id": "data.subset", "spec": subset_spec},
+            {"step_id": "fit", "operation_id": "model.genesis", "depends_on": ["rows"],
+             "spec": {"model_family": "ols", "branches": [{"branch_id": "main", "outcome": "y", "predictors": ["x"]}]}}]
+
+
+def test_a_step_after_a_subset_that_names_no_columns_reads_every_input_column():
+    """Replay of 22ee4cf2: compile checks saw no columns after such a subset ("Columns it can read: .")."""
+    validate_workflow_steps(_fit_after({"filters": [{"column": "g", "op": "eq", "value": 1}]}),
+                            available_columns=["g", "x", "y"])
+
+
+def test_a_step_after_a_subset_that_names_columns_reads_only_those():
+    from workbench.contracts.common.errors import OperationValidationError
+    with pytest.raises(OperationValidationError, match="missing column"):
+        validate_workflow_steps(_fit_after({"columns": ["g", "y"], "filters": []}), available_columns=["g", "x", "y"])
+
+
+def test_a_missing_name_close_to_one_readable_column_is_named_for_the_agent_to_check():
+    """Replay of 22ee4cf2 (qrdata 403): the data truncates family names; the Agent wrote them in full."""
+    from workbench.contracts.common.errors import OperationValidationError
+    step = {"step_id": "corr", "operation_id": "statistical.explore",
+            "spec": {"operation": "summarize", "selected_columns": ["acciaiuoli", "castellano", "pkb", "medici"]}}
+    with pytest.raises(OperationValidationError) as refused:
+        validate_workflow_steps([step], available_columns=["acciaiuol", "castellan", "medici", "pka", "pkc"])
+    text = str(refused.value)
+    assert "acciaiuoli -> acciaiuol" in text and "castellano -> castellan" in text and "pkb ->" not in text

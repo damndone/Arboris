@@ -65,7 +65,7 @@ def normalize_operation_target(registry: "OperationRegistry", arguments: dict[st
     """
     from .tools import tool_note
 
-    arguments = _step_as_workflow(registry, arguments)
+    arguments = _step_as_workflow(registry, _operation_out_of_changes(arguments))
     target = arguments.get("target")
     if not isinstance(target, dict):
         return arguments
@@ -131,6 +131,47 @@ def _step_as_workflow(registry: "OperationRegistry", arguments: dict[str, Any]) 
             "operation_id": "operation.multi_step", "changes": {"steps": [step]}}
 
 
+_STEP_FIELDS = ("step_id", "operation_id", "depends_on")
+
+
+def _step_fields_out_of_spec(step: dict[str, Any]) -> dict[str, Any]:
+    """A step's own field written inside its spec, which the step lacks and the spec does not declare, moves out.
+
+    Replay of 22ee4cf2: step_id written inside spec was refused twice as a step without step_id.
+    """
+    from .tools import tool_note
+    from .workflow_contract_parts.registry import WORKFLOW_STEP_SPEC_CONTRACTS
+
+    spec = step["spec"]
+    operation_id = step.get("operation_id") or spec.get("operation_id")
+    contract = WORKFLOW_STEP_SPEC_CONTRACTS.get(str(operation_id))
+    moved = [name for name in _STEP_FIELDS
+             if name in spec and name not in step and (contract is None or name not in contract.allowed)]
+    if not moved:
+        return step
+    tool_note(f"step {step.get('step_id') or spec.get('step_id') or operation_id}: {', '.join(moved)} "
+              f"{'belongs' if len(moved) == 1 else 'belong'} to the step, not its spec; moved there.")
+    return {**step, **{name: spec[name] for name in moved},
+            "spec": {key: value for key, value in spec.items() if key not in moved}}
+
+
+def _operation_out_of_changes(arguments: dict[str, Any]) -> dict[str, Any]:
+    """operation_id (and its version) written inside changes, with none beside it, is the call's operation.
+
+    Replay of 22ee4cf2: operation.multi_step written inside changes was refused as a call without operation_id.
+    """
+    from .tools import tool_note
+
+    changes = arguments.get("changes")
+    if "operation_id" in arguments or not isinstance(changes, dict) or not isinstance(changes.get("operation_id"), str):
+        return arguments
+    moved = [name for name in ("operation_id", "operation_version") if name in changes and name not in arguments]
+    tool_note(f"changes.{', changes.'.join(moved)} {'names' if len(moved) == 1 else 'name'} the call's operation; "
+              "moved beside changes.")
+    return {**arguments, **{name: changes[name] for name in moved},
+            "changes": {key: value for key, value in changes.items() if key not in moved}}
+
+
 def _normalize_steps(arguments: dict[str, Any]) -> dict[str, Any]:
     """Workflow steps written in an unambiguous variant of their contract, corrected with a note.
 
@@ -164,6 +205,7 @@ def _normalize_steps(arguments: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(step, dict) or not isinstance(step.get("spec"), dict):
             normalized.append(step)
             continue
+        step = _step_fields_out_of_spec(step)
         if "source" in step and "source" not in step["spec"]:
             # The contract says source goes inside spec; written beside it, it can mean only that.
             step = {**{key: value for key, value in step.items() if key != "source"}, "spec": {**step["spec"], "source": step["source"]}}
@@ -354,6 +396,7 @@ class OperationRegistry:
                 effect_level="mutation",
                 scope_requirements=("chain", "active_head"),
                 scope="run variable metadata",
+                targets_run=True,
                 risk_level="mutating",
                 confirmation_policy="required",
                 proposal_schema=_metadata_edit_proposal_schema(),

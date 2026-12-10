@@ -3027,6 +3027,36 @@ def test_operation_artifact_says_a_report_file_is_not_a_json_result(tmp_path: Pa
     assert "is a .html file" in result.error_details[0]["message"]
 
 
+def test_operation_artifact_that_is_a_produced_table_points_to_its_rows(tmp_path: Path) -> None:
+    """Replay of 22ee4cf2 (qrdata 381): an aggregate's table was read as an artifact and refused as a report."""
+    import dataclasses
+
+    project_root = tmp_path / "project"
+    _write_project_run(project_root)
+    record_id, _ = _write_completed_workflow_result(project_root, artifact_id="aggregate_sha256:abc")
+    run_root = project_root / "runs" / "run-a"
+    table = "derived/data_operations/aggregate/sha256:abc/data.csv"
+    index = json.loads((run_root / "artifacts_index.json").read_text())
+    index["artifacts"][0].update({"artifact_type": "derived_data", "path": table})
+    (run_root / "artifacts_index.json").write_text(json.dumps(index))
+    (run_root / table).parent.mkdir(parents=True)
+    (run_root / table).write_text("g,n\na,1\n")
+    store = GraphStore(project_root / "runs")
+    graph = store.read("run-a")
+    node = dataclasses.replace(graph.nodes["model:ols_1"], id="data-aggregate:sha256:abc", kind=NodeKind.DATASET_STAGE,
+                               payload_ref=table)
+    store.write(dataclasses.replace(graph, nodes={**graph.nodes, node.id: node}))
+    orchestrator = _make_orchestrator(tmp_path, context_provider=_load_provider_type()(project_root))
+
+    result = _inspect_artifact(orchestrator, owner_run_id="run-a", op_node_id="model:ols_1",
+                               active_head_run_id="run-a", operation_record_id=record_id,
+                               artifact_id="aggregate_sha256:abc")
+
+    assert result.ok is False
+    message = result.error_details[0]["message"]
+    assert message.startswith("OPERATION_ARTIFACT_IS_A_TABLE") and '"data-aggregate:sha256:abc"' in message
+
+
 def test_project_conversations_read_nodes_named_by_forest_key(tmp_path: Path) -> None:
     """A whole-project conversation has no Chain record, and its context names nodes as
     `<node hash>::<node id>` (live UI check, 2026-11-02: both reads failed as a bare ValueError)."""

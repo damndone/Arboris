@@ -396,7 +396,7 @@ def test_a_step_field_refusal_carries_the_steps_fields_and_a_semantic_one_does_n
         validate_workflow_steps([{"step_id": "t", "operation_id": "test.chi_square", "spec": {
             "input_mode": "frame", "column_bindings": {"row": "a", "column": "b"}, "options": {}}}])
     assert "column_bindings.row is not a field here" in str(shape.value)
-    assert 'Fields of test.chi_square: input_mode: "frame"; column_bindings: {columns: [string] (2-n)}' in str(shape.value)
+    assert 'Fields of test.chi_square: input_mode: "frame"; column_bindings: {columns: [string] (2+)}' in str(shape.value)
     with pytest.raises(OperationValidationError) as semantic:
         validate_workflow_steps([{"step_id": "d", "operation_id": "statistical.derive_numeric", "spec": {
             "recipes": [{"operator": "multiply", "input_columns": ["a"], "output_name": "b"}]}}])

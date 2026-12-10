@@ -340,6 +340,12 @@ class WorkflowResultsMixin:
         source_run_id, registered_id, artifact = _resolve_operation_artifact(self.project_root, record, artifact_id)
         if artifact is None:
             suffix = registered_artifact_suffix(self.project_root / "runs" / source_run_id, registered_id)
+            table_node = _table_node(self.project_root, source_run_id, registered_id) if suffix == ".csv" else None
+            if table_node is not None:
+                raise ToolVisibleError(
+                    f"OPERATION_ARTIFACT_IS_A_TABLE: this artifact is the table a data step produced, node {table_node} "
+                    f"of run {source_run_id}. Read its rows with show_dataset_rows(run_id={json.dumps(source_run_id)}, "
+                    f"node_id={json.dumps(table_node)}), 50 rows a call with offset for more.")
             if suffix not in {None, ".json"}:
                 others = [item for item in self._json_declared_ids(record, declared_artifacts) if item != artifact_id]
                 instead = (json.dumps(others[:8], ensure_ascii=False) if others else
@@ -741,6 +747,27 @@ class WorkflowResultsMixin:
             and record.workflow_step_id is None
         ]
         return sorted(records, key=lambda record: (record.updated_at, record.record_id), reverse=True)
+
+
+def _table_node(project_root: Path, run_id: str, artifact_id: str) -> str | None:
+    """The dataset node whose stored table is this registered artifact (a data step's output), if one is."""
+    from ...graph_store import GraphStore
+    from ..context_compiler import read_context_artifact_index
+
+    try:
+        index = read_context_artifact_index(project_root / "runs" / run_id)
+    except (OSError, ValueError):
+        return None
+    entries = index.get("artifacts") if isinstance(index, dict) else None
+    path = next((item.get("path") for item in entries if isinstance(item, dict)
+                 and item.get("artifact_id") == artifact_id), None) if isinstance(entries, list) else None
+    if not isinstance(path, str):
+        return None
+    try:
+        nodes = GraphStore(runs_root=project_root / "runs").read(run_id).nodes
+    except Exception:
+        return None
+    return next((node_id for node_id, node in nodes.items() if getattr(node, "payload_ref", None) == path), None)
 
 
 def _record_ids(record: OperationRecord) -> set[str]:

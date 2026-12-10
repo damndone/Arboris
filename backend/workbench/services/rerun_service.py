@@ -57,6 +57,13 @@ def editable_rerun_nodes(project_root: Path | str, run_id: str) -> list[str]:
     )
 
 
+def run_record_node(project_root: Path | str, run_id: str) -> str | None:
+    """The node a whole-run edit (variable metadata) is recorded from: the run's first editable stage."""
+
+    nodes = editable_rerun_nodes(project_root, run_id)
+    return nodes[0] if nodes else None
+
+
 class RerunServiceError(RuntimeError):
     """A request-independent rerun rejection with a stable error code."""
 

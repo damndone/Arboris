@@ -138,3 +138,64 @@ def test_only_steps_this_conversation_completed_count_as_met():
     assert not met(record("other", "completed", "completed"))
     assert not met(record("s", "failed", "completed"))
     assert not met(record("s", "completed", "failed"))
+
+
+def _reading(*steps, target_run="run-a"):
+    return {"operation_id": "operation.multi_step", "target": {"run_id": target_run, "node_ref": "stage:cleaned"},
+            "changes": {"steps": list(steps)}}
+
+
+def _aggregate_then_ratio():
+    return (
+        {"step_id": "agg", "operation_id": "data.aggregate", "depends_on": ["subset"],
+         "spec": {"group_by": ["location"], "source": {"from_step": "subset", "output": "produced_dataset"}}},
+        {"step_id": "ratio", "operation_id": "data.feature_recipe", "depends_on": ["agg"],
+         "spec": {"output": "r", "source": {"from_step": "agg", "output": "produced_dataset"}}},
+    )
+
+
+def test_steps_reading_a_table_an_earlier_request_produced_target_that_table():
+    """40 live refusals (qrdata 381): source named a subset step that an earlier request had run."""
+    from workbench.agent.validation_followups import reading_completed_output
+
+    table = "data-subset:sha256:abc"
+    result = reading_completed_output(_reading(*_aggregate_then_ratio()), lambda: {"subset": {("run-a", table)}})
+    agg, ratio = result["changes"]["steps"]
+    assert result["target"] == {"run_id": "run-a", "node_ref": table}
+    assert "source" not in agg["spec"] and agg["depends_on"] == [] and ratio["spec"]["source"]["from_step"] == "agg"
+
+
+@pytest.mark.parametrize("steps,tables,target_run", [
+    ("one step reads the target", {"subset": {("run-a", "t")}}, "run-a"),
+    ("as built", {"subset": {("run-a", "t"), ("run-a", "u")}}, "run-a"),
+    ("as built", {"subset": {("run-b", "t")}}, "run-a"),
+    ("as built", {}, "run-a"),
+])
+def test_a_source_with_more_than_one_reading_is_left_for_validation(steps, tables, target_run):
+    from workbench.agent.validation_followups import reading_completed_output
+
+    built = list(_aggregate_then_ratio())
+    if steps == "one step reads the target":
+        built.append({"step_id": "plain", "operation_id": "statistical.explore", "spec": {"operation": "summarize"}})
+    arguments = _reading(*built, target_run=target_run)
+    assert reading_completed_output(arguments, lambda: tables) == arguments
+
+
+def test_the_orchestrator_reads_tables_only_from_this_conversations_completed_steps():
+    from workbench.agent.orchestration_tools import OrchestrationTools
+
+    def record(session, node):
+        return SimpleNamespace(status="completed", chain_id="chain", agent_session_id=session,
+                               target={"run_id": "run-a", "node_ref": "stage:cleaned"},
+                               outputs={"workflow_state": {"steps": {"subset": {
+                                   "status": "completed", "produced_dataset": {"node_ref": node}}}}})
+
+    def target(*records):
+        owner = SimpleNamespace(operation_store=SimpleNamespace(list_records=lambda: list(records)))
+        result = OrchestrationTools._without_completed_dependencies(owner, _reading(*_aggregate_then_ratio()),
+                                                                     session_id="s", chain_id="chain")
+        return result["target"]["node_ref"]
+
+    assert target(record("s", "data-subset:one")) == "data-subset:one"
+    assert target(record("other", "data-subset:one")) == "stage:cleaned"
+    assert target(record("s", "data-subset:one"), record("s", "data-subset:two")) == "stage:cleaned"

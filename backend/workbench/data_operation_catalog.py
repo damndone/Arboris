@@ -758,7 +758,7 @@ _declare(
 _declare(
     "subset", _SUBSET_CONTRACT,
     referenced_columns=_subset_columns,
-    output_columns=lambda spec, visible: _strs(spec.get("columns")),
+    output_columns=lambda spec, visible: set(visible) if spec.get("columns") is None else _strs(spec.get("columns")),
     validate=_validate_subset,
     execute=_executor("_execute_subset"),
     describe=_describe_subset,

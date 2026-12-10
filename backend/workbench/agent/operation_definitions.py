@@ -40,6 +40,7 @@ class OperationDefinition:
     # may propose must be able to state its own contract, so this is declared
     # rather than inferred from scope_requirements.
     contract_owner: str = "lineage"
+    targets_run: bool = False
     # Optional extra vocabulary published alongside the contract: closed value
     # sets, field meanings, composition rules. A schema says `spec: object`;
     # this is what says what may go inside it.

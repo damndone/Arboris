@@ -479,6 +479,7 @@ def validate_workflow_steps(
                     + ". Columns it can read: "
                     + _readable_columns(missing, input_visible)
                     + _case_hint(missing, input_visible)
+                    + _near_hint(missing, input_visible)
                     + hint
                 )
             result_visible = set(input_visible)
@@ -542,6 +543,31 @@ def _case_hint(missing: list[str], visible: set[str]) -> str:
         by_lower.setdefault(column.lower(), []).append(column)
     pairs = [f"{name} -> {by_lower[name.lower()][0]}" for name in missing if len(by_lower.get(name.lower(), [])) == 1]
     return f" Column names are case-sensitive: {', '.join(pairs)}." if pairs else ""
+
+
+def _near_hint(missing: list[str], visible: set[str]) -> str:
+    """Name the one readable column a missing name is close to, for the Agent to check, never to substitute.
+
+    Replay of 22ee4cf2 (qrdata 403): the data truncates names (acciaiuol, castellan) and the Agent wrote them
+    in full. A name is near one column when one is a prefix of the other (the shorter of at least five
+    characters, at most three apart) or when difflib finds exactly one match at 0.85.
+    """
+    import difflib
+
+    lowered = {column.lower() for column in visible}
+    pairs = []
+    for name in missing:
+        if name.lower() in lowered:
+            continue
+        low = name.lower()
+        near = sorted(column for column in visible
+                      if min(len(low), len(column)) >= 5 and abs(len(low) - len(column)) <= 3
+                      and (low.startswith(column.lower()) or column.lower().startswith(low)))
+        if not near:
+            near = difflib.get_close_matches(name, sorted(visible), n=2, cutoff=0.85)
+        if len(near) == 1:
+            pairs.append(f"{name} -> {near[0]}")
+    return (f" Closest readable names, if each is the same variable: {', '.join(pairs)}." if pairs else "")
 
 
 def _step_ancestors(steps: list[dict[str, Any]]) -> dict[str, frozenset[str]]:

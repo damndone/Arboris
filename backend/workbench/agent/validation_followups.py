@@ -85,6 +85,49 @@ def without_completed_dependencies(arguments: dict[str, Any], completed: Callabl
     return {**arguments, "changes": {**changes, "steps": rewritten}}
 
 
+def reading_completed_output(arguments: dict[str, Any],
+                             produced: Callable[[], dict[str, set[tuple[str, str]]]]) -> dict[str, Any]:
+    """Steps that read a table an earlier request's step produced read it as the workflow's target.
+
+    40 live refusals named such a step in source.from_step (qrdata 381: aggregate after an earlier subset).
+    Only when every step reads a source, the ones outside this request all name one completed step, and that
+    step produced exactly one table, in the target's run: the workflow then targets that table, which is what
+    those steps read. Anything else is left for validation to refuse with the proposal that holds the step.
+    """
+    from .tools import tool_note
+
+    changes = arguments.get("changes")
+    steps = changes.get("steps") if isinstance(changes, dict) else None
+    target = arguments.get("target")
+    if (arguments.get("operation_id") != "operation.multi_step" or not isinstance(steps, list)
+            or not isinstance(target, dict) or not all(isinstance(step, dict) for step in steps)):
+        return arguments
+    own = {step.get("step_id") for step in steps}
+    sources = [source.get("from_step") if isinstance(source := (step.get("spec") or {}).get("source"), dict) else None
+               for step in steps]
+    outside = {name for name in sources if name not in own}
+    if len(outside) != 1 or None in outside:
+        return arguments
+    earlier = next(iter(outside))
+    tables = produced().get(earlier, set())
+    if len(tables) != 1:
+        return arguments
+    run_id, node_ref = next(iter(tables))
+    if run_id != target.get("run_id"):
+        return arguments
+    rewritten = []
+    for step, source in zip(steps, sources):
+        if source != earlier:
+            rewritten.append(step)
+            continue
+        spec = {key: value for key, value in step["spec"].items() if key != "source"}
+        depends = [item for item in step.get("depends_on") or () if item != earlier]
+        rewritten.append({**step, "spec": spec, **({"depends_on": depends} if "depends_on" in step else {})})
+    tool_note(f"step {earlier} ran in an earlier request of this conversation and produced {node_ref}; this "
+              f"workflow reads that table as its target (was {target.get('node_ref')}).")
+    return {**arguments, "target": {**target, "node_ref": node_ref}, "changes": {**changes, "steps": rewritten}}
+
+
 def _step(revision: Any, step_id: str) -> dict[str, Any] | None:
     changes = getattr(revision, "changes", None)
     steps = changes.get("steps") if isinstance(changes, dict) else None

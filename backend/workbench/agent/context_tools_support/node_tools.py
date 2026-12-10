@@ -261,6 +261,22 @@ class NodeToolsMixin:
                 vocabulary = build_option_vocabulary(contract.op_type)
                 if vocabulary is not None:
                     contract_payload["option_vocabulary"] = vocabulary
+            elif operation.targets_run and operation.editable_schema:
+                from ...services.rerun_service import run_record_node
+                record_node = run_record_node(self.project_root, request.owner_run_id)
+                if record_node is None:
+                    raise OperationContractUnavailableError(
+                        f"{request.operation_id} is recorded by re-estimating run {request.owner_run_id} from a model "
+                        "node, and this run has none yet; the Variable view refuses it too. Fit a model first and "
+                        "edit that run, or go on without the edit.")
+                contract_payload = {
+                    "recorded_from": record_node,
+                    "op_type": operation.operation_id,
+                    "schema_id": f"{operation.operation_id}@{operation.operation_version}",
+                    "editable_schema": operation.editable_schema,
+                    "contract_owner": "operation_registry",
+                    "applies_to": "the whole run",
+                }
             elif "data_node" in operation.scope_requirements and operation.editable_schema:
                 # Data operations have no per-node lineage contract: `resolve_
                 # operation_contract` answers for model nodes only, and a cast's

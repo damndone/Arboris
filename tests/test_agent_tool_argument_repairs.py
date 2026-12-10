@@ -238,3 +238,34 @@ def test_run_operation_accepts_each_form_its_handler_checks(arguments, accepted)
     result = asyncio.run(registry.execute({"tool_id": "run_operation", "tool_call_id": "c", "arguments": arguments},
                                           session_id="s"))
     assert result.ok is accepted
+
+
+def test_a_step_field_written_inside_the_spec_moves_to_the_step():
+    """Replay of 22ee4cf2: step_id inside spec was refused twice as a step without step_id."""
+    spec = {"input_mode": "typed", "column_bindings": {"outcomes": ["y"]}, "step_id": "synth"}
+    result = _normalize(operation_id="operation.multi_step", target={},
+                        changes={"steps": [{"operation_id": "synthetic_control.fit", "spec": spec}]})
+    step = result["changes"]["steps"][0]
+    assert step["step_id"] == "synth" and "step_id" not in step["spec"]
+
+
+def test_a_step_field_the_step_already_has_stays_for_validation():
+    spec = {"operation": "summarize", "selected_columns": ["a"], "step_id": "other"}
+    result = _normalize(operation_id="operation.multi_step", target={},
+                        changes={"steps": [{"step_id": "s", "operation_id": "statistical.explore", "spec": spec}]})
+    assert result["changes"]["steps"][0]["spec"]["step_id"] == "other"
+
+
+def test_the_operation_written_inside_changes_is_the_calls_operation():
+    """Replay of 22ee4cf2: operation.multi_step inside changes was refused as a call without operation_id."""
+    steps = [{"step_id": "s", "operation_id": "statistical.explore", "spec": {"operation": "summarize"}}]
+    result = _normalize(target={}, changes={"operation_id": "operation.multi_step", "operation_version": "v1",
+                                            "steps": steps})
+    assert result["operation_id"] == "operation.multi_step" and result["operation_version"] == "v1"
+    assert set(result["changes"]) == {"steps"}
+
+
+def test_an_operation_inside_changes_beside_one_outside_stays_for_validation():
+    changes = {"operation_id": "model.rerun", "steps": []}
+    result = _normalize(operation_id="operation.multi_step", target={}, changes=changes)
+    assert result["changes"]["operation_id"] == "model.rerun"

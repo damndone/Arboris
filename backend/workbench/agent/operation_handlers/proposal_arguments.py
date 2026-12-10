@@ -50,8 +50,15 @@ def _require_editable_rerun_target(
         return
     from ..tools import ToolVisibleError
 
+    operation_id = str(arguments.get("operation_id") or "model.rerun")
+    if operation_id != "model.rerun" and not candidates:
+        raise ToolVisibleError(
+            f"RUN_HAS_NO_EDITABLE_NODE: {operation_id} is recorded by re-estimating run {run_id} from a model node, "
+            "and this run has none yet; the Variable view refuses it too. Fit a model first and edit that run, "
+            "or go on without the edit."
+        )
     raise ToolVisibleError(
-        f"MODEL_RERUN_TARGET_NOT_EDITABLE: {node_ref} cannot be rerun. model.rerun "
+        f"MODEL_RERUN_TARGET_NOT_EDITABLE: {node_ref} cannot be rerun. {operation_id} "
         "edits a model node; target "
         + (", ".join(candidates) if candidates else "a model node")
         + ". Labels and missing codes declared there apply to the whole run."

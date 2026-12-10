@@ -624,7 +624,7 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
             option_shapes={
                 "unit_column": "string",
                 "time_column": "string",
-                "treated_unit": "string",
+                "treated_unit": "label",
                 "donor_pool": "array",
                 "periods": "array",
                 "pre_periods": "array",
@@ -648,7 +648,7 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
             option_shapes={
                 "unit_column": "string",
                 "time_column": "string",
-                "treated_unit": "string",
+                "treated_unit": "label",
                 "donor_pool": "array",
                 "periods": "array",
                 "pre_periods": "array",

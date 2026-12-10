@@ -893,24 +893,66 @@ class OrchestrationTools:
             run_operation=run_operation,
             plan_analysis=plan_analysis,
             inspect_analysis_completion=inspect_analysis_completion,
-            normalize_target=lambda arguments: self._without_completed_dependencies(
+            normalize_target=lambda arguments: self._run_target_recorded(self._without_completed_dependencies(
                 normalize_operation_target(self.operation_registry,
                     plan_binding.normalize_legacy_selector(self.repository, session_id, arguments)),
-                session_id=session_id, chain_id=chain_id),
+                session_id=session_id, chain_id=chain_id)),
         )
 
     def _without_completed_dependencies(self, arguments: dict[str, Any], *, session_id: str,
                                         chain_id: str) -> dict[str, Any]:
-        from .validation_followups import without_completed_dependencies
+        from .validation_followups import reading_completed_output, without_completed_dependencies
+
+        def finished_steps():
+            for record in self.operation_store.list_records():
+                if record.status != "completed" or record.chain_id != chain_id or record.agent_session_id != session_id:
+                    continue
+                states = ((record.outputs or {}).get("workflow_state") or {}).get("steps") or {}
+                for step_id, state in states.items():
+                    if isinstance(state, dict) and state.get("status") == "completed":
+                        yield record, step_id, state
 
         def completed() -> set[str]:
-            return {step_id for record in self.operation_store.list_records()
-                    if record.status == "completed" and record.chain_id == chain_id
-                    and record.agent_session_id == session_id
-                    for step_id, state in (((record.outputs or {}).get("workflow_state") or {}).get("steps") or {}).items()
-                    if isinstance(state, dict) and state.get("status") == "completed"}
+            return {step_id for _record, step_id, _state in finished_steps()}
 
-        return without_completed_dependencies(arguments, completed)
+        def produced() -> dict[str, set[tuple[str, str]]]:
+            tables: dict[str, set[tuple[str, str]]] = {}
+            for record, step_id, state in finished_steps():
+                node = (state.get("produced_dataset") or {}).get("node_ref")
+                run_id = (getattr(record, "target", None) or {}).get("run_id")
+                if isinstance(node, str) and isinstance(run_id, str):
+                    tables.setdefault(step_id, set()).add((run_id, node))
+            return tables
+
+        return without_completed_dependencies(reading_completed_output(arguments, produced), completed)
+
+    def _run_target_recorded(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        """An operation on a whole run (variable metadata) is recorded from the run's record node.
+
+        The Variable view never asks which node; the Agent named a data node and was refused 21 times in the
+        live audit. Any node of the run means the run, so the target becomes the node the view uses.
+        """
+        from ..services.rerun_service import run_record_node
+        from .tools import tool_note
+
+        target = arguments.get("target")
+        root = self.data_operation_project_root
+        try:
+            definition = self.operation_registry.require(str(arguments.get("operation_id")))
+        except Exception:
+            return arguments
+        if (not definition.targets_run or root is None or not isinstance(target, dict)
+                or not isinstance(target.get("run_id"), str) or not isinstance(target.get("node_ref"), str)):
+            return arguments
+        try:
+            node = run_record_node(root, target["run_id"])
+        except (FileNotFoundError, ValueError):
+            return arguments
+        if node is None or node == target["node_ref"]:
+            return arguments
+        tool_note(f"{definition.operation_id} applies to the whole run; recorded from {node}, as the Variable view "
+                  f"does (given {target['node_ref']}).")
+        return {**arguments, "target": {**target, "node_ref": node}}
 
     def _validation_followup(self, message: str, arguments: dict[str, Any], session_id: str) -> str | None:
         """Add what this session's record shows about a refused workflow: the proposal an earlier step is in."""

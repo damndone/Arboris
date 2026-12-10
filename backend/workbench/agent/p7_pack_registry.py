@@ -169,6 +169,8 @@ class P7RequestSchema:
             return isinstance(value, Mapping)
         if shape == "nullable_string":
             return value is None or type(value) is str
+        if shape == "label":
+            return (type(value) is str and bool(value)) or type(value) in {int, float}
         if shape == "any":
             return True
         raise P7PackRegistryError(f"unknown P7 request value shape: {shape}")
@@ -269,6 +271,8 @@ class P7RequestSchema:
     def _option_schema(shape: str) -> dict[str, Any]:
         if shape == "nullable_string":
             return {"type": ["string", "null"]}
+        if shape == "label":
+            return {"type": ["string", "number"]}
         if shape == "any":
             return {}
         return {"type": shape}

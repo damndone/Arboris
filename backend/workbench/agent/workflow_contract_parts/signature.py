@@ -45,7 +45,7 @@ def schema_text(schema: Any, depth: int = 0) -> str:
     if kind == "array":
         low, high = schema.get("minItems"), schema.get("maxItems")
         size = ("" if low is None and high is None else f" ({low})" if low == high
-                else f" ({low or 0}-{'n' if high is None else high})")
+                else f" ({low or 0}+)" if high is None else f" ({low or 0}-{high})")
         return "[" + schema_text(schema.get("items"), depth + 1) + "]" + size
     if isinstance(kind, list):
         return "|".join(map(str, kind))
