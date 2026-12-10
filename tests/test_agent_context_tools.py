@@ -1207,11 +1207,8 @@ def test_multi_step_contract_publishes_live_step_vocabulary_on_model_nodes(
     assert list(vocabulary["step_operations"]) == ["diagnostics.vif"]
     assert "dispatcher_key" not in vocabulary["step_operations"]["diagnostics.vif"]
     diagnostics_vif = vocabulary["step_operations"]["diagnostics.vif"]
-    assert diagnostics_vif["required"] == [
-        "input_mode",
-        "column_bindings",
-        "options",
-    ]
+    assert diagnostics_vif["required"] == ["input_mode", "column_bindings"]
+    assert diagnostics_vif["field_defaults"] == {"options": {}}
     assert diagnostics_vif["field_enums"]["input_mode"] == ["typed"]
 
 

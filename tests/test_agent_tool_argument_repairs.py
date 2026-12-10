@@ -198,8 +198,9 @@ def test_a_spelling_inside_a_nested_object_is_read_as_the_declared_name():
     assert spec["column_bindings"] == {"event": "d", "duration": "t"}
 
 
-def test_alpha_is_never_read_as_a_confidence_level():
-    """alpha also names a penalty and a smoothing weight: converting it would compute something else."""
+def test_placement_by_spelling_never_reads_alpha_as_a_confidence_level():
+    """alpha also names a penalty and a smoothing weight: only a declared level marker converts it
+    (tests/test_v192_agent_step_vocabulary.py), never a spelling match."""
     nested, _ = _placed("survival.kaplan_meier", {"input_mode": "frame", "options": {"alpha": 0.05},
                                                   "column_bindings": {"duration": "t", "event": "d"}})
     flat, _ = _placed("time_series.holt_winters_fit_alpha", {"alpha": 0.3})

@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from workbench.contracts.common.field_semantics import CONFIDENCE, SIGNIFICANCE
 from workbench.contracts.model.glm_extensions import GLM_EXTENSION_OPERATION_IDS
 from workbench.contracts.model.multiple_comparisons import MULTIPLE_COMPARISONS_OPERATION_IDS
 from workbench.contracts.model.repeated_measures_anova import REPEATED_MEASURES_ANOVA_OPERATION_IDS
@@ -57,6 +58,7 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
                 "intercept": "boolean",
                 "intercept_column": "string",
             },
+            option_levels={"confidence_level": CONFIDENCE},
         ),
     )
     register(
@@ -158,6 +160,7 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
                 "continuity_correction": "number",
                 "zero_correction": "number",
             },
+            option_levels={"alpha": SIGNIFICANCE},
         ),
     )
     register(
@@ -171,6 +174,7 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
                 "continuity_correction": "number",
                 "zero_correction": "number",
             },
+            option_levels={"alpha": SIGNIFICANCE},
         ),
     )
     register(
@@ -187,6 +191,7 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
                 "null_value": "number",
                 "complete_data_degrees_of_freedom": "number",
             },
+            option_levels={"alpha": SIGNIFICANCE},
         ),
     )
     register(
@@ -261,6 +266,7 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
         request_schema(
             ("group", "value"),
             option_shapes={"alpha": "number"},
+            option_levels={"alpha": SIGNIFICANCE},
         ),
     )
     register(
@@ -299,6 +305,7 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
                 "bartlett_alpha": "number",
                 "missing_policy": "string",
             },
+            option_levels={"bartlett_alpha": SIGNIFICANCE},
         ),
     )
     register(
@@ -405,6 +412,7 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
                 "seed": "integer",
                 "alpha": "number",
             },
+            option_levels={"alpha": SIGNIFICANCE},
         ),
     )
     register(
@@ -418,6 +426,7 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
                 "missing_policy": "string",
                 "alpha": "number",
             },
+            option_levels={"alpha": SIGNIFICANCE},
         ),
     )
     register(
@@ -425,6 +434,7 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
         request_schema(
             ("x", "y"),
             option_shapes={"missing_policy": "string", "alpha": "number"},
+            option_levels={"alpha": SIGNIFICANCE},
         ),
     )
     register(
@@ -436,6 +446,7 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
                 "missing_policy": "string",
                 "alpha": "number",
             },
+            option_levels={"alpha": SIGNIFICANCE},
         ),
     )
     register(
@@ -447,6 +458,7 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
                 "missing_policy": "string",
                 "alpha": "number",
             },
+            option_levels={"alpha": SIGNIFICANCE},
         ),
     )
     register(
@@ -455,6 +467,7 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
             ("columns",),
             binding_shapes={"columns": "columns"},
             option_shapes={"method": "string", "alpha": "number"},
+            option_levels={"alpha": SIGNIFICANCE},
         ),
     )
     register(
@@ -467,6 +480,7 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
                 "missing_policy": "string",
                 "alpha": "number",
             },
+            option_levels={"alpha": SIGNIFICANCE},
         ),
     )
     register(
@@ -509,6 +523,7 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
                 "confidence_level": "number",
                 "interval_method": "string",
             },
+            option_levels={"confidence_level": CONFIDENCE},
         ),
     )
     register(
@@ -581,6 +596,7 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
                 "confidence_level": "number",
                 "tau": "number",
             },
+            option_levels={"confidence_level": CONFIDENCE},
         ),
     )
     register(
@@ -613,6 +629,7 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
                 "confidence_level": "number",
                 "tau": "number",
             },
+            option_levels={"confidence_level": CONFIDENCE},
         ),
     )
     register(
@@ -671,6 +688,7 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
                 "confidence_level": "number",
                 "adjusted": "boolean",
             },
+            option_levels={"confidence_level": CONFIDENCE},
         ),
     )
     register(
@@ -685,6 +703,7 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
                 "confidence_level": "number",
                 "method": "string",
             },
+            option_levels={"confidence_level": CONFIDENCE},
         ),
     )
     register(
@@ -728,6 +747,7 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
                 "forecast_horizon": "integer",
                 "confidence_level": "number",
             },
+            option_levels={"confidence_level": CONFIDENCE},
         ),
     )
     register(
@@ -744,6 +764,7 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
                 "confidence_level": "number",
                 "stability_policy": "string",
             },
+            option_levels={"confidence_level": CONFIDENCE},
         ),
     )
     register(
@@ -762,6 +783,7 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
                 "ci_method": "string",
                 "stability_policy": "string",
             },
+            option_levels={"confidence_level": CONFIDENCE},
         ),
     )
     register(
@@ -779,6 +801,7 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
                 "det_order": "integer",
                 "k_ar_diff": "integer",
             },
+            option_levels={"confidence_level": CONFIDENCE},
         ),
     )
     register(
@@ -795,6 +818,7 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
                 "forecast_horizon": "integer",
                 "confidence_level": "number",
             },
+            option_levels={"confidence_level": CONFIDENCE},
         ),
     )
     register(

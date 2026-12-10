@@ -14,6 +14,7 @@ from typing import Any, Literal, TypeAlias
 import pandas as pd
 
 from workbench.agent.p7_option_vocabularies import OPTION_VOCABULARIES
+from workbench.contracts.common.field_semantics import LEVEL_KINDS, level_schema
 from workbench.agent.p7_request_declarations import declare_request_schemas
 
 from workbench.contracts.model.categorical import (
@@ -123,12 +124,22 @@ class P7RequestSchema:
     required_options: tuple[str, ...] = ()
     option_shapes: Mapping[str, str] = field(default_factory=dict)
     option_enums: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    option_levels: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         option_shapes = dict(self.option_shapes or {})
         option_enums = dict(self.option_enums or {})
+        option_levels = dict(self.option_levels or {})
         object.__setattr__(self, "option_shapes", option_shapes)
         object.__setattr__(self, "option_enums", option_enums)
+        object.__setattr__(self, "option_levels", option_levels)
+        misdeclared = sorted(name for name, kind in option_levels.items()
+                             if option_shapes.get(name) != "number" or kind not in LEVEL_KINDS)
+        if misdeclared:
+            raise P7PackRegistryError(
+                "P7 request level option(s) need a number shape and a declared level kind: "
+                + ", ".join(misdeclared)
+            )
         binding_names = set(self.binding_shapes)
         if not set(self.required_bindings) <= binding_names:
             raise P7PackRegistryError(
@@ -309,6 +320,11 @@ class P7RequestSchema:
                         **(
                             {"enum": list(self.option_enums[name])}
                             if name in self.option_enums
+                            else {}
+                        ),
+                        **(
+                            level_schema(self.option_levels[name])
+                            if name in self.option_levels
                             else {}
                         ),
                     }
@@ -514,6 +530,7 @@ def _request_schema(
     required_options: tuple[str, ...] = (),
     option_shapes: Mapping[str, str] | None = None,
     option_enums: Mapping[str, tuple[str, ...]] | None = None,
+    option_levels: Mapping[str, str] | None = None,
 ) -> P7RequestSchema:
     shapes = dict(binding_shapes or {})
     for name in (*required_bindings, *optional_bindings):
@@ -527,6 +544,7 @@ def _request_schema(
         required_options=required_options,
         option_shapes=options,
         option_enums=dict(option_enums or {}),
+        option_levels=dict(option_levels or {}),
     )
 
 
@@ -655,7 +673,10 @@ def p7_workflow_step_contracts() -> dict[str, object]:
             operation = p7_pack_registry.get(operation_id)
             contracts[operation_id] = pack_step_contract(
                 # The index line carries the fields; this summary only names the family.
-                summary=f"{declaration.pack_family.replace('_', ' ').capitalize()} method (typed adapter).",
+                summary=f"{declaration.pack_family.replace('_', ' ').capitalize()}.",
+                ui_description=(
+                    f"{declaration.pack_family.replace('_', ' ').capitalize()} method (typed adapter)."
+                ),
                 fields={
                     "input_mode": (
                         "Registry-declared adapter input mode; it is not inferred from the data."

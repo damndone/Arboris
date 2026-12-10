@@ -12,7 +12,8 @@ from ...contracts.model.family import (
     MODEL_FAMILY_CONTRACTS, MODEL_FAMILY_SPEC_FIELDS, WORKFLOW_SPLIT_KINDS,
     ModelFamilyContract, family_context_columns, model_family_contract, validate_family_options,
 )
-from .contracts import StepSpecContract, _REPORTED_PERCENTILES
+from ...contracts.common.field_semantics import level_kind, level_problem
+from .contracts import StepSpecContract, _REPORTED_PERCENTILES, with_field_defaults
 from .registry import WORKFLOW_STEP_SPEC_CONTRACTS
 
 
@@ -346,6 +347,7 @@ def _validate_step_spec(operation_id: str, spec: Mapping[str, Any]) -> None:
     # then meant something the author never wrote. Naming the unknown field is
     # what lets the agent correct itself on the next attempt.
     contract = WORKFLOW_STEP_SPEC_CONTRACTS.get(operation_id)
+    spec = with_field_defaults(contract, spec)
     allowed = contract.allowed if contract is not None else frozenset()
     unknown = sorted(set(spec) - allowed - {"source_artifact_fingerprint"})
     if unknown:
@@ -373,6 +375,7 @@ def _validate_step_spec(operation_id: str, spec: Mapping[str, Any]) -> None:
                 + ", ".join(missing)
             )
         _validate_declared_field_types(operation_id, spec, contract)
+        _validate_declared_levels(operation_id, spec, contract)
     validator_key = contract.semantic_validator_key if contract is not None else None
     if validator_key and validator_key.startswith("data."):
         _validate_data_management_step(operation_id, spec)
@@ -1137,6 +1140,37 @@ def _validate_declared_field_types(
                             and spec.get("recipe_operation_id") in {"interaction", "derived_variable"})
         raise OperationValidationError(f"{operation_id} field " + "; ".join(problems)
                                        + (_self_product_hint(spec.get("inputs")) if repeated_operand else ""))
+
+
+def _level_problems(value: Any, schema: Any, path: str) -> list[str]:
+    if not isinstance(schema, Mapping):
+        return []
+    kind = level_kind(schema)
+    if kind is not None:
+        problem = level_problem(path, kind, value)
+        return [problem] if problem else []
+    properties = schema.get("properties")
+    if isinstance(value, Mapping) and isinstance(properties, Mapping):
+        return [problem for key, item in value.items() if key in properties
+                for problem in _level_problems(item, properties[key], f"{path}.{key}")]
+    if isinstance(value, list) and isinstance(schema.get("items"), Mapping):
+        return [problem for index, item in enumerate(value)
+                for problem in _level_problems(item, schema["items"], f"{path}[{index}]")]
+    return []
+
+
+def _validate_declared_levels(operation_id: str, spec: Mapping[str, Any], contract: StepSpecContract) -> None:
+    """Refuse a significance level above 0.5 or a confidence level below 0.5, naming the value meant.
+
+    alpha=0.95 computes a 5% interval and confidence_level=0.05 a 5% one: each is the other kind's number
+    written under this field's name. The declared marker decides which fields are levels, never the name:
+    alpha is also a smoothing weight and a penalty.
+    """
+
+    problems = [problem for name, schema in contract.field_schemas.items() if spec.get(name) is not None
+                for problem in _level_problems(spec[name], schema, name)]
+    if problems:
+        raise OperationValidationError(f"{operation_id} field " + "; ".join(problems))
 
 
 _DIVISION_OPERATORS = frozenset({"divide", "division", "div", "ratio", "/", "÷", "quotient"})

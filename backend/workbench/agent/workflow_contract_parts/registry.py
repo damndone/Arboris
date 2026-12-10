@@ -189,38 +189,23 @@ def workflow_step_vocabulary() -> dict[str, Any]:
         # to remember, and the one that goes stale.
         "source": {
             "purpose": (
-                "By default every step reads the workflow's own target dataset. "
-                "A step that must instead read the dataset an earlier step "
-                "produced declares `source` inside its `spec`."
+                "A step reads the workflow target unless its spec declares `source`, the table an "
+                "earlier step produced."
             ),
             "shape": {
-                "from_step": (
-                    "The step_id of the earlier step in this same plan whose "
-                    "output this step reads."
-                ),
-                "output": (
-                    "Which of that step's outputs to read, from the supported "
-                    "output values listed with this entry."
-                ),
+                "from_step": "that earlier step_id in this plan",
+                "output": "which of its outputs, from the values below",
             },
             "outputs": sorted(SUPPORTED_STEP_OUTPUTS),
             "produced_by": sorted(STEP_PRODUCES_DATASET),
             "declarable_by": sorted(STEP_CONSUMES_INPUT_FRAME),
             "semantics": (
-                "from_step may only name a step whose operation is one of the "
-                "dataset producers listed here, and only a step whose operation "
-                "is listed as able to declare a source may carry one. Declaring "
-                "a source is also "
-                "declaring a dependency: from_step is folded into depends_on, so "
-                "the step runs after its producer and is blocked, never run "
-                "against the original table, if that producer fails. A step has "
-                "exactly one data source -- `source` is a single object, never a "
-                "list -- and a step that declares none reads the workflow target, "
-                "except that a step whose depends_on names exactly one of these "
-                "producers (one the runtime cannot replay) reads that producer, "
-                "and the proposal shows the filled source. "
-                "To work from two produced datasets, produce the combination in "
-                "one step and read that step."
+                "from_step names a producer listed here. A source is also a dependency: the step runs "
+                "after its producer and is blocked, never run on the original table, if it fails. A step "
+                "has one source, an object, never a list. Without one it reads the target, unless the "
+                "producers its depends_on names all lie in one producer's lineage (a chain): it then reads "
+                "the last of them and the proposal shows the filled source. Two independent produced "
+                "tables need one step that combines them, read by the next."
             ),
         },
         "ordering": (
@@ -249,6 +234,19 @@ def _set_compatibility_view_refresher(refresher: Callable[[], None]) -> None:
     refresher()
 
 
+def _with_postestimation_field_schemas(contracts: Mapping[str, StepSpecContract]) -> dict[str, StepSpecContract]:
+    """Attach the field schemas the post-estimation declaration publishes, such as level's confidence marker."""
+
+    from dataclasses import replace
+
+    from ...contracts.model.postestimation_steps import FIELD_SCHEMAS
+
+    return {operation_id: replace(contract, field_schemas={
+        **{name: dict(schema) for name, schema in FIELD_SCHEMAS.items() if name in contract.fields},
+        **contract.field_schemas})
+        for operation_id, contract in contracts.items()}
+
+
 from ..p7_pack_registry import p7_workflow_step_contracts  # noqa: E402
 from ..workflow_capability_registry import workflow_capability_step_contracts  # noqa: E402
 from ..postestimation_steps import postestimation_step_contracts  # noqa: E402
@@ -257,7 +255,7 @@ WORKFLOW_STEP_SPEC_CONTRACTS = WorkflowStepContractRegistry(base_workflow_step_c
 WORKFLOW_STEP_SPEC_CONTRACTS.update(_p5_workflow_step_contracts())
 WORKFLOW_STEP_SPEC_CONTRACTS.update(p7_workflow_step_contracts())
 WORKFLOW_STEP_SPEC_CONTRACTS.update(workflow_capability_step_contracts())
-WORKFLOW_STEP_SPEC_CONTRACTS.update(postestimation_step_contracts())
+WORKFLOW_STEP_SPEC_CONTRACTS.update(_with_postestimation_field_schemas(postestimation_step_contracts()))
 _refresh_workflow_contract_views()
 for _data_operation_id, _data_operation_contract in _data_management_step_contracts().items():
     WORKFLOW_STEP_SPEC_CONTRACTS[_data_operation_id] = _data_operation_contract

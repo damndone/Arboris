@@ -28,6 +28,10 @@ class StepSpecContract:
     rejection, and the vocabulary ``inspect_operation_contract`` publishes
     *before* a plan is written. Adding a step operation means adding one entry
     here; nothing else has to be remembered.
+
+    ``field_defaults`` is derived, not declared: a required object field whose declared schema accepts {}
+    carries no choice when empty, so it defaults to {} and is published as optional. The validator fills it
+    in before any semantic validator, column extractor or dispatcher reads the spec.
     """
 
     summary: str
@@ -94,6 +98,7 @@ class StepSpecContract:
     #: top-level proposal. This is deliberately independent of reachability
     #: exemptions.
     top_level_exposure_note: str | None = None
+    field_defaults: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         field_names = set(self.fields)
@@ -158,6 +163,17 @@ class StepSpecContract:
             raise ValueError("workflow step accepted_dataset_kinds must contain non-empty strings")
         if len(set(self.accepted_dataset_kinds)) != len(self.accepted_dataset_kinds):
             raise ValueError("workflow step accepted_dataset_kinds contains duplicates")
+        defaults = {
+            name: {} for name in self.required
+            if self.field_types.get(name) == "object" and accepts_empty_object(self.field_schemas.get(name))
+        }
+        unknown_defaults = set(self.field_defaults) - field_names
+        if unknown_defaults:
+            raise ValueError(
+                "workflow step default field(s) are undeclared: " + ", ".join(sorted(unknown_defaults))
+            )
+        object.__setattr__(self, "field_defaults", {**dict(self.field_defaults), **defaults})
+        object.__setattr__(self, "required", tuple(name for name in self.required if name not in defaults))
 
     @property
     def allowed(self) -> frozenset[str]:
@@ -177,6 +193,7 @@ class StepSpecContract:
                 name: deepcopy(dict(schema))
                 for name, schema in self.field_schemas.items()
             },
+            **({"field_defaults": deepcopy(dict(self.field_defaults))} if self.field_defaults else {}),
             **({"spec_branches": deepcopy(list(self.spec_branches))} if self.spec_branches else {}),
             "semantic_validator_key": self.semantic_validator_key,
             "reference_resolver_key": self.reference_resolver_key,
@@ -227,6 +244,8 @@ class StepSpecContract:
                 field_schema["type"] = type_map.get(declared_type, declared_type)
             if name in self.field_enums:
                 field_schema["enum"] = list(self.field_enums[name])
+            if name in self.field_defaults:
+                field_schema["default"] = deepcopy(self.field_defaults[name])
             properties[name] = field_schema
         schema = {
             "type": "object",
@@ -237,6 +256,29 @@ class StepSpecContract:
         if self.spec_branches:
             schema["oneOf"] = deepcopy(list(self.spec_branches))
         return schema
+
+
+_EMPTY_OBJECT_REFUSING_KEYS = ("oneOf", "anyOf", "allOf", "not", "const", "enum")
+
+
+def accepts_empty_object(schema: Any) -> bool:
+    """Whether a declared object schema accepts {}: it names no required key and no minimum size."""
+
+    if not isinstance(schema, Mapping):
+        return False
+    declared_type = schema.get("type")
+    types = declared_type if isinstance(declared_type, list) else [declared_type]
+    return ("object" in types and not schema.get("required") and not schema.get("minProperties")
+            and not any(key in schema for key in _EMPTY_OBJECT_REFUSING_KEYS))
+
+
+def with_field_defaults(contract: StepSpecContract | None, spec: Mapping[str, Any]) -> dict[str, Any]:
+    """The spec with every omitted (or null) defaulted field set to its declared default."""
+
+    if contract is None or not contract.field_defaults:
+        return dict(spec)
+    return {**spec, **{name: deepcopy(value) for name, value in contract.field_defaults.items()
+                       if spec.get(name) is None}}
 
 
 def pack_step_contract(
@@ -252,6 +294,7 @@ def pack_step_contract(
     consumes_input_frame: bool = True,
     accepted_dataset_kinds: tuple[str, ...] = ("derived_data", "prepared_data"),
     top_level_exposure_note: str | None = None,
+    ui_description: str | None = None,
 ) -> StepSpecContract:
     """Build a non-top-level pack declaration for workflow composition."""
 
@@ -266,7 +309,7 @@ def pack_step_contract(
         column_extractor_key="p7.pack",
         output_schema_ref=output_schema_ref,
         dispatcher_key=dispatcher_key,
-        ui_description=summary,
+        ui_description=summary if ui_description is None else ui_description,
         capability_kind="pack",
         natural_language_enabled=False,
         produces_dataset=False,
