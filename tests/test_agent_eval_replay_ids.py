@@ -40,3 +40,12 @@ def test_ids_of_different_prefixes_are_never_paired_when_a_receipt_reorders_them
     ids.learn(_request(f"read_with {OLD_RECORD}; artifact {old_artifact}"),
               _request(f"artifact {new_artifact}; record {NEW_RECORD}"))
     assert ids.rewrite(f"{old_artifact} {OLD_RECORD}") == f"{new_artifact} {NEW_RECORD}"
+
+
+def test_ids_already_paired_are_set_aside_before_counting():
+    """A receipt that no longer repeats the head run still pairs the branch run it lists (qrdata 312 replay)."""
+    old_branch, new_branch = "20261103_091500_000001_aaaaaaaa", "20261103_121500_000002_bbbbbbbb"
+    ids = _MintedIdMap()
+    ids.learn(_request(f"head {OLD_RUN}"), _request(f"head {NEW_RUN}"))
+    ids.learn(_request(f"read_with {OLD_RUN}; branch {old_branch}"), _request(f"branch {new_branch}"))
+    assert ids.rewrite(old_branch) == new_branch

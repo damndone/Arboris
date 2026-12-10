@@ -117,7 +117,9 @@ class _MintedIdMap:
 
     def learn(self, recorded_request: Any, replayed_request: Any) -> None:
         """Pairs are formed within one prefix (oprec, statistical_exploration, ...), so a receipt that lists
-        record and artifact ids in a new order never pairs an artifact with a record (2213d3ea replay)."""
+        record and artifact ids in a new order never pairs an artifact with a record (2213d3ea replay). Ids
+        already paired are set aside first: a receipt that stopped repeating the head run still pairs the
+        branch runs it lists."""
         recorded = (recorded_request or {}).get("messages") or []
         replayed = (replayed_request or {}).get("messages") or []
         for old_message, new_message in zip(recorded, replayed):
@@ -125,7 +127,9 @@ class _MintedIdMap:
                 old_groups = _by_prefix(_minted_ids(kind, old_message))
                 new_groups = _by_prefix(_minted_ids(kind, new_message))
                 for prefix, old_ids in old_groups.items():
-                    new_ids = new_groups.get(prefix, [])
+                    known = set(self.old_to_new.values())
+                    old_ids = [item for item in old_ids if item not in self.old_to_new]
+                    new_ids = [item for item in new_groups.get(prefix, []) if item not in known]
                     if len(old_ids) == len(new_ids):
                         for old, new in zip(old_ids, new_ids):
                             if old != new:
