@@ -102,3 +102,12 @@ def test_a_proposal_id_sent_as_plan_step_id_is_named_as_one(fixture):
     refused = _execute_tool(fixture, "run_operation", {"plan_step_id": proposal_id})
     text = json.dumps(refused.output if refused.ok else refused.error_details)
     assert "is a proposal_id, not a plan step" in text and "without prepare_only" in text
+
+
+def test_a_value_matching_two_forms_is_told_which_fields_matched_both():
+    """Exploratory round 6145eae5: the refusal echoed a truncated copy of changes and never named the forms."""
+    registry, _, _ = _registry()
+    result = _execute(registry, "run_operation", _with_null_playbook())
+    detail = next(item for item in result.error_details if item.get("constraint") == "oneOf")
+    assert detail["message"].startswith("changes matches more than one of its forms (forms: steps; playbook)")
+    assert "it gives steps, playbook" in detail["message"] and "null counts as given" in detail["message"]

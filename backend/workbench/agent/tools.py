@@ -280,6 +280,8 @@ def _format_validation_error(error, *, prefix=()) -> dict[str, Any]:
         message = f"{path}: expected {expected_text}, got {actual}. {message}"
         if error.instance is None and path != "<root>":
             message = f"{path}: leave {path} out when it does not apply; null is not a value here. " + message
+    if error.validator == "oneOf" and isinstance(error.instance, dict) and " is valid under each of " in message:
+        message = _forms_message(path, error)
     if len(message) > MAX_VALIDATION_MESSAGE_CHARS:
         message = message[:MAX_VALIDATION_MESSAGE_CHARS - len(_STRING_MARKER)] + _STRING_MARKER
     formatted: dict[str, Any] = {
@@ -308,6 +310,20 @@ def _format_validation_error(error, *, prefix=()) -> dict[str, Any]:
         if hint:
             formatted["hint"] = hint
     return formatted
+
+
+def _forms_message(path: str, error) -> str:
+    """Name the forms a value matched, instead of echoing the value (it was cut before the forms were named).
+
+    Exploratory round 6145eae5: playbook: null beside steps was told only a truncated copy of changes.
+    """
+    forms = [" and ".join(map(str, branch.get("required") or ())) for branch in error.validator_value
+             if isinstance(branch, dict) and branch.get("required")]
+    given = [key for key in error.instance if any(key in (branch.get("required") or ())
+                                                  for branch in error.validator_value if isinstance(branch, dict))]
+    named = f" (forms: {'; '.join(forms)})" if forms else ""
+    return (f"{path} matches more than one of its forms{named}: it gives {', '.join(given) or 'fields of each'}. "
+            "Send the fields of one form and leave the others out; null counts as given.")
 
 
 def _misplaced_changes_field_hint(error) -> str | None:
