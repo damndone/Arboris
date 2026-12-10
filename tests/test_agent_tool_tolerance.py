@@ -119,8 +119,9 @@ def test_a_read_naming_a_branch_of_the_head_as_the_head_reads_it_under_the_head(
     try:
         assert provider._tool_active_head("chain-a", "run-c", "run-c") == "run-b"
         assert notes and "run-c" in notes[0]
-        # Not derived from the head, or a different owner: still refused.
-        for requested, owner in (("run-x", "run-x"), ("run-c", "run-b")):
+        assert provider._tool_active_head("chain-a", "run-c", "run-b") == "run-b"
+        # Not of this conversation's lineage: still refused.
+        for requested, owner in (("run-x", "run-x"), ("run-c", "run-x")):
             try:
                 provider._tool_active_head("chain-a", requested, owner)
             except ToolVisibleError as exc:

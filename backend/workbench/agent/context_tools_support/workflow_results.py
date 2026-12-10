@@ -22,6 +22,7 @@ from .requests import (
     InspectOperationArtifactRequest,
     InspectProjectModelCoefficientsRequest,
     InspectProjectNotebookWorkflowResultsRequest,
+    SHOW_ROWS_MAX_LIMIT,
     _PROJECT_RUN_ID_RE,
 )
 from .summaries import (
@@ -345,7 +346,7 @@ class WorkflowResultsMixin:
                 raise ToolVisibleError(
                     f"OPERATION_ARTIFACT_IS_A_TABLE: this artifact is the table a data step produced, node {table_node} "
                     f"of run {source_run_id}. Read its rows with show_dataset_rows(run_id={json.dumps(source_run_id)}, "
-                    f"node_id={json.dumps(table_node)}), 50 rows a call with offset for more.")
+                    f"node_id={json.dumps(table_node)}), up to {SHOW_ROWS_MAX_LIMIT} rows a call with offset for more.")
             if suffix not in {None, ".json"}:
                 others = [item for item in self._json_declared_ids(record, declared_artifacts) if item != artifact_id]
                 instead = (json.dumps(others[:8], ensure_ascii=False) if others else

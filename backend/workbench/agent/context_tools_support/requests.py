@@ -199,6 +199,9 @@ def _run_local_node_id(node_id: str) -> str:
     return match.group("node") if match else node_id
 
 
+SHOW_ROWS_MAX_LIMIT = 200
+
+
 _PROJECT_RUN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,199}")
 
 

@@ -40,6 +40,7 @@ from .requests import (
     InspectResultSummaryRequest,
     InspectTimeSeriesSummaryRequest,
     ListProjectDatasetsRequest,
+    SHOW_ROWS_MAX_LIMIT,
     _run_local_node_id,
 )
 
@@ -47,6 +48,52 @@ from .requests import (
 
 
 ADDRESS_PINS = ("active_head_run_id", "context_version", "context_fingerprint", "owner_resolution")
+SHOW_ROWS_OUTPUT_BUDGET = 65536
+SHOW_ROWS_ENVELOPE_ROOM = 6144
+
+
+def rows_that_fit(rows: list[dict[str, Any]], room: int) -> int:
+    """How many leading rows fit, serialized, in ``room`` characters; at least one when there is one.
+
+    A table cut later by the generic output budget would still claim every row in its summary; the
+    tool cuts first and says how many rows it left out and where the next read starts.
+    """
+    used = 0
+    for index, row in enumerate(rows):
+        used += len(json.dumps(row, ensure_ascii=False, sort_keys=True)) + 16
+        if used > room and index:
+            return index
+    return len(rows)
+
+
+PUBLISHED_COORDINATES = {"owner_run_id": "run_id", "op_node_id": "node_id"}
+
+
+def published_coordinates(spec: dict[str, Any]) -> dict[str, Any]:
+    """A tool spec whose node coordinates carry the one name every tool publishes: run_id and node_id.
+
+    Audit R1 (2026-12-10): node tools published owner_run_id and op_node_id while show_dataset_rows,
+    export_dataset and the report tools published run_id and node_id, and live calls mixed them. The
+    old names stay accepted (tools.COORDINATE_SYNONYMS renames them, with a note), so recorded calls
+    still run. A schema that already declares a published name is left as it is.
+    """
+
+    def renamed(schema: Any) -> Any:
+        properties = schema.get("properties") if isinstance(schema, dict) else None
+        if not isinstance(properties, dict) or not set(PUBLISHED_COORDINATES) & set(properties):
+            return schema
+        if set(PUBLISHED_COORDINATES.values()) & set(properties):
+            return schema
+        published = {**schema, "properties": {PUBLISHED_COORDINATES.get(key, key): value
+                                              for key, value in properties.items()}}
+        if isinstance(schema.get("required"), list):
+            published["required"] = [PUBLISHED_COORDINATES.get(name, name) for name in schema["required"]]
+        return published
+
+    published_spec = {**spec, "input_schema": renamed(spec.get("input_schema"))}
+    if spec.get("model_schema") is not None:
+        published_spec["model_schema"] = renamed(spec["model_schema"])
+    return published_spec
 
 
 def inspected_address(output: Any) -> dict[str, Any] | None:
@@ -106,7 +153,7 @@ class RegistrationMixin:
             return self.inspect_node_context(
                 InspectNodeContextRequest(
                     request_id=str(arguments.get("request_id") or "inspect-node-context"),
-                    owner_run_id=str(arguments["owner_run_id"]),
+                    owner_run_id=self._tool_run_id(arguments),
                     op_node_id=self._tool_node_id(arguments),
                     active_head_run_id=self._tool_read_head(chain_id, session_id, arguments),
                 )
@@ -123,7 +170,7 @@ class RegistrationMixin:
                     request_id=str(
                         arguments.get("request_id") or "inspect-operation-contract"
                     ),
-                    owner_run_id=str(arguments["owner_run_id"]),
+                    owner_run_id=self._tool_run_id(arguments),
                     op_node_id=self._tool_node_id(arguments),
                     active_head_run_id=self._tool_read_head(chain_id, session_id, arguments),
                     operation_id=str(arguments["operation_id"]),
@@ -155,7 +202,7 @@ class RegistrationMixin:
             return self.inspect_diagnostics(
                 InspectDiagnosticsRequest(
                     request_id=str(arguments.get("request_id") or "inspect-diagnostics"),
-                    owner_run_id=str(arguments["owner_run_id"]),
+                    owner_run_id=self._tool_run_id(arguments),
                     op_node_id=self._tool_node_id(arguments),
                     active_head_run_id=self._tool_read_head(chain_id, session_id, arguments),
                 )
@@ -172,7 +219,7 @@ class RegistrationMixin:
                     request_id=str(
                         arguments.get("request_id") or "inspect-design-advisories"
                     ),
-                    owner_run_id=str(arguments["owner_run_id"]),
+                    owner_run_id=self._tool_run_id(arguments),
                     op_node_id=self._tool_node_id(arguments),
                     active_head_run_id=self._tool_read_head(chain_id, session_id, arguments),
                 )
@@ -189,7 +236,7 @@ class RegistrationMixin:
                     request_id=str(
                         arguments.get("request_id") or "inspect-statistical-evidence"
                     ),
-                    owner_run_id=str(arguments["owner_run_id"]),
+                    owner_run_id=self._tool_run_id(arguments),
                     op_node_id=self._tool_node_id(arguments),
                     active_head_run_id=self._tool_read_head(chain_id, session_id, arguments),
                 )
@@ -204,7 +251,7 @@ class RegistrationMixin:
             return self.inspect_result_summary(
                 InspectResultSummaryRequest(
                     request_id=str(arguments.get("request_id") or "inspect-result-summary"),
-                    owner_run_id=str(arguments["owner_run_id"]),
+                    owner_run_id=self._tool_run_id(arguments),
                     op_node_id=self._tool_node_id(arguments),
                     active_head_run_id=self._tool_read_head(chain_id, session_id, arguments),
                 )
@@ -221,7 +268,7 @@ class RegistrationMixin:
                     request_id=str(
                         arguments.get("request_id") or "inspect-time-series-summary"
                     ),
-                    owner_run_id=str(arguments["owner_run_id"]),
+                    owner_run_id=self._tool_run_id(arguments),
                     op_node_id=self._tool_node_id(arguments),
                     active_head_run_id=self._tool_read_head(chain_id, session_id, arguments),
                 )
@@ -236,7 +283,7 @@ class RegistrationMixin:
             return self.inspect_repeated_measures_recipe(
                 InspectRepeatedMeasuresRecipeRequest(
                     request_id=str(arguments.get("request_id") or "inspect-repeated-measures-recipe"),
-                    owner_run_id=str(arguments["owner_run_id"]),
+                    owner_run_id=self._tool_run_id(arguments),
                     op_node_id=self._tool_node_id(arguments),
                     active_head_run_id=self._tool_read_head(chain_id, session_id, arguments),
                 )
@@ -251,7 +298,7 @@ class RegistrationMixin:
             return self.inspect_artifact_preview(
                 InspectArtifactPreviewRequest(
                     request_id=str(arguments.get("request_id") or "inspect-artifact-preview"),
-                    owner_run_id=str(arguments["owner_run_id"]),
+                    owner_run_id=self._tool_run_id(arguments),
                     op_node_id=self._tool_node_id(arguments),
                     active_head_run_id=self._tool_read_head(chain_id, session_id, arguments),
                 )
@@ -266,7 +313,7 @@ class RegistrationMixin:
             return self.inspect_data_schema(
                 InspectDataSchemaRequest(
                     request_id=str(arguments.get("request_id") or "inspect-data-schema"),
-                    owner_run_id=str(arguments["owner_run_id"]),
+                    owner_run_id=self._tool_run_id(arguments),
                     op_node_id=self._tool_node_id(arguments),
                     active_head_run_id=self._tool_read_head(chain_id, session_id, arguments),
                 )
@@ -278,7 +325,7 @@ class RegistrationMixin:
         ) -> dict[str, Any]:
             if context.session_id != session_id:
                 raise ValueError("tool session is outside the registered chain scope")
-            owner = arguments["owner_run_id"]
+            owner = self._tool_run_id(arguments)
             head = self._tool_read_head(chain_id, session_id, arguments)
             return self.inspect_completed_operations(
                 InspectCompletedOperationsRequest(
@@ -304,8 +351,8 @@ class RegistrationMixin:
                     request_id=str(
                         arguments.get("request_id") or "inspect-operation-artifact"
                     ),
-                    owner_run_id=str(arguments.get("owner_run_id") or ""),
-                    op_node_id=self._tool_node_id(arguments) if arguments.get("op_node_id") else "",
+                    owner_run_id=self._tool_run_id(arguments),
+                    op_node_id=self._tool_node_id(arguments) if self._tool_node_given(arguments) else "",
                     active_head_run_id=str(arguments.get("active_head_run_id") or ""),
                     operation_record_id=str(arguments.get("operation_record_id") or ""),
                     artifact_id=str(arguments["artifact_id"]),
@@ -327,7 +374,7 @@ class RegistrationMixin:
                         arguments.get("request_id")
                         or "inspect-notebook-workflow-results"
                     ),
-                    owner_run_id=str(arguments["owner_run_id"]),
+                    owner_run_id=self._tool_run_id(arguments),
                     op_node_id=self._tool_node_id(arguments),
                     active_head_run_id=self._tool_read_head(chain_id, session_id, arguments),
                 )
@@ -486,7 +533,8 @@ class RegistrationMixin:
             return {key: result[key] for key in ("artifact_id", "filename", "language", "fully_native", "coverage", "required_packages", "sha256", "bytes")} | {
                 "download_url": f"/runs/{run_id}/artifacts/{result['artifact_id']}"}
 
-        specs = chain_tool_specs(top_level_operation_ids=top_level_operation_ids)
+        specs = {tool_id: published_coordinates(spec)
+                 for tool_id, spec in chain_tool_specs(top_level_operation_ids=top_level_operation_ids).items()}
         return [with_inspected_address(definition) for definition in [
             self.show_dataset_rows_tool(session_id=session_id, scope_requirements=("project", "chain")),
             *skill_tool_definitions(self.project_root, session_id=session_id),
@@ -550,8 +598,11 @@ class RegistrationMixin:
                     f"DATASET_ROWS_UNAVAILABLE: unknown columns {unknown}; the dataset has {page['columns']}"
                 )
             columns = requested or page["columns"]
-            rows = [{column: row.get(column) for column in columns} for row in page["rows"]]
-            shown = len(rows)
+            numbered = list(zip(page["row_numbers"],
+                                [{column: row.get(column) for column in columns} for row in page["rows"]]))
+            shown = rows_that_fit([row for _, row in numbered], SHOW_ROWS_OUTPUT_BUDGET - SHOW_ROWS_ENVELOPE_ROOM)
+            kept = numbered[:shown]
+            rows_omitted = len(numbered) - shown
             first = offset + 1 if shown else offset
             return {
                 "run_id": run_id,
@@ -559,8 +610,13 @@ class RegistrationMixin:
                 "columns": columns,
                 "total_rows": page["total_rows"],
                 "offset": offset,
-                "row_numbers": page["row_numbers"],
-                "rows": rows,
+                "row_numbers": [number for number, _ in kept],
+                "rows": [row for _, row in kept],
+                **({"rows_omitted": rows_omitted,
+                    "rows_omitted_reason": "the rows asked for do not fit in one result",
+                    "read_omitted_rows_with": {"tool_id": "show_dataset_rows", "arguments": {
+                        "run_id": run_id, "node_id": node_id, "offset": offset + shown}}}
+                   if rows_omitted else {}),
                 # The only part of this result a remote provider receives under
                 # the default data-sharing policy (see workbench.egress).
                 "egress_summary": (
@@ -581,7 +637,7 @@ class RegistrationMixin:
                     "run_id": {"type": "string", "minLength": 1, "maxLength": 200},
                     "node_id": {"type": "string", "minLength": 1, "maxLength": 300},
                     "offset": {"type": "integer", "minimum": 0},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": SHOW_ROWS_MAX_LIMIT},
                     "columns": {
                         "type": "array",
                         "items": {"type": "string", "minLength": 1},
@@ -592,7 +648,7 @@ class RegistrationMixin:
             },
             side_effect="none",
             scope_requirements=scope_requirements,
-            max_output_budget=16384,
+            max_output_budget=SHOW_ROWS_OUTPUT_BUDGET,
             handler=show_dataset_rows,
             description=(
                 "User row table (receipt if private). "

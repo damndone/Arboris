@@ -160,7 +160,7 @@ def test_a_workflow_step_named_as_the_operation_is_read_as_that_step(tmp_path):
     registry = ToolRegistry()
     for definition in provider.tool_definitions(chain_id="chain-a", session_id="s", operation_registry=OperationRegistry()):
         registry.register(definition)
-    arguments = {"owner_run_id": "run-a", "op_node_id": "model:ols_1", "active_head_run_id": "run-a",
+    arguments = {"run_id": "run-a", "node_id": "model:ols_1", "active_head_run_id": "run-a",
                  "operation_id": "model.genesis"}
     original = copy.deepcopy(arguments)
 
