@@ -109,10 +109,10 @@ class OrchestrationTools:
         as it already does for reruns.
         """
 
-        inspect = getattr(self.context_provider, "inspect_node_context", None)
+        inspect_node = getattr(self.context_provider, "inspect_node_context", None)
         target = dict(arguments.get("target") or {})
         preconditions = dict(arguments.get("preconditions") or {})
-        if inspect is None or not target.get("run_id") or not target.get("node_ref"):
+        if inspect_node is None or not target.get("run_id") or not target.get("node_ref"):
             return arguments
         from .context_tools import InspectNodeContextRequest
 
@@ -146,7 +146,7 @@ class OrchestrationTools:
                     + json.dumps(read_arguments, ensure_ascii=False)
                     + "; then re-propose only after checking that source and fresh preconditions."
                 ) from exc
-        snapshot = inspect(
+        snapshot = inspect_node(
             InspectNodeContextRequest(
                 request_id=f"propose:{target['run_id']}",
                 owner_run_id=str(target["run_id"]),
@@ -187,8 +187,8 @@ class OrchestrationTools:
         if project_root is None:
             raise ValueError("analysis_loop_project_root_unavailable")
         provider = self.context_provider
-        inspect = getattr(provider, "inspect_node_context", None)
-        if inspect is None:
+        inspect_node = getattr(provider, "inspect_node_context", None)
+        if inspect_node is None:
             raise ValueError("analysis_loop_context_provider_unavailable")
 
         target = dict(arguments.get("target") or {})
@@ -216,7 +216,7 @@ class OrchestrationTools:
         if not active_head_run_id:
             raise ValueError("analysis_loop_active_head_required")
 
-        snapshot = inspect(
+        snapshot = inspect_node(
             InspectNodeContextRequest(
                 request_id=f"analysis-loop-proposal:{source_run_id}:{source_node_ref}",
                 owner_run_id=source_run_id,
@@ -346,8 +346,8 @@ class OrchestrationTools:
             )
         if self.context_provider is None or operation_id not in {*RERUN_OPERATIONS, "graph.fork"}:
             return arguments
-        inspect = getattr(self.context_provider, "inspect_node_context", None)
-        if inspect is None:
+        inspect_node = getattr(self.context_provider, "inspect_node_context", None)
+        if inspect_node is None:
             return arguments
         from .context_tools import InspectNodeContextRequest
 
@@ -364,7 +364,7 @@ class OrchestrationTools:
             except ChainHeadConflict as exc:
                 from .tools import ToolVisibleError
                 raise ToolVisibleError("ACTIVE_HEAD_MISMATCH: preconditions.active_head_run_id: " + str(exc)) from exc
-        snapshot = inspect(
+        snapshot = inspect_node(
             InspectNodeContextRequest(
                 request_id=f"propose:{target.get('run_id')}",
                 owner_run_id=str(target.get("run_id")),

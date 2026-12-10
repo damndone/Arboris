@@ -591,6 +591,33 @@ def tighten_cut_baseline(root: Path = ROOT, *, create: bool = False) -> int:
     return sum(baseline.values()) - sum(tightened.values())
 
 
+def _calls_of_rebound_imports(tree: ast.Module) -> Iterator[tuple[int, str]]:
+    """Calls of a module-level import inside a function that also binds that name, so the call reaches the local."""
+
+    imported = {alias.asname or alias.name.split(".")[0] for node in tree.body
+                if isinstance(node, (ast.Import, ast.ImportFrom)) for alias in node.names}
+    for function in ast.walk(tree):
+        if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        nodes = list(_scope_nodes(function))
+        arguments = function.args
+        bound = {node.id for node in nodes if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}
+        bound |= {argument.arg for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs,
+                                                 arguments.vararg, arguments.kwarg) if argument is not None}
+        bound -= {name for node in nodes if isinstance(node, (ast.Global, ast.Nonlocal)) for name in node.names}
+        for node in nodes:
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in imported & bound:
+                yield node.lineno, node.func.id
+
+
+def imported_names_are_not_rebound_where_called(root: Path) -> Iterator[Violation]:
+    for path in sorted((root / "backend/workbench").rglob("*.py")):
+        for line, name in _calls_of_rebound_imports(ast.parse(path.read_text(encoding="utf-8"))):
+            yield Violation("import-rebound-before-call", _relative(path, root), line,
+                            f"this function binds {name}, which the module imports, and calls {name}: the call "
+                            f"reaches the local value; rename the local (for example {name}_value)")
+
+
 _FROZEN_EVALUATION_FILES = {
     "scripts/agent_eval/tasks.py": "3fe9a27f0deee09b55dec0dfc5ac3cadcbdc93c65443a3451680d9942a12a1b1",
     "scripts/agent_eval/dgps.py": "2d9c3da2bd5dd25bbdb2003a4140009f1612922d5863806cc0fa31c0ee4937cb",
@@ -875,6 +902,10 @@ RULES: tuple[Rule, ...] = (
          "2026-12-10 interface audit: 121 cuts in Agent-visible output said nothing about what they left out; "
          "QRData 171 read a 60-column list as the whole table and said r_heel_pain did not exist",
          agent_cuts_state_what_they_leave_out),
+    Rule("import-rebound-before-call",
+         "2026-12-10 R4 merge: confirmed_fit_preview bound head to the conversation head run and then called "
+         "bounds.head, so every confirmed refit receipt raised TypeError",
+         imported_names_are_not_rebound_where_called),
     Rule("agent-evaluation-position",
          "2026-12-02: fixes after same-position replays must also apply to unseen scientific tasks",
          agent_code_ignores_evaluation_positions),
