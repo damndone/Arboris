@@ -208,11 +208,13 @@ def network_centrality(frame: pd.DataFrame, options: Mapping[str, Any]) -> dict[
                                           "closeness_unreachable_at_n"]}}
            if any(count < n - 1) else {}),
         "definitions": {
-            "closeness": "1 / sum of shortest-path lengths to the reachable other nodes (igraph closeness)",
+            "closeness": "1 / sum of shortest-path lengths to the reachable other nodes only; a node it cannot "
+                         "reach is left out, so on a network that is not connected this is not a sum over all other "
+                         "nodes (igraph closeness)",
             "closeness_normalized": "closeness x number of reachable other nodes (igraph normalized=TRUE)",
             "closeness_wasserman_faust": "normalized closeness x reachable share (networkx closeness_centrality)",
-            "closeness_unreachable_at_n": "1 / sum of distances with each unreachable node at distance n "
-                                          "(igraph before 0.10, R igraph before 1.3)",
+            "closeness_unreachable_at_n": "1 / sum of shortest-path lengths to all other nodes, a node it cannot "
+                                          "reach counted at distance n (igraph before 0.10, R igraph before 1.3)",
             "betweenness": "shortest paths through the node, unnormalized" + (", undirected" if not directed else ""),
             "betweenness_normalized": "betweenness / pairs of other nodes (networkx normalized=True)",
             **({"eigenvector": "leading adjacency eigenvector, largest entry 1 (igraph scale=TRUE)"} if not directed else {}),

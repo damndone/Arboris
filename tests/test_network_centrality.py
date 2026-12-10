@@ -174,3 +174,10 @@ def test_the_closeness_note_survives_the_shortest_string_a_result_view_keeps():
     """Panel qr55-ask-4684a355 (403): the results view cut the note before the field that sums over every node."""
     note = network_centrality(_matrix_frame(), _matrix_options())["closeness_note"]
     assert len(note) <= 240 and "closeness_unreachable_at_n" in note[:110]
+
+
+def test_only_the_all_nodes_convention_is_defined_as_a_sum_over_all_other_nodes():
+    """Exploratory round 638d5b25 (403): shown every convention, the Agent read "reachable other nodes" as "all"."""
+    definitions = network_centrality(_matrix_frame(), _matrix_options())["definitions"]
+    assert "to all other nodes" in definitions["closeness_unreachable_at_n"]
+    assert "not a sum over all other nodes" in definitions["closeness"]

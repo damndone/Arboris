@@ -87,3 +87,26 @@ def test_no_question_when_no_result_declares_conventions_or_the_answer_matches_n
                                                      "definitions": {"closeness": "x"}})}]
     assert convention_field_check.finding(QUESTION, "FINAL ANSWER: 0.033", plain) is None
     assert convention_field_check.finding(QUESTION, "FINAL ANSWER: 0.987", _network_result()) is None
+
+
+def test_an_answer_listed_under_the_earlier_period_of_two_is_asked_about():
+    """Exploratory round 638d5b25 (380): both periods shown, the final answer taken from the earlier one."""
+    reply = ("Before the increase:\n- Difference (NJ - PA): -0.013\n\nAfter the increase:\n- Difference: 0.048\n\n"
+             "The baseline difference is the standard measure.\n\n**FINAL ANSWER: -0.013**")
+    assert period_check.answer_period(reply) == "earlier"
+    found = period_check.finding(ASK, reply, [SCHEMA, _calls("fullbefore", "partbefore", "fullafter", "partafter")])
+    assert found["answer_period"] == "earlier"
+
+
+def test_an_answer_that_never_says_its_period_is_asked_to_say_it():
+    """Exploratory round 638d5b25 (381): both periods read, the earlier value answered, no period named."""
+    reply = "The difference in the proportion is -0.067.\n\nFINAL ANSWER: -0.067"
+    found = period_check.finding(ASK, reply, [SCHEMA, _calls("fullbefore", "partbefore", "fullafter", "partafter")])
+    assert found["answer_period"] == "unstated"
+    assert "does not say which period" in period_check.correction_message(found)
+
+
+def test_an_answer_placed_under_the_later_period_passes():
+    reply = "Before: NJ 0.30, PA 0.31.\nAfter the increase the difference is 0.048.\n\nFINAL ANSWER: 0.048"
+    assert period_check.answer_period(reply) == "later"
+    assert period_check.finding(ASK, reply, [SCHEMA, _calls("fullbefore", "fullafter")]) is None

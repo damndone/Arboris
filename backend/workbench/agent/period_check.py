@@ -1,8 +1,9 @@
 """An answer from the earlier period when the data measure it in two and the question names neither.
 
 When the data hold one measurement in two periods (columns that differ only by before/after or
-pre/post), the question's own ask names no period, and either every such column the Agent's tool
-calls read is the earlier one or the reply names only the earlier period, the draft is withdrawn once and the Agent is asked which period the
+pre/post), the question's own ask names no period, and the answer rests on the earlier period (every
+such column the tool calls read is the earlier one, or the period word nearest before the answer's
+number is an earlier one) or does not say which period it is for, the draft is withdrawn once and the Agent is asked which period the
 question means. A treated-versus-control comparison reads the outcome after treatment; the earlier
 values are its baseline. Panel qr55-ask-4684a355 and two exploratory rounds: 380 and 381 compared
 the pre-treatment columns in three of four runs, with a protocol rule saying otherwise.
@@ -26,6 +27,8 @@ _NAMES_PERIOD = re.compile(
     r"|之前|之后|前后|变化|基期|处理前|处理后", re.I)
 _EARLIER_IN_REPLY = re.compile(r"\b(?:before|pre-?treatment|pre-?period|baseline|prior\s+to)\b|之前|处理前", re.I)
 _LATER_IN_REPLY = re.compile(r"\b(?:after|post-?treatment|post-?period|follow-?up)\b|之后|处理后", re.I)
+_FINAL_LINE = re.compile(r"FINAL ANSWER:?\**\s*(.+)", re.I)
+_FINAL_NUMBER = re.compile(r"[-−]?\s*(\d+(?:\.\d+)?)")
 _SENTENCE_BREAK = re.compile(r"(?<=[.?!])\s+|(?<=[？。])|\n+")
 
 
@@ -83,21 +86,47 @@ def finding(question: str, reply: str, messages: Sequence[Mapping[str, Any]]) ->
 
     early = [sides for sides in pairs.values() if read(sides["early"])]
     only_earlier_read = bool(early) and not any(read(sides["late"]) for sides in pairs.values())
-    answer = reply.split("FINAL ANSWER")[0]
-    earlier_answered = bool(_EARLIER_IN_REPLY.search(answer)) and not _LATER_IN_REPLY.search(answer)
-    if not (only_earlier_read or earlier_answered):
+    period = answer_period(reply)
+    if not (only_earlier_read or period in {"earlier", "unstated"}):
         return None
     early = early or list(pairs.values())
     shown, omitted = head(sorted((sides["early"], sides["late"]) for sides in early), 4)
     return {"earlier_read": [pair[0] for pair in shown], "later_unread": [pair[1] for pair in shown],
+            "answer_period": "earlier" if only_earlier_read else period,
             **({"pairs_omitted": omitted} if omitted else {})}
+
+
+def answer_period(reply: str) -> str:
+    """Which period the reply puts its final answer in: the period word nearest before the answer's number.
+
+    "earlier" or "later" by that word; "unstated" when no period word precedes it. A number the body does not
+    repeat is placed at the end of the body.
+    """
+    final = _FINAL_LINE.findall(reply or "")
+    body = (reply or "").split("FINAL ANSWER")[0]
+    token = _FINAL_NUMBER.search(final[-1]) if final else None
+    places = [match.start() for match in re.finditer(r"(?<![\d.])" + re.escape(token.group(1)) + r"(?!\d)", body)
+              ] if token else []
+    if not places:
+        places = [len(body)]
+    found = set()
+    for place in places:
+        before = body[:place]
+        earlier = [match.end() for match in _EARLIER_IN_REPLY.finditer(before)]
+        later = [match.end() for match in _LATER_IN_REPLY.finditer(before)]
+        if earlier or later:
+            found.add("earlier" if max(earlier, default=-1) > max(later, default=-1) else "later")
+    if "later" in found:
+        return "later"
+    return "earlier" if found else "unstated"
 
 
 def correction_message(evidence: Mapping[str, Any]) -> str:
     early = ", ".join(evidence.get("earlier_read") or ())
     late = ", ".join(evidence.get("later_unread") or ())
     return ("[Workbench -- an automatic check, not from the user] This draft was not shown. The question's ask names "
-            f"no period, and this answer rests on the earlier columns ({early}) of measurements the data also hold "
-            f"for the later period ({late}). Decide which period the question means: a comparison of a treated with a "
+            f"no period, the data hold {early} for the earlier period and {late} for the later one, and this answer "
+            + ("rests on the earlier period." if evidence.get("answer_period") == "earlier" else
+               "does not say which period its answer is for.") + f" Decide which period the question means: a comparison of a treated with a "
             "control group reads the outcome after treatment, and the earlier values are its baseline; a change reads "
             "both. Compute the answer for that period, name the period in the answer, and say why it is the one asked.")
