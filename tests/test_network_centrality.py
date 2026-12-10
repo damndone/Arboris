@@ -154,3 +154,17 @@ def test_a_disconnected_network_names_each_nodes_unreachable_nodes_and_the_all_n
     assert "closeness_note" not in connected
     assert all("unreachable_nodes" not in row for row in connected["nodes"])
 
+
+
+def test_the_capability_assumptions_name_the_convention_of_every_closeness_field():
+    """An assumption saying unreachable nodes are left out of closeness contradicted closeness_unreachable_at_n."""
+    from workbench.agent.workflow_capability_registry import workflow_capability_registry
+
+    operation = workflow_capability_registry().require("network.centrality")
+    request = {"operation_id": "network.centrality", "input_mode": "frame",
+               "column_bindings": {"matrix_columns": [name.lower() for name in FAMILIES], "label_column": "FAMILY"},
+               "options": {"input_form": "adjacency_matrix", "nodes": ["GUADAGNI"]}}
+    payload = operation.execute_with_context(_matrix_frame(), request)[1].payload
+    [reach] = [text for text in payload["assumptions"] if "reach" in text]
+    fields = [name for name in payload["result"]["definitions"] if name.startswith("closeness")]
+    assert fields and all(name in reach for name in fields)

@@ -117,7 +117,8 @@ def execute_network_request(frame: pd.DataFrame, request: Mapping[str, Any], err
         "result": result,
         "assumptions": [
             "Ties are unweighted: an entry is 1 for a tie and 0 for none.",
-            "Shortest paths count ties; nodes that cannot be reached are left out of a node's closeness sum.",
+            "Shortest paths count ties; a node another cannot reach is left out of closeness, closeness_normalized and "
+            "closeness_wasserman_faust, and counted at distance n by closeness_unreachable_at_n.",
             "Undirected networks treat each tie as running both ways; betweenness counts each pair once.",
         ],
     }
