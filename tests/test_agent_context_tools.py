@@ -1116,8 +1116,8 @@ def test_workflow_step_contract_is_read_through_the_multi_step_contract(
                 "tool_id": "inspect_operation_contract",
                 "arguments": {
                     "request_id": "inspect-workflow-step-contract",
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
+                    "run_id": "run-a",
+                    "node_id": "model:ols_1",
                     "active_head_run_id": "run-a",
                     "operation_id": "model.joint_f_test",
                     "operation_version": "v1",

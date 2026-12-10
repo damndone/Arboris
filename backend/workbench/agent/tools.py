@@ -505,6 +505,33 @@ def _close_open_brackets(text: str) -> str | None:
     return stripped + "".join("}" if bracket == "{" else "]" for bracket in reversed(open_brackets))
 
 
+_JSON_WHITESPACE = " \t\r\n"
+
+
+def _swap_transposed_closers(text: str) -> str | None:
+    """Two closing brackets written in swapped order, when swapping them back is the only change that parses.
+
+    ``["a", "b"]]}`` written for ``["a", "b"]}]``: the scan stops at a closer that does not match the
+    bracket opened last, and the next character after it (JSON whitespace aside) is the closer that
+    bracket needed. The swap is kept only if the whole text then parses as JSON with one meaning
+    (see _strict_json); anything else has no repair and the refusal stands.
+    """
+    open_brackets, mismatch = _bracket_scan(text)
+    if mismatch is None or not open_brackets:
+        return None
+    expected = "}" if open_brackets[-1] == "{" else "]"
+    rest = text[mismatch + 1:]
+    partner = mismatch + 1 + len(rest) - len(rest.lstrip(_JSON_WHITESPACE))
+    if partner >= len(text) or text[partner] != expected:
+        return None
+    swapped = text[:mismatch] + expected + text[mismatch + 1:partner] + text[mismatch] + text[partner + 1:]
+    try:
+        _strict_json(swapped)
+    except (ValueError, RecursionError):
+        return None
+    return swapped
+
+
 def _json_text_problem(text: str) -> dict[str, Any]:
     """Where JSON text breaks, so a model can correct it instead of resending it blind."""
     open_brackets, mismatch = _bracket_scan(text)
@@ -729,7 +756,7 @@ def validation_details(schema: dict[str, Any], arguments: Any, *, workflow_reade
 
 ADDRESS_FIELDS = frozenset({"run_id", "node_ref", "active_head_run_id", "context_version", "context_fingerprint",
                             "owner_resolution", "target", "preconditions"})
-READER_ADDRESS_FIELDS = ADDRESS_FIELDS | frozenset({"op_node_id", "owner_run_id"})
+READER_ADDRESS_FIELDS = ADDRESS_FIELDS | frozenset({"op_node_id", "owner_run_id", "node_id"})
 RECEIPT_ID_FIELDS = frozenset({"operation_record_id", "artifact_id"})
 ADDRESS_READERS = ("inspect_node_context", "inspect_data_schema")
 
@@ -1082,6 +1109,7 @@ def _decode_encoded_fields(definition: "ToolDefinition", arguments: dict[str, An
         kinds = {item.get("type") for item in schemas if isinstance(item, dict)}
         if "string" in kinds or not kinds & {"object", "array"}:
             continue
+        swapped = None
         try:
             parsed = _strict_json(value)
         except (ValueError, RecursionError):
@@ -1092,12 +1120,19 @@ def _decode_encoded_fields(definition: "ToolDefinition", arguments: dict[str, An
             except (ValueError, RecursionError):
                 parsed = None
             if parsed is None:
+                swapped = _swap_transposed_closers(value)
+                parsed = _strict_json(swapped) if swapped is not None else None
+            if parsed is None:
                 continue
         if (isinstance(parsed, dict) and "object" in kinds) or (isinstance(parsed, list) and "array" in kinds):
             decoded[name] = parsed
-            repaired = "" if _bracket_scan(value.rstrip())[1] is None else (
-                " A closing bracket missing before a closer was added where it had its only possible place;"
-                " check the grouping in the result.")
+            if swapped is not None:
+                repaired = (" Two closing brackets were in swapped order; swapping them was the only change and the"
+                            " text then parsed. Check the grouping in the result.")
+            else:
+                repaired = "" if _bracket_scan(value.rstrip())[1] is None else (
+                    " A closing bracket missing before a closer was added where it had its only possible place;"
+                    " check the grouping in the result.")
             tool_note(f"{name} arrived as JSON text; read as the {type(parsed).__name__} it encodes.{repaired} "
                       "Send it as a JSON value, not a string.")
     return decoded

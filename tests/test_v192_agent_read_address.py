@@ -26,8 +26,8 @@ def test_no_chain_read_requires_the_head():
 @pytest.mark.parametrize("tool", ["inspect_data_schema", "inspect_node_context", "inspect_completed_operations"])
 def test_a_read_without_the_head_equals_the_read_with_it_and_carries_the_address(tmp_path, tool):
     registry, _ = setup_read(tmp_path)
-    implicit = discover(registry, {"owner_run_id": OWNER, "op_node_id": NODE}, tool=tool)
-    explicit = discover(registry, {"owner_run_id": OWNER, "op_node_id": NODE, "active_head_run_id": OWNER}, tool=tool)
+    implicit = discover(registry, {"run_id": OWNER, "node_id": NODE}, tool=tool)
+    explicit = discover(registry, {"run_id": OWNER, "node_id": NODE, "active_head_run_id": OWNER}, tool=tool)
     assert implicit.ok and explicit.ok
     assert {k: v for k, v in implicit.output.items() if k != "workbench_notes"} == explicit.output
     address = implicit.output.get("inspected_address")

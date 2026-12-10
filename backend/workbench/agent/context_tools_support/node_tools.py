@@ -55,6 +55,27 @@ from .summaries import (
 )
 
 
+_RUN_NAMING_KEYS = frozenset({"run_id", "child_run_id", "target_run_id"})
+
+
+def _runs_named_by(record: Any) -> set[str]:
+    """Run ids named under a run key in an operation record's target, execution or outputs.
+
+    Those are where it ran, the runs its execution opened (a fork's child run) and the runs it produced
+    (a multi-step run's model branches); the proposed changes are not read, so a run the Agent merely
+    named does not enter the scope.
+    """
+    if isinstance(record, Mapping):
+        named = {value for key, value in record.items()
+                 if key in _RUN_NAMING_KEYS and isinstance(value, str) and _PROJECT_RUN_ID_RE.fullmatch(value)}
+        for value in record.values():
+            named |= _runs_named_by(value)
+        return named
+    if isinstance(record, list):
+        return {run for item in record for run in _runs_named_by(item)}
+    return set()
+
+
 def only_node_of_kind(requested: str, valid_ids: list[str]) -> str:
     """Name the run's single node of the requested kind, such as a refit's renamed model node."""
     kind = requested.partition(":")[0]
@@ -75,9 +96,9 @@ class NodeToolsMixin:
         A key whose hash is not that node's hash in the owner run is passed on unchanged,
         so validation still refuses it and lists the run's node ids.
         """
-        raw = str(arguments["op_node_id"])
+        raw = str(arguments.get("node_id") or arguments.get("op_node_id") or "")
         node_hash, separator, node_id = raw.partition("::")
-        owner = str(arguments.get("owner_run_id") or "")
+        owner = self._tool_run_id(arguments)
         if not separator or not _PROJECT_RUN_ID_RE.fullmatch(owner):
             return raw
         try:
@@ -87,12 +108,24 @@ class NodeToolsMixin:
             pass
         return raw
 
-    def _tool_active_head(self, chain_id: str, requested: str, owner_run_id: Any = None) -> str:
+    @staticmethod
+    def _tool_run_id(arguments: Mapping[str, Any]) -> str:
+        """The run a read names: run_id, the published name, or owner_run_id from a caller of the handler itself."""
+        return str(arguments.get("run_id") or arguments.get("owner_run_id") or "")
+
+    @staticmethod
+    def _tool_node_given(arguments: Mapping[str, Any]) -> bool:
+        return bool(arguments.get("node_id") or arguments.get("op_node_id"))
+
+    def _tool_active_head(self, chain_id: str, requested: str, owner_run_id: Any = None, *,
+                          session_id: str | None = None) -> str:
         """Use the durable head when this tool belongs to a managed Chain.
 
         Legacy read-only sessions have no ChainStore record yet and retain the
-        existing selected-run behavior. Mutation canonicalization and HTTP
-        confirmation require a managed record before they can proceed.
+        existing selected-run behavior. Only read tools call this: a head that is not the
+        conversation's is replaced by the conversation's own when the run read is of this
+        conversation's lineage (see _in_read_scope). Mutation preconditions are checked elsewhere
+        and stay exact.
         """
 
         if Path(chain_id).name != chain_id:
@@ -113,16 +146,19 @@ class NodeToolsMixin:
             # refused reads and three nudges). The head is this conversation's own.
             from ..tools import ToolVisibleError, tool_note
             head = ChainStore(self.project_root / "workbench", create=False).resolve_active_head(chain_id)
-            if owner_run_id == requested and self._derives_from(requested, head):
-                # A read of that run, with the run also passed as the head: what the
-                # refusal below asks for. Read tools change nothing, so do it.
-                tool_note(f"active_head_run_id is this conversation's head {head}; read run {requested} "
-                          "as owner_run_id under it.")
+            owner = owner_run_id if isinstance(owner_run_id, str) else ""
+            if owner and self._in_read_scope(owner, head, chain_id=chain_id, session_id=session_id):
+                # A read of a run of this conversation, under a head that is not its own: what the
+                # refusal below would ask for. Read tools change nothing, so do it.
+                tool_note(f"active_head_run_id {requested} is not this conversation's head {head}; a read takes "
+                          f"the head from the conversation, so run {owner} was read under {head}. Reads may omit "
+                          "active_head_run_id.")
                 return head
             raise ToolVisibleError(
                 f"ACTIVE_HEAD_MISMATCH: active_head_run_id must be this conversation's current head {head}, "
-                f"not {requested}. To read a result in another run (for example a model's branch run), pass "
-                f"that run as owner_run_id and keep active_head_run_id {head}."
+                f"not {requested}, and run {owner or '(none given)'} is not one this conversation produced or "
+                f"derived from its head. To read a run of this conversation, pass it as run_id and omit "
+                "active_head_run_id."
             ) from exc
 
     def _tool_read_head(self, chain_id: str, session_id: str, arguments: Mapping[str, Any]) -> str:
@@ -131,9 +167,10 @@ class NodeToolsMixin:
         A read changes nothing, and the head of a managed chain is the conversation's own, so a read that
         omits it is checked exactly as if it had passed that head.
         """
-        owner = arguments.get("owner_run_id")
+        owner = self._tool_run_id(arguments)
         if "active_head_run_id" in arguments:
-            return self._tool_active_head(chain_id, str(arguments["active_head_run_id"]), owner)
+            return self._tool_active_head(chain_id, str(arguments["active_head_run_id"]), owner,
+                                          session_id=session_id)
         from ..session import JsonlSessionRepository
         from ..tools import tool_note
 
@@ -149,13 +186,36 @@ class NodeToolsMixin:
                 or chain.get("status") != "active" or not isinstance(head, str) or not head):
             raise ToolVisibleError("Supply active_head_run_id: this conversation has no managed chain head to use.")
         tool_note(f"Used this conversation's head {head} as active_head_run_id.")
-        return self._tool_active_head(chain_id, head, owner)
+        return self._tool_active_head(chain_id, head, owner, session_id=session_id)
 
-    def _derives_from(self, run_id: str, head: str, *, limit: int = 20) -> bool:
-        """Whether ``run_id`` is ``head`` or was derived from it (dataset_source chain)."""
+    def _in_read_scope(self, run_id: str, head: str, *, chain_id: str, session_id: str | None) -> bool:
+        """Whether ``run_id`` is of this conversation's lineage, decided by the records, not by the head.
+
+        In scope: the head, a run an operation of this chain (and session, when known) names as its
+        target, branch or produced run, and any run derived from one of those (dataset_source chain).
+        A multi-step run's model branches and a fork's child run open new runs while the head stays,
+        and reading them is reading this conversation's own results.
+        """
+        roots = {head}
+        if self._derives_from(run_id, roots):
+            return True
+        from ..operations import OperationRecordStore
+
+        try:
+            records = OperationRecordStore(self.project_root / "workbench", create=False).list_records()
+        except (OSError, ValueError, KeyError):
+            records = []
+        for record in records:
+            if record.chain_id == chain_id and (session_id is None or record.agent_session_id == session_id):
+                roots |= _runs_named_by([record.target, record.execution, record.outputs])
+        return self._derives_from(run_id, roots)
+
+    def _derives_from(self, run_id: str, head: str | set[str], *, limit: int = 20) -> bool:
+        """Whether ``run_id`` is ``head`` (or one of a set of runs) or was derived from it (dataset_source chain)."""
+        heads = {head} if isinstance(head, str) else set(head)
         current = run_id
         for _ in range(limit):
-            if current == head:
+            if current in heads:
                 return True
             try:
                 manifest = read_context_run_manifest(self.project_root / "runs" / current)

@@ -142,11 +142,27 @@ def test_ambiguous_or_incomplete_requests_never_get_an_envelope_correction(fault
 
 
 
-def test_a_step_closed_with_the_wrong_bracket_is_named_with_the_bracket_to_write():
-    """QRData 352 (08cfac50 round): `"depends_on": ["x"]]}` three times; the step object was never closed."""
+def test_a_step_closed_with_swapped_brackets_is_read_with_the_two_swapped_back():
+    """QRData 352 (08cfac50 round): `"depends_on": ["x"]]}` three times, for `["x"]}]}`.
+
+    The swap is the only change and the text then parses, so it is read (approved 2026-12-10).
+    """
     registry, _, calls = _registry()
     arguments = _request()
     arguments["changes"] = '{"steps": [{"step_id": "fit", "operation_id": "model.genesis", "spec": {}, "depends_on": ["prep"]]}}'
+
+    result = _execute(registry, arguments)
+
+    assert result.ok and len(calls) == 1
+    assert calls[0]["changes"] == {"steps": [{"step_id": "fit", "operation_id": "model.genesis", "spec": {},
+                                              "depends_on": ["prep"]}]}
+
+
+def test_a_step_closed_with_the_wrong_bracket_is_named_with_the_bracket_to_write():
+    """QRData 352 (08cfac50 round): a wrong closer that no swap makes parse stays refused, naming the closer."""
+    registry, _, calls = _registry()
+    arguments = _request()
+    arguments["changes"] = '{"steps": [{"step_id": "fit", "operation_id": "model.genesis", "spec": {}, "depends_on": ["prep"]]]}'
 
     refused = _execute(registry, arguments)
 
