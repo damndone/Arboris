@@ -304,10 +304,10 @@ class RegistrationMixin:
                     request_id=str(
                         arguments.get("request_id") or "inspect-operation-artifact"
                     ),
-                    owner_run_id=str(arguments["owner_run_id"]),
-                    op_node_id=self._tool_node_id(arguments),
-                    active_head_run_id=self._tool_read_head(chain_id, session_id, arguments),
-                    operation_record_id=str(arguments["operation_record_id"]),
+                    owner_run_id=str(arguments.get("owner_run_id") or ""),
+                    op_node_id=self._tool_node_id(arguments) if arguments.get("op_node_id") else "",
+                    active_head_run_id=str(arguments.get("active_head_run_id") or ""),
+                    operation_record_id=str(arguments.get("operation_record_id") or ""),
                     artifact_id=str(arguments["artifact_id"]),
                     select=arguments.get("select") if isinstance(arguments.get("select"), dict) else None,
                 ),

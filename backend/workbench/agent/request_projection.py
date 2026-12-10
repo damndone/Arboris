@@ -31,7 +31,7 @@ def _catalog():
     from .protocol import CHAIN_AGENT_PROTOCOL, step_vocabulary_lines
     from .workflow_contracts import workflow_step_vocabulary
 
-    expected = "80573cd9d191a41ffadac8df6d16cd2f1ff13fada8e19e7a4fd2b3269118b431"
+    expected = "0e269aca53698c14fa2d0558435680b00930167e8036e0adec91635cb5365c39"
     if hashlib.sha256(CHAIN_AGENT_PROTOCOL.encode()).hexdigest() != expected:
         return None, None
     detailed = CHAIN_AGENT_PROTOCOL.replace("{step_vocabulary}", step_vocabulary_lines())
@@ -623,7 +623,6 @@ def _bounded_workflow_summaries(steps):
     for step in steps or ():
         if not isinstance(step, dict) or step.get("operation_id") != "statistical.explore":
             continue
-        scope = step.get("read_with")
         artifacts = step.get("artifacts")
         if not isinstance(artifacts, list):
             continue
@@ -634,11 +633,13 @@ def _bounded_workflow_summaries(steps):
             if not isinstance(result, dict) or result.get("operation") != "summarize" or "group_by" not in result:
                 continue
             ref = item.get("evidence_ref")
-            keys = ("active_head_run_id", "owner_run_id", "op_node_id", "operation_record_id")
+            scope = step.get("read_with")
+            record_id = step.get("operation_record_id") or (scope.get("operation_record_id")
+                                                            if isinstance(scope, dict) else None)
             if (step.get("status") != "completed" or not isinstance(step.get("step_id"), str)
-                    or result.get("schema_version") != "statistical-exploration.v1" or not isinstance(scope, dict)
-                    or not all(isinstance(scope.get(k), str) and scope[k] for k in keys)
-                    or not isinstance(ref, dict) or ref.get("operation_record_id") != scope["operation_record_id"]
+                    or result.get("schema_version") != "statistical-exploration.v1"
+                    or not isinstance(record_id, str) or not record_id
+                    or not isinstance(ref, dict) or ref.get("operation_record_id") != record_id
                     or not isinstance(item.get("artifact_id"), str) or not item["artifact_id"]
                     or ref.get("artifact_id") != item["artifact_id"] or ref.get("artifact_type") != item["artifact_type"]
                     or not isinstance(ref.get("sha256"), str) or not re.fullmatch("[a-f0-9]{64}", ref["sha256"])):
@@ -646,7 +647,7 @@ def _bounded_workflow_summaries(steps):
             cells = _summary_cells(result)
             if not cells or len(summaries) >= 4:
                 return None
-            summaries.append({"step_id": step["step_id"], "read_with": _selected(scope, keys),
+            summaries.append({"step_id": step["step_id"],
                               "evidence_ref": _selected(ref, ("operation_record_id", "artifact_id", "sha256")),
                               **cells})
     return summaries if summaries and len(_json(summaries).encode()) <= 3072 else None

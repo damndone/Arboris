@@ -167,19 +167,17 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
             version="v1",
             input_schema={
                 "type": "object",
-                "required": [
-                    "owner_run_id",
-                    "op_node_id",
-                    "operation_record_id",
-                    "artifact_id",
-                ],
+                "required": ["artifact_id"],
                 "properties": {
                     "request_id": {"type": "string"},
-                    "owner_run_id": {"type": "string"},
-                    "op_node_id": {"type": "string"},
+                    "owner_run_id": {"type": "string", "description": "Optional: taken from the operation record."},
+                    "op_node_id": {"type": "string", "description": "Optional: taken from the operation record."},
                     "active_head_run_id": {"type": "string"},
-                    "operation_record_id": {"type": "string"},
-                    "artifact_id": {"type": "string"},
+                    "operation_record_id": {
+                        "type": "string",
+                        "description": "Needed only when more than one operation of this conversation declares "
+                                       "artifact_id."},
+                    "artifact_id": {"type": "string", "minLength": 1},
                     "select": {
                         "type": "object",
                         "description": "Read only the list items whose field equals one of values, such as "

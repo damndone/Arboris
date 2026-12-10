@@ -127,16 +127,16 @@ def test_receipt_does_not_offer_an_unbound_child_as_available(tmp_path):
     assert entry["artifacts_without_result_view"] == [f"run-child:{artifact_id}"]
 
 
-def test_outcome_names_model_reader_and_keeps_operation_read_scope(tmp_path):
+def test_outcome_names_model_reader_and_reads_artifacts_by_id(tmp_path):
     root, record, _artifact_id = _completed_branch(tmp_path)
     results = _load_provider_type()(root).executed_workflow_results(record)
     text = outcome_text({"operation_id": record.operation_id, "status": "completed", "results": results})
     assert 'model branches ["run-child"]' in text
     assert "call it only for runs_not_shown or terms_not_shown" in text
     assert '"runs_not_shown": ["run-child"]' in text
-    assert "Do not remove run prefixes" in text
+    assert "call inspect_operation_artifact with its artifact_id alone" in text
     assert "unavailable artifacts are not numerical evidence" in text
-    assert '"owner_run_id": "run-a"' in text
+    assert '"owner_run_id"' not in text
 
 
 def test_model_artifact_keeps_public_projection_closed_and_names_existing_reader(tmp_path):

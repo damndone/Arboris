@@ -117,10 +117,11 @@ def test_failed_parent_stays_closed_and_names_its_status(tmp_path):
 
 
 @pytest.mark.parametrize("target", [
-    {"run_id": "other-owned-run", "node_ref": "model:ols_1"},
-    {"run_id": RUN, "node_ref": "stage:cleaned"},
+    {"run_id": RECORDED[0][1], "node_ref": "model:ols_1"},
 ])
-def test_completed_owned_parent_keeps_its_existing_exact_scope_correction(tmp_path, target):
+def test_a_completed_owned_parent_is_read_where_it_ran_whatever_coordinates_the_call_gives(tmp_path, target):
+    """The record says where it ran; the Agent no longer copies coordinates back (2,119 live runs: about 250
+    OPERATION_RESULT_NOT_IN_SCOPE refusals were reads of this conversation's own completed operations)."""
     root, path, request = _recorded_read(tmp_path, RECORDED[0], change={
         "status": "completed", "target": target,
         "outputs": {"status": "completed", "target_run_id": RECORDED[0][1]},
@@ -129,8 +130,6 @@ def test_completed_owned_parent_keeps_its_existing_exact_scope_correction(tmp_pa
     with pytest.raises(ToolVisibleError) as caught:
         _load_provider_type()(root).inspect_operation_artifact(request, chain_id=CHAIN, session_id=SESSION)
     message = str(caught.value)
-    assert message.startswith(GENERIC)
-    assert (f"call again with owner_run_id {target['run_id']}, op_node_id {target['node_ref']} "
-            f"and operation_record_id {request.operation_record_id}.") in message
-    assert "NOT_COMPLETED" not in message and "last persisted status" not in message
+    assert message.startswith("OPERATION_ARTIFACT_NOT_DECLARED: this operation declares no artifacts")
+    assert "NOT_IN_SCOPE" not in message and "call again" not in message
     assert path.read_bytes() == before

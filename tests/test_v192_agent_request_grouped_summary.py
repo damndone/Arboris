@@ -40,7 +40,7 @@ def test_registered_summary_on_wire(tmp_path, monkeypatch):
     assert summary["filters"] == [{"column": "period", "operator": "eq", "value": "autumn"}]
     assert summary["group_by"] == "district"
     assert summary["groups"][0] == {"value": "district-0", "sales": {"obs": 7, "mean": 1234.56789}}
-    assert summary["evidence_ref"]["operation_record_id"] == summary["read_with"]["operation_record_id"] == "op"
+    assert summary["evidence_ref"]["operation_record_id"] == "op" and "read_with" not in summary
     assert "spare-artifact" not in text and "3456789" not in text
 
 

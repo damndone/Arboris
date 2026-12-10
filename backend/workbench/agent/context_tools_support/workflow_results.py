@@ -280,44 +280,37 @@ class WorkflowResultsMixin:
     ) -> dict[str, Any]:
         """Return one declared operation artifact through a public result view.
 
-        The caller supplies durable ids, never a path.  The ids are accepted
-        only after checking the current node/Chain scope and the operation's
-        own emitted artifact list.
+        The caller supplies durable ids, never a path. The permission is the record's: only a completed parent
+        operation this Chain and session own is read. Where it ran is the record's own target, so the caller
+        does not have to repeat it; a record id alone, or an artifact id that one owned record declares, names it.
+        Coordinates the caller gives that differ from the record's are noted and the record's are used.
         """
 
+        record = self._owned_record_for(request, chain_id=chain_id, session_id=session_id)
+        owner_run_id = str(record.target.get("run_id") or "")
+        op_node_id = str(record.target.get("node_ref") or "")
+        recorded = {"owner_run_id": owner_run_id, "op_node_id": op_node_id}
+        given = {"owner_run_id": request.owner_run_id, "op_node_id": request.op_node_id}
+        differing = {key: value for key, value in given.items() if value and value != recorded[key]}
+        if differing:
+            from ..tools import tool_note
+            tool_note(f"operation {record.record_id} ran on node {op_node_id} of run {owner_run_id}; read it there "
+                      f"(given {json.dumps(differing, ensure_ascii=False)}).")
+        if request.active_head_run_id:
+            head = self._tool_read_head(chain_id, session_id, {"owner_run_id": owner_run_id,
+                                                               "active_head_run_id": request.active_head_run_id})
+        else:
+            try:
+                head = self._tool_read_head(chain_id, session_id, {"owner_run_id": owner_run_id})
+            except ToolVisibleError:
+                head = owner_run_id
         canonical, node, _manifest = self._read_node_snapshot(
             request_id=request.request_id,
-            owner_run_id=request.owner_run_id,
-            op_node_id=request.op_node_id,
-            active_head_run_id=request.active_head_run_id,
+            owner_run_id=owner_run_id,
+            op_node_id=op_node_id,
+            active_head_run_id=head,
         )
-        records = self._completed_operation_records(
-            owner_run_id=request.owner_run_id,
-            op_node_id=request.op_node_id,
-            chain_id=chain_id,
-            session_id=session_id,
-        )
-        record = next(
-            (
-                candidate
-                for candidate in records
-                if request.operation_record_id in _record_ids(candidate)
-            ),
-            None,
-        )
-        if record is None:
-            hint = self._scope_hint(
-                request.operation_record_id, chain_id=chain_id, session_id=session_id,
-                owner_run_id=request.owner_run_id, op_node_id=request.op_node_id,
-            )
-            if hint:
-                code, message = hint
-                raise ToolVisibleError(code + ": " + message)
-            raise ToolVisibleError(
-                "OPERATION_RESULT_NOT_IN_SCOPE: the completed operation is not "
-                "available in this Chain and node scope."
-                + reader_for_requested_id(request.operation_record_id, request.artifact_id)
-            )
+        request = dataclasses.replace(request, owner_run_id=owner_run_id, op_node_id=op_node_id)
         declared_artifacts = _operation_artifact_ids(record)
         allowed_artifacts = set(declared_artifacts)
         artifact_id = request.artifact_id
@@ -648,9 +641,58 @@ class WorkflowResultsMixin:
             )
         return evidence, unavailable + max(len(artifact_ids) - 16, 0)
 
+    def _owned_record_for(self, request: InspectOperationArtifactRequest, *, chain_id: str,
+                          session_id: str) -> OperationRecord:
+        """The completed parent record this Chain and session own that the request names.
+
+        By operation_record_id when given. Any other id is refused exactly as an id that names nothing, so a
+        refusal never tells whether another conversation has such a record. Without one, by artifact_id, when
+        exactly one owned record declares it (exactly, or as the suffix after its run prefix).
+        """
+
+        store = OperationRecordStore(self.project_root / "workbench", create=False)
+        owned = sorted(
+            (record for record in store.list_records()
+             if record.status == "completed" and record.chain_id == chain_id
+             and record.agent_session_id == session_id and record.workflow_step_id is None),
+            key=lambda record: (record.updated_at, record.record_id), reverse=True)
+        if request.operation_record_id:
+            named = next((record for record in owned if request.operation_record_id in _record_ids(record)), None)
+            if named is not None:
+                return named
+            hint = self._scope_hint(
+                request.operation_record_id, chain_id=chain_id, session_id=session_id,
+                owner_run_id=request.owner_run_id, op_node_id=request.op_node_id,
+            )
+            if hint:
+                raise ToolVisibleError(hint[0] + ": " + hint[1])
+            raise ToolVisibleError(
+                "OPERATION_RESULT_NOT_IN_SCOPE: the completed operation is not "
+                "available in this Chain and node scope."
+                + reader_for_requested_id(request.operation_record_id, request.artifact_id)
+                + " To read an artifact of this conversation by its id alone, omit operation_record_id."
+            )
+        declaring = [record for record in owned
+                     if any(item == request.artifact_id or str(item).endswith(":" + request.artifact_id)
+                            for item in _operation_artifact_ids(record))]
+        if len(declaring) == 1:
+            return declaring[0]
+        if len(declaring) > 1:
+            raise ToolVisibleError(
+                f"ARTIFACT_ID_AMBIGUOUS: {len(declaring)} operations of this conversation declare artifact "
+                f"{request.artifact_id}; give operation_record_id, one of "
+                + json.dumps([record.record_id for record in declaring[:8]])
+                + (f" and {len(declaring) - 8} more (inspect_completed_operations lists them all)."
+                   if len(declaring) > 8 else "."))
+        raise ToolVisibleError(
+            f"OPERATION_RESULT_NOT_IN_SCOPE: no completed operation of this conversation declares artifact "
+            f"{request.artifact_id}. Use an artifact_id a result of this conversation lists; "
+            "inspect_completed_operations lists them."
+        )
+
     def _scope_hint(self, record_id: str, *, chain_id: str, session_id: str,
                     owner_run_id: str, op_node_id: str) -> tuple[str, str] | None:
-        """Preserve owned completed-record locations; status needs the exact node scope.
+        """The status of an owned record that is not completed; status needs the exact node scope.
 
         A persisted running state is not evidence that a process is still alive,
         nor does a completed child run authorize reading without its parent receipt.
@@ -661,12 +703,6 @@ class WorkflowResultsMixin:
             if (record.chain_id == chain_id and record.agent_session_id == session_id
                     and record.workflow_step_id is None
                     and record_id in _record_ids(record)):
-                if record.status == "completed":
-                    return ("OPERATION_RESULT_NOT_IN_SCOPE",
-                            "the completed operation is not available in this Chain and node scope."
-                            f" It ran on node {record.target.get('node_ref')} of run {record.target.get('run_id')}: "
-                            f"call again with owner_run_id {record.target.get('run_id')}, op_node_id "
-                            f"{record.target.get('node_ref')} and operation_record_id {record.record_id}.")
                 if record.status in {"failed", "cancelled", "rejected", "stale", "aborted"}:
                     cause = str((record.error or {}).get("message") or "no cause was recorded")[:600]
                     return ("OPERATION_RESULT_NOT_COMPLETED",

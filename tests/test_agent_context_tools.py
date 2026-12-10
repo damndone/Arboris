@@ -2986,7 +2986,7 @@ def test_operation_artifact_accepts_the_workflow_id_of_its_own_record(tmp_path: 
     assert result.output["artifact_evidence"]["evidence_ref"]["operation_record_id"] == record_id
 
 
-def test_operation_artifact_out_of_scope_names_where_its_own_record_ran(tmp_path: Path) -> None:
+def test_operation_artifact_of_this_conversation_is_read_where_it_ran(tmp_path: Path) -> None:
     project_root = tmp_path / "project"
     _write_project_run(project_root)
     _write_project_run(project_root, run_id="run-b")
@@ -3000,9 +3000,9 @@ def test_operation_artifact_out_of_scope_names_where_its_own_record_ran(tmp_path
     foreign = _inspect_artifact(orchestrator, owner_run_id="run-b", op_node_id="model:ols_1",
                                 active_head_run_id="run-b", operation_record_id=foreign_id, artifact_id=artifact_id)
 
-    message = own.error_details[0]["message"]
-    assert own.ok is False and "OPERATION_RESULT_NOT_IN_SCOPE" in message
-    assert "owner_run_id run-a, op_node_id model:ols_1" in message
+    assert own.ok is True
+    assert own.output["artifact_evidence"]["evidence_ref"]["operation_record_id"] == record_id
+    assert own.output["owner_run_id"] == "run-a"
     # Another conversation's record stays unnamed.
     assert foreign.ok is False and "run-a" not in foreign.error_details[0]["message"]
 
@@ -3052,3 +3052,41 @@ def test_project_conversations_read_nodes_named_by_forest_key(tmp_path: Path) ->
     assert read("hash-a::model:ols_1").ok is True
     stale = read("hash-b::model:ols_1")
     assert stale.ok is False and "Valid node IDs for run run-a: model:ols_1" in repr(stale)
+
+
+def test_operation_artifact_is_read_by_its_id_alone(tmp_path: Path) -> None:
+    """2,119 live runs: reads needed four ids and the right run among several; about 1,090 refusals were
+    addressing. An artifact one completed operation of this conversation declares names its result."""
+    project_root = tmp_path / "project"
+    _write_project_run(project_root)
+    _write_completed_workflow_result(project_root, proposal_id="proposal-foreign", session_id="other-session",
+                                     chain_id="chain-b", artifact_id="foreign_only")
+    record_id, artifact_id = _write_completed_workflow_result(project_root)
+    orchestrator = _make_orchestrator(tmp_path, context_provider=_load_provider_type()(project_root))
+
+    alone = _inspect_artifact(orchestrator, artifact_id=artifact_id)
+    foreign = _inspect_artifact(orchestrator, artifact_id="foreign_only")
+
+    assert alone.ok is True
+    assert alone.output["artifact_evidence"]["evidence_ref"]["operation_record_id"] == record_id
+    assert alone.output["artifact_evidence"]["result"] is not None
+    assert foreign.ok is False
+    assert foreign.error_details[0]["message"].startswith(
+        "OPERATION_RESULT_NOT_IN_SCOPE: no completed operation of this conversation declares artifact foreign_only")
+
+
+def test_an_artifact_id_two_operations_declare_asks_for_the_record(tmp_path: Path) -> None:
+    project_root = tmp_path / "project"
+    _write_project_run(project_root)
+    first, artifact_id = _write_completed_workflow_result(project_root)
+    second, _ = _write_completed_workflow_result(project_root, proposal_id="proposal-again")
+    orchestrator = _make_orchestrator(tmp_path, context_provider=_load_provider_type()(project_root))
+
+    result = _inspect_artifact(orchestrator, artifact_id=artifact_id)
+    named = _inspect_artifact(orchestrator, artifact_id=artifact_id, operation_record_id=second)
+
+    message = result.error_details[0]["message"]
+    assert result.ok is False and message.startswith("ARTIFACT_ID_AMBIGUOUS: 2 operations")
+    assert first in message and second in message
+    assert named.ok is True
+    assert named.output["artifact_evidence"]["evidence_ref"]["operation_record_id"] == second

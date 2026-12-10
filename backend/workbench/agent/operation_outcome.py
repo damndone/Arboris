@@ -226,8 +226,8 @@ def outcome_text(facts: Mapping[str, Any]) -> str:
                          + (f" ({len(model_runs) - 16} further runs omitted; inspect completed operations)" if len(model_runs) > 16 else "")
                          + ". Each step's model_estimates are what inspect_project_model_coefficients returns for those runs; "
                          "call it only for runs_not_shown or terms_not_shown.")
-        lines.append("For inspect_operation_artifact, use the read_with scope and exact artifact_id. "
-                     "Do not remove run prefixes or replace the operation's owner_run_id with a model branch run. "
+        lines.append("To read an artifact below again, call inspect_operation_artifact with its artifact_id alone; "
+                     "add operation_record_id only if the tool says the id is ambiguous. "
                      "Entries for unavailable artifacts are not numerical evidence, nor are artifacts_without_result_view; "
                      "use their stated reader where supplied.")
         lines.append(results_text(results))
@@ -255,9 +255,10 @@ RESULTS_CHARS = 9_000
 def results_text(results: list[Mapping[str, Any]], *, budget: int = RESULTS_CHARS) -> str:
     """The executed steps' results for the model: one shared read_with, whole steps within ``budget``."""
 
-    scopes = [result.get("read_with") for result in results]
-    shared = scopes[0] if scopes and all(scope == scopes[0] for scope in scopes) else None
-    steps = [{key: value for key, value in result.items() if key != "read_with"} if shared is not None else dict(result)
+    steps = [{**{key: value for key, value in result.items() if key != "read_with"},
+              **({"operation_record_id": result["read_with"]["operation_record_id"]}
+                 if isinstance(result.get("read_with"), Mapping) and result["read_with"].get("operation_record_id")
+                 else {})}
              for result in results]
     shown: list[dict[str, Any]] = []
     used = 0
@@ -274,8 +275,7 @@ def results_text(results: list[Mapping[str, Any]], *, budget: int = RESULTS_CHAR
 
         body = json.dumps(_project_value(shown, budget), ensure_ascii=False)
     text = ("Results (the same public view inspect_operation_artifact serves; answer from these, no need to "
-            "read them again)" + (f", all read_with {json.dumps(shared, ensure_ascii=False)}" if shared is not None else "")
-            + ": " + body)
+            "read them again): " + body)
     later = steps[len(shown):]
     if later:
         stubs = [{"step_id": step.get("step_id"), "operation_id": step.get("operation_id"), "status": step.get("status"),
@@ -325,8 +325,7 @@ def _shorten_lists(value: Any) -> Any:
     return value
 
 
-def result_view(payload: Mapping[str, Any], *, budget: int = RESULT_VIEW_CHARS,
-                read_with: Mapping[str, Any] | None = None) -> str:
+def result_view(payload: Mapping[str, Any], *, budget: int = RESULT_VIEW_CHARS) -> str:
     """The model-visible text of an executed operation's result.
 
     Estimates, standard errors, tests and fit statistics are scalars or short
@@ -342,11 +341,9 @@ def result_view(payload: Mapping[str, Any], *, budget: int = RESULT_VIEW_CHARS,
     text = json.dumps(view, ensure_ascii=False, sort_keys=True)
     if len(text) <= budget and view == payload:
         return text
-    where = (" with " + ", ".join(f"{key} {value}" for key, value in read_with.items() if value)
-             + " and the artifact_id") if read_with else " (operation_record_id and artifact_id below)"
     note = ("Workbench: this result was shortened for the conversation (long lists show their first and last "
             "items and their length). The full result is on record: read an artifact with "
-            f"inspect_operation_artifact{where}.\n")
+            "inspect_operation_artifact and its artifact_id.\n")
     if len(text) > budget - len(note):
         text = json.dumps(_project_value(view, budget - len(note)), ensure_ascii=False, sort_keys=True)
     return note + text
