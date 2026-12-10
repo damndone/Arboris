@@ -99,3 +99,12 @@ def test_an_existing_row_number_column_is_not_overwritten():
     from workbench.agent.p7_pack_adapters.models import _with_identifier
     source, name = _with_identifier(pd.DataFrame({'row_number': [9, 8]}), {})
     assert name == '_row_number' and source['row_number'].tolist() == [9, 8] and source[name].tolist() == [0, 1]
+
+
+def test_a_cut_list_of_readable_columns_says_so_and_shows_the_closest_names_first():
+    columns = [f'l_t{index}_radiculopathy' for index in range(1, 80)] + ['r_heel_pain']
+    with pytest.raises(OperationValidationError) as refused:
+        validate_workflow_steps([model_step('fit', ['l_heel_pain'], spec={})], available_columns=columns + ['y'])
+    readable = str(refused.value).split('Columns it can read: ')[1]
+    assert readable.startswith('r_heel_pain, ')
+    assert '21 more not shown (inspect_data_schema lists every column).' in readable

@@ -1,6 +1,7 @@
 """Validate workflow source bindings, visible columns, and dependency order."""
 from __future__ import annotations
 
+import difflib
 import json
 from collections.abc import Mapping
 from typing import Any
@@ -476,8 +477,7 @@ def validate_workflow_steps(
                     f"workflow step {step['step_id']} references missing column(s): "
                     + ", ".join(missing)
                     + ". Columns it can read: "
-                    + ", ".join(sorted(input_visible)[:60])
-                    + "."
+                    + _readable_columns(missing, input_visible)
                     + _case_hint(missing, input_visible)
                     + hint
                 )
@@ -512,6 +512,26 @@ def validate_workflow_steps(
                 )
             output_columns[step["step_id"]] = result_visible
     return ordered
+
+
+READABLE_COLUMNS_SHOWN = 60
+
+
+def _readable_columns(missing: list[str], visible: set[str]) -> str:
+    """Every readable column, or when there are more than READABLE_COLUMNS_SHOWN, the ones closest to the missing names.
+
+    A cut list must say so: an Agent read a silently cut list as the whole table and reported that a column it
+    needed did not exist (QRData 171, r_heel_pain, 80 columns).
+    """
+    if len(visible) <= READABLE_COLUMNS_SHOWN:
+        return ", ".join(sorted(visible)) + "."
+
+    def closeness(column: str) -> float:
+        return max(difflib.SequenceMatcher(None, column.lower(), name.lower()).ratio() for name in missing)
+
+    shown = sorted(sorted(visible), key=closeness, reverse=True)[:READABLE_COLUMNS_SHOWN]
+    return (", ".join(shown) + f"; {len(visible) - len(shown)} more not shown (inspect_data_schema lists "
+            "every column).")
 
 
 def _case_hint(missing: list[str], visible: set[str]) -> str:

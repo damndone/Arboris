@@ -135,6 +135,10 @@ class DatasetsMixin:
                     "columns_omitted": columns_omitted,
                     "columns_without_missing": public_no_missing,
                 }
+                if columns_omitted:
+                    entry["columns_not_listed"] = (
+                        f"{columns_omitted} of {len(columns)} columns are not listed here; "
+                        "inspect_data_schema lists every column")
                 declared_metadata = _bounded_declared_metadata(_run_declared_labels(run_root))
                 if declared_metadata is not None:
                     entry["declared_metadata"] = declared_metadata
