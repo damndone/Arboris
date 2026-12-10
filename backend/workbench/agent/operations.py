@@ -259,9 +259,6 @@ def _normalize_steps(arguments: dict[str, Any]) -> dict[str, Any]:
         except OperationValidationError:
             pass
         if step.get("operation_id") == "statistical.explore":
-            if "columns" in spec and "selected_columns" not in spec:
-                spec["selected_columns"] = spec.pop("columns")
-                tool_note(f"step {label}: statistical.explore names its columns selected_columns; used columns as that.")
             filters = spec.get("filters")
             if isinstance(filters, list) and any(isinstance(item, dict) and "op" in item and "operator" not in item for item in filters):
                 spec["filters"] = [{**{key: value for key, value in item.items() if key != "op"}, "operator": item["op"]}
