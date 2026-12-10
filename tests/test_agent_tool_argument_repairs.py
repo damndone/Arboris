@@ -164,3 +164,46 @@ def test_no_tool_declares_two_names_of_one_coordinate():
                if len(names := [name for name in group
                                 if name in ((spec.get("input_schema") or {}).get("properties") or {})]) > 1}
     assert doubled == {}
+
+
+def _placed(operation_id, spec):
+    from workbench.agent.operations import _placed_by_contract
+
+    notes: list[str] = []
+    token = tools_module._TOOL_NOTES.set(notes)
+    try:
+        return _placed_by_contract(operation_id, spec, "step"), notes
+    finally:
+        tools_module._TOOL_NOTES.reset(token)
+
+
+def test_a_step_written_flat_is_read_as_its_contract_nests_it():
+    """Audit R3: survival.kaplan_meier sent duration, event, group and confidence_level at the top of spec."""
+    spec, notes = _placed("survival.kaplan_meier", {"duration_column": "t", "event": "d", "group": "arm",
+                                                    "confidence_level": 0.9})
+    assert spec == {"column_bindings": {"duration": "t", "event": "d", "group": "arm"},
+                    "options": {"confidence_level": 0.9}, "input_mode": "frame"}
+    assert len(notes) == 5
+
+
+def test_fields_with_one_possible_value_are_filled_in():
+    """Audit R3: 'test.chi_square spec is missing required field(s): options' and input_mode with one value."""
+    spec, _ = _placed("test.chi_square", {"column_bindings": {"columns": ["a", "b"]}})
+    assert spec == {"column_bindings": {"columns": ["a", "b"]}, "input_mode": "frame", "options": {}}
+
+
+def test_a_spelling_inside_a_nested_object_is_read_as_the_declared_name():
+    spec, _ = _placed("survival.kaplan_meier", {"input_mode": "frame", "options": {},
+                                                "column_bindings": {"duration_col": "t", "event": "d"}})
+    assert spec["column_bindings"] == {"event": "d", "duration": "t"}
+
+
+def test_alpha_is_never_read_as_a_confidence_level():
+    """alpha also names a penalty and a smoothing weight: converting it would compute something else."""
+    nested, _ = _placed("survival.kaplan_meier", {"input_mode": "frame", "options": {"alpha": 0.05},
+                                                  "column_bindings": {"duration": "t", "event": "d"}})
+    flat, _ = _placed("time_series.holt_winters_fit_alpha", {"alpha": 0.3})
+    ridge, _ = _placed("prediction.native_ridge", {"confidence_level": 0.95})
+    assert nested["options"] == {"alpha": 0.05}
+    assert flat["alpha"] == 0.3 and "confidence_level" not in flat.get("options", {})
+    assert ridge["confidence_level"] == 0.95 and "alpha" not in ridge.get("options", {})

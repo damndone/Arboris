@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import re
+from collections.abc import Mapping
 from typing import Any
 
 # Definitions, proposal schemas/validators and records live in operation_*;
@@ -208,6 +209,7 @@ def _normalize_steps(arguments: dict[str, Any]) -> dict[str, Any]:
                 spec["model_options"] = {renamed.get(key, key): value for key, value in options.items()}
                 tool_note(f"step {label}: model_options " + ", ".join(f"{old} is spelled {new}" for old, new in renamed.items())
                           + "; used as that.")
+        spec = _placed_by_contract(str(step.get("operation_id") or ""), spec, label)
         if step.get("operation_id") == "statistical.explore":
             if "columns" in spec and "selected_columns" not in spec:
                 spec["selected_columns"] = spec.pop("columns")
@@ -220,6 +222,78 @@ def _normalize_steps(arguments: dict[str, Any]) -> dict[str, Any]:
                 tool_note(f"step {label}: statistical.explore filters name the comparison operator; used op as that.")
         normalized.append({**step, "spec": spec})
     return {**arguments, "changes": {**changes, "steps": normalized}}
+
+
+_COLUMN_ROLE_SUFFIXES = ("_column", "_col", "_variable", "_var")
+
+
+def _declared_name(given: str, declared: Mapping[str, Any]) -> str | None:
+    """The one declared name ``given`` can mean, or None when it means none or several.
+
+    Only spellings of one name: alpha is never read as 1 - confidence_level, because alpha also
+    names a penalty (prediction.native_ridge) and a smoothing weight (time_series.ets_trend).
+    """
+
+    if given in declared:
+        return given
+    stem = next((given[:-len(suffix)] for suffix in _COLUMN_ROLE_SUFFIXES if given.endswith(suffix)), given)
+    spellings = {stem, *(stem + suffix for suffix in _COLUMN_ROLE_SUFFIXES)} - {given}
+    names = [name for name in declared if name in spellings]
+    return names[0] if len(names) == 1 else None
+
+
+def _placed_by_contract(operation_id: str, spec: dict[str, Any], label: Any) -> dict[str, Any]:
+    """A step written with its contract's fields at the wrong level, under another spelling of one
+    declared name, or without fields that have one possible value, read as the contract declares it.
+
+    2,119 live runs: a column role or option at the top of spec (survival.kaplan_meier duration, event,
+    group, confidence_level), duration_column for duration, and options or input_mode omitted although
+    nothing in them was required (test.chi_square, the diagnostics) were refused. The declared
+    field_schemas decide: a name that fits no declared field, or more than one, is left for validation.
+    """
+    from .tools import tool_note
+    from .workflow_contract_parts.registry import WORKFLOW_STEP_SPEC_CONTRACTS
+
+    contract = WORKFLOW_STEP_SPEC_CONTRACTS.get(operation_id)
+    if contract is None:
+        return spec
+    nested = {name: schema["properties"] for name, schema in (contract.field_schemas or {}).items()
+              if isinstance(schema, Mapping) and schema.get("type") == "object"
+              and isinstance(schema.get("properties"), Mapping) and schema.get("additionalProperties") is False}
+    spec = {key: dict(value) if key in nested and isinstance(value, dict) else value for key, value in spec.items()}
+    for key in [key for key in spec if key not in contract.allowed and key not in {"source", "source_artifact_fingerprint"}]:
+        fits = [(holder, name) for holder, declared in nested.items()
+                if (name := _declared_name(key, declared)) is not None]
+        if len(fits) != 1:
+            continue
+        holder, name = fits[0]
+        target = spec.setdefault(holder, {})
+        if not isinstance(target, dict) or name in target:
+            continue
+        target[name] = spec.pop(key)
+        tool_note(f"step {label}: {key} is {holder}.{name} in {operation_id}; moved there.")
+    for holder, declared in nested.items():
+        target = spec.get(holder)
+        if not isinstance(target, dict):
+            continue
+        for key in [key for key in target if key not in declared]:
+            name = _declared_name(key, declared)
+            if name is None or name in target:
+                continue
+            target[name] = target.pop(key)
+            tool_note(f"step {label}: {holder}.{key} is {holder}.{name} in {operation_id}; used as that.")
+    for name in contract.required:
+        if spec.get(name) is not None:
+            continue
+        enum = (contract.field_enums or {}).get(name)
+        schema = (contract.field_schemas or {}).get(name)
+        if enum and len(enum) == 1:
+            spec[name] = enum[0]
+            tool_note(f"step {label}: {name} has one value in {operation_id}, {enum[0]}; filled in.")
+        elif isinstance(schema, Mapping) and schema.get("type") == "object" and not schema.get("required"):
+            spec[name] = {}
+            tool_note(f"step {label}: {name} requires nothing in {operation_id}; filled in as {{}}.")
+    return spec
 
 
 def _accept_backend_bound_identity(schema: dict[str, Any], operation_id: str) -> None:
