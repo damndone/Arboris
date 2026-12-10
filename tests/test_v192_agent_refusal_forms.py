@@ -6,6 +6,7 @@ null was read as a playbook of the wrong type. Six calls ran a prepared step as 
 proposal form, listed six missing fields and told the model to remove plan_step_id.
 """
 import asyncio
+import json
 import copy
 
 from jsonschema import Draft202012Validator
@@ -100,3 +101,23 @@ def test_preparing_a_step_of_the_open_plan_names_the_exact_call_that_runs_it(fix
     call = json.dumps({"plan_step_id": "compare"})
     assert call in prepared.output["guidance"] and "no other field" in prepared.output["guidance"]
     assert fixture.orchestrator.plan_store.current(SESSION).steps[0].step_id == "compare"
+
+
+def test_preparing_with_no_matching_plan_step_says_how_to_run_it(fixture):
+    """qrdata.222 (panel qr55-ask-6380e031-20261210) prepared with no plan step, then sent its proposal_id as plan_step_id."""
+    from tests.test_agent_plan_preflight import _prepare, _test_step
+
+    prepared = _prepare(fixture, _test_step(["a", "b"]))
+    assert prepared.ok and "plan_step_id" not in prepared.output
+    guidance = prepared.output["guidance"]
+    assert "without prepare_only" in guidance and "proposal_id is not a plan_step_id" in guidance
+
+
+def test_a_proposal_id_sent_as_plan_step_id_is_named_as_one(fixture):
+    from tests.test_agent_plan_preflight import _execute_tool, _prepare, _test_step
+
+    prepared = _prepare(fixture, _test_step(["a", "b"]))
+    proposal_id = prepared.output["proposal_ref"]["proposal_id"]
+    refused = _execute_tool(fixture, "run_operation", {"plan_step_id": proposal_id})
+    text = json.dumps(refused.output if refused.ok else refused.error_details)
+    assert "is a proposal_id, not a plan step" in text and "without prepare_only" in text

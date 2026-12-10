@@ -32,6 +32,16 @@ def proportion_columns(options: dict[str, Any]) -> list[str]:
 
 
 def check_roles(options: dict[str, Any]) -> None:
+    roles: dict[str, list[str]] = {}
+    for name in ROLE_PARAMETERS:
+        if options.get(name):
+            roles.setdefault(str(options[name]), []).append(name)
+    shared = {column: names for column, names in roles.items() if len(names) > 1}
+    if shared:
+        column, names = next(iter(shared.items()))
+        raise StatisticalTestContractError(
+            f"proportions names one column in two roles: {column} is {' and '.join(names)}; give each role its "
+            "own column")
     outcome, events = options.get("outcome_column"), options.get("events_column")
     if not options.get("group_column") and not events:
         raise StatisticalTestContractError(

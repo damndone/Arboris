@@ -2,6 +2,7 @@
 from __future__ import annotations
 import inspect
 import json
+import re
 from pathlib import Path
 from typing import Any
 from .chains import ChainHeadConflict
@@ -28,9 +29,15 @@ _AUTO_WORKFLOW_PLAN_REQUIRED = {
 }
 
 
+PROPOSAL_ID = re.compile(r"proposal_[0-9a-f]{32}")
+
+
 def _unrunnable_step_reason(plan, step, named_step):
     """Say why plan_step_id cannot run here and what to send instead."""
     if step is None:
+        if PROPOSAL_ID.fullmatch(str(named_step)):
+            return (f"{named_step!r} is a proposal_id, not a plan step. To run that request, send the same typed "
+                    "operation without prepare_only and without plan_step_id.")
         open_steps = [s.step_id for s in plan.steps if s.status in {"pending", "awaiting"}] if plan else []
         return (f"The plan has no step {named_step!r}. Open steps: {', '.join(open_steps) or 'none'}. "
                 "Send the typed operation without plan_step_id, or use update_plan first.")
@@ -558,7 +565,9 @@ class OrchestrationTools:
                         "guidance": (f"Run the prepared step with run_operation arguments "
                                      f"{json.dumps({'plan_step_id': step.step_id})} and no other field, under "
                                      "normal permissions." if step
-                                     else "Declare one matching open step to preflight this exact request.")}
+                                     else "No open plan step matches this request, so it has no plan_step_id, and its "
+                                     "proposal_id is not a plan_step_id. To run it, send the same arguments without "
+                                     "prepare_only; to run it as a plan step, add a matching step with update_plan.")}
             cluster_variable = self._clustered_analysis_loop_intent(arguments)
             if operation_id == "model.rerun" and cluster_variable is not None:
                 proposal, details = self._prepare_analysis_loop_proposal_from_agent_arguments(
