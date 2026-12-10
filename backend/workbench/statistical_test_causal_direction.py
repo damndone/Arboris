@@ -1,33 +1,36 @@
-"""Pairwise causal direction under a linear non-Gaussian acyclic model (LiNGAM).
+"""Direct causal effects among continuous variables: DirectLiNGAM (Shimizu et al. 2011, JMLR 12).
 
-For two standardized variables x and y with correlation rho, the model x -> y says
-y = rho x + e with e independent of x; the model y -> x says the reverse. When the
-disturbances are not Gaussian the two models have different likelihoods, and the
-mean log-likelihood ratio (Hyvarinen and Smith 2013, JMLR 14, section 3.1) is
+A linear non-Gaussian acyclic model writes each variable as a linear function of the
+variables before it in a causal order plus an independent non-Gaussian disturbance.
+DirectLiNGAM finds that order one variable at a time: among the remaining variables it
+takes the most exogenous one, removes it from the rest by regression, and repeats. A
+variable x_i is scored against each other remaining x_j with the pairwise likelihood
+ratio of Hyvarinen and Smith (2013, JMLR 14), in the form python-lingam uses (measure
+"pwling"):
 
-    R = H(y) + H(r_x) - H(x) - H(r_y),
+    d(i, j) = H(x_j) + H(r_i|j) - H(x_i) - H(r_j|i),    M(i) = -sum_j min(0, d(i, j))^2,
 
-where r_y is the standardized residual of y on x, r_x that of x on y, and H is the
-differential entropy of a unit-variance variable, approximated by the maximum-entropy
-expansion (Hyvarinen 1998, NIPS 10, eq. 7) with G1 = log cosh and G2 = -exp(-u^2/2):
+where r_i|j is the standardized residual of x_i on x_j and H is the differential entropy
+of a unit-variance variable, approximated by the maximum-entropy expansion (Hyvarinen
+1998, NIPS 10, eq. 7):
 
     H(u) = (1 + log 2 pi) / 2 - k1 (E log cosh u - gamma)^2 - k2 (E u exp(-u^2/2))^2,
     k1 = 79.047, k2 = 7.4129, gamma = 0.37457.
 
-R > 0 favors x -> y and R < 0 favors y -> x. This is the pairwise measure of
-DirectLiNGAM (python-lingam, measure "pwling"). The percentile bootstrap gives the
-interval of R and the two-sided p-value of R = 0 (twice the smaller tail share,
-at least one over the replication count); a direction is reported as determined only
-when that interval excludes zero. Above MAX_RESAMPLE_ROWS rows each resample draws m
-of the n rows and its deviation from R is scaled by sqrt(m / n) (the m-out-of-n
-bootstrap, Bickel, Goetze and van Zwet 1997, valid for this smooth root-n statistic), so
-the cost is bounded whatever n; the result names the method it used. Negentropy (the Gaussian entropy minus H) measures
-how far each variable and residual is from Gaussian: when all are near zero the
-direction is not identified, whatever the sign of R.
+Given the order, each variable is regressed by OLS on all variables before it; an edge
+j -> i is kept when the Holm-adjusted two-sided t-test p-value of its coefficient, across
+every candidate edge of the graph, is below 1 - confidence_level. (python-lingam prunes
+with an adaptive lasso instead; this module uses the t-test so its edges carry p-values.)
+Because every named variable is in the graph, a dependence between two variables that
+runs through another named variable gives no direct edge between them.
 
-The computation is vectorized NumPy over two columns per replication (a handful of
-passes, no per-row Python), the same footing as the sibling families in
-statistical_test_*.
+Uncertainty is the bootstrap share of resamples in which each outcome for a pair recurs
+(a -> b, b -> a, no direct edge); an outcome is reported as determined only when its
+share reaches the confidence level. Above MAX_RESAMPLE_ROWS rows each resample draws that
+many rows, and the result says so: the shares then describe samples of that size.
+
+The computation is vectorized NumPy: the order search costs O(p^3 n) for p variables and
+n rows, no per-row Python, the same footing as the sibling families in statistical_test_*.
 """
 from __future__ import annotations
 
@@ -43,29 +46,36 @@ from .statistical_test_requests import TestParameter
 from .statistical_test_values import StatisticalTestContractError, finite_or_none
 
 K1, K2, GAMMA = 79.047, 7.4129, 0.37457
-GAUSSIAN_ENTROPY = (1 + math.log(2 * math.pi)) / 2
 MIN_ROWS = 30
-MAX_COLUMNS = 8
-DEFAULT_REPLICATIONS = 500
+MAX_COLUMNS = 20
+DEFAULT_REPLICATIONS = 100
 DEFAULT_SEED = 20130101
-MAX_RESAMPLE_ROWS = 100_000
+MAX_RESAMPLE_ROWS = 5_000
 
 CAUSAL_DIRECTION_PARAMETERS = {
+    "focus": TestParameter(
+        "The two columns asked about; only their pair is reported. The graph is still estimated over every "
+        "analysis column, so list every measured variable that could be a common cause there.",
+        "list", {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "string", "minLength": 1}},
+        column_role="columns"),
     "bootstrap_replications": TestParameter(
-        f"Bootstrap replications for the interval of the likelihood ratio, default {DEFAULT_REPLICATIONS}.",
-        "number", {"type": "integer", "minimum": 200, "maximum": 5000}),
+        f"Bootstrap resamples for how often each outcome recurs, default {DEFAULT_REPLICATIONS}.",
+        "number", {"type": "integer", "minimum": 50, "maximum": 1000}),
     "seed": TestParameter(
         f"Bootstrap seed, default {DEFAULT_SEED}; the same seed and data give the same result.",
         "number", {"type": "integer", "minimum": 0}),
     "confidence_level": TestParameter(
-        "Interval confidence level, default 0.95.", "number",
+        "Level for keeping an edge (Holm-adjusted p below 1 minus it) and for calling an outcome determined "
+        "(bootstrap share at least it), default 0.95.", "number",
         {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1}),
 }
 
 ASSUMPTIONS = [
-    "Each variable is a linear function of its cause plus an independent disturbance.",
-    "The disturbances are not Gaussian; the closer to Gaussian, the weaker the evidence (see negentropy).",
-    "No unmeasured common cause of the two variables, no feedback between them, and no selection on them.",
+    "Each variable is a linear function of the variables that cause it plus an independent disturbance.",
+    "The disturbances are continuous and not Gaussian; the closer to Gaussian (negentropy near 0), the weaker the "
+    "evidence for an order.",
+    "No unmeasured common cause of two named variables, no feedback and no selection on them: a measured "
+    "common cause must be among the analysis columns.",
     "Rows are independent draws from one population.",
 ]
 
@@ -82,119 +92,227 @@ def _standardized(values: np.ndarray) -> np.ndarray:
     return (values - values.mean(axis=0)) / values.std(axis=0)
 
 
-def _ratio(x: np.ndarray, y: np.ndarray) -> tuple[float, float, np.ndarray]:
-    """Correlation, likelihood ratio R and negentropies of x, y, r_y (on x) and r_x (on y)."""
-    pair = _standardized(np.column_stack((x, y)))
-    sx, sy = pair[:, 0], pair[:, 1]
-    rho = float(np.mean(sx * sy))
-    residuals = _standardized(np.column_stack((sy - rho * sx, sx - rho * sy)))
-    negentropy = _negentropies(np.column_stack((pair, residuals)))
-    ratio = float(negentropy[0] + negentropy[2] - negentropy[1] - negentropy[3])
-    return rho, ratio, negentropy
+def _scores(data: np.ndarray) -> np.ndarray:
+    """M(i) for each column: the larger, the more exogenous."""
+    standard = _standardized(data)
+    count = standard.shape[1]
+    rho = np.clip(standard.T @ standard / len(standard), -1.0, 1.0)
+    own = _negentropies(standard)
+    residual = np.zeros((count, count))
+    for index in range(count):
+        others = [other for other in range(count) if other != index]
+        scale = np.sqrt(1 - rho[index, others] ** 2)
+        residual[index, others] = _negentropies(
+            (standard[:, [index]] - rho[index, others] * standard[:, others]) / scale)
+    difference = own[:, None] + residual.T - own[None, :] - residual
+    np.fill_diagonal(difference, 0.0)
+    return -np.sum(np.minimum(0.0, difference) ** 2, axis=1)
+
+
+def causal_order(data: np.ndarray) -> list[int]:
+    remaining = list(range(data.shape[1]))
+    work = data - data.mean(axis=0)
+    order: list[int] = []
+    while len(remaining) > 1:
+        chosen = remaining[int(np.argmax(_scores(work[:, remaining])))]
+        order.append(chosen)
+        remaining.remove(chosen)
+        source = work[:, chosen]
+        slopes = (source @ work[:, remaining]) / (source @ source)
+        work[:, remaining] -= source[:, None] * slopes
+    return order + remaining
+
+
+def _holm(p_values: np.ndarray) -> np.ndarray:
+    ranked = np.argsort(p_values)
+    adjusted = np.empty_like(p_values)
+    running = 0.0
+    total = len(p_values)
+    for rank, index in enumerate(ranked):
+        running = max(running, min(1.0, (total - rank) * p_values[index]))
+        adjusted[index] = running
+    return adjusted
+
+
+def _edges(data: np.ndarray, order: list[int]) -> tuple[np.ndarray, np.ndarray]:
+    """OLS coefficient of each later variable (row) on each earlier one (column), and its Holm p-value."""
+    rows, count = data.shape
+    coefficient = np.zeros((count, count))
+    p_value = np.ones((count, count))
+    cells, raw = [], []
+    for position in range(1, count):
+        target, causes = order[position], order[:position]
+        design = np.column_stack((np.ones(rows), data[:, causes]))
+        q, r = np.linalg.qr(design)
+        beta = np.linalg.solve(r, q.T @ data[:, target])
+        residual = data[:, target] - design @ beta
+        freedom = rows - design.shape[1]
+        variance = residual @ residual / freedom
+        inverse = np.linalg.inv(r)
+        errors = np.sqrt(variance * np.sum(inverse * inverse, axis=1))
+        for slot, cause in enumerate(causes, start=1):
+            coefficient[target, cause] = beta[slot]
+            statistic = beta[slot] / errors[slot] if errors[slot] > 0 else math.inf
+            cells.append((target, cause))
+            raw.append(2 * stats.t.sf(abs(statistic), freedom))
+    for (target, cause), adjusted in zip(cells, _holm(np.asarray(raw))):
+        p_value[target, cause] = adjusted
+    return coefficient, p_value
+
+
+def _graph(data: np.ndarray, alpha: float) -> tuple[list[int], np.ndarray, np.ndarray]:
+    order = causal_order(data)
+    coefficient, p_value = _edges(data, order)
+    return order, np.where(p_value < alpha, coefficient, 0.0), p_value
 
 
 def check_columns(frame: pd.DataFrame, columns: list[str]) -> None:
     if not 2 <= len(columns) <= MAX_COLUMNS:
         raise StatisticalTestContractError(
-            f"causal_direction takes 2 to {MAX_COLUMNS} numeric analysis_columns (every pair is oriented); "
+            f"causal_direction takes 2 to {MAX_COLUMNS} numeric analysis_columns, every variable of the graph; "
             f"got {len(columns)}")
     not_numeric = [column for column in columns if not pd.api.types.is_numeric_dtype(frame[column])
                    or pd.api.types.is_bool_dtype(frame[column])]
     if not_numeric:
         raise StatisticalTestContractError(
             "causal_direction orients continuous variables; not numeric: " + ", ".join(not_numeric))
+    binary = [column for column in columns if frame[column].nunique(dropna=True) <= 2]
+    if binary:
+        raise StatisticalTestContractError(
+            "causal_direction needs continuous variables (LiNGAM's linear model with continuous disturbances); "
+            "binary or constant: " + ", ".join(binary))
 
 
 def check_frame(frame: pd.DataFrame, options: dict[str, Any]) -> None:
     """Preflight on the frame of exactly the step's columns, before the person approves the plan."""
-    check_columns(frame, [str(column) for column in frame.columns])
+    columns = [str(column) for column in frame.columns]
+    check_columns(frame, columns)
+    _focus(options.get("focus"), columns)
 
 
-def _pair(frame: pd.DataFrame, first: str, second: str, replications: int, seed: int,
-          level: float) -> dict[str, Any]:
-    rows = frame.loc[:, [first, second]].apply(pd.to_numeric, errors="coerce").dropna()
-    dropped = int(len(frame) - len(rows))
-    x, y = rows[first].to_numpy(dtype=float), rows[second].to_numpy(dtype=float)
-    n = len(rows)
-    base = {"test_type": "causal_direction", "variables": [first, second], "nobs": n,
-            "rows_dropped_missing": dropped, "test_id": f"causal_direction:{first}:{second}",
-            "source_id": f"statistical_tests.causal_direction.{first}.{second}"}
-    if n < MIN_ROWS:
+def _focus(focus: Any, columns: list[str]) -> list[tuple[str, str]]:
+    if focus is None:
+        return list(combinations(columns, 2))
+    if not isinstance(focus, list) or len(focus) != 2 or focus[0] == focus[1] or any(
+            column not in columns for column in focus):
         raise StatisticalTestContractError(
-            f"causal_direction needs at least {MIN_ROWS} complete rows of {first} and {second}; "
-            f"{n} remain after {dropped} with a missing value")
-    constant = [name for name, values in ((first, x), (second, y)) if np.ptp(values) == 0]
-    if constant:
-        raise StatisticalTestContractError(
-            "causal_direction cannot orient a constant column: " + ", ".join(constant))
-    if 1 - abs(float(np.corrcoef(x, y)[0, 1])) < 1e-12:
-        raise StatisticalTestContractError(
-            f"causal_direction cannot orient {first} and {second}: they are an exact linear function of "
-            "each other, so neither residual exists")
-    rho, ratio, negentropy = _ratio(x, y)
-    rng = np.random.default_rng(seed)
-    size = min(n, MAX_RESAMPLE_ROWS)
-    scale = math.sqrt(size / n)
-    draws = np.empty(replications)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        for index in range(replications):
-            sample = rng.integers(0, n, size)
-            draws[index] = ratio + scale * (_ratio(x[sample], y[sample])[1] - ratio)
-    finite = draws[np.isfinite(draws)]
-    if len(finite) < 0.9 * replications:
-        raise StatisticalTestContractError(
-            f"causal_direction cannot bootstrap {first} and {second}: {replications - len(finite)} of "
-            f"{replications} resamples left a column constant; a column has too few distinct values")
-    tail = (1 - level) / 2
-    lower, upper = (float(value) for value in np.quantile(finite, [tail, 1 - tail]))
-    share_forward = float(np.mean(finite > 0))
-    p_value = max(2 * min(share_forward, 1 - share_forward), 1 / len(finite))
-    forward, backward = f"{first} -> {second}", f"{second} -> {first}"
-    favored = forward if ratio > 0 else backward if ratio < 0 else None
-    determined = favored is not None and (lower > 0 or upper < 0)
-    if determined:
-        conclusion = f"{favored} is favored over the reverse at the {level:.0%} level, under the assumptions"
-    elif favored:
-        conclusion = (f"direction not determined at the {level:.0%} level: the estimate favors {favored}, "
-                      "but the interval includes zero")
-    else:
-        conclusion = "direction not determined: the likelihood ratio is zero"
-    dependence = stats.pearsonr(x, y)
-    return {
-        **base,
-        "statistic": finite_or_none(ratio),
-        "p_value": finite_or_none(p_value),
-        "effect": {
-            "likelihood_ratio": finite_or_none(ratio),
-            "sign": f"positive favors {forward}; negative favors {backward}",
-            "favored_direction": favored,
-            "direction_determined": determined,
-            "conclusion": conclusion,
-            "confidence_level": level,
-            "ci_lower": finite_or_none(lower),
-            "ci_upper": finite_or_none(upper),
-            "bootstrap": {"replications": int(len(finite)), "seed": seed, "resample_rows": size,
-                          "method": ("percentile bootstrap" if size == n else
-                                     f"m-out-of-n bootstrap: {size} rows per resample, deviations scaled by "
-                                     f"sqrt({size}/{n})"),
-                          f"share_favoring_{first}_to_{second}": finite_or_none(share_forward)},
-            "dependence": {"pearson_r": finite_or_none(rho), "p_value": finite_or_none(dependence.pvalue),
-                           "note": "with no dependence there is no direction to orient"},
-            "negentropy": {first: finite_or_none(negentropy[0]), second: finite_or_none(negentropy[1]),
-                           f"residual of {second} on {first}": finite_or_none(negentropy[2]),
-                           f"residual of {first} on {second}": finite_or_none(negentropy[3]),
-                           "note": "0 for a Gaussian variable; the direction is identified only through "
-                                   "non-Gaussian disturbances"},
-            "method": "LiNGAM pairwise likelihood ratio (Hyvarinen and Smith 2013), maximum-entropy "
-                      "entropy approximation, percentile bootstrap",
-        },
-        "assumptions": ASSUMPTIONS,
-    }
+            f"causal_direction focus names two different analysis columns; got {focus!r}")
+    return [(str(focus[0]), str(focus[1]))]
+
+
+def _collinear(data: np.ndarray, columns: list[str]) -> None:
+    correlation = np.corrcoef(data, rowvar=False)
+    for left, right in combinations(range(len(columns)), 2):
+        if 1 - abs(correlation[left, right]) < 1e-12:
+            raise StatisticalTestContractError(
+                f"causal_direction cannot orient {columns[left]} and {columns[right]}: they are an exact linear "
+                "function of each other, so neither residual exists")
 
 
 def causal_directions(frame: pd.DataFrame, columns: list[str], options: dict[str, Any]) -> list[dict[str, Any]]:
     check_columns(frame, columns)
+    pairs = _focus(options.get("focus"), columns)
     replications = int(options.get("bootstrap_replications") or DEFAULT_REPLICATIONS)
     seed = int(options["seed"]) if options.get("seed") is not None else DEFAULT_SEED
     level = float(options.get("confidence_level") or 0.95)
-    return [_pair(frame, first, second, replications, seed, level) for first, second in combinations(columns, 2)]
+    alpha = 1 - level
+    rows = frame.loc[:, columns].apply(pd.to_numeric, errors="coerce").dropna()
+    dropped = int(len(frame) - len(rows))
+    count = len(rows)
+    if count < MIN_ROWS:
+        raise StatisticalTestContractError(
+            f"causal_direction needs at least {MIN_ROWS} rows complete on every analysis column; "
+            f"{count} remain after {dropped} with a missing value")
+    data = rows.to_numpy(dtype=float)
+    constant = [column for column, spread in zip(columns, np.ptp(data, axis=0)) if spread == 0]
+    if constant:
+        raise StatisticalTestContractError(
+            "causal_direction cannot orient a constant column: " + ", ".join(constant))
+    _collinear(data, columns)
+    order, kept, p_value = _graph(data, alpha)
+    coefficient = _edges(data, order)[0]
+    size = min(count, MAX_RESAMPLE_ROWS)
+    rng = np.random.default_rng(seed)
+    recurring = np.zeros((len(columns), len(columns)))
+    completed = 0
+    with np.errstate(divide="ignore", invalid="ignore"):
+        for _ in range(replications):
+            sample = data[rng.integers(0, count, size)]
+            if np.any(np.ptp(sample, axis=0) == 0):
+                continue
+            try:
+                resampled = _graph(sample, alpha)[1]
+            except np.linalg.LinAlgError:
+                continue
+            if not np.all(np.isfinite(resampled)):
+                continue
+            recurring += resampled != 0
+            completed += 1
+    if completed < 0.9 * replications:
+        raise StatisticalTestContractError(
+            f"causal_direction cannot bootstrap the graph: {replications - completed} of {replications} resamples "
+            "left a column constant or collinear; a column has too few distinct values")
+    share = recurring / completed
+    names = [columns[index] for index in order]
+    negentropy = _negentropies(_standardized(data))
+    position = {index: rank for rank, index in enumerate(order)}
+    results = []
+    for first, second in pairs:
+        a, b = columns.index(first), columns.index(second)
+        forward, backward = f"{first} -> {second}", f"{second} -> {first}"
+        cause, effect = (a, b) if position[a] < position[b] else (b, a)
+        edge = (forward if kept[b, a] else backward) if kept[b, a] or kept[a, b] else None
+        shares = {forward: float(share[b, a]), backward: float(share[a, b])}
+        shares["no direct edge"] = max(0.0, 1.0 - shares[forward] - shares[backward])
+        reported = edge or "no direct edge"
+        determined = shares[reported] >= level
+        others = [column for column in columns if column not in (first, second)]
+        given = f" given {', '.join(others)}" if others else ""
+        if edge and determined:
+            conclusion = f"{edge} is a direct effect{given}, in {shares[reported]:.0%} of resamples"
+        elif edge:
+            conclusion = (f"the estimate is {edge}{given}, but only {shares[reported]:.0%} of resamples agree: "
+                          f"not determined at the {level:.0%} level")
+        elif determined:
+            conclusion = (f"no direct effect between {first} and {second}{given}, in {shares[reported]:.0%} of "
+                          "resamples; any dependence between them runs through the other variables"
+                          if others else f"no direct effect between {first} and {second}, in "
+                          f"{shares[reported]:.0%} of resamples")
+        else:
+            conclusion = (f"no direct effect estimated between {first} and {second}{given}, but only "
+                          f"{shares[reported]:.0%} of resamples agree: not determined at the {level:.0%} level")
+        dependence = stats.pearsonr(data[:, a], data[:, b])
+        results.append({
+            "test_type": "causal_direction",
+            "test_id": f"causal_direction:{first}:{second}",
+            "source_id": f"statistical_tests.causal_direction.{first}.{second}",
+            "variables": [first, second],
+            "nobs": count,
+            "rows_dropped_missing": dropped,
+            "statistic": finite_or_none(coefficient[effect, cause]),
+            "p_value": finite_or_none(p_value[effect, cause]),
+            "effect": {
+                "direct_edge": edge,
+                "conclusion": conclusion,
+                "direction_determined": determined,
+                "coefficient": finite_or_none(kept[effect, cause] if edge else coefficient[effect, cause]),
+                "candidate": f"{columns[cause]} -> {columns[effect]} (earlier in the causal order)",
+                "p_value_holm": finite_or_none(p_value[effect, cause]),
+                "confidence_level": level,
+                "bootstrap_share": {key: finite_or_none(value) for key, value in shares.items()},
+                "bootstrap": {"replications": completed, "seed": seed, "resample_rows": size,
+                              "method": "nonparametric bootstrap" if size == count else
+                              f"resamples of {size} of the {count} rows; shares describe samples of that size"},
+                "causal_order": names,
+                "conditioned_on": others,
+                "dependence": {"pearson_r": finite_or_none(dependence.statistic),
+                               "p_value": finite_or_none(dependence.pvalue)},
+                "negentropy": {first: finite_or_none(negentropy[a]), second: finite_or_none(negentropy[b]),
+                               "note": "0 for a Gaussian variable; the order is identified only through "
+                                       "non-Gaussian disturbances"},
+                "method": "DirectLiNGAM (Shimizu et al. 2011) with the pairwise likelihood-ratio measure; edges "
+                          "kept by Holm-adjusted OLS t-tests on causal predecessors",
+            },
+            "assumptions": ASSUMPTIONS,
+        })
+    return results

@@ -1,7 +1,8 @@
-"""test.causal_direction: pairwise LiNGAM likelihood ratio (Hyvarinen and Smith 2013).
+"""test.causal_direction: DirectLiNGAM over every named variable (Shimizu et al. 2011).
 
-Fixed-panel rounds asked which of two variables more likely causes the other; with no way to orient
-a dependence, the Agent ran correlations and answered that no causal relationship exists.
+Fixed-panel rounds asked which of two variables more likely causes the other. With no way to orient a
+dependence the Agent answered that no causal relationship exists; a first, pairwise version then called
+a dependence through a common cause an effect, and oriented binary symptoms (panel qr55-ask-1e934f04).
 """
 from __future__ import annotations
 
@@ -11,8 +12,9 @@ import numpy as np
 import pandas as pd
 import pytest
 from scipy import integrate
+from statsmodels.stats.multitest import multipletests
 
-from workbench.statistical_test_causal_direction import GAMMA, K1, K2, _negentropies, _ratio
+from workbench.statistical_test_causal_direction import GAMMA, K1, K2, _edges, _holm, _negentropies, causal_order
 from workbench.statistical_test_values import StatisticalTestContractError
 from workbench.statistical_tests import TEST_FAMILIES, run_named_statistical_test
 
@@ -21,8 +23,16 @@ def _run(frame, columns, **options):
     return run_named_statistical_test(frame, family="causal_direction", analysis_columns=columns, **options)["results"]
 
 
-def _linear(cause, noise, slope=0.8):
-    return pd.DataFrame({"cause": cause, "effect": slope * cause + noise})
+def _uniform(rng, n):
+    return rng.uniform(-1, 1, n)
+
+
+def _confounded(seed, n=3000):
+    rng = np.random.default_rng(seed)
+    common = _uniform(rng, n)
+    x = 0.8 * common + _uniform(rng, n)
+    y = 0.7 * common + _uniform(rng, n)
+    return pd.DataFrame({"x": x, "y": y, "z": 0.9 * y + _uniform(rng, n), "c": common})
 
 
 def test_the_entropy_constants_are_hyvarinens():
@@ -41,130 +51,148 @@ def test_negentropy_is_near_zero_for_gaussian_and_positive_otherwise():
     assert abs(negentropy[0]) < 1e-3 and negentropy[1] > 0.01 and negentropy[2] > 0.01
 
 
-def test_the_ratio_equals_the_entropy_form_of_the_paper():
-    rng = np.random.default_rng(2)
-    x = rng.uniform(-1, 1, 3000)
-    y = 0.7 * x + rng.uniform(-1, 1, 3000)
-
-    def entropy(u):
-        u = (u - u.mean()) / u.std()
-        return ((1 + math.log(2 * math.pi)) / 2 - K1 * (np.mean(np.log(np.cosh(u))) - GAMMA) ** 2
-                - K2 * np.mean(u * np.exp(-u * u / 2)) ** 2)
-
-    sx, sy = (x - x.mean()) / x.std(), (y - y.mean()) / y.std()
-    rho = np.mean(sx * sy)
-    expected = entropy(sy) + entropy(sx - rho * sy) - entropy(sx) - entropy(sy - rho * sx)
-    assert _ratio(x, y)[1] == pytest.approx(expected, rel=1e-10)
+@pytest.mark.parametrize("draw", [_uniform, lambda rng, n: rng.laplace(size=n), lambda rng, n: rng.exponential(size=n)])
+@pytest.mark.parametrize("permutation", [(0, 1, 2), (2, 0, 1), (1, 2, 0)])
+def test_the_causal_order_of_a_chain_is_recovered_whatever_the_column_order(draw, permutation):
+    rng = np.random.default_rng(3)
+    x = draw(rng, 3000)
+    y = 0.8 * x + draw(rng, 3000)
+    z = -0.6 * y + draw(rng, 3000)
+    data = np.column_stack((x, y, z))[:, list(permutation)]
+    assert [permutation[index] for index in causal_order(data)] == [0, 1, 2]
 
 
-@pytest.mark.parametrize("draw", [
-    lambda rng, n: rng.uniform(-1, 1, n),
-    lambda rng, n: rng.laplace(size=n),
-    lambda rng, n: rng.exponential(size=n),
-])
-@pytest.mark.parametrize("seed", [3, 4, 5])
-def test_a_known_direction_is_recovered_under_non_gaussian_disturbances(draw, seed):
-    rng = np.random.default_rng(seed)
-    frame = _linear(draw(rng, 2000), draw(rng, 2000))
-    forward = _run(frame, ["cause", "effect"])[0]
-    assert forward["effect"]["favored_direction"] == "cause -> effect"
-    assert forward["effect"]["direction_determined"] is True and forward["effect"]["ci_lower"] > 0
-    backward = _run(frame, ["effect", "cause"])[0]
-    assert backward["effect"]["favored_direction"] == "cause -> effect"
-    assert backward["statistic"] == pytest.approx(-forward["statistic"], rel=1e-12)
+def test_a_common_cause_gives_no_direct_edge_and_true_edges_are_determined():
+    rows = {tuple(row["variables"]): row["effect"] for row in _run(_confounded(4), ["x", "y", "z", "c"])}
+    assert rows[("x", "y")]["direct_edge"] is None and rows[("x", "y")]["direction_determined"] is True
+    assert "runs through the other variables" in rows[("x", "y")]["conclusion"]
+    assert rows[("x", "c")]["direct_edge"] == "c -> x" and rows[("x", "c")]["direction_determined"] is True
+    assert rows[("y", "z")]["direct_edge"] == "y -> z" and rows[("y", "z")]["direction_determined"] is True
+    assert rows[("y", "c")]["direct_edge"] == "c -> y"
+
+
+def test_without_the_common_cause_the_pair_is_oriented_and_its_assumption_is_stated():
+    row = _run(_confounded(4), ["x", "y"])[0]
+    assert row["effect"]["direct_edge"] is not None and row["effect"]["conditioned_on"] == []
+    assert any("common cause must be among the analysis columns" in text for text in row["assumptions"])
+
+
+def test_independent_variables_have_no_direct_edge():
+    rng = np.random.default_rng(5)
+    row = _run(pd.DataFrame({"a": _uniform(rng, 2000), "b": _uniform(rng, 2000)}), ["a", "b"])[0]
+    assert row["effect"]["direct_edge"] is None and row["effect"]["dependence"]["p_value"] > 0.01
 
 
 def test_gaussian_disturbances_leave_the_direction_undetermined():
     undetermined = 0
-    for seed in range(10):
+    for seed in range(8):
         rng = np.random.default_rng(100 + seed)
-        row = _run(_linear(rng.normal(size=1500), rng.normal(size=1500)), ["cause", "effect"])[0]
+        x = rng.normal(size=1500)
+        row = _run(pd.DataFrame({"x": x, "y": 0.8 * x + rng.normal(size=1500)}), ["x", "y"])[0]
+        assert row["effect"]["direct_edge"] is not None
         undetermined += not row["effect"]["direction_determined"]
-        assert "not determined" in row["effect"]["conclusion"] or row["effect"]["direction_determined"]
-    assert undetermined >= 8
+    assert undetermined >= 6
 
 
-def test_the_result_is_reproducible_and_reports_its_parts():
-    rng = np.random.default_rng(6)
-    frame = _linear(rng.uniform(-1, 1, 500), rng.uniform(-1, 1, 500))
-    frame.loc[[3, 7], "effect"] = np.nan
-    first = _run(frame, ["cause", "effect"], bootstrap_replications=300, seed=11, confidence_level=0.9)[0]
-    assert first == _run(frame, ["cause", "effect"], bootstrap_replications=300, seed=11, confidence_level=0.9)[0]
-    effect = first["effect"]
-    assert first["nobs"] == 498 and first["rows_dropped_missing"] == 2
-    assert effect["bootstrap"]["replications"] == 300 and effect["confidence_level"] == 0.9
-    assert effect["dependence"]["pearson_r"] == pytest.approx(frame.dropna().corr().iloc[0, 1], rel=1e-9)
-    assert set(effect["negentropy"]) >= {"cause", "effect", "residual of effect on cause", "residual of cause on effect"}
-    assert len(first["assumptions"]) == 4 and 0 < first["p_value"] <= 1
+def test_edges_are_ols_on_causal_predecessors_with_holm_p_values():
+    import statsmodels.api as sm
+
+    frame = _confounded(6, n=800)
+    data = frame.to_numpy()
+    order = [3, 0, 1, 2]
+    coefficient, p_value = _edges(data, order)
+    raw, cells = [], []
+    for position in range(1, 4):
+        target, causes = order[position], order[:position]
+        fit = sm.OLS(data[:, target], sm.add_constant(data[:, causes])).fit()
+        for slot, cause in enumerate(causes, start=1):
+            assert coefficient[target, cause] == pytest.approx(fit.params[slot], rel=1e-9, abs=1e-12)
+            raw.append(fit.pvalues[slot])
+            cells.append((target, cause))
+    holm = multipletests(raw, method="holm")[1]
+    assert [p_value[cell] for cell in cells] == pytest.approx(list(holm), rel=1e-9, abs=1e-300)
+    assert list(_holm(np.asarray(raw))) == pytest.approx(list(holm), rel=1e-12, abs=1e-300)
 
 
-def test_every_pair_of_the_named_columns_is_oriented():
-    rng = np.random.default_rng(7)
-    a = rng.uniform(-1, 1, 800)
-    frame = pd.DataFrame({"a": a, "b": a + rng.uniform(-1, 1, 800), "c": rng.uniform(-1, 1, 800)})
-    rows = _run(frame, ["a", "b", "c"], bootstrap_replications=200)
-    assert [row["variables"] for row in rows] == [["a", "b"], ["a", "c"], ["b", "c"]]
+def test_focus_reports_one_pair_and_the_result_is_reproducible():
+    frame = _confounded(7, n=600)
+    frame.loc[[3, 7], "z"] = np.nan
+    first = _run(frame, ["x", "y", "z", "c"], focus=["y", "x"], bootstrap_replications=60, seed=11)
+    assert first == _run(frame, ["x", "y", "z", "c"], focus=["y", "x"], bootstrap_replications=60, seed=11)
+    [row] = first
+    effect = row["effect"]
+    assert row["variables"] == ["y", "x"] and row["nobs"] == 598 and row["rows_dropped_missing"] == 2
+    assert effect["conditioned_on"] == ["z", "c"] and sorted(effect["causal_order"]) == ["c", "x", "y", "z"]
+    assert effect["bootstrap"]["replications"] == 60
+    assert sum(effect["bootstrap_share"].values()) == pytest.approx(1.0)
+    assert len(_run(frame, ["x", "y", "z", "c"], bootstrap_replications=60)) == 6
 
 
-@pytest.mark.parametrize("frame,columns,message", [
-    (pd.DataFrame({"x": range(20), "y": range(20)}), ["x", "y"], "at least 30 complete rows"),
-    (pd.DataFrame({"x": np.arange(40.0), "y": np.ones(40)}), ["x", "y"], "constant column: y"),
-    (pd.DataFrame({"x": np.arange(40.0), "y": 2 * np.arange(40.0) + 1}), ["x", "y"], "exact linear function"),
-    (pd.DataFrame({"x": np.arange(40.0), "y": ["a", "b"] * 20}), ["x", "y"], "not numeric: y"),
-    (pd.DataFrame({name: np.arange(40.0) for name in "abcdefghi"}), list("abcdefghi"), "2 to 8"),
+def test_large_samples_say_the_bootstrap_draws_fewer_rows(monkeypatch):
+    import workbench.statistical_test_causal_direction as module
+
+    monkeypatch.setattr(module, "MAX_RESAMPLE_ROWS", 500)
+    effect = _run(_confounded(8, n=2000), ["x", "y"], bootstrap_replications=50)[0]["effect"]
+    assert effect["bootstrap"]["resample_rows"] == 500 and "500 of the 2000 rows" in effect["bootstrap"]["method"]
+
+
+def test_resamples_that_cannot_be_fitted_are_refused(monkeypatch):
+    import workbench.statistical_test_causal_direction as module
+
+    real = module._graph
+    calls = []
+
+    def failing(data, alpha):
+        calls.append(1)
+        if len(calls) > 1:
+            raise np.linalg.LinAlgError("singular")
+        return real(data, alpha)
+
+    monkeypatch.setattr(module, "_graph", failing)
+    with pytest.raises(StatisticalTestContractError, match="cannot bootstrap the graph"):
+        _run(_confounded(9, n=300), ["x", "y"], bootstrap_replications=50)
+
+
+@pytest.mark.parametrize("frame,columns,options,message", [
+    (pd.DataFrame({"x": np.arange(20.0), "y": np.arange(20.0) ** 2}), ["x", "y"], {}, "at least 30 rows"),
+    (pd.DataFrame({"x": np.arange(40.0), "y": np.ones(40)}), ["x", "y"], {}, "binary or constant: y"),
+    (pd.DataFrame({"x": np.arange(40.0), "y": [0, 1] * 20}), ["x", "y"], {}, "binary or constant: y"),
+    (pd.DataFrame({"x": np.arange(40.0), "y": 2 * np.arange(40.0) + 1}), ["x", "y"], {}, "exact linear function"),
+    (pd.DataFrame({"x": np.arange(40.0), "y": ["a", "b", "c", "d"] * 10}), ["x", "y"], {}, "not numeric: y"),
+    (pd.DataFrame({f"c{index}": np.arange(40.0) * index for index in range(21)}), [f"c{index}" for index in range(21)],
+     {}, "2 to 20"),
+    (pd.DataFrame({"x": np.arange(40.0), "y": np.arange(40.0) ** 2}), ["x", "y"], {"focus": ["x", "x"]},
+     "focus names two different"),
 ])
-def test_refusals_name_the_cause(frame, columns, message):
+def test_refusals_name_the_cause(frame, columns, options, message):
     with pytest.raises(StatisticalTestContractError, match=message):
-        _run(frame, columns)
+        _run(frame, columns, **options)
 
 
 def test_the_automatic_matrix_does_not_run_it():
     from workbench.statistical_tests import run_statistical_tests
 
     assert TEST_FAMILIES["causal_direction"].automatic is False
-    rng = np.random.default_rng(8)
-    results = run_statistical_tests(_linear(rng.uniform(size=100), rng.uniform(size=100)),
-                                    analysis_columns=["cause", "effect"])
+    results = run_statistical_tests(_confounded(10, n=100), analysis_columns=["x", "y"])
     assert "causal_direction" not in results
 
 
-def test_the_workflow_step_runs_it_and_preflight_refuses_a_text_column():
+def test_the_workflow_step_runs_it_and_preflight_refuses_binary_columns():
     from workbench.agent.workflow_capability_adapters import (
         WorkflowCapabilityAdapterError, get_workflow_capability_adapter, preflight_statistical,
         workflow_capability_request_schema)
 
     adapter = get_workflow_capability_adapter("statistical_test")
-    rng = np.random.default_rng(9)
-    frame = _linear(rng.laplace(size=1000), rng.laplace(size=1000)).assign(label=["u", "v"] * 500)
+    frame = _confounded(11, n=1000).assign(flag=[0, 1] * 500)
     raw = {"operation_id": "test.causal_direction", "input_mode": "frame",
-           "column_bindings": {"columns": ["effect", "cause"]}, "options": {"bootstrap_replications": 200}}
+           "column_bindings": {"columns": ["x", "y", "c"]}, "options": {"focus": ["x", "y"], "bootstrap_replications": 50}}
     request = adapter.validate_request("test.causal_direction", raw)
     payload = adapter.execute(frame, request).payload
-    row = payload["result"]["results"][0]
-    assert payload["family"] == "causal_direction" and row["effect"]["favored_direction"] == "cause -> effect"
-    with pytest.raises(WorkflowCapabilityAdapterError, match="not numeric: label"):
-        preflight_statistical(frame, {**raw, "column_bindings": {"columns": ["cause", "label"]}})
+    [row] = payload["result"]["results"]
+    assert payload["family"] == "causal_direction"
+    assert row["effect"]["direct_edge"] is None or row["effect"]["direction_determined"] is False
+    with pytest.raises(WorkflowCapabilityAdapterError, match="binary or constant: flag"):
+        preflight_statistical(frame, {**raw, "column_bindings": {"columns": ["x", "flag"]}, "options": {}})
     options = workflow_capability_request_schema("statistical_test", operation_id="test.causal_direction")[
         "properties"]["options"]["properties"]
-    assert set(options) == {"bootstrap_replications", "seed", "confidence_level"}
-
-
-def test_large_samples_use_a_scaled_m_out_of_n_bootstrap_that_matches_the_full_one(monkeypatch):
-    import workbench.statistical_test_causal_direction as module
-
-    rng = np.random.default_rng(10)
-    frame = _linear(rng.uniform(-1, 1, 20_000), rng.uniform(-1, 1, 20_000), slope=0.5)
-    full = _run(frame, ["cause", "effect"], bootstrap_replications=400)[0]["effect"]
-    monkeypatch.setattr(module, "MAX_RESAMPLE_ROWS", 4_000)
-    scaled = _run(frame, ["cause", "effect"], bootstrap_replications=400)[0]["effect"]
-    assert full["bootstrap"]["method"] == "percentile bootstrap"
-    assert scaled["bootstrap"]["resample_rows"] == 4_000 and "sqrt(4000/20000)" in scaled["bootstrap"]["method"]
-    assert scaled["likelihood_ratio"] == full["likelihood_ratio"]
-    width = full["ci_upper"] - full["ci_lower"]
-    assert scaled["ci_upper"] - scaled["ci_lower"] == pytest.approx(width, rel=0.25)
-
-
-def test_resamples_that_leave_a_column_constant_are_refused():
-    frame = pd.DataFrame({"x": [1.0] + [0.0] * 39, "y": np.linspace(0, 1, 40)})
-    with pytest.raises(StatisticalTestContractError, match="too few distinct values"):
-        _run(frame, ["x", "y"])
+    assert set(options) == {"focus", "bootstrap_replications", "seed", "confidence_level"}
