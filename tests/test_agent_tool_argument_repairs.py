@@ -269,3 +269,80 @@ def test_an_operation_inside_changes_beside_one_outside_stays_for_validation():
     changes = {"operation_id": "model.rerun", "steps": []}
     result = _normalize(operation_id="operation.multi_step", target={}, changes=changes)
     assert result["changes"]["operation_id"] == "model.rerun"
+
+
+def _run_registry():
+    from workbench.agent.toolsets import build_chain_tool_registry
+    calls = []
+    registry = build_chain_tool_registry(
+        context_tools=(), proposal_tool_schema=OperationRegistry().proposal_tool_schema,
+        update_plan=lambda *_: {}, run_operation=lambda args, *_: calls.append(args) or {"ran": True},
+        plan_analysis=lambda *_: {}, inspect_analysis_completion=lambda *_: {})
+    return registry, calls
+
+
+def _run(registry, arguments):
+    import asyncio
+    return asyncio.run(registry.execute({"tool_id": "run_operation", "tool_call_id": "c", "arguments": arguments},
+                                        session_id="s"))
+
+
+def test_a_null_for_a_field_that_never_takes_null_is_read_as_not_given():
+    """Replay of 22ee4cf2: playbook null beside steps was refused as sending both, 4 of 44 refusals."""
+    from tests.test_agent_tool_contract_recovery import _request
+
+    registry, calls = _run_registry()
+    arguments = _request()
+    arguments["changes"] = {**arguments["changes"], "playbook": None}
+    result = _run(registry, arguments)
+    assert result.ok and "playbook" not in calls[0]["changes"]
+    assert any("changes.playbook was null" in note for note in result.output["workbench_notes"])
+
+
+def test_both_forms_null_is_still_refused_as_neither_given():
+    from tests.test_agent_tool_contract_recovery import _request
+
+    registry, calls = _run_registry()
+    arguments = _request()
+    arguments["changes"] = {"steps": None, "playbook": None}
+    assert not _run(registry, arguments).ok and not calls
+
+
+def test_a_null_where_the_schema_takes_any_value_is_kept():
+    schema = {"type": "object", "properties": {"filter": {"type": "object", "properties": {"value": {}}},
+                                               "level": {"type": ["number", "null"]}}}
+    dropped: list[str] = []
+    value = {"filter": {"value": None}, "level": None}
+    assert tools_module._without_nulls([schema], value, "", dropped) == value and dropped == []
+
+
+def _definition(side_effect):
+    return tools_module.ToolDefinition(
+        tool_id="reader", version="v1", side_effect=side_effect, handler=lambda *_: {},
+        input_schema={"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                                                       "level": {"type": "number", "maximum": 1}}})
+
+
+def _clamped(side_effect, arguments):
+    notes: list[str] = []
+    token = tools_module._TOOL_NOTES.set(notes)
+    try:
+        return tools_module._clamp_read_counts(_definition(side_effect), arguments), notes
+    finally:
+        tools_module._TOOL_NOTES.reset(token)
+
+
+def test_a_read_asking_for_more_than_its_maximum_reads_the_maximum_with_a_note():
+    """35 live refusals of show_dataset_rows for a limit above 50."""
+    clamped, notes = _clamped("none", {"limit": 120})
+    assert clamped == {"limit": 50} and "read 50" in notes[0]
+
+
+@pytest.mark.parametrize("side_effect,arguments", [
+    ("none", {"level": 1.5}),
+    ("none", {"limit": 0}),
+    ("workspace_write", {"limit": 120}),
+])
+def test_only_read_counts_above_their_maximum_are_clamped(side_effect, arguments):
+    clamped, notes = _clamped(side_effect, arguments)
+    assert clamped == arguments and notes == []

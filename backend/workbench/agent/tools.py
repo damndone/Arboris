@@ -1127,6 +1127,87 @@ def _rename_coordinate_synonyms(definition: "ToolDefinition", arguments: dict[st
     return renamed
 
 
+def _branches(schema: Any) -> list[dict[str, Any]]:
+    if not isinstance(schema, dict):
+        return []
+    found = [schema]
+    for keyword in ("oneOf", "anyOf", "allOf"):
+        for branch in schema.get(keyword) or ():
+            found.extend(_branches(branch))
+    return found
+
+
+def _admits_null(schema: Any) -> bool:
+    if not isinstance(schema, dict):
+        return True
+    branches = [schema.get(keyword) for keyword in ("oneOf", "anyOf") if schema.get(keyword)]
+    if branches:
+        return any(_admits_null(branch) for group in branches for branch in group)
+    if "const" in schema:
+        return schema["const"] is None
+    if "enum" in schema:
+        return None in schema["enum"]
+    kind = schema.get("type")
+    return kind is None or kind == "null" or (isinstance(kind, list) and "null" in kind)
+
+
+def _without_nulls(schemas: list[Any], value: Any, path: str, dropped: list[str]) -> Any:
+    """Null for a field no schema lets be null means the field was not given."""
+    if isinstance(value, list):
+        items = [branch.get("items") for schema in schemas for branch in _branches(schema)
+                 if isinstance(branch.get("items"), dict)]
+        return [_without_nulls(items, item, f"{path}[{index}]", dropped) for index, item in enumerate(value)] \
+            if items else value
+    if not isinstance(value, dict):
+        return value
+    kept: dict[str, Any] = {}
+    for key, item in value.items():
+        declared = [branch["properties"][key] for schema in schemas for branch in _branches(schema)
+                    if isinstance(branch.get("properties"), dict) and key in branch["properties"]]
+        name = f"{path}.{key}" if path else str(key)
+        if item is None and declared and not any(_admits_null(field) for field in declared):
+            dropped.append(name)
+            continue
+        kept[key] = _without_nulls(declared, item, name, dropped) if declared else item
+    return kept
+
+
+def _drop_undeclared_nulls(definition: "ToolDefinition", arguments: dict[str, Any]) -> dict[str, Any]:
+    """A field sent as null where its schema never takes null is read as not given.
+
+    playbook: null beside steps was refused as sending both (4 of 44 refusals in the replay of 22ee4cf2,
+    10 in the live audit), although the description says neither takes null. A required field dropped
+    this way is then refused as missing, which names the field.
+    """
+    dropped: list[str] = []
+    cleaned = _without_nulls([definition.input_schema], arguments, "", dropped)
+    if not dropped:
+        return arguments
+    tool_note(f"{', '.join(dropped)} {'was' if len(dropped) == 1 else 'were'} null, which this field never takes; "
+              "read as not given. Leave out a field you do not set.")
+    return cleaned
+
+
+def _clamp_read_counts(definition: "ToolDefinition", arguments: dict[str, Any]) -> dict[str, Any]:
+    """A read asking for more items than the tool returns at once gets as many as it returns.
+
+    show_dataset_rows was refused 35 times in the live audit for a limit above 50. Only tools without side
+    effects, and only integer fields with a declared maximum; the note says what was returned.
+    """
+    if definition.side_effect != "none":
+        return arguments
+    properties = definition.input_schema.get("properties") or {}
+    clamped = dict(arguments)
+    for name, value in arguments.items():
+        field = properties.get(name)
+        if (isinstance(field, dict) and field.get("type") == "integer" and isinstance(field.get("maximum"), int)
+                and isinstance(value, int) and not isinstance(value, bool) and value > field["maximum"]):
+            clamped[name] = field["maximum"]
+            tool_note(f"{name} {value} is above this tool's maximum {field['maximum']}; read {field['maximum']}. "
+                      "Read the rest with a further call.")
+    return clamped
+
+
 def _drop_unused_read_identity(definition: "ToolDefinition", arguments: dict[str, Any]) -> dict[str, Any]:
     schema = definition.input_schema
     if definition.side_effect != "none" or schema.get("additionalProperties") is not False:
@@ -1261,6 +1342,8 @@ class ToolRegistry:
         if isinstance(arguments, dict):
             arguments = _rename_coordinate_synonyms(definition, arguments)
         arguments = _drop_unused_read_identity(definition, arguments)
+        if isinstance(arguments, dict):
+            arguments = _clamp_read_counts(definition, _drop_undeclared_nulls(definition, arguments))
         if definition.normalize is not None and isinstance(arguments, dict):
             arguments = definition.normalize(arguments)
         if isinstance(arguments, dict):

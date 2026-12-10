@@ -23,21 +23,20 @@ def _with_null_playbook():
     return arguments
 
 
-def test_a_null_for_a_field_that_takes_no_null_is_offered_for_removal():
-    registry, schemas, calls = _registry()
-    arguments = _with_null_playbook()
-    result = _execute(registry, "run_operation", arguments)
-    assert not result.ok and calls == []
-    detail = _offered(result)
-    assert detail["example_arguments_patch"] == [{"op": "remove", "path": "/changes/playbook"}]
-    assert Draft202012Validator(schemas["run_operation"]).is_valid(_patched(arguments, detail["example_arguments_patch"]))
-
-
-def test_the_null_refusal_says_to_leave_the_field_out():
-    registry, _, _ = _registry()
+def test_a_null_for_a_field_that_takes_no_null_is_read_as_not_given():
+    """Approved 2026-12-10 (user: "Approve both"), replacing the offered-but-unapplied patch of 719e45f9: the
+    exploratory round on 6145eae5 still lost four turns to playbook: null beside steps."""
+    registry, _, calls = _registry()
     result = _execute(registry, "run_operation", _with_null_playbook())
-    messages = " ".join(detail["message"] for detail in result.error_details)
-    assert "leave changes.playbook out" in messages.lower()
+    assert result.ok and len(calls) == 1 and "playbook" not in calls[0]["changes"]
+
+
+def test_the_patch_for_a_null_is_still_offered_where_it_is_computed():
+    _, schemas, _ = _registry()
+    arguments = _with_null_playbook()
+    detail = argument_repair(schemas["run_operation"], arguments)
+    patch = detail["example_arguments_patch"] if isinstance(detail, dict) else detail
+    assert {"op": "remove", "path": "/changes/playbook"} in (patch or [])
 
 
 def test_a_null_for_a_required_field_gets_no_patch():
@@ -107,7 +106,10 @@ def test_a_proposal_id_sent_as_plan_step_id_is_named_as_one(fixture):
 def test_a_value_matching_two_forms_is_told_which_fields_matched_both():
     """Exploratory round 6145eae5: the refusal echoed a truncated copy of changes and never named the forms."""
     registry, _, _ = _registry()
-    result = _execute(registry, "run_operation", _with_null_playbook())
+    arguments = _request()
+    arguments["changes"] = {**arguments["changes"], "playbook": {"id": "binary_response", "outcome": "y",
+                                                                 "predictors": ["x"]}}
+    result = _execute(registry, "run_operation", arguments)
     detail = next(item for item in result.error_details if item.get("constraint") == "oneOf")
     assert detail["message"].startswith("changes matches more than one of its forms (forms: steps; playbook)")
-    assert "it gives steps, playbook" in detail["message"] and "null counts as given" in detail["message"]
+    assert "it gives steps, playbook" in detail["message"]

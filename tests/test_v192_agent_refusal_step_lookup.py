@@ -43,7 +43,7 @@ def test_named_child_already_in_full_list_reads_the_same_twelve_contracts(lookup
     assert not lookup(child, requested, head="stale").ok
 
 
-@pytest.mark.parametrize("invalid", [{"x": 1}, None, 42])
+@pytest.mark.parametrize("invalid", [{"x": 1}, 42])
 def test_malformed_step_list_is_rejected_as_for_the_parent(lookup, invalid):
     for operation in ("operation.multi_step", "model.joint_f_test"):
         result = lookup(operation, invalid)
@@ -56,3 +56,9 @@ def test_single_string_keeps_the_whole_requested_step_name(lookup):
     vocabulary = result.output["contract"]["step_vocabulary"]
     assert list(vocabulary["step_operations"]) == ["model.joint_f_test", "model.genesis"]
     assert "unknown_step_operation_ids" not in vocabulary
+
+
+def test_a_null_step_list_is_read_as_not_given(lookup):
+    """Approved 2026-12-10: a null for a field that never takes null is read as not given."""
+    for operation in ("operation.multi_step", "model.joint_f_test"):
+        assert lookup(operation, None).ok
