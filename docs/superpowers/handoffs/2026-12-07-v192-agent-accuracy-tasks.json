@@ -222,7 +222,7 @@
     {
      "path": "tests/test_v192_agent_prefetch_field_evidence.py",
      "reason": "inspection() takes the arguments the call sent and the address the tool resolved separately, so a call that leaves out the optional head can be built; the existing cases still send the full address."
-    }
+    }, {"path": "tests/test_agent_protocol_inline_signatures.py", "reason": "The detailed and compact protocols gained the rule that an unidentified causal direction is no evidence of no causal relationship (0394b7ff); the policy pins move to the new hashes in the same deliberate change, and the vocabulary stays under its 37,000-byte budget."}, {"path": "tests/test_capability_inventory.py", "reason": "test.causal_direction is a new capability reachable by composition; the reachability pin records 186 inventory items, 177 composition-reachable and 184 reachable, with no gaps."}
    ]
   },
   "A4": {
