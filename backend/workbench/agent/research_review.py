@@ -17,6 +17,7 @@ from ..egress import load_policy
 from .completion import _Products, source_receipt, claims_completion, qualify_completion_claims
 from .phases import PhaseRequest, PhaseStep
 from .turn_messages import detect_language
+from .bounds import head
 
 MAX_PACKET_BYTES = 48_000
 MAX_REPLY_CHARS = 8_000
@@ -257,11 +258,13 @@ def build_context(root, plan, *, mode, candidate, config, session_id=None):
         key = f'model:{len(packet["models"])}'
         coefficients = model['coefficients']
         complete = complete and len(coefficients) <= 24
+        shown, omitted = head(coefficients.items(), 24)
         packet['models'].append({'evidence_key': key, 'result_ref': {**ref, 'sha256': artifact.sha256},
             'role': role, 'point_estimation_fingerprint': model.get('point_estimation_fingerprint'),
             'model_type': model['model_type'], 'nobs': model['nobs'], 'covariance': model.get('covariance'),
             'coefficients': {term: {k: row.get(k) for k in ['estimate','std_error','p_value','ci_lower','ci_upper']}
-                             for term,row in list(coefficients.items())[:24]}})
+                             for term,row in shown},
+            **({'coefficients_omitted': omitted} if omitted else {})})
         keys.append(key)
     for ref in (evidence or {}).get('diagnostics', []):
         artifact = products.load(ref)

@@ -12,7 +12,22 @@ can use them without importing the whole tool provider.
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from typing import Any
+
+
+def head(items: Iterable[Any], limit: int) -> tuple[list[Any], int]:
+    """The first ``limit`` items and how many were left out, so a cut list can say so."""
+
+    items = list(items)
+    return items[:limit], max(0, len(items) - limit)
+
+
+def listed(names: Iterable[Any], limit: int, *, separator: str = ", ") -> str:
+    """Up to ``limit`` names joined, ending in "and N more" when some were left out."""
+
+    shown, more = head(names, limit)
+    return separator.join(map(str, shown)) + (f" and {more} more" if more else "")
 
 
 def _public_stat_number(value: Any) -> int | float | None:

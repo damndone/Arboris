@@ -8,6 +8,7 @@ from typing import Any
 import pandas as pd
 
 from ..network_analysis import NetworkInputError, network_centrality
+from .bounds import listed
 
 INPUT_FORMS = ("adjacency_matrix", "edge_list")
 
@@ -109,7 +110,7 @@ def execute_network_request(frame: pd.DataFrame, request: Mapping[str, Any], err
             close = {name: [other for other in names if other.casefold() == name.casefold()] for name in unknown}
             hints = "; ".join(f"{name!r} is {close[name][0]!r}" for name in unknown if close[name])
             raise error(f"{operation_id} options.nodes names no node: {', '.join(map(repr, unknown))}."
-                        + (f" Node names are exact: {hints}." if hints else f" Nodes include: {', '.join(names[:20])}."))
+                        + (f" Node names are exact: {hints}." if hints else f" Nodes include: {listed(names, 20)}."))
         result["nodes"] = [row for row in result["nodes"] if row["node"] in wanted]
     return {
         "operation_id": operation_id,

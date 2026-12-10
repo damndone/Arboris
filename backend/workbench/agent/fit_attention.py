@@ -13,6 +13,7 @@ import math
 from collections import Counter
 from pathlib import Path
 from typing import Any
+from .bounds import listed
 
 ATTENTION = ("fails", "needs_reason", "caution")
 SUMMARY_CHARS = 160
@@ -47,13 +48,13 @@ def _numeric_findings(model: dict[str, Any]) -> list[dict[str, Any]]:
     findings = []
     if not_finite:
         findings.append({"check_id": "estimates.finite", "status": "fails",
-                         "summary": "Non-finite estimate, standard error or interval for: " + ", ".join(not_finite[:6])})
+                         "summary": "Non-finite estimate, standard error or interval for: " + listed(not_finite, 6)})
     if zero_error:
         findings.append({"check_id": "estimates.standard_error_positive", "status": "caution",
-                         "summary": "Standard error exactly zero for: " + ", ".join(zero_error[:6])})
+                         "summary": "Standard error exactly zero for: " + listed(zero_error, 6)})
     if outside:
         findings.append({"check_id": "estimates.interval_contains_estimate", "status": "caution",
-                         "summary": "The interval does not contain the estimate for: " + ", ".join(outside[:6])})
+                         "summary": "The interval does not contain the estimate for: " + listed(outside, 6)})
     return findings
 
 

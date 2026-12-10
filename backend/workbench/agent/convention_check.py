@@ -14,6 +14,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .method_check import _dicts, _payloads
+from .bounds import head
 
 MESSAGE_NAME = "convention_check"
 MAX_REPAIRS = 1
@@ -53,7 +54,8 @@ def finding(question: str, reply: str, messages: Sequence[Mapping[str, Any]]) ->
     outcomes = fitted_outcomes(messages)
     if not outcomes or any(_LOG_OUTCOME.search(name) for name in outcomes):
         return None
-    return {"outcomes": sorted(outcomes)[:4]}
+    shown, omitted = head(sorted(outcomes), 4)
+    return {"outcomes": shown, **({"outcomes_omitted": omitted} if omitted else {})}
 
 
 def correction_message(evidence: Mapping[str, Any]) -> str:

@@ -446,3 +446,22 @@ def test_the_evaluation_column_list_names_only_frozen_scenario_columns():
     from agent_eval.dgps import SCENARIOS
     columns = {column for scenario in SCENARIOS.values() for column in scenario.frame(1).columns}
     assert lint_rules._EVALUATION_COLUMNS <= columns
+
+
+def test_an_agent_cut_that_never_measures_what_it_cut_is_found():
+    import ast
+
+    from lint_rules import _unstated_cuts
+
+    unstated = ast.parse("def f(names):\n    return ', '.join(names[:20])\n")
+    stated = ast.parse("def f(names):\n    return names[:20], max(0, len(names) - 20)\n")
+    text = ast.parse("def f(error):\n    return str(error)[:300]\n")
+    assert list(_unstated_cuts(unstated)) == [2]
+    assert list(_unstated_cuts(stated)) == [] and list(_unstated_cuts(text)) == []
+
+
+def test_head_and_listed_say_how_many_were_left_out():
+    from workbench.agent.bounds import head, listed
+
+    assert head(range(5), 3) == ([0, 1, 2], 2) and head([1], 3) == ([1], 0)
+    assert listed(["a", "b", "c"], 2) == "a, b and 1 more" and listed(["a"], 2) == "a"

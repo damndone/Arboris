@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any, Mapping
+from .bounds import listed
 
 OUTCOME_NAME = "workbench_operation_result"
 # Statuses after which an operation changes no more. Confirming returns while
@@ -160,7 +161,7 @@ def _using_the_refit(run_id: str, head: str, nodes: list[str]) -> str:
     """The exact fields that use a refit's model. In the 2026-11-08 NVIDIA positions the Agent
     moved the target and head to the produced run, left out model_run_id, or wrote model_ref as an
     object: three refused proposals before one ran."""
-    named = " or ".join(f"\"{node}\"" for node in nodes[:4])
+    named = listed((f"\"{node}\"" for node in nodes), 4, separator=" or ")
     return (f"The conversation's head stays run {head}. In later proposals keep target.run_id and "
             f"preconditions.active_head_run_id at {head}; to use this run's model in a step, set its spec "
             f"model_ref to the model node ({named}, a string) and model_run_id to \"{run_id}\". "

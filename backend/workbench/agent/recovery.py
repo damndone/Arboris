@@ -11,6 +11,7 @@ import re
 from collections.abc import Mapping
 
 from ..canonical import sha256_canonical
+from .bounds import head
 
 ATTEMPT_LIMIT = 2
 
@@ -54,6 +55,7 @@ def prepare_completion_recovery(core, payload, entry):
         return True
     if len(previous) >= ATTEMPT_LIMIT:
         return False
+    missing, more_missing = head(result.get('missing', []), 32)
     action = ('Follow the exact next step below; inspect only if a required binding is absent. '
               if result.get('next_step') else
               'Call inspect_analysis_completion to obtain exact verified artifact bindings and repair_steps. ')
@@ -78,7 +80,7 @@ def prepare_completion_recovery(core, payload, entry):
         'refit merely to repair a reference, or weaken completion. Stop for approval, '
         'a scientific/method limitation, or an unresolved selection that needs the user; state the '
         'precise remaining gap instead of claiming completion.\nMissing: '
-        + json.dumps(result.get('missing', [])[:32], ensure_ascii=False)
+        + json.dumps(missing, ensure_ascii=False) + (f" and {more_missing} more" if more_missing else '')
         + _next_step(result))[:6000]
     core.repository.append_once(core.session_id, 'custom_message', {
         'message_type': 'completion_recovery', 'audience': 'model', 'model_role': 'user',

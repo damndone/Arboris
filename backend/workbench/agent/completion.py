@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from ..canonical import sha256_canonical
+from .bounds import head, listed
 from .context_compiler import read_completion_artifact, read_completion_dataset_source, read_arima_completion_product, read_garch_completion_product, completion_candidate_refs, registered_model_completion_ref
 from .completion_sensitivity import INFLUENCE_DISCLOSURE, INFLUENCE_NEXT_STEP, LEAVE_OUT_KEEPS_FLAGGED_STEP, leave_out_keeps_flagged, MAX_OPTIONS, SENSITIVITY_NEXT_STEP, influence_option, specification_options
 from .completion_profiles import NATIVE_COMPANIONS, companion_model, iv_ar_wrapper, native_diagnostics, native_findings, verified_iv_ar, with_iv_ar
@@ -375,10 +376,13 @@ def validate_completion_evidence(project_root, contract, evidence):
         raise CompletionEvidenceError('Completion evidence must be an object of registered references.')
     errors, corrections = _evidence_binding_errors(products, source, evidence)
     if errors:
-        raise CompletionEvidenceError('; '.join(errors[:4]) +
+        shown_corrections, more_corrections = head(corrections, 8)
+        raise CompletionEvidenceError(listed(errors, 4, separator='; ') +
             '. Numeric result_ref aliases are not artifact_id values. Inspect existing registered receipts; '
-            'use the explicit replacement refs when provided, without rerunning or weakening completion.',
-            corrections=corrections[:8])
+            'use the explicit replacement refs when provided, without rerunning or weakening completion.'
+            + (f' {more_corrections} further corrections are not listed; fix these and check again.'
+               if more_corrections else ''),
+            corrections=shown_corrections)
     return evidence
 
 
@@ -1035,8 +1039,10 @@ def _bind_question_results(project_root, contract, given, notes, products, sessi
                 and any(item.sha256 == source.sha256 for item in products.ancestors(ref))):
             bound.append(ref)
     if bound:
-        given['results'] = bound[:24]
+        given['results'], omitted = head(bound, 24)
         notes['bound_by_workbench'].append('results')
+        if omitted:
+            notes.setdefault('not_bound', {})['results'] = omitted
 
 
 def derive_evidence(project_root, contract, evidence, *, _products=None, session_id=None):
@@ -1152,7 +1158,9 @@ def derive_evidence(project_root, contract, evidence, *, _products=None, session
                       and any(model.get('model_type') in playbook_types(f) for f in contract['playbooks'])]
         if alternates:
             notes['bound_by_workbench'].append('sensitivity')
-    result['sensitivity'] = list({(r['run_id'], r['artifact_id']): r for r in alternates}.values())[:24]
+    result['sensitivity'], omitted = head({(r['run_id'], r['artifact_id']): r for r in alternates}.values(), 24)
+    if omitted:
+        notes.setdefault('not_bound', {})['sensitivity'] = omitted
     if given_alternates:
         named_keys = primary_keys | {(r['run_id'], r['artifact_id']) for r in result['sensitivity']}
         main_models = [model for ref, model in models if plain(ref) in primaries]
@@ -1201,7 +1209,10 @@ def derive_evidence(project_root, contract, evidence, *, _products=None, session
             own.append(chosen)
             ar_refs.discard((chosen['run_id'], chosen['artifact_id']))
     given_diagnostics = [ref for ref in given_diagnostics if (ref['run_id'], ref['artifact_id']) not in ar_refs]
-    result['diagnostics'] = list({(r['run_id'], r['artifact_id']): r for r in given_diagnostics + own}.values())[:24]
+    result['diagnostics'], omitted = head(
+        {(r['run_id'], r['artifact_id']): r for r in given_diagnostics + own}.values(), 24)
+    if omitted:
+        notes.setdefault('not_bound', {})['diagnostics'] = omitted
     if own:
         notes['bound_by_workbench'].append('diagnostics')
     report = given.get('report')
@@ -1227,9 +1238,11 @@ def derive_evidence(project_root, contract, evidence, *, _products=None, session
                 notes['bound_by_workbench'].append('report')
                 break
         else:
-            notes['compose_report'] = {'operation_id': 'report.compose', 'spec': {'result_refs': (
+            result_refs, omitted = head(
                 [{**ref, 'role': 'primary'} for ref in result['models']]
                 + [{**ref, 'role': 'diagnostic'} for ref in result['diagnostics']]
                 + [{**ref, 'role': 'sensitivity'} for ref in result['sensitivity']]
-                + [{**ref, 'role': 'diagnostic'} for ref in result.get('results', [])])[:24]}}
+                + [{**ref, 'role': 'diagnostic'} for ref in result.get('results', [])], 24)
+            notes['compose_report'] = {'operation_id': 'report.compose', 'spec': {'result_refs': result_refs},
+                                       **({'result_refs_omitted': omitted} if omitted else {})}
     return result, notes

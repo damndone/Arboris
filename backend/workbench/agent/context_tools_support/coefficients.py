@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 from ...artifacts import read_json
-from ..bounds import _public_positive_int, _public_stat_number
+from ..bounds import _public_positive_int, _public_stat_number, head
 from ..context_compiler import model_evidence_ref
 from .requests import (
     _MAX_PUBLIC_MODEL_PREDICTORS,
@@ -35,6 +35,7 @@ def _public_requested_model_coefficients(
     coefficients = result.get("coefficients")
     if not isinstance(model_id, str) or not model_id or not isinstance(coefficients, dict):
         return None
+    available_terms, available_omitted = head(coefficients, _MAX_AVAILABLE_TERMS)
 
     rounded_iv = (result.get("schema_version") == 1 and result.get("engine") == "linearmodels"
                   and result.get("model_type") == "iv_2sls" and not result.get("multiple_imputation"))
@@ -140,8 +141,9 @@ def _public_requested_model_coefficients(
             {
                 "available_terms": [
                     {"term": str(term), "label": labeler.label(str(term)) if labeler is not None else str(term)}
-                    for term in list(coefficients)[:_MAX_AVAILABLE_TERMS]
-                ]
+                    for term in available_terms
+                ],
+                **({"available_terms_omitted": available_omitted} if available_omitted else {}),
             }
             if missing_terms
             else {}

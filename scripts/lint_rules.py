@@ -512,6 +512,85 @@ def tighten_comment_baseline(root: Path = ROOT) -> int:
     return sum(baseline.values()) - sum(tightened.values())
 
 
+_CUT_BASELINE = "scripts/lint_baselines/agent_cuts.json"
+_TEXT_CALLS = frozenset({"str", "dumps", "strip", "rstrip", "lstrip", "join", "repr", "hexdigest", "casefold", "lower"})
+
+
+def _is_text(node: ast.AST) -> bool:
+    if isinstance(node, (ast.JoinedStr, ast.Constant)):
+        return True
+    if isinstance(node, ast.Call):
+        func = node.func
+        name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
+        return name in _TEXT_CALLS
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _is_text(node.left) or _is_text(node.right)
+    if isinstance(node, ast.BoolOp):
+        return any(_is_text(value) for value in node.values)
+    return False
+
+
+def _unstated_cuts(tree: ast.AST) -> Iterator[int]:
+    """Lines of X[:N] in a function that never takes len(X): the reader is not told what was left out."""
+
+    scopes = [tree, *(node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)))]
+    seen: set[int] = set()
+    for scope in reversed(scopes):
+        nodes = list(_scope_nodes(scope)) if scope is not tree else list(ast.walk(tree))
+        measured = {ast.dump(node.args[0]) for node in nodes
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "len"
+                    and len(node.args) == 1}
+        for node in nodes:
+            if (not isinstance(node, ast.Subscript) or id(node) in seen or not isinstance(node.slice, ast.Slice)
+                    or node.slice.upper is None or node.slice.step is not None
+                    or not (node.slice.lower is None or (isinstance(node.slice.lower, ast.Constant)
+                                                         and node.slice.lower.value == 0))
+                    or (isinstance(node.slice.upper, ast.Constant) and not (isinstance(node.slice.upper.value, int)
+                                                                            and node.slice.upper.value > 1))
+                    or isinstance(node.slice.upper, ast.UnaryOp) or _is_text(node.value)):
+                continue
+            seen.add(id(node))
+            if ast.dump(node.value) not in measured:
+                yield node.lineno
+
+
+def _cut_counts(root: Path) -> dict[str, list[int]]:
+    counts = {}
+    for path in sorted((root / "backend/workbench/agent").rglob("*.py")):
+        if lines := sorted(_unstated_cuts(ast.parse(path.read_text(encoding="utf-8")))):
+            counts[_relative(path, root)] = lines
+    return counts
+
+
+def agent_cuts_state_what_they_leave_out(root: Path) -> Iterator[Violation]:
+    baseline_path = root / _CUT_BASELINE
+    baseline = json.loads(baseline_path.read_text(encoding="utf-8")) if baseline_path.is_file() else {}
+    counts = _cut_counts(root)
+    for path, lines in counts.items():
+        allowed = baseline.get(path, 0)
+        if len(lines) > allowed:
+            yield Violation("agent-cuts-state-omissions", path, lines[allowed],
+                            f"{len(lines)} cuts that do not say what they leave out, baseline {allowed}: next to "
+                            "X[:N] give len(X) - N as <field>_omitted (or 'N more') and name the tool that reads "
+                            "them all; for text, cut it through str() or json.dumps()")
+    stale = sorted(path for path, allowed in baseline.items() if len(counts.get(path, ())) < allowed)
+    if stale:
+        yield Violation("agent-cuts-state-omissions", _CUT_BASELINE, 1,
+                        f"{len(stale)} files have fewer unstated cuts than the baseline (first: {stale[0]}); run "
+                        "`python3 scripts/lint_rules.py --tighten-cut-baseline` to lower it")
+
+
+def tighten_cut_baseline(root: Path = ROOT, *, create: bool = False) -> int:
+    path = root / _CUT_BASELINE
+    baseline = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    counts = _cut_counts(root)
+    tightened = ({name: len(lines) for name, lines in counts.items()} if create else
+                 {name: min(allowed, len(counts.get(name, ()))) for name, allowed in baseline.items()})
+    tightened = {name: count for name, count in sorted(tightened.items()) if count}
+    path.write_text(json.dumps(tightened, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    return sum(baseline.values()) - sum(tightened.values())
+
+
 _FROZEN_EVALUATION_FILES = {
     "scripts/agent_eval/tasks.py": "3fe9a27f0deee09b55dec0dfc5ac3cadcbdc93c65443a3451680d9942a12a1b1",
     "scripts/agent_eval/dgps.py": "2d9c3da2bd5dd25bbdb2003a4140009f1612922d5863806cc0fa31c0ee4937cb",
@@ -792,6 +871,10 @@ def agent_code_ignores_evaluation_positions(root: Path) -> Iterator[Violation]:
 
 
 RULES: tuple[Rule, ...] = (
+    Rule("agent-cuts-state-omissions",
+         "2026-12-10 interface audit: 121 cuts in Agent-visible output said nothing about what they left out; "
+         "QRData 171 read a 60-column list as the whole table and said r_heel_pain did not exist",
+         agent_cuts_state_what_they_leave_out),
     Rule("agent-evaluation-position",
          "2026-12-02: fixes after same-position replays must also apply to unseen scientific tasks",
          agent_code_ignores_evaluation_positions),
@@ -887,6 +970,7 @@ if __name__ == "__main__":
     parser.add_argument("--lane-range", nargs=2, metavar=("BASE", "TIP"),
                         help="check the handoff co-authorship trailers before a lane fast-forward")
     parser.add_argument("--tighten-comment-baseline", action="store_true")
+    parser.add_argument("--tighten-cut-baseline", action="store_true")
     args = parser.parse_args()
     if args.lane_range:
         try:
@@ -899,6 +983,9 @@ if __name__ == "__main__":
         sys.exit(bool(missing))
     if args.tighten_comment_baseline:
         print(f"comment baseline lowered by {tighten_comment_baseline()}")
+        sys.exit(0)
+    if args.tighten_cut_baseline:
+        print(f"cut baseline lowered by {tighten_cut_baseline()}")
         sys.exit(0)
     found = run()
     for violation in found:
