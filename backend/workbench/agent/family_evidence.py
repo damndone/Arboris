@@ -19,6 +19,7 @@ from ..contracts.model.result_envelope_registry import (
     declaration_for,
 )
 from .bounds import (
+    Cut,
     _bounded_anova_rows,
     _bounded_bootstrap,
     _bounded_cross_quantile_comparisons,
@@ -32,6 +33,7 @@ from .bounds import (
     _bounded_numeric_fields,
     _bounded_numeric_list,
     _bounded_numeric_map,
+    _bounded_numeric_records,
     _bounded_ordinal_marginal_effects,
     _bounded_ordinal_probabilities,
     _bounded_parallel_lines,
@@ -55,12 +57,9 @@ BOUNDS_BY_KIND: Mapping[str, Callable[[Any, Mapping[str, Any]], Any]] = {
     "positive_int": lambda value, options: _public_positive_int(value),
     "number": lambda value, options: _public_stat_number(value),
     "boolean": lambda value, options: value if type(value) is bool else None,
-    "numeric_records": lambda value, options: [
-        _bounded_numeric_fields(row, fields=_tuple(options, "fields"),
-            string_fields=_tuple(options, "string_fields"))
-        for row in (value if isinstance(value, list) else [])[:int(options["limit"])]
-        if isinstance(row, dict)
-    ],
+    "numeric_records": lambda value, options: _bounded_numeric_records(
+        value, limit=int(options["limit"]), fields=_tuple(options, "fields"),
+        string_fields=_tuple(options, "string_fields")),
     "numeric_list": lambda value, options: _bounded_numeric_list(value, limit=int(options["limit"])),
     "numeric_map": lambda value, options: _bounded_numeric_map(value, fields=_tuple(options, "fields")),
     "numeric_fields": lambda value, options: _bounded_numeric_fields(
@@ -140,8 +139,15 @@ def project_family_evidence(
             dict(validation), fields=(), string_fields=("level", "external_oracle")
         )
     for field in declaration.fields:
-        bound = BOUNDS_BY_KIND[field.kind]
-        projected[field.key] = bound(_field_value(field, source, sidecars), field.options)
+        bounded = BOUNDS_BY_KIND[field.kind](_field_value(field, source, sidecars), field.options)
+        if not isinstance(bounded, Cut):
+            projected[field.key] = bounded
+            continue
+        projected[field.key] = bounded.value
+        if bounded.omitted:
+            projected[f"{field.key}_omitted"] = bounded.omitted
+        if bounded.nested_omitted:
+            projected[f"{field.key}_nested_omitted"] = bounded.nested_omitted
     model_id = primary.get("model_id")
     if isinstance(model_id, str) and model_id:
         projected["model_id"] = model_id

@@ -72,8 +72,8 @@ def _persist_numeric_derivation(
             raise WorkflowExecutionError("numeric derivation data path is occupied")
     else:
         write_text_durable(data_path, serialized_data)
-    data_artifact_id = f"workflow_derived_numeric_{fingerprint[:24]}"
-    recipe_artifact_id = f"workflow_derived_numeric_recipe_{fingerprint[:24]}"
+    data_artifact_id = f"workflow_derived_numeric_{str(fingerprint)[:24]}"
+    recipe_artifact_id = f"workflow_derived_numeric_recipe_{str(fingerprint)[:24]}"
     _ensure_runtime_artifact(
         run_root,
         artifact_id=data_artifact_id,
@@ -90,8 +90,8 @@ def _persist_numeric_derivation(
         step="workflow.derive_numeric",
         inputs=[lineage["artifact_id"], data_artifact_id],
     )
-    child_node_id = f"data-derive-numeric:{fingerprint[:24]}"
-    branch_id = f"workflow-numeric:{fingerprint[:20]}"
+    child_node_id = f"data-derive-numeric:{str(fingerprint)[:24]}"
+    branch_id = f"workflow-numeric:{str(fingerprint)[:20]}"
     source_node_id = lineage["node_ref"]
 
     def add_child(graph: Graph) -> Graph:
@@ -209,7 +209,7 @@ def _persist_workflow_dataset_frame(
     result_fingerprint = str(step.fingerprint)
     fingerprint = result_fingerprint.replace(":", "_")
     safe_label = re.sub(r"[^A-Za-z0-9_.-]+", "_", dataset_label)
-    relative_dir = Path("derived") / "workflow_datasets" / fingerprint[:24]
+    relative_dir = Path("derived") / "workflow_datasets" / str(fingerprint)[:24]
     data_rel = (relative_dir / f"{safe_label}.parquet").as_posix()
     metadata_rel = (relative_dir / f"{safe_label}.json").as_posix()
     data_path = run_root / data_rel
@@ -245,8 +245,8 @@ def _persist_workflow_dataset_frame(
             )
     else:
         write_json(metadata_path, metadata)
-    data_artifact_id = f"workflow_{safe_label}_{fingerprint[:24]}"
-    metadata_artifact_id = f"workflow_{safe_label}_metadata_{fingerprint[:24]}"
+    data_artifact_id = f"workflow_{safe_label}_{str(fingerprint)[:24]}"
+    metadata_artifact_id = f"workflow_{safe_label}_metadata_{str(fingerprint)[:24]}"
     _ensure_runtime_artifact(
         run_root,
         artifact_id=data_artifact_id,
@@ -263,8 +263,8 @@ def _persist_workflow_dataset_frame(
         step=producer_step,
         inputs=[str(lineage["artifact_id"]), data_artifact_id],
     )
-    child_node_id = f"data-{safe_label}:{fingerprint[:24]}"
-    branch_id = f"workflow-{safe_label}:{fingerprint[:20]}"
+    child_node_id = f"data-{safe_label}:{str(fingerprint)[:24]}"
+    branch_id = f"workflow-{safe_label}:{str(fingerprint)[:20]}"
     source_node_id = str(lineage["node_ref"])
 
     def add_child(graph: Graph) -> Graph:

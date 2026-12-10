@@ -95,7 +95,7 @@ def collect_curve(root, target, options):
                     outcome = spec.get('outcome') or (spec.get('column_bindings') or {}).get('value')
                     model_options = spec.get('options') or {}
                     transform = model.get('frozen_spec', {}).get('transform') or [model_options.get('order', [0,0,0])[1], model_options.get('seasonal_order', [0,0,0,0])[1:4:2]]
-                    value['comparison_group'] = sha256_canonical([model['model_type'], outcome, transform, term, step['spec'].get('source')])[:12]
+                    value['comparison_group'] = str(sha256_canonical([model['model_type'], outcome, transform, term, step['spec'].get('source')]))[:12]
                     value['comparison_label'] = f"{model['model_type']}: {outcome}, transform={transform}"
                 found.append(value)
         if not found:

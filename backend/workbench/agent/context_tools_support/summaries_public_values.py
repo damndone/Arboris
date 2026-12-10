@@ -6,18 +6,23 @@ from dataclasses import dataclass
 from collections.abc import Mapping
 from typing import Any
 
+from ..bounds import head
+
 
 _MAX_GROUPS_PROJECTED = 12
 
 
 def _bounded_test_by_group(block: Mapping[str, Any]) -> dict[str, Any]:
+    groups, unlisted = head((group for group in block.get("groups") or [] if isinstance(group, Mapping)),
+                            _MAX_GROUPS_PROJECTED)
     return {
         "column": block.get("column"),
         "estimated_groups": block.get("estimated_groups"),
         "groups": [
             {key: group.get(key) for key in ("key", "nobs", "status", "reason") if group.get(key) is not None}
-            for group in (block.get("groups") or [])[:_MAX_GROUPS_PROJECTED] if isinstance(group, Mapping)
+            for group in groups
         ],
+        **({"groups_omitted": unlisted} if unlisted else {}),
         "adjustment_across_groups": block.get("adjustment_across_groups"),
         "comparing_groups": block.get("comparing_groups"),
     }

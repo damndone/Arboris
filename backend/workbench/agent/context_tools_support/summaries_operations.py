@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from ..bounds import head
 from ..operations import OperationRecord
 from ..operation_outcome import produced_run
 from .requests import _PROJECT_RUN_ID_RE
@@ -77,18 +78,27 @@ def _operation_artifact_source(record: OperationRecord, artifact_id: str) -> tup
     return None
 
 
-def _operation_model_branches(step: dict[str, Any]) -> list[dict[str, str]]:
-    """Only the durable model ids needed by the existing coefficient reader."""
+def _operation_model_branch_view(step: dict[str, Any]) -> tuple[list[dict[str, str]], int]:
+    """The first 16 of a step's model branches as durable ids, and how many more it has."""
 
     branches = step.get("model_branches")
-    return [
+    return head((
         {key: branch[key] for key in ("branch_id", "run_id", "model_id")
          if isinstance(branch.get(key), str) and len(branch[key]) <= 300}
-        for branch in (branches if isinstance(branches, list) else [])[:16]
+        for branch in (branches if isinstance(branches, list) else [])
         if isinstance(branch, dict) and isinstance(branch.get("run_id"), str)
         and _PROJECT_RUN_ID_RE.fullmatch(branch["run_id"])
         and step.get("status") == "completed"
-    ]
+    ), 16)
+
+
+def _operation_model_branches(step: dict[str, Any]) -> list[dict[str, str]]:
+    """Only the durable model ids needed by the existing coefficient reader.
+
+    At most 16; a view that shows them states the rest with _operation_model_branch_view.
+    """
+
+    return _operation_model_branch_view(step)[0]
 
 
 def produced_run_reader(run_id: str) -> dict[str, Any]:
@@ -106,17 +116,18 @@ def _bounded_completed_operation(record: OperationRecord) -> dict[str, Any]:
                 continue
             artifact_ids = step.get("artifact_ids")
             row_counts = step.get("row_counts")
-            model_branches = _operation_model_branches(step)
+            model_branches, branches_omitted = _operation_model_branch_view(step)
+            step_artifacts, artifacts_omitted = head((
+                item for item in (artifact_ids if isinstance(artifact_ids, list) else [])
+                if isinstance(item, str) and item), 16)
             workflow_steps.append(
                 {
                     "step_id": step_id,
                     "status": str(step.get("status") or "unknown"),
-                    "artifact_ids": [
-                        item
-                        for item in (artifact_ids if isinstance(artifact_ids, list) else [])
-                        if isinstance(item, str) and item
-                    ][:16],
+                    "artifact_ids": step_artifacts,
+                    **({"artifact_ids_omitted": artifacts_omitted} if artifacts_omitted else {}),
                     **({"model_branches": model_branches} if model_branches else {}),
+                    **({"model_branches_omitted": branches_omitted} if branches_omitted else {}),
                     "row_counts": {
                         str(key): value
                         for key, value in (row_counts.items() if isinstance(row_counts, dict) else ())
@@ -125,12 +136,15 @@ def _bounded_completed_operation(record: OperationRecord) -> dict[str, Any]:
                 }
             )
     produced = produced_run(record.to_dict())
+    artifact_ids, artifacts_omitted = head(_operation_artifact_ids(record), 16)
+    steps_shown, steps_omitted = head(workflow_steps, 16)
     return {
         "operation_record_id": record.record_id,
         "operation_id": record.operation_id,
         "operation_version": record.operation_version,
         "status": record.status,
-        "artifact_ids": _operation_artifact_ids(record)[:16],
+        "artifact_ids": artifact_ids,
+        **({"artifact_ids_omitted": artifacts_omitted} if artifacts_omitted else {}),
         **({"produced_run_id": produced, "read_result_with": produced_run_reader(produced)} if produced else {}),
         "workflow": {
             "workflow_id": (
@@ -145,6 +159,7 @@ def _bounded_completed_operation(record: OperationRecord) -> dict[str, Any]:
                 and isinstance(workflow_state.get("status"), str)
                 else None
             ),
-            "steps": workflow_steps[:16],
+            "steps": steps_shown,
+            **({"steps_omitted": steps_omitted} if steps_omitted else {}),
         },
     }

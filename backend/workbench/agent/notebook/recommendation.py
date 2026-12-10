@@ -555,7 +555,7 @@ class RecommendationValidator:
             "evidence_pack_hashes": tuple(evidence_pack_hashes),
         }
         result = RecommendationDecisionV11(
-            recommendation_decision_id=f"rec11_{sha256_canonical(seed)[:24]}",
+            recommendation_decision_id=f"rec11_{str(sha256_canonical(seed))[:24]}",
             batch_id=batch_id,
             generation_context_hash=generation_context_hash,
             freshness_dependency_fingerprint=freshness_dependency_fingerprint,
@@ -593,7 +593,7 @@ class RecommendationValidator:
             "comparison_protocol_refs": protocols,
         }
         return RecommendationDecision(
-            recommendation_decision_id=f"rec_{sha256_canonical(seed)[:24]}",
+            recommendation_decision_id=f"rec_{str(sha256_canonical(seed))[:24]}",
             batch_id=batch_id,
             generation_context_hash=generation_context_hash,
             freshness_dependency_fingerprint=freshness_dependency_fingerprint,

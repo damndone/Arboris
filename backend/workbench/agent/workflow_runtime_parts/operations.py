@@ -191,7 +191,7 @@ def _execute_named_statistical_step(
         result = run_one(frame)
     run_root = root / "runs" / str(draft.target["run_id"])
     fingerprint = str(step.fingerprint).replace(":", "_")
-    artifact_id = f"statistical_tests_named_{family}_{fingerprint[:24]}"
+    artifact_id = f"statistical_tests_named_{family}_{str(fingerprint)[:24]}"
     relative = Path("statistical_tests") / f"{artifact_id}.json"
     path = run_root / relative
     envelope = {
@@ -403,7 +403,7 @@ def _execute_prediction_step(
                 f"{step.operation_id} sampling does not match SamplingSpecV1"
             ) from exc
     fingerprint = str(step.fingerprint).replace(":", "_")
-    model_id = f"workflow_{model_type}_{fingerprint[:24]}"
+    model_id = f"workflow_{model_type}_{str(fingerprint)[:24]}"
     run_root = root / "runs" / str(draft.target["run_id"])
     result = run_prediction_model_v186(
         frame,
@@ -503,7 +503,7 @@ def _execute_time_series_recipe(
     artifact_ids: list[str]
     if recipe_id == "time_series.ets":
         fingerprint = str(step.fingerprint).replace(":", "_")
-        artifact_id = f"workflow_{recipe_id.replace('.', '_')}_{fingerprint[:24]}"
+        artifact_id = f"workflow_{recipe_id.replace('.', '_')}_{str(fingerprint)[:24]}"
         relative = Path("artifacts") / "time_series" / f"{artifact_id}.json"
         path = run_root / relative
         envelope = {

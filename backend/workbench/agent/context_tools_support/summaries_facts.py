@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from typing import Any
 from ...artifacts import read_json
 from ..context_compiler import read_context_run_manifest
-from ..bounds import _bounded_label, _bounded_labels, _public_positive_int, _public_stat_number
+from ..bounds import _bounded_label, _bounded_labels, _public_positive_int, _public_stat_number, head
 from .identification import _identification_fields, _omitted_terms
 from .summaries_public_values import (
     _MAX_GROUPS_PROJECTED,
@@ -62,14 +62,16 @@ def _read_diagnostic_summary(run_root: Path) -> tuple[dict[str, Any] | None, str
 def _bounded_family_diagnostic(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
         return {}
+    levels = _bounded_labels(value.get("outcome_levels"))
     return {
         "contract": _bounded_label(value.get("contract")),
         "model_type": _bounded_label(value.get("model_type")),
         "nobs": _public_positive_int(value.get("nobs")),
-        "outcome_levels": _bounded_labels(value.get("outcome_levels")),
+        "outcome_levels": levels.value,
+        **({"outcome_levels_omitted": levels.omitted} if levels.omitted else {}),
         "base_category": _bounded_label(value.get("base_category")),
         "validation": {
-            key[:64]: label[:128]
+            str(key)[:64]: str(label)[:128]
             for key, label in (value.get("validation") or {}).items()
             if isinstance(key, str) and isinstance(label, str)
         } if isinstance(value.get("validation"), dict) else {},
@@ -79,6 +81,19 @@ def _bounded_family_diagnostic(value: Any) -> dict[str, Any]:
 def _model_evidence_ref(run_root, result):
     from ..context_compiler import model_evidence_ref
     return model_evidence_ref(run_root, result, run_id=run_root.name)
+
+
+COEFFICIENT_READER = "inspect_project_model_coefficients"
+
+
+def persisted_model_window(model_results: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """The results a summary projects and how many it leaves out.
+
+    A by-group run is one result per group; two would hide the rest, so up to
+    _MAX_GROUPS_PROJECTED groups are projected. Otherwise the first two.
+    """
+    grouped = any(isinstance(result.get("by_group"), Mapping) for result in model_results if isinstance(result, dict))
+    return head(model_results, _MAX_GROUPS_PROJECTED if grouped else 2)
 
 
 def _bounded_persisted_model_facts(
@@ -96,14 +111,14 @@ def _bounded_persisted_model_facts(
     projected: list[dict[str, Any]] = []
     # A by-group run is one result per group; two would hide the rest. Each
     # projected group still states n_groups, and the coefficient tool returns all.
-    grouped = any(isinstance(result.get("by_group"), Mapping) for result in model_results if isinstance(result, dict))
-    for result in model_results[: _MAX_GROUPS_PROJECTED if grouped else 2]:
+    for result in persisted_model_window(model_results)[0]:
         model_id = result.get("model_id")
         coefficients = result.get("coefficients")
         if not isinstance(model_id, str) or not isinstance(coefficients, dict):
             continue
         rows: list[dict[str, Any]] = []
-        for term, coefficient in list(coefficients.items())[:8]:
+        shown, unlisted = head(coefficients.items(), 8)
+        for term, coefficient in shown:
             if not isinstance(term, str) or not isinstance(coefficient, dict):
                 continue
             rows.append(
@@ -135,7 +150,8 @@ def _bounded_persisted_model_facts(
                 "multiple_imputation": _bounded_multiple_imputation(result),
                 "by_group": _bounded_by_group(result),
                 "coefficients": rows,
-                **({"omitted_terms": _omitted_terms(result)} if _omitted_terms(result) else {}),
+                **({"coefficients_omitted": unlisted, "coefficients_reader": COEFFICIENT_READER} if unlisted else {}),
+                **_omitted_terms(result),
             }
         )
     return projected
@@ -146,6 +162,7 @@ def _bounded_by_group(result: Mapping[str, Any]) -> dict[str, Any] | None:
     block = result.get("by_group")
     if not isinstance(block, Mapping):
         return None
+    not_estimable, unlisted = head((item for item in block.get("not_estimable") or [] if isinstance(item, Mapping)), 10)
     return {
         "column": block.get("column"),
         "group": block.get("key"),
@@ -154,8 +171,9 @@ def _bounded_by_group(result: Mapping[str, Any]) -> dict[str, Any] | None:
         "semantics": block.get("semantics"),
         "not_estimable": [
             {"group": item.get("key"), "nobs": item.get("nobs"), "reason": str(item.get("reason") or "")[:300]}
-            for item in (block.get("not_estimable") or [])[:10] if isinstance(item, Mapping)
+            for item in not_estimable
         ],
+        **({"not_estimable_omitted": unlisted} if unlisted else {}),
         "difference_tests": _bounded_difference_tests(block.get("difference_tests")),
         "comparing_groups": (
             "Coefficients of separate groups side by side are not a test of a difference; "
@@ -169,6 +187,7 @@ def _bounded_difference_tests(value: Any) -> dict[str, Any] | None:
         return None
     if value.get("status") != "estimated":
         return {"status": value.get("status"), "reason": str(value.get("reason") or "")[:300]}
+    tests, unlisted = head((test for test in value.get("tests") or [] if isinstance(test, Mapping)), 12)
     return {
         "status": "estimated",
         "method": value.get("method"),
@@ -177,8 +196,9 @@ def _bounded_difference_tests(value: Any) -> dict[str, Any] | None:
         "tests": [
             {key: test.get(key) for key in ("label", "statistic", "df_num", "df_den", "p_value", "distribution",
                                              "status", "reason") if test.get(key) is not None}
-            for test in (value.get("tests") or [])[:12] if isinstance(test, Mapping)
+            for test in tests
         ],
+        **({"tests_omitted": unlisted} if unlisted else {}),
     }
 
 

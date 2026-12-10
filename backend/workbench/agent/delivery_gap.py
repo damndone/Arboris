@@ -8,6 +8,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from .bounds import listed
+
 MAX_MISSING = 12
 MAX_NEXT_STEP = 600
 
@@ -18,8 +20,7 @@ def with_delivery_gap(message: dict[str, Any], payload: Mapping[str, Any]) -> di
             or check.get("status") != "partial" or not check.get("missing")
             or not isinstance(message.get("content"), str) or message["content"] != payload.get("content")):
         return message
-    missing = [str(code) for code in check["missing"][:MAX_MISSING]]
-    note = "Workbench delivery check after this reply: partial. Missing: " + ", ".join(missing) + "."
+    note = "Workbench delivery check after this reply: partial. Missing: " + listed(check["missing"], MAX_MISSING) + "."
     next_step = check.get("next_step")
     if isinstance(next_step, str) and next_step.strip():
         note += " Next step: " + next_step.strip()[:MAX_NEXT_STEP]

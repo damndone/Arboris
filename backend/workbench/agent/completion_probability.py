@@ -43,7 +43,7 @@ def requested_change(text, *, unquoted):
         return {'kind': 'finite_change', **fields}
     match = _FINITE_ZH.search(unquoted) or _FINITE_EN.search(unquoted)
     if match and len(match['amount']) <= 24:
-        before, after = unquoted[:match.start()], unquoted[match.end():]
+        before, after = str(unquoted)[:match.start()], unquoted[match.end():]
         if match.re is _FINITE_EN:
             outcome = re.search(r'probability of (.+?) change ', match[0], re.I)
             variable = re.fullmatch(r' in ([A-Za-z_][A-Za-z_0-9 ]{0,99})[?.!]?', after.strip('\r\n'), re.I)

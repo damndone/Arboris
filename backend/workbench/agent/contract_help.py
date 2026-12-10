@@ -117,7 +117,7 @@ def _ols_cluster_help() -> str:
 def help_for(message: str) -> str:
     """A sentence to append to ``message``, or ''."""
 
-    first_line = message.splitlines()[0][:1000] if message else ""
+    first_line = str(message.splitlines()[0])[:1000] if message else ""
     hint = retry_hint_for(first_line)
     if hint is not None:
         steps = json.dumps(hint["arguments_patch"]["step_operation_ids"])

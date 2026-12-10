@@ -31,6 +31,11 @@ from .models import (
 from .constants import _PRODUCED_DATASET_SCHEMA
 
 
+def _fingerprint_token(fingerprint: Any) -> str:
+    """A step fingerprint's first 24 digest characters: an identifier, not evidence."""
+    return str(str(fingerprint).removeprefix("sha256:"))[:24]
+
+
 def _persist_model_post_estimation_result(
     root: Path,
     draft: WorkflowDraft,
@@ -49,7 +54,7 @@ def _persist_model_post_estimation_result(
     """
 
     run_root = root / "runs" / str(draft.target["run_id"])
-    token = str(step.fingerprint).removeprefix("sha256:")[:24]
+    token = _fingerprint_token(step.fingerprint)
     operation_token = str(step.operation_id).replace(".", "_")
     workflow_token = hashlib.sha256(draft.workflow_id.encode("utf-8")).hexdigest()[:16]
     artifact_id = f"workflow_{operation_token}_{workflow_token}_{token}"
@@ -126,7 +131,7 @@ def _persist_p7_pack_result(
     """Persist one bounded P7 result with deterministic source provenance."""
 
     run_root = root / "runs" / str(draft.target["run_id"])
-    token = str(step.fingerprint).removeprefix("sha256:")[:24]
+    token = _fingerprint_token(step.fingerprint)
     operation_token = str(step.operation_id).replace(".", "_")
     workflow_token = hashlib.sha256(draft.workflow_id.encode("utf-8")).hexdigest()[:16]
     artifact_id = f"workflow_p7_{operation_token}_{workflow_token}_{token}"
@@ -306,7 +311,7 @@ def _persist_workflow_capability_result(
 
     run_id = str(draft.target["run_id"])
     run_root = root / "runs" / run_id
-    token = str(step.fingerprint).removeprefix("sha256:")[:24]
+    token = _fingerprint_token(step.fingerprint)
     operation_token = str(step.operation_id).replace(".", "_")
     request_fingerprint = _workflow_request_fingerprint(request)
     result_payload = dict(execution.payload)
@@ -486,7 +491,7 @@ def _persist_workflow_capability_result(
         inputs=[*inputs, data_artifact_id],
     )
     child_node_id = f"workflow-capability:{operation_token}:{token}"
-    branch_id = f"workflow-capability:{token[:20]}"
+    branch_id = f"workflow-capability:{str(token)[:20]}"
 
     def add_child(graph: Graph) -> Graph:
         if child_node_id in graph.nodes:

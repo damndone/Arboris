@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import ExitStack
+from itertools import takewhile
 from dataclasses import replace
 from uuid import uuid4
 
@@ -55,7 +56,7 @@ def _selection(repository, session_id, entry_id):
     entry = next((e for e in branch if e.entry_id == entry_id and e.entry_type == 'message'), None)
     if entry is None or entry.payload.get('role') != 'user':
         raise AnalysisHistoryError('Choose one of your messages on this conversation branch.')
-    checkpoint = next((e for e in reversed(branch[:branch.index(entry)]) if e.entry_type == 'analysis_checkpoint'
+    checkpoint = next((e for e in reversed(list(takewhile(lambda e: e is not entry, branch))) if e.entry_type == 'analysis_checkpoint'
         and e.payload['command_id'] == entry.payload.get('command_id')), None)
     if checkpoint is None:
         raise AnalysisHistoryError('This older turn has no joint lineage checkpoint. Its history remains available; no analysis state was changed.')
@@ -110,7 +111,7 @@ def rewind_analysis(repository, session_id, entry_id):
             current = repository.get_metadata(sid)
             if current.get('leaf_entry_id') and (sid,current['leaf_entry_id']) not in branch_refs:
                 raise AnalysisHistoryError('A parent conversation changed on another branch; restore from that conversation without overwriting its newer work.')
-        token = sha256_canonical([session_id,entry_id,checkpoint.entry_id])[:32]
+        token = str(sha256_canonical([session_id,entry_id,checkpoint.entry_id]))[:32]
         snapshot = checkpoint.payload
         prompt = next(e.payload['content'] for e in removed if e.entry_type == 'message' and e.payload.get('role') == 'user')
         result = {'session_id':'agent_restored_'+token, 'restored_prompt':prompt,

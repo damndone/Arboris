@@ -67,7 +67,7 @@ def _summary(value, depth=0):
                 if k not in {'residuals', 'retained_positions', 'ordered_positions', 'rows', 'values',
                              'innovations', 'conditional_series', 'coefficients'}
                 and not isinstance(v, (list, tuple)) and depth < 5}
-    return value[:400] if isinstance(value, str) else value
+    return str(value)[:400] if isinstance(value, str) else value
 
 
 def _correlation_summary(result, summary):
@@ -402,7 +402,7 @@ def _publication(payload, result, *, language, mode, review_count, remaining):
     original = '' if payload.get('review_requested') or revise else candidate_content(payload)
     if not verified and not unavailable:
         original = qualify_completion_claims(original, '交付证据已核验' if language == 'zh' else 'delivery evidence checked')
-    content = (original[:12_000] + '\n\n' + prefix + '\n' + notes).strip()
+    content = (str(original)[:12_000] + '\n\n' + prefix + '\n' + notes).strip()
     reviewed = {k:v for k,v in payload.items() if k != 'review_pending'}
     if current_check is not None:
         reviewed['completion_check'] = current_check

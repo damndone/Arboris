@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ...contracts.model.arma_garch import ArmaGarchAnalysisContract
+from ..bounds import head
 from .arma_garch_vocabulary import LABELLING_INVARIANTS
 
 
@@ -228,7 +229,8 @@ def normalize_arma_garch_recommended_action(
 
 def _recommended_actions(
     artifacts: Mapping[str, object], contract: Mapping[str, object]
-) -> list[dict[str, object]]:
+) -> dict[str, object]:
+    """The first candidate actions as ``recommended_actions``, and ``recommended_actions_omitted`` when more exist."""
     audit = _object(artifacts.get("ts.data_audit"))
     actions: list[dict[str, object]] = []
     manifest = _object(artifacts.get("ts.artifact_manifest"))
@@ -247,7 +249,8 @@ def _recommended_actions(
                 continue
             normalized["diagnostic_code"] = diagnostic.get("code")
             actions.append(normalized)
-    return actions[:_CANDIDATE_LIMIT]
+    shown, omitted = head(actions, _CANDIDATE_LIMIT)
+    return {"recommended_actions": shown, **({"recommended_actions_omitted": omitted} if omitted else {})}
 
 
 _COMPARISON_ROW_ID_FIELDS = (
@@ -308,7 +311,7 @@ def build_arma_garch_public_result_view(
             "terminal_code": artifact_manifest.get("terminal_code"),
             "analysis_contract": contract,
             "diagnostic": terminal_diagnostic or None,
-            "recommended_actions": _recommended_actions(artifacts, contract),
+            **_recommended_actions(artifacts, contract),
             "artifact_manifest": {
                 key: artifact_manifest.get(key)
                 for key in (
@@ -340,6 +343,7 @@ def build_arma_garch_public_result_view(
         allowed_fields=_VARIANCE_FIELDS,
     )
     diagnostics = _object(artifacts.get("ts.final_diagnostics"))
+    ljung_box, ljung_box_omitted = head(_rows(diagnostics.get("ljung_box")), _CANDIDATE_LIMIT)
     conditional = _object(artifacts.get("ts.conditional_series"))
     volatility = conditional.get("volatility")
     volatility_count = len(volatility) if isinstance(volatility, list) else 0
@@ -387,7 +391,8 @@ def build_arma_garch_public_result_view(
         "diagnostics": {
             "normality": _object(diagnostics.get("normality")),
             "arch_lm": _object(diagnostics.get("arch_lm")),
-            "ljung_box": _rows(diagnostics.get("ljung_box"))[:_CANDIDATE_LIMIT],
+            "ljung_box": ljung_box,
+            **({"ljung_box_omitted": ljung_box_omitted} if ljung_box_omitted else {}),
             "warnings": list(diagnostics.get("warnings", []))
             if isinstance(diagnostics.get("warnings"), list)
             else [],
@@ -408,7 +413,7 @@ def build_arma_garch_public_result_view(
             for key in ("status", "artifact_count_before_manifest")
             if key in artifact_manifest
         },
-        "recommended_actions": _recommended_actions(artifacts, contract),
+        **_recommended_actions(artifacts, contract),
         "omitted_sections": [
             "raw_rows",
             "comparison_row_ids",

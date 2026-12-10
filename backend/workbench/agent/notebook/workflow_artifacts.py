@@ -36,14 +36,14 @@ def workflow_result_artifact_id(
     ):
         if not isinstance(value, str) or not value or "/" in value or "\\" in value:
             raise ValueError(f"{label} must be a non-path string")
-    token = sha256_canonical(
+    token = str(sha256_canonical(
         {
             "schema_version": "notebook-workflow-result-identity/v1",
             "notebook_id": notebook_id,
             "option_id": option_id,
             "proposal_hash": proposal_hash,
         }
-    )[:32]
+    ))[:32]
     return f"notebook_workflow_result_{token}"
 
 

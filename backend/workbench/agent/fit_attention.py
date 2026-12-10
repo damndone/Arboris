@@ -72,7 +72,7 @@ def _item(check: dict[str, Any]) -> dict[str, Any]:
     item = {"check_id": str(check.get("check_id") or "")[:60], "status": check["status"],
             "summary": str(check.get("summary") or "")[:SUMMARY_CHARS]}
     if isinstance(check.get("remedy"), str) and check["remedy"]:
-        item["remedy"] = check["remedy"][:SUMMARY_CHARS]
+        item["remedy"] = str(check["remedy"])[:SUMMARY_CHARS]
     return item
 
 
@@ -95,7 +95,7 @@ def fit_attention(run_root: Path, model: dict[str, Any]) -> dict[str, Any] | Non
     if suppressing is not None:
         remedy = suppressing.get("remedy")
         attention["next_step"] = " ".join(part for part in (
-            UNUSABLE_INFERENCE, remedy[:SUMMARY_CHARS] if isinstance(remedy, str) else None) if part)
+            UNUSABLE_INFERENCE, str(remedy)[:SUMMARY_CHARS] if isinstance(remedy, str) else None) if part)
         for item in items:
             if item["check_id"] == str(suppressing.get("check_id") or "")[:60]:
                 item.pop("remedy", None)

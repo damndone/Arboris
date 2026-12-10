@@ -140,7 +140,8 @@ class AgentEventStream:
                 handle.seek(cached.size)
                 chunk = handle.read(size - cached.size)
         # Only complete lines move the read position forward.
-        complete = chunk[: chunk.rfind(b"\n") + 1]
+        lines, newline, _ = chunk.rpartition(b"\n")
+        complete = lines + newline
         position = 0
         while position < len(complete):
             end = complete.index(b"\n", position)

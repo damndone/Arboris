@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Any
 
 from .compaction import SUMMARY_NAME, UNVERIFIED_SUMMARY_NAME, is_standing, latest_compaction, live_start, model_history_message
@@ -304,7 +305,7 @@ def _project(branch: list[SessionTreeEntry], *, chronological_state: bool = Fals
     if chronological_state:
         volatile = {"workbench_context", "workbench_agent_focus", "workbench_project_recall"}
         head = [entry for entry in head if entry.payload["name"] not in volatile]
-        carried = {entry.payload["name"]: entry for entry in branch[:start]
+        carried = {entry.payload["name"]: entry for entry in islice(branch, start)
                    if is_standing(entry) and entry.payload.get("name") in volatile}
         head.extend(carried.values())
         tail = [entry for entry in branch[start:] if entry.entry_type != "compaction"

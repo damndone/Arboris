@@ -194,7 +194,7 @@ def collect_report_sources(root, target, refs, *, active_dependencies=None, stru
                     and payload["result"].get("operation") == "discrete_change"):
                 changes.append((ref, artifact, dependency))
                 values = _probability_change_scalars(payload["result"])
-            evidence.append([{**identity, 'field': field, 'value': value if not isinstance(value, str) else value[:2000]}
+            evidence.append([{**identity, 'field': field, 'value': value if not isinstance(value, str) else str(value)[:2000]}
                              for field, value in scalars(values)])
     totals = Counter(header_keys)
     ordinals = Counter()

@@ -134,7 +134,7 @@ def _public_requested_model_coefficients(
         "by_group": _bounded_by_group(result),
         "coefficients": public_coefficients,
         "missing_terms": missing_terms,
-        **({"omitted_terms": _omitted_terms(result)} if _omitted_terms(result) else {}),
+        **_omitted_terms(result),
         # When a requested term is absent, name the terms that do exist, so a
         # request for `region` can find C(Q('region'))[T.2] instead of guessing.
         **(
@@ -180,19 +180,23 @@ def _bounded_declared_metadata(labels: dict[str, Any]) -> dict[str, Any] | None:
     for field in ("variable_labels", "measurement_level", "user_missing_values"):
         mapping = labels.get(field)
         if isinstance(mapping, dict) and mapping:
-            keys = sorted(mapping)[:_MAX_METADATA_COLUMNS]
-            if len(mapping) > len(keys):
+            ordered = sorted(mapping)
+            keys = ordered[:_MAX_METADATA_COLUMNS]
+            if len(ordered) > len(keys):
                 omitted.append(field)
             out[field] = {key: mapping[key] for key in keys}
     value_labels = labels.get("value_labels")
     if isinstance(value_labels, dict) and value_labels:
         bounded: dict[str, Any] = {}
-        for column in sorted(value_labels)[:_MAX_METADATA_COLUMNS]:
+        labelled, unlisted = head(sorted(value_labels), _MAX_METADATA_COLUMNS)
+        if unlisted:
+            omitted.append("value_labels")
+        for column in labelled:
             mapping = value_labels[column]
             if not isinstance(mapping, dict):
                 continue
-            keys = sorted(mapping)[:_MAX_VALUE_LABELS_PER_COLUMN]
-            if len(mapping) > len(keys):
+            keys, more = head(sorted(mapping), _MAX_VALUE_LABELS_PER_COLUMN)
+            if more:
                 omitted.append(f"value_labels.{column}")
             bounded[column] = {key: mapping[key] for key in keys}
         if bounded:

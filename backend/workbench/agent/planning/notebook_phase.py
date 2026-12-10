@@ -380,7 +380,7 @@ class NotebookPlanningPhase:
         return PhaseStep(state, tuple(messages), result, {
             "episode_id": self.episode_id, "status": state,
             "option_ids": [item.option_id for item in result.submissions],
-            **({"reason_code": result.reason_code, "message": result.message[:320]}
+            **({"reason_code": result.reason_code, "message": str(result.message)[:320]}
                if isinstance(result, PlanningRefusal) else {}),
         })
 

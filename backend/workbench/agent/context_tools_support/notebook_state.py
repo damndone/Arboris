@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from ..bounds import head
 from ..notebook.store import NotebookStore
 from ..tools import ToolContext, ToolDefinition
 
@@ -17,9 +18,12 @@ def _option_summary(revision: Any) -> dict[str, Any]:
         if isinstance(value, int):
             summary[field] = value
         elif isinstance(value, str) and value:
-            summary[field] = value[:600]
+            summary[field] = str(value)[:600]
         elif isinstance(value, (list, tuple)) and value:
-            summary[field] = [str(item)[:200] for item in value[:6]]
+            shown, unlisted = head(value, 6)
+            summary[field] = [str(item)[:200] for item in shown]
+            if unlisted:
+                summary[f"{field}_omitted"] = unlisted
     return summary
 
 

@@ -15,6 +15,7 @@ from typing import Any
 from uuid import uuid4
 
 from . import numeric_grounding
+from .bounds import head, listed
 from .session import JsonlSessionRepository
 from .tools import ToolDefinition, ToolVisibleError
 from ..api_errors import WorkbenchAPIError
@@ -115,19 +116,20 @@ def report_read_tool(project_root, *, session_id: str) -> ToolDefinition:
         wanted = arguments.get("report_id")
         chosen = next((r for r in [*written, *generated] if r.get("id") == wanted), None) if wanted else None
         if wanted and chosen is None:
-            saved = [item["report_id"] for item in versions][:16]
+            saved, unlisted = head((item["report_id"] for item in versions), 16)
             raise ToolVisibleError(f"REPORT_NOT_FOUND: no version {wanted} in this run. Saved versions: "
-                                   + (json.dumps(saved) if saved else "none")
+                                   + (json.dumps(saved) if saved else "none") + (f" and {unlisted} more" if unlisted else "")
                                    + ". Omit report_id to read the newest version, or the draft built from the run's "
                                    "computed evidence when none is saved.")
         try:
             draft = store.manual.build_manual_report_draft(run_root)
         except WorkbenchAPIError as exc:
-            saved = [item["report_id"] for item in versions][:16]
+            saved, unlisted = head((item["report_id"] for item in versions), 16)
             raise ToolVisibleError(
                 f"REPORT_DRAFT_UNAVAILABLE {exc.code}: {exc.message} This run's report draft cannot be built, so "
                 "read_reports cannot read it. Read the computed results directly with inspect_result_summary or "
                 "inspect_operation_artifact" + (f"; saved report versions: {json.dumps(saved)}" if saved else "")
+                + (f" and {unlisted} more" if unlisted else "")
                 + ". Sending the same call again gives the same refusal.") from exc
         if intent:
             from ..report_quality import JOURNAL_MIN_CJK_CHARACTERS, JOURNAL_MIN_LATIN_WORDS, JOURNAL_REQUIRED_SECTIONS
@@ -186,7 +188,7 @@ def report_save_tool(project_root, *, session_id: str) -> ToolDefinition:
         problems = []
         if unverified:
             problems.append("REPORT_NUMBER_UNVERIFIED: these numbers are in no result of this conversation: "
-                            + ", ".join(unverified[:12]) + ". Read them first, or write them as [[v:<fact id>]].")
+                            + listed(unverified, 12) + ". Read them first, or write them as [[v:<fact id>]].")
         try:
             draft = store.manual.build_manual_report_draft(run_root)
             written = store.manual.list_manual_reports(run_root)
@@ -208,11 +210,11 @@ def report_save_tool(project_root, *, session_id: str) -> ToolDefinition:
                     problems.append(f"REPORT_SAMPLE_SIZE_UNBOUND: {issue}")
             if table_integers:
                 observed = numeric_grounding.evidence_from_messages(messages)
-                unsupported = [literal[:80] for literal in sorted(table_integers)
+                unsupported = [str(literal)[:80] for literal in sorted(table_integers)
                                if not observed.supports_integer(Decimal(literal.replace(",", "").replace("−", "-")))]
                 if unsupported:
                     problems.append("REPORT_NUMBER_UNVERIFIED: no result supports table values "
-                                    + ", ".join(unsupported[:12]) + ".")
+                                    + listed(unsupported, 12) + ".")
             if problems:
                 raise ToolVisibleError(" ".join(problems) + (
                     " Nothing was saved; correct every problem listed here in one revision." if len(problems) > 1 else ""))

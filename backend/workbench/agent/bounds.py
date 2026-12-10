@@ -13,7 +13,15 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, NamedTuple
+
+
+class Cut(NamedTuple):
+    """A bounded projection, how many of its own entries it left out, and how many below those."""
+
+    value: Any
+    omitted: int = 0
+    nested_omitted: int = 0
 
 
 def head(items: Iterable[Any], limit: int) -> tuple[list[Any], int]:
@@ -46,19 +54,21 @@ def _public_positive_int(value: Any) -> int | None:
 
 
 def _bounded_label(value: Any) -> str | None:
-    return value[:128] if isinstance(value, str) else None
+    return str(value)[:128] if isinstance(value, str) else None
 
 
-def _bounded_labels(value: Any, *, limit: int = 16) -> list[str]:
+def _bounded_labels(value: Any, *, limit: int = 16) -> Cut:
     if not isinstance(value, list):
-        return []
-    return [item[:128] for item in value[:limit] if isinstance(item, str)]
+        return Cut([])
+    shown, omitted = head(value, limit)
+    return Cut([str(item)[:128] for item in shown if isinstance(item, str)], omitted)
 
 
-def _bounded_numeric_list(value: Any, *, limit: int) -> list[int | float]:
+def _bounded_numeric_list(value: Any, *, limit: int) -> Cut:
     if not isinstance(value, list):
-        return []
-    return [number for item in value[:limit] if (number := _public_stat_number(item)) is not None]
+        return Cut([])
+    shown, omitted = head(value, limit)
+    return Cut([number for item in shown if (number := _public_stat_number(item)) is not None], omitted)
 
 
 def _bounded_numeric_fields(
@@ -80,28 +90,41 @@ def _bounded_numeric_fields(
         if label is not None:
             result[field] = label
     for field in list_fields:
-        result[field] = _bounded_labels(value.get(field))
+        labels = _bounded_labels(value.get(field))
+        result[field] = labels.value
+        if labels.omitted:
+            result[f"{field}_omitted"] = labels.omitted
     return result
 
 
-def _bounded_numeric_map(value: Any, *, fields: tuple[str, ...]) -> dict[str, dict[str, int | float]]:
+def _bounded_numeric_map(value: Any, *, fields: tuple[str, ...]) -> Cut:
     if not isinstance(value, dict):
-        return {}
+        return Cut({})
+    shown, omitted = head(value.items(), 64)
     result: dict[str, dict[str, int | float]] = {}
-    for key, cell in list(value.items())[:64]:
+    for key, cell in shown:
         if not isinstance(key, str) or not isinstance(cell, dict):
             continue
         bounded = _bounded_numeric_fields(cell, fields=fields)
         if bounded:
-            result[key[:128]] = bounded
-    return result
+            result[str(key)[:128]] = bounded
+    return Cut(result, omitted)
 
 
-def _bounded_ordinal_marginal_effects(value: Any) -> list[dict[str, Any]]:
+def _bounded_numeric_records(
+    value: Any, *, limit: int, fields: tuple[str, ...], string_fields: tuple[str, ...] = ()
+) -> Cut:
+    shown, omitted = head(value if isinstance(value, list) else [], limit)
+    return Cut([_bounded_numeric_fields(row, fields=fields, string_fields=string_fields)
+                for row in shown if isinstance(row, dict)], omitted)
+
+
+def _bounded_ordinal_marginal_effects(value: Any) -> Cut:
     if not isinstance(value, list):
-        return []
+        return Cut([])
+    shown, omitted = head(value, 16)
     result: list[dict[str, Any]] = []
-    for row in value[:16]:
+    for row in shown:
         if not isinstance(row, dict):
             continue
         effects = row.get("average_effect_by_category")
@@ -110,31 +133,37 @@ def _bounded_ordinal_marginal_effects(value: Any) -> list[dict[str, Any]]:
             "average_effect_by_category": {},
         })
         if isinstance(effects, dict):
+            categories, categories_omitted = head(effects.items(), 16)
             result[-1]["average_effect_by_category"] = {
                 str(key)[:128]: number
-                for key, item in list(effects.items())[:16]
+                for key, item in categories
                 if (number := _public_stat_number(item)) is not None
             }
-    return result
+            if categories_omitted:
+                result[-1]["average_effect_by_category_omitted"] = categories_omitted
+    return Cut(result, omitted)
 
 
-def _bounded_ordinal_probabilities(value: Any, *, limit: int = 8) -> list[dict[str, Any]]:
+def _bounded_ordinal_probabilities(value: Any, *, limit: int = 8) -> Cut:
     if not isinstance(value, list):
-        return []
+        return Cut([])
+    shown, omitted = head(value, limit)
     result: list[dict[str, Any]] = []
-    for row in value[:limit]:
+    for row in shown:
         if not isinstance(row, dict):
             continue
         probabilities = row.get("probabilities")
+        categories, categories_omitted = head(probabilities.items() if isinstance(probabilities, dict) else (), 16)
         result.append({
             "row": _public_positive_int(row.get("row")),
             "probabilities": {
                 str(key)[:128]: number
-                for key, item in list(probabilities.items())[:16]
+                for key, item in categories
                 if isinstance(key, str) and (number := _public_stat_number(item)) is not None
             } if isinstance(probabilities, dict) else {},
+            **({"probabilities_omitted": categories_omitted} if categories_omitted else {}),
         })
-    return result
+    return Cut(result, omitted)
 
 
 def _bounded_parallel_lines(value: Any) -> dict[str, Any]:
@@ -143,61 +172,75 @@ def _bounded_parallel_lines(value: Any) -> dict[str, Any]:
     result = _bounded_numeric_fields(value, fields=(), string_fields=("status", "method"))
     result["slope_ranges"] = {}
     if isinstance(value.get("slope_ranges"), dict):
+        ranges, ranges_omitted = head(value["slope_ranges"].items(), 16)
         result["slope_ranges"] = {
             str(key)[:128]: number
-            for key, item in list(value["slope_ranges"].items())[:16]
+            for key, item in ranges
             if (number := _public_stat_number(item)) is not None
         }
+        if ranges_omitted:
+            result["slope_ranges_omitted"] = ranges_omitted
+    rows, rows_omitted = head(value.get("comparisons") if isinstance(value.get("comparisons"), list) else [], 8)
     comparisons: list[dict[str, Any]] = []
-    for row in (value.get("comparisons") if isinstance(value.get("comparisons"), list) else [])[:8]:
+    for row in rows:
         if not isinstance(row, dict):
             continue
         coefficients = row.get("coefficients")
+        terms, terms_omitted = head(coefficients.items() if isinstance(coefficients, dict) else (), 16)
         comparisons.append({
             "threshold": _public_positive_int(row.get("threshold")),
             "coefficients": {
                 str(key)[:128]: number
-                for key, item in list(coefficients.items())[:16]
+                for key, item in terms
                 if isinstance(key, str) and (number := _public_stat_number(item)) is not None
             } if isinstance(coefficients, dict) else {},
+            **({"coefficients_omitted": terms_omitted} if terms_omitted else {}),
         })
     result["comparisons"] = comparisons
+    if rows_omitted:
+        result["comparisons_omitted"] = rows_omitted
     return result
 
 
-def _bounded_multinomial_marginal_effects(value: Any) -> list[dict[str, Any]]:
+def _bounded_multinomial_marginal_effects(value: Any) -> Cut:
     if not isinstance(value, list):
-        return []
+        return Cut([])
     numeric_fields = ("dy/dx", "Std. Err.", "z", "Pr(>|z|)", "Conf. Int. Low", "Cont. Int. Hi.")
+    shown, omitted = head(value, 16)
     result: list[dict[str, Any]] = []
-    for row in value[:16]:
+    for row in shown:
         if not isinstance(row, dict):
             continue
         bounded = _bounded_numeric_fields(row, fields=numeric_fields, string_fields=("endog", "exog"))
         result.append(bounded)
-    return result
+    return Cut(result, omitted)
 
 
-def _bounded_probability_map(value: Any, *, limit: int = 8) -> dict[str, list[int | float]]:
+def _bounded_probability_map(value: Any, *, limit: int = 8) -> Cut:
     if not isinstance(value, dict):
-        return {}
-    return {
-        key[:128]: _bounded_numeric_list(item, limit=limit)
-        for key, item in list(value.items())[:16]
-        if isinstance(key, str) and isinstance(item, list)
-    }
+        return Cut({})
+    shown, omitted = head(value.items(), 16)
+    result: dict[str, list[int | float]] = {}
+    nested = 0
+    for key, item in shown:
+        if isinstance(key, str) and isinstance(item, list):
+            numbers = _bounded_numeric_list(item, limit=limit)
+            result[str(key)[:128]] = numbers.value
+            nested += numbers.omitted
+    return Cut(result, omitted, nested)
 
 
-def _bounded_anova_rows(value: Any, *, limit: int = 24) -> list[dict[str, Any]]:
+def _bounded_anova_rows(value: Any, *, limit: int = 24) -> Cut:
     """An ANOVA table, bounded like every other agent-facing projection.
 
     A factorial design with many levels can produce a long table; the limit
     keeps this a summary rather than a data-export channel.
     """
     if not isinstance(value, list):
-        return []
+        return Cut([])
+    shown, omitted = head(value, limit)
     rows: list[dict[str, Any]] = []
-    for row in value[:limit]:
+    for row in shown:
         if not isinstance(row, dict):
             continue
         rows.append(
@@ -207,14 +250,15 @@ def _bounded_anova_rows(value: Any, *, limit: int = 24) -> list[dict[str, Any]]:
                 string_fields=("term",),
             )
         )
-    return rows
+    return Cut(rows, omitted)
 
 
-def _bounded_survival_rows(value: Any, *, limit: int) -> list[dict[str, Any]]:
+def _bounded_survival_rows(value: Any, *, limit: int) -> Cut:
     if not isinstance(value, list):
-        return []
+        return Cut([])
+    shown, omitted = head(value, limit)
     result: list[dict[str, Any]] = []
-    for row in value[:limit]:
+    for row in shown:
         if not isinstance(row, dict):
             continue
         bounded = _bounded_numeric_fields(
@@ -223,14 +267,15 @@ def _bounded_survival_rows(value: Any, *, limit: int) -> list[dict[str, Any]]:
             string_fields=("group",),
         )
         result.append(bounded)
-    return result
+    return Cut(result, omitted)
 
 
-def _bounded_schoenfeld(value: Any, *, limit: int = 8) -> list[dict[str, Any]]:
+def _bounded_schoenfeld(value: Any, *, limit: int = 8) -> Cut:
     if not isinstance(value, list):
-        return []
+        return Cut([])
+    shown, omitted = head(value, limit)
     result: list[dict[str, Any]] = []
-    for row in value[:limit]:
+    for row in shown:
         if not isinstance(row, dict):
             continue
         result.append(_bounded_numeric_fields(
@@ -238,44 +283,52 @@ def _bounded_schoenfeld(value: Any, *, limit: int = 8) -> list[dict[str, Any]]:
             fields=("time_correlation",),
             string_fields=("variable", "status"),
         ))
-    return result
+    return Cut(result, omitted)
 
 
-def _bounded_quantile_fits(value: Any) -> dict[str, Any]:
+def _bounded_quantile_fits(value: Any) -> Cut:
     if not isinstance(value, dict):
-        return {}
+        return Cut({})
     result: dict[str, Any] = {}
     numeric_fields = ("estimate", "std_error", "p_value", "ci_lower", "ci_upper")
-    for quantile, fit in list(value.items())[:7]:
+    shown, omitted = head(value.items(), 7)
+    for quantile, fit in shown:
         if not isinstance(quantile, str) or not isinstance(fit, dict):
             continue
         coefficients = fit.get("coefficients")
-        result[quantile[:32]] = {
+        terms, terms_omitted = head(coefficients.items() if isinstance(coefficients, dict) else (), 32)
+        result[str(quantile)[:32]] = {
             "quantile": _public_stat_number(fit.get("quantile")),
             "coefficients": {
                 str(term)[:128]: _bounded_numeric_fields(cell, fields=numeric_fields)
-                for term, cell in list(coefficients.items())[:32]
+                for term, cell in terms
                 if isinstance(term, str) and isinstance(cell, dict)
             } if isinstance(coefficients, dict) else {},
+            **({"coefficients_omitted": terms_omitted} if terms_omitted else {}),
         }
-    return result
+    return Cut(result, omitted)
 
 
-def _bounded_quantile_intervals(value: Any) -> dict[str, dict[str, list[int | float]]]:
+def _bounded_quantile_intervals(value: Any) -> Cut:
     if not isinstance(value, dict):
-        return {}
+        return Cut({})
     result: dict[str, dict[str, list[int | float]]] = {}
-    for quantile, terms in list(value.items())[:7]:
+    shown, omitted = head(value.items(), 7)
+    nested = 0
+    for quantile, terms in shown:
         if not isinstance(quantile, str) or not isinstance(terms, dict):
             continue
-        result[quantile[:32]] = {}
-        for term, interval in list(terms.items())[:32]:
+        label = str(quantile)[:32]
+        result[label] = {}
+        listed_terms, terms_omitted = head(terms.items(), 32)
+        nested += terms_omitted
+        for term, interval in listed_terms:
             if not isinstance(term, str) or not isinstance(interval, list) or len(interval) != 2:
                 continue
             numbers = [_public_stat_number(item) for item in interval]
             if all(item is not None for item in numbers):
-                result[quantile[:32]][term[:128]] = [numbers[0], numbers[1]]  # type: ignore[list-item]
-    return result
+                result[label][str(term)[:128]] = [numbers[0], numbers[1]]  # type: ignore[list-item]
+    return Cut(result, omitted, nested)
 
 
 def _bounded_bootstrap(value: Any) -> dict[str, Any]:
@@ -284,25 +337,34 @@ def _bounded_bootstrap(value: Any) -> dict[str, Any]:
     result = _bounded_numeric_fields(value, fields=("repetitions", "random_state"))
     successful = value.get("successful_repetitions")
     if isinstance(successful, dict):
+        repetitions, repetitions_omitted = head(successful.items(), 7)
         result["successful_repetitions"] = {
             str(key)[:32]: number
-            for key, item in list(successful.items())[:7]
+            for key, item in repetitions
             if (number := _public_positive_int(item)) is not None
         }
-    result["intervals"] = _bounded_quantile_intervals(value.get("intervals"))
+        if repetitions_omitted:
+            result["successful_repetitions_omitted"] = repetitions_omitted
+    intervals = _bounded_quantile_intervals(value.get("intervals"))
+    result["intervals"] = intervals.value
+    if intervals.omitted:
+        result["intervals_omitted"] = intervals.omitted
+    if intervals.nested_omitted:
+        result["intervals_nested_omitted"] = intervals.nested_omitted
     return result
 
 
-def _bounded_cross_quantile_comparisons(value: Any, *, limit: int = 32) -> list[dict[str, Any]]:
+def _bounded_cross_quantile_comparisons(value: Any, *, limit: int = 32) -> Cut:
     if not isinstance(value, list):
-        return []
+        return Cut([])
     numeric_fields = ("lower_quantile", "upper_quantile", "difference", "std_error", "p_value")
+    shown, omitted = head(value, limit)
     result: list[dict[str, Any]] = []
-    for row in value[:limit]:
+    for row in shown:
         if not isinstance(row, dict):
             continue
         result.append(_bounded_numeric_fields(row, fields=numeric_fields, string_fields=("term",)))
-    return result
+    return Cut(result, omitted)
 
 
 def _bounded_interval(value: Any) -> list[int | float] | None:
@@ -393,34 +455,44 @@ def _bounded_effect_point(value: Any) -> dict[str, Any] | None:
     return result
 
 
-def _bounded_tree(value: Any, *, depth: int = 3, width: int = 16) -> Any:
-    """A nested result cut to finite numbers, short labels and few branches."""
+def _bounded_tree(value: Any, *, depth: int = 3, width: int = 16) -> Cut:
+    """A nested result cut to finite numbers, short labels and few branches, with what each cut left out."""
     if isinstance(value, bool):
-        return value
+        return Cut(value)
     number = _public_stat_number(value)
     if number is not None:
-        return number
+        return Cut(number)
     if isinstance(value, str):
-        return value[:256]
+        return Cut(str(value)[:256])
     if depth <= 0:
-        return None
+        return Cut(None)
     if isinstance(value, list):
-        return [_bounded_tree(item, depth=depth - 1, width=width) for item in value[:width]]
+        shown, omitted = head(value, width)
+        parts = [_bounded_tree(item, depth=depth - 1, width=width) for item in shown]
+        return Cut([part.value for part in parts], omitted, sum(part.omitted + part.nested_omitted for part in parts))
     if isinstance(value, dict):
-        return {
+        shown, omitted = head(value.items(), width)
+        branches = {
             str(key)[:64]: _bounded_tree(item, depth=depth - 1, width=width)
-            for key, item in list(value.items())[:width]
+            for key, item in shown
             if not str(key).startswith("_")
         }
-    return None
+        return Cut({key: part.value for key, part in branches.items()}, omitted,
+                   sum(part.omitted + part.nested_omitted for part in branches.values()))
+    return Cut(None)
 
 
-def _bounded_honest_did(value: Any) -> dict[str, Any] | None:
+def _bounded_honest_did(value: Any) -> Cut:
     """Honest-DID sensitivity: each restriction's status and its intervals."""
     if not isinstance(value, dict):
-        return None
-    return {
+        return Cut(None)
+    shown, omitted = head(value.items(), 4)
+    tracks = {
         str(track)[:16]: _bounded_tree(block, depth=4, width=12)
-        for track, block in list(value.items())[:4]
+        for track, block in shown
         if isinstance(block, dict) and not str(track).startswith("_")
     }
+    return Cut({track: part.value for track, part in tracks.items()}, omitted,
+               sum(part.omitted + part.nested_omitted for part in tracks.values()))
+
+

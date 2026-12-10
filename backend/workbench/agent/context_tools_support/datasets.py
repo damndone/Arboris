@@ -14,7 +14,7 @@ from ...graph_store import GraphStore
 from ...data_operations import _read_frame
 from ...graph_model import NodeKind
 from ..tools import ToolVisibleError
-from ..bounds import _public_positive_int, _public_stat_number
+from ..bounds import _public_positive_int, _public_stat_number, head
 from .coefficients import (
     _MAX_VALUE_LABELS_PER_COLUMN,
     _bounded_declared_metadata,
@@ -276,9 +276,10 @@ class DatasetsMixin:
             value_labels = declared.get("value_labels")
             if isinstance(value_labels, dict) and isinstance(value_labels.get(name), dict):
                 mapping = value_labels[name]
-                column["value_labels"] = {
-                    key: mapping[key] for key in sorted(mapping)[:_MAX_VALUE_LABELS_PER_COLUMN]
-                }
+                labelled, unlisted = head(sorted(mapping), _MAX_VALUE_LABELS_PER_COLUMN)
+                column["value_labels"] = {key: mapping[key] for key in labelled}
+                if unlisted:
+                    column["value_labels_omitted"] = unlisted
             columns.append(column)
         public_columns = columns[:64]
         return {

@@ -120,7 +120,7 @@ def _cells(registry, source, design, states):
     cells, refs = [], []
     for period in ("pre", "post"):
         state = states[period]
-        ref = {"run_id": source["run_id"], "artifact_id": f"statistical_exploration_{state['result_fingerprint'][:24]}"}
+        ref = {"run_id": source["run_id"], "artifact_id": f"statistical_exploration_{str(state['result_fingerprint'])[:24]}"}
         artifact = registry.small_json(ref, "statistical_exploration")
         if (ref["artifact_id"] not in state["artifact_ids"] or not artifact or
                 artifact.artifact_type != "statistical_exploration"):

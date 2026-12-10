@@ -11,7 +11,7 @@ from ..context_compiler import (
     read_context_artifact_index,
     resolve_registered_artifact,
 )
-from ..bounds import _bounded_label, _bounded_numeric_fields, _public_stat_number
+from ..bounds import _bounded_label, _bounded_numeric_fields, _public_stat_number, head
 from .summaries_public_values import (
     _PublicResultBudget,
     _bounded_public_result_value,
@@ -147,8 +147,11 @@ def _public_operation_artifact_result(
                 })
             if isinstance(result.get("coefficients"), dict):
                 coefficients = result["coefficients"]
-                public["coefficients"] = _bounded_public_result_value(dict(list(coefficients.items())[:12]))
+                shown, unlisted = head(coefficients.items(), 12)
+                public["coefficients"] = _bounded_public_result_value(dict(shown))
                 public["coefficient_count"] = len(coefficients)
+                if unlisted:
+                    public["coefficients_omitted"] = unlisted
             return public, ["raw_artifact_payloads", "local_detail"]
     if artifact_type == "post_estimation" and result.get("contract") == "iv-first-stage.evidence.v1":
         return _public_iv_first_stage(result), ["raw_artifact_payloads", "raw_rows"]

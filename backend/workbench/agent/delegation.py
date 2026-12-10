@@ -173,7 +173,7 @@ def delegation_tool(orchestrator, session, parent, run_operation):
                    **_sharing_identity(policy, config)}
         identity = sha256_canonical(binding)
         binding["source_generation"] = _source_generation(source)
-        child_id = f"research_child_{identity[:32]}"
+        child_id = f"research_child_{str(identity)[:32]}"
         command_id = f"research_{identity}"
         reused = orchestrator._load_command(command_id) is not None
         if not reused:

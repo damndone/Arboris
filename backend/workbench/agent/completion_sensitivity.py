@@ -154,7 +154,7 @@ def specification_options(project_root, main_ref, main) -> list[dict[str, Any]]:
         options.append({'label': f'the primary specification without {name}',
                         'workflow': _workflow(main_ref['run_id'], dataset, [
                             {'step_id': 'sensitivity', 'operation_id': 'model.genesis', 'spec': alternative}])})
-    return options[:MAX_OPTIONS]
+    return options
 
 
 def _model_frame(project_root, run_id, model_id):

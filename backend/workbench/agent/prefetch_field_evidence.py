@@ -6,6 +6,7 @@ import os
 import io
 import json
 import re
+import struct
 from pathlib import Path
 
 from . import permissions, tool_receipts
@@ -151,7 +152,7 @@ def _boolean_domain(source, field, profile, run, inspected_at):
             return False
         stream.seek(-8, os.SEEK_END)
         trailer = stream.read(8)
-        size = int.from_bytes(trailer[:4], "little")
+        size = struct.unpack_from("<I", trailer)[0]
         if trailer[4:] != b"PAR1" or not 0 < size <= min(before.st_size - 12, _MAX_FOOTER_BYTES):
             return False
         stream.seek(-8 - size, os.SEEK_END)

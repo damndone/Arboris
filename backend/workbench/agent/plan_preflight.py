@@ -7,6 +7,8 @@ from pathlib import Path
 from stat import S_ISREG
 from typing import Any
 
+from .bounds import head
+
 from ..contracts.common.errors import OperationValidationError
 from ..graph_model import Graph, NodeKind
 from ..graph_store import GraphStore
@@ -265,9 +267,13 @@ def _workflow_checks(root, proposal, checks, cache, *, completion=None):
         fields = [f"{field}.{name}" if name else field
                   for field, value in spec.items() if field not in {"source", "source_artifact_fingerprint"}
                   for name in (value if isinstance(value, dict) and value else [""])]
+        columns, columns_omitted = head(sorted(_spec_columns(op, spec)), 32)
+        parameter_fields, fields_omitted = head(sorted(fields), 32)
         details = {"operation_id": op, "workflow_step_id": item.step_id,
-                   "columns": [column[:160] for column in sorted(_spec_columns(op, spec))[:32]],
-                   "parameter_fields": [field[:160] for field in sorted(fields)[:32]]}
+                   "columns": [str(column)[:160] for column in columns],
+                   **({"columns_omitted": columns_omitted} if columns_omitted else {}),
+                   "parameter_fields": [str(field)[:160] for field in parameter_fields],
+                   **({"parameter_fields_omitted": fields_omitted} if fields_omitted else {})}
         if "source" in spec or any(model_step_reference(spec.get(field)) is not None
                                   for field in WORKFLOW_STEP_SPEC_CONTRACTS[op].model_reference_fields):
             checks.append(_check("L1", "deferred", "UPSTREAM_SOURCE_PENDING",

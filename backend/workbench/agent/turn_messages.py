@@ -14,6 +14,8 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .bounds import head, listed
+
 _CJK = re.compile(r"[㐀-鿿]")
 
 
@@ -80,7 +82,8 @@ def budget_exhausted_message(
         reason = "步数预算已用完" if error == "max_steps_exceeded" else "检测到重复调用同一工具"
         parts = [f"这次请求没有完整交付：{reason}。已执行的操作与证据仍保留，执行状态以确认回执为准。"]
         if distinct:
-            parts.append("已调用工具（调用不代表执行成功）：" + "、".join(distinct[:8]) + "。")
+            named, more = head(distinct, 8)
+            parts.append("已调用工具（调用不代表执行成功）：" + "、".join(named) + (f"，另有 {more} 个" if more else "") + "。")
         if last_failure:
             parts.append(f"最后一次失败的原因：{last_failure}")
         parts.append("下一步先核对已有结果和最后失败，明确剩余工作；需要补充变量含义、数据或权限时再说明，避免重复计算。")
@@ -89,7 +92,7 @@ def budget_exhausted_message(
     parts = [f"This request did not finish: {reason}. Existing operations and evidence are retained; "
              "execution status comes from confirmed receipts."]
     if distinct:
-        parts.append("Tools called (a call does not imply success): " + ", ".join(distinct[:8]) + ".")
+        parts.append("Tools called (a call does not imply success): " + listed(distinct, 8) + ".")
     if last_failure:
         parts.append(f"Last failure: {last_failure}")
     parts.append("Next, inspect existing results and the last failure, then identify the remaining work. "
