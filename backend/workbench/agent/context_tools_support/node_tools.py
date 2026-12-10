@@ -57,6 +57,7 @@ from .summaries import (
 
 
 _RUN_NAMING_KEYS = frozenset({"run_id", "child_run_id", "target_run_id"})
+_PUBLISHED_FIELDS = {"owner_run_id": "run_id", "op_node_id": "node_id"}
 
 
 def _runs_named_by(record: Any) -> set[str]:
@@ -83,7 +84,7 @@ def only_node_of_kind(requested: str, valid_ids: list[str]) -> str:
     same_kind = [node_id for node_id in valid_ids if node_id.partition(":")[0] == kind]
     if not kind or len(same_kind) != 1 or same_kind[0] == requested:
         return ""
-    return f" The only {kind} node in this run is {same_kind[0]}; use it as op_node_id (target.node_ref) for this run."
+    return f" The only {kind} node in this run is {same_kind[0]}; use it as node_id (target.node_ref) for this run."
 
 
 class NodeToolsMixin:
@@ -362,7 +363,7 @@ class NodeToolsMixin:
                     editable = editable_rerun_nodes(self.project_root, request.owner_run_id)
                 except Exception:
                     editable = []
-                where = (f" It edits a model node; in run {request.owner_run_id} pass op_node_id "
+                where = (f" It edits a model node; in run {request.owner_run_id} pass node_id "
                          + " or ".join(editable) + ".") if editable else ""
                 raise OperationContractUnavailableError(
                     f"no contract for {request.operation_id}@{request.operation_version} on "
@@ -751,7 +752,9 @@ class NodeToolsMixin:
             )
         except ValueError as exc:
             message = str(exc)
-            prefix = message.partition(":")[0]
+            prefix, _, field = message.partition(":")
+            if field.strip() in _PUBLISHED_FIELDS:
+                message = f"{prefix}: {_PUBLISHED_FIELDS[field.strip()]}"
             if prefix not in {
                 "invalid_operation_target",
                 "context_stale",
@@ -765,7 +768,7 @@ class NodeToolsMixin:
             targets = listed(valid_ids, 24) or "none"
             raise ToolVisibleError(
                 f"{prefix.upper()}: {message}. Valid node IDs for run "
-                f"{owner_run_id}: {targets}. Use one of them exactly as op_node_id."
+                f"{owner_run_id}: {targets}. Use one of them exactly as node_id."
                 f"{only_node_of_kind(op_node_id, valid_ids)}"
             ) from exc
         graph = GraphStore(runs_root=runs_root).read(owner_run_id)
@@ -774,8 +777,8 @@ class NodeToolsMixin:
         if not isinstance(node, dict):
             valid_ids = listed(sorted(graph_json["nodes"]), 24) or "none"
             raise ToolVisibleError(
-                "INVALID_OPERATION_TARGET: invalid_operation_target: op_node_id. "
-                f"Valid node IDs for run {owner_run_id}: {valid_ids}. Use one of them exactly as op_node_id."
+                "INVALID_OPERATION_TARGET: invalid_operation_target: node_id. "
+                f"Valid node IDs for run {owner_run_id}: {valid_ids}. Use one of them exactly as node_id."
                 f"{only_node_of_kind(op_node_id, list(graph_json['nodes']))}"
             )
         manifest = _read_manifest(runs_root / owner_run_id)

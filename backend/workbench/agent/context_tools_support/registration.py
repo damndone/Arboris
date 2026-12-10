@@ -66,36 +66,6 @@ def rows_that_fit(rows: list[dict[str, Any]], room: int) -> int:
     return len(rows)
 
 
-PUBLISHED_COORDINATES = {"owner_run_id": "run_id", "op_node_id": "node_id"}
-
-
-def published_coordinates(spec: dict[str, Any]) -> dict[str, Any]:
-    """A tool spec whose node coordinates carry the one name every tool publishes: run_id and node_id.
-
-    Audit R1 (2026-12-10): node tools published owner_run_id and op_node_id while show_dataset_rows,
-    export_dataset and the report tools published run_id and node_id, and live calls mixed them. The
-    old names stay accepted (tools.COORDINATE_SYNONYMS renames them, with a note), so recorded calls
-    still run. A schema that already declares a published name is left as it is.
-    """
-
-    def renamed(schema: Any) -> Any:
-        properties = schema.get("properties") if isinstance(schema, dict) else None
-        if not isinstance(properties, dict) or not set(PUBLISHED_COORDINATES) & set(properties):
-            return schema
-        if set(PUBLISHED_COORDINATES.values()) & set(properties):
-            return schema
-        published = {**schema, "properties": {PUBLISHED_COORDINATES.get(key, key): value
-                                              for key, value in properties.items()}}
-        if isinstance(schema.get("required"), list):
-            published["required"] = [PUBLISHED_COORDINATES.get(name, name) for name in schema["required"]]
-        return published
-
-    published_spec = {**spec, "input_schema": renamed(spec.get("input_schema"))}
-    if spec.get("model_schema") is not None:
-        published_spec["model_schema"] = renamed(spec["model_schema"])
-    return published_spec
-
-
 def inspected_address(output: Any) -> dict[str, Any] | None:
     """The target and preconditions a run_operation on the node just read copies unchanged, or None."""
     if not isinstance(output, dict) or "inspected_address" in output:
@@ -533,8 +503,7 @@ class RegistrationMixin:
             return {key: result[key] for key in ("artifact_id", "filename", "language", "fully_native", "coverage", "required_packages", "sha256", "bytes")} | {
                 "download_url": f"/runs/{run_id}/artifacts/{result['artifact_id']}"}
 
-        specs = {tool_id: published_coordinates(spec)
-                 for tool_id, spec in chain_tool_specs(top_level_operation_ids=top_level_operation_ids).items()}
+        specs = chain_tool_specs(top_level_operation_ids=top_level_operation_ids)
         return [with_inspected_address(definition) for definition in [
             self.show_dataset_rows_tool(session_id=session_id, scope_requirements=("project", "chain")),
             *skill_tool_definitions(self.project_root, session_id=session_id),

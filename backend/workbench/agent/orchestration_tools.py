@@ -138,8 +138,8 @@ class OrchestrationTools:
                         f"head; target.run_id {head} is. The operation was not executed. Copy {head} exactly into "
                         "preconditions.active_head_run_id and propose again; target is unchanged."
                     ) from exc
-                read_arguments = {"owner_run_id": str(target["run_id"]),
-                    "op_node_id": str(target["node_ref"]), "active_head_run_id": head}
+                read_arguments = {"run_id": str(target["run_id"]),
+                    "node_id": str(target["node_ref"]), "active_head_run_id": head}
                 raise ToolVisibleError(
                     f"ACTIVE_HEAD_MISMATCH: current conversation head is {head}, not {active_head}. "
                     "The operation was not executed; target.run_id and target.node_ref remain unchanged. "

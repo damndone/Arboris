@@ -89,7 +89,7 @@ def test_other_registered_step_reads_real_contract_only_for_matching_admitted_so
     assert read.ok and list(read.output["contract"]["step_vocabulary"]["step_operations"]) == ["data.subset"]
     assert "arguments" not in wire([{"role": "user", "content": "Use another source."}])
     assert "arguments" not in wire([packet])
-    facts["refit_read_scope"] = {"owner_run_id": run.name, "active_head_run_id": "original", "op_node_id": "model:ols_1"}
+    facts["refit_read_scope"] = {"run_id": run.name, "active_head_run_id": "original", "node_id": "model:ols_1"}
     original_packet = packet["content"]
     packet["content"] = json.dumps({"context": {"protocol_version": "initial-plan-facts/v1", "observations": facts}})
     assert "arguments" not in wire()

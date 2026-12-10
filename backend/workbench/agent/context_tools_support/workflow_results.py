@@ -294,8 +294,8 @@ class WorkflowResultsMixin:
         record = self._owned_record_for(request, chain_id=chain_id, session_id=session_id)
         owner_run_id = str(record.target.get("run_id") or "")
         op_node_id = str(record.target.get("node_ref") or "")
-        recorded = {"owner_run_id": owner_run_id, "op_node_id": op_node_id}
-        given = {"owner_run_id": request.owner_run_id, "op_node_id": request.op_node_id}
+        recorded = {"run_id": owner_run_id, "node_id": op_node_id}
+        given = {"run_id": request.owner_run_id, "node_id": request.op_node_id}
         differing = {key: value for key, value in given.items() if value and value != recorded[key]}
         if differing:
             from ..tools import tool_note
@@ -333,7 +333,7 @@ class WorkflowResultsMixin:
             raise ToolVisibleError(
                 f"OPERATION_ARTIFACT_NOT_DECLARED: this operation declares no artifacts; its result is the new run "
                 f"{produced}. Read it with read_reports(run_id={json.dumps(produced)}), or inspect_result_summary "
-                f"with owner_run_id={json.dumps(produced)}."
+                f"with run_id={json.dumps(produced)}."
             )
         if artifact_id not in allowed_artifacts:
             shown_ids, more_ids = head(declared_artifacts, 16)

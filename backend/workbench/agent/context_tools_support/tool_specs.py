@@ -105,13 +105,13 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
             input_schema={
                 "type": "object",
                 "required": [
-                    "owner_run_id",
-                    "op_node_id",
+                    "run_id",
+                    "node_id",
                 ],
                 "properties": {
                     "request_id": {"type": "string"},
-                    "owner_run_id": {"type": "string"},
-                    "op_node_id": {"type": "string"},
+                    "run_id": {"type": "string"},
+                    "node_id": {"type": "string"},
                     "active_head_run_id": {"type": "string"},
                 },
                 "additionalProperties": False,
@@ -126,13 +126,13 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                         input_schema={
                 "type": "object",
                 "required": [
-                    "owner_run_id",
-                    "op_node_id",
+                    "run_id",
+                    "node_id",
                 ],
                 "properties": {
                     "request_id": {"type": "string"},
-                    "owner_run_id": {"type": "string"},
-                    "op_node_id": {"type": "string"},
+                    "run_id": {"type": "string"},
+                    "node_id": {"type": "string"},
                     "active_head_run_id": {"type": "string"},
                 },
                 "additionalProperties": False,
@@ -147,13 +147,13 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
             input_schema={
                 "type": "object",
                 "required": [
-                    "owner_run_id",
-                    "op_node_id",
+                    "run_id",
+                    "node_id",
                 ],
                 "properties": {
                     "request_id": {"type": "string"},
-                    "owner_run_id": {"type": "string"},
-                    "op_node_id": {"type": "string"},
+                    "run_id": {"type": "string"},
+                    "node_id": {"type": "string"},
                     "active_head_run_id": {"type": "string"},
                 },
                 "additionalProperties": False,
@@ -170,8 +170,8 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                 "required": ["artifact_id"],
                 "properties": {
                     "request_id": {"type": "string"},
-                    "owner_run_id": {"type": "string", "description": "Optional: taken from the operation record."},
-                    "op_node_id": {"type": "string", "description": "Optional: taken from the operation record."},
+                    "run_id": {"type": "string", "description": "Optional: taken from the operation record."},
+                    "node_id": {"type": "string", "description": "Optional: taken from the operation record."},
                     "active_head_run_id": {"type": "string"},
                     "operation_record_id": {
                         "type": "string",
@@ -246,13 +246,13 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
             input_schema={
                 "type": "object",
                 "required": [
-                    "owner_run_id",
-                    "op_node_id",
+                    "run_id",
+                    "node_id",
                 ],
                 "properties": {
                     "request_id": {"type": "string"},
-                    "owner_run_id": {"type": "string"},
-                    "op_node_id": {"type": "string"},
+                    "run_id": {"type": "string"},
+                    "node_id": {"type": "string"},
                     "active_head_run_id": {"type": "string"},
                 },
                 "additionalProperties": False,
@@ -267,14 +267,14 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
             input_schema={
                 "type": "object",
                 "required": [
-                    "owner_run_id",
-                    "op_node_id",
+                    "run_id",
+                    "node_id",
                     "operation_id",
                 ],
                 "properties": {
                     "request_id": {"type": "string"},
-                    "owner_run_id": {"type": "string"},
-                    "op_node_id": {"type": "string"},
+                    "run_id": {"type": "string"},
+                    "node_id": {"type": "string"},
                     "active_head_run_id": {"type": "string"},
                     # Enumerate the registered operation identities so the
                     # model cannot guess ("rerun"/"run"/"ols" — observed in
@@ -316,13 +316,13 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
             input_schema={
                 "type": "object",
                 "required": [
-                    "owner_run_id",
-                    "op_node_id",
+                    "run_id",
+                    "node_id",
                 ],
                 "properties": {
                     "request_id": {"type": "string"},
-                    "owner_run_id": {"type": "string"},
-                    "op_node_id": {"type": "string"},
+                    "run_id": {"type": "string"},
+                    "node_id": {"type": "string"},
                     "active_head_run_id": {"type": "string"},
                 },
                 "additionalProperties": False,
@@ -337,13 +337,13 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
             input_schema={
                 "type": "object",
                 "required": [
-                    "owner_run_id",
-                    "op_node_id",
+                    "run_id",
+                    "node_id",
                 ],
                 "properties": {
                     "request_id": {"type": "string"},
-                    "owner_run_id": {"type": "string"},
-                    "op_node_id": {"type": "string"},
+                    "run_id": {"type": "string"},
+                    "node_id": {"type": "string"},
                     "active_head_run_id": {"type": "string"},
                 },
                 "additionalProperties": False,
@@ -369,13 +369,13 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
             input_schema={
                 "type": "object",
                 "required": [
-                    "owner_run_id",
-                    "op_node_id",
+                    "run_id",
+                    "node_id",
                 ],
                 "properties": {
                     "request_id": {"type": "string"},
-                    "owner_run_id": {"type": "string"},
-                    "op_node_id": {"type": "string"},
+                    "run_id": {"type": "string"},
+                    "node_id": {"type": "string"},
                     "active_head_run_id": {"type": "string"},
                 },
                 "additionalProperties": False,
@@ -396,13 +396,13 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
             input_schema={
                 "type": "object",
                 "required": [
-                    "owner_run_id",
-                    "op_node_id",
+                    "run_id",
+                    "node_id",
                 ],
                 "properties": {
                     "request_id": {"type": "string"},
-                    "owner_run_id": {"type": "string"},
-                    "op_node_id": {"type": "string"},
+                    "run_id": {"type": "string"},
+                    "node_id": {"type": "string"},
                     "active_head_run_id": {"type": "string"},
                 },
                 "additionalProperties": False,
@@ -449,13 +449,13 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
             input_schema={
                 "type": "object",
                 "required": [
-                    "owner_run_id",
-                    "op_node_id",
+                    "run_id",
+                    "node_id",
                 ],
                 "properties": {
                     "request_id": {"type": "string"},
-                    "owner_run_id": {"type": "string"},
-                    "op_node_id": {"type": "string"},
+                    "run_id": {"type": "string"},
+                    "node_id": {"type": "string"},
                     "active_head_run_id": {"type": "string"},
                 },
                 "additionalProperties": False,
@@ -477,13 +477,13 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
             input_schema={
                 "type": "object",
                 "required": [
-                    "owner_run_id",
-                    "op_node_id",
+                    "run_id",
+                    "node_id",
                 ],
                 "properties": {
                     "request_id": {"type": "string"},
-                    "owner_run_id": {"type": "string"},
-                    "op_node_id": {"type": "string"},
+                    "run_id": {"type": "string"},
+                    "node_id": {"type": "string"},
                     "active_head_run_id": {"type": "string"},
                 },
                 "additionalProperties": False,
@@ -498,13 +498,13 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
             input_schema={
                 "type": "object",
                 "required": [
-                    "owner_run_id",
-                    "op_node_id",
+                    "run_id",
+                    "node_id",
                 ],
                 "properties": {
                     "request_id": {"type": "string"},
-                    "owner_run_id": {"type": "string"},
-                    "op_node_id": {"type": "string"},
+                    "run_id": {"type": "string"},
+                    "node_id": {"type": "string"},
                     "active_head_run_id": {"type": "string"},
                 },
                 "additionalProperties": False,

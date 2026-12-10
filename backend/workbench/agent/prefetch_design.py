@@ -104,7 +104,7 @@ def project_guarded_prefetch(message, *, offered_tools=frozenset()):
         owner = facts.get("source", {}).get("run_id")
         if (isinstance(node, str) and node.startswith("model:") and isinstance(owner, str) and owner
                 and read == {"tool_id": "inspect_result_summary", "arguments": {
-                    "owner_run_id": owner, "op_node_id": node, "active_head_run_id": owner}}):
+                    "run_id": owner, "node_id": node, "active_head_run_id": owner}}):
             facts["seed_summary_read"] = read
             packet["guidance"] = (packet.get("guidance", "") +
                 " Use seed_summary_read only if the seed summary is still needed. For an operation artifact, "

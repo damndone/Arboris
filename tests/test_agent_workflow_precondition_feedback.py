@@ -76,12 +76,12 @@ def test_branch_as_head_refusal_names_durable_head_and_original_source_without_r
     message = result.error_details[0]['message']
     assert 'ACTIVE_HEAD_MISMATCH' in message
     assert 'seed-run' in message and 'branch-run' in message and 'stage:cleaned' in message
-    assert 'inspect_node_context' in message and 'owner_run_id' in message
+    assert 'inspect_node_context' in message and 'run_id' in message
     assert 'active_head_run_id' in message and 'not executed' in message
     read_args, _ = json.JSONDecoder().raw_decode(message.split('inspect_node_context ', 1)[1])
     read_schema = chain_tool_specs(top_level_operation_ids=[])['inspect_node_context']['input_schema']
     Draft202012Validator(read_schema).validate(read_args)
-    assert read_args == {'owner_run_id':'branch-run','op_node_id':'stage:cleaned',
+    assert read_args == {'run_id':'branch-run','node_id':'stage:cleaned',
                          'active_head_run_id':'seed-run'}
     assert submitted == saved
     assert ChainStore(host.repository.root).resolve_active_head('chain') == 'seed-run'

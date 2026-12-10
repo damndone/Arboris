@@ -483,8 +483,8 @@ async def first_fit_contract(runtime, tools, session_id, source, *, denied=False
     result = await runtime.execute({
         "tool_id": "inspect_operation_contract", "tool_call_id": "first-fit-contract",
         "arguments": {"operation_id": operation, "step_operation_ids": ["model.genesis"],
-                      "owner_run_id": source["run_id"], "active_head_run_id": source["run_id"],
-                      "op_node_id": source["node_ref"]},
+                      "run_id": source["run_id"], "active_head_run_id": source["run_id"],
+                      "node_id": source["node_ref"]},
     }, session_id=session_id)
     output = result.output
     if (not result.ok or not isinstance(output, dict) or output.get("owner_run_id") != source["run_id"]

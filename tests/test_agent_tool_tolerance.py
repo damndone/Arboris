@@ -253,7 +253,7 @@ def test_a_rerun_contract_read_on_a_data_node_names_the_model_nodes(tmp_path):
     ChainStore(project.root / "workbench").create_root(chain_id="chain-a", run_family_id="f", active_head_run_id=run_id,
                                                        agent_session_id="s")
     provider = NodeOperationContextProvider(project.root)
-    with pytest.raises(Exception, match=r"no contract for model\.rerun@v1 on stage:cleaned .*pass op_node_id model:"):
+    with pytest.raises(Exception, match=r"no contract for model\.rerun@v1 on stage:cleaned .*pass node_id model:"):
         provider.inspect_operation_contract(InspectOperationContractRequest(
             request_id="r", owner_run_id=run_id, op_node_id="stage:cleaned", active_head_run_id=run_id,
             operation_id="model.rerun"), operation_registry=OperationRegistry())

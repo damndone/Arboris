@@ -99,7 +99,7 @@ def fit_attention(run_root: Path, model: dict[str, Any]) -> dict[str, Any] | Non
         for item in items:
             if item["check_id"] == str(suppressing.get("check_id") or "")[:60]:
                 item.pop("remedy", None)
-    read_with = f"inspect_diagnostics with owner_run_id {run_id}, op_node_id model:{model_id}"
+    read_with = f"inspect_diagnostics with run_id {run_id}, node_id model:{model_id}"
     while _size(attention) > MODEL_BYTES and len(attention["items"]) > 1:
         attention["items"] = attention["items"][:-1]
         attention["items_not_shown"] = attention.get("items_not_shown", 0) + 1
@@ -128,8 +128,8 @@ def receipt_attention(attention: list[dict[str, Any]]) -> list[dict[str, Any]] |
     """The receipt's fit_checks within RECEIPT_BYTES: all of it, else only failing checks, else nothing."""
     if attention and _size(attention) > RECEIPT_BYTES:
         attention = [{**entry, "items": [item for item in entry["items"] if item.get("status") == "fails"],
-                      "read_all_with": f"inspect_diagnostics with owner_run_id {entry['run_id']}, "
-                                       f"op_node_id model:{entry['model_id']}"}
+                      "read_all_with": f"inspect_diagnostics with run_id {entry['run_id']}, "
+                                       f"node_id model:{entry['model_id']}"}
                      for entry in attention]
         attention = [entry for entry in attention if entry["items"]]
     return attention if attention and _size(attention) <= RECEIPT_BYTES else None

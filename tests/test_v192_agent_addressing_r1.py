@@ -8,7 +8,7 @@ from tests.test_agent_context_tools import _make_orchestrator, _write_project_ru
 from workbench.agent import tools as tools_module
 from workbench.agent.chains import ChainStore
 from workbench.agent.context_tools import NodeOperationContextProvider
-from workbench.agent.context_tools_support.registration import published_coordinates
+from workbench.agent.context_tools_support.tool_specs import chain_tool_specs, global_tool_specs
 
 HEAD = "run-a"
 NODE = "model:ols_1"
@@ -53,10 +53,12 @@ def test_every_node_read_publishes_run_id_and_node_id(tmp_path):
     assert "run_id" in published["inspect_operation_artifact"]["properties"]
 
 
-def test_publishing_leaves_a_schema_with_a_published_name_or_without_coordinates_as_it_is():
-    both = {"input_schema": {"properties": {"owner_run_id": {}, "run_id": {}}, "required": ["run_id"]}}
-    none = {"input_schema": {"properties": {"terms": {}}}}
-    assert published_coordinates(both) == both and published_coordinates(none) == none
+def test_no_tool_spec_declares_an_old_coordinate_name_at_its_source():
+    """The specs themselves carry run_id and node_id, so every reader of them (the manual, exports) agrees."""
+    specs = {**chain_tool_specs(top_level_operation_ids=[]), **global_tool_specs()}
+    old = {tool_id for tool_id, spec in specs.items()
+           if {"owner_run_id", "op_node_id"} & set((spec.get("input_schema") or {}).get("properties") or {})}
+    assert old == set()
 
 
 @pytest.mark.parametrize("arguments", [
@@ -237,3 +239,11 @@ def test_swapped_closers_in_a_text_cut_only_at_its_end_are_swapped_back_and_clos
     """
     assert tools_module._strict_json(tools_module._swap_transposed_closers(text)) == expected
 
+
+
+def test_a_refused_node_read_names_the_published_coordinate(tmp_path):
+    """R6: refusals taught op_node_id after the tools had published node_id."""
+    _, registry = _setup(tmp_path)
+    result = _call(registry, "inspect_node_context", {"run_id": HEAD, "node_id": "model:missing"})
+    message = result.error_details[0]["message"]
+    assert not result.ok and "exactly as node_id" in message and "op_node_id" not in message
