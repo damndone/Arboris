@@ -45,7 +45,7 @@ def test_an_operation_without_a_produced_run_keeps_the_declared_list(tmp_path):
     outputs.pop("child_run_id")
     record = OperationRecordStore(root / "workbench").append_status(record.record_id, "completed", outputs=outputs)
     assert "read_result_with" not in _bounded_completed_operation(record)
-    with pytest.raises(ToolVisibleError, match=r"Declared ids \(bounded\): \[\]"):
+    with pytest.raises(ToolVisibleError, match=r"Declared ids: \[\]"):
         _inspect(root, _request(record, "model"))
 
 
