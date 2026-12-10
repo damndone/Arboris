@@ -200,7 +200,8 @@ def _execute_subset(
         {"columns", "equals", "filters", "row_indices", "row_index_range", "row_range", "exclude_row_indices"},
         "subset",
     )
-    columns = _require_string_list(parameters.get("columns"), "subset.columns")
+    columns = (list(left.columns) if parameters.get("columns") is None
+               else _require_string_list(parameters.get("columns"), "subset.columns"))
     _require_columns_exist(left, columns, "subset")
     legacy_equals = parameters.get("equals", {})
     if not isinstance(legacy_equals, Mapping):

@@ -209,14 +209,14 @@ _RESHAPE_CONTRACT = {'summary': 'Reshape the current dataset with an explicitly 
  'natural_language_enabled': True}
 
 _SUBSET_CONTRACT = {'summary': 'Subset rows and columns with closed comparison operators.',
- 'fields': {'columns': 'Explicit output columns.',
+ 'fields': {'columns': 'Output columns, in this order; omitted keeps every column of the input table.',
             'filters': 'ANDed closed filters with column, op, and operator value.',
             'equals': 'Legacy equality map retained for compatibility.',
             'row_indices': 'Explicit zero-based row indices.',
             'exclude_row_indices': 'Zero-based row indices to leave out; every other row is kept.',
             'row_index_range': 'Bounded half-open row range.',
             'row_range': 'Legacy alias for row_index_range.'},
- 'required': ('columns',),
+ 'required': (),
  'field_types': {'columns': 'list',
                  'filters': 'list',
                  'equals': 'object',
@@ -501,7 +501,8 @@ def _validate_reshape(spec: Mapping[str, Any]) -> None:
 
 def _validate_subset(spec: Mapping[str, Any]) -> None:
     from . import data_operations as ops
-    _strings(spec.get("columns"), "columns")
+    if spec.get("columns") is not None:
+        _strings(spec.get("columns"), "columns")
     filters = spec.get("filters", [])
     if not isinstance(filters, list):
         raise ValueError("filters must be a list")

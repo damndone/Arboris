@@ -130,7 +130,7 @@ Subset rows and columns with closed comparison operators.
 
 | Field | Required | Meaning |
 |---|---|---|
-| `columns` | yes | Explicit output columns. |
+| `columns` |  | Output columns, in this order; omitted keeps every column of the input table. |
 | `filters` |  | ANDed closed filters with column, op, and operator value. |
 | `equals` |  | Legacy equality map retained for compatibility. |
 | `row_indices` |  | Explicit zero-based row indices. |

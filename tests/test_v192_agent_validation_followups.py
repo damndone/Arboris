@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.test_agent_plan_preflight import _arguments, _execute_tool, fixture  # noqa: F401
-from workbench.agent.validation_followups import earlier_step_note, subset_columns_note, unknown_step_ids
+from workbench.agent.validation_followups import earlier_step_note, unknown_step_ids
 
 _SUBSET = {"step_id": "keep", "operation_id": "data.subset",
            "spec": {"columns": ["region", "event"], "filters": [{"column": "event", "op": "eq", "value": 1}]}}
@@ -48,14 +48,11 @@ def test_an_unknown_step_no_proposal_defines_keeps_the_plain_refusal(fixture):
     assert "your proposal" not in _text(refused)
 
 
-def test_a_row_only_subset_is_given_every_column_of_its_table(fixture):
+def test_a_row_only_subset_is_accepted_and_keeps_every_column(fixture):
     subset = {"step_id": "rows", "operation_id": "data.subset",
               "spec": {"filters": [{"column": "event", "op": "eq", "value": 1}]}}
-    refused = _execute_tool(fixture, "run_operation", _arguments(fixture, [subset]))
-    assert not refused.ok
-    text = _text(refused)
-    assert "To keep every column of the target table, set columns to [" in text
-    assert '"event"' in text and '"region"' in text
+    accepted = _execute_tool(fixture, "run_operation", _arguments(fixture, [subset]))
+    assert accepted.ok
 
 
 @pytest.mark.parametrize("message", [
@@ -79,17 +76,6 @@ def test_a_long_step_is_named_without_its_text():
     note = earlier_step_note("workflow step b source refers to unknown step: a",
                              [SimpleNamespace(proposal_id="p", changes={"steps": [step]})], lambda pid: "pending")
     assert "which has not run" in note and "as you sent it" not in note
-
-
-@pytest.mark.parametrize("arguments,columns", [
-    ({"changes": {"steps": [{"operation_id": "data.subset", "spec": {"filters": []}}] * 2}}, ["x"]),
-    ({"changes": {"steps": [{"operation_id": "data.subset",
-                             "spec": {"filters": [], "source": {"from_step": "s"}}}]}}, ["x"]),
-    ({"changes": {"steps": [{"operation_id": "data.subset", "spec": {"filters": []}}]}}, [f"c{i}" for i in range(61)]),
-    ({"changes": {"steps": [{"operation_id": "data.subset", "spec": {"filters": []}}]}}, None),
-])
-def test_a_subset_with_more_than_one_reading_gets_no_column_list(arguments, columns):
-    assert subset_columns_note("data.subset spec is missing required field(s): columns", arguments, columns) is None
 
 
 def test_the_changes_schema_says_steps_reference_only_their_own_request():

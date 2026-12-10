@@ -1,4 +1,4 @@
-"""Retain analyst control over data.subset's output columns."""
+"""data.subset keeps the columns it names, or every column of its input when it names none."""
 import asyncio
 import copy
 import json
@@ -36,19 +36,9 @@ def explore(id_):
 
 
 @pytest.mark.parametrize("prefix", [[], [explore("one"), explore("two")]])
-def test_subset_feedback_identifies_the_missing_projection_in_the_supplied_workflow(prefix):
-    result = checked_request([*prefix, subset("sensitive_step_id")])
-    assert not result.ok and result.error == "OperationValidationError"
-    detail, = result.error_details
-    assert detail["path"] == f"arguments.changes.steps[{len(prefix)}].spec.columns"
-    assert detail["retry_hint"]["arguments_patch"]["step_operation_ids"] == ["data.subset"]
-    assert "columns to retain" in detail["message"] and "downstream" in detail["message"]
-    assert not any(token in json.dumps(detail) for token in ("customer_column", "sensitive_step_id", "example_arguments"))
-
-
-def test_two_missing_projections_are_not_attributed_to_a_unique_step():
-    result = checked_request([subset("s1"), subset("s2")])
-    assert not result.ok and "path" not in result.error_details[0]
+def test_a_subset_that_names_no_columns_keeps_them_all(prefix):
+    """Interface audit R3: 32 live refusals asked the Agent to list every column of a table to filter its rows."""
+    assert checked_request([*prefix, subset("rows"), subset("more_rows")]).ok
 
 
 def test_explicit_projection_survives_validation_and_other_errors_remain_distinct():

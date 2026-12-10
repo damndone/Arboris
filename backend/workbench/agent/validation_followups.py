@@ -1,23 +1,20 @@
 """What a refused workflow can be told from this session's own record, beyond the bare validation message.
 
 Panels qr55-ask-7e702656, d011a69d and 6380e031 (2026-12-09/10): nine refusals named a step the model had put in
-its previous proposal, sent seconds earlier and not yet run, and seven sent data.subset with filters but no
-columns. The validator sees one request; the session holds the proposal that defines the step and the table the
-subset reads, so the follow-up says which proposal holds the step and lists the columns to keep.
+its previous proposal, sent seconds earlier and not yet run. The validator sees one request; the session holds
+the proposal that defines the step, so the follow-up says which proposal holds it.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 MAX_STEP_TEXT = 700
-MAX_LISTED_COLUMNS = 60
 _UNKNOWN_STEPS = (re.compile(r"depends on unknown step\(s\): (.+?)\. depends_on names"),
                   re.compile(r"source refers to unknown step: (\S+)"))
-_SUBSET_WITHOUT_COLUMNS = re.compile(r"data\.subset spec is missing required field\(s\): columns")
 _NOT_RUN = {"pending", "awaiting_confirmation", "prepared", "plan_pending"}
 
 
@@ -52,23 +49,6 @@ def earlier_step_note(message: str, revisions: Sequence[Any], status_of: Callabl
                     f"send step {step_id} again in this changes.steps.")
             break
     return " ".join(notes) or None
-
-
-def subset_columns_note(message: str, arguments: dict[str, Any], columns: Iterable[str] | None) -> str | None:
-    """A subset that filters rows and names no columns is told every column of the table it reads."""
-
-    if not _SUBSET_WITHOUT_COLUMNS.search(message) or columns is None:
-        return None
-    steps = (arguments.get("changes") or {}).get("steps") if isinstance(arguments.get("changes"), dict) else None
-    subsets = [step for step in steps or () if isinstance(step, dict) and step.get("operation_id") == "data.subset"
-               and isinstance(step.get("spec"), dict) and "columns" not in step["spec"]]
-    if len(subsets) != 1 or "source" in subsets[0]["spec"]:
-        return None
-    names = [str(column) for column in columns]
-    if not names or len(names) > MAX_LISTED_COLUMNS:
-        return None
-    return ("data.subset keeps only the columns it names. To keep every column of the target table, set columns to "
-            + json.dumps(names, ensure_ascii=False) + "; leave out any the later steps do not need.")
 
 
 def _step(revision: Any, step_id: str) -> dict[str, Any] | None:

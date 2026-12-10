@@ -43,13 +43,14 @@ def filter_expr(series, op, value, l):
 
 def subset(step,ctx):
     p,d,lines = setup(step,ctx); l=ctx.language
-    if not p.get('columns'): refuse('subset.columns must be a non-empty list')
-    columns = [identifier(c) for c in p['columns']]
+    if p.get('columns') is not None and not p['columns']: refuse('subset.columns must be a non-empty list')
+    columns = [identifier(c) for c in p['columns']] if p.get('columns') is not None else None
     filters = list(p.get('filters') or []) + [{'column':k,'op':'eq','value':v} for k,v in p.get('equals',{}).items()]
     for f in filters:
         expression = filter_expr(column(d,f['column'],l),f['op'],f.get('value'),l)
         lines.append(f'{d} = {d}.loc[{expression}].copy()' if l=='python' else (f'{d} <- {d}[which({expression}), , drop=FALSE]' if l=='r' else f'keep if {expression}'))
-    if l=='python': lines.append(f'{d} = {d}.loc[:, {columns!r}]')
+    if columns is None: pass
+    elif l=='python': lines.append(f'{d} = {d}.loc[:, {columns!r}]')
     elif l=='r': lines.append(f'{d} <- {d}[, {literal(columns,l)}, drop=FALSE]')
     else: lines += ['keep ' + ' '.join(columns), 'order ' + ' '.join(columns)]
     if p.get('row_indices') is not None:

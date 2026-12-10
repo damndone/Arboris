@@ -36,10 +36,9 @@ def workflow_step_hint(operation_id: object) -> dict | None:
 
 def workflow_input_detail(message, arguments):
     """Locate the rejected input on the submitted workflow without choosing data."""
-    missing_columns = message == "data.subset spec is missing required field(s): columns"
     source_fault = re.match(r"^workflow step (\S+) does not declare a source, so it reads the original table;", message)
     iv_type = re.fullmatch(r"model\.genesis field (iv_endog|iv_instruments) must be a list", message)
-    if not (missing_columns or source_fault or iv_type):
+    if not (source_fault or iv_type):
         return None
     if not isinstance(arguments, dict) or arguments.get("operation_id") != "operation.multi_step":
         return None
@@ -85,15 +84,6 @@ def workflow_input_detail(message, arguments):
                 "it does not combine independent tables. If both outputs are needed, declare how they form one input. "
                 "Ask if that choice is unclear.",
                 "retry_hint": workflow_step_hint(consumer.get("operation_id"))}
-    missing = [i for i, step in enumerate(steps)
-               if isinstance(step, dict) and step.get("operation_id") == "data.subset"
-               and isinstance(step.get("spec"), dict) and step["spec"].get("columns") is None]
-    if len(missing) != 1:
-        return None
-    path = f"arguments.changes.steps[{missing[0]}].spec.columns"
-    return {"path": path, "message": f"{message}. Supply the columns to retain at {path}. "
-            "Check the source table and downstream steps. If the intended selection is unclear, ask the user.",
-            "retry_hint": workflow_step_hint("data.subset")}
 
 
 def retry_hint_for(message: str) -> dict | None:

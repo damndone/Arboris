@@ -898,25 +898,14 @@ class OrchestrationTools:
         )
 
     def _validation_followup(self, message: str, arguments: dict[str, Any], session_id: str) -> str | None:
-        """Add what this session's record shows about a refused workflow: an earlier step, or the columns to keep."""
+        """Add what this session's record shows about a refused workflow: the proposal an earlier step is in."""
 
-        from .validation_followups import earlier_step_note, subset_columns_note, unknown_step_ids
+        from .validation_followups import earlier_step_note, unknown_step_ids
 
         if unknown_step_ids(message):
             return earlier_step_note(message, self.proposal_store.latest_revisions_for_session(session_id),
                                      self.proposal_store.latest_status)
-        target = arguments.get("target") if isinstance(arguments.get("target"), dict) else None
-        if target is None or "missing required field(s): columns" not in message:
-            return None
-        from ..data_operations import resolve_data_column_cast_context
-
-        project_root = Path(getattr(self.context_provider, "project_root", self.repository.root.parent)).expanduser().resolve()
-        try:
-            context = resolve_data_column_cast_context(
-                project_root, source_run_id=str(target["run_id"]), source_node_id=str(target["node_ref"]))
-        except (OSError, ValueError, KeyError):
-            return None
-        return subset_columns_note(message, arguments, [column["name"] for column in context["columns"]])
+        return None
 
     def _bind_plan_workflow_source(self, arguments, session_id, chain_id):
         from .operation_handlers.proposal_arguments import _workflow_dataset_node
