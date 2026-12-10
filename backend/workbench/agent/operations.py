@@ -412,8 +412,9 @@ class OperationRegistry:
                 ui_description=(
                     "Declare or change variable labels, value labels, measurement "
                     "levels or missing-value codes for any column. Never changes "
-                    "which variables are in the model; the run is re-estimated "
-                    "with the new metadata (missing codes change the sample)."
+                    "which variables are in the model; the run is re-estimated, or "
+                    "re-imported when it has no model, with the new metadata "
+                    "(missing codes change the sample)."
                 ),
                 example_prompts=(
                     "把 region 的取值标上标签：1 是北方，2 是南方",
