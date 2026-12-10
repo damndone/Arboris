@@ -184,8 +184,10 @@ def _normalize_steps(arguments: dict[str, Any]) -> dict[str, Any]:
     """
     import difflib
 
+    from ..contracts.common.errors import OperationValidationError
     from ..contracts.model.family import MODEL_FAMILY_CONTRACTS, MODEL_FAMILY_SPEC_FIELDS
     from .tools import tool_note
+    from .workflow_contract_parts.vocabulary import canonical_step_spec
 
     changes = arguments.get("changes")
     steps = changes.get("steps") if isinstance(changes, dict) else None
@@ -252,6 +254,10 @@ def _normalize_steps(arguments: dict[str, Any]) -> dict[str, Any]:
                 tool_note(f"step {label}: model_options " + ", ".join(f"{old} is spelled {new}" for old, new in renamed.items())
                           + "; used as that.")
         spec = _placed_by_contract(str(step.get("operation_id") or ""), spec, label)
+        try:
+            spec = canonical_step_spec(str(step.get("operation_id") or ""), spec, label)
+        except OperationValidationError:
+            pass
         if step.get("operation_id") == "statistical.explore":
             if "columns" in spec and "selected_columns" not in spec:
                 spec["selected_columns"] = spec.pop("columns")
@@ -294,6 +300,7 @@ def _placed_by_contract(operation_id: str, spec: dict[str, Any], label: Any) -> 
     field_schemas decide: a name that fits no declared field, or more than one, is left for validation.
     """
     from .tools import tool_note
+    from .workflow_contract_parts.contracts import with_field_defaults
     from .workflow_contract_parts.registry import WORKFLOW_STEP_SPEC_CONTRACTS
 
     contract = WORKFLOW_STEP_SPEC_CONTRACTS.get(operation_id)
@@ -325,17 +332,11 @@ def _placed_by_contract(operation_id: str, spec: dict[str, Any], label: Any) -> 
             target[name] = target.pop(key)
             tool_note(f"step {label}: {holder}.{key} is {holder}.{name} in {operation_id}; used as that.")
     for name in contract.required:
-        if spec.get(name) is not None:
-            continue
         enum = (contract.field_enums or {}).get(name)
-        schema = (contract.field_schemas or {}).get(name)
-        if enum and len(enum) == 1:
+        if spec.get(name) is None and enum and len(enum) == 1:
             spec[name] = enum[0]
             tool_note(f"step {label}: {name} has one value in {operation_id}, {enum[0]}; filled in.")
-        elif isinstance(schema, Mapping) and schema.get("type") == "object" and not schema.get("required"):
-            spec[name] = {}
-            tool_note(f"step {label}: {name} requires nothing in {operation_id}; filled in as {{}}.")
-    return spec
+    return with_field_defaults(contract, spec)
 
 
 def _accept_backend_bound_identity(schema: dict[str, Any], operation_id: str) -> None:

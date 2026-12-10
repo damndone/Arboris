@@ -9,10 +9,11 @@ from typing import Any
 from ...contracts.common.errors import OperationValidationError
 from ...contracts.model.family import family_context_columns, model_family_contract
 from ...native_research import NATIVE_RESEARCH_OPERATIONS
-from .contracts import SUPPORTED_STEP_OUTPUTS, _STEP_ID_PATTERN
+from .contracts import SUPPORTED_STEP_OUTPUTS, _STEP_ID_PATTERN, with_field_defaults
 from . import registry
 from .registry import WORKFLOW_STEP_SPEC_CONTRACTS, workflow_step_operations
 from .validation import _validate_step_spec
+from .vocabulary import canonical_step_spec
 
 def _spec_columns(operation_id: str, spec: Mapping[str, Any]) -> set[str]:
     """Every source column a step spec references, for schema checking."""
@@ -271,6 +272,64 @@ def _infer_source_from_single_producer(step: dict[str, Any], by_id: Mapping[str,
     step["spec"]["source"] = {"from_step": producers[0], "output": "produced_dataset"}
 
 
+def _declared_ancestry(by_id: Mapping[str, dict[str, Any]]) -> dict[str, frozenset[str]]:
+    """Transitive depends_on per step before ordering: unknown ids are skipped and a cycle is cut, both
+    being refused later with their own messages."""
+
+    resolved: dict[str, frozenset[str]] = {}
+
+    def visit(step_id: str, trail: frozenset[str]) -> frozenset[str]:
+        if step_id in resolved:
+            return resolved[step_id]
+        collected: set[str] = set()
+        for dependency in by_id[step_id]["depends_on"]:
+            if dependency in by_id and dependency not in trail and dependency != step_id:
+                collected.add(dependency)
+                collected |= visit(dependency, trail | {step_id})
+        resolved[step_id] = frozenset(collected)
+        return resolved[step_id]
+
+    for step_id in by_id:
+        visit(step_id, frozenset())
+    return resolved
+
+
+def _infer_source_from_one_lineage(step: dict[str, Any], by_id: Mapping[str, dict[str, Any]],
+                                   ancestry: Mapping[str, frozenset[str]]) -> None:
+    """A sourceless step whose named producers form one chain reads the last producer of that chain.
+
+    Panels qr55 of 2026-12-09/10 (qrdata 354, 390): hourly_wage, then log_hourly_wage reading it, and a model
+    with depends_on [hourly_wage, log_hourly_wage] was refused for want of a source although only one table
+    holds both columns. Applies only where the step would otherwise be refused for reading the original table:
+    the producers named in depends_on must have exactly one that no other named producer descends from, and every
+    unreplayable producer upstream of the step must lie in that one's lineage. Independent producers still refuse.
+    """
+
+    if "source" in step["spec"] or step["operation_id"] not in registry.STEP_CONSUMES_INPUT_FRAME:
+        return
+    native_research = step["operation_id"] in NATIVE_RESEARCH_OPERATIONS
+    unbound = {candidate for candidate in ancestry[step["step_id"]]
+               if by_id[candidate]["operation_id"] in registry.STEP_PRODUCES_DATASET
+               and (native_research or by_id[candidate]["operation_id"] not in registry.STEP_REPLAYABLE_BY_RECIPE)}
+    if not unbound:
+        return
+    named = [dependency for dependency in dict.fromkeys(step["depends_on"])
+             if dependency in by_id and by_id[dependency]["operation_id"] in registry.STEP_PRODUCES_DATASET]
+    last = [candidate for candidate in named
+            if not any(candidate in ancestry[other] for other in named if other != candidate)]
+    if len(last) != 1 or not unbound <= {last[0]} | ancestry[last[0]]:
+        return
+    accepted = WORKFLOW_STEP_SPEC_CONTRACTS[step["operation_id"]].accepted_dataset_kinds
+    produced = WORKFLOW_STEP_SPEC_CONTRACTS[by_id[last[0]]["operation_id"]].produced_dataset_kind
+    if accepted and produced not in accepted:
+        return
+    from ..tools import tool_note
+
+    step["spec"]["source"] = {"from_step": last[0], "output": "produced_dataset"}
+    tool_note(f"step {step['step_id']}: no source; {', '.join(named)} form one chain ending in {last[0]}, whose table "
+              f"holds every earlier transformation, so it reads source {{from_step: {last[0]}, output: produced_dataset}}.")
+
+
 def validate_workflow_steps(
     steps: Any,
     *,
@@ -332,6 +391,8 @@ def validate_workflow_steps(
                     "a workflow input frame, so it cannot declare a source. Operations "
                     "that can: " + ", ".join(sorted(registry.STEP_CONSUMES_INPUT_FRAME))
                 )
+        operation_spec = canonical_step_spec(str(operation_id), operation_spec, step_id)
+        operation_spec = with_field_defaults(WORKFLOW_STEP_SPEC_CONTRACTS.get(str(operation_id)), operation_spec)
         operation_spec = _with_single_values(str(operation_id), operation_spec)
         try:
             _validate_step_spec(str(operation_id), operation_spec)
@@ -365,6 +426,9 @@ def validate_workflow_steps(
         bind_model_step_dependencies(step, by_id, WORKFLOW_STEP_SPEC_CONTRACTS)
     for step in normalized:
         _infer_source_from_single_producer(step, by_id)
+    ancestry = _declared_ancestry(by_id)
+    for step in normalized:
+        _infer_source_from_one_lineage(step, by_id, ancestry)
     for step in normalized:
         # Keyed on presence for the same reason the spec check above is: an
         # explicit `source: null` was already refused, so a missing key here

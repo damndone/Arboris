@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 from jsonschema import Draft202012Validator
 
+from ..contracts.common.field_semantics import CONFIDENCE, PARAMETER, level_schema
 from ..native_research import NATIVE_RESEARCH_OPERATIONS, compute_native_research
 
 
@@ -1196,6 +1197,29 @@ def _declared_request_properties(operation_id: str, field_name: str) -> set[str]
     return {str(name) for name in properties}
 
 
+_OPTION_LEVELS_BY_ADAPTER: dict[str, dict[str, dict[str, Any]]] = {
+    "statistical_test": {"confidence_level": level_schema(CONFIDENCE)},
+    "native_research": {"confidence_level": level_schema(CONFIDENCE, aliases=()),
+                        "alpha": level_schema(PARAMETER)},
+}
+
+
+def _with_option_levels(adapter_key: str, schema: dict[str, Any]) -> dict[str, Any]:
+    """Mark the level options of declarations kept outside this module, by what they mean there.
+
+    statistical_test_requests uses confidence_level for interval coverage. native_research_declarations uses
+    confidence_level for predictive interval coverage, and alpha only for model parameters (a smoothing weight,
+    a penalty scale); since alpha and level name parameters in that vocabulary, its confidence_level takes no
+    alias. The markers belong beside those declarations and move there when those modules are next edited.
+    """
+
+    properties = ((schema.get("properties") or {}).get("options") or {}).get("properties")
+    for name, marker in _OPTION_LEVELS_BY_ADAPTER.get(adapter_key, {}).items():
+        if isinstance(properties, dict) and isinstance(properties.get(name), dict):
+            properties[name] = {**properties[name], **deepcopy(marker)}
+    return schema
+
+
 def workflow_capability_request_schema(adapter_key: str, *, operation_id: str | None = None) -> dict[str, Any]:
     """Return the adapter declaration used by Agent and workflow schemas."""
 
@@ -1204,14 +1228,14 @@ def workflow_capability_request_schema(adapter_key: str, *, operation_id: str | 
 
         return deepcopy(REQUEST_SCHEMA)
     if adapter_key == "native_research":
-        return NATIVE_RESEARCH_OPERATIONS[operation_id].schema()
+        return _with_option_levels(adapter_key, NATIVE_RESEARCH_OPERATIONS[operation_id].schema())
     try:
         schema = deepcopy(_ADAPTER_REQUEST_SCHEMAS[adapter_key])
         if adapter_key == "statistical_test":
             from ..statistical_test_requests import DEFAULT_TEST_PARAMETERS, StatisticalTestRequest
             declaration = _statistical_request(operation_id) if operation_id else StatisticalTestRequest(DEFAULT_TEST_PARAMETERS)
             schema["properties"]["options"]["properties"] = declaration.option_schemas
-        return schema
+        return _with_option_levels(adapter_key, schema)
     except KeyError as exc:
         raise KeyError(f"unknown workflow capability adapter schema: {adapter_key}") from exc
 
