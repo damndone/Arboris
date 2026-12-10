@@ -340,7 +340,7 @@ def reserve_dataset_upload_workflow_source(source: ProjectionSource) -> Projecti
         "filename": source.filename,
         "sheet_names": list(source.sheet_names),
     }
-    run_id = "notebook_source_" + sha256_canonical(identity)[:24]
+    run_id = "notebook_source_" + str(sha256_canonical(identity))[:24]
     return replace(
         source,
         workflow_source=WorkflowSource(

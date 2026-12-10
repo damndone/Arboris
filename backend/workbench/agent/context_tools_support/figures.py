@@ -300,7 +300,7 @@ def _align_figure_context_rows(frame: Any, result: dict[str, Any], size: int) ->
     # visualization uses the first diagnostic-vector rows, so this retains
     # that explicitly bounded legacy behavior rather than silently inventing
     # a new alignment rule.
-    return frame.iloc[:size]
+    return frame.head(size)
 
 
 def _finite_numeric_values(value: Any) -> list[float]:

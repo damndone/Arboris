@@ -506,7 +506,7 @@ class WorkflowExecutor:
             source_artifact_ids = [artifact_id] if isinstance(artifact_id, str) and artifact_id else []
         log.append_event(
             {
-                "event_id": f"{step.step_id}:{state.status}:{state.fingerprint[:16]}",
+                "event_id": f"{step.step_id}:{state.status}:{str(state.fingerprint)[:16]}",
                 "workflow_id": draft.workflow_id,
                 "workflow_step_id": step.step_id,
                 "operation_id": f"{step.operation_id}@{step.operation_version}",

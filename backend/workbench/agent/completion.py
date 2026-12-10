@@ -132,8 +132,7 @@ def _unserved_fit(products, bound):
 
     binary_logit.open.r3 (7821c4c7): no outcome fit existed, the repair asked to "bind an eligible
     primary" with no candidates, and the imported OLS that model.rerun could refit with Logit went unnamed."""
-    runs = sorted((path.name for path in products.runs.iterdir()
-                   if path.is_dir() and not path.name.startswith(('_', '.'))), reverse=True)[:DERIVE_RUN_LIMIT]
+    runs, _ = _recent_runs(products)
     for run in runs:
         for ref in completion_candidate_refs(products.runs / run):
             artifact = products.load(ref)
@@ -141,6 +140,18 @@ def _unserved_fit(products, bound):
             if model is not None and bound(ref) and (evidence := unserved(products, ref, model)) is not None:
                 return ref, model, evidence
     return None
+
+
+def _listed_terms(model):
+    """Up to eight of a candidate's coefficient names, and how many more it has."""
+    terms, more = head(model.get('coefficients') or {}, 8)
+    return {'terms': terms, **({'terms_omitted': more} if more else {})}
+
+
+def _recent_runs(products):
+    """The newest DERIVE_RUN_LIMIT run names, newest first, and how many older runs are not searched."""
+    return head(sorted((path.name for path in products.runs.iterdir()
+                        if path.is_dir() and not path.name.startswith(('_', '.'))), reverse=True), DERIVE_RUN_LIMIT)
 
 
 def _different_estimation(main, alternate):
@@ -449,10 +460,12 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
             errors, corrections = _evidence_binding_errors(products, source, evidence)
             if errors:
                 result['repair_steps'] = corrections or [{'reason': 'unverified_result_binding'}]
-                refs = [item['replacement_ref'] for item in corrections[:4]]
+                shown_corrections, more_corrections = head(corrections, 4)
+                refs = [item['replacement_ref'] for item in shown_corrections]
                 result['next_step'] = (
                     'Call update_plan with completion_evidence.results using these verified registered references: '
                     + json.dumps(refs, ensure_ascii=False)
+                    + (f' and the {more_corrections} more in repair_steps' if more_corrections else '')
                     + '. This repairs identity only; the gate must recheck the source and result. Keep existing computed results; do not refit just to repair a reference.'
                     if refs else 'Inspect completed operation receipts and copy their canonical completion_ref into '
                     'update_plan completion_evidence.results. The submitted result is unverified; do not invent IDs, '
@@ -476,8 +489,10 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
             missing.append(f'{family}:model:{MODEL_NAMES[family]}')
             if suggest:
                 refit = _unserved_fit(products, bound) if family == OUTCOME_FAMILY and not matches else None
+                unsearched = _recent_runs(products)[1] if family == OUTCOME_FAMILY and not matches and not refit else 0
                 repairs.append({'family': family, 'reason': 'ambiguous_primary' if matches else 'no_eligible_primary',
                     'candidates': [ref for ref, _ in matches],
+                    **({'older_runs_not_searched': unsearched} if unsearched else {}),
                     **({'refit': {'operation_id': 'model.rerun', 'owner_run_id': refit[0]['run_id'],
                                   'op_node_id': f"model:{refit[1]['model_id']}"}} if refit else {}),
                     'action': not_served_step(refit[2]) if refit else 'Bind exactly one eligible source-bound primary model. Use the fixed specification and research question, never significance, to choose; put other fitted specifications in sensitivity. Summary artifacts are not model results.'})
@@ -584,7 +599,9 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
     if suggest or repairs:
         result['repair_steps'] = repairs
     if sensitivity_options:
-        result['sensitivity_options'] = sensitivity_options[:MAX_OPTIONS]
+        result['sensitivity_options'], options_omitted = head(sensitivity_options, MAX_OPTIONS)
+        if options_omitted:
+            result['sensitivity_options_omitted'] = options_omitted
     if disclosures:
         result['disclosures'] = disclosures
     if not_served:
@@ -658,14 +675,14 @@ def _evidence_catalog(products, source, contract, evidence, bound, groups):
 def _result(missing, products, *, targets=(), unbound=()):
     verified = [{'run_id': run, 'artifact_id': key, 'sha256': value.sha256}
                 for (run, key), value in products.cache.items() if value is not None]
+    lineage = list(products.verified_lineage.values())
     named = ({'target': targets[0]} if len(targets) == 1 else {'targets': list(targets)} if targets else {})
     if unbound and len(targets) > 1:
         named['unbound_targets'] = list(unbound)
     return {**named, 'version': VERSION, 'status': 'partial' if missing else 'requirements_met',
             'missing': missing, 'scientific_validity': 'not_certified', 'verified_artifacts': verified[:8],
             'verified_artifact_count': len(verified), 'omitted_verified_artifacts': max(0, len(verified) - 8),
-            'verified_lineage': list(products.verified_lineage.values())[:8],
-            'verified_lineage_count': len(products.verified_lineage),
+            'verified_lineage': lineage[:8], 'verified_lineage_count': len(lineage),
             'verified_manifest_sha256': sha256_canonical({'artifacts': verified, 'lineage': products.verified_lineage}),
             'limitations': ['Delivery requirements do not certify method choice, identification, inference validity, report fidelity or export rendering quality.']}
 
@@ -719,7 +736,7 @@ def _claim_spans(content, *, generic, request_text=None):
         quote = next(((left, right) for left, right in quotes if left <= start and end <= right), None)
         if quote:
             left, right = quote
-            heading = (full_request and not content[:left].strip(' \t\n#*') and start == left + 1 and end == right - 1
+            heading = (full_request and not str(content)[:left].strip(' \t\n#*') and start == left + 1 and end == right - 1
                        and re.match(r'[ \t]*(?:[—–:：-]|\n)', content[right:]))
             if not heading:
                 continue
@@ -732,7 +749,7 @@ def _claim_spans(content, *, generic, request_text=None):
 
 def qualify_completion_claims(content, replacement):
     for start, end in reversed(_claim_spans(content, generic=True)):
-        content = content[:start] + replacement + content[end:]
+        content = str(content)[:start] + replacement + content[end:]
     return content
 
 
@@ -891,7 +908,7 @@ def qualify_protocol_markers(content, replacement, request_text=None):
         claim = content[start:end]
         for marker in PROTOCOL_MARKERS:
             claim = claim.replace(marker, replacement)
-        content = content[:start] + claim + content[end:]
+        content = str(content)[:start] + claim + content[end:]
     return content
 
 
@@ -980,9 +997,10 @@ def partial_notice(result, language):
                        'Confirm the calculation for the listed output, including the columns or groups to compare. '
                        'Workbench can then check the existing result.')]
         return '\n'.join(lines)
-    steps = [(zh and text[2]) or text[1] for text in _NEXT_STEPS
-             if any(text[0] in code for code in result['missing'])][:2]
-    steps = steps or ['补齐上面这些。' if zh else 'Fill the gaps above.']
+    steps, later = head([(zh and text[2]) or text[1] for text in _NEXT_STEPS
+                         if any(text[0] in code for code in result['missing'])], 2)
+    steps = (steps + ([('然后补齐上面其余各项。' if zh else ' Then the rest above.')] if later else [])
+             or ['补齐上面这些。' if zh else 'Fill the gaps above.'])
     close = '回复「继续」我就接着做；不需要的项告诉我，我按现有范围收尾。' if zh else (
         'Say "continue" and I will carry on; tell me if any of this is not needed and I will finish with what exists.')
     lines += ['', ('**下一步：**' if zh else '**Next:** ') + ''.join(steps) + (' ' if not zh else '') + close]
@@ -1090,8 +1108,9 @@ def derive_evidence(project_root, contract, evidence, *, _products=None, session
             (data := products.load({'run_id': ref['run_id'], 'artifact_id': item})) is not None
             and data.artifact_type in _DATA_TYPES and data.sha256 == source.sha256 for item in artifact.inputs)
 
-    runs = sorted((path.name for path in products.runs.iterdir()
-                   if path.is_dir() and not path.name.startswith(('_', '.'))), reverse=True)[:DERIVE_RUN_LIMIT]
+    runs, unsearched = _recent_runs(products)
+    if unsearched:
+        notes['older_runs_not_searched'] = unsearched
     models, diagnostics, reports, post_estimation = [], [], [], []
     for run in runs:
         for ref in completion_candidate_refs(products.runs / run):
@@ -1140,10 +1159,13 @@ def derive_evidence(project_root, contract, evidence, *, _products=None, session
             primaries.append(plain((on_source if len(distinct) > 1 else list(distinct.values()))[0][0]))
             notes['bound_by_workbench'].append(f'{family}:primary')
         elif distinct:
+            shown, unlisted = head(distinct.values(), 6)
             notes['primary_candidates'][family] = [
                 {'run_id': ref['run_id'], 'artifact_id': ref['artifact_id'], 'model_type': model.get('model_type'),
-                 'nobs': model.get('nobs'), 'terms': list(model.get('coefficients') or {})[:8]}
-                for ref, model in list(distinct.values())[:6]]
+                 'nobs': model.get('nobs'), **_listed_terms(model)}
+                for ref, model in shown]
+            if unlisted:
+                notes.setdefault('primary_candidates_omitted', {})[family] = unlisted
     if not primaries:
         return {**given, 'models': named}, notes
     result = {'models': primaries, **({'results': given['results']} if 'results' in given else {})}
@@ -1164,11 +1186,13 @@ def derive_evidence(project_root, contract, evidence, *, _products=None, session
     if given_alternates:
         named_keys = primary_keys | {(r['run_id'], r['artifact_id']) for r in result['sensitivity']}
         main_models = [model for ref, model in models if plain(ref) in primaries]
-        notes['unnamed_sample_fits'] = [
+        notes['unnamed_sample_fits'], unlisted = head([
             plain(ref) for ref, model in models if (ref['run_id'], ref['artifact_id']) not in named_keys
             and any(_same_specification(main, model) and model.get('analysis_sample_fingerprint')
                     and model['analysis_sample_fingerprint'] != main.get('analysis_sample_fingerprint')
-                    for main in main_models)][:6]
+                    for main in main_models)], 6)
+        if unlisted:
+            notes['unnamed_sample_fits_omitted'] = unlisted
     given_diagnostics = [plain(ref) for ref in given.get('diagnostics') or []
                          if isinstance(ref, dict) and products.load(ref) is not None]
     notes['dropped'] += [{'diagnostics': ref} for ref in given.get('diagnostics') or []
@@ -1231,7 +1255,9 @@ def derive_evidence(project_root, contract, evidence, *, _products=None, session
         result['report'] = plain(report)
     else:
         if report is not None:
-            notes['dropped'].append({'report': report, **({'does_not_cover': lacking[:12]} if lacking else {})})
+            shown, unlisted = head(lacking or [], 12)
+            notes['dropped'].append({'report': report, **({'does_not_cover': shown} if shown else {}),
+                                     **({'does_not_cover_omitted': unlisted} if unlisted else {})})
         for ref, artifact in reports:
             if usable_report(ref) and bound(ref) and not uncovered(ref):
                 result['report'] = plain(ref)

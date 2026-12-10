@@ -44,7 +44,7 @@ COVERAGE = 0.75
 
 
 def _stems(text: str) -> set[str]:
-    return {word[:5] for word in _WORDS.findall(text.casefold()) if word not in _STOP}
+    return {str(word)[:5] for word in _WORDS.findall(text.casefold()) if word not in _STOP}
 
 
 def stated(option: str, reply: str) -> bool:

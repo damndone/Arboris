@@ -8,10 +8,11 @@ from collections.abc import Mapping
 from typing import Any
 from ...artifacts import read_json
 from ...checks.fit_checks import OUTCOME_TYPE_SERVED
-from ..bounds import _bounded_label, _bounded_numeric_fields, _public_stat_number
+from ..bounds import _bounded_label, _bounded_numeric_fields, _public_stat_number, head
 from ..family_evidence import bounded_model_family_evidence as _bounded_model_family_evidence
 from .summaries_facts import (
     _bounded_persisted_model_facts,
+    persisted_model_window,
 )
 from .summaries_public_values import (
     _PublicResultBudget,
@@ -125,6 +126,7 @@ def _bounded_statistics_evidence(
                 bounded[key] = _bounded_public_result_value(row[key], budget=budget)
         comparisons = row.get("comparisons")
         if isinstance(comparisons, list):
+            shown, unlisted = head((comparison for comparison in comparisons if isinstance(comparison, dict)), 8)
             bounded["comparisons"] = [
                 _bounded_public_result_value(
                     {
@@ -134,9 +136,10 @@ def _bounded_statistics_evidence(
                     },
                     budget=budget,
                 )
-                for comparison in comparisons[:8]
-                if isinstance(comparison, dict)
+                for comparison in shown
             ]
+            if unlisted:
+                bounded["comparisons_omitted"] = unlisted
         bounded_results.append(bounded)
     return {
         "payload_schema": packet.get("payload_schema"),
@@ -185,7 +188,10 @@ def _bounded_regression_table(
         coefficients = result.get("coefficients")
         if not isinstance(coefficients, dict):
             continue
-        for term, raw_cell in list(coefficients.items())[: max(0, term_limit)]:
+        terms, unlisted = head(coefficients.items(), max(0, term_limit))
+        if unlisted:
+            models[-1]["terms_omitted"] = unlisted
+        for term, raw_cell in terms:
             if not isinstance(raw_cell, dict):
                 continue
             term_key = str(term)
@@ -304,6 +310,8 @@ def _bounded_result_summary(
     statistical_evidence = _bounded_statistics_evidence(run_root)
     model_family_evidence = _bounded_model_family_evidence(run_root, model_results)
     regression_table = _bounded_regression_table(model_results if comparison_models is None else comparison_models)
+    marginal_effects, marginal_effects_omitted = _bounded_average_marginal_effects(model_results)
+    persisted_models_omitted = persisted_model_window(model_results)[1]
     return {
         "available": summary_status == "complete" and preview.get("available") is True,
         "summary_status": summary_status,
@@ -313,7 +321,8 @@ def _bounded_result_summary(
         # 80 observations. `None` when no design was declared, so absence reads
         # as absence rather than as a field that failed to load.
         "survey_design": _bounded_survey_design(model_results),
-        "marginal_effects": _bounded_average_marginal_effects(model_results),
+        "marginal_effects": marginal_effects,
+        **({"marginal_effects_omitted": marginal_effects_omitted} if marginal_effects_omitted else {}),
         "run_lifecycle_status": preview.get("run_lifecycle_status"),
         "trust_label": preview.get("trust_label"),
         "model_identity": model_identity,
@@ -340,6 +349,7 @@ def _bounded_result_summary(
         # v1.8.10 check library: what the assumption checks found, with status.
         "checks": _bounded_checks(run_root, model_results),
         "persisted_models": _bounded_persisted_model_facts(model_results, run_root),
+        **({"persisted_models_omitted": persisted_models_omitted} if persisted_models_omitted else {}),
         "regression_table": regression_table,
         "statistical_evidence": statistical_evidence,
     }
@@ -376,9 +386,11 @@ def _bounded_checks(run_root: Path, model_results: list[dict[str, Any]]) -> list
 def _outcome_served_evidence(evidence: Any) -> dict[str, Any]:
     """What the method check and the Agent need to name the families that serve the outcome."""
     evidence = evidence if isinstance(evidence, dict) else {}
-    names = lambda value: [str(item)[:40] for item in value[:12]] if isinstance(value, list) else []  # noqa: E731
+    serving = evidence.get("families_serving_outcome_type")
+    families, unlisted = head(serving if isinstance(serving, list) else [], 12)
     return {"outcome_type": str(evidence.get("outcome_type") or "")[:40], "family": str(evidence.get("family") or "")[:40],
-            "families_serving_outcome_type": names(evidence.get("families_serving_outcome_type")),
+            "families_serving_outcome_type": [str(item)[:40] for item in families],
+            **({"families_serving_outcome_type_omitted": unlisted} if unlisted else {}),
             "default_family_for_outcome_type": str(evidence.get("default_family_for_outcome_type") or "")[:40]}
 
 
@@ -425,24 +437,27 @@ def _bounded_survey_design(model_results: list[dict[str, Any]]) -> dict[str, Any
         if isinstance(fpc, dict):
             projected["fpc"] = _bounded_numeric_fields(fpc, fields=(), string_fields=("column", "units"))
             strata = fpc.get("strata")
+            shown, unlisted = head(strata if isinstance(strata, list) else [], 16)
             projected["fpc"]["strata"] = [
                 _bounded_numeric_fields(row, fields=("sampled_psus", "population_psus",
                     "sampling_fraction", "variance_factor"), string_fields=("stratum",))
-                for row in (strata if isinstance(strata, list) else [])[:16]
+                for row in shown
                 if isinstance(row, dict)]
-            if isinstance(strata, list) and len(strata) > 16:
+            if unlisted:
                 projected["fpc"]["strata_truncated"] = True
+                projected["fpc"]["strata_omitted"] = unlisted
         return projected
     return None
 
 
 def _bounded_average_marginal_effects(
     model_results: list[dict[str, Any]], *, limit: int = 16
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], int]:
     """A GLM coefficient is a log-odds; the marginal effect is what gets quoted.
 
     v1.8.7 computes these for logit/probit/poisson and nothing exposed them, so
     an Agent asked "how much does x move y" had only the log-odds to work from.
+    Returns the first ``limit`` rows and how many were left out.
     """
     for result in model_results:
         if not isinstance(result, dict):
@@ -450,8 +465,9 @@ def _bounded_average_marginal_effects(
         effects = result.get("marginal_effects")
         if not isinstance(effects, list):
             continue
+        shown, unlisted = head(effects, limit)
         rows: list[dict[str, Any]] = []
-        for row in effects[:limit]:
+        for row in shown:
             if not isinstance(row, dict):
                 continue
             rows.append(
@@ -461,5 +477,5 @@ def _bounded_average_marginal_effects(
                     string_fields=("term", "variable"),
                 )
             )
-        return rows
-    return []
+        return rows, unlisted
+    return [], 0

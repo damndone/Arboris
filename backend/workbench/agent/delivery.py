@@ -8,14 +8,17 @@ Agent learns where it stands without asking. In the free-route DeepSeek rounds
 
 from __future__ import annotations
 
+from itertools import islice
 from typing import Any
 
+from .bounds import head, listed
 from .completion_outcome import NOT_SERVED, not_served_step
 
 #: What an operation result carries of the check: enough to act on, not the evidence catalog.
 DIGEST_FIELDS = ("status", "missing", "next_step", "repair_steps", "compose_report", "sensitivity_options", "primary_candidates",
                  "dropped_references", "disclosures", "verified_artifacts", "scientific_validity",
                  "playbook_status", "criteria_verification", "outcome_not_served")
+OMISSION_FIELDS = ("dropped_references_omitted", "sensitivity_options_omitted", "omitted_verified_artifacts")
 
 
 def review_plan_basis_sha256(*, question, criteria, completion):
@@ -100,14 +103,17 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
         result.setdefault('repair_steps', []).insert(0, {
             'reason': 'sample_fit_exists_not_named', 'sensitivity': bound['unnamed_sample_fits'],
             'action': UNNAMED_SAMPLE_FIT_STEP})
-    unfitted = _unfitted_playbooks(products, result)
+    unfitted, unsearched = _unfitted_playbooks(products, result)
     for step in result.get('repair_steps', []):
         if step.get('family') in unfitted and step.get('reason') == 'no_eligible_primary':
-            step.update(reason='declared_playbook_unfitted', action=unfitted[step['family']])
+            step.update(reason='declared_playbook_unfitted', action=unfitted[step['family']],
+                        **({'older_runs_not_searched': unsearched} if unsearched else {}))
     if bound['dropped']:
         # Named back to the Agent: a reference that does not resolve to the right kind
         # of verified product is not evidence, whatever it was meant to be.
-        result['dropped_references'] = bound['dropped'][:12]
+        result['dropped_references'], omitted = head(bound['dropped'], 12)
+        if omitted:
+            result['dropped_references_omitted'] = omitted
     ar_repair = next((step for step in result.get('repair_steps', [])
                       if step.get('reason') == 'ar_not_requested'), None)
     if 'completion_contract:select_playbooks_and_source' in result['missing']:
@@ -283,19 +289,19 @@ UNFITTED_PLAYBOOK_STEP = (
 
 
 def _unfitted_playbooks(products, result):
-    """Declared playbooks with no primary because no fit of their families exists at all, by family."""
-    from .completion import DERIVE_RUN_LIMIT, completion_candidate_refs, playbook_types
+    """Declared playbooks with no fit of their families in the recent runs, by family, and how many
+    older runs were not searched."""
+    from .completion import _recent_runs, completion_candidate_refs, playbook_types
 
     families = [step['family'] for step in result.get('repair_steps', [])
                 if step.get('reason') == 'no_eligible_primary' and not step.get('candidates') and not step.get('refit')]
     if not families or not products.runs.is_dir():
-        return {}
-    runs = sorted((path for path in products.runs.iterdir()
-                   if path.is_dir() and not path.name.startswith(('_', '.'))), reverse=True)[:DERIVE_RUN_LIMIT]
-    fitted = {model.get('model_type') for run in runs for ref in completion_candidate_refs(run)
+        return {}, 0
+    runs, unsearched = _recent_runs(products)
+    fitted = {model.get('model_type') for run in runs for ref in completion_candidate_refs(products.runs / run)
               if (artifact := products.load(ref)) is not None and (model := products.model(ref, artifact)) is not None}
     return {family: UNFITTED_PLAYBOOK_STEP.format(family=family, types=', '.join(playbook_types(family)))
-            for family in families if not fitted & set(playbook_types(family))}
+            for family in families if not fitted & set(playbook_types(family))}, unsearched
 
 
 _NO_CONTRACT_STEP = ('No completion contract was saved. Call update_plan with completion: select scope '
@@ -343,7 +349,7 @@ def _computed_question_request(result, requirements, products, project_root, ses
         return None
     refs = _session_result_refs(project_root, session_id, command_ids=commands)
     if any(computed_result(products, ref, products.load(ref))
-           and any(item.artifact_type in _DATA_TYPES for item in products.ancestors(ref)) for ref in refs[:24]):
+           and any(item.artifact_type in _DATA_TYPES for item in products.ancestors(ref)) for ref in refs):
         return question
     return None
 
@@ -457,7 +463,7 @@ def _question_command_ids(repository, session_id, requirements, question):
     # A queued substantive question can share a command with earlier work. Its old
     # results do not prove work for the new request; only later continuations qualify.
     if any((entry.idempotency or {}).get('key') == command
-           and (entry.idempotency or {}).get('stage') == 'initial_user' for entry in branch[:position]):
+           and (entry.idempotency or {}).get('stage') == 'initial_user' for entry in islice(branch, position)):
         commands.clear()
     for entry in branch[position + 1:]:
         if entry.entry_type != 'turn_input':
@@ -478,7 +484,8 @@ def delivery_digest(check: dict[str, Any] | None) -> dict[str, Any] | None:
 
     if not check or check.get("missing") == ["completion_contract:select_playbooks_and_source"]:
         return None
-    return {key: check[key] for key in DIGEST_FIELDS if check.get(key) not in (None, [], {})}
+    return {**{key: check[key] for key in DIGEST_FIELDS if check.get(key) not in (None, [], {})},
+            **{key: check[key] for key in OMISSION_FIELDS if check.get(key)}}
 
 
 def delivery_lines(digest: dict[str, Any] | None) -> list[str]:
@@ -487,7 +494,7 @@ def delivery_lines(digest: dict[str, Any] | None) -> list[str]:
     if not digest:
         return []
     lines = [f"Delivery check after this operation: {digest['status']}"
-             + (f"; missing: {', '.join(digest['missing'][:8])}" if digest.get("missing") else "") + "."]
+             + (f"; missing: {listed(digest['missing'], 8)}" if digest.get("missing") else "") + "."]
     if digest.get("next_step"):
         lines.append("Next step: " + str(digest["next_step"]))
     checked = digest.get('criteria_verification')
@@ -495,16 +502,18 @@ def delivery_lines(digest: dict[str, Any] | None) -> list[str]:
         rows = checked['requirements']
         unbound = checked['unbound_slots']
         summary = {'status': checked['status'], 'basis_sha256': checked['basis_sha256'],
-            'requirements': [{'id': row['id'][:120], 'status': row['status'], 'reason': row['reason'][:240]}
+            'requirements': [{'id': str(row['id'])[:120], 'status': row['status'], 'reason': str(row['reason'])[:240]}
                              for row in rows[:6]],
-            'unbound_slots': [{k: v[:100] if isinstance(v, str) else v for k, v in slot.items()} for slot in unbound[:8]],
+            'unbound_slots': [{k: str(v)[:100] if isinstance(v, str) else v for k, v in slot.items()} for slot in unbound[:8]],
             'omitted_requirements': max(0, len(rows)-6), 'omitted_unbound_slots': max(0, len(unbound)-8)}
         lines.append('Approved deliverables: ' + json.dumps(summary, ensure_ascii=False))
         lines.append('Use inspect_analysis_completion for the complete bounded requirement/proof report; '
                      'reuse registered evidence. Success flags and free-text claims are not proof.')
     if digest.get("verified_artifacts"):
+        shown, more = head(digest["verified_artifacts"], 8)
+        more += digest.get("omitted_verified_artifacts", 0)
         lines.append("Verified artifact references (integrity only, not scientific certification): "
-                     + json.dumps(digest["verified_artifacts"][:8], ensure_ascii=False)[:3000])
+                     + json.dumps(shown, ensure_ascii=False)[:3000] + (f" and {more} more" if more else ""))
     for key in ("repair_steps", "compose_report", "sensitivity_options", "primary_candidates", "disclosures"):
         if digest.get(key):
             lines.append(f"{key}: " + json.dumps(digest[key], ensure_ascii=False)[:3000])

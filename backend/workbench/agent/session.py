@@ -281,11 +281,11 @@ def _complete_part(data: bytes) -> tuple[bytes, bool]:
     """
     if not data or data.endswith(b"\n"):
         return data, True
-    cut = data.rfind(b"\n") + 1
+    lines, newline, tail = data.rpartition(b"\n")
     try:
-        json.loads(data[cut:])
+        json.loads(tail)
     except ValueError:
-        return data[:cut], False
+        return lines + newline, False
     return data, True
 
 

@@ -133,7 +133,7 @@ class ServiceWorkflow:
             run_id=None,
         )
 
-        workflow_id = "workflow_" + sha256_canonical(
+        workflow_id = "workflow_" + str(sha256_canonical(
             {
                 "notebook_id": notebook_id,
                 "option_id": option_id,
@@ -141,7 +141,7 @@ class ServiceWorkflow:
                 "proposal_hash": proposal.canonical_hash(),
                 "target": proposal.target,
             }
-        )[:24]
+        ))[:24]
         if trace is not None:
             trace.emit(
                 "option.execution.started",

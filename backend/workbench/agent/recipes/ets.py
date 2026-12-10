@@ -98,7 +98,7 @@ def build_ets_public_result_view(
             code = item.get("code")
             severity = item.get("severity")
             if isinstance(code, str) and code and isinstance(severity, str) and severity:
-                diagnostics.append({"code": code[:120], "severity": severity[:32]})
+                diagnostics.append({"code": str(code)[:120], "severity": str(severity)[:32]})
 
     view: dict[str, object] = {
         "available": True,

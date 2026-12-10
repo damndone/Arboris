@@ -9,6 +9,7 @@ from jsonschema import Draft202012Validator
 
 from ..contracts.common.errors import OperationValidationError
 from ..jsonl_store import _exclusive_jsonl_lock
+from .bounds import head
 from .operation_definitions import UnknownOperationError
 from .operation_requests import OperationRequest, validate
 from .session import SessionTreeEntry, _log_index, _payload_digest
@@ -323,8 +324,10 @@ def offer_completion_requests(orchestrator, *, session_id, result, metadata):
             unavailable.append(str(exc))
     # Short references precede large catalogs so the ordinary 12k projection
     # preserves their complete spelling and readable operation/source summary.
+    unavailable, unlisted = head(unavailable, MAX_REQUESTS)
     return {**({"operation_requests": offered} if offered else {}), **result,
-        **({"operation_request_refs_unavailable": unavailable[:MAX_REQUESTS]} if unavailable else {})}
+        **({"operation_request_refs_unavailable": unavailable} if unavailable else {}),
+        **({"operation_request_refs_unavailable_omitted": unlisted} if unlisted else {})}
 
 
 def resolve_completion_request(orchestrator, *, session_id, request_ref):

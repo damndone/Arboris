@@ -81,7 +81,7 @@ def candidate(root, ref, params):
     params = {**(previous if params.get("model_type", previous.get("model_type")) == previous.get("model_type") else {}), **params}
     if not isinstance(params.get("model_type"), str):
         raise ValueError("Choose a model type and its variables before requesting a fit.")
-    identity = "draft_" + sha256_canonical([ref, params])[:32]
+    identity = "draft_" + str(sha256_canonical([ref, params]))[:32]
     prepared = create_genesis_draft(root, upload_sha256=source["upload"]["sha256"],
         filename=source["upload"]["filename"], columns=columns, sheet_names=tuple(source.get("sheet_names") or []),
         model_family=model.get("model_family", "regression"), model_params=params, draft_id=identity, persist=False)

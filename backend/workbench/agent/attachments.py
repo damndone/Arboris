@@ -38,7 +38,7 @@ def _directory(project_root) -> Path:
 
 
 def _image_type(data: bytes) -> str | None:
-    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
         return "image/webp"
     return next((kind for magic, kind in _IMAGE_MAGIC if data.startswith(magic)), None)
 
@@ -193,7 +193,7 @@ def store(project_root, name: str, data: bytes) -> dict[str, Any]:
         raise AttachmentError("ATTACHMENT_EMPTY: the file is empty.")
     if len(data) > MAX_BYTES:
         raise AttachmentError("ATTACHMENT_TOO_LARGE: attachments are limited to 20 MB; import a large dataset instead.")
-    safe_name = Path(name.replace("\\", "/")).name[:200] or "attachment"
+    safe_name = str(Path(name.replace("\\", "/")).name)[:200] or "attachment"
     suffix = Path(safe_name).suffix.lower()
     media_type = _image_type(data)
     text = None
@@ -203,7 +203,7 @@ def store(project_root, name: str, data: bytes) -> dict[str, Any]:
             hint = " It may be scanned; attach its pages as images instead." if suffix == ".pdf" else ""
             raise AttachmentError(f"ATTACHMENT_NO_TEXT: {safe_name} has no text to read.{hint}")
     sha256 = hashlib.sha256(data).hexdigest()
-    record = {"attachment_id": sha256[:32], "name": safe_name, "kind": "image" if media_type else "text",
+    record = {"attachment_id": str(sha256)[:32], "name": safe_name, "kind": "image" if media_type else "text",
               "media_type": media_type or (_DOCUMENTS[suffix][0] if suffix in _DOCUMENTS else "text/plain"),
               "bytes": len(data), "sha256": sha256}
     directory = _directory(project_root)

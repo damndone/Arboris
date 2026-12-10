@@ -239,7 +239,7 @@ class OrchestrationProposals:
             raise
         except (WorkbenchAPIError, OSError, ValueError) as exc:
             raise ToolVisibleError(
-                f"MODEL_RERUN_SOURCE_UNAVAILABLE: Cannot verify the saved inputs for {run_id[:160]}. "
+                f"MODEL_RERUN_SOURCE_UNAVAILABLE: Cannot verify the saved inputs for {str(run_id)[:160]}. "
                 "No proposal was created. Inspect the source run and restore its registered inputs/upload, "
                 "or select another rerunnable model. Do not retry the unchanged request."
             ) from exc

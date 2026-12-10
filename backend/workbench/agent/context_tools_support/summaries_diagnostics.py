@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 from typing import Any
 from ...artifacts import sha256_file
+from ..bounds import head
 from ..context_compiler import read_context_artifact_index, resolve_registered_artifact
 from .summaries_public_values import (
     _PUBLIC_RESULT_DENIED_KEYS,
@@ -137,7 +138,11 @@ def _bounded_diagnostics(preview: dict[str, Any], *, persisted=()) -> tuple[dict
 
     if persisted:
         diagnostics["persisted_diagnostics"] = []
-        for evidence in persisted[:2]:
+        shown, unlisted = head(persisted, 2)
+        if unlisted:
+            omitted_sections.append("persisted_diagnostics")
+            diagnostics.setdefault("omitted_item_counts", {})["persisted_diagnostics"] = unlisted
+        for evidence in shown:
             public = {key: value for key, value in evidence.items() if key != "summary"}
             if "summary" in evidence:
                 before = budget.omitted_items

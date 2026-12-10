@@ -28,7 +28,7 @@ CONTINUATION = re.compile(r'^(?:continue|resume|go on|proceed|ok|okay|yes|继续
 def asks_to_finish(text: str) -> bool:
     """Recognize an explicit completion request outside quotations."""
     request = _QUOTED_TEXT.sub(" ", text)
-    return any(not _NEGATED_FINISH.search(request[:match.start()]) for match in FINISH_REQUEST.finditer(request))
+    return any(not _NEGATED_FINISH.search(str(request)[:match.start()]) for match in FINISH_REQUEST.finditer(request))
 
 
 def probability_change(text):
@@ -219,7 +219,12 @@ def _apply_target_edit(value, *, completion, plan_id, version, changes):
               'sha256': sha256_canonical(changes)}
     if source != value['latest_request']:
         value['request_chain_sha256'] = sha256_canonical([value['request_chain_sha256'], source])
-        value['sources'] = [*value['sources'][:7], source]
+        sources = list(value['sources'])
+        if len(sources) == 8:
+            sources[-1] = source
+        else:
+            sources.append(source)
+        value['sources'] = sources
     value.update(status='verified', estimands=sorted({item['estimand'] for item in targets}),
                  target_bindings=targets, latest_request=source, target_revision_format=1)
     if targets:

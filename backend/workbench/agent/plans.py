@@ -288,7 +288,7 @@ def merge(previous: Plan | None, *, question: str, criteria: list[str], steps: t
         # Before any approval a revision is simply a new draft.
         return Plan(plan_id=previous.plan_id if previous else identity_value(
                         owner="agent.plan.merge", slot="plan_id", inputs=identity_inputs,
-                        create=lambda: f"plan_{uuid4().hex[:12]}"),
+                        create=lambda: f"plan_{str(uuid4().hex)[:12]}"),
                     version=(previous.version + 1) if previous else 1, status="draft", question=question,
                     criteria=tuple(criteria), steps=steps, allowed_classes=tuple(allowed),
                     budget=effective_budget, completion=completion, completion_evidence=completion_evidence,

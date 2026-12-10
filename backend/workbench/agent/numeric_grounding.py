@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import ast
 import bisect
+import heapq
 import json
 import math
 import re
@@ -32,6 +33,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Literal
+
+from .bounds import head
 
 CHECK_MESSAGE_NAME = "numeric_check"
 # Written by agent/compaction.py for a summary whose numbers were not all supported.
@@ -122,9 +125,12 @@ class Finding:
     closest: tuple[str, ...] = ()
     kind: Literal["number", "group_comparison"] = "number"
     unsourced: tuple[str, ...] = ()
+    closest_omitted: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         record = {"text": self.text, "closest": list(self.closest), "kind": self.kind}
+        if self.closest_omitted:
+            record["closest_omitted"] = self.closest_omitted
         if self.unsourced:
             record["unsourced_operands"] = list(self.unsourced)
         return record
@@ -175,8 +181,8 @@ class Evidence:
         target = float(value)
         index = bisect.bisect_left(self._floats, target)
         nearby = self._values[max(index - limit, 0): index + limit]
-        ranked = sorted(nearby, key=lambda candidate: abs(float(candidate) - target))
-        return tuple(_plain(candidate) for candidate in ranked[:limit])
+        ranked = heapq.nsmallest(limit, nearby, key=lambda candidate: abs(float(candidate) - target))
+        return tuple(_plain(candidate) for candidate in ranked)
 
     def _window(self, value: Decimal, quantum: Decimal) -> list[Decimal]:
         found: list[Decimal] = []
@@ -511,9 +517,10 @@ def group_comparison_findings(reply: str, messages: Sequence[Mapping[str, Any]])
             return ()
     if any(value < 0.001 for value in values) and re.search(r"[<＜]\s*0?\.001", reply):
         return ()
+    cited, more = head(values, 6)
     shown = tuple(_plain(Decimal(repr(value)).quantize(Decimal("0.0001"))) if abs(value) >= 0.0001
-                  else f"{value:.2e}" for value in values[:6])
-    return (Finding(", ".join(named), shown, kind="group_comparison"),)
+                  else f"{value:.2e}" for value in cited)
+    return (Finding(", ".join(named), shown, kind="group_comparison", closest_omitted=more),)
 
 
 def _negative(finding: Finding) -> bool:
@@ -546,7 +553,8 @@ def _finding_line(finding: Finding, language: str) -> str:
 
 def _group_comparison_correction(finding: Finding) -> str:
     if finding.closest:
-        cite = f"Its statistics and p-values are: {', '.join(finding.closest)}."
+        more = f" and {finding.closest_omitted} more" if finding.closest_omitted else ""
+        cite = f"Its statistics and p-values are: {', '.join(finding.closest)}{more}."
     else:
         cite = "No group-difference test was run, so say the groups were estimated separately and not compared by a test."
     return (

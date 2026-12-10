@@ -5,6 +5,7 @@ import hashlib
 import json
 
 from ..egress import REQUEST_RESULT_REF, REQUEST_TOOL_OUT_OF_SCOPE
+from .bounds import head
 from .session import EntryRef, JsonlSessionRepository
 from .tools import ToolDefinition, ToolVisibleError
 
@@ -164,12 +165,13 @@ def confirmed_fit_preview(facts):
             artifact = registered_fit_artifact(model, owner, model_id)
             if node is not None and artifact is not None:
                 node["artifact_id"] = artifact
+    shown, more = head(models.values(), 8)
     result = {"status": "completed", "proposal_id": facts.get("proposal_id"),
               "operation_id": facts.get("operation_id"),
               "read_scope_at_confirmation": {"active_head_run_id": head, "owner_run_id": owner},
-              "models": list(models.values())[:8]}
-    if len(models) > 8:
-        result["additional_model_nodes"] = len(models) - 8
+              "models": shown}
+    if more:
+        result["additional_model_nodes"] = more
     delivery = facts.get("delivery")
     if (isinstance(delivery, dict) and isinstance(delivery.get("missing"), list) and delivery["missing"]
             and all(isinstance(item, str) for item in delivery["missing"][:8])):

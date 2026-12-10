@@ -1,6 +1,7 @@
 """Read-only skill tools; custom contents have a separate egress boundary."""
 from __future__ import annotations
 
+from .bounds import listed
 from .skills import SkillCatalog, SkillError
 from .tools import ToolDefinition, ToolVisibleError
 
@@ -69,7 +70,7 @@ def skill_tool_definitions(project_root, *, session_id, catalog=None):
 
     try:
         public = index(True)["skills"]
-        names = "; ".join(item["name"] + ": " + item["description"] for item in public[:16])[:2500]
+        names = str(listed((item["name"] + ": " + item["description"] for item in public), 16, separator="; "))[:2500]
     except SkillError:
         names = "Catalog unavailable; index reports the access refusal."
     return [

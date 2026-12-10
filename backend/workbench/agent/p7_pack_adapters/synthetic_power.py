@@ -35,6 +35,7 @@ from workbench.contracts.model.time_series_pack import (
     TIME_SERIES_PACK_CONTRACT_VERSION,
     TimeSeriesResultEnvelope,
 )
+from ..bounds import listed
 from .base import P7PackAdapterError, Request, RequestValidator, Result, _binding_columns, _frame, _mapping_options, _option, _options, _request_parts, _require_columns, _validate_declared_bindings
 
 
@@ -180,7 +181,7 @@ def _wide_from_long(
     if gaps:
         raise P7PackAdapterError(
             "SYNTHETIC_CONTROL_LONG_SHAPE: the panel is not balanced; these units miss periods or values: "
-            + ", ".join(gaps[:20])
+            + listed(gaps, 20)
         )
     labels = [str(label) for label in wide.columns]
     treated = _unit_label(_option(options, "treated_unit"))

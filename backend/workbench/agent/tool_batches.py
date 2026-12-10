@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import json
 from collections.abc import Mapping
+from itertools import islice
 
 from .recovery import record_failure
 from .tools import ADDRESS_READERS, ToolRegistry, ToolResult, agent_input_fault_names
@@ -148,7 +149,8 @@ EVIDENCE_KEYS = frozenset({'artifact_id', 'operation_record_id', 'result_ref', '
 
 
 def _evidence_ids(output, limit: int = 40) -> set[str]:
-    """The ids a result names, two levels deep: a new one means the step produced something."""
+    """The ids a result names, two levels deep and in the first ``limit`` items of each list: a new one
+    means the step produced something. Nothing here is shown; it only compares two results."""
     found: set[str] = set()
 
     def walk(node, depth: int) -> None:
@@ -160,7 +162,7 @@ def _evidence_ids(output, limit: int = 40) -> set[str]:
                     found.add(f"{key}:{value}")
                 walk(value, depth + 1)
         elif isinstance(node, list):
-            for item in node[:limit]:
+            for item in islice(node, limit):
                 walk(item, depth + 1)
 
     walk(output, 0)

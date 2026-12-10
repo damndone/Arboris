@@ -151,7 +151,7 @@ class ServiceRecommendations:
             "freshness_dependency_fingerprint": freshness_hash,
             "evidence_pack_hashes": (evidence_hash,),
         }
-        feasibility_id = f"feasibility_{sha256_canonical(feasibility_seed)[:24]}"
+        feasibility_id = f"feasibility_{str(sha256_canonical(feasibility_seed))[:24]}"
         candidates = tuple(
             FeasibilityCandidateDecision(
                 option_id=option_id,
@@ -159,12 +159,12 @@ class ServiceRecommendations:
                 protocol_version="v1",
                 inspection_refs=(
                     "server_validation:"
-                    + sha256_canonical(
+                    + str(sha256_canonical(
                         {
                             "option_id": option_id,
                             "proposal_hash": proposal.canonical_hash(),
                         }
-                    )[:24],
+                    ))[:24],
                 ),
                 evidence_refs=(evidence_hash,),
                 outcome="feasible",

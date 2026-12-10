@@ -59,9 +59,8 @@ def _add_step_field_help(detail, operation_id):
             explanation = list(choices)
         else:
             description = contract.fields.get(name, "")
-            sentences = description.split(". ", 2)
-            count = 2 if len(sentences[0]) < 24 else 1
-            explanation = ". ".join(sentences[:count])
+            first, _, rest = description.partition(". ")
+            explanation = f"{first}. {rest.partition('. ')[0]}" if len(first) < 24 and rest else first
             if not explanation:
                 continue
         proposed = {**fields, name: explanation}

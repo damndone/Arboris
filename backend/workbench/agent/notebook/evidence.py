@@ -404,7 +404,7 @@ def _safe_cell(value: Any) -> Any:
     if hasattr(value, "item"):
         value = value.item()
     if isinstance(value, str):
-        return value[:MAX_CELL_CHARS]
+        return str(value)[:MAX_CELL_CHARS]
     if isinstance(value, (int, float, bool)) or value is None:
         return value if not isinstance(value, float) or math.isfinite(value) else None
     return str(value)[:MAX_CELL_CHARS]

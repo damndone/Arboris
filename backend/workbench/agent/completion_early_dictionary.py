@@ -26,7 +26,7 @@ def _only_contrast(text, request):
     format_item = r'(?:一?[份个张段句]?(?:表格?|文字|话|图表|摘要))'
     formats = rf'{format_item}(?:(?:和|及|、){format_item})*'
     prefix = rf'(?:请问|请|我要|我想要|给我|请给我|请用|用)?(?:{formats})?(?:说明|估计|计算|报告)?'
-    return bool(re.fullmatch(prefix + name, text[:match.start()].strip())
+    return bool(re.fullmatch(prefix + name, str(text)[:match.start()].strip())
                 and re.fullmatch(r'[？?。.!！\s]*(?:请完成[。.!！]?)?', text[match.end():].strip()))
 
 
