@@ -158,3 +158,24 @@ def test_other_clone_group_and_distinct_metadata_are_preserved(tmp_path):
     assert compact.compact(tmp_path, set())["csv_bytes_cloned"] == 0
     assert previous == {p: p.stat().st_ino for p in previous}
     assert subprocess.check_output(["xattr", "-p", "test.owner", distinct]).strip() == b"attached to c"
+
+
+def test_a_second_compaction_of_the_same_root_waits_for_the_first(tmp_path):
+    import threading
+    import time
+
+    import fcntl
+
+    root = tmp_path / "round"
+    root.mkdir()
+    holder = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    fcntl.flock(holder, fcntl.LOCK_EX)
+    finished = []
+    worker = threading.Thread(target=lambda: finished.append(compact.compact(root, set())))
+    worker.start()
+    time.sleep(0.3)
+    assert not finished
+    fcntl.flock(holder, fcntl.LOCK_UN)
+    os.close(holder)
+    worker.join(10)
+    assert finished and finished[0]["tape_bytes_saved"] == 0

@@ -216,7 +216,7 @@ def compact(root, skip):
     root = Path(root)
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_EX)
         return compact_locked(root, skip)
     finally:
         os.close(fd)

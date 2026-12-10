@@ -25,6 +25,8 @@ from concurrent.futures import ThreadPoolExecutor
 from itertools import zip_longest
 from pathlib import Path
 
+import compact_rounds
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -46,6 +48,7 @@ def _replay_one(task: str, round_folder: Path, out: Path, registration: list[str
                "--replay-round", str(round_folder), *registration]
     with open(folder / "run.log", "w") as log:
         code = subprocess.run(command, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT).returncode
+    compact_rounds.compact(folder, set())
     return task, code
 
 
@@ -163,15 +166,23 @@ def main() -> int:
     round_folder, out = args.round_folder.resolve(), args.out.resolve()
     tasks = [task for task in args.tasks.split(",") if task] or _recorded_tasks(round_folder)
     out.mkdir(parents=True, exist_ok=True)
+    failed = []
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         for task, code in pool.map(
                 lambda task: _replay_one(task, round_folder, out, registration_arguments(args), args.estimate_gb),
                 tasks):
             print(f"{task} exit {code}", flush=True)
+            if code:
+                failed.append(task)
     report = compare(round_folder, out)
+    report["tasks_failed"] = failed
     (out / "replay_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1))
     print(f"recorded refusals {report['recorded_refusals']}, replayed {report['replayed_refusals']}, "
           f"tasks diverged {report['tasks_diverged']} of {len(report['tasks'])}")
+    if failed:
+        print(f"REPLAY INCOMPLETE: {len(failed)} of {len(tasks)} tasks did not run ({', '.join(failed)}); "
+              "read their run.log, fix the cause and replay them with --tasks", flush=True)
+        return 1
     return 0
 
 
