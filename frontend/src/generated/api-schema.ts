@@ -2665,8 +2665,9 @@ export interface paths {
          * @description Record a variable-metadata edit as a new run in the lineage.
          *
          *     Only the named fields and columns change; everything else declared is kept
-         *     (a value of null removes a column's declaration). Missing-code edits change
-         *     the estimation sample, so the run is re-estimated, not just relabelled.
+         *     (a value of null removes a column's declaration). A run with a model is
+         *     re-estimated from it; a run with only data is re-imported. Missing-code
+         *     edits change which rows count as missing in both.
          */
         post: operations["edit_metadata_endpoint_runs__run_id__metadata_post"];
         delete?: never;

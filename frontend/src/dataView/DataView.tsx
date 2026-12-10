@@ -195,7 +195,7 @@ export function DataView({ projectRoot, runId: runIdProp }: { projectRoot: strin
       </div>
       {saved && (
         <p data-testid="data-view-saved" className="dv-note">
-          Saved as run {saved.slice(-8)}; {ready ? "the updated data and metadata are ready." : "it is re-estimating with the new metadata."}
+          Saved as run {saved.slice(-8)}; {ready ? "the updated data and metadata are ready." : "it is running with the new metadata."}
         </p>
       )}
       {error && <p role="alert" className="dv-alert">{error}</p>}

@@ -25,15 +25,16 @@ def _overrides_from_proposal_changes(changes: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_without_model_message(operation_id: str, run_id: str) -> str:
-    """Why a run-wide edit cannot be recorded on a run without a model, and that the answer does not need it.
+    """Why a run-wide edit cannot be recorded on a run with neither a model nor reproducible data.
 
     Panel qr55-ask-4684a355: told to fit a model first, the Agent fitted four models only to record a
-    measurement level it had already read.
+    measurement level it had already read. A run with only imported data records the edit from its data.
     """
 
-    return (f"{operation_id} is recorded by re-estimating run {run_id} from a model node, and this run has none; "
-            "the Variable view refuses it too. Go on without the edit: a measurement level, label or missing code "
-            "is not needed to read, tabulate or test the column, and do not fit a model only to record it.")
+    return (f"{operation_id} is recorded as a new run of {run_id}, from its model or from its imported data, and "
+            "this run has neither a model nor data its saved request can reproduce; the Variable view refuses it "
+            "too. Go on without the edit: a measurement level, label or missing code is not needed to read, "
+            "tabulate or test the column, and do not fit a model only to record it.")
 
 
 def _require_editable_rerun_target(
@@ -41,18 +42,22 @@ def _require_editable_rerun_target(
 ) -> None:
     """Refuse a rerun aimed at a node execution will refuse as not editable.
 
-    Labels and missing codes belong to the data, so an Agent naturally
-    targets the data node; execution only reruns from an editable (model)
-    node. Saying so here, with the node to use, lets it re-plan.
+    model.rerun reruns from a model node. A run-wide edit (variable metadata)
+    is recorded from the run's model node, or from its data record node when
+    the run has no model; any other node is refused with the node to use, so
+    the Agent can re-plan.
     """
 
-    from ...services.rerun_service import editable_rerun_nodes
+    from ...services.rerun_service import editable_rerun_nodes, metadata_record_nodes
 
     node_ref = (arguments.get("target") or {}).get("node_ref")
     if not isinstance(node_ref, str) or not node_ref:
         return
+    operation_id = str(arguments.get("operation_id") or "model.rerun")
+    run_wide = operation_id != "model.rerun"
     try:
-        candidates = editable_rerun_nodes(run_root.parent.parent, run_id)
+        project_root = run_root.parent.parent
+        candidates = (metadata_record_nodes if run_wide else editable_rerun_nodes)(project_root, run_id)
         from ...graph_store import GraphStore
 
         known = GraphStore(runs_root=run_root.parent).read(run_id).nodes
@@ -62,9 +67,13 @@ def _require_editable_rerun_target(
         return
     from ..tools import ToolVisibleError
 
-    operation_id = str(arguments.get("operation_id") or "model.rerun")
-    if operation_id != "model.rerun" and not candidates:
+    if run_wide and not candidates:
         raise ToolVisibleError("RUN_HAS_NO_EDITABLE_NODE: " + run_without_model_message(operation_id, run_id))
+    if run_wide:
+        raise ToolVisibleError(
+            f"RUN_EDIT_TARGET_NOT_RECORDABLE: {operation_id} applies to the whole run {run_id} and is recorded "
+            f"from {' or '.join(candidates)}; target that node, not {node_ref}."
+        )
     raise ToolVisibleError(
         f"MODEL_RERUN_TARGET_NOT_EDITABLE: {node_ref} cannot be rerun. {operation_id} "
         "edits a model node; target "

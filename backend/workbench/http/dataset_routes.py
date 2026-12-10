@@ -85,8 +85,9 @@ def edit_metadata_endpoint(
     """Record a variable-metadata edit as a new run in the lineage.
 
     Only the named fields and columns change; everything else declared is kept
-    (a value of null removes a column's declaration). Missing-code edits change
-    the estimation sample, so the run is re-estimated, not just relabelled.
+    (a value of null removes a column's declaration). A run with a model is
+    re-estimated from it; a run with only data is re-imported. Missing-code
+    edits change which rows count as missing in both.
     """
 
     unknown = sorted(set(request.labels) - _METADATA_FIELDS)
@@ -105,7 +106,7 @@ def edit_metadata_endpoint(
         raise WorkbenchAPIError(
             status_code=409,
             code="METADATA_EDIT_NO_EDITABLE_NODE",
-            message="This run has no editable stage to record a metadata edit from.",
+            message="This run has no model or reproducible data to record a metadata edit from.",
             details={"run_id": run_id},
         )
     try:
