@@ -7390,6 +7390,8 @@ export interface components {
         Finding: {
             /** Closest */
             closest: string[];
+            /** Closest Omitted */
+            closest_omitted: number;
             /**
              * Kind
              * @enum {string}
