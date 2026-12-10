@@ -2,7 +2,8 @@
 
 A refused call costs a whole request, and most refusals in the lane rounds were shape faults with one
 reading: a field the tool does not take anywhere, a single object sent inside a list, a list member sent
-bare, or JSON sent as text. The patch is returned only when applying all of it makes the call valid
+bare, JSON sent as text, a null for an optional field that takes no null, or a reference form's field sent
+beside bare scalars of the full form. The patch is returned only when applying all of it makes the call valid
 against the tool's own schema; anything with two readings (an enum value, a field misplaced from another
 level) gets no patch, so the model still decides what it meant.
 """
@@ -25,20 +26,49 @@ def argument_repair(schema: dict[str, Any], arguments: Any) -> list[dict[str, An
         return None
     named = _property_names(schema)
     fixed = deepcopy(arguments)
-    patch: list[dict[str, Any]] = []
+    patch: list[dict[str, Any]] = _closed_form(schema, fixed)
+    for edit in patch:
+        _apply(fixed, edit)
     for _ in range(MAX_REPAIRS):
         errors = list(_specific_validation_errors(schema, fixed))
         if not errors:
             return patch or None
-        error, prefix = errors[0]
-        path = [*prefix, *error.absolute_path]
-        edits = _repair(error, path, fixed, named)
+        edits = next((found for error, prefix in errors
+                      if (found := _repair(error, [*prefix, *error.absolute_path], fixed, named))), None)
         if not edits:
             return None
         for edit in edits:
             _apply(fixed, edit)
         patch.extend(edits)
     return None
+
+
+def _closed_form(schema: dict[str, Any], arguments: dict[str, Any]) -> list[dict[str, Any]]:
+    """Removals that land a call in the one reference form whose every field it already sends.
+
+    A form such as {plan_step_id} runs something already prepared; a call that sends its field beside bare
+    scalars of the full form (operation_id, operation_version) has only that reading. A call that also sends
+    structured content (target, changes) may mean a new proposal, so it gets no removal here.
+    """
+
+    from jsonschema import Draft202012Validator
+
+    if Draft202012Validator(schema).is_valid(arguments):
+        return []
+    found = []
+    for branch in schema.get("oneOf") or ():
+        if not isinstance(branch, dict):
+            continue
+        properties = set(branch.get("properties") or ())
+        required = set(branch.get("required") or ())
+        if not required or properties - required or not required <= set(arguments):
+            continue
+        extra = sorted(set(arguments) - properties)
+        if not extra or any(isinstance(arguments[key], (dict, list)) for key in extra):
+            continue
+        if Draft202012Validator(schema).is_valid({key: arguments[key] for key in required}):
+            found.append([{"op": "remove", "path": _pointer([key])} for key in extra])
+    return found[0] if len(found) == 1 else []
 
 
 def _repair(error, path, document, named):
@@ -54,6 +84,8 @@ def _repair(error, path, document, named):
     if error.validator == 'type' and path:
         expected = error.validator_value if isinstance(error.validator_value, list) else [error.validator_value]
         value = error.instance
+        if value is None and 'null' not in expected and isinstance(path[-1], str):
+            return [{'op': 'remove', 'path': _pointer(path)}]
         if 'object' in expected and isinstance(value, list) and len(value) == 1 and isinstance(value[0], dict):
             return [{'op': 'replace', 'path': _pointer(path), 'value': value[0]}]
         if 'array' in expected and isinstance(value, dict):

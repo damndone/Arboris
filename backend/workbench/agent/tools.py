@@ -278,6 +278,8 @@ def _format_validation_error(error, *, prefix=()) -> dict[str, Any]:
             type_details["required_fields"] = list(shape)
             expected_text = "an object with " + ", ".join(map(str, shape))
         message = f"{path}: expected {expected_text}, got {actual}. {message}"
+        if error.instance is None and path != "<root>":
+            message = f"{path}: leave {path} out when it does not apply; null is not a value here. " + message
     if len(message) > MAX_VALIDATION_MESSAGE_CHARS:
         message = message[:MAX_VALIDATION_MESSAGE_CHARS - len(_STRING_MARKER)] + _STRING_MARKER
     formatted: dict[str, Any] = {
@@ -726,9 +728,12 @@ def _name_other_forms(schema: dict[str, Any], arguments: Any, details: list[dict
                 forms[key] = sorted({field for branch in owners for field in branch.get("required", ())})
         if forms:
             detail["other_forms"] = forms
+            bare = all(not isinstance(arguments[key], (dict, list)) for key in arguments if key not in forms)
             detail["message"] = str(detail.get("message", "")) + " " + " ".join(
-                f"{key} belongs to another form of this call, sent with only {', '.join(fields)}; "
-                f"remove {key} from this one." for key, fields in forms.items())
+                (f"{key} belongs to another form of this call: to use it, send only {', '.join(fields)}; "
+                 f"otherwise remove {key} and send this form in full." if bare else
+                 f"{key} belongs to another form of this call, sent with only {', '.join(fields)}; "
+                 f"remove {key} from this one.") for key, fields in forms.items())
 
 
 def _point_to_inspected_address(details: list[dict[str, Any]], readers: tuple[str, ...],

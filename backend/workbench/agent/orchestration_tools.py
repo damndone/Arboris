@@ -1,6 +1,7 @@
 """orchestration tools: methods over the existing shared state."""
 from __future__ import annotations
 import inspect
+import json
 from pathlib import Path
 from typing import Any
 from .chains import ChainHeadConflict
@@ -554,8 +555,10 @@ class OrchestrationTools:
                 return {"prepared": True, "proposal_ref": ref.to_dict(),
                         **({"plan_step_id": step.step_id} if step else {}),
                         "operation_ids": operation_ids(proposal),
-                        "guidance": ("Run the prepared step by its plan_step_id under normal permissions."
-                                     if step else "Declare one matching open step to preflight this exact request.")}
+                        "guidance": (f"Run the prepared step with run_operation arguments "
+                                     f"{json.dumps({'plan_step_id': step.step_id})} and no other field, under "
+                                     "normal permissions." if step
+                                     else "Declare one matching open step to preflight this exact request.")}
             cluster_variable = self._clustered_analysis_loop_intent(arguments)
             if operation_id == "model.rerun" and cluster_variable is not None:
                 proposal, details = self._prepare_analysis_loop_proposal_from_agent_arguments(

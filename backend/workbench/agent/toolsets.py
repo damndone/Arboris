@@ -38,6 +38,7 @@ def _run_schema(operation_schema):
             changes = properties["changes"]
             changes.pop("required", None)
             changes["oneOf"] = [{"required": ["steps"]}, {"required": ["playbook"]}]
+            changes["description"] = "Send steps or playbook, and leave the other out; neither takes null."
             binary = {
                 "type": "object", "required": ["id", "outcome", "predictors"],
                 "properties": {"id": {"const": "binary_response"},
