@@ -116,3 +116,51 @@ def test_a_value_where_an_object_belongs_is_told_the_objects_fields():
     [detail] = tools_module.validation_details(schema, {"detail_for": ["20261204_213940_549004_b2981204:stage:cleaned"]})
     assert detail["message"].startswith("detail_for.0: expected an object with run_id, node_id, got string.")
     assert detail["required_fields"] == ["run_id", "node_id"] and detail["expected_type"] == "object"
+
+
+def _renamed(properties, arguments):
+    from types import SimpleNamespace
+
+    definition = SimpleNamespace(tool_id="reader", input_schema={"properties": dict.fromkeys(properties, {})})
+    notes: list[str] = []
+    token = tools_module._TOOL_NOTES.set(notes)
+    try:
+        return tools_module._rename_coordinate_synonyms(definition, arguments), notes
+    finally:
+        tools_module._TOOL_NOTES.reset(token)
+
+
+@pytest.mark.parametrize("declared,given,expected", [
+    (["run_id"], {"owner_run_id": "run-a"}, {"run_id": "run-a"}),
+    (["owner_run_id", "op_node_id"], {"run_id": "run-a", "node_id": "model:ols_1"},
+     {"owner_run_id": "run-a", "op_node_id": "model:ols_1"}),
+    (["op_node_id"], {"node_ref": "stage:cleaned"}, {"op_node_id": "stage:cleaned"}),
+])
+def test_a_coordinate_under_another_name_of_it_is_renamed_with_a_note(declared, given, expected):
+    """Audit R2: tools name one coordinate two ways, and live rounds sent the other name."""
+    renamed, notes = _renamed(declared, given)
+    assert renamed == expected
+    assert len(notes) == len(expected)
+
+
+@pytest.mark.parametrize("declared,given", [
+    (["run_id"], {"run_id": "run-a", "owner_run_id": "run-b"}),
+    (["run_id", "owner_run_id"], {"owner_run_id": "run-a"}),
+    (["op_node_id"], {"node_id": "model:ols_1", "node_ref": "stage:cleaned"}),
+    (["run_id"], {"owner_run_id": ""}),
+])
+def test_a_coordinate_with_more_than_one_reading_is_left_for_validation(declared, given):
+    renamed, notes = _renamed(declared, given)
+    assert renamed == given and notes == []
+
+
+def test_no_tool_declares_two_names_of_one_coordinate():
+    """The rename needs one declared name per coordinate; a tool with two would make it ambiguous."""
+    from workbench.agent.context_tools_support.tool_specs import chain_tool_specs, global_tool_specs
+
+    specs = {**chain_tool_specs(top_level_operation_ids=[]), **global_tool_specs()}
+    doubled = {tool_id: names for tool_id, spec in specs.items()
+               for group in tools_module.COORDINATE_SYNONYMS
+               if len(names := [name for name in group
+                                if name in ((spec.get("input_schema") or {}).get("properties") or {})]) > 1}
+    assert doubled == {}

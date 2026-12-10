@@ -1080,6 +1080,30 @@ def _decode_encoded_fields(definition: "ToolDefinition", arguments: dict[str, An
     return decoded
 
 
+#: Names that mean one coordinate. Tools grew two vocabularies (owner_run_id and op_node_id in 13 node tools,
+#: run_id and node_id in the dataset and report tools), and live rounds sent one where the other was declared.
+COORDINATE_SYNONYMS: tuple[tuple[str, ...], ...] = (("owner_run_id", "run_id"), ("op_node_id", "node_id", "node_ref"))
+
+
+def _rename_coordinate_synonyms(definition: "ToolDefinition", arguments: dict[str, Any]) -> dict[str, Any]:
+    """A coordinate sent under another name of the same coordinate is renamed to the one the tool declares.
+
+    Only when the tool declares exactly one name of the group and the call does not already give it.
+    """
+    properties = set(definition.input_schema.get("properties") or {})
+    renamed = dict(arguments)
+    for names in COORDINATE_SYNONYMS:
+        declared = [name for name in names if name in properties]
+        if len(declared) != 1 or declared[0] in renamed:
+            continue
+        given = [name for name in names if name in renamed and isinstance(renamed[name], str) and renamed[name]]
+        if len(given) != 1:
+            continue
+        renamed[declared[0]] = renamed.pop(given[0])
+        tool_note(f"{definition.tool_id} names this coordinate {declared[0]}; used {given[0]} as {declared[0]}.")
+    return renamed
+
+
 def _drop_unused_read_identity(definition: "ToolDefinition", arguments: dict[str, Any]) -> dict[str, Any]:
     schema = definition.input_schema
     if definition.side_effect != "none" or schema.get("additionalProperties") is not False:
@@ -1088,13 +1112,6 @@ def _drop_unused_read_identity(definition: "ToolDefinition", arguments: dict[str
     unused = sorted(set(arguments) & _READ_IDENTITY_FIELDS - properties)
     if not unused:
         return arguments
-    owner = arguments.get("owner_run_id")
-    if ("run_id" in (schema.get("required") or ()) and "run_id" not in arguments and "owner_run_id" in unused
-            and isinstance(owner, str) and owner):
-        # The run that owns the node is what run_id names here. In the 172d65cd round 6 calls of
-        # show_dataset_rows sent owner_run_id from the other read tools and were refused for run_id.
-        tool_note(f"{definition.tool_id} reads run_id; used owner_run_id {owner}.")
-        arguments = {**arguments, "run_id": owner}
     tool_note(f"{definition.tool_id} takes no {', '.join(unused)}; ignored.")
     return {key: value for key, value in arguments.items() if key not in unused}
 
@@ -1218,6 +1235,8 @@ class ToolRegistry:
         if isinstance(arguments, dict):
             arguments = _decode_encoded_fields(definition, _split_leaked_markers(arguments))
         submitted = arguments
+        if isinstance(arguments, dict):
+            arguments = _rename_coordinate_synonyms(definition, arguments)
         arguments = _drop_unused_read_identity(definition, arguments)
         if definition.normalize is not None and isinstance(arguments, dict):
             arguments = definition.normalize(arguments)

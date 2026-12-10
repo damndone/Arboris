@@ -426,7 +426,7 @@ def test_a_read_tool_takes_owner_run_id_as_its_missing_run_id_and_says_so():
     result = asyncio.run(registry.execute({"tool_call_id": "c1", "tool_id": "show_rows", "arguments": {
         "owner_run_id": "run_a", "active_head_run_id": "run_b", "node_id": "stage:cleaned"}}, session_id="s"))
     assert result.ok and seen == [{"run_id": "run_a", "node_id": "stage:cleaned"}]
-    assert any("used owner_run_id run_a" in note for note in result.output["workbench_notes"])
+    assert any("used owner_run_id as run_id" in note for note in result.output["workbench_notes"])
     only_head = asyncio.run(registry.execute({"tool_call_id": "c2", "tool_id": "show_rows", "arguments": {
         "active_head_run_id": "run_b", "node_id": "stage:cleaned"}}, session_id="s"))
     assert not only_head.ok and only_head.error == "invalid_tool_arguments"
