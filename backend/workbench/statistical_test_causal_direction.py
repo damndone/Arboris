@@ -42,6 +42,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from .contracts.common.field_semantics import CONFIDENCE, level_schema
 from .statistical_test_requests import TestParameter
 from .statistical_test_values import StatisticalTestContractError, finite_or_none
 
@@ -67,7 +68,7 @@ CAUSAL_DIRECTION_PARAMETERS = {
     "confidence_level": TestParameter(
         "Level for keeping an edge (Holm-adjusted p below 1 minus it) and for calling an outcome determined "
         "(bootstrap share at least it), default 0.95.", "number",
-        {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1}),
+        {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, **level_schema(CONFIDENCE)}),
 }
 
 ASSUMPTIONS = [

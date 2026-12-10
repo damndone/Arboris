@@ -40,7 +40,7 @@ def test_a_fitted_family_still_gets_the_bind_repair(tmp_path, monkeypatch):
     from workbench.agent import delivery
 
     def unfitted(products, result):
-        return {}
+        return {}, 0
     monkeypatch.setattr(delivery, '_unfitted_playbooks', unfitted)
     checked = _check(tmp_path, ['ols', 'outcome_family'])
     step = next(s for s in checked['repair_steps'] if s.get('family') == 'outcome_family')
@@ -56,8 +56,8 @@ def test_unfitted_playbooks_reads_fitted_model_types(tmp_path):
     repairs = {'repair_steps': [{'family': 'outcome_family', 'reason': 'no_eligible_primary', 'candidates': []},
                                 {'family': 'ols', 'reason': 'no_eligible_primary', 'candidates': []},
                                 {'family': 'panel', 'reason': 'ambiguous_primary', 'candidates': [{}]}]}
-    assert sorted(_unfitted_playbooks(products, repairs)) == ['outcome_family']
+    assert sorted(_unfitted_playbooks(products, repairs)[0]) == ['outcome_family']
     refit = {'family': 'outcome_family', 'reason': 'no_eligible_primary', 'candidates': [],
              'refit': {'operation_id': 'model.rerun'}}
-    assert _unfitted_playbooks(products, {'repair_steps': [refit]}) == {}
-    assert _unfitted_playbooks(products, {}) == {}
+    assert _unfitted_playbooks(products, {'repair_steps': [refit]}) == ({}, 0)
+    assert _unfitted_playbooks(products, {}) == ({}, 0)

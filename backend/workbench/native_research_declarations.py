@@ -6,6 +6,8 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
+from .contracts.common.field_semantics import CONFIDENCE, PARAMETER, level_schema
+
 
 @dataclass(frozen=True)
 class NativeResearchOperation:
@@ -55,12 +57,13 @@ _FORECAST_OPTIONS = {
     "forecast_periods": {"type": "integer", "minimum": 1, "maximum": 200, "default": 1},
     "holdout_periods": {"type": "integer", "minimum": 0, "maximum": 200, "default": 0},
     "confidence_level": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, "default": 0.95,
-                         "title": "Predictive interval level"},
+                         "title": "Predictive interval level", **level_schema(CONFIDENCE, aliases=())},
 }
 _VOLATILITY_BINDINGS = {"time_col": _column("Time"), "outcome": _column("Zero-mean returns or residuals")}
 _VOLATILITY_OPTIONS = {key: _FORECAST_OPTIONS[key] for key in ("forecast_periods", "holdout_periods")}
 _ETS_SMOOTHING = {
-    "alpha": {"type": "number", "minimum": 0.0001, "maximum": 0.9999, "title": "Level smoothing (alpha)"},
+    "alpha": {"type": "number", "minimum": 0.0001, "maximum": 0.9999, "title": "Level smoothing (alpha)",
+              **level_schema(PARAMETER)},
     "beta": {"type": "number", "minimum": 0.0001, "maximum": 0.9999, "title": "Trend smoothing (beta)"},
 }
 _ETS_DAMPING = {"type": "number", "minimum": 0.8, "maximum": 1, "default": 1.0, "title": "Damping (phi, 0.80–0.98 or 1)"}
@@ -353,7 +356,8 @@ NATIVE_RESEARCH_OPERATIONS = {
         runner="run_holt_winters", bindings=_TIME_BINDINGS,
         summary="Forecast a regular seasonal series with additive Holt-Winters at supplied smoothing parameters.",
         options={**_HOLT_WINTERS_OPTIONS,
-                 "alpha": {"type": "number", "exclusiveMinimum": 0, "maximum": 1, "title": "Level smoothing (alpha)"}},
+                 "alpha": {"type": "number", "exclusiveMinimum": 0, "maximum": 1, "title": "Level smoothing (alpha)",
+                           **level_schema(PARAMETER)}},
         assumptions=_HOLT_WINTERS_ASSUMPTIONS,
     ),
     "time_series.holt_winters_fit_alpha": NativeResearchOperation(
@@ -397,7 +401,7 @@ NATIVE_RESEARCH_OPERATIONS = {
         bindings=_TIME_BINDINGS,
         summary="Estimate one or both additive trend smoothing coefficients at a declared damping factor.",
         options={
-            **{name: {"title": option["title"], "default": None, "oneOf": [
+            **{name: {"title": option["title"], "default": None, **level_schema(PARAMETER), "oneOf": [
                 {"type": "null", "title": f"Estimate {name}"},
                 {**option, "title": f"Enter fixed {name}"},
             ]} for name, option in _ETS_SMOOTHING.items()},
@@ -510,7 +514,7 @@ NATIVE_RESEARCH_OPERATIONS = {
         bindings=_PREDICTOR_BINDINGS,
         optional_bindings=("time_col",),
         options={
-            "alpha": {"type": "number", "exclusiveMinimum": 0, "default": 1.0},
+            "alpha": {"type": "number", "exclusiveMinimum": 0, "default": 1.0, **level_schema(PARAMETER)},
             "holdout_fraction": _HOLDOUT_FRACTION,
         },
         assumptions=_PREDICTION_ASSUMPTIONS,
@@ -538,7 +542,8 @@ NATIVE_RESEARCH_OPERATIONS = {
         bindings={**_PREDICTOR_BINDINGS, "predictors": _columns("Predictors", 128)},
         optional_bindings=("time_col",),
         options={
-            "alpha": {"type": "number", "exclusiveMinimum": 0, "title": "Penalty scale (mean squared loss)"},
+            "alpha": {"type": "number", "exclusiveMinimum": 0, "title": "Penalty scale (mean squared loss)",
+                      **level_schema(PARAMETER)},
             "l1_ratio": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1,
                          "title": "L1 penalty share"},
             "holdout_fraction": _HOLDOUT_FRACTION,
@@ -553,7 +558,7 @@ NATIVE_RESEARCH_OPERATIONS = {
         optional_bindings=("time_col",),
         options={
             "alpha": {"type": "number", "minimum": 1e-6, "maximum": 1e6, "default": 1.0,
-                      "title": "L2 penalty scale (mean log loss)"},
+                      "title": "L2 penalty scale (mean log loss)", **level_schema(PARAMETER)},
             "holdout_fraction": _HOLDOUT_FRACTION,
         },
         assumptions=(*_PREDICTION_ASSUMPTIONS,

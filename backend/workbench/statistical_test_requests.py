@@ -13,6 +13,8 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
+from .contracts.common.field_semantics import CONFIDENCE, level_schema
+
 
 @dataclass(frozen=True)
 class TestParameter:
@@ -55,7 +57,8 @@ PROPORTION_PARAMETERS = {
         "The two group values in order: estimates are first minus (or over) second. Default: sorted order.",
         "list", {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": ["string", "number", "boolean"]}}),
     "confidence_level": TestParameter(
-        "Interval confidence level, default 0.95.", "number", {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1}),
+        "Interval confidence level, default 0.95.", "number",
+        {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, **level_schema(CONFIDENCE)}),
 }
 
 

@@ -80,9 +80,13 @@ def _legacy_run_schema(schema):
 
     2,119 live runs: {operation_id, operation_version, proposal_ref} was refused for a missing target
     252 times, and a full proposal naming its plan_step_id 64 times, although the handler checks both.
+    A schema without those forms (an injected stand-in) is returned as it is.
     """
-    plan_step = next(branch["properties"]["plan_step_id"] for branch in schema["oneOf"]
-                     if branch.get("required") == ["plan_step_id"])
+    plan_step = next((branch["properties"]["plan_step_id"] for branch in schema.get("oneOf") or ()
+                      if branch.get("required") == ["plan_step_id"]), None)
+    properties = schema.get("properties") or {}
+    if plan_step is None or "operation_id" not in properties or "operation_version" not in properties:
+        return schema
     named = {"operation_id": schema["properties"]["operation_id"],
              "operation_version": schema["properties"]["operation_version"]}
     references = {"proposal_ref": _PROPOSAL_REF_SCHEMA, "plan_step_id": plan_step}
