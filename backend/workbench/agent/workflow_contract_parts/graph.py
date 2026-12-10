@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from ...contracts.common.errors import OperationValidationError
+from ..bounds import head
 from ...contracts.model.family import family_context_columns, model_family_contract
 from ...native_research import NATIVE_RESEARCH_OPERATIONS
 from .contracts import SUPPORTED_STEP_OUTPUTS, _STEP_ID_PATTERN, with_field_defaults
@@ -476,9 +477,10 @@ def validate_workflow_steps(
             missing_ids = ", ".join(dep[:48] + ("…" if len(dep) > 48 else "") for dep in missing[:3])
             if len(missing) > 3:
                 missing_ids += f", … ({len(missing) - 3} more)"
-            current_ids = ", ".join(sorted(known)[:6])
-            if len(known) > 6:
-                current_ids += f", … ({len(known) - 6} more)"
+            current, more_current = head(sorted(known), 6)
+            current_ids = ", ".join(current)
+            if more_current:
+                current_ids += f", … ({more_current} more)"
             raise OperationValidationError(
                 f"workflow step {step['step_id']} depends on unknown step(s): {missing_ids}. "
                 "depends_on names only step IDs in this changes.steps; "
@@ -594,8 +596,8 @@ def _readable_columns(missing: list[str], visible: set[str]) -> str:
     def closeness(column: str) -> float:
         return max(difflib.SequenceMatcher(None, column.lower(), name.lower()).ratio() for name in missing)
 
-    shown = sorted(sorted(visible), key=closeness, reverse=True)[:READABLE_COLUMNS_SHOWN]
-    return (", ".join(shown) + f"; {len(visible) - len(shown)} more not shown (inspect_data_schema lists "
+    shown, more = head(sorted(sorted(visible), key=closeness, reverse=True), READABLE_COLUMNS_SHOWN)
+    return (", ".join(shown) + f"; {more} more not shown (inspect_data_schema lists "
             "every column).")
 
 

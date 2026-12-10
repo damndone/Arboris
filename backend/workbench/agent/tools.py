@@ -21,6 +21,7 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import best_match
 
 from ..analysis_loop.lifecycle import AnalysisLoopSelectionError
+from .bounds import head, listed
 
 # Bounds for the validation feedback handed back to the model. Messages embed
 # the offending value, which is the model's own argument — echoing it back is
@@ -193,7 +194,7 @@ def _project_value(value: Any, budget: int) -> Any:
             projected.append(candidate)
         return projected
     if isinstance(value, str):
-        return value[: max(0, budget - len(json.dumps(_STRING_MARKER, ensure_ascii=False))) - 2] + _STRING_MARKER
+        return str(value)[: max(0, budget - len(json.dumps(_STRING_MARKER, ensure_ascii=False))) - 2] + _STRING_MARKER
     return value
 
 
@@ -380,9 +381,12 @@ def _unexpected_field_help(error, prefix) -> dict[str, Any]:
     help_: dict[str, Any] = {"allowed_fields": allowed}
     if not error.schema.get("patternProperties"):
         parent = ("arguments", *map(str, prefix), *map(str, error.absolute_path))
-        paths = [".".join((*parent, str(key))) for key in unexpected[:MAX_VALIDATION_ERRORS]]
+        shown, paths_omitted = head(unexpected, MAX_VALIDATION_ERRORS)
+        paths = [".".join((*parent, str(key))) for key in shown]
         if len(json.dumps(paths)) <= MAX_VALIDATION_MESSAGE_CHARS:
             help_["unexpected_paths"] = paths
+            if paths_omitted:
+                help_["unexpected_paths_omitted"] = paths_omitted
     guesses = {key: match[0] for key in unexpected
                if (match := difflib.get_close_matches(str(key), allowed, n=1, cutoff=0.6))
                and match[0] != "model_type"}
@@ -482,11 +486,11 @@ def _insert_single_missing_closers(text: str) -> str:
         open_brackets, mismatch = _bracket_scan(text)
         if mismatch is None:
             return text
-        before = text[:mismatch].rstrip()
+        before = str(text)[:mismatch].rstrip()
         if (len(open_brackets) < 2 or closing[open_brackets[-2]] != text[mismatch]
                 or not before or before[-1] in "{[,:"):
             return text
-        text = text[:mismatch] + closing[open_brackets[-1]] + text[mismatch:]
+        text = str(text)[:mismatch] + closing[open_brackets[-1]] + text[mismatch:]
     return text
 
 
@@ -937,7 +941,7 @@ def _with_help(message: str) -> str:
     if not help_:
         return message
     # A long offending value must not consume the actionable contract guidance.
-    return message[:MAX_VALIDATION_MESSAGE_CHARS] + help_[:MAX_VALIDATION_DETAIL_CHARS - MAX_VALIDATION_MESSAGE_CHARS]
+    return str(message)[:MAX_VALIDATION_MESSAGE_CHARS] + str(help_)[:MAX_VALIDATION_DETAIL_CHARS - MAX_VALIDATION_MESSAGE_CHARS]
 
 
 def _input_fault_detail(message: str, *, operation_arguments=None, workflow_reader_available=False) -> dict[str, Any]:
@@ -992,7 +996,7 @@ class ToolResult:
         if self.error_id is not None:
             payload["error_id"] = self.error_id
             payload["guidance"] = (
-                f"Internal Workbench failure, id {self.error_id[:16]}: this call changed nothing, and the same "
+                f"Internal Workbench failure, id {str(self.error_id)[:16]}: this call changed nothing, and the same "
                 "arguments will fail the same way. Do not resend them: continue another way, or answer and quote "
                 "this id so a person can find the trace.")
         return payload
@@ -1340,9 +1344,8 @@ class ToolRegistry:
             # Treating this as an exception causes AgentCore to terminate the
             # whole turn as `tool_runtime_error`, even though no tool ran.
             available = sorted(self._definitions)
-            visible = ", ".join(available[:24]) or "(none)"
-            suffix = ", …" if len(available) > 24 else ""
-            requested = tool_id[:200]
+            visible = listed(available, 24) or "(none)"
+            requested = str(tool_id)[:200]
             return ToolResult(
                 tool_call_id=call_id,
                 tool_id=tool_id,
@@ -1352,7 +1355,7 @@ class ToolRegistry:
                     {
                         "message": (
                             f"tool is not registered: {requested}. "
-                            f"Use one of the registered tools: {visible}{suffix}"
+                            f"Use one of the registered tools: {visible}"
                         )
                     }
                 ],

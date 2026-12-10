@@ -14,6 +14,7 @@ from ..operation_outcome import produced_run
 from .result_selection import MAX_VALUES, item_fields, omitted, select_items
 from ...jsonl_store import read_jsonl
 from ...services.results_service import read_model_results
+from ..bounds import Cut, head
 from ..tools import ToolVisibleError
 from .coefficients import _lmm_published_results
 from .requests import (
@@ -30,7 +31,7 @@ from .summaries import (
     _bounded_node,
     _operation_artifact_ids,
     _operation_artifact_source,
-    _operation_model_branches,
+    _operation_model_branch_view,
     _public_operation_artifact_result,
     _resolve_verified_registered_artifact,
 )
@@ -39,6 +40,7 @@ from .summaries import (
 #: results; the rest are named and stay readable with inspect_project_model_coefficients.
 ESTIMATED_BRANCHES = 4
 ESTIMATED_TERMS = 16
+FIELDS_NAMED = 8
 
 
 def _resolve_operation_artifact(project_root: Path, record: OperationRecord, artifact_id: str) -> tuple[str, str, Any]:
@@ -257,20 +259,22 @@ class WorkflowResultsMixin:
             "omitted_sections": ["raw_artifact_payloads"],
         }
 
-    def _json_declared_ids(self, record: OperationRecord, declared: list[str], limit: int = 16) -> list[str]:
-        """The declared ids this operation can serve as JSON evidence.
+    def _json_declared_ids(self, record: OperationRecord, declared: list[str], limit: int = 16) -> Cut:
+        """The declared ids this operation can serve as JSON evidence, among the first ``limit``.
 
         The alternative offered to a caller whose id names a rendered report must be one a read
         can succeed on: the operation's own registered suffixes decide, not the id's spelling.
+        The count of declared ids past ``limit``, which were not checked, comes with them.
         """
         local_run = str(record.target.get("run_id") or "")
+        checked, unchecked = head(declared, limit)
         kept = []
-        for item in declared[:limit]:
+        for item in checked:
             source = _operation_artifact_source(record, item)
             run_id, registered = source if source else (local_run, item)
             if registered_artifact_suffix(self.project_root / "runs" / run_id, registered) == ".json":
                 kept.append(item)
-        return kept
+        return Cut(kept, unchecked)
 
     def inspect_operation_artifact(
         self,
@@ -298,18 +302,18 @@ class WorkflowResultsMixin:
             tool_note(f"operation {record.record_id} ran on node {op_node_id} of run {owner_run_id}; read it there "
                       f"(given {json.dumps(differing, ensure_ascii=False)}).")
         if request.active_head_run_id:
-            head = self._tool_read_head(chain_id, session_id, {"owner_run_id": owner_run_id,
-                                                               "active_head_run_id": request.active_head_run_id})
+            read_head = self._tool_read_head(chain_id, session_id, {"owner_run_id": owner_run_id,
+                                                                    "active_head_run_id": request.active_head_run_id})
         else:
             try:
-                head = self._tool_read_head(chain_id, session_id, {"owner_run_id": owner_run_id})
+                read_head = self._tool_read_head(chain_id, session_id, {"owner_run_id": owner_run_id})
             except ToolVisibleError:
-                head = owner_run_id
+                read_head = owner_run_id
         canonical, node, _manifest = self._read_node_snapshot(
             request_id=request.request_id,
             owner_run_id=owner_run_id,
             op_node_id=op_node_id,
-            active_head_run_id=head,
+            active_head_run_id=read_head,
         )
         request = dataclasses.replace(request, owner_run_id=owner_run_id, op_node_id=op_node_id)
         declared_artifacts = _operation_artifact_ids(record)
@@ -332,11 +336,13 @@ class WorkflowResultsMixin:
                 f"with owner_run_id={json.dumps(produced)}."
             )
         if artifact_id not in allowed_artifacts:
+            shown_ids, more_ids = head(declared_artifacts, 16)
             raise ToolVisibleError(
                 "OPERATION_ARTIFACT_NOT_DECLARED: the artifact was not emitted "
                 "by this completed operation. Do not remove a run prefix or guess a replacement. "
                 "Use an exact artifact_id returned by inspect_completed_operations. "
-                "Declared ids (bounded): " + json.dumps(declared_artifacts[:16], ensure_ascii=False)[:2400]
+                "Declared ids: " + json.dumps(shown_ids, ensure_ascii=False)[:2400]
+                + (f" and {more_ids} more" if more_ids else "")
             )
         source_run_id, registered_id, artifact = _resolve_operation_artifact(self.project_root, record, artifact_id)
         if artifact is None:
@@ -348,9 +354,13 @@ class WorkflowResultsMixin:
                     f"of run {source_run_id}. Read its rows with show_dataset_rows(run_id={json.dumps(source_run_id)}, "
                     f"node_id={json.dumps(table_node)}), up to {SHOW_ROWS_MAX_LIMIT} rows a call with offset for more.")
             if suffix not in {None, ".json"}:
-                others = [item for item in self._json_declared_ids(record, declared_artifacts) if item != artifact_id]
-                instead = (json.dumps(others[:8], ensure_ascii=False) if others else
-                           "this operation declared no JSON result; read the step results with inspect_result_summary")
+                json_ids = self._json_declared_ids(record, declared_artifacts)
+                others, more_others = head((item for item in json_ids.value if item != artifact_id), 8)
+                unchecked = f"; {json_ids.omitted} more declared ids were not checked" if json_ids.omitted else ""
+                instead = (json.dumps(others, ensure_ascii=False) + (f" and {more_others} more" if more_others else "")
+                           + unchecked if others else
+                           "this operation declared no JSON result; read the step results with inspect_result_summary"
+                           + unchecked)
                 raise ToolVisibleError(
                     f"OPERATION_ARTIFACT_UNAVAILABLE: this artifact is a {suffix} file (such as the workflow's "
                     "report), not a JSON result. Its numbers come from the operation's analysis steps: read "
@@ -363,32 +373,36 @@ class WorkflowResultsMixin:
         artifact_type, artifact_sha256, payload = artifact
         selection = None
         if request.select and isinstance(payload.get("result"), dict):
-            field, wanted = str(request.select["field"]), list(request.select["values"])[:MAX_VALUES]
+            field = str(request.select["field"])
+            wanted, values_omitted = head(request.select["values"], MAX_VALUES)
             chosen, kept, of = select_items(payload["result"], field, wanted)
             if not of:
-                fields = item_fields(payload["result"])
+                fields, more_fields = head(item_fields(payload["result"]), FIELDS_NAMED)
                 if fields:
                     raise ToolVisibleError(
                         f"SELECT_FIELD_NOT_IN_RESULT: no list in this result has items with the field {field!r}. "
                         "Fields that name its items: " + json.dumps(fields, ensure_ascii=False)
+                        + (f" and {more_fields} more" if more_fields else "")
                         + ". Read the result without select, or select one of those fields.")
                 raise ToolVisibleError(
                     f"SELECT_FIELD_NOT_IN_RESULT: this result has no list of items, so no item carries {field!r} "
                     "and select has nothing to keep. Read the result without select.")
             payload = {**payload, "result": chosen}
-            selection = {"field": field, "values": wanted, "matched": kept, "of": of}
+            selection = {"field": field, "values": wanted, "matched": kept, "of": of,
+                         **({"values_omitted": values_omitted} if values_omitted else {})}
         public_result, omitted_sections = _public_operation_artifact_result(
             artifact_type,
             payload,
         )
         if selection is None and public_result is not None and omitted(public_result):
-            fields = item_fields(payload.get("result"))
+            fields, more_fields = head(item_fields(payload.get("result")), FIELDS_NAMED)
             if fields:
                 omitted_sections = [*omitted_sections, "items_omitted_for_room"]
                 selection = {"how_to_read_omitted_items": (
                     "Some list items were omitted for room. Read the ones you need by calling this tool again with "
                     f"the same ids and select {json.dumps({'field': fields[0], 'values': ['<value>']}, ensure_ascii=False)}"
-                    f"; fields that name the items: {json.dumps(fields, ensure_ascii=False)}.")}
+                    f"; fields that name the items: {json.dumps(fields, ensure_ascii=False)}"
+                    + (f" and {more_fields} more" if more_fields else "") + ".")}
         return {
             **({"selection": selection} if selection else {}),
             **canonical,
@@ -433,7 +447,7 @@ class WorkflowResultsMixin:
         steps = {item.get("step_id"): item for item in (record.changes or {}).get("steps") or () if isinstance(item, dict)}
         results: list[dict[str, Any]] = []
         for step_id, step_state in state.items():
-            model_branches = _operation_model_branches(step_state)
+            model_branches, branches_omitted = _operation_model_branch_view(step_state)
             entry: dict[str, Any] = {
                 "step_id": step_id,
                 "operation_id": (steps.get(step_id) or {}).get("operation_id"),
@@ -445,6 +459,7 @@ class WorkflowResultsMixin:
                     "operation_record_id": record.record_id,
                 },
                 **({"model_branches": model_branches} if model_branches else {}),
+                **({"model_branches_omitted": branches_omitted} if branches_omitted else {}),
                 "artifacts": [],
             }
             without_view: list[str] = []
@@ -496,7 +511,8 @@ class WorkflowResultsMixin:
         """
 
         models: list[dict[str, Any]] = []
-        for branch in model_branches[:ESTIMATED_BRANCHES]:
+        estimated, _named_in_runs_not_shown = head(model_branches, ESTIMATED_BRANCHES)
+        for branch in estimated:
             run_id = branch["run_id"]
             try:
                 run_root = self._project_run_root(run_id)
@@ -599,7 +615,9 @@ class WorkflowResultsMixin:
                         "plan_fingerprint": receipt["plan_fingerprint"],
                         "status": "completed",
                         "branch_runs": branch_runs[:8],
+                        **({"branch_runs_omitted": len(branch_runs) - 8} if len(branch_runs) > 8 else {}),
                         "post_estimation_evidence": evidence[:16],
+                        **({"post_estimation_evidence_omitted": len(evidence) - 16} if len(evidence) > 16 else {}),
                         "unavailable_post_estimation_artifact_count": unavailable,
                     }
                 )

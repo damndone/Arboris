@@ -9,6 +9,7 @@ from typing import Any
 
 # Definitions, proposal schemas/validators and records live in operation_*;
 # the names callers import from this module are re-exported here.
+from .bounds import listed
 from .operation_definitions import (
     OperationRecordTransitionError,
     UnknownOperationError,
@@ -876,7 +877,7 @@ class OperationRegistry:
             versions = sorted(version for name, version in self._definitions if name == operation_id)
             raise UnknownOperationError(
                 f"operation is not registered: {operation_id}@{operation_version}; "
-                f"registered versions: {', '.join(versions[:8]) or 'none'}. "
+                f"registered versions: {listed(versions, 8) or 'none'}. "
                 "Use a registered version; do not change the operation to repair a version typo."
             ) from exc
 

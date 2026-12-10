@@ -5,6 +5,7 @@ import json
 import re
 from pathlib import Path
 from typing import Any
+from .bounds import head
 from .chains import ChainHeadConflict
 from .context_tools import InspectNodeContextRequest
 from .playbook_chains import bind_two_period_workflow, expand_workflow_playbook
@@ -734,8 +735,13 @@ class OrchestrationTools:
                     # of criteria needing approval again (paid fix2 round, panel, Auto).
                     question = (str(arguments["question"]).strip()[:1000] if "question" in arguments
                                 else previous.question if previous is not None else "")
-                    criteria = ([str(c)[:300] for c in arguments.get("criteria") or ()][:12] if "criteria" in arguments
-                                else list(previous.criteria) if previous is not None else [])
+                    if "criteria" in arguments:
+                        criteria, criteria_dropped = head((str(c)[:300] for c in arguments.get("criteria") or ()), 12)
+                        if criteria_dropped:
+                            from .tools import tool_note
+                            tool_note(f"A plan keeps at most 12 criteria; the last {criteria_dropped} were not kept.")
+                    else:
+                        criteria = list(previous.criteria) if previous is not None else []
                     basis = previous
                     if (previous is not None and previous.completion is not None and completion is not None
                             and previous.completion.get('scope') == 'question'
@@ -793,7 +799,9 @@ class OrchestrationTools:
                         if denied_steps or has_bound_steps:
                             other_blockers = [{"step_id": step_id, "message": check["message"]}
                                               for step_id, check in checks if check["code"] != PROJECT_OPERATION_DENIED]
-                            preflight = {"status": report["status"], "blockers": denied_steps + other_blockers[:5]}
+                            shown_blockers, blockers_omitted = head(other_blockers, 5)
+                            preflight = {"status": report["status"], "blockers": denied_steps + shown_blockers,
+                                         **({"blockers_omitted": blockers_omitted} if blockers_omitted else {})}
                     if (previous is not None and previous.approved_version is not None
                             and plan.question != previous.question):
                         from ..analysis_ledger import record_plan_event_once

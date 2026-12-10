@@ -9,6 +9,7 @@ import re
 from typing import NamedTuple
 
 from ..egress import REQUEST_RESULT_REF, REQUEST_TOOL_OUT_OF_SCOPE
+from .bounds import head
 from .fit_attention import read_fit_checks, split_attention
 from .request_details import DETAIL_TOOL, STATE_NAME, LocalOperationReference, registered_fit_artifact
 
@@ -715,8 +716,9 @@ def summarize_guarded(message, reference, *, tool_id=None, workflow_steps=None):
                 preview["models"] = models
         if proposal is not None:
             preview["proposal_fields"] = fields
-        summary.update(ok=True, error=None, output=preview,
-                       available_fields=[key for key in output if key not in preview][:36])
+        available, available_omitted = head((key for key in output if key not in preview), 36)
+        summary.update(ok=True, error=None, output=preview, available_fields=available,
+                       **({"available_fields_omitted": available_omitted} if available_omitted else {}))
         if payload.get("already_answered_this_turn") is True:
             summary.update(_selected(payload, ("already_answered_this_turn", "guidance")))
     else:
