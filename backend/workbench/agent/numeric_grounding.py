@@ -121,18 +121,32 @@ class Finding:
     text: str
     closest: tuple[str, ...] = ()
     kind: Literal["number", "group_comparison"] = "number"
+    unsourced: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        return {"text": self.text, "closest": list(self.closest), "kind": self.kind}
+        record = {"text": self.text, "closest": list(self.closest), "kind": self.kind}
+        if self.unsourced:
+            record["unsourced_operands"] = list(self.unsourced)
+        return record
 
 
 class Evidence:
     """The numbers a reply may use, sorted for window lookups."""
 
-    def __init__(self, values: Iterable[Decimal]) -> None:
+    def __init__(self, values: Iterable[Decimal], unsourced: Sequence[tuple[Decimal, tuple[str, ...]]] = ()) -> None:
         unique = sorted({value for value in values if value.is_finite()})
         self._values = unique
         self._floats = [float(value) for value in unique]
+        self.unsourced_calculations = tuple(unsourced)
+
+    def unsourced_operands(self, value: Decimal) -> tuple[str, ...]:
+        """Operands no result holds, of the calculations ``value`` reads as."""
+        quantum = Decimal(1).scaleb(value.as_tuple().exponent)
+        named: list[str] = []
+        for calculated, operands in self.unsourced_calculations:
+            if _rounds_to(calculated, quantum, value) or _rounds_to(calculated * 100, quantum, value):
+                named.extend(operand for operand in operands if operand not in named)
+        return tuple(named)
 
     def __len__(self) -> int:
         return len(self._values)
@@ -228,6 +242,7 @@ def evidence_from_messages(messages: Sequence[Mapping[str, Any]]) -> Evidence:
             continue
         values.extend(value for match in _REPLY_NUMBER.finditer(text) if (value := _reply_value(match)) is not None)
     evidence = Evidence(values)
+    unsourced: list[tuple[Decimal, tuple[str, ...]]] = []
     for record in calculations:
         written = record.get("operands") or ()
         expression = record.get("expression")
@@ -238,12 +253,18 @@ def evidence_from_messages(messages: Sequence[Mapping[str, Any]]) -> Evidence:
             except (CalculationError, OverflowError):
                 continue
         operands = [_decimal(str(operand)) for operand in written]
+        value = _decimal(str(record.get("value")))
         if all(operand is not None and (operand == operand.to_integral_value() or evidence.supports(operand)) for operand in operands):
-            value = _decimal(str(record.get("value")))
             if value is not None:
                 values.append(value)
                 evidence = Evidence(values)
-    return evidence
+        elif value is not None:
+            missing = tuple(str(text) for text, operand in zip(written, operands)
+                            if operand is not None and operand != operand.to_integral_value()
+                            and not evidence.supports(operand))
+            if missing:
+                unsourced.append((value, missing))
+    return Evidence(values, unsourced)
 
 
 def _calculation_records(text: str) -> list[Mapping[str, Any]]:
@@ -410,7 +431,8 @@ def check(reply: str, messages: Sequence[Mapping[str, Any]]) -> tuple[Finding, .
                 or _MAGNITUDE_BEFORE.search(reply[max(0, match.start() - 40):match.start()])):
             continue
         seen.add(text)
-        findings.append(Finding(text, evidence.closest(-value if opposite else value)))
+        findings.append(Finding(text, evidence.closest(-value if opposite else value),
+                                unsourced=evidence.unsourced_operands(value)))
     return tuple(findings) + iv_findings + contrast_findings + group_comparison_findings(reply, messages)
 
 
@@ -502,14 +524,24 @@ def _negative(finding: Finding) -> bool:
 
 
 def _finding_line(finding: Finding, language: str) -> str:
+    typed = ", ".join(finding.unsourced)
+    if language == "zh":
+        source = (f"；它来自一次 calculate，但其中的 {typed} 不在任何结果里：从结果里取这个数，"
+                  "临界值用 calculate 的 t_critical / z_critical 算，然后重算") if typed else ""
+    else:
+        source = (f"; it comes from a calculate whose operand {typed} is in no result: take that number from a "
+                  "result, or compute a critical value with calculate's t_critical / z_critical, then calculate again"
+                  ) if typed else ""
     if not finding.closest:
-        return finding.text
+        if not source:
+            return finding.text
+        return f"{finding.text}（{source[1:]}）" if language == "zh" else f"{finding.text} ({source[2:]})"
     closest = ", ".join(finding.closest)
     if language == "zh":
         sign = "；这个结果是负数，要带负号写" if _negative(finding) else ""
-        return f"{finding.text}（最接近的结果值：{closest}{sign}）"
+        return f"{finding.text}（最接近的结果值：{closest}{sign}{source}）"
     sign = "; the result is negative, so write it with its minus sign" if _negative(finding) else ""
-    return f"{finding.text} (closest result values: {closest}{sign})"
+    return f"{finding.text} (closest result values: {closest}{sign}{source})"
 
 
 def _group_comparison_correction(finding: Finding) -> str:
@@ -616,6 +648,18 @@ _FUNCTIONS = {
     "sqrt": math.sqrt,
     "abs": abs,
 }
+_CONFIDENCE_LEVELS = frozenset(Decimal(level) for level in ("0.8", "0.9", "0.95", "0.98", "0.99", "0.995", "0.999"))
+_CRITICAL_ARITY = {"t_critical": 2, "z_critical": 1}
+
+
+def _critical_value(name: str, confidence: float, df: float | None) -> float:
+    """Two-sided critical value: the (1 + confidence) / 2 quantile of t(df) or the standard normal."""
+    from scipy import stats
+
+    upper = (1.0 + confidence) / 2.0
+    return float(stats.norm.ppf(upper) if name == "z_critical" else stats.t.ppf(upper, df))
+
+
 _BINARY = {
     ast.Add: lambda left, right: left + right,
     ast.Sub: lambda left, right: left - right,
@@ -633,9 +677,11 @@ class CalculationError(ValueError):
 def evaluate(expression: str) -> tuple[float, tuple[str, ...]]:
     """Evaluate arithmetic on literal numbers; return the value and operands.
 
-    Only numbers, + - * / **, parentheses and exp/log/ln/log10/sqrt/abs are
-    accepted. The operands are returned as written so the numeric check can
-    confirm each one came from a result.
+    Only numbers, + - * / **, parentheses, exp/log/ln/log10/sqrt/abs and the
+    two-sided critical values t_critical(confidence, df) / z_critical(confidence)
+    are accepted. The operands are returned as written so the numeric check can
+    confirm each one came from a result; a conventional confidence level is a
+    choice the tool validates, not a result value, so it is not an operand.
     """
 
     if len(expression) > MAX_EXPRESSION_CHARS:
@@ -670,6 +716,23 @@ def evaluate(expression: str) -> tuple[float, tuple[str, ...]]:
         if (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
+            and node.func.id in _CRITICAL_ARITY
+            and len(node.args) == _CRITICAL_ARITY[node.func.id]
+            and not node.keywords
+        ):
+            level = node.args[0]
+            written = ast.get_source_segment(source, level) if isinstance(level, ast.Constant) else None
+            if written is None or _decimal(written) not in _CONFIDENCE_LEVELS:
+                raise CalculationError(
+                    f"{node.func.id} takes a two-sided confidence level written as one of "
+                    + ", ".join(sorted(str(level) for level in _CONFIDENCE_LEVELS)))
+            df = walk(node.args[1]) if len(node.args) == 2 else None
+            if df is not None and (df != int(df) or df < 1):
+                raise CalculationError(f"{node.func.id} needs whole degrees of freedom of at least 1")
+            return _critical_value(node.func.id, float(written), df)
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
             and node.func.id in _FUNCTIONS
             and len(node.args) == 1
             and not node.keywords
@@ -679,7 +742,8 @@ def evaluate(expression: str) -> tuple[float, tuple[str, ...]]:
             except (ValueError, OverflowError) as exc:
                 raise CalculationError(f"{node.func.id} is undefined here") from exc
         raise CalculationError(
-            "only numbers, + - * / ^, parentheses and exp, log, ln, log10, sqrt, abs are allowed"
+            "only numbers, + - * / ^, parentheses, exp, log, ln, log10, sqrt, abs, "
+            "t_critical(confidence, df) and z_critical(confidence) are allowed"
         )
 
     source = expression.replace("^", "**")

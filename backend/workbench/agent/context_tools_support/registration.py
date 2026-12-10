@@ -730,7 +730,9 @@ class RegistrationMixin:
                 "Do arithmetic on numbers from results: differences, ratios, sums, "
                 "percentages, odds ratios (exp), logs, square roots. Write each "
                 "expression with the full values copied from the results, e.g. "
-                "'5.1234 - 4.0221' or 'exp(0.4312)'. Never compute or round a number "
+                "'5.1234 - 4.0221' or 'exp(0.4312)'. For a confidence interval use the "
+                "two-sided critical value t_critical(0.95, df) or z_critical(0.95), never a "
+                "typed constant. Never compute or round a number "
                 "yourself: every number in your answer is checked against the results "
                 "and this tool's values before the user sees it."
             ),
