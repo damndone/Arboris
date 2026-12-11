@@ -1,7 +1,10 @@
 import { apiUrl, drawRunFigures, readResponse } from "../api";
 import type { RequestOf, Schema } from "../apiTypes";
+import type { JsonSchema } from "./schemaModel";
 export type Operation = Schema<"OperationCatalogEntry">;
 export type Target = NonNullable<Schema<"ManualOperationRequest">["target"]>;
+export type ResearchDesign = Schema<"ResearchDesign"> & { schema: JsonSchema };
+export type ResearchSummary = Schema<"ResearchSummary">;
 export type Outcome = Schema<"ManualOperationResponse">;
 export type Draft = Schema<"ManualReportDraft">;
 export type Report = Schema<"ManualReportRecord">;
@@ -15,6 +18,11 @@ async function request<T>(root: string, path: string, body?: unknown, query?: Re
 }
 export const catalog = (root: string, target?: Target) => request<Schema<"OperationCatalog">>(root, "/operations", undefined, target ? { target: JSON.stringify(target) } : undefined);
 export const execute = (root: string, body: RequestOf<"/operations/run", "post">) => request<Outcome>(root, "/operations/run", body);
+export const researchIntents = (root: string) => request<Schema<"ResearchCatalog">>(root, "/research/intents");
+export const previewResearch = (root: string, body: RequestOf<"/research/preview", "post">) =>
+    request<Outcome>(root, "/research/preview", body);
+export const loadResearchPreview = (root: string, request_id: string) =>
+    request<Outcome>(root, "/research/preview", undefined, { request_id });
 const reportPath = (run: string) => `/runs/${encodeURIComponent(run)}/manual-reports`;
 export const reportDraft = async (root: string, run: string) => {
     await drawRunFigures(root, run);

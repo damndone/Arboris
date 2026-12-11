@@ -1,5 +1,6 @@
 /** Form semantics shared by every declared operation; numerical validation stays server-owned. */
 export type JsonSchema = {
+  "x-column"?: boolean; "x-model"?: boolean;
   type?: string | string[]; title?: string; description?: string; enum?: unknown[];
   default?: unknown; const?: unknown; properties?: Record<string, JsonSchema>;
   required?: string[]; items?: JsonSchema; additionalProperties?: boolean | JsonSchema;
