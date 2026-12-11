@@ -119,7 +119,8 @@ def _messages(repository: JsonlSessionRepository, session_id: str) -> list[dict[
             if isinstance(entry.payload.get(check), dict):
                 message[check] = entry.payload[check]
         if entry.payload.get("stop_reason") == "revised":
-            message["withdrawn_by"] = next((name for name in ("method_check", "convention_check", "convention_field_check", "period_check", "option_check")
+            from ..agent.core_parts.finish import ANSWER_CHECKS
+            message["withdrawn_by"] = next((name for name in ANSWER_CHECKS
                                             if isinstance(entry.payload.get(name), dict)), "number_check")
         if role == "assistant":
             from ..agent.completion import claims_completion, verification_view

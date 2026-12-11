@@ -24,9 +24,15 @@ with an adaptive lasso instead; this module uses the t-test so its edges carry p
 Because every named variable is in the graph, a dependence between two variables that
 runs through another named variable gives no direct edge between them.
 
-Uncertainty is the bootstrap share of resamples in which each outcome for a pair recurs
-(a -> b, b -> a, no direct edge); an outcome is reported as determined only when its
-share reaches the confidence level. Above MAX_RESAMPLE_ROWS rows each resample draws that
+A variable causes another when a directed path of kept edges runs from it to the other: its
+total effect, the entry of (I - B)^-1 for the kept coefficients B, is then nonzero (Wright's
+path rule). Two variables with no such path either way have no causal relationship in the
+graph, though they may share a cause. The acyclic graph cannot show a two-way relation.
+
+Uncertainty is the bootstrap share of resamples in which each outcome for a pair recurs, for
+the causal relation (a causes b, b causes a, neither) and for the direct edge (a -> b,
+b -> a, no direct edge); an outcome is reported as determined only when its share reaches
+the confidence level. The most supported relation is the one with the largest share. Above MAX_RESAMPLE_ROWS rows each resample draws that
 many rows, and the result says so: the shares then describe samples of that size.
 
 The computation is vectorized NumPy: the order search costs O(p^3 n) for p variables and
@@ -167,6 +173,34 @@ def _graph(data: np.ndarray, alpha: float) -> tuple[list[int], np.ndarray, np.nd
     return order, np.where(p_value < alpha, coefficient, 0.0), p_value
 
 
+def _reach(kept: np.ndarray) -> np.ndarray:
+    """reach[effect, cause]: a directed path of kept edges runs from cause to effect."""
+    reach = kept != 0
+    for middle in range(len(reach)):
+        reach = reach | (reach[:, [middle]] & reach[[middle], :])
+    return reach
+
+
+def _total_effects(kept: np.ndarray) -> np.ndarray:
+    """Total effect of each cause (column) on each effect (row) through every directed path."""
+    return np.linalg.inv(np.eye(len(kept)) - kept) - np.eye(len(kept))
+
+
+def _relation(shares: dict[str, float], estimate: str) -> str:
+    return max(shares, key=lambda outcome: (shares[outcome], outcome == estimate))
+
+
+def _relation_sentence(shares: dict[str, float], estimate: str, level: float, among: str) -> str:
+    supported = _relation(shares, estimate)
+    listed = ", ".join(f"{outcome} {share:.0%}" for outcome, share in shares.items())
+    sentence = (f"causal relation{among}: {supported} in {shares[supported]:.0%} of resamples ({listed}); "
+                + ("determined" if shares[supported] >= level else "the most supported, but not determined")
+                + f" at the {level:.0%} level")
+    if supported != estimate:
+        sentence += f"; the full-sample estimate is {estimate}"
+    return sentence
+
+
 def check_columns(frame: pd.DataFrame, columns: list[str]) -> None:
     if not 2 <= len(columns) <= MAX_COLUMNS:
         raise StatisticalTestContractError(
@@ -237,6 +271,7 @@ def causal_directions(frame: pd.DataFrame, columns: list[str], options: dict[str
     size = min(count, MAX_RESAMPLE_ROWS)
     rng = np.random.default_rng(seed)
     recurring = np.zeros((len(columns), len(columns)))
+    connected = np.zeros((len(columns), len(columns)))
     completed = 0
     with np.errstate(divide="ignore", invalid="ignore"):
         for _ in range(replications):
@@ -250,12 +285,16 @@ def causal_directions(frame: pd.DataFrame, columns: list[str], options: dict[str
             if not np.all(np.isfinite(resampled)):
                 continue
             recurring += resampled != 0
+            connected += _reach(resampled)
             completed += 1
     if completed < 0.9 * replications:
         raise StatisticalTestContractError(
             f"causal_direction cannot bootstrap the graph: {replications - completed} of {replications} resamples "
             "left a column constant or collinear; a column has too few distinct values")
     share = recurring / completed
+    path_share = connected / completed
+    reach = _reach(kept)
+    total = _total_effects(kept)
     names = [columns[index] for index in order]
     negentropy = _negentropies(_standardized(data))
     position = {index: rank for rank, index in enumerate(order)}
@@ -271,6 +310,12 @@ def causal_directions(frame: pd.DataFrame, columns: list[str], options: dict[str
         determined = shares[reported] >= level
         others = [column for column in columns if column not in (first, second)]
         given = f" given {', '.join(others)}" if others else ""
+        among = f" in the graph with {', '.join(others)}" if others else ""
+        causes, caused = f"{first} causes {second}", f"{second} causes {first}"
+        relation_shares = {causes: float(path_share[b, a]), caused: float(path_share[a, b]),
+                           "neither causes the other": float((completed - connected[b, a] - connected[a, b]) / completed)}
+        relation_estimate = causes if reach[b, a] else caused if reach[a, b] else "neither causes the other"
+        supported = _relation(relation_shares, relation_estimate)
         if edge and determined:
             conclusion = f"{edge} is a direct effect{given}, in {shares[reported]:.0%} of resamples"
         elif edge:
@@ -284,6 +329,8 @@ def causal_directions(frame: pd.DataFrame, columns: list[str], options: dict[str
         else:
             conclusion = (f"no direct effect estimated between {first} and {second}{given}, but only "
                           f"{shares[reported]:.0%} of resamples agree: not determined at the {level:.0%} level")
+        conclusion = (_relation_sentence(relation_shares, relation_estimate, level, among)
+                      + "; direct effect: " + conclusion)
         dependence = stats.pearsonr(data[:, a], data[:, b])
         results.append({
             "test_type": "causal_direction",
@@ -298,6 +345,17 @@ def causal_directions(frame: pd.DataFrame, columns: list[str], options: dict[str
                 "direct_edge": edge,
                 "conclusion": conclusion,
                 "direction_determined": determined,
+                "causal_relation": {
+                    "most_supported": supported,
+                    "determined": relation_shares[supported] >= level,
+                    "estimate": relation_estimate,
+                    "bootstrap_share": {key: finite_or_none(value) for key, value in relation_shares.items()},
+                    "total_effect": finite_or_none(total[effect, cause]),
+                    "definition": "one variable causes the other when a directed path of kept edges runs from it to "
+                                  "the other (a nonzero total effect, direct or through other analysis columns); "
+                                  "neither means no such path either way, though the two may share a cause; this "
+                                  "acyclic graph cannot show a two-way relation",
+                },
                 "coefficient": finite_or_none(kept[effect, cause] if edge else coefficient[effect, cause]),
                 "candidate": f"{columns[cause]} -> {columns[effect]} (earlier in the causal order)",
                 "p_value_holm": finite_or_none(p_value[effect, cause]),

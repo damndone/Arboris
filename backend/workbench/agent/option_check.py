@@ -53,6 +53,12 @@ def stated(option: str, reply: str) -> bool:
     return bool(wanted) and len(wanted & _stems(reply)) >= COVERAGE * len(wanted)
 
 
+def chosen_letter(reply: str) -> str | None:
+    """The letter of the reply's last final-answer statement, upper case, else None."""
+    chosen = _FINAL.findall(reply or "")
+    return chosen[-1].upper() if chosen else None
+
+
 def finding(question: str, reply: str) -> dict[str, Any] | None:
     """The chosen option when its own words are absent from the reply, else None."""
     choices = options(question)

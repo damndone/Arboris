@@ -305,7 +305,7 @@ class AgentMessage(TypedDict):
     attachments: NotRequired[list[AgentAttachment]]
     numeric_check: NotRequired[NumericCheckUnverified | NumericCheckFailed]
     withdrawn_by: NotRequired[Literal["number_check", "method_check", "convention_check", "convention_field_check",
-                                        "period_check", "option_check"]]
+                                        "period_check", "causal_choice_check", "option_check"]]
     verification: NotRequired[AgentVerification]
     navigation: list[NavigationRefView]
     compaction: NotRequired[AgentCompactionView]

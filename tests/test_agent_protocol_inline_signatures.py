@@ -102,8 +102,8 @@ def test_lazy_contract_discovery_keeps_all_other_policy_text_byte_identical():
     lines = [line for line in CHAIN_AGENT_PROTOCOL.splitlines() if line != "{step_vocabulary}"
              and not line.startswith("- Compose that workflow yourself")
              and not line.startswith("- For operation.multi_step,")]
-    assert hashlib.sha256("\n".join(lines).encode()).hexdigest() == "29d0139a6a1506311b8fd65dbfb352fa975da21dc820c298d89a323c28b38edf"
-    assert hashlib.sha256(MAIN_AGENT_PROTOCOL.encode()).hexdigest() == "c3fb6c511e7391e3fdcb59b6514d79b714af0c6ee8c7e635b43dfdf07e108959"
+    assert hashlib.sha256("\n".join(lines).encode()).hexdigest() == "84184b671885613d53f1c1f620689427eeed8c4c6401f8841934d309205c7fcb"
+    assert hashlib.sha256(MAIN_AGENT_PROTOCOL.encode()).hexdigest() == "064de7fd6ceeaaff1f3a2cbe5953f9f93cd463f829663810b1a18026e4050d5e"
     assert "Each step is {step_id, operation_id, spec, depends_on}. Field names are exact and unknown fields are rejected." in CHAIN_AGENT_PROTOCOL
 
 

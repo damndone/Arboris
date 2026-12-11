@@ -137,7 +137,7 @@ TEST_FAMILIES: dict[str, TestFamilyContract] = {
     ),
     "causal_direction": TestFamilyContract(
         "causal_direction.json",
-        "DirectLiNGAM: direct causal edges, if any.",
+        "DirectLiNGAM: causal relation and direct edge of each pair.",
         CAUSAL_DIRECTION_PARAMETERS,
         automatic=False,
         preflight=check_frame,
