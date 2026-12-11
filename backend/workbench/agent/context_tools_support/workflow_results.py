@@ -500,7 +500,7 @@ class WorkflowResultsMixin:
         if research and results:
             from ...research_intents import summary
 
-            results[-1]["research"] = summary(self.project_root, research, record)
+            results[-1]["research"] = summary(self.project_root, research, record, for_agent=True)
         return results
 
     def produced_model_estimates(self, run_id: str) -> dict[str, Any]:

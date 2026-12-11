@@ -128,12 +128,16 @@ def compile_intent(intent, target, frame):
     return steps, {"intent": resolved, "assumptions": limits}, {col: str(frame[col].dtype) for col in columns}
 
 
-def summary(root, research, record):
+def summary(root, research, record, *, for_agent=False):
     result = deepcopy(research)
     project = _DESIGNS[result["intent"]["design"]].results
     if project and record and record.status == "completed":
         try:
-            result["results"] = project(root, record, result["intent"])
+            rows, minimum, fitted = project(root, record, result["intent"])
+            result["results"] = rows
+            if for_agent:
+                result.update(columns=list(record.preconditions["design_column_types"]),
+                              minimum_cell_size=minimum, includes_model=fitted)
         except (KeyError, IndexError, TypeError, ValueError, OSError, ArithmeticError):
             result["assumptions"].append("Research results unavailable. Check the registered source and step artifacts.")
     return result

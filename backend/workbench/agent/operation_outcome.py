@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any, Mapping
+from ..egress import RESEARCH_RESULTS_LINE
 from .bounds import listed
 
 OUTCOME_NAME = "workbench_operation_result"
@@ -225,8 +226,10 @@ def outcome_text(facts: Mapping[str, Any]) -> str:
         research = next((step["research"] for step in results if (step.get("research") or {}).get("results")), None)
         compact = json.dumps(research, ensure_ascii=False, separators=(",", ":")) if research else ""
         if compact and len(compact) <= RESULTS_CHARS:
-            lines.append("Verified research results with run:artifact references. Use the stated limits. " + compact)
+            lines.append(RESEARCH_RESULTS_LINE + compact)
         else:
+            if any("research" in step for step in results):
+                results = [{key: value for key, value in step.items() if key != "research"} for step in results]
             if model_runs:
                 lines.append("The workflow produced model branches " + json.dumps(model_runs[:16], ensure_ascii=False)
                              + (f" ({len(model_runs) - 16} further runs omitted; inspect completed operations)" if len(model_runs) > 16 else "")

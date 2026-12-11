@@ -602,6 +602,7 @@ CONTEXT_PACKET_KEY = "context_packet"
 REQUEST_RESULT_REF = "_workbench_request_result_ref"
 REQUEST_TOOL_OUT_OF_SCOPE = "_workbench_tool_out_of_scope"
 _MODEL_ESTIMATES_LINE = "\nmodel_estimates: "
+RESEARCH_RESULTS_LINE = "Verified research results with run:artifact references. Use the stated limits. "
 _WORKFLOW_RESULTS_LINE = ("\nResults (the same public view inspect_operation_artifact serves; answer from these, "
                           "no need to read them again)")
 
@@ -610,6 +611,10 @@ def _fit_section(content):
     """Locate the JSON actually published in a confirmation, including older prose receipts."""
     if not isinstance(content, str):
         return None
+    intro, marker, rest = content.partition("\n" + RESEARCH_RESULTS_LINE)
+    if marker:
+        body, newline, tail = rest.partition("\n")
+        return intro + marker, body, newline + tail, dict
     intro, marker, rest = content.partition(_MODEL_ESTIMATES_LINE)
     if marker:
         body, newline, tail = rest.partition("\n")
@@ -711,6 +716,14 @@ def guard_outgoing_messages(
             fit_section = _fit_section(content)
             if "workbench_state" not in allowed:
                 content_class = "workbench_state"
+            elif fit_section and fit_section[0].endswith(RESEARCH_RESULTS_LINE):
+                receipt = _parse_json(fit_section[1])
+                if not _research_summary(receipt):
+                    outgoing["content"] = _withheld_note("workbench_operation_result", "unclassified", None)
+                    decisions.append(_Decision(index, role, "unclassified", "withheld"))
+                    guarded.append(outgoing)
+                    continue
+                content_class = "aggregate" if receipt.get("includes_model") is False else "model_result"
             elif fit_section is not None:
                 content_class = ("aggregate" if fit_section[3] is list and '"model_estimates":' not in fit_section[1]
                                  else "model_result")
@@ -798,11 +811,29 @@ def _expanded(value: Any) -> Any:
     return value
 
 
+def _research_summary(value):
+    return isinstance(value, Mapping) and {"intent", "assumptions", "results"} <= value.keys()
+
+
 def _withhold_evidence(value: Any, allowed: frozenset[str], withheld: set[str], redactor: _Redactor) -> Any:
     if isinstance(value, list):
         return [_withhold_evidence(item, allowed, withheld, redactor) for item in value]
     if not isinstance(value, Mapping):
         return value
+    if _research_summary(value):
+        required = {"aggregate", "schema", "metadata"}
+        if value.get("includes_model") is not False:
+            required.add("model_result")
+        minimum = value.get("minimum_cell_size")
+        if type(minimum) is not int or minimum < 2:
+            required.add("rows")
+        columns = value.get("columns")
+        bound = isinstance(columns, list) and columns and all(isinstance(col, str) and col for col in columns)
+        private = redactor.protected.intersection(columns) if bound else set()
+        if not bound or private or not required.issubset(allowed):
+            redactor.redacted.update(private)
+            withheld.add("research_summary")
+            return {"egress_withheld": True}
     if _grouped_summary(value):
         required = {"aggregate", "schema", "metadata"}
         if _individual_summary(value):

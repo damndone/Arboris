@@ -352,7 +352,7 @@ def two_period_results(root, record, design):
             add("Unadjusted standard error", math.sqrt(kernel["vcov"][-1][-1]), [fitted["kernel"]])
         else:
             results.append({"label": "Standard error", "value": "No covariance matrix was recorded.", "refs": []})
-    return results
+    return results, min(cell["n"] for cell in cells), fitted is not None
 
 
 def _missing_step(project, record, workflow):
