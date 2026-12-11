@@ -129,10 +129,18 @@ def _idle_note(core, result, refused_before):
     return note
 
 
+REPLAY_LIMIT = 3
+
+
 def _close_proposals(core, result):
-    """At the idle limit the turn stops offering tools and asks for what is verified, as Codex and Claude Code do."""
+    """At the idle limit the turn stops offering tools and asks for what is verified, as Codex and Claude Code do.
+
+    Inspections replayed unchanged REPLAY_LIMIT times in a row close it sooner: explore-refusals-20261211, qrdata 355,
+    alternated two already-answered reads for eight steps before the idle limit stopped it.
+    """
     limit = core._budget.max_idle_steps
-    if core._proposals_closed or core._idle_steps < limit:
+    replays = getattr(core, "_replays_in_a_row", 0)
+    if core._proposals_closed or (core._idle_steps < limit and replays < REPLAY_LIMIT):
         return
     core._proposals_closed = True
     core.events.emit(core.session_id, 'loop_guard',
@@ -191,6 +199,7 @@ def _publish(core, call, result, recovered=None):
         digest = hashlib.sha256(data.encode()).hexdigest()
         repeated = core._answered_tool_calls.get(fingerprint) == digest
         core._answered_tool_calls[fingerprint] = digest
+    core._replays_in_a_row = getattr(core, "_replays_in_a_row", 0) + 1 if repeated else 0
     fresh = _fresh_evidence(core, result)
     core._idle_steps = 0 if (result.ok and not repeated and fresh) else core._idle_steps + 1
     if recovered is not None:

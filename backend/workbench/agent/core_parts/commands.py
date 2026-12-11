@@ -211,6 +211,7 @@ class CommandMixin:
         self._answered_tool_calls = {}
         self._refused_tool_calls = {}
         self._idle_steps = 0
+        self._replays_in_a_row = 0
         self._proposals_closed = False
         self._seen_evidence = set()
         # Facts for the server-written closing message (see turn_messages).
@@ -242,6 +243,7 @@ class CommandMixin:
         self._answered_tool_calls = {}
         self._refused_tool_calls = {}
         self._idle_steps = 0
+        self._replays_in_a_row = 0
         self._proposals_closed = False
         self._seen_evidence = set()
         self._active_turn_started = False

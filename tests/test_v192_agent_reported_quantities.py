@@ -122,3 +122,39 @@ def test_the_upstream_table_refusal_spells_out_how_to_chain_without_naming_steps
     assert ("each add columns to the same rows, chain them: each later one's spec.source names the step before it, "
             "and this step's source names the last.") in detail["message"]
     assert "total" not in detail["message"] and "other" not in detail["message"].replace("another", "")
+
+
+@pytest.mark.parametrize(("calls", "closed"), [(["a", "b", "a", "b", "a", "b", "a"], True), (["a", "b", "a", "c", "a", "d"], False)])
+def test_three_replayed_inspections_in_a_row_close_the_turn(tmp_path, calls, closed):
+    """explore-refusals-20261211, qrdata 355: two already-answered reads alternated for eight steps."""
+    import asyncio
+    import json
+
+    from tests.test_agent_harness_foundation import SequencedToolCallAdapter
+    from workbench.agent.core import AgentCore
+    from workbench.agent.events import AgentEventStream
+    from workbench.agent.session import JsonlSessionRepository
+    from workbench.agent.tools import ToolDefinition, ToolRegistry
+
+    async def scenario():
+        repository = JsonlSessionRepository(tmp_path / "workbench")
+        repository.create_session("session-a", chain_id="chain-a", role="chain")
+        events = AgentEventStream(tmp_path / "workbench")
+        tools = ToolRegistry()
+
+        async def inspect(arguments, _context):
+            return {"node_ref": arguments["node_ref"], "status": "ready"}
+
+        tools.register(ToolDefinition(
+            tool_id="inspect_node_context", version="v1", side_effect="none", handler=inspect,
+            input_schema={"type": "object", "required": ["node_ref"], "properties": {"node_ref": {"type": "string"}}}))
+        adapter = SequencedToolCallAdapter(calls)
+        agent = AgentCore(repository, events, adapter, session_id="session-a", tools=tools.descriptors(), tool_runtime=tools)
+        await agent.prompt("Inspect", budget={"max_steps": len(calls) + 1})
+        reasons = [event.payload.get("reason") for event in events.replay("session-a") if event.event_type == "loop_guard"]
+        assert ("proposals_closed" in reasons) is closed
+        if closed:
+            returned = [json.loads(entry.payload["content"]) for entry in repository.get_branch("session-a")
+                        if entry.entry_type == "message" and entry.payload.get("role") == "tool"]
+            assert returned[-1]["error"] == "proposals_closed"
+    asyncio.run(scenario())
