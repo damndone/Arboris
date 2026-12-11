@@ -191,7 +191,10 @@ def _publish(core, call, result, recovered=None):
     repeated = False
     refused_before = 0
     fingerprint = core._tool_call_fingerprint(call)
-    if not result.ok:
+    unsaved = (result.tool_id == "update_plan" and isinstance(result.output, Mapping)
+               and result.output.get("saved") is False and bool(result.output.get("error")))
+    refused = not result.ok or unsaved
+    if refused:
         refused_before = core._refused_tool_calls.get(fingerprint, 0) + 1
         core._refused_tool_calls[fingerprint] = refused_before
     elif isinstance(core.tool_runtime, ToolRegistry) and core.tool_runtime.is_read_only(result.tool_id):
@@ -200,8 +203,8 @@ def _publish(core, call, result, recovered=None):
         repeated = core._answered_tool_calls.get(fingerprint) == digest
         core._answered_tool_calls[fingerprint] = digest
     core._replays_in_a_row = getattr(core, "_replays_in_a_row", 0) + 1 if repeated else 0
-    fresh = _fresh_evidence(core, result)
-    core._idle_steps = 0 if (result.ok and not repeated and fresh) else core._idle_steps + 1
+    fresh = not refused and _fresh_evidence(core, result)
+    core._idle_steps = 0 if (not repeated and fresh) else core._idle_steps + 1
     if recovered is not None:
         payload = recovered
     else:
@@ -212,7 +215,7 @@ def _publish(core, call, result, recovered=None):
                 'Stop inspecting and either submit a proposal or answer the user.'}
             core.events.emit(core.session_id,'loop_guard',{'tool_id':result.tool_id,'reason':'repeated_inspection_replayed'},
                 command_id=core._active_command_id)
-        if not result.ok:
+        if refused:
             payload = {**payload, **_idle_note(core, result, refused_before)}
         if getattr(result, "error_id", None):
             core.events.emit(core.session_id, 'tool_error',

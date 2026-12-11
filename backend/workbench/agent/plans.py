@@ -169,7 +169,11 @@ def parse_steps(raw: Any, known_operations: set[str], *, previous_steps: tuple[P
         operations = tuple(str(op) for op in item.get("operation_ids") or ())
         unknown = [op for op in operations if op not in known_operations]
         if unknown:
-            raise PlanError(f"step {step_id}: unknown operation ids {unknown}; use workflow step ids from "
+            from .numeric_grounding import CALCULATE_TOOL_ID
+
+            arithmetic = ("For arithmetic on returned values, call calculate directly with calculations "
+                          "after the workflow. Omit it from operation_ids. " if CALCULATE_TOOL_ID in unknown else "")
+            raise PlanError(f"step {step_id}: unknown operation ids {unknown}. {arithmetic}Use workflow step ids from "
                             "inspect_operation_contract (operation.multi_step) or a registered operation. "
                             "Re-read the original user request before revising the plan. Preserve its deliverable, "
                             "outcome scale, units and comparison increment. Choose a supported calculation that "

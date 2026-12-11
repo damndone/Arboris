@@ -10,6 +10,7 @@ level) gets no patch, so the model still decides what it meant.
 
 from __future__ import annotations
 
+import json
 from copy import deepcopy
 from typing import Any
 
@@ -91,17 +92,27 @@ def _repair(error, path, document, named):
         if 'array' in expected and isinstance(value, dict):
             return [{'op': 'replace', 'path': _pointer(path), 'value': [value]}]
         if isinstance(value, str) and ('object' in expected or 'array' in expected):
-            from .tools import _strict_json
-
             if len(value) > MAX_DECODED_TEXT:
                 return None
             try:
-                decoded = _strict_json(value)
-            except (ValueError, OverflowError):
+                decoded = _suggested_container(value)
+            except (ValueError, OverflowError, RecursionError):
                 return None
             if isinstance(decoded, dict) and 'object' in expected or isinstance(decoded, list) and 'array' in expected:
                 return [{'op': 'replace', 'path': _pointer(path), 'value': decoded}]
     return None
+
+
+def _suggested_container(text: str) -> Any:
+    from .tools import _strict_json
+
+    try:
+        return _strict_json(text)
+    except json.JSONDecodeError as error:
+        suffix = text[error.pos:].strip()
+        if error.msg != "Extra data" or suffix not in ("]", "}"):
+            raise
+        return _strict_json(text.rstrip().removesuffix(suffix))
 
 
 def _property_names(schema: Any, found: set[str] | None = None) -> set[str]:

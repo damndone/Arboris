@@ -144,7 +144,7 @@ _UPDATE_PLAN_SCHEMA: dict[str, Any] = {
                     "step_id": {"type": "string"},
                     "title": {"type": "string"},
                     "operation_ids": {"type": "array", "items": {"type": "string"},
-                        "description": "For a composed workflow, list the operation IDs inside changes.steps."},
+                        "description": "List the operation IDs inside changes.steps. Call calculate separately on returned values."},
                     "depends_on": {"type": "array", "items": {"type": "string"}},
                     "expected_outputs": {"type": "array", "items": {"type": "string"}},
                     "status": {"type": "string", "enum": ["pending", "running", "awaiting", "done", "skipped", "failed"]},
@@ -251,17 +251,16 @@ def build_chain_tool_registry(
         model_schema=_model_run_schema(run_schema), max_output_budget=24_000,
         side_effect="proposal", scope_requirements=("chain",), handler=run_operation, normalize=normalize_operation,
         description=(
-            "Run one typed operation under the current permissions, or return its reviewable proposal. "
-            "Required top-level fields: operation_id, target, preconditions, changes, evidence_refs, "
-            "expected_effect, risks. changes must be a JSON object, never a JSON-encoded string. "
-            "Put operation inputs inside changes; keep evidence_refs, expected_effect "
+            "In Ask, submit compatible steps together in one proposal under current permissions. "
+            "For review omit prepare_only. Split when a later choice needs a result or separate approval. "
+            "Full call, top-level: operation_id, target, preconditions, changes, evidence_refs, expected_effect, risks. "
+            "changes must be a JSON object, never a JSON-encoded string. Keep evidence_refs, expected_effect "
             "and risks alongside changes, never inside it. A step's own fields (step_id, operation_id, spec, "
             "depends_on, expected_artifacts) go on that step in changes.steps, never on changes itself. "
             "evidence_refs names inspected source evidence; "
             "use the bound target and preconditions, and never invent references."
-            " For preflight, add prepare_only: true to a workflow. The Workbench binds its exact parameters "
-            "to the matching open plan step. To run the prepared step under normal permissions, send "
-            "only its plan_step_id."
+            " For plan preflight use prepare_only: true. Workbench binds a matching open step. "
+            "Run it under normal permissions with only its plan_step_id."
             " Alternatively submit only request_ref from inspect_analysis_completion's operation_requests; "
             "a reference needs the usual execution permission. For the planned delivery report, use its "
             "request_ref after fitting the needed models so the report includes the verified results. "
