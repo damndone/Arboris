@@ -128,6 +128,55 @@
    ]
   }
  ],
- "progress": {},
+ "progress": {
+  "I1": {
+   "status": "done",
+   "commits": [
+    "2600e632"
+   ],
+   "notes": "One design registry, manual review, compact run_operation schema, verified DID receipts. Includes targeted manual and receipt tests.",
+   "test_changes": [
+    {
+     "path": "tests/test_v192_agent_chain_refit_contrast.py",
+     "reason": "The first unseen confirmed result is full text. Assert its child run, unchanged head and model address against the operation record and the prefetched source. Separate tests check compact rereads."
+    }
+   ]
+  },
+  "I2": {
+   "status": "done",
+   "commits": [
+    "7a8f224a"
+   ],
+   "notes": "Integrated e2bf4b94. Local stdio only. Real child-process preview, UI approval and status checked."
+  },
+  "I3": {
+   "status": "done",
+   "commits": [
+    "865bd78b",
+    "f3d870a0"
+   ],
+   "notes": "Integrated bd2ab81c and 0f318607. The main browser verified full application and standalone panel widths after wrapping evidence."
+  },
+  "I4": {
+   "status": "done",
+   "commits": [
+    "136e1757"
+   ],
+   "notes": "Integrated d91ba29f. Scoped causal negation, ratio evidence and explicit multi-outcome targets."
+  },
+  "I5": {
+   "status": "done",
+   "commits": [
+    "34dc6fd0"
+   ],
+   "notes": "Historical test fixture reconstructed without changing the production verifier. Separate review of rejected verifier expansion in 3a005b6d. See evaluation report for constraints.",
+   "test_changes": [
+    {
+     "path": "tests/test_v192_infsim_receipts.py",
+     "reason": "Reconstruct the seven-file 994d0e48 archive. Require exact sampler identity for verification and reject changed verifier, mixed revisions and resume. No change to the production hash pin."
+    }
+   ]
+  }
+ },
  "baseline": "b3699a1552adc202187f2ca9b56faff7673c8532"
 }
