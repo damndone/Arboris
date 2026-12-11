@@ -243,29 +243,38 @@
    "blocked_reason": "needs the user's approval: turning a withdrawing check into an annotation loosens it"
   },
   "B2": {
-   "status": "open",
+   "status": "blocked",
    "notes": "",
-   "test_changes": []
+   "test_changes": [],
+   "blocked_reason": "perf_host failed after tests: compressor 9.3 GiB > 2, swap 6.9 GiB > 4"
   },
   "B3": {
-   "status": "open",
+   "status": "blocked",
    "notes": "",
-   "test_changes": []
+   "test_changes": [],
+   "blocked_reason": "requires B2 and user confirmation before live milestone panels"
   },
   "B4": {
-   "status": "open",
-   "notes": "",
-   "test_changes": []
+   "status": "done",
+   "notes": "14 panels and the release audited. Same 22/27 in the measurement registry, same 21/25 after cross-checkout exclusions. See the mechanism audit for limitations and recommendations. 214 focused tests passed.",
+   "test_changes": [],
+   "commits": [
+    "d24e91e8"
+   ]
   },
   "B5": {
-   "status": "open",
-   "notes": "",
-   "test_changes": []
+   "status": "done",
+   "notes": "Ask guidance, save errors, arithmetic and schema-validated object retry suggestions. Offline replay aligned 51 effects with 7 refusals preserved. 4476 tests passed, 3 skipped and one documented deselection. No live speed or accuracy claim.",
+   "test_changes": [],
+   "commits": [
+    "0ccf8ae4"
+   ]
   },
   "B6": {
-   "status": "open",
+   "status": "blocked",
    "notes": "",
-   "test_changes": []
+   "test_changes": [],
+   "blocked_reason": "perf_host failed after tests: compressor 9.3 GiB > 2, swap 6.9 GiB > 4"
   },
   "B7": {
    "status": "blocked",

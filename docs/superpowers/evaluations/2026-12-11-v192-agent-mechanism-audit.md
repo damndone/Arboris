@@ -46,3 +46,35 @@ Counts below use tool message content, custom messages and the actual successful
 | update_plan and preparation | 59 unsaved errors in 49 runs. Four unknown-operation messages, one naming calculate. 159 prepare requests in 82 runs. Of 125 replies marked prepared, 120 lacked plan_step_id. | Direct Ask submissions and batched dependent steps deserve priority. Preserve explicit preflight and Auto approval. |
 
 The most frequent problem is a preflight that cannot name an executable plan step. Missing a plan step can be intentional. Do not count all 120 as recoverable calls. Of 295 run requests with text changes, many are already decoded correctly. Retain strict validation. The active tool declaration and the actual proposal response are the two surfaces to test, since edits to unused compact guide text never reached this provider.
+
+## Cross-checkout audit and timing breakdown
+
+The measurement registry alone misses an exploratory run of qrdata.364 in workbench-v1.9.2/local/agent-eval/exploratory-qr55-checks-20261204. Excluding it leaves 22/26 on both trees. Also exclude qrdata.368, previously exercised in standalone v192-a02-qr368-* live attempts, even though those attempts did not deliver a scored answer. This conservative sensitivity check leaves the same 21 correct answers and four errors on both trees. Neither set measures generalization independently.
+
+| Remaining 25, final records | v1.9.1 | 728c0bfe |
+|---|---:|---:|
+| Correct | 21 | 21 |
+| Answered / 429 | 114 / 0 | 112 / 54 |
+| Input / output tokens | 4,097,304 / 42,479 | 4,224,950 / 42,469 |
+| Failed tools / replies | 8/83 | 5/87 |
+| Median task seconds | 35.4 | 190.2 |
+
+On all 55, raw invalid_tool_arguments fell from 15 to 4 and OperationValidationError rose from 8 to 26. Three other tool failures occurred in each run. The handoff's format category uses a different grouping. Count unsuccessful plan saves separately because the tool envelope still returns success.
+
+Sum wall_s over final grades, elapsed_s over provider tape rows by status, and for each 429 subtract its end from the following request start within the same task. All 138 next requests had identical request_sha256. These are accumulated task seconds with overlapping workers, not duration of the panel.
+
+| Seconds | v1.9.1 | 728c0bfe |
+|---|---:|---:|
+| Answered calls | 3,524.46 | 10,090.93 |
+| Calls returning 429 | 0 | 2,179.41 |
+| Interval after 429 until retry | 0 | 3,364.03 |
+| Remaining time including local work and other waits | 51.04 | 127.52 |
+| Total | 3,575.50 | 15,761.90 |
+
+The 45 throttled tasks had median wall time 55.0 vs 252.1 seconds. The same ten tasks without throttling still went from 33.35 to 68.05 seconds with 37 vs 35 answered calls. Rate limits alone cannot explain the difference. These data do not separate model generation from provider queueing or certify Workbench runtime. Frozen external, tasks, dgps, heldout, judge and runner files under scripts/agent_eval were unchanged between 7db14825 and ba0a6e76. No finding in the examined scoring and request paths establishes intent.
+
+## Offline verification of B5 at 0ccf8ae4
+
+Replayed the three affected Ask tapes from 728c0bfe before and after the change. All 51 tool effects aligned on both passes, including the same seven refusals. Fixed tapes cannot choose a correction. The updated replies supplied three validated object patches and one direction to use the arithmetic tool directly. No rejected call was executed automatically. Tests exercise resubmission, ambiguous input, a two-step proposal under one confirmation and a bounded loop on unsuccessful plan saves. A live comparison is outstanding.
+
+Retain the failed first sandbox attempt separately. The baseline used a checkout-local recovery directory. After the storage guard stopped the last candidate task, identical content was cloned and only that task resumed. See local/agent-eval/replay-b5-{baseline,after,after-resume} and local/handoff/2026-12-11-v192-agent-accuracy/{B4,B5}. The narrower B4 tests overlap the B5 suite. The latter passed 4,476 tests with three skips and one documented deselection. No new live requests.
