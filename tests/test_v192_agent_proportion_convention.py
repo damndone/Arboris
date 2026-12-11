@@ -29,7 +29,7 @@ EVIDENCE = [_summary(NJ=(9.925, 21.015), PA=(14.0, 23.145))]
 def test_a_proportion_from_divided_group_means_is_withdrawn():
     reply = "PA: 14.0 / (14.0 + 23.145) = 0.377.\nFINAL ANSWER: -0.05"
     found = proportion_check.finding(ASK, reply, EVIDENCE)
-    assert found["divisions"] == ["14.0 / (14.0 + 23.145)"]
+    assert found["divisions"] == ["14.0 / (14.0 + 23.145)", "0.377 = full mean / (full + part) mean"]
     message = proportion_check.correction_message(found)
     assert "mean over its units of each unit's proportion" in message and "naming the convention" in message
     assert "derived_variable add" in message and "total is zero" in message
@@ -70,3 +70,16 @@ def test_calculations_before_a_correction_belong_to_the_withdrawn_draft():
                 {"role": "user", "name": "proportion_check", "content": "withdrawn"}, _calc("0.32 - 0.27")]
     assert proportion_check.finding(ASK, "Mean of unit proportions.\nFINAL ANSWER: 0.048", messages) is None
     assert proportion_check.finding(ASK, "9.925 / (9.925 + 21.015)\nFINAL ANSWER: 0.3", messages)
+
+
+def test_a_stated_share_equal_to_a_ratio_of_group_summaries_is_withdrawn():
+    """Panel 80dc0464, 381: totals came from n * mean and the reply stated 0.330 for PA in prose, with no division."""
+    reply = "PA: 14.0 full-time of 37.1 employees, proportion 0.377.\nFINAL ANSWER: 0.008"
+    found = proportion_check.finding(ASK, reply, EVIDENCE)
+    assert found["divisions"] == ["0.377 = full mean / (full + part) mean"]
+
+
+@pytest.mark.parametrize("reply", ["The mean of the unit proportions is 0.320.\nFINAL ANSWER: 0.048",
+                                   "The share is 0.38 percent of the sample.\nFINAL ANSWER: 1.377"])
+def test_a_stated_number_that_is_no_ratio_of_summaries_passes(reply):
+    assert proportion_check.finding(ASK, reply.replace("0.38", "0.41"), EVIDENCE) is None
