@@ -159,7 +159,7 @@ def test_resamples_that_cannot_be_fitted_are_refused(monkeypatch):
     (pd.DataFrame({"x": np.arange(40.0), "y": [0, 1] * 20}), ["x", "y"], {}, "binary or constant: y"),
     (pd.DataFrame({"x": np.arange(40.0), "y": 2 * np.arange(40.0) + 1}), ["x", "y"], {}, "exact linear function"),
     (pd.DataFrame({"x": np.arange(40.0), "y": ["a", "b", "c", "d"] * 10}), ["x", "y"], {}, "not numeric: y"),
-    (pd.DataFrame({f"c{index}": np.arange(40.0) * index for index in range(21)}), [f"c{index}" for index in range(21)],
+    (pd.DataFrame({f"c{index}": np.arange(40.0) * (index + 1) for index in range(21)}), [f"c{index}" for index in range(21)],
      {}, "2 to 20"),
     (pd.DataFrame({"x": np.arange(40.0), "y": np.arange(40.0) ** 2}), ["x", "y"], {"focus": ["x", "x"]},
      "focus names two different"),

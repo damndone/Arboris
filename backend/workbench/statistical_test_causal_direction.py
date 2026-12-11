@@ -212,10 +212,11 @@ def _edge_sentence(shares: dict[str, float], supported: str, level: float, condi
 
 
 def check_columns(frame: pd.DataFrame, columns: list[str]) -> None:
-    if not 2 <= len(columns) <= MAX_COLUMNS:
-        raise StatisticalTestContractError(
-            f"causal_direction takes 2 to {MAX_COLUMNS} numeric analysis_columns, every variable of the graph; "
-            f"got {len(columns)}")
+    """Refuse first for what no column choice repairs (a variable that is not continuous), then for the count.
+
+    Panel 80dc0464, qrdata 116 and 171: sixty binary diagnosis columns were refused for their count twice before
+    the binary refusal that settles the question arrived.
+    """
     not_numeric = [column for column in columns if not pd.api.types.is_numeric_dtype(frame[column])
                    or pd.api.types.is_bool_dtype(frame[column])]
     if not_numeric:
@@ -225,9 +226,14 @@ def check_columns(frame: pd.DataFrame, columns: list[str]) -> None:
     if binary:
         raise StatisticalTestContractError(
             "causal_direction needs continuous variables (LiNGAM's linear model with continuous disturbances); "
-            "binary or constant: " + ", ".join(binary) + ". The joint distribution of two binary variables does not "
+            "binary or constant: " + ", ".join(binary[:8]) + (f" and {len(binary) - 8} more" if len(binary) > 8 else "")
+            + ". The joint distribution of two binary variables does not "
             "identify which causes the other: measure their association with test.chi_square, and take the "
             "direction from the mechanism, the time order or an intervention, saying that it rests on that")
+    if not 2 <= len(columns) <= MAX_COLUMNS:
+        raise StatisticalTestContractError(
+            f"causal_direction takes 2 to {MAX_COLUMNS} numeric analysis_columns, every variable of the graph; "
+            f"got {len(columns)}")
 
 
 def left_out_candidates(source: pd.DataFrame, columns: list[str]) -> dict[str, Any]:
