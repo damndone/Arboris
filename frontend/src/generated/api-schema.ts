@@ -3515,7 +3515,7 @@ export interface components {
              * Withdrawn By
              * @enum {string}
              */
-            withdrawn_by?: "number_check" | "method_check" | "convention_check" | "convention_field_check" | "period_check" | "causal_choice_check" | "option_check";
+            withdrawn_by?: "number_check" | "method_check" | "convention_check" | "convention_field_check" | "period_check" | "causal_choice_check" | "proportion_check" | "option_check";
         };
         /** AgentMessageQueued */
         AgentMessageQueued: {

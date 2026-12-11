@@ -148,6 +148,25 @@ def _prefetch(entries, field):
             continue
 
 
+_NUMERIC_STORAGE = re.compile(r"u?int\d*|float\d*|Int\d+|UInt\d+|Float\d+", re.I)
+CODE_VALUES_LIMIT = 10
+
+
+def _profiled_distinct(source, field, dtype, profile):
+    """Distinct values of a numeric field from the registered profile of this very source, else None.
+
+    User decision 2026-12-11: a numeric field with more than CODE_VALUES_LIMIT distinct values is numerical;
+    fewer may be category codes and still need the dictionary or the person.
+    """
+    if profile is None or profile.artifact_type != "profile" or profile.inputs != (source.artifact_id,):
+        return None
+    column = (profile.payload or {}).get("columns", {}).get(field, {})
+    distinct = column.get("unique_count")
+    if column.get("dtype") != dtype or not isinstance(distinct, int) or isinstance(distinct, bool):
+        return None
+    return distinct
+
+
 def _boolean_domain(source, field, profile, run, inspected_at):
     """Attest the two textual levels using only a registered profile and Parquet footer."""
     if (profile is None or profile.artifact_type != "profile" or profile.inputs != (source.artifact_id,)
@@ -246,10 +265,22 @@ def field_delivery(project_root, question_text, entries, products):
             if classification is None and dtype in {"bool", "boolean", "category", "categorical"}:
                 classification, basis = "categorical", "categorical_storage"
             if classification is None and level in (None, "unspecified") and dtype in {"str", "object", "string"}:
+                classification, basis = "categorical", "text_storage"
                 if inspected_at and "aggregate" in allowed:
                     profile = products.load({"run_id": run_id, "artifact_id": "data_profile"})
                     if _boolean_domain(source, field, profile, run, inspected_at):
-                        classification, basis = "categorical", "registered_boolean_domain"
+                        basis = "registered_boolean_domain"
+            if (classification is None and level in (None, "unspecified") and _NUMERIC_STORAGE.fullmatch(str(dtype))
+                    and "aggregate" in allowed):
+                profile = products.load({"run_id": run_id, "artifact_id": "data_profile"})
+                distinct = _profiled_distinct(source, field, dtype, profile)
+                if distinct is not None and distinct > CODE_VALUES_LIMIT:
+                    classification, basis = "numerical", "registered_profile_values"
+                elif distinct is not None:
+                    missing["next_step"] = (
+                        f"{field} is stored as numbers with only {distinct} distinct values, which may be codes for "
+                        "categories. Check the field's data dictionary; if its coding remains ambiguous, ask for "
+                        "the measurement level.")
             if classification:
                 return {"missing": [], "evidence": {"source": source.view(), "field": field,
                         "classification": classification, "basis": basis, "entry_id": entry_id}, "next_step": ""}

@@ -14,6 +14,7 @@ describe("withdrawnReason", () => {
     expect(withdrawnReason(draft({ withdrawn_by: "convention_field_check" }))).toContain("conventions disagree");
     expect(withdrawnReason(draft({ withdrawn_by: "period_check" }))).toContain("only the earlier period");
     expect(withdrawnReason(draft({ withdrawn_by: "causal_choice_check" }))).toContain("most supported direct edge");
+    expect(withdrawnReason(draft({ withdrawn_by: "proportion_check" }))).toContain("each unit's own proportion");
   });
 
   it("keeps the number check wording with the withdrawn numbers", () => {

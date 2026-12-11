@@ -55,6 +55,8 @@ def prepare_completion_recovery(core, payload, entry):
         return True
     if len(previous) >= ATTEMPT_LIMIT:
         return False
+    if result.get('recovery_scope') == 'focused_evidence' and _focused_recovery_sent(core, source):
+        return False
     missing, more_missing = head(result.get('missing', []), 32)
     action = ('Follow the exact next step below; inspect only if a required binding is absent. '
               if result.get('next_step') else
@@ -87,8 +89,21 @@ def prepare_completion_recovery(core, payload, entry):
         'name': 'workbench_completion_recovery', 'content': content,
         'command_id': core._active_command_id, 'candidate_entry_id': entry.entry_id,
         'attempt': len(previous)+1, 'limit': ATTEMPT_LIMIT,
+        'recovery_scope': result.get('recovery_scope'), 'question_sha256': source,
     }, key=core._active_command_id, stage='completion_recovery:' + entry.entry_id)
     return True
+
+
+def _focused_recovery_sent(core, question_sha256):
+    """A question answerable from one field's evidence is sent back for that evidence once, across all its commands.
+
+    User decision 2026-12-11: when the evidence cannot settle the field, a second push spends requests (qrdata 007
+    and 009 reached 24 and 29) without new evidence; the answer is then delivered as unverified.
+    """
+    return any(e.entry_type == 'custom_message' and e.payload.get('message_type') == 'completion_recovery'
+               and e.payload.get('recovery_scope') == 'focused_evidence'
+               and e.payload.get('question_sha256') == question_sha256
+               for e in core.repository.get_branch(core.session_id))
 
 
 def _next_step(result):

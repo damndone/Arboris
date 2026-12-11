@@ -9,12 +9,13 @@ from collections.abc import Mapping
 from typing import Any
 
 from .. import (causal_choice_check, convention_check, convention_field_check, method_check, numeric_grounding,
-                option_check, period_check)
+                option_check, period_check, proportion_check)
 from ..turn_messages import detect_language, matches_language, proposal_summary
 
 
 ANSWER_CHECKS = (method_check.MESSAGE_NAME, convention_check.MESSAGE_NAME, convention_field_check.MESSAGE_NAME,
-                 period_check.MESSAGE_NAME, causal_choice_check.MESSAGE_NAME, option_check.MESSAGE_NAME)
+                 period_check.MESSAGE_NAME, causal_choice_check.MESSAGE_NAME, proportion_check.MESSAGE_NAME,
+                 option_check.MESSAGE_NAME)
 _METHOD_CHECKS = frozenset(ANSWER_CHECKS)
 
 class FinishMixin:

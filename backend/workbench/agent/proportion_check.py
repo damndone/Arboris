@@ -1,0 +1,84 @@
+"""A group's proportion answered as a ratio of the group's summaries instead of the mean of each unit's proportion.
+
+User decision 2026-12-11: when each row is a unit carrying counts and the question asks for a group's
+proportion, the proportion is the mean over the group's units of each unit's own proportion (derive the
+per-row ratio, then its group mean); the pooled share, the group's counts summed before dividing, answers
+only a question that asks for the share among all of them pooled. The reply names its convention. Panels
+4684a355, acdd6305 and e6e8a150: 380 and 381 divided group means or sums of the count columns in five of
+six runs, so the answer weighted large units more and changed from run to run.
+
+When the question asks for a proportion without asking for the pooled share, and a division in the reply
+or in this turn's calculations takes its numerator and its denominator (or every term of a sum in it)
+from means or sums the results reported, the draft is withdrawn once.
+"""
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from .bounds import head
+from .result_payloads import mappings, payloads, tool_call_text
+
+MESSAGE_NAME = "proportion_check"
+MAX_REPAIRS = 1
+
+_ASKS = re.compile(r"\b(?:proportion|share|fraction|percentage)s?\s+of\b|比例|占比|比重|所占", re.I)
+_POOLED = re.compile(r"\bpooled\b|\b(?:all|total)\s+\w+\s+(?:combined|together)\b|\bin\s+total\b|\boverall\s+share\b"
+                     r"|合计|汇总|总体占比", re.I)
+_NUMBER = r"(\d+(?:\.\d+)?)"
+_DIVISION = re.compile(r"(?P<num>\d+(?:\.\d+)?)\s*/\s*(?:\(\s*(?P<sum>\d+(?:\.\d+)?(?:\s*\+\s*\d+(?:\.\d+)?)+)\s*\)"
+                       r"|(?P<den>\d+(?:\.\d+)?))")
+_SUMMARY_KEYS = frozenset({"mean", "sum", "total"})
+
+
+def _summaries(messages: Sequence[Mapping[str, Any]]) -> list[float]:
+    found: list[float] = []
+    for payload in payloads(messages):
+        for item in mappings(payload):
+            for key in _SUMMARY_KEYS & set(item):
+                value = item[key]
+                if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+                    found.append(float(value))
+    return found
+
+
+def _reported(text: str, summaries: Sequence[float]) -> bool:
+    value = float(text)
+    places = len(text.partition(".")[2])
+    return any(abs(value - summary) <= 0.5 * 10 ** -places + 1e-12 for summary in summaries if summary != 0)
+
+
+def _pooled_divisions(text: str, summaries: Sequence[float]) -> list[str]:
+    pooled = []
+    for match in _DIVISION.finditer(text):
+        numerator = match["num"]
+        terms = re.findall(_NUMBER, match["sum"]) if match["sum"] else [match["den"]]
+        if _reported(numerator, summaries) and all(_reported(term, summaries) for term in terms):
+            pooled.append(match.group(0))
+    return pooled
+
+
+def finding(question: str, reply: str, messages: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """The divisions of reported group summaries behind a proportion answer, else None."""
+    if not reply or not _ASKS.search(question or "") or _POOLED.search(question or ""):
+        return None
+    summaries = _summaries(messages)
+    if not summaries:
+        return None
+    divisions = _pooled_divisions(reply + "\n" + tool_call_text(messages), summaries)
+    if not divisions:
+        return None
+    shown, omitted = head(list(dict.fromkeys(divisions)), 3)
+    return {"divisions": shown, **({"divisions_omitted": omitted} if omitted else {})}
+
+
+def correction_message(evidence: Mapping[str, Any]) -> str:
+    listed = "; ".join(evidence["divisions"])
+    return ("[Workbench -- an automatic check, not from the user] This draft was not shown. It computes a proportion "
+            f"by dividing group summaries the results reported ({listed}). That is the pooled share: the counts summed "
+            "over the group's units before dividing, so large units weigh more. Where each row is a unit with its own "
+            "counts, a group's proportion is the mean over its units of each unit's proportion: derive the per-row "
+            "proportion (for example with data.feature_recipe) and take its group mean. Use the pooled share only if "
+            "the question asks for the share among all of them pooled. Answer again, naming the convention you used.")

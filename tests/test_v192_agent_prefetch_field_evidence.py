@@ -48,7 +48,7 @@ def test_declaration_overrides_storage(panel_seed, level, answer):
 
 
 @pytest.mark.parametrize("kwargs", [dict(field="elsewhere", level="nominal"), dict(ok=False, level="ordinal"),
-                                    dict(dtype="str"), dict(dtype="int64")])
+                                    dict(dtype="int64")])
 def test_unrelated_or_ambiguous_evidence_needs_specific_repair(panel_seed, kwargs):
     result = delivery(panel_seed, inspection(panel_seed[1], **kwargs))
     assert result["missing"] and "site" in result["next_step"]
@@ -67,9 +67,11 @@ def test_named_csv_must_feed_the_inspected_node(panel_seed):
 
 
 @pytest.mark.parametrize("sent", [None, dict(owner_run_id=RUN_ID, op_node_id=SOURCE_REF)])
-@pytest.mark.parametrize(("values", "answer"), [(["Yes", "No"], "categorical"), (["1", "2"], None),
-                                                 (["dog", "tree"], None), (["Yes", "No", "Unknown"], None)])
-def test_registered_text_domain(panel_seed, values, answer, sent):
+@pytest.mark.parametrize(("values", "basis"), [(["Yes", "No"], "registered_boolean_domain"), (["1", "2"], "text_storage"),
+                                                (["dog", "tree"], "text_storage"),
+                                                (["Yes", "No", "Unknown"], "text_storage")])
+def test_registered_text_domain(panel_seed, values, basis, sent):
+    """User decision 2026-12-11: a field stored as text is categorical; a registered Yes/No domain says so too."""
     import json
     import pyarrow as pa
     import pyarrow.parquet as pq
@@ -89,12 +91,11 @@ def test_registered_text_domain(panel_seed, values, answer, sent):
 
     entries = inspection(run, dtype="str", sent=sent)
     result = delivery(panel_seed, entries)
-    assert result["evidence"].get("classification") == answer
-    assert bool(result["missing"]) == (answer is None)
-    if answer:
-        assert "Yes" not in json.dumps(result)
-        source.write_bytes(source.read_bytes() + b"changed")
-        assert delivery(panel_seed, entries)["missing"]
+    assert result["missing"] == [] and result["evidence"]["classification"] == "categorical"
+    assert result["evidence"]["basis"] == basis
+    assert "Yes" not in json.dumps(result)
+    source.write_bytes(source.read_bytes() + b"changed")
+    assert delivery(panel_seed, entries)["evidence"]["basis"] == "text_storage"
 
 
 def test_denied_field_stale_node_and_unbound_receipts(panel_seed):
@@ -181,3 +182,57 @@ def test_a_call_that_sends_the_published_coordinate_names_binds(panel_seed):
 def test_a_published_name_still_has_to_address_the_inspected_node(panel_seed, sent):
     result = delivery(panel_seed, inspection(panel_seed[1], level="nominal", sent=sent))
     assert result["missing"] == ["field_measurement_level:site"]
+
+
+
+def _numeric_profile(run, *, dtype="float64", distinct=24, inputs=("cleaned_dataset",)):
+    from workbench.artifacts import register_artifact
+    import json
+
+    index_path = run / "artifacts_index.json"
+    index = json.loads(index_path.read_text())
+    index["artifacts"] = [r for r in index["artifacts"] if r["artifact_id"] != "data_profile"]
+    write_json(index_path, index)
+    profile = run / "staged/data_profile.json"
+    write_json(profile, dict(row_count=100, columns={"site": {"dtype": dtype, "unique_count": distinct}}))
+    register_artifact(run, "data_profile", profile, "profile", "profiling", list(inputs))
+
+
+@pytest.mark.parametrize(("dtype", "distinct", "answer"), [("float64", 24, "numerical"), ("int64", 11, "numerical"),
+                                                          ("int64", 10, None), ("int64", 3, None)])
+def test_a_numeric_field_with_many_distinct_values_is_numerical(panel_seed, dtype, distinct, answer):
+    """User decision 2026-12-11: more than ten distinct numeric values is a quantity; fewer may be category codes."""
+    _numeric_profile(panel_seed[1], dtype=dtype, distinct=distinct)
+    result = delivery(panel_seed, inspection(panel_seed[1], dtype=dtype))
+    assert result["evidence"].get("classification") == answer
+    if answer:
+        assert result["evidence"]["basis"] == "registered_profile_values"
+    else:
+        assert f"only {distinct} distinct values" in result["next_step"]
+
+
+@pytest.mark.parametrize("kwargs", [dict(dtype="int64"), dict(inputs=("another_dataset",))])
+def test_a_profile_of_another_storage_or_source_does_not_classify(panel_seed, kwargs):
+    _numeric_profile(panel_seed[1], **kwargs)
+    result = delivery(panel_seed, inspection(panel_seed[1], dtype="float64"))
+    assert result["missing"] == ["field_measurement_level:site"]
+
+
+def test_a_field_question_is_sent_back_for_evidence_once_across_its_commands(tmp_path):
+    """User decision 2026-12-11: qrdata 007 and 009 were sent back three times over two commands (24 and 29 requests)."""
+    import asyncio
+
+    from tests.test_agent_completion_recovery import DraftAdapter
+    from tests.test_agent_core_restart import setup
+
+    async def scenario():
+        adapter = DraftAdapter(); core, _, repo = setup(tmp_path, adapter)
+        core.completion_check = lambda: {'status': 'partial', 'missing': ['field_measurement_level:site'],
+                                         'recovery_action': 'inspect_and_repair', 'recovery_scope': 'focused_evidence',
+                                         'next_step': 'Check the data dictionary.'}
+        await core.prompt(QUESTION, budget={'max_steps': 6, 'timeout_s': 30})
+        await core.prompt(QUESTION, budget={'max_steps': 6, 'timeout_s': 30})
+        recoveries = [e for e in repo.get_branch('session-a') if e.payload.get('message_type') == 'completion_recovery']
+        assert len(recoveries) == 1 and recoveries[0].payload['recovery_scope'] == 'focused_evidence'
+        assert len(adapter.requests) == 3
+    asyncio.run(scenario())
