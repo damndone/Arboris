@@ -13,7 +13,7 @@ describe("withdrawnReason", () => {
     expect(withdrawnReason(draft({ withdrawn_by: "method_check" }))).toContain("not declared for this outcome");
     expect(withdrawnReason(draft({ withdrawn_by: "convention_field_check" }))).toContain("conventions disagree");
     expect(withdrawnReason(draft({ withdrawn_by: "period_check" }))).toContain("only the earlier period");
-    expect(withdrawnReason(draft({ withdrawn_by: "causal_choice_check" }))).toContain("most supported causal relation");
+    expect(withdrawnReason(draft({ withdrawn_by: "causal_choice_check" }))).toContain("most supported direct edge");
   });
 
   it("keeps the number check wording with the withdrawn numbers", () => {

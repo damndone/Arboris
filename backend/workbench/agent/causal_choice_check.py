@@ -1,14 +1,14 @@
-"""A choice of which variable causes the other that disagrees with the test's most supported causal relation.
+"""A choice of which variable causes the other that disagrees with the test's most supported direct edge.
 
-Asked which cause-and-effect relationship between two variables is more likely, the answer is the
-causal relation test.causal_direction supports most: one variable causes the other when a directed
-path runs from it to the other, directly or through other variables, and neither causes the other
-when no path runs either way. A relation the resamples do not determine at the confidence level is
-still the more likely one; an undetermined direction is no evidence that no causal relationship
-exists, and the absence of a direct edge is not the absence of a causal relation. When the final
-option claims another relation than the most supported one and some option claims that one, the
-draft is withdrawn once with the shares. Panels qr55-ask-4684a355 and acdd6305: from identical
-results, five causal choices flipped between the estimate and "no causal relationship" run to run.
+Asked which cause-and-effect relationship between two measured variables is more likely, the answer
+is the edge of the causal graph over the measured variables that test.causal_direction supports
+most: x -> y answers "x causes y", and no direct edge answers "no causal relationship", a
+dependence that runs through the other variables or a shared cause (user decision 2026-12-11).
+An outcome the resamples do not determine at the confidence level is still the more likely one;
+an undetermined direction is not by itself no causal relationship. When the final option claims
+another outcome than the most supported one and some option claims that one, the draft is
+withdrawn once with the shares. Panels qr55-ask-4684a355 and acdd6305: from identical results,
+five causal choices flipped between the estimate and "no causal relationship" run to run.
 """
 from __future__ import annotations
 
@@ -61,27 +61,32 @@ def claim(option: str, pair: tuple[str, str]) -> str | None:
     return None
 
 
+def _as_claim(edge: str) -> str:
+    cause, arrow, effect = edge.partition(" -> ")
+    return f"{cause} causes {effect}" if arrow else NEITHER
+
+
 def _relations(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Every causal_direction result given to the model, in order, with its pair and causal relation."""
+    """Every causal_direction result given to the model, in order, with its pair and most supported edge."""
     found: list[dict[str, Any]] = []
     for payload in payloads(messages):
         for item in mappings(payload):
             effect = item.get("effect")
             variables = item.get("variables")
             if (item.get("test_type") == "causal_direction" and isinstance(effect, Mapping)
-                    and isinstance(effect.get("causal_relation"), str)
+                    and isinstance(effect.get("most_supported_edge"), str)
                     and isinstance(variables, list) and len(variables) == 2
                     and all(isinstance(name, str) for name in variables)):
-                found.append({"variables": list(variables), "most_supported": effect["causal_relation"],
-                              "determined": effect.get("causal_relation_determined"),
-                              "estimate": effect.get("causal_relation_estimate"),
-                              "bootstrap_share": effect.get("causal_relation_share"),
+                found.append({"variables": list(variables), "most_supported": effect["most_supported_edge"],
+                              "determined": effect.get("most_supported_edge_determined"),
+                              "bootstrap_share": effect.get("bootstrap_share"),
+                              "causal_relation": effect.get("causal_relation"),
                               "confidence_level": effect.get("confidence_level")})
     return found
 
 
 def finding(question: str, reply: str, messages: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
-    """The chosen option, its claim and the most supported causal relation when they disagree, else None.
+    """The chosen option, its claim and the most supported direct edge when they disagree, else None.
 
     The latest result whose pair the options name in a direction decides; a result whose names no option
     carries (another pair, or a name cut short in a bounded view) is passed over.
@@ -95,15 +100,15 @@ def finding(question: str, reply: str, messages: Sequence[Mapping[str, Any]]) ->
         claims = {key: claim(text, pair) for key, text in choices.items()}
         if not any(value not in (None, NEITHER) for value in claims.values()):
             continue
-        supported = relation["most_supported"]
+        supported = _as_claim(relation["most_supported"])
         matching = [key for key, value in claims.items() if value == supported]
         if claims[letter] is None or claims[letter] == supported or not matching:
             return None
         shares = relation["bootstrap_share"] if isinstance(relation["bootstrap_share"], Mapping) else {}
         return {"letter": letter, "option": choices[letter], "claim": claims[letter], "variables": list(pair),
-                "most_supported": supported, "supported_options": matching,
+                "most_supported": relation["most_supported"], "supported_options": matching,
                 "determined": bool(relation["determined"]), "confidence_level": relation["confidence_level"],
-                "bootstrap_share": dict(shares), "estimate": relation["estimate"]}
+                "bootstrap_share": dict(shares), "causal_relation": relation["causal_relation"]}
     return None
 
 
@@ -112,16 +117,20 @@ def correction_message(evidence: Mapping[str, Any]) -> str:
                        for outcome, share in evidence["bootstrap_share"].items()) or "not shown"
     level = evidence.get("confidence_level")
     level_text = f"{level:.0%}" if isinstance(level, (int, float)) else "the confidence"
-    supported = evidence["most_supported"]
     options_text = ", ".join(evidence["supported_options"])
     two_way = (" This acyclic graph cannot show a two-way relation, so no result here supports one."
                if evidence["claim"] == "both" else "")
+    relation = evidence.get("causal_relation")
+    path = (f" Through other variables, the most supported relation is {relation}; that is not a direct edge."
+            if isinstance(relation, str) and _as_claim(evidence["most_supported"]) != relation else "")
     return ("[Workbench -- an automatic check, not from the user] This draft was not shown. Its final choice is "
             f"{evidence['letter']} (\"{evidence['option']}\"), but the latest test.causal_direction result for "
-            f"{' and '.join(evidence['variables'])} gives the causal relation (a directed path, direct or through "
-            f"other variables) in these shares of resamples: {shares}. The most supported is {supported} "
+            f"{' and '.join(evidence['variables'])} gives the direct edge of the causal graph over the analysis "
+            f"columns in these shares of resamples: {shares}. The most supported is {evidence['most_supported']} "
             f"(option {options_text}), " + ("determined" if evidence["determined"] else "not determined")
-            + f" at the {level_text} level. A relation not determined at the level is still the more likely one; it "
-            "is no evidence that neither causes the other, and no direct edge is not no causal relation." + two_way
-            + " Answer with the option for the most supported causal relation, give its share and whether it is "
-            "determined, or name the evidence in this conversation that outweighs it.")
+            + f" at the {level_text} level. Which of two measured variables causes the other is answered by that "
+            "edge: x -> y is x causes y, and no direct edge is no causal relationship between them. An outcome not "
+            "determined at the level is still the more likely one, and an undetermined direction is not by itself "
+            "no causal relationship." + path + two_way + " Answer with the option for the most supported direct "
+            "edge, give its share and whether it is determined, or name the evidence in this conversation that "
+            "outweighs it.")

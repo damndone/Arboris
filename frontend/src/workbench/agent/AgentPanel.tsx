@@ -337,7 +337,7 @@ export function withdrawnReason(message: AgentMessage): string {
     case "period_check":
       return "Earlier draft, withdrawn: it read only the earlier period where the question named none, so the Agent chose the period and rewrote the answer below.";
     case "causal_choice_check":
-      return "Earlier draft, withdrawn: its choice differed from the most supported causal relation in the test result, so the Agent rewrote the answer below.";
+      return "Earlier draft, withdrawn: its choice differed from the most supported direct edge in the causal test result, so the Agent rewrote the answer below.";
     default:
       return `Earlier draft, withdrawn by the number check: ${withdrawnNumbers(message)} matched no result, so the Agent rewrote the answer below.`;
   }

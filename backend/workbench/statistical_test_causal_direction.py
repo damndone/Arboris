@@ -30,9 +30,11 @@ path rule). Two variables with no such path either way have no causal relationsh
 graph, though they may share a cause. The acyclic graph cannot show a two-way relation.
 
 Uncertainty is the bootstrap share of resamples in which each outcome for a pair recurs, for
-the causal relation (a causes b, b causes a, neither) and for the direct edge (a -> b,
-b -> a, no direct edge); an outcome is reported as determined only when its share reaches
-the confidence level. The most supported relation is the one with the largest share. Above MAX_RESAMPLE_ROWS rows each resample draws that
+the direct edge (a -> b, b -> a, no direct edge) and for the causal relation (a causes b,
+b causes a, neither); an outcome is reported as determined only when its share reaches the
+confidence level. The most supported outcome is the one with the largest share. A direct edge
+is a cause relative to the analysis columns, the edge of the causal graph over them; it is
+what a question about which of two measured variables causes the other is answered with. Above MAX_RESAMPLE_ROWS rows each resample draws that
 many rows, and the result says so: the shares then describe samples of that size.
 
 The computation is vectorized NumPy: the order search costs O(p^3 n) for p variables and
@@ -201,6 +203,14 @@ def _relation_sentence(shares: dict[str, float], estimate: str, level: float) ->
     return sentence
 
 
+def _edge_sentence(shares: dict[str, float], supported: str, level: float, conditioned: bool) -> str:
+    others = ", ".join(f"{outcome} {share:.0%}" for outcome, share in shares.items() if outcome != supported)
+    return (f"most supported direct edge{' given the other analysis columns' if conditioned else ''}: {supported} in "
+            f"{shares[supported]:.0%} of resamples, "
+            + ("determined" if shares[supported] >= level else "not determined")
+            + f" at the {level:.0%} level ({others})")
+
+
 def check_columns(frame: pd.DataFrame, columns: list[str]) -> None:
     if not 2 <= len(columns) <= MAX_COLUMNS:
         raise StatisticalTestContractError(
@@ -328,8 +338,9 @@ def causal_directions(frame: pd.DataFrame, columns: list[str], options: dict[str
         else:
             conclusion = (f"no direct effect estimated between {first} and {second}{given}, but only "
                           f"{shares[reported]:.0%} of resamples agree: not determined at the {level:.0%} level")
-        conclusion = (_relation_sentence(relation_shares, relation_estimate, level)
-                      + "; direct effect: " + conclusion)
+        edge_supported = _relation(shares, reported)
+        conclusion = (_edge_sentence(shares, edge_supported, level, bool(others)) + "; " + conclusion
+                      + "; causal relation: " + _relation_sentence(relation_shares, relation_estimate, level))
         dependence = stats.pearsonr(data[:, a], data[:, b])
         results.append({
             "test_type": "causal_direction",
@@ -344,6 +355,8 @@ def causal_directions(frame: pd.DataFrame, columns: list[str], options: dict[str
                 "direct_edge": edge,
                 "conclusion": conclusion,
                 "direction_determined": determined,
+                "most_supported_edge": edge_supported,
+                "most_supported_edge_determined": shares[edge_supported] >= level,
                 "causal_relation": supported,
                 "causal_relation_determined": relation_shares[supported] >= level,
                 "causal_relation_estimate": relation_estimate,

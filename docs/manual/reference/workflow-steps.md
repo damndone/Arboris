@@ -1196,7 +1196,7 @@ One-way ANOVA of a numeric outcome across a categorical group with three or more
 
 ## `test.causal_direction`
 
-DirectLiNGAM: causal relation and direct edge of each pair.
+DirectLiNGAM: direct edge and causal relation of each pair.
 
 | Field | Required | Meaning |
 |---|---|---|

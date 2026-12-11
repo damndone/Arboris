@@ -36,7 +36,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | Id | What it does |
 |---|---|
 | `test.anova` | One-way ANOVA of a numeric outcome across a categorical group with three or more levels. |
-| `test.causal_direction` | DirectLiNGAM: causal relation and direct edge of each pair. |
+| `test.causal_direction` | DirectLiNGAM: direct edge and causal relation of each pair. |
 | `test.chi_square` | Chi-square test of independence between two categorical columns. |
 | `test.correlations` | Pearson correlation for every pair of numeric analysis columns. |
 | `test.evidence` | Advanced evidence packet: effect sizes, ANOVA post-hoc comparisons, variance tests, and paired or one-sample tests for declared targets. |

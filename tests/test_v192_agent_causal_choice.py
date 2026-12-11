@@ -1,8 +1,10 @@
-"""A causal choice answers with the most supported causal relation, not with the direct edge or "undetermined".
+"""A causal choice answers with the most supported direct edge of the graph over the measured variables.
 
 Panels qr55-ask-4684a355 and acdd6305: from identical test.causal_direction results, five choices of which
 variable causes the other flipped run to run between the point estimate and "no causal relationship"; one
-reply reasoned that a direction not determined at 95% means no causal relationship exists.
+reply reasoned that a direction not determined at 95% means no causal relationship exists. User decision
+2026-12-11: "x causes y" between measured variables is the direct edge x -> y, and no direct edge is no causal
+relationship; the directed-path relation is reported beside it.
 """
 import json
 
@@ -42,10 +44,22 @@ def _tool(results):
     return {"role": "tool", "content": json.dumps({"family": "causal_direction", "results": results})}
 
 
-def _relation(most_supported, shares, determined=False, variables=("x_level", "y_level")):
+NO_EDGE = "no direct edge"
+
+
+def _direct(x, y, n=2000, seed=4, covariates=0):
+    rng = np.random.default_rng(seed)
+    first = _uniform(rng, n)
+    frame = pd.DataFrame({x: first, y: 0.9 * first + _uniform(rng, n)})
+    for index in range(covariates):
+        frame[f"a_long_covariate_name_{index:02d}"] = rng.uniform(-1, 1, n) ** 3
+    return frame
+
+
+def _relation(most_supported, shares, determined=False, variables=("x_level", "y_level"), relation=None):
     return {"test_type": "causal_direction", "variables": list(variables), "effect": {
-        "confidence_level": 0.95, "causal_relation": most_supported, "causal_relation_determined": determined,
-        "causal_relation_estimate": most_supported, "causal_relation_share": shares}}
+        "confidence_level": 0.95, "most_supported_edge": most_supported, "most_supported_edge_determined": determined,
+        "bootstrap_share": shares, "causal_relation": relation}}
 
 
 @pytest.mark.parametrize("option, claimed", [
@@ -77,7 +91,7 @@ def test_the_total_effect_is_the_product_of_the_coefficients_along_the_path():
     direct = row["coefficient"] if row["direct_edge"] else 0.0
     path = by_pair[("x_level", "m_level")] * by_pair[("m_level", "y_level")]
     assert row["total_effect"] == pytest.approx(direct + path, rel=1e-9)
-    assert row["conclusion"].startswith("x_level causes y_level (a directed path) in 100% of resamples, determined")
+    assert "causal relation: x_level causes y_level (a directed path) in 100% of resamples, determined" in row["conclusion"]
 
 
 def test_a_shared_cause_is_neither_causing_the_other():
@@ -87,65 +101,74 @@ def test_a_shared_cause_is_neither_causing_the_other():
     assert effect["total_effect"] == 0.0
 
 
+def test_the_conclusion_leads_with_the_most_supported_direct_edge():
+    effect = causal_directions(_direct("x_level", "y_level"), ["x_level", "y_level"], {})[0]["effect"]
+    assert effect["most_supported_edge"] == "x_level -> y_level" and effect["most_supported_edge_determined"] is True
+    assert effect["conclusion"].startswith("most supported direct edge: x_level -> y_level in ")
+    assert effect["bootstrap_share"][effect["most_supported_edge"]] == max(effect["bootstrap_share"].values())
+
+
 def test_no_causal_relationship_chosen_over_a_supported_direction_is_withdrawn():
-    shares = {"x_level causes y_level": 0.59, "y_level causes x_level": 0.41, causal_choice_check.NEITHER: 0.0}
+    shares = {"x_level -> y_level": 0.59, "y_level -> x_level": 0.36, NO_EDGE: 0.05}
     reply = ("The direction is not determined at the 95% level, so no causal relationship can be established.\n"
              "No causal relationship exists.\n\nFINAL ANSWER: D")
     found = causal_choice_check.finding(_question("x_level", "y_level"), reply,
-                                        [_tool([_relation("x_level causes y_level", shares)])])
+                                        [_tool([_relation("x_level -> y_level", shares)])])
     assert found["claim"] == causal_choice_check.NEITHER and found["supported_options"] == ["A"]
     message = causal_choice_check.correction_message(found)
-    assert "x_level causes y_level 59%" in message and "not determined at the 95% level" in message
-    assert "no evidence that neither causes the other" in message
+    assert "x_level -> y_level 59%" in message and "not determined at the 95% level" in message
+    assert "not by itself no causal relationship" in message
 
 
-def test_a_direction_chosen_where_neither_is_most_supported_is_withdrawn():
-    shares = {"x_level causes y_level": 0.30, "y_level causes x_level": 0.12, causal_choice_check.NEITHER: 0.58}
+def test_a_direction_chosen_where_no_direct_edge_is_most_supported_is_withdrawn():
+    shares = {"x_level -> y_level": 0.30, "y_level -> x_level": 0.12, NO_EDGE: 0.58}
     found = causal_choice_check.finding(_question("x_level", "y_level"), "x_level causes y_level.\nFINAL ANSWER: A",
-                                        [_tool([_relation(causal_choice_check.NEITHER, shares)])])
-    assert found["most_supported"] == causal_choice_check.NEITHER and found["supported_options"] == ["D"]
+                                        [_tool([_relation(NO_EDGE, shares, relation="x_level causes y_level")])])
+    assert found["most_supported"] == NO_EDGE and found["supported_options"] == ["D"]
+    message = causal_choice_check.correction_message(found)
+    assert "no direct edge is no causal relationship" in message
+    assert "Through other variables, the most supported relation is x_level causes y_level" in message
 
 
 def test_a_two_way_choice_is_told_the_acyclic_graph_cannot_show_one():
-    shares = {"x_level causes y_level": 0.7, "y_level causes x_level": 0.3, causal_choice_check.NEITHER: 0.0}
+    shares = {"x_level -> y_level": 0.7, "y_level -> x_level": 0.3, NO_EDGE: 0.0}
     found = causal_choice_check.finding(_question("x_level", "y_level"), "Both ways.\nFINAL ANSWER: C",
-                                        [_tool([_relation("x_level causes y_level", shares)])])
+                                        [_tool([_relation("x_level -> y_level", shares)])])
     assert "cannot show a two-way relation" in causal_choice_check.correction_message(found)
 
 
 def test_the_supported_choice_and_unrelated_questions_pass():
-    shares = {"x_level causes y_level": 0.59, "y_level causes x_level": 0.41, causal_choice_check.NEITHER: 0.0}
-    evidence = [_tool([_relation("x_level causes y_level", shares)])]
+    shares = {"x_level -> y_level": 0.59, "y_level -> x_level": 0.36, NO_EDGE: 0.05}
+    evidence = [_tool([_relation("x_level -> y_level", shares)])]
     assert causal_choice_check.finding(_question("x_level", "y_level"), "FINAL ANSWER: A", evidence) is None
     assert causal_choice_check.finding(_question("p_level", "q_level"), "FINAL ANSWER: D", evidence) is None
     assert causal_choice_check.finding(_question("x_level", "y_level"), "FINAL ANSWER: D", []) is None
     assert causal_choice_check.finding("What is the mean of x_level?", "FINAL ANSWER: 3", evidence) is None
+    no_edge = [_tool([_relation(NO_EDGE, {NO_EDGE: 0.7, "x_level -> y_level": 0.3})])]
+    assert causal_choice_check.finding(_question("x_level", "y_level"), "FINAL ANSWER: D", no_edge) is None
 
 
 def test_the_latest_result_for_the_pair_decides():
-    earlier = _relation(causal_choice_check.NEITHER, {causal_choice_check.NEITHER: 0.6})
-    later = _relation("y_level causes x_level", {"y_level causes x_level": 0.7, causal_choice_check.NEITHER: 0.3})
+    earlier = _relation(NO_EDGE, {NO_EDGE: 0.6})
+    later = _relation("y_level -> x_level", {"y_level -> x_level": 0.7, NO_EDGE: 0.3})
     found = causal_choice_check.finding(_question("x_level", "y_level"), "FINAL ANSWER: D",
                                         [_tool([earlier]), _tool([later])])
     assert found["supported_options"] == ["B"]
 
 
 def test_a_result_whose_names_were_cut_is_passed_over_for_the_earlier_full_one():
-    shares = {"x_level causes y_level": 0.59, "y_level causes x_level": 0.41, causal_choice_check.NEITHER: 0.0}
-    full = _relation("x_level causes y_level", shares)
-    cut = _relation("x_level causes y_level", shares, variables=("[omitted: result string budget]", "y_le"))
+    shares = {"x_level -> y_level": 0.59, "y_level -> x_level": 0.36, NO_EDGE: 0.05}
+    full = _relation("x_level -> y_level", shares)
+    cut = _relation("x_level -> y_level", shares, variables=("[omitted: result string budget]", "y_le"))
     found = causal_choice_check.finding(_question("x_level", "y_level"), "FINAL ANSWER: D",
                                         [_tool([full]), _tool([cut])])
     assert found["supported_options"] == ["A"]
 
 
-def test_the_bounded_view_given_to_the_model_keeps_the_pair_and_the_relation():
+def test_the_bounded_view_given_to_the_model_keeps_the_pair_and_the_edge():
     from workbench.agent.context_tools_support.summaries_public import _public_operation_artifact_result
 
-    frame = _chain()
-    rng = np.random.default_rng(11)
-    for index in range(17):
-        frame[f"a_long_covariate_name_{index:02d}"] = rng.uniform(-1, 1, len(frame)) ** 3
+    frame = _direct("x_level", "y_level", covariates=17)
     columns = list(frame.columns)
     results = causal_directions(frame, columns, {"focus": ["x_level", "y_level"]})
     shown, _ = _public_operation_artifact_result("workflow_capability_result", {"result": {
@@ -153,15 +176,15 @@ def test_the_bounded_view_given_to_the_model_keeps_the_pair_and_the_relation():
         "result": {"family": "causal_direction", "results": results}}})
     row = shown["results"][0]
     assert row["variables"] == ["x_level", "y_level"]
-    assert row["effect"]["causal_relation"] == "x_level causes y_level"
-    assert isinstance(row["effect"]["causal_relation_share"], dict)
+    assert row["effect"]["most_supported_edge"] == "x_level -> y_level"
+    assert isinstance(row["effect"]["bootstrap_share"], dict)
     assert causal_choice_check.finding(_question("x_level", "y_level"), "FINAL ANSWER: D", [_tool(shown)])
 
 
 def test_a_real_result_reaches_the_check_through_its_tool_message():
-    results = causal_directions(_chain(), ["x_level", "m_level", "y_level"], {"focus": ["x_level", "y_level"]})
+    results = causal_directions(_direct("x_level", "y_level"), ["x_level", "y_level"], {})
     found = causal_choice_check.finding(_question("x_level", "y_level"), "FINAL ANSWER: D", [_tool(results)])
-    assert found["most_supported"] == "x_level causes y_level" and found["determined"] is True
+    assert found["most_supported"] == "x_level -> y_level" and found["determined"] is True
 
 
 def test_the_final_letter_is_read_once_for_every_check():

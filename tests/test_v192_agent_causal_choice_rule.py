@@ -18,7 +18,7 @@ def _compact():
 @pytest.mark.parametrize("text", [ANALYSIS_INTEGRITY_RULES, _compact()])
 def test_mechanism_choice_is_only_for_a_pair_the_test_refuses(text):
     assert "leaves it undetermined" not in text and "cannot orient the pair" not in text
-    assert "refuses the pair" in text and "most supported causal relation" in text
+    assert "refuses the pair" in text and "most supported direct edge" in text
 
 
 @pytest.mark.parametrize("text", [ANALYSIS_INTEGRITY_RULES, _compact()])
