@@ -630,10 +630,25 @@ def _near_hint(missing: list[str], visible: set[str]) -> str:
                       if min(len(low), len(column)) >= 5 and abs(len(low) - len(column)) <= 3
                       and (low.startswith(column.lower()) or column.lower().startswith(low)))
         if not near:
-            near = difflib.get_close_matches(name, sorted(visible), n=2, cutoff=0.85)
+            near = [column for column in difflib.get_close_matches(name, sorted(visible), n=2, cutoff=0.85)
+                    if _tails_agree(low, column.lower())]
         if len(near) == 1:
             pairs.append(f"{name} -> {near[0]}")
     return (f" Closest readable names, if each is the same variable: {', '.join(pairs)}." if pairs else "")
+
+
+def _tails_agree(name: str, column: str) -> bool:
+    """Two names that differ after a shared prefix are the same variable only if the differing parts are close.
+
+    Panel 80dc0464, qrdata 222: residual_hf was offered residual_rh and residual_cp residual_slp, different
+    variables that share only the prefix residual_. An extension (plcg2, plcg) is left to the overall match.
+    """
+    import difflib
+    import os
+
+    shared = len(os.path.commonprefix([name, column]))
+    tail, other = name[shared:], column[shared:]
+    return not tail or not other or difflib.SequenceMatcher(None, tail, other).ratio() >= 0.6
 
 
 def _step_ancestors(steps: list[dict[str, Any]]) -> dict[str, frozenset[str]]:

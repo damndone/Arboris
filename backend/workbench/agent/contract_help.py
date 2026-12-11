@@ -82,6 +82,8 @@ def workflow_input_detail(message, arguments):
                 "Set from_step to the step producing the intended input and output to produced_dataset. "
                 "Check that the table includes every required transformation. depends_on orders steps; "
                 "it does not combine independent tables. If both outputs are needed, declare how they form one input. "
+                "When the steps it depends on each add columns to the same rows, chain them: each later one's "
+                "spec.source names the step before it, and this step's source names the last. "
                 "Ask if that choice is unclear.",
                 "retry_hint": workflow_step_hint(consumer.get("operation_id"))}
 

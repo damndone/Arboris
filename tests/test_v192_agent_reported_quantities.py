@@ -21,7 +21,7 @@ def test_both_protocols_take_totals_and_intervals_from_operations():
 
 def test_the_compact_rule_bounds_the_causal_graph_to_continuous_columns():
     compact = open(request_projection.__file__).read()
-    assert "the continuous measured variables that may be their common causes (at most 20" in compact
+    assert "the continuous measured variables that may be their common causes (columns of this source only, named exactly as its schema lists them; at most 20" in compact
 
 
 def test_too_many_binary_columns_are_refused_as_binary_first():
@@ -91,3 +91,34 @@ def test_a_constant_column_is_refused_as_constant_not_as_binary():
     message = str(refused.value)
     assert "constant (one value in every row): radiculopathy" in message
     assert "cannot show it causing or being caused by any variable" in message and "binary" not in message
+
+
+@pytest.mark.parametrize(("missing", "visible", "hint"), [
+    (["residual_hf", "residual_cp"], {"residual_rh", "residual_slp", "residual_heat_flux"}, ""),
+    (["pstat1"], {"pstat3", "pakt"}, ""),
+    (["residual_cloudcover"], {"residual_cloud_cover", "residual_rh"}, "residual_cloudcover -> residual_cloud_cover"),
+    (["plcg2"], {"plcg", "pmek"}, "plcg2 -> plcg"),
+])
+def test_a_near_name_must_agree_past_the_shared_prefix(missing, visible, hint):
+    """Panel 80dc0464, qrdata 222: residual_hf -> residual_rh and residual_cp -> residual_slp named other variables."""
+    from workbench.agent.workflow_contract_parts.graph import _near_hint
+
+    found = _near_hint(missing, visible)
+    assert (hint in found) if hint else found == ""
+
+
+def test_the_upstream_table_refusal_spells_out_how_to_chain_without_naming_steps():
+    """Panel 80dc0464: 355, 380 and 390 derived columns in parallel and depended on all of them; 355 was refused twice.
+
+    The refusal does not pick a table or echo step names (tests/test_v192_agent_refusal_source.py)."""
+    from workbench.agent.contract_help import workflow_input_detail
+
+    steps = [{"step_id": "total", "operation_id": "data.feature_recipe", "spec": {}},
+             {"step_id": "other", "operation_id": "data.feature_recipe", "spec": {}},
+             {"step_id": "summary", "operation_id": "statistical.explore", "spec": {}, "depends_on": ["total", "other"]}]
+    message = ("workflow step summary does not declare a source, so it reads the original table; "
+               "its dependencies produce tables it does not read")
+    detail = workflow_input_detail(message, {"operation_id": "operation.multi_step", "changes": {"steps": steps}})
+    assert ("each add columns to the same rows, chain them: each later one's spec.source names the step before it, "
+            "and this step's source names the last.") in detail["message"]
+    assert "total" not in detail["message"] and "other" not in detail["message"].replace("another", "")
