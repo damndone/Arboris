@@ -66,11 +66,27 @@ def _run_schema(operation_schema):
             fit_form = {"fit_ref": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "playbook": two_period}
             changes["properties"]["playbook"] = {"oneOf": [binary, existing, two_period]}
     if fit_form:
+        from ..research_intents import catalog
+
+        roles = [item["id"] + "(" + ",".join(item["schema"]["required"][1:]) + ")" for item in catalog()]
+        identity = {"type": "string", "minLength": 1}
+        schema["properties"].update(
+            source={"type": "object", "properties": {"run_id": identity, "node_ref": identity},
+                    "additionalProperties": False, "required": ["run_id", "node_ref"]},
+            intent={"type": "object", "required": ["design"], "properties": {"design": {"type": "string"}},
+                    "description": "Send only source and intent. Bind design and named fields: " + "; ".join(roles)
+                    + ". Use actual levels and explicit treatment and timing. Predictors is a column list."})
+        schema["oneOf"].append({"type": "object", "required": ["source", "intent"], "maxProperties": 2,
+                                "properties": {"source": {}, "intent": {}}})
         schema["properties"].update(fit_form)
         schema["oneOf"].append({"type": "object", "required": list(fit_form),
                                 "properties": fit_form, "additionalProperties": False})
     schema["oneOf"].append({"type": "object", "required": ["plan_step_id"],
         "properties": {"plan_step_id": plan_step}, "additionalProperties": False})
+    for branch in schema["oneOf"]:
+        for key, value in branch["properties"].items():
+            if key not in {"operation_id", "plan_step_id"} and value == schema["properties"].get(key):
+                branch["properties"][key] = {}
     return schema
 
 

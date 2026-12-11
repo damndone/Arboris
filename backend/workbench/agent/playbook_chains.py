@@ -60,28 +60,7 @@ def _existing_logit_report(arguments, playbook, packet):
             "preconditions": {**arguments.get("preconditions", {}), "source_artifact_fingerprint": source["sha256"]}}
 
 
-def bind_two_period_workflow(arguments, root):
-    """Use the normal admission source read once for both the design and the step contracts."""
-    from ..statistical_exploration import resolve_statistical_source
-    from .workflow_contracts import validate_workflow_steps
-
-    playbook = arguments["changes"]["playbook"]
-    target = arguments["target"]
-    if root is None or set(arguments["changes"]) != {"playbook"}:
-        raise OperationValidationError("Select a registered dataset and supply one two-period playbook.")
-    context, frame = resolve_statistical_source(root, source_run_id=target["run_id"], source_node_id=target["node_ref"],
-                                                source_artifact_id=target["artifact_id"])
-    if context["source_sha256"] != arguments["preconditions"]["source_artifact_fingerprint"]:
-        raise OperationValidationError("The selected dataset changed. Inspect the current source.")
-    steps, limits = _two_period_steps(playbook, frame)
-    dtypes = {playbook[role]: str(frame[playbook[role]].dtype) for role in ("outcome", "group", "period")}
-    validate_workflow_steps(steps, available_columns=list(frame.columns))
-    return {**arguments, "changes": {"steps": steps},
-            "preconditions": {**arguments["preconditions"], "design_column_types": dtypes},
-            "risks": [*arguments.get("risks", []), *limits]}, context["source_sha256"]
-
-
-def _two_period_steps(playbook, frame):
+def two_period_steps(playbook, frame, *, minimum_fit_n):
     import numpy as np
     import pandas as pd
 
@@ -94,6 +73,17 @@ def _two_period_steps(playbook, frame):
     if (not pd.api.types.is_numeric_dtype(frame[outcome]) or pd.api.types.is_bool_dtype(frame[outcome])
             or (complete & ~np.isfinite(frame[outcome])).any()):
         raise OperationValidationError("Select a finite numeric outcome on the common complete sample.")
+    for col, role, given in ((group, "control", "treated"), (period, "pre", "post")):
+        if playbook[role] is None:
+            other = complete & frame[col].ne(playbook[given])
+            if not other.any():
+                raise OperationValidationError(f"Select two distinct observed levels for {col}.")
+            level = frame[col].iloc[other.argmax()]
+            if isinstance(level, np.generic):
+                level = level.item()
+            if type(level) not in (int, float, str) or (isinstance(level, float) and not np.isfinite(level)):
+                raise OperationValidationError(f"Use finite numeric or text levels for {col}.")
+            playbook[role] = level
     groups = [playbook["control"], playbook["treated"]]
     periods = [playbook["pre"], playbook["post"]]
     for col, levels in ((group, groups), (period, periods)):
@@ -122,6 +112,10 @@ def _two_period_steps(playbook, frame):
     if complete_n == 4:
         limits.append("One observation per cell supports only the descriptive contrast: treated post minus pre "
                       "less control post minus pre. Cell means alone cannot support unit-level inference.")
+        return steps, limits
+    if complete_n < minimum_fit_n:
+        limits.append(f"Only {complete_n} complete observations. The modeling minimum is {minimum_fit_n}. "
+                      "Only the descriptive contrast is available. No regression or standard error.")
         return steps, limits
     limits.append("Inference requires unit-level observations. A causal interpretation requires parallel trends "
                   "and no concurrent group-specific shocks.")

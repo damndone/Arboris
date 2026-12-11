@@ -89,6 +89,28 @@ class ManualStepStatus(TypedDict):
     error: str | None
 
 
+class ResearchDesign(TypedDict):
+    id: str
+    title: str
+    schema: JsonSchema
+
+
+class ResearchCatalog(TypedDict):
+    intents: list[ResearchDesign]
+
+
+class ResearchResult(TypedDict):
+    label: str
+    value: float | str
+    refs: list[str]
+
+
+class ResearchSummary(TypedDict):
+    intent: dict[str, Any]
+    assumptions: list[str]
+    results: NotRequired[list[ResearchResult]]
+
+
 class ManualOperationResponse(TypedDict):
     request_id: str
     preview_id: str
@@ -103,3 +125,4 @@ class ManualOperationResponse(TypedDict):
     risks: list[str]
     steps: list[ManualStepStatus]
     error: dict[str, object] | None
+    research: NotRequired[ResearchSummary]

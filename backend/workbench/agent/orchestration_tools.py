@@ -8,7 +8,7 @@ from typing import Any
 from .bounds import head
 from .chains import ChainHeadConflict
 from .context_tools import InspectNodeContextRequest
-from .playbook_chains import bind_two_period_workflow, expand_workflow_playbook
+from .playbook_chains import expand_workflow_playbook
 from . import plan_binding
 from .operation_requests import OperationRequest
 from .operations import RERUN_OPERATIONS, is_rerun_operation
@@ -475,6 +475,10 @@ class OrchestrationTools:
                             "prepared step, send only plan_step_id or proposal_ref; to run a different request, "
                             "omit both and send the typed operation.")
                 arguments = bound_proposal.to_dict()
+            intent = arguments.get("intent")
+            if intent is not None:
+                arguments = {"operation_id": "operation.multi_step", "target": arguments["source"], "preconditions": {},
+                             "changes": {}, "evidence_refs": [], "expected_effect": [], "risks": []}
             fit_ref = arguments.get("fit_ref")
             if fit_ref is not None:
                 command = context.metadata.get("command_id")
@@ -500,17 +504,17 @@ class OrchestrationTools:
                 prefetch = getattr(_agent, "_probability_prefetch", None)
                 arguments = expand_workflow_playbook(arguments, packet=prefetch[1] if prefetch else None)
                 contrast_digest = arguments["preconditions"]["source_artifact_fingerprint"]
-            two_period_design = operation_id == "operation.multi_step" and playbook.get("id") == "two_group_two_period"
+            bound_design = intent is not None or operation_id == "operation.multi_step" and playbook.get("id") == "two_group_two_period"
             if bound_proposal is not None:
                 operation_chain = bound_proposal.chain_id
             else:
-                if plan_only or two_period_design:
+                if plan_only or bound_design:
                     run_id = arguments["target"]["run_id"]
                     if Path(run_id).name != run_id or run_id.startswith(".") or "\\" in run_id:
                         raise ToolVisibleError("Plan preparation needs a project run identifier.")
                 operation_chain = self._operation_chain(session_id, arguments["target"])
-                if plan_only or two_period_design:
-                    if not two_period_design:
+                if plan_only or bound_design:
+                    if not bound_design:
                         arguments = expand_workflow_playbook(arguments)
                     arguments = self._bind_plan_workflow_source(arguments, session_id, operation_chain)
                     if fit_ref is not None:
@@ -548,8 +552,10 @@ class OrchestrationTools:
             invocation = (ProposalInvocation(invocation_id=metadata["invocation_id"],
                 provider_step=metadata["provider_step"], tool_call_id=metadata["tool_call_id"])
                 if metadata.get("invocation_id") is not None else None)
-            if two_period_design:
-                arguments, contrast_digest = bind_two_period_workflow(arguments, self.data_operation_project_root)
+            if bound_design:
+                from ..research_intents import bind_workflow
+
+                arguments, contrast_digest = bind_workflow(arguments, intent, self.data_operation_project_root)
             denial = self._operation_policy_denial(arguments, allowed_operations=allowed_operations)
             if denial is not None:
                 return denial
@@ -618,7 +624,7 @@ class OrchestrationTools:
                     current_plan = self._current_plan(session_id)
                     if current_plan is None or current_plan.status in {"draft", "needs_approval"}:
                         return dict(_AUTO_WORKFLOW_PLAN_REQUIRED)
-                source_sha = contrast_digest if two_period_design else self._preflight_workflow_columns(arguments)
+                source_sha = contrast_digest if bound_design else self._preflight_workflow_columns(arguments)
                 if contrast_digest and source_sha != contrast_digest:
                     raise ToolVisibleError("The selected contrast source changed.")
                 if source_sha is not None:

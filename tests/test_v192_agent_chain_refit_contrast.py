@@ -106,15 +106,20 @@ def test_same_ask_confirms_refit_then_composes_its_contrast(tmp_path):
             turn = asyncio.run(continue_headless(root, session, **options) if i else
                                run_headless(root, question, session_id=session, **options))
             if i:
-                receipt = json.loads(next(m["content"] for m in reversed(requests[2])
-                                          if m.get("name") == "workbench_operation_result"))
-                child = receipt["read_scope_at_confirmation"]["owner_run_id"]
+                from workbench.agent.operation_outcome import produced_run
+
+                receipt = next(m["content"] for m in reversed(requests[2])
+                               if m.get("name") == "workbench_operation_result")
+                child = produced_run(record.to_dict())
+                assert child and f"It produced run {child}," in receipt
+                assert f"head stays run {head}." in receipt
+                assert f'model_run_id to "{child}"' in receipt and '"model:logit_1"' in receipt
                 assert child != head
                 packet = json.loads(next(m["content"] for m in reversed(requests[2])
                                          if m.get("name") == "workbench_data_prefetch"))
                 facts = packet["context"]["observations"]
                 assert facts["source"]["run_id"] == child
-                assert facts["model"]["node_ref"] == receipt["models"][0]["op_node_id"] == "model:logit_1"
+                assert facts["model"]["node_ref"] == "model:logit_1"
                 assert facts["probability_change"] == {"x1": {"yb": {"delta": "10"}}}
                 assert "logit_change_report" in packet["guidance"]
             proposal, = turn["pending_proposals"]

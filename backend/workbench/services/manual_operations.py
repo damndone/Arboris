@@ -69,7 +69,13 @@ def _resolve_target(root: Path, requested: Mapping[str, Any]):
 
 def _compile(root: Path, request: Mapping[str, Any], token: str):
     target, frame, source_sha, upload = _resolve_target(root, request["target"])
-    steps = deepcopy(request["steps"])
+    research = None
+    if "intent" in request:
+        from ..research_intents import compile_intent
+
+        steps, research, types = compile_intent(request["intent"], target, frame)
+    else:
+        steps = deepcopy(request["steps"])
     if request["target"]["kind"] == "model_node":
         for step in steps:
             if str(step.get("operation_id", "")).startswith("postestimation."):
@@ -83,6 +89,8 @@ def _compile(root: Path, request: Mapping[str, Any], token: str):
         "source_artifact_fingerprint": source_sha,
         "active_head_run_id": target["run_id"], "owner_resolution": "explicit_manual_source",
     }
+    if research:
+        preconditions.update(research=research, design_column_types=types)
     draft = compile_workflow(
         workflow_id=f"workflow_manual_{token}", target=target, preconditions=preconditions,
         steps=steps, available_columns=[str(column) for column in frame.columns],
@@ -106,7 +114,7 @@ def _compile(root: Path, request: Mapping[str, Any], token: str):
             except ValueError as exc:
                 raise OperationValidationError(f"{step.operation_id}: {exc}") from exc
     # Upload materialization is itself a mutation even for a read-only step.
-    requires_confirmation = upload is not None or any(
+    requires_confirmation = research is not None or upload is not None or any(
         WORKFLOW_STEP_SPEC_CONTRACTS[step.operation_id].effect_level != "read_only"
         or WORKFLOW_STEP_SPEC_CONTRACTS[step.operation_id].risk_level == "high"
         for step in draft.steps
@@ -131,6 +139,7 @@ def _result(root: Path, proposal, request_id: str, record=None) -> dict[str, Any
     if workflow_id and (root / "workbench" / "workflows" / f"{workflow_id}.jsonl").is_file():
         state = WorkflowStateStore(root, workflow_id).current()
     source_run = str(proposal.target["run_id"])
+    indices = {}
     for step in proposal.changes["steps"]:
         step_id = step["step_id"]
         stored = state.steps.get(step_id) if state is not None else None
@@ -147,7 +156,9 @@ def _result(root: Path, proposal, request_id: str, record=None) -> dict[str, Any
                 _safe_run(root, run_id)
                 run_root = root / "runs" / run_id
                 index_path = run_root / "artifacts_index.json"
-                index = read_json(index_path).get("artifacts", []) if index_path.is_file() else []
+                if run_id not in indices:
+                    indices[run_id] = read_json(index_path).get("artifacts", []) if index_path.is_file() else []
+                index = indices[run_id]
                 # Model-producing steps publish run-qualified identities;
                 # read both forms only against the selected run's index.
                 owned = {item["artifact_id"]: item for item in index if (
@@ -171,7 +182,36 @@ def _result(root: Path, proposal, request_id: str, record=None) -> dict[str, Any
             "error": stored.error if stored is not None else None,
             "row_counts": dict(stored.row_counts) if stored is not None else {},
         })
+    if "research" in proposal.preconditions:
+        from ..research_intents import summary
+
+        response["research"] = summary(root, proposal.preconditions["research"], record)
     return response
+
+
+def _manual_record(root, store, proposal_id):
+    confirmation = store.latest_confirmation(proposal_id)
+    if confirmation is None:
+        return None
+    records = OperationRecordStore(root / "workbench", create=False)
+    try:
+        return records.get(records._record_id(confirmation, command_id=confirmation.command_id))
+    except KeyError:
+        return None
+
+
+def research_preview(project_root, request_id):
+    """Read an existing proposal without running or creating it."""
+    root = Path(project_root).expanduser().resolve()
+    store = ProposalStore(root / "workbench", create=False)
+    token = sha256_canonical({"request_id": request_id})[:24]
+    try:
+        proposal = store.latest_revision(f"proposal_manual_{token}")
+    except KeyError:
+        proposal = None
+    if not proposal or "research" not in proposal.preconditions or proposal.command_id != request_id:
+        raise _error("PREVIEW_NOT_FOUND", "No research preview exists for this request.", 404)
+    return _result(root, proposal, request_id, _manual_record(root, store, proposal.proposal_id))
 
 
 def run_manual_operation(
@@ -198,13 +238,10 @@ def run_manual_operation(
     proposal_id = f"proposal_manual_{token}"
     mode = request["mode"]
     semantic = {"target": request.get("target"), "steps": request.get("steps")}
-    # Validate new submissions before creating any business records.
-    existing_path = root / "workbench" / "proposals" / f"{proposal_id}.jsonl"
-    if mode != "confirm" and not existing_path.is_file():
-        try:
-            _compile(root, semantic, token)
-        except (OSError, ValueError, KeyError, CommandError, OperationValidationError) as exc:
-            raise _error("OPERATION_INVALID", str(exc)) from exc
+    if "intent" in request:
+        if mode != "preview" or (request.get("target") or {}).get("kind") != "dataset_node":
+            raise _error("OPERATION_INVALID", "Preview a research design on a dataset node.")
+        semantic = {"target": request["target"], "intent": request["intent"]}
     locks = root / "workbench" / "manual-operation-locks"
     locks.mkdir(parents=True, exist_ok=True)
     with FileLock(str(locks / f"{token}.lock")):
@@ -224,24 +261,23 @@ def run_manual_operation(
             elif sha256_canonical(semantic) != proposal.preconditions["manual_request_hash"]:
                 raise _error("REQUEST_ID_CONFLICT", "This request_id already belongs to different parameters or target.", 409)
             # Return the same terminal result without running or logging again.
-            confirmation = store.latest_confirmation(proposal_id)
-            if confirmation is not None:
-                records = OperationRecordStore(root / "workbench", create=False)
-                record_id = records._record_id(confirmation, command_id=confirmation.command_id)
-                try:
-                    record = records.get(record_id)
-                except KeyError:
-                    record = None
-                if record is not None and record.status in {"completed", "failed", "stale", "cancelled"}:
-                    return _result(root, proposal, request_id, record)
+            record = _manual_record(root, store, proposal_id)
+            if record is not None and record.status in {"completed", "failed", "stale", "cancelled"}:
+                return _result(root, proposal, request_id, record)
             semantic = proposal.preconditions["manual_request"]
         try:
+            # Validate new submissions before creating any business records.
             # Recheck at confirmation, even if preview validation succeeded.
             draft, steps, upload, requires_confirmation = _compile(root, semantic, token)
         except (OSError, ValueError, KeyError, CommandError, OperationValidationError) as exc:
             raise _error("OPERATION_STALE" if proposal else "OPERATION_INVALID", str(exc), 409 if proposal else 422) from exc
         if proposal is not None and proposal.preconditions["context_fingerprint"] != draft.preconditions["context_fingerprint"]:
             raise _error("OPERATION_STALE", "The source changed after the manual preview.", 409)
+        if proposal and "intent" in semantic and (
+            proposal.changes["steps"] != steps or any(proposal.preconditions.get(key) != draft.preconditions.get(key)
+                                                        for key in ("research", "design_column_types"))
+        ):
+            raise _error("OPERATION_STALE", "The research specification changed. Create a new preview.", 409)
         repository = JsonlSessionRepository(root / "workbench")
         session_id = f"manual_operation_{token}"
         chain_id = f"manual_source_{sha256_canonical(draft.target)[:24]}"
@@ -258,6 +294,8 @@ def run_manual_operation(
                              "manual_request_hash": sha256_canonical(semantic),
                              "manual_confirmation_required": requires_confirmation, "manual_origin": origin}
             risks = ["Creates immutable analysis artifacts and declared dataset/model outputs."]
+            if "research" in preconditions:
+                risks.extend(preconditions["research"]["assumptions"])
             native_steps = [step for step in draft.steps if step.operation_id in NATIVE_RESEARCH_OPERATIONS]
             if native_steps:
                 risks.append("Preview checks known row limits. Execution validates data values and the local native build.")

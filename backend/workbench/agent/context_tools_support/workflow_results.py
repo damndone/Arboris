@@ -496,6 +496,11 @@ class WorkflowResultsMixin:
             if model_branches:
                 entry["model_estimates"] = self._branch_estimates(model_branches)
             results.append(entry)
+        research = getattr(record, "preconditions", {}).get("research")
+        if research and results:
+            from ...research_intents import summary
+
+            results[-1]["research"] = summary(self.project_root, research, record)
         return results
 
     def produced_model_estimates(self, run_id: str) -> dict[str, Any]:

@@ -2285,6 +2285,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/research/intents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Research Catalog */
+        get: operations["research_catalog_research_intents_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/research/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Research Status */
+        get: operations["research_status_research_preview_get"];
+        put?: never;
+        /** Preview Research */
+        post: operations["preview_research_research_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/runs": {
         parameters: {
             query?: never;
@@ -8068,6 +8103,7 @@ export interface components {
             preview_id: string;
             /** Request Id */
             request_id: string;
+            research?: components["schemas"]["ResearchSummary"];
             /** Revision */
             revision: number;
             /** Risks */
@@ -10655,6 +10691,41 @@ export interface components {
             /** Run Id */
             run_id: string;
         };
+        /** ResearchCatalog */
+        ResearchCatalog: {
+            /** Intents */
+            intents: components["schemas"]["ResearchDesign"][];
+        };
+        /** ResearchDesign */
+        ResearchDesign: {
+            /** Id */
+            id: string;
+            /** Schema */
+            schema: {
+                [key: string]: unknown;
+            };
+            /** Title */
+            title: string;
+        };
+        /** ResearchPreviewRequest */
+        ResearchPreviewRequest: {
+            /** Intent */
+            intent: {
+                [key: string]: unknown;
+            };
+            /** Request Id */
+            request_id: string;
+            target: components["schemas"]["DatasetNodeTarget"];
+        };
+        /** ResearchResult */
+        ResearchResult: {
+            /** Label */
+            label: string;
+            /** Refs */
+            refs: string[];
+            /** Value */
+            value: number | string;
+        };
         /** ResearchSpecificationLine */
         ResearchSpecificationLine: {
             /** At */
@@ -10689,6 +10760,17 @@ export interface components {
             exploratory: components["schemas"]["ResearchSpecificationLine"][];
             /** Pre Specified */
             pre_specified: components["schemas"]["ResearchSpecificationLine"][];
+        };
+        /** ResearchSummary */
+        ResearchSummary: {
+            /** Assumptions */
+            assumptions: string[];
+            /** Intent */
+            intent: {
+                [key: string]: unknown;
+            };
+            /** Results */
+            results?: components["schemas"]["ResearchResult"][];
         };
         /** ResolvedExecution */
         ResolvedExecution: {
@@ -16352,6 +16434,93 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DisclosureSettings-Output"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    research_catalog_research_intents_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchCatalog"];
+                };
+            };
+        };
+    };
+    research_status_research_preview_get: {
+        parameters: {
+            query: {
+                project_root: string;
+                request_id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManualOperationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_research_research_preview_post: {
+        parameters: {
+            query: {
+                project_root: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResearchPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManualOperationResponse"];
                 };
             };
             /** @description Validation Error */

@@ -11,7 +11,7 @@ from fastapi.openapi.utils import get_openapi
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 
 from ..services.operation_catalog import operation_catalog
-from .responses.operations import ManualOperationResponse, OperationCatalog
+from .responses.operations import ManualOperationResponse, OperationCatalog, ResearchCatalog
 from .typed_routes import TypedAPIRoute
 
 router = APIRouter(route_class=TypedAPIRoute)
@@ -150,3 +150,31 @@ def run_operations(project_root: str, body: ManualOperationRequest) -> ManualOpe
     from ..services.manual_operations import run_manual_operation
 
     return run_manual_operation(project_root, body.model_dump())
+
+
+class ResearchPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+    target: DatasetNodeTarget
+    intent: dict[str, Any]
+
+
+@router.get("/research/intents")
+def research_catalog() -> ResearchCatalog:
+    from ..research_intents import catalog
+
+    return {"intents": catalog()}
+
+
+@router.post("/research/preview")
+def preview_research(project_root: str, body: ResearchPreviewRequest) -> ManualOperationResponse:
+    from ..research_intents import preview
+
+    return preview(project_root, **body.model_dump())
+
+
+@router.get("/research/preview")
+def research_status(project_root: str, request_id: str) -> ManualOperationResponse:
+    from ..research_intents import lookup
+
+    return lookup(project_root, request_id)

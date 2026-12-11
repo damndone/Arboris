@@ -1,0 +1,128 @@
+"""One declaration, normal review, real stored outputs, no model or network."""
+import pandas as pd
+import pytest
+
+from tests.test_agent_plan_preflight import _execute_tool
+from tests.test_manual_operations import _confirm, client
+from tests.test_v192_agent_chain_two_period import confirm, design_fixture
+from workbench.research_intents import catalog, lookup, preview, summary
+
+DID = {"design": "difference_in_differences", "group": "city", "time": "period",
+       "outcome": "deposits", "treated_group": "A", "post_period": "after"}
+
+
+def data(repeat=8):
+    return pd.DataFrame([(city, period, value + d) for city, period, value in [
+        ("A", "before", 10), ("A", "after", 19), ("B", "before", 12), ("B", "after", 14)]
+        for d in range(repeat)], columns=["city", "period", "deposits"])
+
+
+def target(case):
+    return {"kind": "dataset_node", "run_id": case.run_id, "node_id": "stage:source", "artifact_id": case.artifact_id}
+
+
+def check(receipt, fit):
+    assert receipt["intent"] == dict(DID, control_group="B", pre_period="before")
+    values = {item["label"]: item["value"] for item in receipt["results"] if item["refs"]}
+    assert values["Treated change"] == 9 and values["Control change"] == 2
+    assert values["Difference in differences"] == 7
+    if fit:
+        assert values["OLS interaction"] == pytest.approx(7)
+        assert values["Unadjusted standard error"] == pytest.approx(3 ** .5)
+    else:
+        assert len(values) == 7 and "descriptive" in str(receipt["assumptions"])
+
+
+def test_real_stdio_to_local_approval_and_receipts(tmp_path, monkeypatch, client):
+    from workbench.mcp_client import connect
+
+    case = design_fixture(tmp_path, monkeypatch, data())
+    root = str(case.project_root)
+    assert client.get("/research/intents").json() == {"intents": catalog()}
+    with connect(root, case.run_id, "stage:source", case.artifact_id) as mcp:
+        response = mcp.call_tool("arboris_preview_" + DID["design"], DID)
+        assert not response["isError"], response
+        ref = response["structuredContent"]["request_id"]
+        query = {"project_root": root, "request_id": ref}
+        draft = client.get("/research/preview", params=query).json()
+        assert draft["confirmation_required"] and not draft["operation_record_id"]
+        assert _confirm(client, root, dict(draft, fingerprint="changed")).status_code == 409
+        done = _confirm(client, root, draft).json()
+        assert done["status"] == "completed", done
+        check(done["research"], True)
+        assert lookup(root, ref) == done
+        status = mcp.call_tool("arboris_status", {"request_id": ref})["structuredContent"]
+        assert status["status"] == "completed" and "results" not in status and "fingerprint" not in status
+
+
+@pytest.mark.parametrize("repeat", [1, 4])
+def test_descriptive_only_and_bad_roles(tmp_path, monkeypatch, client, repeat):
+    case = design_fixture(tmp_path, monkeypatch, data(repeat))
+    root = str(case.project_root)
+    body = {"request_id": "study", "target": target(case), "intent": DID}
+
+    def submit(intent):
+        return client.post("/research/preview", params={"project_root": root}, json=dict(body, intent=intent))
+
+    for change in ({"time": "city"}, {"post_period": "unknown"}, {"treated_group": True}, {"steps": []}):
+        assert submit(dict(DID, **change)).status_code == 422
+    draft = submit(DID).json()
+    assert submit(dict(DID, treated_group="B")).status_code == 409
+    done = _confirm(client, root, draft).json()
+    check(done["research"], False)
+
+
+def test_agent_uses_the_same_declared_operation(tmp_path, monkeypatch):
+    case = design_fixture(tmp_path, monkeypatch, data())
+    args = {"source": {"run_id": case.run_id, "node_ref": "stage:source"}, "intent": DID}
+    result = _execute_tool(case, "run_operation", args)
+    assert result.ok and result.output["requires_confirmation"], result
+    manual = preview(case.project_root, target(case), DID, "compare")
+    proposal = result.output["proposal"]
+    assert proposal["preconditions"]["research"] == manual["research"]
+    assert [step["spec"] for step in proposal["changes"]["steps"]] == [s["spec"] for s in manual["steps"]]
+    record = confirm(case, result)
+    assert record.status == "completed", record.error
+    check(summary(case.project_root, record.preconditions["research"], record), True)
+    results = case.orchestrator.context_provider.executed_workflow_results(record)
+    check(results[-1]["research"], True)
+    from workbench.agent.operation_outcome import outcome_text, results_text
+
+    message = outcome_text({"status": "completed", "results": results, "operation_id": record.operation_id})
+    assert "Unadjusted standard error" in message and "Difference in differences" in message
+    assert len(message) < len(results_text([{k: v for k, v in step.items() if k != "research"} for step in results]))
+
+
+def test_research_mean_comparison_and_binary_specs(tmp_path, monkeypatch, client):
+    frame = data(20)
+    frame["choice"] = [int((i * 7) % 13 < 6) for i in range(len(frame))]
+    case = design_fixture(tmp_path, monkeypatch, frame)
+    for intent in ({"design": "compare_means", "outcome": "deposits", "group": "city"},
+                   {"design": "compare_binary_specs", "outcome": "choice", "predictors": ["deposits"]}):
+        draft = preview(case.project_root, target(case), intent, intent["design"])
+        done = _confirm(client, case.project_root, draft).json()
+        assert done["status"] == "completed", done["error"]
+        assert all(step["artifact_refs"] for step in done["steps"])
+
+
+def test_first_stage_uses_the_selected_project_model(tmp_path, client):
+    from tests.test_agent_completion_iv import build_products
+
+    project, contract, _ = build_products(tmp_path / "first-stage")
+    source = contract["source"]
+    dataset = {"kind": "dataset_node", "run_id": source["run_id"],
+               "node_id": "stage:cleaned", "artifact_id": source["artifact_id"]}
+    draft = preview(project, dataset, {"design": "iv_first_stage", "model_ref": "model:iv_2sls_1"}, "stage")
+    done = _confirm(client, project, draft).json()
+    assert done["status"] == "completed", done["error"]
+    assert done["steps"][0]["artifact_refs"]
+
+
+def test_compact_form_cannot_mix_approvals_or_bypass_plan(tmp_path, monkeypatch):
+    case = design_fixture(tmp_path, monkeypatch, data())
+    args = {"source": {"run_id": case.run_id, "node_ref": "stage:source"}, "intent": DID}
+    assert not _execute_tool(case, "run_operation", {**args, "plan_step_id": "override"}).ok
+    case.orchestrator.execution_mode = "auto"
+    result = _execute_tool(case, "run_operation", args)
+    assert result.ok and result.output["plan_required"], result
+    assert not case.orchestrator.operation_store.list_records()

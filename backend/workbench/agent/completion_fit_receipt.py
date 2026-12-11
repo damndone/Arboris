@@ -206,7 +206,7 @@ def _branch_model(registry, source, record, step, state, outcome, predictors, *,
             {**kernel_ref, "sha256": kernel.sha256}, kernel.payload["params"][-1], kernel.payload["nobs"])
 
 
-def _design_inputs(registry, source, design, steps, states):
+def _design_inputs(registry, source, design, steps, states, *, descriptive=False):
     parent = None
     cell_source = source
     used = {"pre", "post", "fit", "did_interaction"}
@@ -227,6 +227,10 @@ def _design_inputs(registry, source, design, steps, states):
     for name in ("pre", "post"):
         if steps[name]["operation_id"] != "statistical.explore" or steps[name].get("depends_on", []) != ([parent] if parent else []):
             return None
+    if descriptive:
+        if set(steps) != used - {"fit", "did_interaction"}:
+            return None
+        return cell_source, []
     current = cell_source["artifact_id"]
     predictors = []
     for col, levels, name in ((design["group"], [design["control"], design["treated"]], "did_treated"),
@@ -305,6 +309,50 @@ def _fit(registry, source, record, states, request, design):
     if cells:
         evidence.update(cells=cells, cell_sources=refs, roles=design)
     return evidence
+
+
+def two_period_results(root, record, design):
+    """Publish statistics from the confirmed step receipts and their registered artifacts."""
+    from .completion import _Products
+    from .plan_preflight import registered_workflow_source
+
+    registry = _Registered(_Products(root))
+    states = record.outputs["workflow_state"]["steps"]
+    source = {**record.target, "sha256": record.preconditions["source_artifact_fingerprint"]}
+    if registered_workflow_source(root, record.target).view() != source:
+        raise ValueError("unverified source")
+    fitted = None
+    if "fit" in states:
+        fitted = _fit(registry, source, record, states, (_DESIGN, ""), design)
+        if not fitted:
+            raise ValueError("unverified interaction")
+        cells, refs = fitted["cells"], fitted["cell_sources"]
+    else:
+        steps = {step["step_id"]: step for step in record.changes["steps"]}
+        cell_source, _ = _design_inputs(registry, source, design, steps, states, descriptive=True)
+        cells, refs = _cells(registry, cell_source, design, states)
+    results = []
+
+    def add(label, value, sources):
+        if not math.isfinite(value):
+            raise ValueError("non-finite result")
+        results.append({"label": label, "value": value,
+                        "refs": [f"{ref['run_id']}:{ref['artifact_id']}" for ref in sources]})
+
+    for cell, ref in zip(cells, (refs[0], refs[0], refs[1], refs[1]), strict=True):
+        add(f"{cell['group'].title()} {cell['period']} mean (n={cell['n']})", cell["mean"], [ref])
+    c0, t0, c1, t1 = (cell["mean"] for cell in cells)
+    add("Treated change", t1 - t0, refs)
+    add("Control change", c1 - c0, refs)
+    add("Difference in differences", (t1 - t0) - (c1 - c0), refs)
+    if fitted:
+        add("OLS interaction", fitted["estimate"], [fitted["model"], fitted["kernel"]])
+        kernel = registry.small_json(fitted["kernel"], "inference_kernel").payload
+        if kernel["vcov"] is not None:
+            add("Unadjusted standard error", math.sqrt(kernel["vcov"][-1][-1]), [fitted["kernel"]])
+        else:
+            results.append({"label": "Standard error", "value": "No covariance matrix was recorded.", "refs": []})
+    return results
 
 
 def _missing_step(project, record, workflow):

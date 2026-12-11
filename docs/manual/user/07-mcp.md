@@ -43,3 +43,22 @@ with connect(os.environ["PROJECT_ROOT"], os.environ["RUN_ID"], "stage:cleaned", 
 ```
 
 This client launches the bundled Arboris server. For a local integration that already owns connected binary streams, `MCPClient(reader, writer)` supports synchronous tool discovery and calls. It does not run arbitrary server commands.
+
+## Research designs
+
+Choose **Analyze → Research** on a dataset to work without a model. An external agent uses the same design and field names. For example, on a repeated cross-section with two cities and two periods, use the following input with `arboris_preview_difference_in_differences`.
+
+```json
+{
+  "design": "difference_in_differences",
+  "outcome": "deposits",
+  "group": "city",
+  "time": "period",
+  "treated_group": "A",
+  "post_period": "after"
+}
+```
+
+Choose the treatment and timing yourself. Use numbers for numerical levels. Omit `control_group` and `pre_period` only when each has a unique alternative on the common complete sample. Review both bindings and excluded rows before confirmation. The result shows the four cell means, treated and control changes, their difference and evidence references. Below the modeling minimum it remains descriptive. Otherwise the interaction coefficient must agree with the contrast on the same observations. The displayed OLS standard error uses the unadjusted covariance. Two periods cannot test parallel trends. Repeated measurements or group-level shocks require further inference choices.
+
+For independent groups, `compare_means` binds `outcome` and `group`. For an existing IV fit, `iv_first_stage` binds a `model_ref` in this run. For a 0/1 outcome, `compare_binary_specs` takes `outcome` and an array of `predictors`. Review the saved step outputs for these designs. The built-in Agent can submit the same object as `intent` alongside `source` with the inspected `run_id` and `node_ref` in a single `run_operation` call. The usual permissions, plan checks and confirmations still apply.

@@ -222,16 +222,21 @@ def outcome_text(facts: Mapping[str, Any]) -> str:
             branch["run_id"] for result in results
             for branch in result.get("model_branches", []) if isinstance(branch, Mapping) and branch.get("run_id")
         ))
-        if model_runs:
-            lines.append("The workflow produced model branches " + json.dumps(model_runs[:16], ensure_ascii=False)
-                         + (f" ({len(model_runs) - 16} further runs omitted; inspect completed operations)" if len(model_runs) > 16 else "")
-                         + ". Each step's model_estimates are what inspect_project_model_coefficients returns for those runs; "
-                         "call it only for runs_not_shown or terms_not_shown.")
-        lines.append("To read an artifact below again, call inspect_operation_artifact with its artifact_id alone; "
-                     "add operation_record_id only if the tool says the id is ambiguous. "
-                     "Entries for unavailable artifacts are not numerical evidence, nor are artifacts_without_result_view; "
-                     "use their stated reader where supplied.")
-        lines.append(results_text(results))
+        research = next((step["research"] for step in results if (step.get("research") or {}).get("results")), None)
+        compact = json.dumps(research, ensure_ascii=False, separators=(",", ":")) if research else ""
+        if compact and len(compact) <= RESULTS_CHARS:
+            lines.append("Verified research results with run:artifact references. Use the stated limits. " + compact)
+        else:
+            if model_runs:
+                lines.append("The workflow produced model branches " + json.dumps(model_runs[:16], ensure_ascii=False)
+                             + (f" ({len(model_runs) - 16} further runs omitted; inspect completed operations)" if len(model_runs) > 16 else "")
+                             + ". Each step's model_estimates are what inspect_project_model_coefficients returns for those runs; "
+                             "call it only for runs_not_shown or terms_not_shown.")
+            lines.append("To read an artifact below again, call inspect_operation_artifact with its artifact_id alone; "
+                         "add operation_record_id only if the tool says the id is ambiguous. "
+                         "Entries for unavailable artifacts are not numerical evidence, nor are artifacts_without_result_view; "
+                         "use their stated reader where supplied.")
+            lines.append(results_text(results))
     checks = fit_checks_line(attention) if facts.get("status") in TERMINAL else None
     if checks:
         lines.append(checks)
