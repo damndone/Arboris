@@ -85,6 +85,28 @@
    ]
   }
  ],
- "progress": {},
+ "progress": {
+  "R1": {
+   "status": "done",
+   "commits": [
+    "7494b493"
+   ],
+   "notes": "Deny the compact and direct research values when policy or source classification is insufficient. Both original paths reproduced before the fix."
+  },
+  "R2": {
+   "status": "done",
+   "commits": [
+    "8798261a"
+   ],
+   "notes": "115 final answered payloads retained exact schema names. 1 missing-column refusal. The new intent form was never selected directly."
+  },
+  "R3": {
+   "status": "done",
+   "commits": [
+    "f4c41fc8"
+   ],
+   "notes": "See docs/superpowers/evaluations/2026-12-11-v192-research-wire.md. Formal local resource acceptance blocked by perf_host. No paid or sealed rounds."
+  }
+ },
  "baseline": "3977d8f3333a0913483d81c9e5934776f3005b0f"
 }
