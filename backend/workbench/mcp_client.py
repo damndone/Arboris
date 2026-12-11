@@ -1,0 +1,86 @@
+"""Client for scoped Arboris previews over local MCP stdio."""
+
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+from .mcp_server import IDENTITY, LINE_LIMIT, VERSION, scope_parser, write_message
+
+
+class MCPClient:
+    """Synchronous stdio client. The caller owns the two binary streams."""
+
+    def __init__(self, reader, writer):
+        self.reader, self.writer = reader, writer
+        self.sequence = 0
+        info = self._request("initialize", {"protocolVersion": VERSION, "clientInfo": IDENTITY, "capabilities": {}})
+        if info.get("protocolVersion") != VERSION or "tools" not in info.get("capabilities", {}):
+            raise RuntimeError("The server did not negotiate tool support")
+        write_message(self.writer, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+    def _request(self, method, params):
+        self.sequence += 1
+        write_message(self.writer, {"jsonrpc": "2.0", "id": self.sequence, "method": method, "params": params})
+        while line := self.reader.readline(LINE_LIMIT + 1):
+            if len(line) > LINE_LIMIT:
+                raise RuntimeError("MCP response exceeds 1 MiB")
+            response = json.loads(line)
+            if not isinstance(response, dict) or response.get("jsonrpc") != "2.0":
+                raise RuntimeError("Invalid JSON-RPC response")
+            if "id" not in response and "method" in response:
+                continue
+            if response.get("id") != self.sequence:
+                raise RuntimeError("Response ID mismatch")
+            if "error" in response:
+                raise RuntimeError(response["error"]["message"])
+            return response["result"]
+        raise RuntimeError("MCP server closed the connection")
+
+    def list_tools(self):
+        return self._request("tools/list", {})["tools"]
+
+    def call_tool(self, name, arguments):
+        return self._request("tools/call", {"name": name, "arguments": arguments})
+
+
+@contextmanager
+def connect(project_root: str, run_id: str, node_id: str, artifact_id: str):
+    """Launch only the local Workbench module, with one fixed source for its lifetime."""
+    command = [sys.executable, "-P", "-m", "workbench.mcp_server", "--project-root", project_root,
+               "--run-id", run_id, "--node-id", node_id, "--artifact-id", artifact_id]
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env) as child:
+        try:
+            yield MCPClient(child.stdout, child.stdin)
+        finally:
+            child.stdin.close()
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+
+
+def main():
+    parser = scope_parser()
+    parser.description = __doc__
+    parser.add_argument("action", choices=("list", "preview"))
+    args = parser.parse_args()
+    with connect(args.project_root, args.run_id, args.node_id, args.artifact_id) as client:
+        if args.action == "list":
+            result = client.list_tools()
+        else:
+            intent = json.load(sys.stdin)
+            if not isinstance(intent, dict) or not isinstance(intent.get("design"), str):
+                parser.error("Supply a JSON object with a design on stdin.")
+            result = client.call_tool("arboris_preview_" + intent["design"], intent)
+            if result.get("isError"):
+                parser.error(result["content"][0]["text"])
+            result = result["structuredContent"]
+        print(json.dumps(result, indent=2))
+
+
+if __name__ == "__main__":
+    main()

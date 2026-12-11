@@ -1,0 +1,159 @@
+"""Local MCP tools scoped to previewing declared intents on a single selected dataset."""
+
+import argparse
+import json
+import sys
+from uuid import uuid4
+
+from jsonschema import Draft202012Validator
+
+from .identity.root import validate_project_root
+
+VERSION = "2025-11-25"
+LINE_LIMIT = 1 << 20
+STATUS = "arboris_status"
+IDENTITY = {"name": "arboris-research", "version": "1"}
+
+
+def write_message(stream, message):
+    stream.write(json.dumps(message, allow_nan=False, separators=(",", ":")).encode() + b"\n")
+    stream.flush()
+
+
+def _error(code, message):
+    return {"error": {"code": code, "message": message}}
+
+
+def _result(text, data=None):
+    result = {"content": [{"type": "text", "text": text}], "isError": data is None}
+    if data is not None:
+        result["structuredContent"] = data
+    return {"result": result}
+
+
+def _unique_fields(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("Duplicate fields")
+    return value
+
+
+def _not_finite(_):
+    raise ValueError("Expected finite numbers")
+
+
+class ResearchServer:
+    def __init__(self, project_root, target, catalog, preview, lookup):
+        self.project = validate_project_root(project_root)
+        self.target = dict(target)
+        self.preview, self.lookup = preview, lookup
+        self.pending = set()
+        self.phase = "start"
+        self.tools = {
+            "arboris_preview_" + item["id"]: {
+                "title": item["title"], "description": "Preview only. A person reviews the proposal in Workbench.",
+                "inputSchema": item["schema"],
+            }
+            for item in catalog()
+        }
+        self.tools[STATUS] = {
+            "description": "Check a preview from this connection. Returns status without dataset values.",
+            "inputSchema": {"type": "object", "properties": {"request_id": {"type": "string"}},
+                            "required": ["request_id"], "additionalProperties": False},
+        }
+
+    def _call(self, params):
+        name = params.get("name")
+        if not isinstance(name, str) or name not in self.tools:
+            return _error(-32602, "Unknown tool")
+        args = params.get("arguments", {})
+        schema = self.tools[name]["inputSchema"]
+        if not isinstance(args, dict) or not Draft202012Validator(schema).is_valid(args):
+            return _result("Use the declared fields from tools/list.")
+        root = self.project.canonical_path
+        try:
+            if validate_project_root(root) != self.project:
+                return _result("Project changed. Reconnect to the selected project.")
+            if name == STATUS:
+                request_id = args["request_id"]
+                if not isinstance(request_id, str) or request_id not in self.pending:
+                    return _result("Use a request ID from this connection.")
+                receipt = self.lookup(root, request_id)
+            else:
+                request_id = "mcp-" + uuid4().hex
+                receipt = self.preview(root, self.target, args, request_id)
+            target = receipt["target"]
+            if (receipt["request_id"] != request_id or target.get("run_id") != self.target["run_id"]
+                    or target.get("node_ref") != self.target["node_id"]
+                    or target.get("artifact_id") != self.target["artifact_id"]):
+                return _result("The preview does not match this dataset.")
+            data = {"request_id": request_id, "status": receipt["status"],
+                    "steps": [{"step_id": step["step_id"], "operation_id": step["operation_id"]}
+                              for step in receipt["steps"]]}
+            if name != STATUS:
+                self.pending.add(request_id)
+                data["review"] = "Enter the request ID in Analyze > Research on this dataset."
+            return _result(json.dumps(data, separators=(",", ":")), data)
+        except Exception:
+            return _result("Workbench refused the request. Check the selected dataset and bindings in Analyze.")
+
+    def _handle(self, method, params):
+        if not isinstance(params, dict):
+            return _error(-32602, "Expected object parameters")
+        if method == "ping":
+            return {"result": {}}
+        if method == "initialize" and self.phase == "start":
+            version = params.get("protocolVersion")
+            if (not isinstance(version, str) or not isinstance(params.get("clientInfo"), dict)
+                    or not isinstance(params.get("capabilities"), dict)):
+                return _error(-32602, "Invalid initialization")
+            self.phase = "negotiated"
+            return {"result": {"protocolVersion": version if version in ("2025-06-18", "2025-03-26") else VERSION,
+                               "capabilities": {"tools": {}}, "serverInfo": IDENTITY}}
+        if self.phase != "ready":
+            return _error(-32600, "Initialize before requesting tools")
+        if method == "tools/list":
+            return {"result": {"tools": [{"name": key, **spec} for key, spec in self.tools.items()]}}
+        if method == "tools/call":
+            return self._call(params)
+        return _error(-32601, "Method not found")
+
+    def serve(self, reader, writer):
+        while raw := reader.readline(LINE_LIMIT + 1):
+            envelope = {"jsonrpc": "2.0", "id": None}
+            if len(raw) > LINE_LIMIT:
+                write_message(writer, envelope | _error(-32600, "Message exceeds 1 MiB"))
+                return
+            try:
+                obj = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields, parse_constant=_not_finite)
+            except (ValueError, RecursionError):
+                write_message(writer, envelope | _error(-32700, "Invalid JSON"))
+                continue
+            if (not isinstance(obj, dict) or obj.get("jsonrpc") != "2.0" or not isinstance(obj.get("method"), str)
+                    or ("id" in obj and type(obj["id"]) not in (str, int))):
+                write_message(writer, envelope | _error(-32600, "Invalid request"))
+            elif "id" not in obj:
+                if obj["method"] == "notifications/initialized" and self.phase == "negotiated":
+                    self.phase = "ready"
+            else:
+                envelope["id"] = obj["id"]
+                write_message(writer, envelope | self._handle(obj["method"], obj.get("params", {})))
+
+
+def scope_parser():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for field in ("project-root", "run-id", "node-id", "artifact-id"):
+        parser.add_argument("--" + field, required=True)
+    return parser
+
+
+def main():
+    args = scope_parser().parse_args()
+    from .research_intents import catalog, lookup, preview
+
+    target = {"kind": "dataset_node", "run_id": args.run_id, "node_id": args.node_id, "artifact_id": args.artifact_id}
+    ResearchServer(args.project_root, target, catalog, preview, lookup).serve(sys.stdin.buffer, sys.stdout.buffer)
+
+
+if __name__ == "__main__":
+    main()
