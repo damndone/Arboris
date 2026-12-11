@@ -192,28 +192,10 @@ def _agent(tmp_path: Path, replies: list[object]) -> tuple[AgentCore, ScriptedAd
 INSPECT = {"tool_call_id": "call-1", "tool_id": "inspect_result", "arguments": {}}
 
 
-def test_a_draft_with_a_wrong_number_is_withdrawn_and_rewritten(tmp_path: Path) -> None:
-    agent, adapter, repository, events = _agent(tmp_path, [INSPECT, "p 值为 0.099。", "p 值为 0.098。"])
-
-    reply = asyncio.run(agent.prompt("男女工资有差别吗"))
-
-    assert reply == "p 值为 0.098。"
-    assistant = [e.payload for e in repository.get_branch("s") if e.payload.get("role") == "assistant"]
-    assert assistant[-2]["stop_reason"] == "revised"
-    assert assistant[-2]["numeric_check"]["unverified"][0]["text"] == "0.099"
-    assert assistant[-1]["stop_reason"] == "stop" and "numeric_check" not in assistant[-1]
-    correction = adapter.requests[-1].messages[-1]
-    assert correction["name"] == grounding.CHECK_MESSAGE_NAME and "0.099" in correction["content"]
-    # A new user turn: DeepSeek's thinking mode refuses a second answer inside
-    # a turn that used tools unless its private reasoning is sent back.
-    assert correction["role"] == "user"
-    # Never shown as something the user said.
-    assert [e.payload["content"] for e in repository.get_branch("s") if e.payload.get("role") == "user"] == ["男女工资有差别吗"]
-    assert "numeric_check" in [event.event_type for event in events.replay("s")]
-
-
-def test_a_rewrite_that_still_fails_is_shown_with_a_warning(tmp_path: Path) -> None:
-    agent, adapter, repository, _events = _agent(tmp_path, [INSPECT, "两组差 1.100。", "两组差 1.100。"])
+def test_a_draft_with_a_wrong_number_is_shown_with_a_warning_and_not_sent_back(tmp_path: Path) -> None:
+    """User decision 2026-12-11: over 13 recorded panels the numeric check withdrew 119 drafts, 84 of them already
+    right, and changed one graded answer; the person now sees the draft with the unverified numbers marked."""
+    agent, adapter, repository, _events = _agent(tmp_path, [INSPECT, "两组差 1.100。"])
 
     reply = asyncio.run(agent.prompt("差多少"))
 
@@ -221,7 +203,9 @@ def test_a_rewrite_that_still_fails_is_shown_with_a_warning(tmp_path: Path) -> N
     assert "Workbench 数字核对" in reply and "1.100" in reply.split("\n\n")[-1]
     final = repository.get_branch("s")[-1].payload
     assert final["numeric_check"]["unverified"][0]["text"] == "1.100"
-    assert len(adapter.requests) == 3  # one inspection, one draft, one rewrite: never a loop
+    assert len(adapter.requests) == 2
+    assert not any(e.payload.get("stop_reason") == "revised" for e in repository.get_branch("s"))
+    assert [e.payload["content"] for e in repository.get_branch("s") if e.payload.get("role") == "user"] == ["差多少"]
 
 
 def test_a_correct_reply_is_not_touched(tmp_path: Path) -> None:
@@ -341,13 +325,10 @@ def test_a_dash_that_opens_a_number_is_still_its_sign() -> None:
     assert [f.text for f in grounding.check("差为 -0.1834。", [evidence])] == ["-0.1834"]
 
 
-def test_a_dropped_minus_sign_is_named_and_a_copied_number_is_only_rounded() -> None:
-    """collinear.open.1 (2026-12-07): -3.709 was written as 3.71; the reply was withdrawn, and the Agent
-    called calculate on the bare constants and rewrote the whole summary until its request budget ran out."""
+def test_a_dropped_minus_sign_is_named_in_the_warning() -> None:
+    """collinear.open.1 (2026-12-07): -3.709 was written as 3.71."""
 
     evidence = _tool({"price": -3.7091644783360636, "price_with_tax": -3.636238798910445})
     (finding,) = grounding.check("价格系数为 3.71。", [evidence])
-    text = grounding.correction_message([finding])
-    assert "the result is negative, so write it with its minus sign" in text
-    assert "rounded and never recalculated" in text
-    assert "changing only the numbers listed above" in text
+    assert "the result is negative, so write it with its minus sign" in grounding.unverified_note([finding], "en")
+

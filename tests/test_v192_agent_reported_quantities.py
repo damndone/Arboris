@@ -7,21 +7,13 @@ causal_direction, refused for their count before the binary refusal that settles
 import pandas as pd
 import pytest
 
-from workbench.agent import request_projection
 from workbench.agent.analysis_integrity import ANALYSIS_INTEGRITY_RULES
 from workbench.statistical_test_causal_direction import MAX_COLUMNS, check_columns
 from workbench.statistical_tests import StatisticalTestContractError
 
 
-def test_both_protocols_take_totals_and_intervals_from_operations():
-    compact = open(request_projection.__file__).read()
-    assert "(tabulate is the only operation that takes it)" in compact and "never from n * mean or a remembered critical value" in compact
+def test_the_protocol_the_model_reads_takes_intervals_from_test_evidence():
     assert "interval and test from test.evidence, not from calculate" in ANALYSIS_INTEGRITY_RULES
-
-
-def test_the_compact_rule_bounds_the_causal_graph_to_continuous_columns():
-    compact = open(request_projection.__file__).read()
-    assert "the continuous measured variables that may be their common causes (columns of this source only, named exactly as its schema lists them; at most 20" in compact
 
 
 def test_too_many_binary_columns_are_refused_as_binary_first():

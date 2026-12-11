@@ -1468,7 +1468,7 @@
  "tests/test_notebook_routes.py": 16,
  "tests/test_notebook_store_append_only.py": 4,
  "tests/test_notebook_trace_chain.py": 2,
- "tests/test_numeric_grounding.py": 15,
+ "tests/test_numeric_grounding.py": 11,
  "tests/test_ols_covariance.py": 2,
  "tests/test_ols_result_contract.py": 1,
  "tests/test_ols_weights_v186.py": 2,

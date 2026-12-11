@@ -381,7 +381,7 @@ class FinishMixin:
     def _final_numeric_content(self, content, findings, *, evidence, language, from_image, command_id):
         from ..completion_iv_claims import corrected_first_stage
 
-        if not from_image and self._numeric_repairs_left == 0:
+        if not from_image:
             replacement = corrected_first_stage(content, evidence, language)
             if replacement is not None:
                 self.repository.append_once(self.session_id, "custom_message", {
@@ -400,27 +400,6 @@ class FinishMixin:
         if findings:
             content += "\n\n" + numeric_grounding.unverified_note(findings, language, image=from_image)
         return content, findings
-
-    async def _withdraw_draft(
-        self,
-        content: str,
-        findings: tuple[numeric_grounding.Finding, ...],
-        *,
-        command_id: str,
-        context: Any,
-        tool_context: dict[str, Any] | None,
-    ) -> str:
-        """Keep a reply whose numbers match no result from reaching the user as
-        an answer: record it as a withdrawn draft, tell the model which numbers
-        failed and their closest real values, and ask for the answer again."""
-
-        self._numeric_repairs_left -= 1
-        repair = {"content": content, "unverified": [finding.to_dict() for finding in findings],
-                  "correction": numeric_grounding.correction_message(findings),
-                  "context_fingerprint": context.fingerprint}
-        if self.turn_journal:
-            self.turn_journal.save(self, "repair", repair=repair)
-        return await self._finish_numeric_repair(repair, command_id=command_id, tool_context=tool_context)
 
     def _method_repairs_used(self, command_id, name=method_check.MESSAGE_NAME) -> int:
         return sum(1 for entry in self.repository.get_branch(self.session_id)

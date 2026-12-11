@@ -40,7 +40,6 @@ CHECK_MESSAGE_NAME = "numeric_check"
 # Written by agent/compaction.py for a summary whose numbers were not all supported.
 UNVERIFIED_SUMMARY_NAME = "context_compaction_unverified"
 CALCULATE_TOOL_ID = "calculate"
-MAX_REPAIRS = 1
 
 # ASCII-only boundaries: in Python's Unicode regex a Chinese character is a
 # word character, so "系数为0.099" would otherwise hide the number.
@@ -549,48 +548,6 @@ def _finding_line(finding: Finding, language: str) -> str:
         return f"{finding.text}（最接近的结果值：{closest}{sign}{source}）"
     sign = "; the result is negative, so write it with its minus sign" if _negative(finding) else ""
     return f"{finding.text} (closest result values: {closest}{sign}{source})"
-
-
-def _group_comparison_correction(finding: Finding) -> str:
-    if finding.closest:
-        more = f" and {finding.closest_omitted} more" if finding.closest_omitted else ""
-        cite = f"Its statistics and p-values are: {', '.join(finding.closest)}{more}."
-    else:
-        cite = "No group-difference test was run, so say the groups were estimated separately and not compared by a test."
-    return (
-        f"Your last answer compared groups ({finding.text}) without citing the group-difference test. "
-        "Estimates of separate groups side by side are not a test of their difference. Cite the test "
-        f"(its statistic and p-value) for every claim that groups differ or are alike. {cite}"
-    )
-
-
-def correction_message(findings: Sequence[Finding]) -> str:
-    """What the model is told when its draft fails the check."""
-
-    comparisons = [finding for finding in findings if finding.kind == "group_comparison"]
-    findings = [finding for finding in findings if finding.kind != "group_comparison"]
-    if not findings:
-        return (
-            "[Workbench numeric check -- an automatic message, not from the user] "
-            + " ".join(_group_comparison_correction(finding) for finding in comparisons)
-            + " That answer has been withdrawn. Answer the user's question again, in full and in the "
-            "user's language. Do not mention this check."
-        )
-    lines = "\n".join(f"- {_finding_line(finding, 'en')}" for finding in findings)
-    return (
-        "[Workbench numeric check -- an automatic message, not from the user] These numbers in your "
-        "last answer do not match any result you were given, at the digits you wrote them:\n"
-        f"{lines}\n"
-        "That answer has been withdrawn. Answer the user's question again, in full and in the user's "
-        "language, changing only the numbers listed above and keeping every sentence that carries none. "
-        "Round numbers for reading (about four significant digits), always from the full "
-        "value in the results: 0.098491 is 0.098 or 0.0985, never 0.099; do not paste full precision. "
-        "A number you copied from a result is rounded and never recalculated: write it with its own "
-        "digits and sign. For a number derived from results -- a difference, ratio, percentage, sum or "
-        "odds ratio -- call the calculate tool and quote its value. Leave out any number you cannot "
-        "source. Do not mention this check."
-        + "".join(" " + _group_comparison_correction(finding) for finding in comparisons)
-    )
 
 
 def image_in_this_turn(messages: Sequence[Mapping[str, Any]]) -> bool:

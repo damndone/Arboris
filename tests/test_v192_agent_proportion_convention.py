@@ -56,12 +56,8 @@ def test_a_number_matches_a_summary_only_to_its_printed_precision():
     assert not proportion_check._pooled_divisions("14.00 / (14.00 + 23.20)", [14.0, 23.145])
 
 
-def test_the_rule_is_in_both_protocols():
-    from workbench.agent import request_projection
-
-    compact = open(request_projection.__file__).read()
+def test_the_rule_is_in_the_protocol_the_model_reads():
     assert "mean over its units of each unit's proportion" in ANALYSIS_INTEGRITY_RULES
-    assert "mean of the per-row proportions unless the pooled share is asked" in compact
 
 
 def test_calculations_before_a_correction_belong_to_the_withdrawn_draft():

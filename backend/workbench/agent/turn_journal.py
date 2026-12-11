@@ -24,7 +24,7 @@ class TurnRecoveryRequired(TurnStoreError):
 
 
 _STATE_FIELDS = (
-    "_numeric_repairs_left", "_steps_used", "_overflow_retried",
+    "_steps_used", "_overflow_retried",
     "_last_tool_call_fingerprint", "_consecutive_identical_tool_calls",
     "_answered_tool_calls", "_tools_used", "_last_tool_failure", "_ready_proposal",
 )

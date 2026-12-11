@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from typing import Any
 from uuid import uuid4
 
-from .. import numeric_grounding, turn_clock
+from .. import turn_clock
 from ..model import LLMRequestBudgetExceeded, ModelStreamEvent
 from ..phases import PhaseStep, RecordedProviderError
 from ..business_identity import identity_value
@@ -218,7 +218,6 @@ class CommandMixin:
         self._tools_used: list[str] = []
         self._last_tool_failure: str | None = None
         self._ready_proposal: Mapping[str, Any] | None = None
-        self._numeric_repairs_left = numeric_grounding.MAX_REPAIRS
 
     def _end(self) -> None:
         if self.turn_end_observer is not None and self._active_command_id is not None:

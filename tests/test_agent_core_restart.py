@@ -355,37 +355,6 @@ def test_consumed_queue_input_is_not_lost_before_the_provider_checkpoint(tmp_pat
     asyncio.run(scenario())
 
 
-def test_numeric_repair_allowance_is_not_refunded_before_ready_checkpoint(tmp_path, monkeypatch):
-    async def scenario():
-        class UnsupportedNumber(Adapter):
-            async def stream(self, request):
-                yield ModelStreamEvent.text_delta(request.request_id, "The sample contains 2024 observations.")
-                yield ModelStreamEvent.done(request.request_id)
-        core, store, _ = setup(tmp_path, UnsupportedNumber())
-        original = core.turn_journal.save
-        def lose_before_ready(core, stage, **details):
-            if stage == "ready":
-                raise ProcessLost()
-            return original(core, stage, **details)
-        monkeypatch.setattr(core.turn_journal, "save", lose_before_ready)
-        with pytest.raises(ProcessLost):
-            await core.prompt("Summarize the sample.", budget={"max_steps": 4, "timeout_s": 30})
-        [record] = store.list_active()
-        observed = []
-        class InspectAllowance(Adapter):
-            async def stream(self, request):
-                observed.append(resumed._numeric_repairs_left)
-                async for event in super().stream(request):
-                    yield event
-        resumed, fresh, repo = setup(tmp_path, InspectAllowance(), create=False)
-        await resumed.resume(record.turn_id)
-        assert observed == [0]
-        assert fresh.get(record.turn_id).steps_used == 2
-        assert len([e for e in repo.get_branch("session-a")
-                    if e.payload.get("message_type") == "numeric_check"]) == 1
-    asyncio.run(scenario())
-
-
 def test_input_append_intent_without_a_log_entry_uses_the_prepared_checkpoint(tmp_path, monkeypatch):
     async def scenario():
         core, store, repo = setup(tmp_path, Adapter())

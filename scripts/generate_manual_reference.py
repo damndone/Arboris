@@ -144,7 +144,7 @@ def agent_tools_page() -> str:
 
 def ledger_page() -> str:
     from workbench import analysis_ledger
-    from workbench.agent import numeric_grounding, read_only_policy
+    from workbench.agent import read_only_policy
 
     parts = [
         HEADER,
@@ -164,8 +164,8 @@ def ledger_page() -> str:
         "Before an Agent reply is shown, every decimal number in it, and every whole number from 1,000 up "
         "(years excepted), must match a number the Agent was given, rounded correctly to the digits "
         "written, or a value from the `calculate` tool. "
-        f"A failing reply is sent back {numeric_grounding.MAX_REPAIRS} time(s) with the closest real "
-        "values; if the rewrite still fails, it is shown with a warning naming the numbers.\n",
+        "A reply with a number that fails is shown with a warning naming the number and the closest real "
+        "values; it is not sent back to be rewritten.\n",
     ]
     return "".join(parts)
 

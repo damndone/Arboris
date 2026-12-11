@@ -9,7 +9,7 @@ from typing import Any
 from uuid import uuid4
 
 from .. import (causal_choice_check, convention_check, convention_field_check, method_check, numeric_grounding,
-                option_check, period_check, proportion_check)
+                period_check, proportion_check)
 from ..model import GeminiToolRequest, LLMRequestBudgetExceeded, ModelRequest, ModelStreamEvent, tool_continuation_scope
 from ..prefetch_design import PREFETCH_NAMES, correction_evidence, observe_design_delivery
 from ..request_details import DETAIL_TOOL, request_messages, requested_details
@@ -477,8 +477,7 @@ class TurnLoopMixin:
                              (convention_field_check, lambda: convention_field_check.finding(question, content, evidence)),
                              (period_check, lambda: period_check.finding(question, content, evidence)),
                              (causal_choice_check, lambda: causal_choice_check.finding(question, content, evidence)),
-                             (proportion_check, lambda: proportion_check.finding(question, content, evidence)),
-                             (option_check, lambda: option_check.finding(question, content))):
+                             (proportion_check, lambda: proportion_check.finding(question, content, evidence))):
             if (finish_reason == "stop" and not tool_calls and content.strip() and self._has_step_left()
                     and self._method_repairs_used(command_id, check.MESSAGE_NAME) < check.MAX_REPAIRS
                     and (evidence_found := found()) is not None):
@@ -494,10 +493,6 @@ class TurnLoopMixin:
                 language = detect_language(getattr(self, "_user_text", None))
                 content = f"{content}\n\n{numeric_grounding.unchecked_note(language)}"
             from_image = numeric_grounding.image_in_this_turn(context.messages)
-            if numeric_findings and not from_image and self._numeric_repairs_left > 0 and self._has_step_left():
-                return await self._withdraw_draft(
-                    content, numeric_findings, command_id=command_id, context=context, tool_context=tool_context
-                )
             if numeric_findings:
                 language = detect_language(getattr(self, "_user_text", None))
                 content, numeric_findings = self._final_numeric_content(

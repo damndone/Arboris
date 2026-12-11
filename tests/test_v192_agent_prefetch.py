@@ -274,18 +274,20 @@ def test_model_cluster_requires_evidence_of_the_actual_group(panel_seed, evidenc
     assert facts["model"].get("cluster_col") == expected
 
 
-def test_numeric_correction_uses_only_public_prefetch_values(panel_seed, monkeypatch):
+def test_numeric_annotation_uses_only_public_prefetch_values(panel_seed, monkeypatch):
+    """Since 2026-12-11 an unverified number is annotated rather than sent back; the note still names no restricted value."""
     provider, _ = panel_seed
-    orch, _, send = chain(panel_seed, monkeypatch, replies=("The missing rate was 0.871931.", "Recorded."))
+    orch, _, send = chain(panel_seed, monkeypatch, replies=("The missing rate was 0.871931.",))
     facts = {"schema": "workbench.initial_plan_facts.v1", "dataset": {"columns": [
         {"name": "site", "dtype": "float64", "missing_rate": 0.871929, "unique_count": 6}]}}
     orch.repository.append("session", "custom_message", {"name": "workbench_data_prefetch", "audience": "model",
         "content": json.dumps({"context": {"protocol_version": "initial-plan-facts/v1", "observations": facts}})})
     save_policy(provider.project_root, EgressPolicy(columns={"site": "restricted"}))
     body = send("What was the result?")
-    correction, = [m for m in body["messages"] if m.get("name") == "numeric_check"]
-    assert "0.871931" in correction["content"]
-    assert "0.871929" not in json.dumps(body)
+    assert not [m for m in body["messages"] if m.get("name") == "numeric_check"]
+    final = [e.payload for e in orch.repository.get_branch("session") if e.payload.get("role") == "assistant"][-1]
+    assert final["numeric_check"]["unverified"][0]["text"] == "0.871931"
+    assert "0.871929" not in json.dumps(body) and "0.871929" not in final["content"]
 
 
 @pytest.mark.parametrize(("config", "level", "permitted"), [

@@ -28,7 +28,7 @@ def test_a_number_rounded_from_a_calculation_names_the_operand_no_result_holds()
     findings = grounding.check(f"The lower bound is {written}.", [RESULT, TYPED])
     assert [finding.text for finding in findings] == [written]
     assert findings[0].unsourced == ("1.9954689",)
-    message = grounding.correction_message(findings)
+    message = grounding.unverified_note(findings, "en")
     assert "1.9954689" in message
     assert "calculate" in message
 
