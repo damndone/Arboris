@@ -23,7 +23,7 @@ MESSAGE_NAME = "causal_choice_check"
 MAX_REPAIRS = 1
 NEITHER = "neither causes the other"
 
-_SEPARATORS = re.compile(r"(?:[\s_]|-(?!>))+")
+_SEPARATORS = re.compile(r"(?:[^\w→]|_)+")
 _BOTH = re.compile(r"double[- ]?sided|both\s+ways|bidirectional|two[- ]way|mutual|reciprocal|feedback|each\s+other|"
                    r"双向|相互|互为因果")
 _REVERSED = re.compile(r"\b(?:caused|affected|influenced|driven|determined)\s+by\b|\bresults?\s+from\b|"
@@ -34,7 +34,8 @@ _NONE = re.compile(r"\bno\s+(?:causal|relation|association|effect)|\bnot\s+causa
 
 
 def _normal(text: str) -> str:
-    return _SEPARATORS.sub("_", text.casefold())
+    """Case and punctuation aside: p44/42, P44-42 and p44_42 are one name; an arrow stays an arrow."""
+    return _SEPARATORS.sub("_", text.casefold().replace("->", "→"))
 
 
 def _place(name: str, text: str) -> re.Match[str] | None:

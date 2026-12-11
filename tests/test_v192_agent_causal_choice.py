@@ -75,6 +75,15 @@ def test_each_option_is_read_as_the_relation_it_claims(option, claimed):
     assert causal_choice_check.claim(option, ("x_level", "y_level")) == claimed
 
 
+@pytest.mark.parametrize("option, claimed", [
+    ("PKC causes p44/42", "pkc causes p44_42"),
+    ("p44-42 causes PKC", "p44_42 causes pkc"),
+    ("P44.42 is caused by pkc", "pkc causes p44_42"),
+])
+def test_a_name_written_with_other_punctuation_is_the_same_column(option, claimed):
+    assert causal_choice_check.claim(option, ("pkc", "p44_42")) == claimed
+
+
 def test_a_cause_through_another_variable_is_a_causal_relation_whatever_columns_are_in_the_graph():
     frame = _chain()
     for columns in (["x_level", "y_level"], ["x_level", "m_level", "y_level"]):
