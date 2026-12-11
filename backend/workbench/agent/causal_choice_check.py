@@ -34,6 +34,7 @@ _BOTH = re.compile(r"double[- ]?sided|both\s+ways|bidirectional|two[- ]way|mutua
 _REVERSED = re.compile(r"\b(?:caused|affected|influenced|driven|determined)\s+by\b|\bresults?\s+from\b|"
                        r"\bdepends?\s+on\b|受.*影响|由")
 _FORWARD = re.compile(r"caus|affect|influenc|driv|lead|determin|->|→|导致|影响|引起|决定")
+_NEGATIVE = re.compile(r"\b(?:not|never|no|cannot|[a-z]+n t)\b|不|并非|没有|未曾")
 _NONE = re.compile(r"\bno\s+(?:causal|relation|association|effect)|\bnot\s+causally|\bindependent\b|\bneither\b|"
                    r"\bunrelated\b|无因果|没有因果|不存在因果|互不")
 
@@ -52,16 +53,22 @@ def claim(option: str, pair: tuple[str, str]) -> str | None:
     text = _normal(option)
     first, second = (_place(_normal(name), text) for name in pair)
     if first and second:
-        if _BOTH.search(text.replace("_", " ")):
-            return "both"
         (earlier, early_name), (later, late_name) = sorted(((first, pair[0]), (second, pair[1])),
                                                            key=lambda placed: placed[0].start())
         between = text[earlier.end():later.start()].replace("_", " ")
+        predicate = first.re.sub(" ", second.re.sub(" ", text)).replace("_", " ")
+        negations = _NEGATIVE.findall(between)
+        if len(negations) > 1 or len(negations) != len(_NEGATIVE.findall(predicate)):
+            return None
+        if _BOTH.search(predicate):
+            return None if negations else "both"
         if _REVERSED.search(between):
-            return f"{late_name} causes {early_name}"
-        if _FORWARD.search(between):
-            return f"{early_name} causes {late_name}"
-        return None
+            direction = f"{late_name} causes {early_name}"
+        elif _FORWARD.search(between):
+            direction = f"{early_name} causes {late_name}"
+        else:
+            return None
+        return f"not: {direction}" if negations else direction
     if not first and not second and _NONE.search(text.replace("_", " ")):
         return NEITHER
     return None
@@ -118,6 +125,8 @@ def finding(question: str, reply: str, messages: Sequence[Mapping[str, Any]]) ->
                     "left_out_columns": [str(column) for column in left_out],
                     "left_out_count": relation["left_out_count"], "graph_room": relation["graph_room"]}
         supported = _as_claim(relation["most_supported"])
+        if claims[letter].startswith("not: ") and claims[letter] != f"not: {supported}":
+            return None
         matching = [key for key, value in claims.items() if value == supported]
         if claims[letter] == supported or not matching:
             return None

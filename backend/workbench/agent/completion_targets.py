@@ -24,14 +24,19 @@ def target_estimands(contract):
     return {target['estimand'] for target in contract_targets(contract)}
 
 
-REQUESTED_TARGET = re.compile(r'\b(ATT|ATC|ATE)\b|对已处理者的平均处理效应|对未处理者的平均处理效应', re.I)
+_ESTIMAND = r'(?<![A-Za-z0-9_])(?:ATT|ATC|ATE)(?![A-Za-z0-9_])'
+REQUESTED_TARGET = re.compile(rf'{_ESTIMAND}|对已处理者的平均处理效应|对未处理者的平均处理效应', re.I)
 _COLUMN = r'(?:`[^`\r\n]{1,200}`|[A-Za-z_][A-Za-z0-9_]{0,199})'
-_TWO_OUTCOMES = re.compile(
-    rf'\b(?P<estimand>ATT|ATC|ATE)\s+for\s+(?:both\s+)?(?P<first>{_COLUMN})\s+and\s+'
-    rf'(?P<second>{_COLUMN})(?:\s+(?:using|with)\s+(?:the\s+)?treatment(?:\s+column)?\s+'
-    rf'(?P<treatment>{_COLUMN}))?(?=\s*(?:$|[!?;,]|\.(?:\s|$))|\s+and\s+(?:compare|report)\b)',
+_COLUMN_LIST = rf'{_COLUMN}(?:\s*[,，、]\s*{_COLUMN})*?(?:,?\s+and\s+|\s*[和与及、]\s*){_COLUMN}'
+_OUTCOME_LIST = re.compile(
+    rf'(?P<estimand>{_ESTIMAND})\s+(?:for|on)\s+(?:both\s+)?(?:outcomes\s+)?(?P<columns>{_COLUMN_LIST})'
+    rf'(?:\s+(?:using|with)\s+(?:the\s+)?treatment(?:\s+column)?\s+(?P<treatment>{_COLUMN}))?'
+    r'(?=\s*(?:$|[!?;,]|\.(?:\s|$))|\s+and\s+(?:compare|report)\b)',
     re.I,
 )
+_OUTCOME_LIST_BEFORE = re.compile(
+    rf'(?<![A-Za-z0-9_])(?P<columns>{_COLUMN_LIST})\s*的\s*(?P<estimand>{_ESTIMAND})', re.I)
+_COLUMN_TOKEN = re.compile(_COLUMN)
 
 
 def requested_targets(text):
@@ -40,16 +45,18 @@ def requested_targets(text):
 
 
 def requested_outcomes(text):
-    """Bind explicit pairs of outcome columns, preserving their original names."""
+    """Keep the order and spelling of each explicit list of requested outcome columns."""
     bindings = []
-    for match in _TWO_OUTCOMES.finditer(text or ''):
-        outcomes = [match[group].strip('`') for group in ('first', 'second')]
-        if outcomes[0] == outcomes[1]:
-            continue
-        treatment = match['treatment']
-        bindings.extend({'estimand': match['estimand'].upper(), 'outcome': outcome,
-                         'treatment': treatment.strip('`') if treatment is not None else None}
-                        for outcome in outcomes)
+    for pattern in (_OUTCOME_LIST, _OUTCOME_LIST_BEFORE):
+        for match in pattern.finditer(text or ''):
+            columns = _COLUMN_TOKEN.findall(match['columns'])
+            outcomes = list(dict.fromkeys(column.strip('`') for column in columns if column.casefold() != 'and'))
+            if len(outcomes) < 2:
+                continue
+            treatment = match.groupdict().get('treatment')
+            bindings.extend({'estimand': match['estimand'].upper(), 'outcome': outcome,
+                             'treatment': treatment.strip('`') if treatment is not None else None}
+                            for outcome in outcomes)
     return bindings
 
 

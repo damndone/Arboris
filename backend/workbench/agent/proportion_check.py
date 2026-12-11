@@ -63,17 +63,22 @@ def _pooled_divisions(text: str, summaries: Sequence[float]) -> list[str]:
 _STATED_SHARE = re.compile(r"(?<![\d.])0\.\d{2,}(?!\d)")
 
 
-def _group_shares(messages: Sequence[Mapping[str, Any]]) -> dict[float, str]:
-    """Each pooled share a reported group summary gives: one count column's mean (or sum) over two columns'."""
+def _group_shares(messages: Sequence[Mapping[str, Any]], text: str) -> dict[float, str]:
+    """Infer a pooled share only for a named numerator within a single reported group."""
     shares: dict[float, str] = {}
     for payload in payloads(messages):
         for item in mappings(payload):
-            columns = {name: value for name, value in item.items() if isinstance(name, str) and isinstance(value, Mapping)}
+            columns = item.get("variables")
+            if not isinstance(columns, Mapping) or not ("value" in item or "key" in item):
+                continue
             for statistic in ("sum", "mean"):
                 values = {name: float(value[statistic]) for name, value in columns.items()
-                          if isinstance(value.get(statistic), (int, float)) and not isinstance(value.get(statistic), bool)
+                          if isinstance(name, str) and isinstance(value, Mapping)
+                          and type(value.get(statistic)) in (int, float)
                           and math.isfinite(value[statistic]) and value[statistic] > 0}
                 for part, part_value in values.items():
+                    if not re.search(r"(?<![a-z0-9_])" + re.escape(part) + r"(?![a-z0-9_])", text, re.I):
+                        continue
                     for other, other_value in values.items():
                         if other != part:
                             shares.setdefault(part_value / (part_value + other_value),
@@ -92,21 +97,26 @@ def _stated_pooled_shares(reply: str, shares: Mapping[float, str]) -> list[str]:
     return found
 
 
-def _since_last_user(messages: Sequence[Mapping[str, Any]]) -> Sequence[Mapping[str, Any]]:
+def _since_last_user(messages: Sequence[Mapping[str, Any]], *, include_corrections: bool) -> Sequence[Mapping[str, Any]]:
     """This draft's own calculations: a correction or a new request starts a fresh draft (qrdata 380, 6f863f10)."""
-    starts = [index for index, message in enumerate(messages) if message.get("role") == "user"]
-    return messages[starts[-1] + 1:] if starts else messages
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if message.get("role") == "user" and (include_corrections or not message.get("name")):
+            return messages[index + 1:]
+    return messages
 
 
 def finding(question: str, reply: str, messages: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
     """The divisions of reported group summaries behind a proportion answer, else None."""
     if not reply or not _ASKS.search(question or "") or _POOLED.search(question or ""):
         return None
+    messages = _since_last_user(messages, include_corrections=False)
     summaries = _summaries(messages)
     if not summaries:
         return None
-    divisions = (_pooled_divisions(reply + "\n" + tool_call_text(_since_last_user(messages)), summaries)
-                 + _stated_pooled_shares(reply, _group_shares(messages)))
+    calculations = tool_call_text(_since_last_user(messages, include_corrections=True))
+    divisions = (_pooled_divisions(reply + "\n" + calculations, summaries)
+                 + _stated_pooled_shares(reply, _group_shares(messages, question + "\n" + reply)))
     if not divisions:
         return None
     shown, omitted = head(list(dict.fromkeys(divisions)), 3)
