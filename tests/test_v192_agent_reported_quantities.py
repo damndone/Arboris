@@ -80,3 +80,14 @@ def test_a_missing_column_refusal_stays_alone_when_the_existing_columns_pass(mon
     with pytest.raises(OperationValidationError) as refused:
         proposals._preflight_workflow_columns(_causal(["x", "y", "invented_name"]))
     assert "Also" not in str(refused.value)
+
+
+def test_a_constant_column_is_refused_as_constant_not_as_binary():
+    """Exploratory c0bbbd57, qrdata 116: a column that is 0 in every row was refused as "binary or constant", and the
+    reply took a direction from the mechanism; the run that read the summary saw no variation and answered from it."""
+    frame = pd.DataFrame({"pain": [0, 1] * 20, "radiculopathy": [0] * 40})
+    with pytest.raises(StatisticalTestContractError) as refused:
+        check_columns(frame, ["pain", "radiculopathy"])
+    message = str(refused.value)
+    assert "constant (one value in every row): radiculopathy" in message
+    assert "cannot show it causing or being caused by any variable" in message and "binary" not in message

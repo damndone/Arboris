@@ -155,7 +155,7 @@ def test_resamples_that_cannot_be_fitted_are_refused(monkeypatch):
 
 @pytest.mark.parametrize("frame,columns,options,message", [
     (pd.DataFrame({"x": np.arange(20.0), "y": np.arange(20.0) ** 2}), ["x", "y"], {}, "at least 30 rows"),
-    (pd.DataFrame({"x": np.arange(40.0), "y": np.ones(40)}), ["x", "y"], {}, "binary or constant: y"),
+    (pd.DataFrame({"x": np.arange(40.0), "y": np.ones(40)}), ["x", "y"], {}, r"constant \(one value in every row\): y"),
     (pd.DataFrame({"x": np.arange(40.0), "y": [0, 1] * 20}), ["x", "y"], {}, "binary or constant: y"),
     (pd.DataFrame({"x": np.arange(40.0), "y": 2 * np.arange(40.0) + 1}), ["x", "y"], {}, "exact linear function"),
     (pd.DataFrame({"x": np.arange(40.0), "y": ["a", "b", "c", "d"] * 10}), ["x", "y"], {}, "not numeric: y"),

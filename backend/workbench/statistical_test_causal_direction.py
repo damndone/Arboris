@@ -222,6 +222,13 @@ def check_columns(frame: pd.DataFrame, columns: list[str]) -> None:
     if not_numeric:
         raise StatisticalTestContractError(
             "causal_direction orients continuous variables; not numeric: " + ", ".join(not_numeric))
+    constant = [column for column in columns if frame[column].nunique(dropna=True) <= 1]
+    if constant:
+        raise StatisticalTestContractError(
+            "causal_direction needs variables that vary; constant (one value in every row): "
+            + ", ".join(constant[:8]) + (f" and {len(constant) - 8} more" if len(constant) > 8 else "")
+            + ". These data hold no variation in it, so they cannot show it causing or being caused by any variable; "
+            "say so, and do not take a direction from the mechanism as if the data had shown one")
     binary = [column for column in columns if frame[column].nunique(dropna=True) <= 2]
     if binary:
         raise StatisticalTestContractError(
