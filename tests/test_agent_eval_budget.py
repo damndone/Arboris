@@ -521,3 +521,23 @@ def test_a_compacted_tape_is_still_read_by_the_grader(tmp_path):
     line = json.dumps({"elapsed_s": 1.0, "usage": {"prompt_tokens": 7, "completion_tokens": 2}}) + "\n"
     path.with_name(path.name + ".gz").write_bytes(gzip.compress(line.encode()))
     assert usage_from_tape(path)["provider_calls"] == 1
+
+
+def test_the_grader_counts_rate_limited_and_failed_attempts_apart_from_answered_calls(tmp_path):
+    """User decision 2026-12-11: panel 80dc0464 held 145 HTTP 429 records the grader counted as provider calls."""
+    import json
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path("scripts")))
+    from agent_eval_grade import usage_from_tape
+
+    path = tmp_path / "provider_tape.jsonl"
+    records = [{"status": 429, "elapsed_s": 2.0, "request_bytes": 9},
+               {"status": 200, "elapsed_s": 5.0, "request_bytes": 9, "usage": {"prompt_tokens": 7, "completion_tokens": 2}},
+               {"status": 0, "elapsed_s": 1.0}, {"status": 502, "elapsed_s": 1.0},
+               {"elapsed_s": 3.0, "request_bytes": 9, "usage": {"prompt_tokens": 5, "completion_tokens": 1}}]
+    path.write_text("".join(json.dumps(record) + "\n" for record in records))
+    usage = usage_from_tape(path)
+    assert (usage["provider_calls"], usage["rate_limited_calls"], usage["failed_calls"]) == (2, 1, 2)
+    assert usage["prompt_tokens"] == 12 and usage["provider_seconds"] == 12.0
