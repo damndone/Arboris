@@ -77,9 +77,52 @@ class OrchestrationProposals:
                 source_artifact_id=str(target["artifact_id"]))
         except (OSError, ValueError, KeyError):
             return None  # Confirmation resolves the source for itself and reports any failure there.
-        normalized = validate_workflow_steps(steps, available_columns=list(frame.columns))
+        from ..contracts.common.errors import OperationValidationError
+
+        try:
+            normalized = validate_workflow_steps(steps, available_columns=list(frame.columns))
+        except OperationValidationError as missing:
+            decisive = self._refusal_with_existing_columns(steps, frame) if "missing column(s)" in str(missing) else None
+            if decisive is None:
+                raise
+            raise OperationValidationError(f"{missing} Also, with the columns that exist, {decisive}") from missing
         check_workflow_group_limits(frame, normalized)
         return source["source_sha256"]
+
+    def _refusal_with_existing_columns(self, steps: list[Any], frame: Any) -> str | None:
+        """The data preflight's refusal of a step run on only the listed columns that exist, so both come at once.
+
+        Panel 80dc0464 and explore-reported-quantities-20261211, qrdata 116 and 171: a list with misremembered
+        diagnosis names was refused for them, and the next call learnt that the pair itself is binary.
+        A step that names a single column which does not exist is left to the first refusal.
+        """
+        from .p7_pack_registry import p7_pack_registry
+        from .workflow_capability_adapters import preflight_statistical
+        from .workflow_contract_parts.graph import _with_single_values
+
+        present = {str(column) for column in frame.columns}
+        pack = set(p7_pack_registry.operation_ids())
+        for step in steps:
+            if not (isinstance(step, dict) and isinstance(step.get("spec"), dict) and "source" not in step["spec"]
+                    and (step.get("operation_id") in pack or str(step.get("operation_id", "")).startswith("test."))):
+                continue
+            spec = _with_single_values(step["operation_id"], step["spec"])
+            bindings = spec.get("column_bindings")
+            if not isinstance(bindings, dict) or any(isinstance(value, str) and value not in present
+                                                     for value in bindings.values()):
+                continue
+            kept = {key: [column for column in value if column in present] if isinstance(value, list) else value
+                    for key, value in bindings.items()}
+            request = {"operation_id": step["operation_id"], "input_mode": spec.get("input_mode"),
+                       "column_bindings": kept, "options": spec.get("options")}
+            try:
+                if step["operation_id"] in pack:
+                    p7_pack_registry.get(step["operation_id"]).preflight(frame, request)
+                else:
+                    preflight_statistical(frame, request)
+            except (ValueError, KeyError, TypeError) as exc:
+                return f"step {step.get('step_id')} is refused too: {exc}"
+        return None
 
     def _proposal_source_frame(self, target: dict[str, Any]) -> Any:
         """The frame a proposal's target node holds, or None; confirmation resolves it again and reports failures."""
