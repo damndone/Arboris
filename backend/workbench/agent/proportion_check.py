@@ -60,6 +60,12 @@ def _pooled_divisions(text: str, summaries: Sequence[float]) -> list[str]:
     return pooled
 
 
+def _since_last_user(messages: Sequence[Mapping[str, Any]]) -> Sequence[Mapping[str, Any]]:
+    """This draft's own calculations: a correction or a new request starts a fresh draft (qrdata 380, 6f863f10)."""
+    starts = [index for index, message in enumerate(messages) if message.get("role") == "user"]
+    return messages[starts[-1] + 1:] if starts else messages
+
+
 def finding(question: str, reply: str, messages: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
     """The divisions of reported group summaries behind a proportion answer, else None."""
     if not reply or not _ASKS.search(question or "") or _POOLED.search(question or ""):
@@ -67,7 +73,7 @@ def finding(question: str, reply: str, messages: Sequence[Mapping[str, Any]]) ->
     summaries = _summaries(messages)
     if not summaries:
         return None
-    divisions = _pooled_divisions(reply + "\n" + tool_call_text(messages), summaries)
+    divisions = _pooled_divisions(reply + "\n" + tool_call_text(_since_last_user(messages)), summaries)
     if not divisions:
         return None
     shown, omitted = head(list(dict.fromkeys(divisions)), 3)
@@ -79,6 +85,8 @@ def correction_message(evidence: Mapping[str, Any]) -> str:
     return ("[Workbench -- an automatic check, not from the user] This draft was not shown. It computes a proportion "
             f"by dividing group summaries the results reported ({listed}). That is the pooled share: the counts summed "
             "over the group's units before dividing, so large units weigh more. Where each row is a unit with its own "
-            "counts, a group's proportion is the mean over its units of each unit's proportion: derive the per-row "
-            "proportion (for example with data.feature_recipe) and take its group mean. Use the pooled share only if "
-            "the question asks for the share among all of them pooled. Answer again, naming the convention you used.")
+            "counts, a group's proportion is the mean over its units of each unit's proportion. With data.feature_recipe, "
+            "derive each row's total (derived_variable add of the count columns that make up the whole), then the "
+            "row's proportion (ratio of the part's count to that total), then take its group mean. A row whose total "
+            "is zero has no proportion: leave it out and say how many. Use the pooled share only if the question asks "
+            "for the share among all of them pooled. Answer again, naming the convention you used.")

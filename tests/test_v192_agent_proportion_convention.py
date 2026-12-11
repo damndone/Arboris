@@ -32,6 +32,7 @@ def test_a_proportion_from_divided_group_means_is_withdrawn():
     assert found["divisions"] == ["14.0 / (14.0 + 23.145)"]
     message = proportion_check.correction_message(found)
     assert "mean over its units of each unit's proportion" in message and "naming the convention" in message
+    assert "derived_variable add" in message and "total is zero" in message
 
 
 def test_a_division_in_this_turns_calculations_counts_too():
@@ -61,3 +62,11 @@ def test_the_rule_is_in_both_protocols():
     compact = open(request_projection.__file__).read()
     assert "mean over its units of each unit's proportion" in ANALYSIS_INTEGRITY_RULES
     assert "mean of the per-row proportions unless the pooled share is asked" in compact
+
+
+def test_calculations_before_a_correction_belong_to_the_withdrawn_draft():
+    """6f863f10, 380: the check kept quoting the pooled divisions of the first draft after the Agent switched."""
+    messages = [*EVIDENCE, _calc("9.925 / (9.925 + 21.015)"),
+                {"role": "user", "name": "proportion_check", "content": "withdrawn"}, _calc("0.32 - 0.27")]
+    assert proportion_check.finding(ASK, "Mean of unit proportions.\nFINAL ANSWER: 0.048", messages) is None
+    assert proportion_check.finding(ASK, "9.925 / (9.925 + 21.015)\nFINAL ANSWER: 0.3", messages)
