@@ -327,7 +327,7 @@ def _execute_statistical(frame: pd.DataFrame, request: Mapping[str, Any]) -> Wor
         # Declared roles cannot come from the automatic matrix; this family runs only as named.
         try:
             results = {family: run_named_statistical_test(
-                selected_frame, family=family, analysis_columns=columns,
+                selected_frame, family=family, analysis_columns=columns, source_frame=frame,
                 **_statistical_request(operation_id).kernel_arguments(options, named=True))}
         except ValueError as exc:
             raise WorkflowCapabilityAdapterError(f"{operation_id}: {exc}") from exc

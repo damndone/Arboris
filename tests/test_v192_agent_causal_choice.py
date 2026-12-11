@@ -220,3 +220,61 @@ def test_prose_sorted_before_a_name_cannot_spend_the_budget_the_name_needs():
     assert shown["variables"] == ["x_level", "y_level"] and shown["estimate"] == 0.5
     assert list(shown)[:4] == ["conclusion", "definition", "estimate", "variables"]
     assert shown["definition"] == "b" * 6 and shown["_omitted_item_count"] == 1
+
+
+def _graph_frame(n=600):
+    rng = np.random.default_rng(21)
+    c = _uniform(rng, n)
+    frame = pd.DataFrame({"a_level": 0.9 * c + _uniform(rng, n), "b_level": 0.9 * c + _uniform(rng, n), "c_level": c})
+    return frame.assign(flag=[0, 1] * (n // 2), label=["u", "v", "w"] * (n // 3), on=[True, False] * (n // 2),
+                        d_level=rng.uniform(-1, 1, n) ** 3)
+
+
+def test_the_workflow_step_states_the_continuous_columns_its_graph_leaves_out():
+    from workbench.agent.workflow_capability_adapters import get_workflow_capability_adapter
+
+    adapter = get_workflow_capability_adapter("statistical_test")
+    raw = {"operation_id": "test.causal_direction", "input_mode": "frame",
+           "column_bindings": {"columns": ["a_level", "b_level"]}, "options": {"bootstrap_replications": 50}}
+    payload = adapter.execute(_graph_frame(), adapter.validate_request("test.causal_direction", raw)).payload
+    [row] = payload["result"]["results"]
+    assert row["effect"]["left_out_columns"] == ["c_level", "d_level"]
+    assert row["effect"]["left_out_count"] == 2 and row["effect"]["graph_room"] == 18
+    full = {**raw, "column_bindings": {"columns": ["a_level", "b_level", "c_level", "d_level"]}}
+    [row] = adapter.execute(_graph_frame(), adapter.validate_request("test.causal_direction", full)).payload[
+        "result"]["results"][:1]
+    assert row["effect"]["left_out_columns"] == [] and row["effect"]["left_out_count"] == 0
+
+
+def test_a_named_run_on_the_whole_table_states_the_same():
+    from workbench.statistical_tests import run_named_statistical_test
+
+    payload = run_named_statistical_test(_graph_frame(), family="causal_direction",
+                                         analysis_columns=["a_level", "b_level"], bootstrap_replications=50)
+    assert payload["results"][0]["effect"]["left_out_columns"] == ["c_level", "d_level"]
+
+
+def _graph_result(left_out, room=18, edge="x_level -> y_level"):
+    row = _relation(edge, {edge: 0.9, NO_EDGE: 0.1})
+    row["effect"].update({"left_out_columns": left_out, "left_out_count": len(left_out), "graph_room": room})
+    return row
+
+
+def test_a_choice_from_a_graph_that_leaves_out_columns_is_asked_to_graph_them_first():
+    found = causal_choice_check.finding(_question("x_level", "y_level"), "FINAL ANSWER: A",
+                                        [_tool([_graph_result(["c_level", "d_level"])])])
+    assert found["kind"] == "incomplete_graph" and found["left_out_columns"] == ["c_level", "d_level"]
+    message = causal_choice_check.correction_message(found)
+    assert "leaves out 2 continuous column(s) of the data: c_level, d_level" in message
+    assert "say for each one left out why it cannot be a common cause" in message
+
+
+def test_the_graph_question_is_asked_once_and_not_when_the_graph_is_full_or_has_no_room():
+    asked = {"role": "user", "name": causal_choice_check.MESSAGE_NAME,
+             "content": "... leaves out 2 continuous column(s) of the data: c_level, d_level ..."}
+    question = _question("x_level", "y_level")
+    assert causal_choice_check.finding(question, "FINAL ANSWER: A", [_tool([_graph_result(["c_level"])]), asked]) is None
+    assert causal_choice_check.finding(question, "FINAL ANSWER: A", [_tool([_graph_result([])])]) is None
+    assert causal_choice_check.finding(question, "FINAL ANSWER: A", [_tool([_graph_result(["c_level"], room=0)])]) is None
+    found = causal_choice_check.finding(question, "FINAL ANSWER: D", [_tool([_graph_result(["c_level"])]), asked])
+    assert found["most_supported"] == "x_level -> y_level"

@@ -9,6 +9,11 @@ an undetermined direction is not by itself no causal relationship. When the fina
 another outcome than the most supported one and some option claims that one, the draft is
 withdrawn once with the shares. Panels qr55-ask-4684a355 and acdd6305: from identical results,
 five causal choices flipped between the estimate and "no causal relationship" run to run.
+
+A direct edge is relative to the columns in the graph. When the result behind the choice leaves out
+continuous columns of the data and the graph has room, the draft is first withdrawn with those columns,
+to run the graph over them or say why each cannot be a common cause (panel qr55-ask-e6e8a150: 239
+graphed 6 of 12 columns, 283 only the pair).
 """
 from __future__ import annotations
 
@@ -20,7 +25,7 @@ from .option_check import chosen_letter, options
 from .result_payloads import mappings, payloads
 
 MESSAGE_NAME = "causal_choice_check"
-MAX_REPAIRS = 1
+MAX_REPAIRS = 2
 NEITHER = "neither causes the other"
 
 _SEPARATORS = re.compile(r"(?:[^\w→]|_)+")
@@ -82,7 +87,10 @@ def _relations(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
                               "determined": effect.get("most_supported_edge_determined"),
                               "bootstrap_share": effect.get("bootstrap_share"),
                               "causal_relation": effect.get("causal_relation"),
-                              "confidence_level": effect.get("confidence_level")})
+                              "confidence_level": effect.get("confidence_level"),
+                              "left_out_columns": effect.get("left_out_columns"),
+                              "left_out_count": effect.get("left_out_count"),
+                              "graph_room": effect.get("graph_room")})
     return found
 
 
@@ -101,9 +109,17 @@ def finding(question: str, reply: str, messages: Sequence[Mapping[str, Any]]) ->
         claims = {key: claim(text, pair) for key, text in choices.items()}
         if not any(value not in (None, NEITHER) for value in claims.values()):
             continue
+        if claims[letter] is None:
+            return None
+        left_out = relation["left_out_columns"] if isinstance(relation["left_out_columns"], list) else []
+        if (left_out and isinstance(relation["graph_room"], int) and relation["graph_room"] > 0
+                and not _graph_already_questioned(messages)):
+            return {"kind": "incomplete_graph", "letter": letter, "variables": list(pair),
+                    "left_out_columns": [str(column) for column in left_out],
+                    "left_out_count": relation["left_out_count"], "graph_room": relation["graph_room"]}
         supported = _as_claim(relation["most_supported"])
         matching = [key for key, value in claims.items() if value == supported]
-        if claims[letter] is None or claims[letter] == supported or not matching:
+        if claims[letter] == supported or not matching:
             return None
         shares = relation["bootstrap_share"] if isinstance(relation["bootstrap_share"], Mapping) else {}
         return {"letter": letter, "option": choices[letter], "claim": claims[letter], "variables": list(pair),
@@ -113,7 +129,30 @@ def finding(question: str, reply: str, messages: Sequence[Mapping[str, Any]]) ->
     return None
 
 
+_INCOMPLETE_GRAPH_MARK = "continuous column(s) of the data"
+
+
+def _graph_already_questioned(messages: Sequence[Mapping[str, Any]]) -> bool:
+    return any(message.get("name") == MESSAGE_NAME and _INCOMPLETE_GRAPH_MARK in str(message.get("content") or "")
+               for message in messages)
+
+
+def _incomplete_graph_message(evidence: Mapping[str, Any]) -> str:
+    left_out = evidence["left_out_columns"]
+    count = evidence.get("left_out_count") or len(left_out)
+    listed = ", ".join(left_out) + (f" and {count - len(left_out)} more" if count > len(left_out) else "")
+    return ("[Workbench -- an automatic check, not from the user] This draft was not shown. Its final choice "
+            f"{evidence['letter']} rests on a test.causal_direction graph for {' and '.join(evidence['variables'])} "
+            f"that leaves out {count} {_INCOMPLETE_GRAPH_MARK}: {listed}. A direct edge is relative to the "
+            "columns in the graph, and a measured common cause left out can put an edge where the graph over every "
+            f"measured variable has none. The graph can take {evidence['graph_room']} more. Run test.causal_direction "
+            "again with them in analysis_columns and the pair as focus, or say for each one left out why it cannot be "
+            "a common cause (an identifier, a value recorded after both), then answer from that result.")
+
+
 def correction_message(evidence: Mapping[str, Any]) -> str:
+    if evidence.get("kind") == "incomplete_graph":
+        return _incomplete_graph_message(evidence)
     shares = "; ".join(f"{outcome} {share:.0%}" if isinstance(share, (int, float)) else f"{outcome} {share}"
                        for outcome, share in evidence["bootstrap_share"].items()) or "not shown"
     level = evidence.get("confidence_level")

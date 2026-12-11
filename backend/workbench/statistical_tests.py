@@ -48,7 +48,8 @@ from .statistical_test_pairs import (
     _summary_row,
 )
 from .statistical_test_proportions import check_groups, check_roles, proportion_columns, two_proportions
-from .statistical_test_causal_direction import CAUSAL_DIRECTION_PARAMETERS, causal_directions, check_frame
+from .statistical_test_causal_direction import (CAUSAL_DIRECTION_PARAMETERS, causal_directions, check_frame,
+                                                left_out_candidates)
 from .statistical_test_evidence import (
     _statistics_evidence_payload,
     _build_advanced_evidence_results,
@@ -65,6 +66,10 @@ class TestFamilyContract:
     a description kept next to the consumer is a second copy that drifts the
     first time a family changes what it computes. This is the declaration, and
     the inventory reads it.
+
+    effect_from_source, when declared, states what the source table holds beyond
+    the analysis columns that the family's result depends on; its fields join
+    every result row's effect.
     """
 
     artifact_filename: str
@@ -76,6 +81,7 @@ class TestFamilyContract:
     # The family's own data checks, run on the source frame before the person approves a plan;
     # None for a family whose checks only the run itself can make.
     preflight: Callable[[pd.DataFrame, dict[str, Any]], None] | None = None
+    effect_from_source: Callable[[pd.DataFrame, list[str]], dict[str, Any]] | None = None
 
     @property
     def request(self) -> StatisticalTestRequest:
@@ -141,6 +147,7 @@ TEST_FAMILIES: dict[str, TestFamilyContract] = {
         CAUSAL_DIRECTION_PARAMETERS,
         automatic=False,
         preflight=check_frame,
+        effect_from_source=left_out_candidates,
     ),
     "evidence": TestFamilyContract(
         "evidence.json",
@@ -487,9 +494,13 @@ def run_named_statistical_test(
     reference_means: Mapping[str, float] | None = None,
     paired_columns: Sequence[tuple[str, str]] | None = None,
     numerical_engine_version: str = "v1",
+    source_frame: pd.DataFrame | None = None,
     **family_options: Any,
 ) -> dict[str, Any]:
     """Run exactly one explicitly named statistical family.
+
+    source_frame is the whole table the step reads when frame holds only the analysis columns;
+    a family that declares effect_from_source states from it what the analysis left out.
 
     The automatic stage remains dtype-driven and broad. This entry point is a
     separate evidence mode: its source columns are explicit, its family is
@@ -634,6 +645,12 @@ def run_named_statistical_test(
             f"Benjamini-Hochberg only across p-values returned by named:{family}."
         )
 
+    source_effect = TEST_FAMILIES[family].effect_from_source
+    if source_effect is not None:
+        stated = source_effect(frame if source_frame is None else source_frame, columns)
+        for row in payload["results"]:
+            if isinstance(row.get("effect"), dict):
+                row["effect"].update(stated)
     corrected = _apply_multiple_testing_correction({family: payload})
     payload["correction_method"] = "fdr_bh" if corrected else "not_applicable"
     return payload

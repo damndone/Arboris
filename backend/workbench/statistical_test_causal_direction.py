@@ -230,6 +230,21 @@ def check_columns(frame: pd.DataFrame, columns: list[str]) -> None:
             "direction from the mechanism, the time order or an intervention, saying that it rests on that")
 
 
+def left_out_candidates(source: pd.DataFrame, columns: list[str]) -> dict[str, Any]:
+    """The source's continuous columns that the graph does not hold, and how many more the graph can take.
+
+    A direct edge is relative to the columns in the graph: a measured common cause left out of it can
+    put an edge where the full graph has none. Each is listed for the person and the Agent to add or to
+    rule out (an identifier, a value recorded after both variables).
+    """
+    left_out = [str(column) for column in source.columns if column not in columns
+                and pd.api.types.is_numeric_dtype(source[column]) and not pd.api.types.is_bool_dtype(source[column])
+                and source[column].nunique(dropna=True) > 2]
+    shown = left_out[:MAX_COLUMNS]
+    return {"left_out_columns": shown, "left_out_count": len(left_out),
+            "graph_room": MAX_COLUMNS - len(columns)}
+
+
 def check_frame(frame: pd.DataFrame, options: dict[str, Any]) -> None:
     """Preflight on the frame of exactly the step's columns, before the person approves the plan."""
     columns = [str(column) for column in frame.columns]
