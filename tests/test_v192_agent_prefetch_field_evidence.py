@@ -166,3 +166,18 @@ def test_the_head_the_tool_resolved_binds_a_call_that_left_it_out(panel_seed):
 def test_an_address_the_call_sent_must_be_the_one_inspected(panel_seed, sent, resolved):
     result = delivery(panel_seed, inspection(panel_seed[1], level="nominal", sent=sent, resolved=resolved))
     assert result["missing"] == ["field_measurement_level:site"]
+
+
+def test_a_call_that_sends_the_published_coordinate_names_binds(panel_seed):
+    """Panels acdd6305 and e6e8a150: after run_id/node_id became the published names, every 007 receipt was dropped
+    and a correct first answer was sent back to work for up to 24 requests."""
+    sent = dict(run_id=RUN_ID, node_id=SOURCE_REF)
+    result = delivery(panel_seed, inspection(panel_seed[1], level="nominal", sent=sent))
+    assert result["missing"] == [] and result["evidence"]["classification"] == "categorical"
+
+
+@pytest.mark.parametrize("sent", [dict(run_id="other_run", node_id=SOURCE_REF), dict(run_id=RUN_ID, node_id="stage:other"),
+                                  dict(run_id=RUN_ID), dict(owner_run_id=RUN_ID, run_id="other_run", op_node_id=SOURCE_REF)])
+def test_a_published_name_still_has_to_address_the_inspected_node(panel_seed, sent):
+    result = delivery(panel_seed, inspection(panel_seed[1], level="nominal", sent=sent))
+    assert result["missing"] == ["field_measurement_level:site"]

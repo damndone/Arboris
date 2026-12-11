@@ -93,7 +93,7 @@ def _receipts(entries, field):
                     or result["ok"] is not True or result["error"] is not None):
                 continue
             output = result["output"]
-            args = intent["tool_call"]["arguments"]
+            args = _named_coordinates(intent["tool_call"]["arguments"])
             if any(not isinstance(output.get(k), str) or args.get(k, output[k]) != output[k]
                    for k in _ADDRESS_FIELDS) or any(k not in args for k in _REQUIRED_ADDRESS):
                 continue
@@ -109,6 +109,21 @@ def _receipts(entries, field):
                    levels.get(field), entry.entry_id, intent_entry.created_at)
         except (AttributeError, KeyError, TypeError, ValueError):
             continue
+
+
+def _named_coordinates(arguments):
+    """The call's coordinates under the names the schema tool's output uses, whichever published name it sent."""
+    from .tools import COORDINATE_SYNONYMS
+
+    named = dict(arguments)
+    for names in COORDINATE_SYNONYMS:
+        internal = next((name for name in names if name in _ADDRESS_FIELDS), None)
+        values = {repr(arguments[name]) for name in names if name in arguments}
+        if internal is None or not values:
+            continue
+        named[internal] = (next(arguments[name] for name in names if name in arguments)
+                           if len(values) == 1 else None)
+    return named
 
 
 def _prefetch(entries, field):
