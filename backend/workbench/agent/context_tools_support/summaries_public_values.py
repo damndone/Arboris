@@ -103,8 +103,9 @@ def _bounded_public_result_value(
     if not isinstance(value, dict):
         budget.omitted_items += 1
         return "[omitted: unsupported value]"
-    bounded: dict[str, Any] = {}
+    kept: dict[str, Any] = {}
     omissions_at_entry = budget.omitted_items
+    admitted: list[tuple[str, str]] = []
     for key in sorted(value):
         if not isinstance(key, str):
             continue
@@ -112,7 +113,7 @@ def _bounded_public_result_value(
         if normalized in _PUBLIC_RESULT_DENIED_KEYS or normalized.startswith("raw_"):
             continue
         if (
-            len(bounded) >= 24
+            len(admitted) >= 24
             or budget.remaining_items <= 0
             or budget.remaining_key_characters <= 0
         ):
@@ -123,13 +124,31 @@ def _bounded_public_result_value(
         budget.remaining_key_characters -= len(bounded_key)
         if len(key) > key_limit:
             budget.omitted_items += 1
-        if bounded_key in bounded:
+        if any(bounded_key == earlier for earlier, _ in admitted):
             budget.omitted_items += 1
             continue
-        bounded[bounded_key] = _bounded_public_result_value(
+        admitted.append((bounded_key, key))
+    for bounded_key, key in sorted(admitted, key=lambda pair: not _short(value[pair[1]])):
+        kept[bounded_key] = _bounded_public_result_value(
             value[key], depth=depth + 1, budget=budget, max_depth=max_depth
         )
+    bounded = {bounded_key: kept[bounded_key] for bounded_key, _ in admitted}
     omitted_here = budget.omitted_items - omissions_at_entry
     if omitted_here:
         bounded["_omitted_item_count"] = omitted_here
     return bounded
+
+
+_SHORT_TEXT = 64
+
+
+def _short(value: Any) -> bool:
+    """A number, a label or a short list of labels: charged before longer text, so prose cannot crowd out a name."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return True
+    if isinstance(value, str):
+        return len(value) <= _SHORT_TEXT
+    if isinstance(value, list):
+        return len(value) <= 4 and all(isinstance(item, (str, int, float, bool)) and len(str(item)) <= _SHORT_TEXT
+                                       for item in value)
+    return False

@@ -61,46 +61,55 @@ def claim(option: str, pair: tuple[str, str]) -> str | None:
     return None
 
 
-def _relations(messages: Sequence[Mapping[str, Any]]) -> dict[frozenset[str], dict[str, Any]]:
-    latest: dict[frozenset[str], dict[str, Any]] = {}
+def _relations(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Every causal_direction result given to the model, in order, with its pair and causal relation."""
+    found: list[dict[str, Any]] = []
     for payload in payloads(messages):
         for item in mappings(payload):
             effect = item.get("effect")
             variables = item.get("variables")
             if (item.get("test_type") == "causal_direction" and isinstance(effect, Mapping)
-                    and isinstance(effect.get("causal_relation"), Mapping)
-                    and isinstance(variables, list) and len(variables) == 2):
-                latest[frozenset(_normal(str(name)) for name in variables)] = {
-                    "variables": [str(name) for name in variables], **effect["causal_relation"],
-                    "confidence_level": effect.get("confidence_level")}
-    return latest
+                    and isinstance(effect.get("causal_relation"), str)
+                    and isinstance(variables, list) and len(variables) == 2
+                    and all(isinstance(name, str) for name in variables)):
+                found.append({"variables": list(variables), "most_supported": effect["causal_relation"],
+                              "determined": effect.get("causal_relation_determined"),
+                              "estimate": effect.get("causal_relation_estimate"),
+                              "bootstrap_share": effect.get("causal_relation_share"),
+                              "confidence_level": effect.get("confidence_level")})
+    return found
 
 
 def finding(question: str, reply: str, messages: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
-    """The chosen option, its claim and the most supported causal relation when they disagree, else None."""
+    """The chosen option, its claim and the most supported causal relation when they disagree, else None.
+
+    The latest result whose pair the options name in a direction decides; a result whose names no option
+    carries (another pair, or a name cut short in a bounded view) is passed over.
+    """
     choices = options(question)
     letter = chosen_letter(reply)
     if not choices or letter not in choices:
         return None
-    for relation in reversed(list(_relations(messages).values())):
-        pair = tuple(relation["variables"])
+    for relation in reversed(_relations(messages)):
+        pair = (relation["variables"][0], relation["variables"][1])
         claims = {key: claim(text, pair) for key, text in choices.items()}
-        if not any(claims.values()) or claims[letter] is None:
+        if not any(value not in (None, NEITHER) for value in claims.values()):
             continue
-        supported = relation.get("most_supported")
+        supported = relation["most_supported"]
         matching = [key for key, value in claims.items() if value == supported]
-        if claims[letter] == supported or not matching:
+        if claims[letter] is None or claims[letter] == supported or not matching:
             return None
+        shares = relation["bootstrap_share"] if isinstance(relation["bootstrap_share"], Mapping) else {}
         return {"letter": letter, "option": choices[letter], "claim": claims[letter], "variables": list(pair),
                 "most_supported": supported, "supported_options": matching,
-                "determined": bool(relation.get("determined")), "confidence_level": relation.get("confidence_level"),
-                "bootstrap_share": dict(relation.get("bootstrap_share") or {}), "estimate": relation.get("estimate")}
+                "determined": bool(relation["determined"]), "confidence_level": relation["confidence_level"],
+                "bootstrap_share": dict(shares), "estimate": relation["estimate"]}
     return None
 
 
 def correction_message(evidence: Mapping[str, Any]) -> str:
     shares = "; ".join(f"{outcome} {share:.0%}" if isinstance(share, (int, float)) else f"{outcome} {share}"
-                       for outcome, share in evidence["bootstrap_share"].items())
+                       for outcome, share in evidence["bootstrap_share"].items()) or "not shown"
     level = evidence.get("confidence_level")
     level_text = f"{level:.0%}" if isinstance(level, (int, float)) else "the confidence"
     supported = evidence["most_supported"]

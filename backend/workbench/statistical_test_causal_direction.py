@@ -190,14 +190,14 @@ def _relation(shares: dict[str, float], estimate: str) -> str:
     return max(shares, key=lambda outcome: (shares[outcome], outcome == estimate))
 
 
-def _relation_sentence(shares: dict[str, float], estimate: str, level: float, among: str) -> str:
+def _relation_sentence(shares: dict[str, float], estimate: str, level: float) -> str:
     supported = _relation(shares, estimate)
-    listed = ", ".join(f"{outcome} {share:.0%}" for outcome, share in shares.items())
-    sentence = (f"causal relation{among}: {supported} in {shares[supported]:.0%} of resamples ({listed}); "
-                + ("determined" if shares[supported] >= level else "the most supported, but not determined")
-                + f" at the {level:.0%} level")
+    others = ", ".join(f"{outcome} {share:.0%}" for outcome, share in shares.items() if outcome != supported)
+    sentence = (f"{supported} (a directed path) in {shares[supported]:.0%} of resamples, "
+                + ("determined" if shares[supported] >= level else "the most supported but not determined")
+                + f" at the {level:.0%} level ({others})")
     if supported != estimate:
-        sentence += f"; the full-sample estimate is {estimate}"
+        sentence += f"; full-sample estimate {estimate}"
     return sentence
 
 
@@ -310,7 +310,6 @@ def causal_directions(frame: pd.DataFrame, columns: list[str], options: dict[str
         determined = shares[reported] >= level
         others = [column for column in columns if column not in (first, second)]
         given = f" given {', '.join(others)}" if others else ""
-        among = f" in the graph with {', '.join(others)}" if others else ""
         causes, caused = f"{first} causes {second}", f"{second} causes {first}"
         relation_shares = {causes: float(path_share[b, a]), caused: float(path_share[a, b]),
                            "neither causes the other": float((completed - connected[b, a] - connected[a, b]) / completed)}
@@ -329,7 +328,7 @@ def causal_directions(frame: pd.DataFrame, columns: list[str], options: dict[str
         else:
             conclusion = (f"no direct effect estimated between {first} and {second}{given}, but only "
                           f"{shares[reported]:.0%} of resamples agree: not determined at the {level:.0%} level")
-        conclusion = (_relation_sentence(relation_shares, relation_estimate, level, among)
+        conclusion = (_relation_sentence(relation_shares, relation_estimate, level)
                       + "; direct effect: " + conclusion)
         dependence = stats.pearsonr(data[:, a], data[:, b])
         results.append({
@@ -345,17 +344,11 @@ def causal_directions(frame: pd.DataFrame, columns: list[str], options: dict[str
                 "direct_edge": edge,
                 "conclusion": conclusion,
                 "direction_determined": determined,
-                "causal_relation": {
-                    "most_supported": supported,
-                    "determined": relation_shares[supported] >= level,
-                    "estimate": relation_estimate,
-                    "bootstrap_share": {key: finite_or_none(value) for key, value in relation_shares.items()},
-                    "total_effect": finite_or_none(total[effect, cause]),
-                    "definition": "one variable causes the other when a directed path of kept edges runs from it to "
-                                  "the other (a nonzero total effect, direct or through other analysis columns); "
-                                  "neither means no such path either way, though the two may share a cause; this "
-                                  "acyclic graph cannot show a two-way relation",
-                },
+                "causal_relation": supported,
+                "causal_relation_determined": relation_shares[supported] >= level,
+                "causal_relation_estimate": relation_estimate,
+                "causal_relation_share": {key: finite_or_none(value) for key, value in relation_shares.items()},
+                "total_effect": finite_or_none(total[effect, cause]),
                 "coefficient": finite_or_none(kept[effect, cause] if edge else coefficient[effect, cause]),
                 "candidate": f"{columns[cause]} -> {columns[effect]} (earlier in the causal order)",
                 "p_value_holm": finite_or_none(p_value[effect, cause]),

@@ -44,9 +44,8 @@ def _tool(results):
 
 def _relation(most_supported, shares, determined=False, variables=("x_level", "y_level")):
     return {"test_type": "causal_direction", "variables": list(variables), "effect": {
-        "confidence_level": 0.95, "causal_relation": {
-            "most_supported": most_supported, "determined": determined, "estimate": most_supported,
-            "bootstrap_share": shares}}}
+        "confidence_level": 0.95, "causal_relation": most_supported, "causal_relation_determined": determined,
+        "causal_relation_estimate": most_supported, "causal_relation_share": shares}}
 
 
 @pytest.mark.parametrize("option, claimed", [
@@ -65,9 +64,9 @@ def test_each_option_is_read_as_the_relation_it_claims(option, claimed):
 def test_a_cause_through_another_variable_is_a_causal_relation_whatever_columns_are_in_the_graph():
     frame = _chain()
     for columns in (["x_level", "y_level"], ["x_level", "m_level", "y_level"]):
-        relation = causal_directions(frame, columns, {"focus": ["x_level", "y_level"]})[0]["effect"]["causal_relation"]
-        assert relation["most_supported"] == "x_level causes y_level" and relation["determined"] is True
-        assert sum(relation["bootstrap_share"].values()) == pytest.approx(1.0)
+        effect = causal_directions(frame, columns, {"focus": ["x_level", "y_level"]})[0]["effect"]
+        assert effect["causal_relation"] == "x_level causes y_level" and effect["causal_relation_determined"] is True
+        assert sum(effect["causal_relation_share"].values()) == pytest.approx(1.0)
 
 
 def test_the_total_effect_is_the_product_of_the_coefficients_along_the_path():
@@ -77,15 +76,15 @@ def test_the_total_effect_is_the_product_of_the_coefficients_along_the_path():
     by_pair = {tuple(item["variables"]): item["effect"]["coefficient"] for item in mediated}
     direct = row["coefficient"] if row["direct_edge"] else 0.0
     path = by_pair[("x_level", "m_level")] * by_pair[("m_level", "y_level")]
-    assert row["causal_relation"]["total_effect"] == pytest.approx(direct + path, rel=1e-9)
-    assert row["conclusion"].startswith("causal relation in the graph with m_level: x_level causes y_level")
+    assert row["total_effect"] == pytest.approx(direct + path, rel=1e-9)
+    assert row["conclusion"].startswith("x_level causes y_level (a directed path) in 100% of resamples, determined")
 
 
 def test_a_shared_cause_is_neither_causing_the_other():
     effect = causal_directions(_confounded(), ["a_level", "b_level", "c_level"],
                                {"focus": ["a_level", "b_level"]})[0]["effect"]
-    assert effect["causal_relation"]["estimate"] == causal_choice_check.NEITHER
-    assert effect["causal_relation"]["total_effect"] == 0.0
+    assert effect["causal_relation_estimate"] == causal_choice_check.NEITHER
+    assert effect["total_effect"] == 0.0
 
 
 def test_no_causal_relationship_chosen_over_a_supported_direction_is_withdrawn():
@@ -131,6 +130,34 @@ def test_the_latest_result_for_the_pair_decides():
     assert found["supported_options"] == ["B"]
 
 
+def test_a_result_whose_names_were_cut_is_passed_over_for_the_earlier_full_one():
+    shares = {"x_level causes y_level": 0.59, "y_level causes x_level": 0.41, causal_choice_check.NEITHER: 0.0}
+    full = _relation("x_level causes y_level", shares)
+    cut = _relation("x_level causes y_level", shares, variables=("[omitted: result string budget]", "y_le"))
+    found = causal_choice_check.finding(_question("x_level", "y_level"), "FINAL ANSWER: D",
+                                        [_tool([full]), _tool([cut])])
+    assert found["supported_options"] == ["A"]
+
+
+def test_the_bounded_view_given_to_the_model_keeps_the_pair_and_the_relation():
+    from workbench.agent.context_tools_support.summaries_public import _public_operation_artifact_result
+
+    frame = _chain()
+    rng = np.random.default_rng(11)
+    for index in range(17):
+        frame[f"a_long_covariate_name_{index:02d}"] = rng.uniform(-1, 1, len(frame)) ** 3
+    columns = list(frame.columns)
+    results = causal_directions(frame, columns, {"focus": ["x_level", "y_level"]})
+    shown, _ = _public_operation_artifact_result("workflow_capability_result", {"result": {
+        "operation_id": "test.causal_direction", "source_columns": columns,
+        "result": {"family": "causal_direction", "results": results}}})
+    row = shown["results"][0]
+    assert row["variables"] == ["x_level", "y_level"]
+    assert row["effect"]["causal_relation"] == "x_level causes y_level"
+    assert isinstance(row["effect"]["causal_relation_share"], dict)
+    assert causal_choice_check.finding(_question("x_level", "y_level"), "FINAL ANSWER: D", [_tool(shown)])
+
+
 def test_a_real_result_reaches_the_check_through_its_tool_message():
     results = causal_directions(_chain(), ["x_level", "m_level", "y_level"], {"focus": ["x_level", "y_level"]})
     found = causal_choice_check.finding(_question("x_level", "y_level"), "FINAL ANSWER: D", [_tool(results)])
@@ -150,3 +177,14 @@ def test_every_answer_check_that_withdraws_a_draft_is_named_to_the_person():
 
     named = set(get_args(get_type_hints(AgentMessage, include_extras=True)["withdrawn_by"].__args__[0]))
     assert named == {*ANSWER_CHECKS, "number_check"}
+
+
+def test_prose_sorted_before_a_name_cannot_spend_the_budget_the_name_needs():
+    from workbench.agent.context_tools_support.summaries_public_values import (
+        _bounded_public_result_value, _PublicResultBudget)
+
+    row = {"conclusion": "a" * 300, "definition": "b" * 300, "variables": ["x_level", "y_level"], "estimate": 0.5}
+    shown = _bounded_public_result_value(row, budget=_PublicResultBudget(remaining_string_characters=320))
+    assert shown["variables"] == ["x_level", "y_level"] and shown["estimate"] == 0.5
+    assert list(shown)[:4] == ["conclusion", "definition", "estimate", "variables"]
+    assert shown["definition"] == "b" * 6 and shown["_omitted_item_count"] == 1
