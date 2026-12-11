@@ -525,6 +525,14 @@ def summarize_guarded(message, reference, *, tool_id=None, workflow_steps=None):
             if proposal.reference is None:
                 return {**message, "content": _json({**payload, "output": {**output, "proposal_fields": fields}})}
         preview = _inspection_preview(output)
+        schema = output.get("data_schema")
+        if tool_id == "inspect_data_schema" and isinstance(schema, dict) and schema.get("available") is True:
+            columns = schema.get("columns")
+            if isinstance(columns, list) and 0 < len(columns) <= 128:
+                names = [item.get("name") for item in columns if isinstance(item, dict)]
+                if (len(names) == len(columns) and all(isinstance(name, str) and name for name in names)
+                        and len(_json(names).encode()) <= 3072):
+                    preview["column_names"] = names
         check = output.get("delivery_check")
         if (tool_id == "run_operation" and output.get("executed") is True
                 and isinstance(check, dict) and "report_source_options" in check):

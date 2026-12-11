@@ -267,12 +267,12 @@ def build_chain_tool_registry(
         model_schema=_model_run_schema(run_schema), max_output_budget=24_000,
         side_effect="proposal", scope_requirements=("chain",), handler=run_operation, normalize=normalize_operation,
         description=(
+            "Prefer source (run_id, node_ref) and intent (design and its bindings) alone for an exact match. "
+            "Use exact column_names from inspect_data_schema. Ask when roles are unclear. "
             "In Ask, submit compatible steps together in one proposal under current permissions. "
             "For review omit prepare_only. Split when a later choice needs a result or separate approval. "
             "Full call, top-level: operation_id, target, preconditions, changes, evidence_refs, expected_effect, risks. "
-            "changes must be a JSON object, never a JSON-encoded string. Keep evidence_refs, expected_effect "
-            "and risks alongside changes, never inside it. A step's own fields (step_id, operation_id, spec, "
-            "depends_on, expected_artifacts) go on that step in changes.steps, never on changes itself. "
+            "changes must be a JSON object, never a JSON-encoded string. Place step fields inside changes.steps. "
             "evidence_refs names inspected source evidence; "
             "use the bound target and preconditions, and never invent references."
             " For plan preflight use prepare_only: true. Workbench binds a matching open step. "
