@@ -13,6 +13,7 @@ from .graph_model import Edge, Graph, Node, NodeKind, Stage, Trust
 from .statistical_exploration_compute import (
     _apply_filters,
     _scatter_columns,
+    exploration_input_frame,
 )
 from .statistical_exploration_spec import (
     ExplorationSpec,
@@ -576,7 +577,7 @@ def _persist_statistical_scatter(
 ) -> dict[str, Any]:
     from .visualization import write_statistical_scatter
 
-    filtered = _apply_filters(source_frame, spec.filters)
+    filtered = _apply_filters(exploration_input_frame(source_frame, spec), spec.filters)
     x_column, y_column = _scatter_columns(filtered, spec)
     artifact_id = f"statistical_scatter_{fingerprint[:24]}"
     artifact_rel = f"figures/statistical_scatter_{fingerprint[:24]}.png"

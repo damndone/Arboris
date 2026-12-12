@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from itertools import islice, product
 import math
 from pathlib import Path
 import re
@@ -16,7 +17,7 @@ from scipy import stats
 
 from .artifacts import register_artifact, write_json
 from .native_canonical import analysis_row_positions
-from .data_v2 import bounded_distinct_count, first_group_positions
+from .data_v2 import bounded_distinct_count, complete_cases, first_group_positions
 
 # Cap how many panels a grid figure shows, so a wide dataset can't produce a
 # gigantic unreadable (and slow) figure.
@@ -237,6 +238,10 @@ def _save(fig, path: Path, run_root: Path, artifact_id: str, figures: dict[str, 
     figures[artifact_id] = record.path
 
 
+def _plot_rows(x: pd.Series, y: pd.Series) -> pd.DataFrame:
+    return complete_cases(pd.DataFrame({"x": x, "y": y}, index=x.index, copy=False))
+
+
 def write_statistical_scatter(
     frame: pd.DataFrame,
     path: Path,
@@ -250,13 +255,8 @@ def write_statistical_scatter(
     source-bound exploration can use the same idempotent artifact helper as
     its JSON result.
     """
-    aligned = pd.concat(
-        [
-            pd.to_numeric(frame[x_column], errors="coerce").rename("x"),
-            pd.to_numeric(frame[y_column], errors="coerce").rename("y"),
-        ],
-        axis=1,
-    ).dropna()
+    aligned = _plot_rows(pd.to_numeric(frame[x_column], errors="coerce"),
+                         pd.to_numeric(frame[y_column], errors="coerce"))
     if aligned.empty:
         raise ValueError("scatter requires at least one complete x/y row")
     fig, ax = plt.subplots(figsize=(6.4, 4.2))
@@ -423,15 +423,10 @@ def _plot_scatter(frame, outcome, x_continuous, mt, figures_dir, run_root, figur
     add_regline = _is_linear(mt)
     fig, axes, rows, cols = _new_grid(len(x_continuous))
     drew = False
+    response = pd.to_numeric(frame[outcome], errors="coerce")
     for i, xcol in enumerate(x_continuous):
         ax = axes[i // cols][i % cols]
-        aligned = pd.concat(
-            [
-                pd.to_numeric(frame[xcol], errors="coerce").rename("x"),
-                pd.to_numeric(frame[outcome], errors="coerce").rename("y"),
-            ],
-            axis=1,
-        ).dropna()
+        aligned = _plot_rows(pd.to_numeric(frame[xcol], errors="coerce"), response)
         if len(aligned) > 0:
             ax.scatter(aligned["x"], aligned["y"], alpha=0.6, s=14, color="#54a24b")
             drew = True
@@ -453,13 +448,12 @@ def _plot_group_boxplots(frame, outcome, x_categorical, figures_dir, run_root, f
         return
     fig, axes, rows, cols = _new_grid(len(x_categorical))
     drew = False
+    response = pd.to_numeric(frame[outcome], errors="coerce")
     for i, xcol in enumerate(x_categorical):
         ax = axes[i // cols][i % cols]
-        sub = frame[[xcol, outcome]].copy()
-        sub[outcome] = pd.to_numeric(sub[outcome], errors="coerce")
-        sub = sub.dropna()
-        levels = sub[xcol].value_counts().head(_MAX_CATEGORY_LEVELS).index.tolist()
-        groups = [sub.loc[sub[xcol] == lvl, outcome].to_numpy() for lvl in levels]
+        sub = _plot_rows(frame[xcol], response)
+        levels = sub["x"].value_counts().head(_MAX_CATEGORY_LEVELS).index.tolist()
+        groups = [sub.loc[sub["x"] == lvl, "y"].to_numpy() for lvl in levels]
         groups = [(str(lvl), g) for lvl, g in zip(levels, groups) if len(g) > 0]
         if groups:
             ax.boxplot([g for _, g in groups])
@@ -763,18 +757,13 @@ def _plot_iv_first_stage(frame, iv_endog, iv_instruments, figures_dir, run_root,
     instruments = [c for c in (iv_instruments or []) if c in frame.columns]
     if not endog or not instruments:
         return
-    pairs = [(instr, en) for en in endog for instr in instruments][:_MAX_GRID_COLUMNS]
+    pairs = list(islice(product(endog, instruments), _MAX_GRID_COLUMNS))
     fig, axes, rows, cols = _new_grid(len(pairs))
     drew = False
-    for i, (instr, en) in enumerate(pairs):
+    for i, (en, instr) in enumerate(pairs):
         ax = axes[i // cols][i % cols]
-        aligned = pd.concat(
-            [
-                pd.to_numeric(frame[instr], errors="coerce").rename("x"),
-                pd.to_numeric(frame[en], errors="coerce").rename("y"),
-            ],
-            axis=1,
-        ).dropna()
+        aligned = _plot_rows(pd.to_numeric(frame[instr], errors="coerce"),
+                             pd.to_numeric(frame[en], errors="coerce"))
         if len(aligned) > 0:
             ax.scatter(aligned["x"], aligned["y"], alpha=0.6, s=14, color="#54a24b")
             drew = True

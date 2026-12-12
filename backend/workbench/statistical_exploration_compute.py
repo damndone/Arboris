@@ -8,7 +8,7 @@ from typing import Any, Mapping
 import numpy as np
 import pandas as pd
 from .data_v2 import (
-    all_nonnegative_integers, complete_case_count, complete_cases, missing_count,
+    all_nonnegative_integers, borrow_design_columns, complete_case_count, complete_cases, missing_count,
     numeric_membership, numeric_ordered_page, threshold_flags, weighted_frequencies,
 )
 from .statistical_exploration_spec import (
@@ -24,7 +24,26 @@ from .statistical_exploration_spec import (
 def execute_exploration(frame: Any, spec: ExplorationSpec) -> dict[str, Any]:
     """Execute one typed operation over an in-memory source frame."""
     _validate_frame(frame)
+    frame = exploration_input_frame(frame, spec)
     return _execute_selection(frame, spec, _filter_mask(frame, spec.filters))
+
+
+def exploration_input_frame(frame: pd.DataFrame, spec: ExplorationSpec) -> pd.DataFrame:
+    """Borrow read-only inputs before applying the first row mask or group selection."""
+    if not spec.filters and spec.options.get("group_by") is None:
+        return frame
+    if not spec.selected_columns and spec.operation not in {"scatter", "derive_boolean"}:
+        return frame
+    roles = ("group_by", "frequency_weight", "x_column", "y_column", "source_column")
+    names = dict.fromkeys(spec.selected_columns)
+    names.update((item.column, None) for item in spec.filters)
+    names.update((name, None) for key in roles if isinstance(name := spec.options.get(key), str))
+    if (len(names) >= len(frame.columns) or frame.columns.nlevels != 1 or not frame.columns.is_unique
+            or any(name not in frame.columns for name in names)):
+        return frame
+    projected = borrow_design_columns(frame, tuple(names))
+    projected.attrs.update(frame.attrs)
+    return projected
 
 
 def _execute_selection(frame: pd.DataFrame, spec: ExplorationSpec, mask: pd.Series | None) -> dict[str, Any]:

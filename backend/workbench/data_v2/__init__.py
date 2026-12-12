@@ -727,9 +727,9 @@ def complete_numeric_design(frame: pd.DataFrame, *, weighted=False):
     return positions, result
 
 
-def complete_cases(frame: pd.DataFrame, columns: Sequence[str]) -> pd.DataFrame:
-    """Project the requested columns and retain complete rows in original index order."""
-    selected = frame.loc[:, list(columns)]
+def complete_cases(frame: pd.DataFrame, columns: Sequence[str] | None = None) -> pd.DataFrame:
+    """Retain complete rows in original index order. Omit columns for a preselected read-only frame."""
+    selected = frame if columns is None else frame.loc[:, list(columns)]
     if not selected.columns.is_unique or selected.columns.nlevels != 1:
         return selected.dropna()
     nullable = _nullable_columns(selected[column] for column in selected)
