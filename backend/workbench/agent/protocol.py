@@ -113,9 +113,9 @@ def step_vocabulary_lines() -> str:
         suffix = "" if tuple(entry["required"]) == common_required else f" Required: {required}."
         lines.append(f"  - {operation_id} -> {entry['summary']}{suffix}")
     lines.append(
-        "  - A Fields line is that step's contract. Use it directly. name? is optional, a|b enumerates choices, "
-        "[x] is a list and {...} gives exact keys. All unmarked fields including input_mode are required. "
-        "Look up nested shapes before using bare name? fields."
+        "  - A Fields line is that step's contract. name? optional, a|b choices, "
+        "[x] list, {...} exact keys. Unmarked fields required. "
+        "Look up bare optional fields before use."
     )
     lines.append(
         "  - Required lists field names, not their complete contract. Use "
@@ -124,7 +124,7 @@ def step_vocabulary_lines() -> str:
     )
     grid = ", ".join(str(item) for item in vocabulary["reported_percentiles"])
     lines.append(
-        f"  - Reported percentile grid: {grid}. Write 25 for the first quartile, never 0.25."
+        f"  - Reported percentile grid: {grid}. First quartile is 25, never 0.25."
     )
     lines.append(f"  - {vocabulary['ordering']}")
     # The dict is not the prompt: only what is rendered here reaches the Agent.
@@ -177,7 +177,7 @@ INLINE_SIGNATURE_STEP_IDS = frozenset({
     "matching.att", "matching.balance", "missingness.profile", "model.time_series.arma_garch",
     "repeated_measures_anova.mixed_design", "roc.calibration", "roc.curve", "statistical.derive_numeric",
     "survival.kaplan_meier", "survival.log_rank", "survival.rmst", "synthetic_control.fit", "test.chi_square",
-    "test.correlations", "test.evidence", "test.nonparametric", "test.proportions", "test.rank_correlations",
+    "test.causal_direction", "test.correlations", "test.evidence", "test.nonparametric", "test.proportions", "test.rank_correlations",
     "test.t_tests", "time_series.acf", "time_series.adf", "time_series.cointegration", "time_series.granger",
     "time_series.kpss", "time_series.pacf", "time_series.vecm", "treatment_effects.estimate",
 })

@@ -155,7 +155,7 @@ def _incomplete_graph_message(evidence: Mapping[str, Any]) -> str:
             f"that leaves out {count} {_INCOMPLETE_GRAPH_MARK}: {listed}. A direct edge is relative to the "
             "columns in the graph, and a measured common cause left out can put an edge where the graph over every "
             f"measured variable has none. The graph can take {evidence['graph_room']} more. Run test.causal_direction "
-            "again with them in analysis_columns and the pair as focus, or say for each one left out why it cannot be "
+            "again with them in column_bindings.columns and the pair in options.focus, or say for each one left out why it cannot be "
             "a common cause (an identifier, a value recorded after both), then answer from that result.")
 
 
@@ -178,7 +178,7 @@ def correction_message(evidence: Mapping[str, Any]) -> str:
             f"columns in these shares of resamples: {shares}. The most supported is {evidence['most_supported']} "
             f"(option {options_text}), " + ("determined" if evidence["determined"] else "not determined")
             + f" at the {level_text} level. Which of two measured variables causes the other is answered by that "
-            "edge: x -> y is x causes y, and no direct edge is no causal relationship between them. An outcome not "
+            "edge: x -> y is x causes y, and no direct edge is no causal relationship under this direct-edge convention. An outcome not "
             "determined at the level is still the more likely one, and an undetermined direction is not by itself "
             "no causal relationship." + path + two_way + " Answer with the option for the most supported direct "
             "edge, give its share and whether it is determined, or name the evidence in this conversation that "

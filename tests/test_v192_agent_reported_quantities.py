@@ -21,7 +21,7 @@ def test_too_many_binary_columns_are_refused_as_binary_first():
     with pytest.raises(StatisticalTestContractError) as refused:
         check_columns(frame, list(frame.columns))
     message = str(refused.value)
-    assert "binary or constant: c0, c1, c2, c3, c4, c5, c6, c7 and 52 more" in message
+    assert "binary (two distinct values): c0, c1, c2, c3, c4, c5, c6, c7 and 52 more" in message
     assert "test.chi_square" in message
 
 
@@ -59,7 +59,7 @@ def test_a_missing_column_refusal_carries_the_refusal_of_the_columns_that_exist(
     message = str(refused.value)
     assert "missing column(s): invented_name" in message
     assert "Also, with the columns that exist, step causal is refused too" in message
-    assert "binary or constant: pain, radiculopathy" in message
+    assert "binary (two distinct values): pain, radiculopathy" in message
 
 
 def test_a_missing_column_refusal_stays_alone_when_the_existing_columns_pass(monkeypatch, tmp_path):
@@ -82,7 +82,8 @@ def test_a_constant_column_is_refused_as_constant_not_as_binary():
         check_columns(frame, ["pain", "radiculopathy"])
     message = str(refused.value)
     assert "constant (one value in every row): radiculopathy" in message
-    assert "cannot show it causing or being caused by any variable" in message and "binary" not in message
+    assert "cannot show it causing or being caused by any variable" in message
+    assert "binary (two distinct values): pain" in message and "binary (two distinct values): radiculopathy" not in message
 
 
 @pytest.mark.parametrize(("missing", "visible", "hint"), [
@@ -150,3 +151,32 @@ def test_three_replayed_inspections_in_a_row_close_the_turn(tmp_path, calls, clo
                         if entry.entry_type == "message" and entry.payload.get("role") == "tool"]
             assert returned[-1]["error"] == "proposals_closed"
     asyncio.run(scenario())
+
+
+def test_focus_and_other_incompatible_roles_are_identified_in_one_refusal():
+    from workbench.statistical_test_causal_direction import check_frame
+
+    frame = pd.DataFrame({**{f"flat{i}": [1., 1.] for i in range(10)},
+                          "missing": [float("nan")] * 2, "flag": [0, 1], "name": ["a", "b"]})
+    with pytest.raises(StatisticalTestContractError) as refused:
+        check_frame(frame, {"focus": ["flat9", "flag"]})
+    message = str(refused.value)
+    assert "Incompatible focus: flat9, flag" in message
+    assert "no observed values: missing" in message and "not numeric: name" in message
+    assert "flat8, flat9" in message and "binary (two distinct values): flag" in message
+    assert "Keep the requested scope intact" in message
+
+
+def test_causal_advice_uses_the_published_workflow_paths_and_exact_pair_shape():
+    from workbench.agent.protocol import MAIN_AGENT_PROTOCOL, chain_agent_protocol
+    from workbench.agent.operations import OperationRegistry
+    from workbench.agent.workflow_contract_parts.signature import published_step_signature
+
+    signature = published_step_signature("test.causal_direction")
+    assert "column_bindings: {columns: [string] (2+)}" in signature
+    assert "focus?: [string] (2)" in signature
+    protocol = chain_agent_protocol(OperationRegistry())
+    assert "Fields: " + signature in protocol
+    for text in (MAIN_AGENT_PROTOCOL, protocol):
+        assert "in column_bindings.columns and the pair in options.focus" in text
+        assert "as analysis_columns and the pair as focus" not in text

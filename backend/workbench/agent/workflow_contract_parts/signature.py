@@ -19,6 +19,18 @@ def _value(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+def _inline_shape(field: Any) -> bool:
+    if not isinstance(field, Mapping):
+        return False
+    if "enum" in field or "const" in field:
+        return True
+    kind = field.get("type")
+    if kind == "array" and field.get("minItems") is not None and field["minItems"] == field.get("maxItems"):
+        items = field.get("items")
+        kind = items.get("type") if isinstance(items, Mapping) else None
+    return isinstance(kind, str) and kind in _SCALAR_TYPES
+
+
 def schema_text(schema: Any, depth: int = 0) -> str:
     """A JSON Schema written compactly: {name: type, optional?: type}, [items], "a"|"b"."""
 
@@ -37,10 +49,9 @@ def schema_text(schema: Any, depth: int = 0) -> str:
         # An optional field keeps its name, its values when they are closed, and its plain scalar type; a nested
         # optional shape is left to the contract, which keeps long option lists short in the prompt. The scalar
         # type was the only thing 7 of round 7's treatment_effects contract lookups added (trim?, seed?).
-        return "{" + ", ".join(
+        return "{" + ",".join(
             f"{name}: {schema_text(item, depth + 1)}" if name in required
-            else f"{name}?: {schema_text(item, depth + 1)}" if isinstance(item, Mapping) and ("enum" in item or "const" in item)
-            else f"{name}?: {item['type']}" if isinstance(item, Mapping) and isinstance(item.get("type"), str) and item["type"] in _SCALAR_TYPES
+            else f"{name}?: {schema_text(item, depth + 1)}" if _inline_shape(item)
             else f"{name}?" for name, item in properties.items()) + "}"
     if kind == "array":
         low, high = schema.get("minItems"), schema.get("maxItems")

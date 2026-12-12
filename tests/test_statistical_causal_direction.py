@@ -156,7 +156,7 @@ def test_resamples_that_cannot_be_fitted_are_refused(monkeypatch):
 @pytest.mark.parametrize("frame,columns,options,message", [
     (pd.DataFrame({"x": np.arange(20.0), "y": np.arange(20.0) ** 2}), ["x", "y"], {}, "at least 30 rows"),
     (pd.DataFrame({"x": np.arange(40.0), "y": np.ones(40)}), ["x", "y"], {}, r"constant \(one value in every row\): y"),
-    (pd.DataFrame({"x": np.arange(40.0), "y": [0, 1] * 20}), ["x", "y"], {}, "binary or constant: y"),
+    (pd.DataFrame({"x": np.arange(40.0), "y": [0, 1] * 20}), ["x", "y"], {}, r"binary \(two distinct values\): y"),
     (pd.DataFrame({"x": np.arange(40.0), "y": 2 * np.arange(40.0) + 1}), ["x", "y"], {}, "exact linear function"),
     (pd.DataFrame({"x": np.arange(40.0), "y": ["a", "b", "c", "d"] * 10}), ["x", "y"], {}, "not numeric: y"),
     (pd.DataFrame({f"c{index}": np.arange(40.0) * (index + 1) for index in range(21)}), [f"c{index}" for index in range(21)],
@@ -191,7 +191,7 @@ def test_the_workflow_step_runs_it_and_preflight_refuses_binary_columns():
     [row] = payload["result"]["results"]
     assert payload["family"] == "causal_direction"
     assert row["effect"]["direct_edge"] is None or row["effect"]["direction_determined"] is False
-    with pytest.raises(WorkflowCapabilityAdapterError, match="binary or constant: flag.*test.chi_square.*the mechanism"):
+    with pytest.raises(WorkflowCapabilityAdapterError, match=r"binary \(two distinct values\): flag.*test.chi_square.*the mechanism"):
         preflight_statistical(frame, {**raw, "column_bindings": {"columns": ["x", "flag"]}, "options": {}})
     options = workflow_capability_request_schema("statistical_test", operation_id="test.causal_direction")[
         "properties"]["options"]["properties"]

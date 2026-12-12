@@ -217,33 +217,49 @@ def _edge_sentence(shares: dict[str, float], supported: str, level: float, condi
             + f" at the {level:.0%} level ({others})")
 
 
-def check_columns(frame: pd.DataFrame, columns: list[str]) -> None:
-    """Report incompatible variables before the graph width, counting each column only once."""
-    not_numeric = [column for column in columns if not pd.api.types.is_numeric_dtype(frame[column])
-                   or pd.api.types.is_bool_dtype(frame[column])]
-    if not_numeric:
-        raise StatisticalTestContractError(
-            "causal_direction orients continuous variables; not numeric: " + ", ".join(not_numeric))
-    counts = {column: bounded_distinct_count(frame[column]) for column in columns}
-    constant = [column for column in columns if counts[column] <= 1]
+def check_columns(frame: pd.DataFrame, columns: list[str], *, focus: Any = None) -> None:
+    """Classify each input once and report incompatible focus variables before other blockers."""
+    nonnumeric, empty, constant, binary = [], [], [], []
+    for column in columns:
+        series = frame[column]
+        if not pd.api.types.is_numeric_dtype(series) or pd.api.types.is_bool_dtype(series):
+            nonnumeric.append(column)
+            continue
+        distinct = bounded_distinct_count(series)
+        if not distinct:
+            empty.append(column)
+        elif distinct == 1:
+            constant.append(column)
+        elif distinct == 2:
+            binary.append(column)
+
+    def names(items):
+        limit = MAX_COLUMNS if len(columns) <= MAX_COLUMNS else 8
+        suffix = f" and {len(items) - limit} more" if len(items) > limit else ""
+        return ", ".join(items[:limit]) + suffix
+
+    problems = []
+    if isinstance(focus, list) and len(focus) == 2:
+        blocked = [name for name in focus if isinstance(name, str)
+                   and (name in nonnumeric or name in empty or name in constant or name in binary)]
+        if blocked:
+            problems.append("Incompatible focus: " + names(blocked))
+    if nonnumeric:
+        problems.append("not numeric: " + names(nonnumeric))
+    if empty:
+        problems.append("no observed values: " + names(empty))
     if constant:
-        raise StatisticalTestContractError(
-            "causal_direction needs variables that vary; constant (one value in every row): "
-            + ", ".join(constant[:8]) + (f" and {len(constant) - 8} more" if len(constant) > 8 else "")
-            + ". These data hold no variation in it, so they cannot show it causing or being caused by any variable; "
-            "say so, and do not take a direction from the mechanism as if the data had shown one")
-    binary = [column for column in columns if counts[column] <= 2]
+        problems.append("constant (one value in every row): " + names(constant)
+                        + ". With no variation in a variable, these data cannot show it causing or being caused by any variable")
     if binary:
-        raise StatisticalTestContractError(
-            "causal_direction needs continuous variables (LiNGAM's linear model with continuous disturbances); "
-            "binary or constant: " + ", ".join(binary[:8]) + (f" and {len(binary) - 8} more" if len(binary) > 8 else "")
-            + ". The joint distribution of two binary variables does not "
-            "identify which causes the other: measure their association with test.chi_square, and take the "
-            "direction from the mechanism, the time order or an intervention, saying that it rests on that")
+        problems.append("binary (two distinct values): " + names(binary)
+                        + ". Two binary variables alone do not identify direction. For a binary pair use "
+                        "test.chi_square for association and distinguish the mechanism from the evidence")
     if not 2 <= len(columns) <= MAX_COLUMNS:
-        raise StatisticalTestContractError(
-            f"causal_direction takes 2 to {MAX_COLUMNS} numeric analysis_columns, every variable of the graph; "
-            f"got {len(columns)}")
+        problems.append(f"causal_direction takes 2 to {MAX_COLUMNS} numeric columns, got {len(columns)}")
+    if problems:
+        raise StatisticalTestContractError("causal_direction needs continuous variables. "
+                                           + ". ".join(problems) + ". Keep the requested scope intact.")
 
 
 def left_out_candidates(source: pd.DataFrame, columns: list[str]) -> dict[str, Any]:
@@ -264,7 +280,7 @@ def left_out_candidates(source: pd.DataFrame, columns: list[str]) -> dict[str, A
 def check_frame(frame: pd.DataFrame, options: dict[str, Any]) -> None:
     """Preflight on the frame of exactly the step's columns, before the person approves the plan."""
     columns = [str(column) for column in frame.columns]
-    check_columns(frame, columns)
+    check_columns(frame, columns, focus=options.get("focus"))
     _focus(options.get("focus"), columns)
 
 
@@ -288,7 +304,7 @@ def _collinear(data: np.ndarray, columns: list[str]) -> None:
 
 
 def causal_directions(frame: pd.DataFrame, columns: list[str], options: dict[str, Any]) -> list[dict[str, Any]]:
-    check_columns(frame, columns)
+    check_columns(frame, columns, focus=options.get("focus"))
     pairs = _focus(options.get("focus"), columns)
     replications = int(options.get("bootstrap_replications") or DEFAULT_REPLICATIONS)
     seed = int(options["seed"]) if options.get("seed") is not None else DEFAULT_SEED
