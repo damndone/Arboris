@@ -103,6 +103,58 @@
    ]
   }
  ],
- "progress": {},
+ "progress": {
+  "Y1": {
+   "status": "done",
+   "commits": [
+    "6931d779",
+    "dbe6dd78"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_agent_plan_preflight.py",
+     "reason": "Check both fixed effects and the cluster-only counterexample."
+    },
+    {
+     "path": "tests/test_lmm_agent_reach_v187.py",
+     "reason": "Reuse the locked input validator."
+    },
+    {
+     "path": "tests/test_research_orchestration.py",
+     "reason": "Verify schema and compiler agree."
+    },
+    {
+     "path": "tests/test_agent_generic_workflow.py",
+     "reason": "Separate binding from the wire form."
+    }
+   ]
+  },
+  "Y2": {
+   "status": "done",
+   "commits": [
+    "f84bf6cb"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_model_options_owner_binding.py",
+     "reason": "Reject conflicting or tampered options."
+    },
+    {
+     "path": "tests/test_ols_covariance.py",
+     "reason": "Check inference after a bound rerun."
+    },
+    {
+     "path": "tests/test_agent_tool_error_help.py",
+     "reason": "Check exact cluster routing."
+    }
+   ]
+  },
+  "Y3": {
+   "status": "done",
+   "commits": [
+    "edf823df"
+   ]
+  }
+ },
  "baseline": "e55f6d61a190b2c28f8315e2f88ff7572af7d040"
 }
