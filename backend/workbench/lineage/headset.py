@@ -219,8 +219,9 @@ def _family_run_ids(family: Family):
     members = [family.self_id, *family.ancestors, *family.descendants, *family.siblings]
     for run_id in dict.fromkeys(members):
         member = family.members.get(run_id)
-        if member is None or not member.legacy:
-            yield run_id
+        if member is not None and member.legacy:
+            continue  # legacy member: no node identity, excluded from the union
+        yield run_id
 
 
 def read_node_identity(store: GraphStore, run_id: str, node_id: str) -> tuple[Node, dict]:
