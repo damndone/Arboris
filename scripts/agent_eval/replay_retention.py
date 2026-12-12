@@ -4,6 +4,7 @@ from __future__ import annotations
 import collections
 import json
 from itertools import islice
+from heapq import nlargest
 import os
 from pathlib import Path
 import re
@@ -18,6 +19,7 @@ else:
 
 
 MAX_PRIOR_INPUTS = 4096
+MAX_REPORT_BYTES = 4 << 20
 
 
 def _candidates(folder):
@@ -42,36 +44,57 @@ def _candidates(folder):
                 yield path, before, upload
 
 
-def _previous_tasks(out):
-    """Seed once from the latest sibling replay's reported tasks. Never traverse active sibling trees."""
-    reports = []
+def _reports(out):
     for sibling in out.parent.iterdir():
         if sibling == out or sibling.is_symlink() or not sibling.is_dir():
             continue
         report = sibling / "replay_report.json"
         info = compact.snapshot(report)
-        if info and info.st_size <= 4 << 20:
-            reports.append((info.st_mtime_ns, report))
-    if not reports:
-        return
-    reported_at, report = max(reports)
-    try:
-        result = json.loads(report.read_bytes())
-    except (FileNotFoundError, ValueError):
-        return
-    if not isinstance(result, dict) or not isinstance(result.get("tasks"), list):
-        return
+        if info and 0 < info.st_size <= MAX_REPORT_BYTES:
+            yield info.st_mtime_ns, report, info.st_size
+
+
+def _previous_inputs(out):
+    """Use the latest closed tasks and only digest-named uploads from earlier reports."""
     seen = set()
-    for row in result["tasks"][:MAX_PRIOR_INPUTS]:
-        task = row.get("task") if isinstance(row, dict) else None
-        if not isinstance(task, str) or not task or task in {".", ".."} or Path(task).name != task:
+    remaining = MAX_REPORT_BYTES
+    latest = True
+    for reported_at, report, size in nlargest(MAX_PRIOR_INPUTS, _reports(out)):
+        if size > remaining:
+            break
+        remaining -= size
+        try:
+            with report.open("rb") as stream:
+                result = json.loads(stream.read(size))
+        except (OSError, ValueError):
             continue
-        folder = report.parent / "qrdata40" / "ask" / task
-        if folder not in seen and folder.resolve() == folder and folder.is_dir():
-            seen.add(folder)
+        if not isinstance(result, dict) or not isinstance(result.get("tasks"), list):
+            continue
+        for row in result["tasks"][:MAX_PRIOR_INPUTS]:
+            task = row.get("task") if isinstance(row, dict) else None
+            if not isinstance(task, str) or not task or task in {".", ".."} or Path(task).name != task or task in seen:
+                continue
+            folder = report.parent / "qrdata40" / "ask" / task
+            if folder.resolve() != folder or not folder.is_dir():
+                continue
             log = compact.snapshot(folder / "run.log")
-            if log is None or log.st_mtime_ns <= reported_at:
-                yield folder
+            if log is not None and log.st_mtime_ns > reported_at:
+                continue
+            if latest:
+                yield from _candidates(folder)
+            else:
+                uploads = folder / "tasks" / f"{task}.r1" / "project" / "data" / "uploads"
+                if uploads.resolve() != uploads or not uploads.is_dir():
+                    continue
+                for path in uploads.iterdir():
+                    if re.fullmatch("[0-9a-f]{64}", path.name):
+                        info = compact.snapshot(path)
+                        if info and info.st_size:
+                            yield path, info, True
+            seen.add(task)
+            if len(seen) >= MAX_PRIOR_INPUTS:
+                return
+        latest = False
 
 
 class ReplayInputs:
@@ -80,26 +103,28 @@ class ReplayInputs:
         self.lock = threading.Lock()
         self.totals = collections.Counter()
         self.masters = {}
-        self.previous = collections.defaultdict(list)
-        previous = (entry for folder in _previous_tasks(out) for entry in _candidates(folder))
-        for path, before, upload in islice(previous, MAX_PRIOR_INPUTS):
-            self.previous[before.st_size].append((path, before, upload))
+        self.previous = collections.defaultdict(collections.deque)
+        for path, before, upload in islice(_previous_inputs(out), MAX_PRIOR_INPUTS):
+            index = (path.name if upload else None, before.st_size)
+            self.previous[index].append((path, before))
 
-    def master(self, path, before, sha, shared):
+    def master(self, path, before, sha, prefer_current):
         key = sha, before.st_dev, before.st_mode, before.st_uid, before.st_gid
-        if shared:
+        if prefer_current:
             self.masters[key] = (path, before)
             return path
-        while key not in self.masters and self.previous.get(before.st_size):
-            prior, original, upload = self.previous[before.st_size].pop()
-            if compact.identity(compact.snapshot(prior)) != compact.identity(original):
-                continue
-            digest = compact.digest(prior)
-            if upload and digest != prior.name:
-                continue
-            compact.unchanged(prior, original)
-            prior_key = digest, original.st_dev, original.st_mode, original.st_uid, original.st_gid
-            self.masters.setdefault(prior_key, (prior, original))
+        for declared in (sha, None):
+            candidates = self.previous.get((declared, before.st_size))
+            while key not in self.masters and candidates:
+                prior, original = candidates.popleft()
+                if compact.identity(compact.snapshot(prior)) != compact.identity(original):
+                    continue
+                digest = compact.digest(prior)
+                if declared and digest != declared:
+                    continue
+                compact.unchanged(prior, original)
+                prior_key = digest, original.st_dev, original.st_mode, original.st_uid, original.st_gid
+                self.masters.setdefault(prior_key, (prior, original))
         if key in self.masters:
             source, original = self.masters[key]
             compact.unchanged(source, original)
@@ -139,6 +164,9 @@ def share_closed_inputs(folder: Path, inputs: ReplayInputs):
                     result["cloned"] += 1
                 else:
                     result["skipped"] += 1
+                    if not master.is_relative_to(inputs.out) and compact.clone_metadata(path) is not None:
+                        compact.unchanged(path, before)
+                        inputs.master(path, before, sha, prefer_current=True)
         except BaseException as exc:
             compact.note(journal, kind="inputs", status="failed", error=type(exc).__name__,
                          volume_free_before=free, volume_free_after=shutil.disk_usage(folder).free, **result)

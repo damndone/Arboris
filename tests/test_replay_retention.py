@@ -172,3 +172,58 @@ def test_same_size_different_content_and_unsafe_metadata_are_kept(tmp_path):
     result = retention.share_closed_inputs(folder, retention.ReplayInputs(out))
     assert before == [path.stat().st_ino for path in (upload, raw, csv)]
     assert result["skipped"] == 1 and result["cloned"] == 0
+
+
+def test_prior_reports_index_only_eligible_uploads_beyond_the_latest_round(tmp_path, monkeypatch):
+    old, latest, out = (tmp_path / name for name in ("old", "latest", "out"))
+    closed, (upload, raw, outer) = make_inputs(old, "closed")
+    running, _ = make_inputs(old, "active")
+    link, (redirect, *_) = make_inputs(old, "linked")
+    redirect.parent.rename(link / "outside")
+    redirect.parent.symlink_to(upload.parent, target_is_directory=True)
+    report = old / "replay_report.json"
+    report.write_text('{"tasks":[{"task":"closed"},{"task":"active"},{"task":"linked"}]}')
+    (running / "run.log").write_text("resumed")
+    os.utime(report, (10, 10))
+    make_inputs(latest, "another", b"id,value\n3,4\n")
+    (latest / "replay_report.json").write_text('{"tasks":[{"task":"another"}]}')
+    entries = list(retention._previous_inputs(out))
+    assert [p for p, _, _ in entries if p.is_relative_to(old)] == [upload]
+    assert all(p not in {raw, outer} for p, _, _ in entries)
+    monkeypatch.setattr(retention, "MAX_PRIOR_INPUTS", 1)
+    assert sum(map(len, retention.ReplayInputs(out).previous.values())) == 1
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="APFS clones")
+def test_nonadjacent_closed_upload_is_cloned_without_mutating_its_source(tmp_path):
+    old, latest, out = (tmp_path / name for name in ("old", "latest", "out"))
+    _, (original, *_) = make_inputs(old, "earlier")
+    before = compact.identity(compact.snapshot(original))
+    report = old / "replay_report.json"
+    report.write_text('{"tasks":[{"task":"earlier"}]}')
+    os.utime(report, (10, 10))
+    make_inputs(latest, "another", b"id,value\n3,4\n")
+    (latest / "replay_report.json").write_text('{"tasks":[{"task":"another"}]}')
+    folder, files = make_inputs(out, "again")
+    status = retention.share_closed_inputs(folder, retention.ReplayInputs(out))
+    assert status["cloned"] == 3
+    assert len({compact.apfs_clone_info(p)[0] for p in [original, *files]}) == 1
+    assert before == compact.identity(compact.snapshot(original))
+    files[0].write_bytes(b"edited")
+    assert original.read_bytes() == files[1].read_bytes() == b"id,value\n1,2\n"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="APFS clones")
+def test_unsafe_prior_metadata_does_not_block_same_round_sharing(tmp_path):
+    import subprocess
+
+    prior, out = tmp_path / "prior", tmp_path / "out"
+    _, (upload, *_) = make_inputs(prior, "earlier")
+    subprocess.run(["xattr", "-w", "test.owner", "history", upload], check=True)
+    (prior / "replay_report.json").write_text('{"tasks":[{"task":"earlier"}]}')
+    folder, copies = make_inputs(out, "next")
+    result = retention.share_closed_inputs(folder, retention.ReplayInputs(out))
+    assert result["skipped"] == 1 and result["cloned"] == 2
+    assert len({compact.apfs_clone_info(p)[0] for p in copies}) == 1
+    assert compact.clone_metadata(upload) is None
+    assert all(compact.clone_metadata(p) is not None for p in copies)
