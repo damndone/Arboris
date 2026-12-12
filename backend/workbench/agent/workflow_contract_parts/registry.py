@@ -168,16 +168,19 @@ def workflow_step_operations() -> tuple[str, ...]:
     return tuple(WORKFLOW_STEP_SPEC_CONTRACTS)
 
 
-def workflow_step_vocabulary() -> dict[str, Any]:
+def workflow_step_vocabulary(*, detailed_steps: tuple[str, ...] | None = None) -> dict[str, Any]:
     """The composable-step vocabulary, for publication to a planning agent.
 
     Read before a plan is written, this is what makes the difference between
-    composing against real field names and guessing at them.
+    composing against real field names and guessing at them. An explicit
+    selection keeps all index entries but only builds the requested details.
     """
 
+    selected = None if detailed_steps is None else frozenset(detailed_steps)
     return {
         "step_operations": {
-            operation_id: contract.to_payload()
+            operation_id: (contract.to_payload() if selected is None or operation_id in selected
+                           else {"summary": contract.summary, "required": list(contract.required)})
             for operation_id, contract in WORKFLOW_STEP_SPEC_CONTRACTS.items()
         },
         "reported_percentiles": list(_REPORTED_PERCENTILES),

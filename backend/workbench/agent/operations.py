@@ -119,12 +119,9 @@ COVARIANCE_ALIASES = {"nonrobust": "unadjusted"}
 def _step_as_workflow(registry: "OperationRegistry", arguments: dict[str, Any]) -> dict[str, Any]:
     """A workflow step named as the operation, with its spec as changes, is a workflow of that one step."""
     from .tools import tool_note
-    from .workflow_contracts import workflow_step_vocabulary
 
     named, changes = arguments.get("operation_id"), arguments.get("changes")
-    if (not isinstance(named, str) or not isinstance(changes, dict) or "steps" in changes
-            or named in registry.natural_language_operation_ids()
-            or named not in workflow_step_vocabulary()["step_operations"]):
+    if not isinstance(changes, dict) or "steps" in changes or not registry.requires_workflow(named):
         return arguments
     tool_note(f"{named} is a workflow step; read as operation.multi_step with this one step.")
     step = {"step_id": re.sub(r"[^a-z0-9_]", "_", named.lower()), "operation_id": named, "spec": changes, "depends_on": []}
@@ -720,6 +717,13 @@ class OperationRegistry:
             }
             for definition in definitions
         ]
+
+    def requires_workflow(self, name: object) -> bool:
+        """An operation that is only available inside a workflow in this registry."""
+        from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
+
+        return (isinstance(name, str) and name in WORKFLOW_STEP_SPEC_CONTRACTS
+                and name not in self.natural_language_operation_ids())
 
     def natural_language_operation_ids(
         self,

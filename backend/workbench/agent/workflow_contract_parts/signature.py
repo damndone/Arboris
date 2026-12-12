@@ -124,9 +124,7 @@ def _branch_text(branches: Any) -> str | None:
 def published_step_signature(operation_id: str) -> str | None:
     """The signature of one step as inspect_operation_contract publishes it."""
 
-    from ..context_tools_support.node_tools import _step_vocabulary_view
-    from .registry import workflow_step_vocabulary
+    from .registry import WORKFLOW_STEP_SPEC_CONTRACTS
 
-    view = _step_vocabulary_view(workflow_step_vocabulary(), [operation_id])["step_operations"]
-    spec = view.get(operation_id)
-    return step_signature(spec) if isinstance(spec, Mapping) else None
+    contract = WORKFLOW_STEP_SPEC_CONTRACTS.get(operation_id)
+    return step_signature(contract.to_payload()) if contract is not None else None

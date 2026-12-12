@@ -271,7 +271,7 @@ class NodeToolsMixin:
         # otherwise (incorrectly) return that node's OLS/Rerun contract.
         # Return a bounded correction that preserves the parent workflow's
         # one-confirmation authorization boundary.
-        from ..workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
+        from ..workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS, workflow_step_vocabulary
 
         if (
             request.operation_id in WORKFLOW_STEP_SPEC_CONTRACTS
@@ -300,10 +300,11 @@ class NodeToolsMixin:
                 "editable_schema": operation.editable_schema,
                 "contract_owner": "operation_registry",
             }
-            if operation.vocabulary_builder is not None:
-                contract_payload["step_vocabulary"] = _step_vocabulary_view(
-                    operation.vocabulary_builder(), request.step_operation_ids
-                )
+            if (builder := operation.vocabulary_builder) is not None:
+                requested = request.step_operation_ids
+                vocabulary = (workflow_step_vocabulary(detailed_steps=requested)
+                              if builder is workflow_step_vocabulary else builder())
+                contract_payload["step_vocabulary"] = _step_vocabulary_view(vocabulary, requested)
         else:
             contract = resolve_operation_contract(stage=node.get("stage"), manifest=manifest)
             if contract is not None:

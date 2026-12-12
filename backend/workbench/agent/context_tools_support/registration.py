@@ -528,7 +528,7 @@ class RegistrationMixin:
             ToolDefinition(**specs["submit_analysis_loop_intent"], handler=submit_analysis_loop_intent),
             ToolDefinition(**specs["inspect_node_context"], handler=inspect_node_context),
             ToolDefinition(**specs["inspect_operation_contract"], handler=inspect_operation_contract,
-                           normalize=_workflow_step_contract_request),
+                           normalize=lambda args: _workflow_step_contract_request(args, registry)),
             ToolDefinition(**specs["inspect_diagnostics"], handler=inspect_diagnostics),
             ToolDefinition(**specs["inspect_design_advisories"], handler=inspect_design_advisories),
             ToolDefinition(**specs["inspect_statistical_evidence"], handler=inspect_statistical_evidence),
@@ -915,15 +915,13 @@ class RegistrationMixin:
         ]
 
 
-def _workflow_step_contract_request(arguments: dict[str, Any]) -> dict[str, Any]:
+def _workflow_step_contract_request(arguments: dict[str, Any], registry: OperationRegistry) -> dict[str, Any]:
     """A workflow step named as the operation means that step of operation.multi_step (8 refusals)."""
 
     from ..tools import tool_note
-    from ..workflow_contracts import workflow_step_vocabulary
 
     named = arguments.get("operation_id")
-    if (not isinstance(named, str) or named in OperationRegistry().natural_language_operation_ids()
-            or named not in workflow_step_vocabulary()["step_operations"]):
+    if not registry.requires_workflow(named):
         return arguments
     tool_note(f"{named} is a workflow step; read as operation.multi_step with step_operation_ids [{named}].")
     requested = arguments.get("step_operation_ids", [])

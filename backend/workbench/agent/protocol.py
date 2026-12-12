@@ -198,7 +198,8 @@ def step_reference(vocabulary: dict | None = None) -> dict:
     from .context_tools_support.node_tools import _step_vocabulary_view
     from .workflow_contracts import workflow_step_vocabulary
 
-    view = _step_vocabulary_view(vocabulary or workflow_step_vocabulary(), REFERENCE_STEP_IDS)["step_operations"]
+    vocabulary = vocabulary or workflow_step_vocabulary(detailed_steps=REFERENCE_STEP_IDS)
+    view = _step_vocabulary_view(vocabulary, REFERENCE_STEP_IDS)["step_operations"]
     return {operation_id: _reference_step_spec(spec) for operation_id, spec in view.items()}
 
 
