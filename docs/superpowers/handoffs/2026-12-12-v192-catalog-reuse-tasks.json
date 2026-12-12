@@ -66,6 +66,29 @@
    ]
   }
  ],
- "progress": {},
+ "progress": {
+  "F1": {
+   "status": "done",
+   "commits": [
+    "bcec3d0e"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_v192_agent_wire_contract_reuse.py",
+     "reason": "Reconstruct the guarded catalog from same-request steps without introducing proposal fields."
+    },
+    {
+     "path": "tests/test_research_actions.py",
+     "reason": "Keep the inspection link discoverable under current read grants only."
+    }
+   ]
+  },
+  "F2": {
+   "status": "done",
+   "commits": [
+    "e9208277"
+   ]
+  }
+ },
  "baseline": "08fa7e2b52a0ecfe7559f8d892cd3bcf6cfef41b"
 }
