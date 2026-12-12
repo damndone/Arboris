@@ -72,6 +72,29 @@
    ]
   }
  ],
- "progress": {},
+ "progress": {
+  "V1": {
+   "status": "done",
+   "commits": [
+    "8365fd28"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_workflow_result_sharing.py",
+     "reason": "Exercise local correction evidence after revoking a saved summary."
+    },
+    {
+     "path": "tests/test_v192_agent_completion_effect_direction.py",
+     "reason": "Check signed effects through the public confirmation, automated tool, revocation and ambiguous identity paths."
+    }
+   ]
+  },
+  "V2": {
+   "status": "done",
+   "commits": [
+    "6d18660e"
+   ]
+  }
+ },
  "baseline": "b056ace60b3659efbcf908d7ef1dd846bcce8d65"
 }
