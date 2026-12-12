@@ -104,20 +104,38 @@
  ],
  "progress": {
   "M1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "eec2879e"
+   ]
   },
   "M2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "7fe9aad8"
+   ]
   },
   "M3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "e2619062"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_agent_completion_lmm.py",
+     "reason": "Compare the same retained rows via tuple conversion of the compact view and verify immutable buffer sharing and historical digest boundaries."
+    },
+    {
+     "path": "tests/test_v192_data_native_missing_profile.py",
+     "reason": "Keep the exact original positional values while the internal storage changes from tuple to a read-only buffer."
+    }
+   ]
   },
   "M4": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "d537b236"
+   ]
   }
  },
  "baseline": "093b375a7867186c3352e8836fb534839ce521c0"
