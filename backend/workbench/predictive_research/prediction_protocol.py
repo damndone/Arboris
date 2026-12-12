@@ -12,7 +12,7 @@ from typing import Any, Callable, Protocol
 import pandas as pd
 
 from .contracts import ContractError, SampleSpecV1
-from .controls import add_seeded_noise_feature, permute_target
+from .controls import add_seeded_noise_feature, permute_target, permuted_values
 from .split_kernel import SplitAssignment, SplitPlanReceipt
 from ..data_v2 import all_finite, numeric_traits
 from ..econometrics.optional_deps import require_optional_dependency
@@ -491,11 +491,11 @@ def run_oos_prediction(
 
         if permutation_control is not None and noise_control is not None:
             permutation_estimator = estimator_factory()
-            fold_permutation = permute_target(frame.loc[training_rows, target], seed=control_seed + fold)
+            fold_permutation = permuted_values(frame.loc[training_rows, target], seed=control_seed + fold)
             _fit_estimator(
                 permutation_estimator,
                 training_scope.loc[:, list(features)],
-                fold_permutation.values,
+                fold_permutation,
                 frequency_weights.loc[training_rows] if frequency_weights is not None else None,
             )
             permutation_predictions = [
@@ -530,10 +530,10 @@ def run_oos_prediction(
             feature_importance: dict[str, float] = {}
             for feature_index, feature_name in enumerate(noise_features):
                 shuffled_validation = noise_validation.copy()
-                shuffled_validation[feature_name] = permute_target(
+                shuffled_validation[feature_name] = permuted_values(
                     shuffled_validation[feature_name],
                     seed=control_seed + fold * 1000 + feature_index,
-                ).values
+                )
                 shuffled_predictions = [
                     float(value) for value in noise_estimator.predict(shuffled_validation)
                 ]

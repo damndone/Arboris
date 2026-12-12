@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import random
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from .contracts import ContractError
@@ -23,14 +24,22 @@ class NoiseFeatureControlResult:
     receipt: dict[str, Any]
 
 
-def permute_target(target: pd.Series, *, seed: int) -> PermutationControlResult:
+def permuted_values(target: pd.Series, *, seed: int) -> pd.Series:
     if not isinstance(target, pd.Series) or target.empty:
         raise ContractError("PREDICTION_CONTROL_TARGET_INVALID", "permutation target must be a non-empty series")
-    values = list(target.tolist())
-    random.Random(seed).shuffle(values)
-    permuted = pd.Series(values, index=target.index, name=target.name)
+    rng = random.Random(seed)
+    if target.dtype in (np.dtype("float64"), np.dtype("int64")):
+        values = target.to_numpy(copy=True)
+        rng.shuffle(memoryview(values))
+        return pd.Series(values, index=target.index, name=target.name, copy=False)
+    values = target.tolist()
+    rng.shuffle(values)
+    return pd.Series(values, index=target.index, name=target.name)
+
+
+def permute_target(target: pd.Series, *, seed: int) -> PermutationControlResult:
     return PermutationControlResult(
-        values=permuted,
+        values=permuted_values(target, seed=seed),
         receipt={
             "control": "permuted_target",
             "seed": seed,
@@ -46,7 +55,7 @@ def add_seeded_noise_feature(frame: pd.DataFrame, *, seed: int, column_name: str
         raise ContractError("PREDICTION_CONTROL_COLUMN_INVALID", "noise feature column must be new and non-empty")
     rng = random.Random(seed)
     result = frame.copy()
-    result[column_name] = [rng.gauss(0.0, 1.0) for _ in range(len(frame))]
+    result[column_name] = np.fromiter((rng.gauss(0.0, 1.0) for _ in range(len(frame))), dtype=float, count=len(frame))
     return NoiseFeatureControlResult(
         frame=result,
         receipt={
