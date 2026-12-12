@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { composeIntent, GoalFields, MethodPicker, type Goal } from "./ResearchGoals";
 import {
   loadResearchPreview, previewResearch, researchIntents,
   type Outcome, type ResearchDesign, type ResearchSummary, type Target,
@@ -25,6 +26,14 @@ export function ResearchIntent({ projectRoot, target, columns, models, busy, sum
   const [intent, setIntent] = useState<Record<string, unknown>>({});
   const [review, setReview] = useState(false);
   const [externalId, setExternalId] = useState("");
+  const [goals, setGoals] = useState<Goal[]>([]);
+  const [adding, setAdding] = useState(false);
+  const composing = !review && intent.design === "compose";
+  const picking = composing && (adding || !goals.length);
+  const addGoal = useCallback((goal: Goal) => {
+    setGoals((current) => [...current, goal]);
+    setAdding(false);
+  }, []);
 
   useEffect(() => {
     let live = true;
@@ -32,7 +41,7 @@ export function ResearchIntent({ projectRoot, target, columns, models, busy, sum
       .then(({ intents }) => {
         if (!live) return;
         setDesigns(intents);
-        if (!intents.length) setCatalogError("No research designs available.");
+        if (!intents.length) setCatalogError("No preset designs available.");
       })
       .catch((error) => live && setCatalogError(String(error)));
     return () => { live = false; };
@@ -46,13 +55,25 @@ export function ResearchIntent({ projectRoot, target, columns, models, busy, sum
     }
     const result = review
       ? await loadResearchPreview(projectRoot, request_id)
-      : await previewResearch(projectRoot, { request_id, target, intent });
+      : await previewResearch(projectRoot, { request_id, target, intent: composing ? composeIntent(goals) : intent });
     const source = result.target;
     if (source.run_id !== target.run_id || source.node_ref !== target.node_id || source.artifact_id !== target.artifact_id) {
       throw new Error("This preview uses a different dataset. Select its source and load it again.");
     }
     if (result.request_id !== request_id || !result.research?.intent || !result.research.assumptions) {
       throw new Error("A matching research preview with assumptions is required.");
+    }
+    const resolved = result.research.intent;
+    if (composing || resolved.design === "compose") {
+      const entries = resolved.goals;
+      if (resolved.design !== "compose" || !Array.isArray(entries) || !entries.length
+        || (composing && entries.length !== goals.length)
+        || entries.some((goal, i) => !goal || typeof goal.capability !== "string"
+          || (composing && goals[i].method.id !== goal.capability)
+          || !goal.bindings || typeof goal.bindings !== "object" || Array.isArray(goal.bindings)
+          || (goal.from !== undefined && !Array.isArray(goal.from)))) {
+        throw new Error("The research goals do not match this preview. Request a new preview.");
+      }
     }
     return result;
   }
@@ -61,7 +82,7 @@ export function ResearchIntent({ projectRoot, target, columns, models, busy, sum
     <>
       <form className="op-steps" onSubmit={(event) => {
         event.preventDefault();
-        onPreview(preview);
+        if (!picking && (review || design || composing)) onPreview(preview);
       }} onChange={onEdit}>
         <fieldset disabled={busy}>
           <legend className="ws-visually-hidden">Research</legend>
@@ -74,12 +95,15 @@ export function ResearchIntent({ projectRoot, target, columns, models, busy, sum
             ) : (
               <label className="manual-field">
                 Research design
-                <select required value={design?.id ?? ""} disabled={!designs.length} onChange={(event) => {
+                <select required value={composing ? "compose" : design?.id ?? ""} onChange={(event) => {
                   const next = designs.find((entry) => entry.id === event.target.value);
                   setDesign(next);
-                  setIntent(next ? initialValue(next.schema) as Record<string, unknown> : {});
+                  setIntent(next ? initialValue(next.schema) as Record<string, unknown> : { design: event.target.value });
+                  setGoals([]);
+                  setAdding(false);
                 }}>
                   <option value="" disabled>{designs.length || catalogError ? "Choose a design…" : "Loading designs…"}</option>
+                  <option value="compose">Compose analysis</option>
                   {designs.map((option) => <option key={option.id} value={option.id}>{option.title}</option>)}
                 </select>
               </label>
@@ -88,7 +112,21 @@ export function ResearchIntent({ projectRoot, target, columns, models, busy, sum
               {review ? "Choose design" : "Review MCP preview"}
             </button>
           </div>
-          {!review && catalogError && <p role="alert">{catalogError}</p>}
+          {!review && !composing && catalogError && <p role="alert">{catalogError}</p>}
+          {composing && (
+            <>
+              <GoalFields goals={goals} columns={columns} onChange={(next) => { onEdit(); setGoals(next); }} />
+              {picking && <MethodPicker projectRoot={projectRoot} onAdd={addGoal} />}
+              {!!goals.length && (
+                <div className="research-header">
+                  <button type="button" className="op-secondary" onClick={() => { onEdit(); setAdding(!adding); }}>
+                    {adding ? "Cancel" : "Add goal"}
+                  </button>
+                  {!adding && <button type="submit" className="op-primary">Preview analysis</button>}
+                </div>
+              )}
+            </>
+          )}
           {!review && design && (
             <div className="research-fields" key={design.id}>
               {Object.entries(design.schema.properties ?? {}).map(([name, field]) => {
@@ -167,12 +205,24 @@ function ResearchReview({ summary, designs }: { summary: ResearchSummary; design
   const design = designs.find((entry) => entry.id === summary.intent.design);
   return (
     <section className="op-outcome" aria-label="Research details">
-      <h3 className="op-outcome__status">{design?.title ?? String(summary.intent.design)}</h3>
+      <h3 className="op-outcome__status">{summary.intent.design === "compose" ? "Research goals" : design?.title ?? String(summary.intent.design)}</h3>
       <dl className="research-values">
         {Object.entries(summary.intent).filter(([name]) => name !== "design").map(([name, value]) => (
           <div key={name}>
             <dt>{caption(name, design?.schema.properties?.[name] ?? {})}</dt>
-            <dd>{JSON.stringify(value)}</dd>
+            <dd>{name === "goals" && Array.isArray(value) ? (
+              <ol>
+                {value.map((goal, i) => (
+                  <li key={i}>
+                    {goal.capability}
+                    {goal.from?.length > 0 && <span> · From {goal.from.join(", ")}</span>}
+                    {Object.entries(goal.bindings).map(([key, setting]) => (
+                      <div key={key}>{caption(key, {})} {JSON.stringify(setting)}</div>
+                    ))}
+                  </li>
+                ))}
+              </ol>
+            ) : JSON.stringify(value)}</dd>
           </div>
         ))}
       </dl>
