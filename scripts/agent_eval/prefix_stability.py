@@ -17,8 +17,10 @@ from pathlib import Path
 
 
 if __package__:
+    from .dispatch_timing import summarize_dispatch
     from .tape_rows import rows as _rows
 else:
+    from dispatch_timing import summarize_dispatch
     from tape_rows import rows as _rows
 
 
@@ -41,15 +43,24 @@ def _usage(row):
     return dict(counts, cached=hits[0], uncached=total - hits[0])
 
 
-def provider_usage(folder: Path) -> dict:
-    """Count recorded inputs separately from grades. First success per final run excludes archived attempts."""
-    totals = {name: Counter() for name in ("all", "final", "first")}
+def _tapes(folder):
     for path in folder.rglob("provider_tape.jsonl*"):
         if path.name not in {"provider_tape.jsonl", "provider_tape.jsonl.gz"} or path.parent.parent.name != "tasks":
             continue
         if path.suffix == ".gz" and path.with_suffix("").exists():
             raise ValueError(f"Two tapes for one run in {path.parent}")
         archived = any(part.startswith("attempt") for part in path.relative_to(folder).parts[:-3])
+        yield path, archived
+
+
+def dispatch_report(folder: Path) -> dict:
+    return summarize_dispatch(folder, (path for path, archived in _tapes(folder) if not archived), _rows)
+
+
+def provider_usage(folder: Path) -> dict:
+    """Count recorded inputs separately from grades. First success per final run excludes archived attempts."""
+    totals = {name: Counter() for name in ("all", "final", "first")}
+    for path, archived in _tapes(folder):
         first = True
         for row in _rows(path):
             counts = _usage(row)
@@ -101,13 +112,16 @@ def report(folder: Path) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("folder", type=Path)
-    parser.add_argument("--provider", action="store_true", help="Report actual provider cache counters for one round")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--provider", action="store_true", help="Report actual provider cache counters for one round")
+    mode.add_argument("--timing", action="store_true", help="Align final requests with dispatch and client events")
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()
-    result = provider_usage(args.folder) if args.provider else report(args.folder)
+    run = dispatch_report if args.timing else provider_usage if args.provider else report
+    result = run(args.folder)
     if args.json:
         args.json.write_text(json.dumps(result, indent=1, ensure_ascii=False), encoding="utf-8")
-    if args.provider:
+    if args.provider or args.timing:
         print(json.dumps(result))
         return
     print(f"tasks {len(result['tasks'])}, request transitions {result['transitions']}, prefix breaks {result['breaks']}, "

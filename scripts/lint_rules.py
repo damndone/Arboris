@@ -402,7 +402,7 @@ def provider_reports_stream(root: Path) -> Iterator[Violation]:
                                                            for arg in ast.walk(node))):
                 yield Violation("provider-report-stream", _relative(worker, root), node.lineno,
                                 "reference the registered dataset directly and map replies with _seed_replay")
-    for name in ("prefix_stability.py", "recorder.py", "tape_rows.py"):
+    for name in ("prefix_stability.py", "dispatch_timing.py", "recorder.py", "tape_rows.py"):
         path = root / "scripts/agent_eval" / name
         if not path.is_file():
             continue
