@@ -152,16 +152,15 @@ def _treatment_step(intent):
 
 
 def _treatment(intent, target, frame):
-    from .engine.packs.treatment_effects import TreatmentEffectsError, treatment_sample
+    from .agent.p7_pack_registry import p7_pack_registry
 
+    step = _treatment_step(intent)
+    op = step["operation_id"]
     try:
-        treatment_sample(frame, treatment_column=intent["treatment"], outcome_column=intent["outcome"],
-                         covariate_columns=intent["covariates"])
-    except TreatmentEffectsError as exc:
-        if exc.reason_code == "TREATMENT_EFFECTS_TREATMENT":
-            raise OperationValidationError("Treatment must contain both 0 and 1 on complete cases.") from exc
+        p7_pack_registry.get(op).preflight_inputs(frame, {"operation_id": op, **step["spec"]})
+    except ValueError as exc:
         raise OperationValidationError(str(exc)) from exc
-    return [_treatment_step(intent)], [
+    return [step], [
         "One independent unit per complete row. Treatment 1 versus 0. Numeric controls enter linearly.",
         "Overlap, no unmeasured confounding and no interference require subject-matter justification.",
         ("Regression adjustment uses bootstrap standard errors with 500 draws requested."

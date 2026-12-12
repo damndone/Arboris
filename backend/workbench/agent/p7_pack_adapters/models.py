@@ -209,21 +209,34 @@ def validate_treatment_effects_request(request: Request) -> Request:
     return request
 
 
-def execute_treatment_effects(frame: pd.DataFrame | None, request: Request) -> Result:
-    from workbench.engine.packs.treatment_effects import estimate_treatment_effect
-
+def _treatment_inputs(frame: pd.DataFrame | None, request: Request):
     source = _frame(frame)
     _operation_id, bindings, options = _request_parts(request)
     _require_columns(source, bindings)
+    columns = {"treatment_column": _binding(bindings, "treatment"),
+               "outcome_column": _binding(bindings, "outcome"),
+               "covariate_columns": _binding_columns(bindings, "covariates")}
+    return source, columns, options
+
+
+def validate_treatment_effects_inputs(frame: pd.DataFrame | None, request: Request) -> None:
+    from workbench.engine.packs.treatment_effects import TreatmentEffectsError, treatment_sample
+
+    source, columns, _ = _treatment_inputs(frame, request)
+    try:
+        treatment_sample(source, **columns)
+    except TreatmentEffectsError as exc:
+        if exc.reason_code == "TREATMENT_EFFECTS_TREATMENT":
+            raise P7PackAdapterError("Treatment must contain both 0 and 1 on complete cases.") from exc
+        raise
+
+
+def execute_treatment_effects(frame: pd.DataFrame | None, request: Request) -> Result:
+    from workbench.engine.packs.treatment_effects import estimate_treatment_effect
+
+    source, columns, options = _treatment_inputs(frame, request)
     choices = {name: options[name] for name in ("method", "trim", "bootstrap_replications", "seed") if options.get(name) is not None}
-    return estimate_treatment_effect(
-        source,
-        treatment_column=_binding(bindings, "treatment"),
-        outcome_column=_binding(bindings, "outcome"),
-        covariate_columns=_binding_columns(bindings, "covariates"),
-        estimand=str(_option(options, "estimand")),
-        **choices,
-    )
+    return estimate_treatment_effect(source, **columns, estimand=str(_option(options, "estimand")), **choices)
 
 
 def validate_matching_request(request: Request) -> Request:

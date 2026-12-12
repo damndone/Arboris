@@ -226,10 +226,18 @@ def check_test_bindings(frame, operation, spec):
             raise OperationValidationError(str(exc)) from exc
 
 
+def _input_request(operation, spec):
+    return {"operation_id": operation, "input_mode": spec.get("input_mode"),
+            "column_bindings": spec.get("column_bindings"), "options": spec.get("options")}
+
+
 def check_direct_inputs(frame, steps):
     """Use the normalized frame bindings before approval, leaving derived inputs to their owners."""
+    from .p7_pack_registry import P7_REQUEST_SCHEMAS, p7_pack_registry
+    from .workflow_contract_parts.graph import _spec_columns
+
     checked = set()
-    validators = _SOURCE_CHECKS if frame.size <= SOURCE_CHECK_CELLS else {}
+    bounded = frame.size <= SOURCE_CHECK_CELLS
     for step in steps:
         spec = step["spec"]
         if "source" in spec:
@@ -237,8 +245,13 @@ def check_direct_inputs(frame, steps):
         operation = step["operation_id"]
         try:
             check_test_bindings(frame, operation, spec)
-            if operation in validators and not spec.get("by_group"):
-                validators[operation](frame, spec)
+            if bounded and not spec.get("by_group"):
+                if operation in _SOURCE_CHECKS:
+                    _SOURCE_CHECKS[operation](frame, spec)
+                elif operation in P7_REQUEST_SCHEMAS:
+                    validate = p7_pack_registry.get(operation).validate_bounded_input
+                    if validate and all(name in frame for name in _spec_columns(operation, spec)):
+                        validate(frame, _input_request(operation, spec))
             column = _automatic_exploration_group(operation, spec)
             if column is not None and column in frame and column not in checked:
                 _check_automatic_exploration_groups(frame, column)
@@ -350,7 +363,7 @@ def check_workflow_inputs(steps, frame, checks, *, project_root=None) -> set[str
                   for field, value in spec.items() if field not in {"source", "source_artifact_fingerprint"}
                   for name in (value if isinstance(value, dict) and value else [""])]
         bound = _spec_columns(op, spec)
-        replayed = set().union(*(recipe_columns[key] for key in item.depends_on))
+        replayed = set().union(*(recipe_columns.get(key, ()) for key in item.depends_on))
         uses_recipe = not bound.isdisjoint(replayed)
         source = spec.get("source")
         if source is None or source["from_step"] in source_preserving_recipes:
@@ -385,8 +398,7 @@ def check_workflow_inputs(steps, frame, checks, *, project_root=None) -> set[str
             checks.append(_check("L1", "deferred", "SOURCE_CHECK_DEFERRED",
                                  "This dataset is outside the bounded source scope of plan preflight.", **details))
             continue
-        request = {"operation_id": op, "input_mode": spec.get("input_mode"),
-                   "column_bindings": spec.get("column_bindings"), "options": spec.get("options")}
+        request = _input_request(op, spec)
         message = None
         try:
             column = _automatic_exploration_group(op, spec)

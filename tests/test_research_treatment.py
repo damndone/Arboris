@@ -81,6 +81,51 @@ def test_same_intent_via_local_mcp_review_and_agent_execution(tmp_path, monkeypa
     assert "bootstrap_replications" not in json.dumps(proposal["changes"])
 
 
+def test_composed_treatment_checks_complete_cases_without_exposing_observed_levels():
+    frame = sample()
+    effect = {"capability": "treatment_effects.estimate", "bindings": {
+        "treatment": "arm", "outcome": "score", "covariates": ["age"],
+        "options": {"method": "aipw", "estimand": "ATT"}}}
+    intent = {"design": "compose", "goals": [effect]}
+    for invalid, reason in ((frame.assign(arm=frame.arm * 18467), "0 and 1"),
+                            (frame.assign(age=frame.age.where(frame.arm == 0)), "0 and 1"),
+                            (frame.assign(age=1), "TREATMENT_EFFECTS_COLLINEAR")):
+        for design in (intent, INTENT):
+            with pytest.raises(OperationValidationError, match=reason) as error:
+                compile_intent(design, {}, invalid)
+            assert "18467" not in str(error.value), "Keep observed treatment values out of validation messages"
+    _, research, _ = compile_intent(intent, {}, frame)
+    assert research["input_checks"] == [{"step_id": "goal1", "status": "passed", "code": "OWNER_CHECK_PASSED"}]
+    subset = {"capability": "data.subset", "bindings": {"columns": ["age", "arm", "score"]}}
+    _, derived, _ = compile_intent({"design": "compose", "goals": [
+        subset, {**effect, "from": [1]}]}, {}, frame)
+    assert derived["input_checks"][-1]["code"] == "UPSTREAM_SOURCE_PENDING"
+
+
+def test_direct_workflow_and_intent_check_the_same_sample_once_before_approval(tmp_path, monkeypatch):
+    from cProfile import Profile
+    from tests.test_agent_plan_preflight import _arguments
+    from workbench.engine.packs.treatment_effects import treatment_sample
+
+    frame = sample()
+    case = design_fixture(tmp_path, monkeypatch, frame.assign(invalid=frame.arm * 18467))
+    step = {"step_id": "estimate", "operation_id": "treatment_effects.estimate", "spec": {
+        "input_mode": "frame", "column_bindings": {"treatment": "invalid", "outcome": "score", "covariates": ["age"]},
+        "options": {"method": "aipw", "estimand": "ATT"}}}
+    blocked = _execute_tool(case, "run_operation", _arguments(case, [step]))
+    assert not blocked.ok and "0 and 1" in str(blocked) and "18467" not in str(blocked)
+    step["spec"]["column_bindings"]["treatment"] = "arm"
+    composed = {"design": "compose", "goals": [{"capability": step["operation_id"], "bindings": {
+        **step["spec"]["column_bindings"], "options": step["spec"]["options"]}}]}
+    source = {"run_id": case.run_id, "node_ref": "stage:source"}
+    for args in (_arguments(case, [step]), {"source": source, "intent": composed}, {"source": source, "intent": INTENT}):
+        with Profile() as calls:
+            proposal = _execute_tool(case, "run_operation", args)
+        assert proposal.ok and proposal.output["requires_confirmation"], proposal
+        assert sum(e.callcount for e in calls.getstats() if e.code == treatment_sample.__code__) == 1
+    assert not case.orchestrator.operation_store.list_records()
+
+
 def test_treatment_preflight_uses_bound_complete_cases_and_explicit_estimator():
     frame = sample()
     design = next(item for item in catalog() if item["id"] == INTENT["design"])
