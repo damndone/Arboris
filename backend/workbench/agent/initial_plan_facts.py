@@ -339,8 +339,17 @@ def initial_plan_facts(
     }
 
 
+def _profile_reads_allowed(orchestrator):
+    from . import permissions
+    from .prefetch_design import PROFILE_READERS
+
+    rules = orchestrator.permission_rules or permissions.Rules()
+    return all(permissions.decide(permissions.Mode.ASK, permissions.Request(name, permissions.PermissionClass.READ),
+                                  rules).outcome == permissions.Outcome.ALLOW for name in PROFILE_READERS)
+
+
 def _bound_facts(orchestrator, chain_id: str, session_id: str, *, config, first_prefetch=False,
-                 declared_labels=False, fit_scope=False) -> dict | None:
+                 declared_labels=False, fit_scope=False, profile_scope=False) -> dict | None:
     from ..egress import EgressPolicyError, load_policy
     from .permission_config import permission_rules_document
 
@@ -416,6 +425,14 @@ def _bound_facts(orchestrator, chain_id: str, session_id: str, *, config, first_
     if (isinstance(selected, str) and selected.startswith(("model:", "stage:"))
             and selected not in {facts["source"].get("node_ref"), model.get("node_ref")}):
         return None
+    if (profile_scope and config is not None and "workbench_state" in allowed
+            and (not selected or selected != model.get("node_ref")) and _profile_reads_allowed(orchestrator)):
+        from .prefetch_design import profile_signature
+
+        signature = profile_signature(facts)
+        if signature and not any(policy.protected_column(column["name"], locality=locality)
+                                 for column in facts["dataset"]["columns"]):
+            facts["inspect_profile_source"] = signature
     if fit_scope:
         changes = {"steps": [{"operation_id": "model.genesis", "spec": {"model_family": "iv_2sls"}}]}
         if orchestrator.operation_denied("operation.multi_step", changes=changes):
@@ -486,7 +503,9 @@ def prefetch_message(orchestrator, chain_id: str, session_id: str, question: str
     if not (explicit_fit or did_request or family or declared_labels or _ASK_ANALYSIS.search(question) or asks_to_finish(question)):
         return None
     facts = _bound_facts(orchestrator, chain_id, session_id, config=config, first_prefetch=not explicit_fit,
-                         declared_labels=declared_labels, fit_scope=explicit_fit)
+                         declared_labels=declared_labels, fit_scope=explicit_fit,
+                         profile_scope=orchestrator.execution_mode == "ask" and not (
+                             explicit_fit or did_request or declared_labels))
     if facts is None:
         return None
     if family and facts.get("panel"):
@@ -512,18 +531,12 @@ def prefetch_message(orchestrator, chain_id: str, session_id: str, question: str
 def two_period_contract_target(orchestrator, chain_id, session_id, command_id, offered, *, config):
     """Revalidate this command's first, scoped profile before locally inspecting a playbook target."""
     from ..egress import load_policy, project_evidence_content
-    from . import permissions
     from .plan_preflight import registered_workflow_source
-    from .prefetch_design import project_guarded_prefetch
+    from .prefetch_design import PROFILE_TOOLS, project_guarded_prefetch
     from .session import EntryRef
 
-    readers = {"inspect_data_schema", "inspect_node_context", "inspect_operation_contract"}
-    if (config is None or orchestrator.execution_mode != "ask"
-            or not readers.union({"update_plan", "run_operation"}) <= offered):
-        return None
-    rules = orchestrator.permission_rules or permissions.Rules()
-    if any(permissions.decide(permissions.Mode.ASK, permissions.Request(name, permissions.PermissionClass.READ),
-                              rules).outcome != permissions.Outcome.ALLOW for name in readers):
+    if (config is None or orchestrator.execution_mode != "ask" or not PROFILE_TOOLS <= offered
+            or not _profile_reads_allowed(orchestrator)):
         return None
     repo = orchestrator.repository
     root = repo.root.parent

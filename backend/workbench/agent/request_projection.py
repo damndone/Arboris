@@ -353,6 +353,38 @@ def _requested_coefficient_models(output):
     return rows
 
 
+async def first_profile_address(runtime, root, session_id, source, signature):
+    """Read only the selected node metadata and bind its registered source before use."""
+    from .context_tools_support.registration import ADDRESS_PINS
+    from .plan_preflight import registered_workflow_source
+
+    target = {"run_id": source["run_id"], "node_ref": source["node_ref"]}
+    result = await runtime.execute({
+        "tool_id": "inspect_node_context", "tool_call_id": "first-profile-node",
+        "arguments": {"run_id": source["run_id"], "node_id": source["node_ref"],
+                      "active_head_run_id": source["run_id"]},
+    }, session_id=session_id)
+    output = result.output
+    if (not result.ok or not isinstance(output, dict) or output.get("node", {}).get("kind") != "dataset_stage"
+            or output.get("active_head_run_id") != source["run_id"]):
+        return None
+    address = output.get("inspected_address")
+    if (not isinstance(address, dict) or address.get("target") != target
+            or set(address.get("preconditions", {})) != set(ADDRESS_PINS)):
+        return None
+    try:
+        if registered_workflow_source(root, target).view() != source:
+            return None
+    except (OSError, ValueError, KeyError, RuntimeError):
+        return None
+    return {"role": "system", "name": "workbench_source_address", "content": _json({
+        "protocol_version": "fit-operation-contract/v1",
+        "observations": {"inspected_address": address, "profile_signature": signature},
+        "guidance": "Use the complete profile for column names and types. Reuse this address for this source only. "
+                    "Inspect missing facts or operation requirements as needed. Approval still applies.",
+    })}
+
+
 async def first_fit_contract(runtime, tools, session_id, source, *, denied=False, playbook=None, command_id=None):
     """Read the current scoped contract locally before the first provider response."""
     schema = next((t["input_schema"] for t in tools if t["tool_id"] == "run_operation"), {})

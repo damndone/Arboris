@@ -12,6 +12,22 @@ from ..design_advisor import advise_design
 PREFETCH_NAMES = frozenset({"workbench_initial_plan", "workbench_data_prefetch"})
 
 
+PROFILE_READERS = frozenset({"inspect_data_schema", "inspect_node_context", "inspect_operation_contract"})
+PROFILE_TOOLS = PROFILE_READERS | {"update_plan", "run_operation"}
+
+
+def profile_signature(facts):
+    """Bind a transient address to exactly the names and types visible on the first request."""
+    dataset = facts.get("dataset", {})
+    columns = dataset.get("columns")
+    if (not isinstance(columns, list) or not columns or dataset.get("columns_omitted") != 0
+            or len(columns) != dataset.get("column_count") or not dataset.get("row_count")
+            or not all(isinstance(c, dict) and all(isinstance(c.get(k), str) and c[k] for k in ("name", "dtype"))
+                       for c in columns) or len({c["name"] for c in columns}) != len(columns)):
+        return None
+    return sha256_canonical([facts["source"], dataset["row_count"], [(c["name"], c["dtype"]) for c in columns]])
+
+
 def correction_evidence(messages, *, project, config, can_read):
     """A repair may quote the closest number. Keep private profile values out of that comparison."""
     from ..egress import EgressPolicyError, load_policy, project_evidence_content
@@ -146,20 +162,38 @@ def _wire_advice(messages):
     return None
 
 
-def bind_visible_playbook_contract(messages, offered):
-    """A DID address can travel only beside eligible design evidence on this actual send."""
+def bind_visible_contract(messages, offered):
+    """Send addresses only beside their eligible, currently visible evidence."""
     last = messages[-1]
     try:
-        view = json.loads(last["content"])["observations"]
+        packet = json.loads(last["content"])
+        view = packet["observations"]
     except (ValueError, TypeError, KeyError):
         return messages[:-1]
     if not isinstance(view, dict):
+        return messages[:-1]
+    if last["name"] == "workbench_source_address":
+        if (not PROFILE_TOOLS <= offered or len(messages) < 2 or messages[-2].get("role") != "system"
+                or messages[-2].get("name") != "workbench_data_prefetch"):
+            return messages[:-1]
+        try:
+            facts = json.loads(messages[-2]["content"])["context"]["observations"]
+            signature = profile_signature(facts)
+            source = facts["source"]
+            inspected = view.get("inspected_address", {})
+            if (signature and signature == view.pop("profile_signature", None)
+                    and inspected.get("target") == {"run_id": source["run_id"], "node_ref": source["node_ref"]}
+                    and inspected.get("preconditions", {}).get("active_head_run_id") == source["run_id"]
+                    and not any(c.get("values_withheld") for c in facts["dataset"]["columns"])):
+                return [*messages[:-1], {**last, "content": json.dumps(packet, separators=(",", ":"), sort_keys=True)}]
+        except (KeyError, ValueError, TypeError, AttributeError):
+            pass
         return messages[:-1]
     if view.get("playbook_id") != "two_group_two_period":
         return messages
     advice = _wire_advice(messages[:-1]) or {}
     source = advice.get("source", {})
-    if ({"inspect_data_schema", "inspect_node_context", "inspect_operation_contract", "run_operation", "update_plan"} <= offered
+    if (PROFILE_TOOLS <= offered
             and advice.get("playbook_id") == view["playbook_id"] and source
             and view.get("inspected_address", {}).get("target") ==
                 {"run_id": source.get("run_id"), "node_ref": source.get("node_ref")}):

@@ -314,3 +314,95 @@ def test_design_uses_the_recipient_specific_public_view(panel_seed, monkeypatch,
     if find_spec("workbench.design_advisor") is not None:
         families = [item["family"] for item in projected["design_advice"]["candidates"]]
         assert families == (["panel_ols"] if permitted else [])
+
+
+def test_complete_profile_address_is_live_metadata_for_the_first_send_only(panel_seed, monkeypatch):
+    from workbench.artifacts import write_json
+
+    _, run = panel_seed
+    index = run / "node_index.json"
+    write_json(index, {**json.loads(index.read_text()), "stage:cleaned": {"node_hash": "b" * 64}})
+    _, _, send = chain(panel_seed, monkeypatch)
+    reads = track_source_reads(run, monkeypatch)
+    body = send(QUESTION)
+    message, = [m for m in body["messages"] if m.get("name") == "workbench_source_address"]
+    view = json.loads(message["content"])["observations"]
+    assert set(view) == {"inspected_address"}
+    address = view["inspected_address"]
+    assert address["target"] == {"run_id": run.name, "node_ref": "stage:cleaned"}
+    assert address["preconditions"]["active_head_run_id"] == run.name
+    assert set(address["preconditions"]) == {"active_head_run_id", "context_version", "context_fingerprint", "owner_resolution"}
+    assert "inspect_profile_source" not in json.dumps(body)
+    assert reads["staged/data_profile.json"] == 1
+    assert not (set(reads) & {"processed/cleaned_dataset.parquet", "model_results/ols_1.json"})
+    assert all(m.get("name") != "workbench_source_address" for m in send("Continue.")["messages"])
+
+
+@pytest.mark.parametrize("boundary", ["partial", "type", "focus", "read", "permission", "scope"])
+def test_first_profile_address_requires_complete_visible_authorized_schema(panel_seed, monkeypatch, boundary):
+    from workbench.agent.permissions import PermissionClass, Rule, Rules
+    from workbench.artifacts import sha256_file, write_json
+
+    provider, run = panel_seed
+    focus = {"kind": "node", "id": MODEL_REF, "run_id": run.name} if boundary == "focus" else None
+    orch, core, send = chain(panel_seed, monkeypatch, focus=focus)
+    if boundary in {"partial", "type"}:
+        profile = run / "staged" / "data_profile.json"
+        document = json.loads(profile.read_text())
+        if boundary == "partial":
+            document["column_count"] += 1
+        else:
+            document["columns"]["dose"].pop("dtype")
+        write_json(profile, document)
+        index_path = run / "artifacts_index.json"
+        index = json.loads(index_path.read_text())
+        entry, = [item for item in index["artifacts"] if item["artifact_id"] == "data_profile"]
+        entry["sha256"] = sha256_file(profile)
+        write_json(index_path, index)
+    if boundary == "permission":
+        save_policy(provider.project_root, EgressPolicy(providers={REMOTE.provider_id: frozenset({"metadata"})}))
+    if boundary == "read":
+        orch.permission_rules = Rules(deny=(Rule(PermissionClass.READ),))
+    if boundary == "scope":
+        core.attach_tools([t for t in core.tools if t["tool_id"] != "inspect_operation_contract"], core.tool_runtime)
+    async def no_hidden_reads(*args, **kwargs):
+        raise AssertionError("A partial, denied or out-of-scope profile must not read the target")
+    monkeypatch.setattr(core.tool_runtime, "execute", no_hidden_reads)
+    body = send(QUESTION)
+    facts, = initial_packets(body)
+    if boundary == "partial":
+        assert facts["dataset"]["columns_omitted"] == 1
+    if boundary == "type":
+        assert any("dtype" not in column for column in facts["dataset"]["columns"])
+    assert all(m.get("name") != "workbench_source_address" for m in body["messages"])
+
+
+@pytest.mark.parametrize("change", ["source", "policy"])
+def test_address_rechecks_registration_and_outgoing_policy(panel_seed, monkeypatch, change):
+    from workbench.artifacts import write_json
+
+    provider, run = panel_seed
+    index = run / "node_index.json"
+    write_json(index, {**json.loads(index.read_text()), "stage:cleaned": {"node_hash": "b" * 64}})
+    _, core, send = chain(panel_seed, monkeypatch)
+    execute = core.tool_runtime.execute
+    calls = []
+
+    async def change_after_read(call, **kwargs):
+        result = await execute(call, **kwargs)
+        calls.append(call["tool_id"])
+        assert result.ok
+        if change == "policy":
+            save_policy(provider.project_root, EgressPolicy(columns={"dose": "restricted"}))
+        else:
+            path = run / "artifacts_index.json"
+            entries = json.loads(path.read_text())
+            source, = [entry for entry in entries["artifacts"] if entry["artifact_id"] == "cleaned_dataset"]
+            source["sha256"] = "f" * 64
+            write_json(path, entries)
+        return result
+
+    monkeypatch.setattr(core.tool_runtime, "execute", change_after_read)
+    body = send(QUESTION)
+    assert calls == ["inspect_node_context"]
+    assert all(m.get("name") != "workbench_source_address" for m in body["messages"])

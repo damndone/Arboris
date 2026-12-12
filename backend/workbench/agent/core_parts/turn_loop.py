@@ -11,7 +11,7 @@ from uuid import uuid4
 from .. import (causal_choice_check, convention_check, convention_field_check, method_check, numeric_grounding,
                 period_check, proportion_check)
 from ..model import GeminiToolRequest, LLMRequestBudgetExceeded, ModelRequest, ModelStreamEvent, tool_continuation_scope
-from ..prefetch_design import PREFETCH_NAMES, correction_evidence, observe_design_delivery
+from ..prefetch_design import PREFETCH_NAMES, PROFILE_TOOLS, correction_evidence, observe_design_delivery
 from ..request_details import DETAIL_TOOL, request_messages, requested_details
 from ..phases import PhaseStep
 from ..turn_messages import detect_language, interrupted_reply_note, provider_failure_message
@@ -159,9 +159,15 @@ class TurnLoopMixin:
                 source = facts["source"]
                 fit_target = facts.pop("fit_contract_target", None)
                 fit_denied = facts.pop("fit_contract_denied", False)
-                if fit_target or fit_denied:
+                signature = facts.pop("inspect_profile_source", None)
+                if fit_target or fit_denied or signature:
                     content = json.dumps(packet, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-                    if {"inspect_operation_contract", "run_operation"} <= available:
+                    if (signature and PROFILE_TOOLS <= available and self.tool_runtime is not None
+                            and not getattr(self, "_proposals_closed", False)):
+                        from ..request_projection import first_profile_address
+                        fit_contract = await first_profile_address(
+                            self.tool_runtime, self.repository.root.parent, self.session_id, source, signature)
+                    elif (fit_target or fit_denied) and {"inspect_operation_contract", "run_operation"} <= available:
                         from ..request_projection import first_fit_contract
                         fit_contract = await first_fit_contract(
                             self.tool_runtime, self.tools, self.session_id, fit_target, denied=fit_denied)
