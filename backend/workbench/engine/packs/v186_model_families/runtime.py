@@ -255,8 +255,7 @@ def _marginal_probability_effects(model: Any, params: Any, exog: pd.DataFrame, n
     return rows
 
 
-def _ordered_categories(target: pd.Series, options: Mapping[str, Any]) -> list[str]:
-    raw = target.astype(str)
+def _ordered_categories(target: pd.Series, raw: pd.Series, options: Mapping[str, Any]) -> list[str]:
     observed = set(raw.unique().tolist())
     requested = options.get("outcome_order")
     if requested is not None:
@@ -283,15 +282,29 @@ def _record_kernel(ctx: Any, fitted: Any, *, model_id: str, model_type: str, nob
         record_inference_kernel(ctx, kernel)
 
 
+def _probability_columns(probabilities, model_categories):
+    """Keep each fitted probability column bound to its internal category, regardless of public order."""
+    return dict(zip(model_categories, probabilities.T, strict=True))
+
+
+def _ordinal_probability_rows(probabilities, categories):
+    rows = native_io.column_records(_probability_columns(probabilities, categories), null_nonfinite=True)
+    for index, row in enumerate(rows):
+        rows[index] = {"row": index, "probabilities": row}
+    return rows
+
+
 def fit_ordinal(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
     from statsmodels.miscmodels.ordinal_model import OrderedModel
 
     frame, target, exog, _ = _frame(ctx, ctx.artifacts["_normalized_y"], ctx.artifacts["_normalized_x"])
     options = dict(ctx.artifacts.get("_model_options") or {})
-    categories = _ordered_categories(target, options)
+    labels = target.astype(str)
+    categories = _ordered_categories(target, labels, options)
     if len(categories) < 3:
         raise ValueError("ORDINAL_OUTCOME_REQUIRES_AT_LEAST_THREE_ORDERED_LEVELS")
-    codes = pd.Categorical(target.astype(str), categories=categories, ordered=True).codes
+    codes = pd.Categorical(labels, categories=categories, ordered=True).codes
+    del labels
     link = str(options.get("link", "logit"))
     model = OrderedModel(codes, exog, distr=link)
     fitted = model.fit(method=str(options.get("optimizer", "bfgs")), maxiter=int(options.get("maxiter", 500)), disp=False)
@@ -345,7 +358,7 @@ def fit_ordinal(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
         "link": link,
         "coefficients": coefficient_map,
         "odds_ratios": odds_ratios,
-        "predicted_probabilities": [{"row": int(index), "probabilities": {category: _json_safe(probabilities[index, pos]) for pos, category in enumerate(categories)}} for index in range(len(probabilities))],
+        "predicted_probabilities": _ordinal_probability_rows(probabilities, categories),
         "marginal_effects": _marginal_probability_effects(model, fitted.params, exog, slope_names, categories),
         "diagnostic_artifacts": ["diagnostics_ordinal_logit_1"],
         "validation": _validation_metadata("ordinal_logit"),
@@ -384,7 +397,8 @@ def fit_multinomial(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
     from statsmodels.discrete.discrete_model import MNLogit
 
     frame, target, exog_raw, _ = _frame(ctx, ctx.artifacts["_normalized_y"], ctx.artifacts["_normalized_x"])
-    outcome_levels = sorted(target.astype(str).unique().tolist())
+    labels = target.astype(str)
+    outcome_levels = sorted(labels.unique().tolist())
     if len(outcome_levels) < 3:
         raise ValueError("MULTINOMIAL_OUTCOME_REQUIRES_AT_LEAST_THREE_LEVELS")
     options = dict(ctx.artifacts.get("_model_options") or {})
@@ -400,7 +414,8 @@ def fit_multinomial(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
     # Keep the public outcome order stable, but put the declared reference first
     # in the private coding order so coefficient labels and probabilities agree.
     model_categories = [base_category] + [category for category in outcome_levels if category != base_category]
-    category_codes = pd.Categorical(target.astype(str), categories=model_categories, ordered=False).codes
+    category_codes = pd.Categorical(labels, categories=model_categories, ordered=False).codes
+    del labels
     exog = sm.add_constant(exog_raw, has_constant="add")
     fitted = MNLogit(category_codes, exog).fit(disp=False, maxiter=int(options.get("maxiter", 500)))
     params = np.asarray(fitted.params, dtype=float)
@@ -438,7 +453,7 @@ def fit_multinomial(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
                 "ci_lower": _exp_or_none(ci_lower),
                 "ci_upper": _exp_or_none(ci_upper),
             }
-    probabilities = np.asarray(fitted.predict(exog), dtype=float)
+    probabilities = _probability_columns(np.asarray(fitted.predict(exog), dtype=float), model_categories)
     margeff = fitted.get_margeff(at="overall").summary_frame()
     marginal_effects = _json_safe(margeff.reset_index().to_dict(orient="records"))
     primary = {
@@ -452,10 +467,7 @@ def fit_multinomial(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
         "base_category": base_category,
         "coefficients": coefficients,
         "relative_risk_ratios": rrr,
-        "predicted_probabilities": {
-            category: [_json_safe(row[model_categories.index(category)]) for row in probabilities]
-            for category in outcome_levels
-        },
+        "predicted_probabilities": {category: _json_safe(probabilities[category]) for category in outcome_levels},
         "marginal_effects": marginal_effects,
         "diagnostic_artifacts": ["diagnostics_multinomial_logit_1"],
         "validation": _validation_metadata("multinomial_logit"),

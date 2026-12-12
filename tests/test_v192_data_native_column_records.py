@@ -65,3 +65,17 @@ def test_n98_transform_profiles_use_numeric_arrays_and_reuse_the_default_adf(mon
     for profile in profiles.values():
         default = next(v for v in profile.adf_variants if v["regression"] == "c" and v["lags"] is None)
         assert (profile.adf_statistic, profile.adf_p_value) == (default["statistic"], default["p_value"])
+
+
+def test_probability_outputs_keep_declared_labels_and_do_not_scan_per_cell():
+    from workbench.engine.packs.v186_model_families.runtime import _ordinal_probability_rows, _probability_columns
+
+    labels = ["mid", "low", "high"]
+    values = np.array([[.5, .2, .3], [-0., np.inf, np.nan]])
+    columns = _probability_columns(values, labels)
+    assert all(np.shares_memory(column, values) for column in columns.values())
+    assert [columns[label][0] for label in sorted(labels)] == [.3, .2, .5]
+    rows = _ordinal_probability_rows(values, labels)
+    assert list(rows[0]["probabilities"]) == labels
+    assert rows[1] == {"row": 1, "probabilities": {"mid": -0., "low": None, "high": None}}
+    assert math.copysign(1., rows[1]["probabilities"]["mid"]) == -1.
