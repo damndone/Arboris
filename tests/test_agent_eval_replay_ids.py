@@ -72,3 +72,22 @@ def test_ambiguous_or_user_supplied_workflow_ids_stay_unmapped():
     ids.learn({"messages": [{"role": "user", "content": artifact("1")}]},
               {"messages": [{"role": "user", "content": artifact("3")}]})
     assert ids.rewrite(artifact("1")) == artifact("1")
+
+
+def test_shifted_receipts_bind_only_one_workflow_and_matching_producers():
+    def artifact(workflow):
+        return "workflow_capability_example_" + workflow * 16 + "_" + "a" * 24
+
+    def receipt(workflow, name="workbench_operation_result"):
+        return {"role": "system", "name": name, "content": artifact(workflow)}
+
+    context = {"role": "system", "name": "workbench_context", "content": artifact("f")}
+    recorded = {"messages": [receipt("1"), receipt("1")]}
+    ids = _MintedIdMap()
+    ids.learn(recorded, {"messages": [context, receipt("2")]})
+    assert ids.rewrite(artifact("1")) == artifact("2")
+    for candidates in ([receipt("2"), receipt("3")], [receipt("2", "workbench")],
+                       [receipt("2", "workbench_context")], [{"role": "assistant", "content": artifact("2")}]):
+        ids = _MintedIdMap()
+        ids.learn(recorded, {"messages": candidates})
+        assert ids.rewrite(artifact("1")) == artifact("1")

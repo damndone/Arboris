@@ -96,58 +96,60 @@ _MINTED_ID_KINDS = (
 _WORKFLOW_ARTIFACT = re.compile(r"(workflow_[a-z0-9_]+)_[0-9a-f]{16}_([0-9a-f]{24})")
 
 
-def _by_prefix(kind: re.Pattern, message: str) -> dict[tuple[str, str], list[str]]:
-    """A workflow artifact has a changing workflow digest between the operation and the step fingerprint."""
-    groups: dict[tuple[str, str], list[str]] = {}
-    for identifier in dict.fromkeys(kind.findall(message)):
-        workflow = _WORKFLOW_ARTIFACT.fullmatch(identifier)
-        if workflow:
-            key = workflow[1], workflow[2]
-        else:
-            named = re.fullmatch(r"([a-z][a-z0-9_]*?)_[0-9a-f]{24}", identifier)
-            key = (named[1] if named else "", "")
-        groups.setdefault(key, []).append(identifier)
-    return groups
+def _request_ids(request):
+    """Group ordinary IDs by position and workflow artifacts by operation and exact step."""
+    ordinary, artifacts, receipts = {}, {}, {}
+    for position, message in enumerate((request or {}).get("messages") or []):
+        if not isinstance(message, dict):
+            continue
+        role, name = message.get("role"), message.get("name")
+        producer = role, name
+        rank = None
+        text = json.dumps(message, ensure_ascii=False)
+        for kind in _MINTED_ID_KINDS:
+            for identifier in dict.fromkeys(kind.findall(text)):
+                workflow = _WORKFLOW_ARTIFACT.fullmatch(identifier)
+                if workflow:
+                    if role == "tool" or (role == "system" and name in ("workbench", "workbench_operation_result")):
+                        if rank is None:
+                            rank = receipts.get(producer, 0)
+                            receipts[producer] = rank + 1
+                        candidates = artifacts.setdefault(workflow.groups(), {})
+                        candidates.setdefault(identifier, {}).setdefault(producer, rank)
+                    continue
+                named = re.fullmatch(r"([a-z][a-z0-9_]*?)_[0-9a-f]{24}", identifier)
+                key = position, kind, named[1] if named else ""
+                ordinary.setdefault(key, []).append(identifier)
+    return ordinary, artifacts
 
 
 class _MintedIdMap:
-    """Old -> new identifiers, learned by lining up the replayed request with the recorded one.
-
-    Message i of both requests is the same message when the run has not diverged; where both name
-    the same number of identifiers of one kind, the k-th old one is the k-th new one.
-    """
+    """Map recorded identifiers to the corresponding identifiers emitted during offline replay."""
 
     def __init__(self) -> None:
         self.old_to_new: dict[str, str] = {}
 
     def learn(self, recorded_request: Any, replayed_request: Any) -> None:
-        """Pairs are formed within one prefix (oprec, statistical_exploration, ...), so a receipt that lists
-        record and artifact ids in a new order never pairs an artifact with a record (2213d3ea replay). Ids
-        already paired are set aside first: a receipt that stopped repeating the head run still pairs the
-        branch runs it lists."""
-        recorded = (recorded_request or {}).get("messages") or []
-        replayed = (replayed_request or {}).get("messages") or []
-        for old_message, new_message in zip(recorded, replayed):
-            if not isinstance(old_message, dict) or not isinstance(new_message, dict):
+        """Match each producer's first declaration rank, ignoring unrelated context messages."""
+        old_groups, recorded = _request_ids(recorded_request)
+        new_groups, replayed = _request_ids(replayed_request)
+        known = set(self.old_to_new.values())
+        for key, old_ids in old_groups.items():
+            old_ids = [item for item in old_ids if item not in self.old_to_new]
+            new_ids = [item for item in new_groups.get(key, ()) if item not in known]
+            if len(old_ids) == len(new_ids):
+                for old, new in zip(old_ids, new_ids):
+                    if old != new:
+                        self.old_to_new[old] = new
+                        known.add(new)
+        for key, originals in recorded.items():
+            candidates = replayed.get(key, {})
+            if len(originals) != 1 or len(candidates) != 1:
                 continue
-            old_text = json.dumps(old_message, ensure_ascii=False)
-            new_text = json.dumps(new_message, ensure_ascii=False)
-            for kind in _MINTED_ID_KINDS:
-                old_groups = _by_prefix(kind, old_text)
-                new_groups = _by_prefix(kind, new_text)
-                for prefix, old_ids in old_groups.items():
-                    if prefix[1] and (len(old_ids) != 1 or len(new_groups.get(prefix, ())) != 1
-                                      or old_message.get("role") not in {"system", "tool"}
-                                      or old_message.get("role") != new_message.get("role")
-                                      or old_message.get("name") != new_message.get("name")):
-                        continue
-                    known = set(self.old_to_new.values())
-                    old_ids = [item for item in old_ids if item not in self.old_to_new]
-                    new_ids = [item for item in new_groups.get(prefix, []) if item not in known]
-                    if len(old_ids) == len(new_ids):
-                        for old, new in zip(old_ids, new_ids):
-                            if old != new:
-                                self.old_to_new.setdefault(old, new)
+            old, old_sources = next(iter(originals.items()))
+            new, new_sources = next(iter(candidates.items()))
+            if old != new and old_sources == new_sources and new not in known:
+                self.old_to_new.setdefault(old, new)
 
     def rewrite(self, text: str) -> str:
         for kind in _MINTED_ID_KINDS:
