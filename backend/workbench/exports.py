@@ -146,7 +146,7 @@ def export_xlsx(
     workbook.remove(default_sheet)
     for name, rows in tables.items():
         worksheet = workbook.create_sheet(title=_sheet_title(name))
-        normalized_rows = list(rows)
+        normalized_rows = rows if isinstance(rows, (list, tuple)) else list(rows)
         headers = _headers(normalized_rows)
         worksheet.append(headers)
         worksheet.freeze_panes = "A2"
@@ -338,12 +338,7 @@ def _regression_pdf_items(table: Mapping[str, Any]) -> list[str]:
 
 
 def _headers(rows: Sequence[Mapping[str, Any]]) -> list[str]:
-    headers: list[str] = []
-    for row in rows:
-        for key in row:
-            if key not in headers:
-                headers.append(str(key))
-    return headers
+    return list(dict.fromkeys(str(key) for row in rows for key in row))
 
 
 def _sheet_title(name: str) -> str:

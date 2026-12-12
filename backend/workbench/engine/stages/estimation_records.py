@@ -1,9 +1,8 @@
-"""Estimation run records: OLS contract metadata, model-options execution bindings, LMM input sealing and design prechecks."""
+"""Estimation run records: OLS contract metadata, model-options execution bindings and design prechecks."""
 
 from __future__ import annotations
 
 from typing import Any
-from ..registry import ModelOptionsValidationError
 
 
 def persist_result_versions(run_root, versions) -> None:
@@ -125,39 +124,6 @@ def _persist_model_options_execution_binding(
         }
     )
     update_run_inputs_metadata(run_root, executed_payload=executed_payload)
-
-
-def _seal_lmm_executed_input_before_fit(
-    *, run_root, run_id: str, model_options: object, model_options_binding: object
-):
-    """Create LMM's immutable pre-fit input proof, never a post-fit repair."""
-
-    from ...services.pinned_run_directory import (
-        open_pinned_run_directory,
-        seal_executed_input_v1,
-    )
-    from ...contracts.model.linear_mixed_effects import validate_lmm_executed_options_v1
-
-    if run_root.name != run_id:
-        raise ModelOptionsValidationError(
-            "LMM_EXECUTION_BINDING_REQUIRED",
-            "LMM run root does not match its trusted run identifier.",
-        )
-    # The sealed artifact is the dedicated LMM execution record.  Do not use
-    # generic run-input metadata mutation here or after fitting.
-    model_input = validate_lmm_executed_options_v1(model_options, model_options_binding)
-    pinned = open_pinned_run_directory(run_root.parent, run_id)
-    try:
-        representation = {
-            "schema_version": 1,
-            "model_type": "linear_mixed_effects",
-            "model_options": model_input.to_dict(),
-            "model_options_binding": dict(model_options_binding),
-        }
-        return pinned, seal_executed_input_v1(pinned, representation)
-    except BaseException:
-        pinned.close()
-        raise
 
 
 def _write_design_precheck(ctx, env, model_results) -> None:

@@ -201,10 +201,8 @@ def test_regression_table_packet_reaches_html_pdf_and_xlsx_exports(tmp_path: Pat
 
     html_path = render_html_report(report, run.root)
     pdf_path = export_pdf(report, run.root)
-    from workbench.engine.stages.report import _xlsx_export_rows
-
     xlsx_path = export_xlsx(
-        {"regression_table": _xlsx_export_rows(regression_table_export_rows(packet))},
+        {"regression_table": regression_table_export_rows(packet)},
         run.root,
     )
 
@@ -297,20 +295,26 @@ def test_render_and_export_reports(tmp_path: Path):
     assert artifact_inputs["report_pdf"] == []
 
 
-def test_lmm_export_rows_are_excel_scalar_safe() -> None:
+def test_lmm_export_rows_are_excel_scalar_safe(tmp_path: Path) -> None:
     """Versioned LMM coefficients include CI arrays that XLSX cannot store raw."""
 
-    from workbench.engine.stages.report import _xlsx_export_rows
-
-    rows = _xlsx_export_rows([
+    source = [
         {
             "model_id": "linear_mixed_effects_1",
             "term": "group_time_interaction",
             "estimate": 0.94,
             "confidence_interval": [0.88, 1.00],
         }
-    ])
-
+    ]
+    run = create_run(create_project(tmp_path, "lmm-export").root, mode="auto")
+    path = export_xlsx({"results": source}, run.root)
+    workbook = __import__("openpyxl").load_workbook(path, read_only=True)
+    try:
+        headers, *values = workbook["results"].values
+        rows = [dict(zip(headers, row, strict=True)) for row in values]
+    finally:
+        workbook.close()
+    assert source[0]["confidence_interval"] == [0.88, 1.0]
     assert rows == [
         {
             "model_id": "linear_mixed_effects_1",
