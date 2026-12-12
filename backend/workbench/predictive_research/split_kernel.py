@@ -9,7 +9,16 @@ import math
 import random
 from typing import Any, Sequence
 
+import numpy as np
+
+from ..native_io import json_bytes
 from .contracts import ContractError
+
+
+def _compact_json(value: Any) -> bytes:
+    options = dict(sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    encoded = json_bytes(value, **options)
+    return encoded if encoded is not None else json.dumps(value, **options).encode()
 
 
 @dataclass(frozen=True)
@@ -28,7 +37,7 @@ class SplitPlanReceipt:
     effective_parameters: dict[str, Any]
     assignments: tuple[SplitAssignment, ...]
 
-    def to_dict(self) -> dict[str, Any]:
+    def _payload(self, assignments: list[dict[str, Any]]) -> dict[str, Any]:
         profile_id = {
             "iid": "iid_holdout_kfold",
             "random": "iid_holdout_kfold",
@@ -43,13 +52,33 @@ class SplitPlanReceipt:
             "profile_id": profile_id,
             "profile_version": 1,
             "effective_parameters": self.effective_parameters,
-            "assignments": [assignment.to_dict() for assignment in self.assignments],
+            "assignments": assignments,
         }
+
+    def to_dict(self) -> dict[str, Any]:
+        return self._payload([assignment.to_dict() for assignment in self.assignments])
 
     @property
     def content_hash(self) -> str:
-        encoded = json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
-        return "sha256:" + hashlib.sha256(encoded).hexdigest()
+        """Hash the same compact UTF-8 payload without materializing every assignment dict."""
+        return split_content_hash(self._payload([]), self.assignments)
+
+
+def split_content_hash(metadata: dict, assignments: Sequence) -> str:
+    """Canonical split digest for both in-memory receipts and persisted assignments."""
+    header = {k: v for k, v in metadata.items() if k not in ("content_hash", "assignments")}
+    prefix, suffix = _compact_json({**header, "assignments": []}).split(b'"assignments":[]', 1)
+    digest = hashlib.sha256(prefix + b'"assignments":[')
+    batch_size = 2048
+    for start in range(0, len(assignments), batch_size):
+        batch = assignments[start:start + batch_size]
+        if start:
+            digest.update(b",")
+        if isinstance(batch[0], SplitAssignment):
+            batch = [assignment.to_dict() for assignment in batch]
+        digest.update(memoryview(_compact_json(batch))[1:-1])
+    digest.update(b"]" + suffix)
+    return "sha256:" + digest.hexdigest()
 
 
 def build_split_plan(
@@ -63,7 +92,10 @@ def build_split_plan(
     groups: Sequence[str] | None = None,
     time_values: Sequence[Any] | None = None,
 ) -> SplitPlanReceipt:
-    """Build one immutable assignment for baseline, candidates, and controls."""
+    """Build one immutable assignment for baseline, candidates, and controls.
+
+    Group shuffling must consume the historical row-shuffle draws first.
+    """
 
     if strategy == "panel":
         raise ContractError(
@@ -93,14 +125,8 @@ def build_split_plan(
             ordered_indices = sorted(range(len(row_refs)), key=lambda index: time_values[index])
         except TypeError:
             ordered_indices = sorted(range(len(row_refs)), key=lambda index: str(time_values[index]))
-        period_keys: list[str] = []
-        rows_by_period: dict[str, list[int]] = {}
-        for index in ordered_indices:
-            period_key = str(time_values[index])
-            if period_key not in rows_by_period:
-                period_keys.append(period_key)
-                rows_by_period[period_key] = []
-            rows_by_period[period_key].append(index)
+        period_keys = list(dict.fromkeys(str(time_values[index]) for index in ordered_indices))
+        del ordered_indices
         holdout_period_count = max(1, math.ceil(len(period_keys) * final_holdout_fraction))
         development_periods = period_keys[:-holdout_period_count]
         holdout_periods = set(period_keys[-holdout_period_count:])
@@ -114,18 +140,11 @@ def build_split_plan(
             period: min(cv_folds - 1, position * cv_folds // len(validation_periods))
             for position, period in enumerate(validation_periods)
         }
-        assignments_by_index: dict[int, SplitAssignment] = {}
-        for index, row_ref in enumerate(row_refs):
-            period = str(time_values[index])
-            if period in holdout_periods:
-                assignments_by_index[index] = SplitAssignment(row_ref, "final_holdout", None)
-            elif period == development_periods[0]:
-                assignments_by_index[index] = SplitAssignment(row_ref, "development", None)
-            else:
-                assignments_by_index[index] = SplitAssignment(
-                    row_ref, "development", fold_by_period[period]
-                )
-        assignments = tuple(assignments_by_index[index] for index in range(len(row_refs)))
+        assignments = tuple(
+            SplitAssignment(ref, "final_holdout", None) if period in holdout_periods
+            else SplitAssignment(ref, "development", fold_by_period.get(period))
+            for ref, period in zip(row_refs, map(str, time_values), strict=True)
+        )
         parameters = {
             "final_holdout_fraction": final_holdout_fraction,
             "cv_folds": cv_folds,
@@ -138,54 +157,41 @@ def build_split_plan(
         }
         return SplitPlanReceipt(strategy=strategy, effective_parameters=parameters, assignments=assignments)
 
-    order = list(range(len(row_refs)))
     rng = random.Random(random_seed)
-    if shuffle:
-        rng.shuffle(order)
-
     if strategy == "grouped":
         assert groups is not None
         unique_groups = list(dict.fromkeys(groups))
         if len(unique_groups) < cv_folds + 1:
             raise ContractError("PREDICTION_SPLIT_PARAMETERS_INVALID", "group count is too small for holdout and CV folds")
         if shuffle:
+            rng.shuffle(bytearray(len(row_refs)))
             rng.shuffle(unique_groups)
         holdout_group_count = max(1, math.ceil(len(unique_groups) * final_holdout_fraction))
-        holdout_groups = set(unique_groups[-holdout_group_count:])
-        development_groups = [group for group in unique_groups if group not in holdout_groups]
-        if len(development_groups) < cv_folds:
+        development_count = len(unique_groups) - holdout_group_count
+        if development_count < cv_folds:
             raise ContractError("PREDICTION_SPLIT_PARAMETERS_INVALID", "development groups are fewer than cv_folds")
-        fold_by_group = {group: index % cv_folds for index, group in enumerate(development_groups)}
-        assignments_by_index: dict[int, SplitAssignment] = {}
-        for index, row_ref in enumerate(row_refs):
-            group = groups[index]
-            assignments_by_index[index] = SplitAssignment(
-                row_ref=row_ref,
-                partition="final_holdout" if group in holdout_groups else "development",
-                cv_fold=None if group in holdout_groups else fold_by_group[group],
-            )
+        fold_by_group = {unique_groups[i]: i % cv_folds for i in range(development_count)}
+        folds = (fold_by_group.get(groups[i], -1) for i in range(len(row_refs)))
     else:
         holdout_count = max(1, math.ceil(len(row_refs) * final_holdout_fraction))
-        holdout_indices = set(order[-holdout_count:])
-        development_order = [index for index in order if index not in holdout_indices]
-        if len(development_order) < cv_folds:
+        development_count = len(row_refs) - holdout_count
+        if development_count < cv_folds:
             raise ContractError("PREDICTION_SPLIT_PARAMETERS_INVALID", "development rows are fewer than cv_folds")
-        assignments_by_index = {
-            index: SplitAssignment(
-                row_ref=row_refs[index],
-                partition="final_holdout" if index in holdout_indices else "development",
-                cv_fold=None,
-            )
-            for index in range(len(row_refs))
-        }
-        for fold_index, index in enumerate(development_order):
-            assignments_by_index[index] = SplitAssignment(
-                row_ref=row_refs[index],
-                partition="development",
-                cv_fold=fold_index % cv_folds,
-            )
+        fold_numbers = np.arange(len(row_refs), dtype=np.intp)
+        fold_numbers[:development_count] %= cv_folds
+        fold_numbers[development_count:] = -1
+        if shuffle:
+            order = np.arange(len(row_refs), dtype=np.intp)
+            rng.shuffle(memoryview(order))
+            fold_numbers[order] = fold_numbers.copy()
+            del order
+        folds = memoryview(fold_numbers)
 
-    assignments = tuple(assignments_by_index[index] for index in range(len(row_refs)))
+    assignments = tuple(
+        SplitAssignment(row_ref, "development", fold) if fold >= 0
+        else SplitAssignment(row_ref, "final_holdout", None)
+        for row_ref, fold in zip(row_refs, folds, strict=True)
+    )
     parameters: dict[str, Any] = {
         "final_holdout_fraction": final_holdout_fraction,
         "cv_folds": cv_folds,
