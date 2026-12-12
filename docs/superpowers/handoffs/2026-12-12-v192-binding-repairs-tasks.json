@@ -87,6 +87,31 @@
    ]
   }
  ],
- "progress": {},
+ "progress": {
+  "T1": {
+   "status": "done",
+   "commits": [
+    "ffc6add5"
+   ]
+  },
+  "T2": {
+   "status": "done",
+   "commits": [
+    "78e17750"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_actions.py",
+     "reason": "Test aggregate removal on historical and combined reads and first-request hints with complete, unknown and protected counts. Retain previous cases."
+    }
+   ]
+  },
+  "T3": {
+   "status": "done",
+   "commits": [
+    "89659cd5"
+   ]
+  }
+ },
  "baseline": "163fff13e81b0293caebf7d612432ccb445004f9"
 }
