@@ -25,6 +25,8 @@ def library():
     lib.arboris_data_pack.restype = ctypes.c_int32
     lib.arboris_data_positions.argtypes = [ptr, size, size, ptr, size]
     lib.arboris_data_positions.restype = ctypes.c_int64
+    lib.arboris_data_retains_flagged.argtypes = [ptr, size, ptr, size, ptr, size, size]
+    lib.arboris_data_retains_flagged.restype = ctypes.c_int32
     return lib
 
 

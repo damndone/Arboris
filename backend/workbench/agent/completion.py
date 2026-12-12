@@ -15,7 +15,7 @@ from typing import Any
 from ..canonical import sha256_canonical
 from .bounds import head, listed
 from .context_compiler import read_completion_artifact, read_completion_dataset_source, read_arima_completion_product, read_garch_completion_product, completion_candidate_refs, registered_model_completion_ref
-from .completion_sensitivity import INFLUENCE_DISCLOSURE, INFLUENCE_NEXT_STEP, LEAVE_OUT_KEEPS_FLAGGED_STEP, leave_out_keeps_flagged, MAX_OPTIONS, SENSITIVITY_NEXT_STEP, influence_option, specification_options
+from .completion_sensitivity import INFLUENCE_DISCLOSURE, INFLUENCE_NEXT_STEP, LEAVE_OUT_KEEPS_FLAGGED_STEP, MAX_OPTIONS, SENSITIVITY_NEXT_STEP, influence_comparison, specification_options
 from .completion_profiles import NATIVE_COMPANIONS, companion_model, iv_ar_wrapper, native_diagnostics, native_findings, verified_iv_ar, with_iv_ar
 from .completion_targets import (TARGET_SCHEMA, TARGETS_SCHEMA, computed_result, contract_targets, matches_target,
                                  requested_outcomes, requested_targets, requested_targets_unbound)
@@ -548,13 +548,11 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
                           if _different_estimation(main, alternate) and _same_specification(main, alternate)
                           and alternate.get('analysis_sample_fingerprint')
                           and alternate['analysis_sample_fingerprint'] != sample]
-            partial = [ref for ref, alternate in leave_outs
-                       if main_ref and leave_out_keeps_flagged(project_root, main_ref, main, threshold, ref, alternate)]
+            partial, needs_refit, option = influence_comparison(project_root, main_ref, main, threshold, leave_outs)
             if partial and suggest:
                 repairs.append({'family': family, 'reason': 'leave_out_keeps_flagged_rows', 'sensitivity': partial[:4],
                                 'action': LEAVE_OUT_KEEPS_FLAGGED_STEP})
-            if not sample or len(partial) == len(leave_outs):
-                option = influence_option(project_root, main_ref, main, threshold) if main_ref else None
+            if needs_refit:
                 if option and 'unavailable' in option:
                     # The data rules the refit out: the report states why instead of the gate looping.
                     disclosures.append({'requirement': 'ols:sensitivity:influence_sample_comparison',

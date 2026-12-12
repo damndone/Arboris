@@ -95,3 +95,60 @@ pub unsafe extern "C" fn arboris_data_positions(
     };
     selected_positions(slice::from_raw_parts(bits, len), rows, output).map_or(-1, |n| n as i64)
 }
+
+/// Compare complete rows, retaining counts only for distinct flagged values.
+fn retains_flagged(primary: &[f64], flagged: &[f64], kept: &[f64], width: usize) -> bool {
+    use std::collections::HashMap;
+
+    let mut remaining = HashMap::<Vec<u64>, isize>::new();
+    let mut key = Vec::with_capacity(width);
+    for (values, change, register) in [(flagged, -1, true), (primary, 1, false), (kept, -1, false)]
+    {
+        for row in values.chunks_exact(width) {
+            key.clear();
+            key.extend(row.iter().map(|&v| if v == 0.0 { 0 } else { v.to_bits() }));
+            if let Some(count) = remaining.get_mut(key.as_slice()) {
+                *count += change;
+            } else if register && !row.iter().any(|v| v.is_nan()) {
+                remaining.insert(key.clone(), -1);
+            }
+        }
+    }
+    remaining.values().any(|&count| count < 0)
+}
+
+/// # Safety
+/// Inputs must be readable, aligned row-major f64 matrices of the specified dimensions.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_retains_flagged(
+    primary: *const f64,
+    primary_rows: usize,
+    flagged: *const f64,
+    flagged_rows: usize,
+    kept: *const f64,
+    kept_rows: usize,
+    width: usize,
+) -> i32 {
+    for (ptr, rows) in [
+        (primary, primary_rows),
+        (flagged, flagged_rows),
+        (kept, kept_rows),
+    ] {
+        if ptr.is_null()
+            || !ptr.is_aligned()
+            || width == 0
+            || rows > isize::MAX as usize / 8 / width
+        {
+            return -1;
+        }
+    }
+    if flagged_rows == 0 {
+        return 0;
+    }
+    retains_flagged(
+        slice::from_raw_parts(primary, primary_rows * width),
+        slice::from_raw_parts(flagged, flagged_rows * width),
+        slice::from_raw_parts(kept, kept_rows * width),
+        width,
+    ) as i32
+}

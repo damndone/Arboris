@@ -212,3 +212,32 @@ def test_a_run_that_records_the_release_engine_is_still_copyable(tmp_path):
     form['estimation_engine'] = 'v9'
     (run / 'run_inputs.json').write_text(json.dumps({'form': form}))
     assert primary_specification(tmp_path, 'run-1') is None
+
+
+def test_influence_reuses_one_verified_primary_only_within_each_check(fitted, tmp_path, monkeypatch):
+    from copy import deepcopy
+    from unittest.mock import Mock
+
+    from workbench.agent import completion_sensitivity
+    from workbench.data_operations import casts
+
+    project, run_id, contract = fitted
+    option = _check(project, contract)[0]['sensitivity_options'][0]
+    for n in (1, 2):
+        partial = deepcopy(option)
+        rule = partial['workflow']['steps'][0]['spec']['filters'][0]
+        rule['value'] = rule['value'][:n]
+        assert _run_option(project, run_id, partial, tmp_path / str(n)).status == 'completed'
+    evidence, _ = derive_evidence(project, contract, None)
+    diagnostic = Mock(wraps=completion_sensitivity._flagged_rows)
+    decode = Mock(wraps=casts._read_frame)
+    monkeypatch.setattr(completion_sensitivity, '_flagged_rows', diagnostic)
+    monkeypatch.setattr(casts, '_read_frame', decode)
+    monkeypatch.setattr('workbench.data_operations._read_frame', decode)
+    for check_number in (1, 2):
+        checked = evaluate(project, contract, evidence, suggest=True, options=True)
+        repair = next(step for step in checked['repair_steps'] if step['reason'] == 'leave_out_keeps_flagged_rows')
+        assert len(repair['sensitivity']) == 2 and checked['sensitivity_options'][0] == option
+        assert diagnostic.call_count == check_number, 'Share Cook distances only within one completion check'
+        assert sum(run_id in call.args[0].parts for call in decode.call_args_list) == check_number
+        assert all(call.kwargs.get('stream') is not None for call in decode.call_args_list)

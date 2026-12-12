@@ -158,14 +158,14 @@ def specification_options(project_root, main_ref, main) -> list[dict[str, Any]]:
 
 
 def _model_frame(project_root, run_id, model_id):
-    from ..data_operations import _read_frame, resolve_data_column_cast_context
+    from ..data_operations.casts import _resolve_data_column_cast_source
 
     dataset = _dataset(project_root, run_id, model_id)
     if dataset is None:
         return None
     try:
-        context = resolve_data_column_cast_context(project_root, source_run_id=run_id, source_node_id=dataset)
-        return dataset, _read_frame(Path(project_root) / 'runs' / run_id / context['source_artifact_path'])
+        _, frame = _resolve_data_column_cast_source(project_root, source_run_id=run_id, source_node_id=dataset)
+        return dataset, frame
     except Exception:
         return None
 
@@ -215,39 +215,50 @@ def _flagged_rows(project_root, main_ref, main, threshold) -> dict[str, Any] | N
     return {'spec': spec, 'branch': branch, 'dataset': dataset, 'frame': frame, 'used': used, 'flagged': flagged}
 
 
-def leave_out_keeps_flagged(project_root, main_ref, main, threshold, alternate_ref, alternate) -> bool:
-    """Whether a refit on another sample still contains rows the primary's influence diagnostic flags.
+def _partial_leave_outs(project_root, found, leave_outs):
+    """Match complete outcome and predictor rows, including repeats, regardless of order."""
+    if not leave_outs or found is None or 'unavailable' in found:
+        return []
 
-    Rows are matched by their values in the primary's outcome and predictors, counting repeats, so a
-    subset that dropped only some flagged rows is found whatever columns or order it kept. ``False``
-    when either sample cannot be read: the check then adds no requirement.
-    exp-lane-80b22207 leverage.open.2 (2026-12-08): two of six flagged rows were dropped, the
-    refit counted as the influence comparison, and the slope the other four flatten was reported.
-    """
+    from ..data_v2.rows import retains_flagged
 
-    found = _flagged_rows(project_root, main_ref, main, threshold)
-    if found is None or 'unavailable' in found:
-        return False
-    read = _model_frame(project_root, alternate_ref['run_id'], alternate.get('model_id'))
     used = found['used']
-    if read is None or any(column not in read[1] for column in used):
-        return False
-    frame = read[1]
-    from collections import Counter
 
-    def rows(table):
+    def rows(projected):
+        return np.ascontiguousarray(projected.dropna().to_numpy(dtype=float))
+
+    try:
+        primary = rows(found['frame'][used])
+        flagged = rows(found['frame'].loc[found['flagged'], used])
+    except (TypeError, ValueError):
+        return []
+
+    def keeps_flagged(ref, alternate):
+        read = _model_frame(project_root, ref['run_id'], alternate.get('model_id'))
+        if read is None or any(column not in read[1] for column in used):
+            return False
         try:
-            return Counter(map(tuple, table[used].dropna().to_numpy(dtype=float).tolist()))
+            kept = rows(read[1][used])
         except (TypeError, ValueError):
-            return None
+            return False
+        return retains_flagged(primary, flagged, kept)
 
-    primary, kept, flagged = rows(found['frame']), rows(frame), rows(found['frame'].loc[found['flagged']])
-    if primary is None or kept is None or flagged is None:
-        return False
-    return any(kept[values] > primary[values] - count for values, count in flagged.items())
+    return [ref for ref, alternate in leave_outs if keeps_flagged(ref, alternate)]
+
+
+def influence_comparison(project_root, main_ref, main, threshold, leave_outs):
+    """Share the verified sample and Cook distances only within this check."""
+    found = _flagged_rows(project_root, main_ref, main, threshold)
+    partial = _partial_leave_outs(project_root, found, leave_outs)
+    needs_refit = not main.get('analysis_sample_fingerprint') or len(partial) == len(leave_outs)
+    return partial, needs_refit, _refit_option(main_ref, threshold, found) if needs_refit else None
 
 
 def influence_option(project_root, main_ref, main, threshold) -> dict[str, Any] | None:
+    return _refit_option(main_ref, threshold, _flagged_rows(project_root, main_ref, main, threshold))
+
+
+def _refit_option(main_ref, threshold, found) -> dict[str, Any] | None:
     """The primary refitted without the rows whose Cook's distance exceeds the diagnostic's own threshold.
 
     Rows are named by a column whose values identify them (unique, no missing)
@@ -258,7 +269,6 @@ def influence_option(project_root, main_ref, main, threshold) -> dict[str, Any] 
     the refit out, which the gate reports as a disclosure instead of looping.
     """
 
-    found = _flagged_rows(project_root, main_ref, main, threshold)
     if found is None or 'unavailable' in found:
         return found
     spec, branch, dataset, frame = found['spec'], found['branch'], found['dataset'], found['frame']
