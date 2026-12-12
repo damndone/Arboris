@@ -791,7 +791,11 @@ class OperationRegistry:
     def proposal_tool_schema(self) -> dict[str, Any]:
         """Build one tool schema with an operation-specific ``oneOf`` union."""
 
-        base = deepcopy(self.require("model.rerun").proposal_schema)
+        template = self.require("model.rerun").proposal_schema
+        per_operation = {"target", "preconditions", "changes"}
+        base = deepcopy({**template, "properties": {
+            key: {"type": "object"} if key in per_operation else value
+            for key, value in template["properties"].items()}})
         base["properties"]["operation_id"] = {
             "type": "string",
             "enum": self.natural_language_operation_ids(
@@ -806,8 +810,6 @@ class OperationRegistry:
         # unproposable. graph.fork only survived because its target happens to be
         # a superset of model.rerun's — an accident, not a design.
         # The oneOf branches below carry each operation's real shape.
-        for field in ("target", "preconditions", "changes"):
-            base["properties"][field] = {"type": "object"}
         schemas: list[dict[str, Any]] = []
         for definition in sorted(
             self._definitions.values(),

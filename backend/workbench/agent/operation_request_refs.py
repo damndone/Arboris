@@ -42,11 +42,11 @@ def _encoded(value):
 
 
 def wire_schema(full_schema):
-    """Keep the original envelope and add an exclusive opaque reference form."""
+    """Extend a fresh factory result or a private copy of a borrowed envelope."""
     reference = {"type": "object", "required": ["request_ref"],
         "properties": {"request_ref": {"type": "string", "pattern": REF_PATTERN, "maxLength": 64}},
         "additionalProperties": False}
-    schema = deepcopy(full_schema)
+    schema = full_schema() if callable(full_schema) else deepcopy(full_schema)
     if not isinstance(schema.get("oneOf"), list):
         return {"oneOf": [schema, reference]}
     # Keep operation_id discrimination at its original level so required-path,

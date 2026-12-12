@@ -99,6 +99,20 @@ def test_tool_builder_uses_injected_handlers_and_preserves_descriptors():
     assert seen == [("propose", "chain-session")]
 
 
+def test_run_schema_owns_factory_documents_and_detaches_borrowed_envelopes():
+    from workbench.agent.operations import OperationRegistry
+
+    module = _toolsets()
+    ops = OperationRegistry()
+    original = ops.proposal_tool_schema()
+    owned = ops.proposal_tool_schema()
+    built = module._run_schema(lambda: owned)
+    assert built is owned and built == module._run_schema(original)
+    built["properties"]["operation_id"]["enum"].clear()
+    built["oneOf"][0]["properties"].clear()
+    assert ops.proposal_tool_schema() == original
+
+
 def test_duplicate_tool_is_rejected_before_building_the_proposal_schema():
     module = _toolsets()
     from workbench.agent.tools import ToolDefinition

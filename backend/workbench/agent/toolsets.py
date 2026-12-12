@@ -222,6 +222,7 @@ def build_chain_tool_registry(
 
     Handlers retain their caller-owned session and authority checks. Publishing
     the allowlist neither calls those handlers nor creates an operation.
+    The schema factory supplies a fresh document owned by this registry.
     """
 
     registry = ToolRegistry()
@@ -260,7 +261,7 @@ def build_chain_tool_registry(
         )
     )
 
-    run_schema = _run_schema(proposal_tool_schema())
+    run_schema = _run_schema(proposal_tool_schema)
     registry.register(ToolDefinition(
         tool_id="run_operation", version="v1", input_schema=_legacy_run_schema(run_schema),
         model_schema=_model_run_schema(run_schema), max_output_budget=24_000,
