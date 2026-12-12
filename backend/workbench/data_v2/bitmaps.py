@@ -38,6 +38,10 @@ def library():
     lib.arboris_data_threshold.restype = ctypes.c_int32
     lib.arboris_data_missing_count.argtypes = [ptr, size]
     lib.arboris_data_missing_count.restype = ctypes.c_int64
+    lib.arboris_data_first_inexact.argtypes = [ptr, ptr, size, ctypes.c_uint8]
+    lib.arboris_data_first_inexact.restype = ctypes.c_int64
+    lib.arboris_data_interval_codes.argtypes = [ptr, size, ptr, size, ctypes.c_uint8, ctypes.c_uint8, ptr]
+    lib.arboris_data_interval_codes.restype = ctypes.c_int64
     lib.arboris_data_mask_summary.argtypes = [ptr, size, ptr, size]
     lib.arboris_data_mask_summary.restype = ctypes.c_int64
     lib.arboris_data_membership.argtypes = [ptr, size, ptr, size, ctypes.c_uint8, ctypes.c_uint8, ptr, ptr]
@@ -56,6 +60,8 @@ def library():
     lib.arboris_data_weighted_frequencies.restype = ctypes.c_int32
     lib.arboris_data_complete_count.argtypes = [ptr, size, size]
     lib.arboris_data_complete_count.restype = ctypes.c_int64
+    lib.arboris_data_complete_rows.argtypes = [ptr, size, size, ptr]
+    lib.arboris_data_complete_rows.restype = ctypes.c_int64
     lib.arboris_data_crosstab.argtypes = [ptr, ptr, size, ctypes.c_uint8, ctypes.c_uint8, ptr, size]
     lib.arboris_data_crosstab.restype = ctypes.c_int32
     lib.arboris_data_group_codes.argtypes = [ptr, size, size, ptr, ptr]

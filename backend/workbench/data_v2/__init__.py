@@ -276,6 +276,78 @@ def _borrowed_column(series: pd.Series, kinds: str):
     return values if values.flags.c_contiguous and values.flags.aligned else None
 
 
+def first_inexact_integer(series: pd.Series, missing: pd.Series) -> int | None:
+    """Position of the first retained integer that cannot be represented exactly by a float64."""
+    column = _borrowed_column(series, "iu")
+    flags = missing.to_numpy(dtype=bool, copy=False)
+    if len(flags) != len(series):
+        raise ValueError("expected one missing flag per row")
+    if column is not None and flags.flags.c_contiguous and (lib := bitmaps.library()) is not None:
+        row = lib.arboris_data_first_inexact(
+            column.ctypes.data, flags.ctypes.data, len(column), column.dtype.kind == "i",
+        )
+        if not 0 <= row <= len(column):
+            raise RuntimeError("invalid integer retention buffers")
+        return row if row < len(column) else None
+    values = series.to_numpy(copy=False)
+    for start in range(0, len(values), 65536):
+        block = values[start:start + 65536]
+        with np.errstate(invalid="ignore"):
+            changed = block.astype(np.float64).astype(block.dtype) != block
+        changed &= ~flags[start:start + len(block)]
+        if changed.any():
+            return start + int(changed.argmax())
+    return None
+
+
+def numeric_interval_codes(series: pd.Series, intervals: Sequence[tuple | None], *, missing_code: int = 0):
+    """First closed interval per row (1-based), zero for no match. None covers all nonmissing values."""
+    values = _borrowed_column(series, "if")
+    if values is None or not 0 <= missing_code <= len(intervals) <= 255:
+        return None
+    floating = values.dtype.kind == "f"
+    extent = (-np.inf, np.inf) if floating else (-(2**63), 2**63 - 1)
+    pairs = [extent if interval is None else interval for interval in intervals]
+    for low, high in pairs:
+        for value in (low, high):
+            if floating:
+                if type(value) is not float and not (type(value) is int and abs(value) <= 2**53):
+                    return None
+            elif type(value) is not int or not -(2**63) <= value < 2**63:
+                return None
+    if (lib := bitmaps.library()) is None:
+        return None
+    bounds = np.asarray(pairs, dtype=values.dtype)
+    codes = np.empty(len(values), dtype=np.uint8)
+    uncovered = lib.arboris_data_interval_codes(
+        values.ctypes.data, len(values), bounds.ctypes.data, len(bounds), floating, missing_code, codes.ctypes.data,
+    )
+    if not 0 <= uncovered <= len(values):
+        raise RuntimeError("invalid numeric interval buffers")
+    return codes, uncovered
+
+
+def numeric_interval_labels(
+    series: pd.Series, intervals: Sequence[tuple | None], labels: Sequence, *,
+    missing_code: int = 0, require_coverage: bool,
+) -> np.ndarray | None:
+    """Gather homogeneous numeric labels without boxing rows. Defer unmatched diagnostics to the caller."""
+    if series.empty or len(labels) != len(intervals) or not len(labels):
+        return None
+    integers = all(type(value) is int and abs(value) <= 2**53 for value in labels)
+    if not integers and not all(type(value) is float and np.isfinite(value) for value in labels):
+        return None
+    matched = numeric_interval_codes(series, intervals, missing_code=missing_code)
+    if matched is None:
+        return None
+    codes, uncovered = matched
+    if (require_coverage and uncovered) or (not require_coverage and not codes.any()):
+        return None
+    if integers and codes.min() > 0:
+        return np.asarray([0, *labels], dtype=np.int64)[codes]
+    return np.asarray([np.nan, *labels], dtype=np.float64)[codes]
+
+
 def _native_numbers(series: pd.Series):
     values = _borrowed_column(series, "fiu")
     if values is not None and (lib := bitmaps.library()) is not None:
@@ -307,12 +379,20 @@ def group_positions(series: pd.Series, levels: list, has_missing: bool):
 
 def ordered_page(series: pd.Series, *, offset: int, limit: int, descending: bool) -> np.ndarray:
     """Positions in a stable value order, with missing rows last in either direction."""
+    positions = numeric_ordered_page(series, offset=offset, limit=limit, descending=descending)
+    if positions is not None:
+        return positions
+    values = pd.Series(series.array, copy=False)
+    order = values.sort_values(ascending=not descending, kind="mergesort", na_position="last")
+    return order.index[offset:offset + limit].to_numpy(dtype=np.intp, copy=True)
+
+
+def numeric_ordered_page(series: pd.Series, *, offset: int, limit: int, descending: bool) -> np.ndarray | None:
+    """Stable partial rank selection, or None when the caller needs its original sort."""
     if offset < 0 or limit < 1:
         raise ValueError("expected nonnegative offset and positive page size")
     if (native := _native_numbers(series)) is None:
-        values = pd.Series(series.array, copy=False)
-        order = values.sort_values(ascending=not descending, kind="mergesort", na_position="last")
-        return order.index[offset:offset + limit].to_numpy(dtype=np.intp, copy=True)
+        return None
     values, lib = native
     count = max(0, min(limit, len(values) - offset))
     positions = np.empty(count, dtype=np.intp)
@@ -407,24 +487,53 @@ def weighted_frequencies(series: pd.Series, weights: pd.Series, limit: int) -> t
     return pd.Series(shown[:, 1], index=labels, name=weights.name, copy=False), distinct, valid
 
 
+def _nullable_columns(columns):
+    return [column for column in columns
+            if not (isinstance(column.dtype, np.dtype) and column.dtype.kind in "iub")]
+
+
+def _joint_observations(nullable, *, select: bool):
+    arrays = [_borrowed_column(column, "f") for column in nullable]
+    if any(a is None for a in arrays) or (lib := bitmaps.library()) is None:
+        return None
+    rows = len(nullable[0])
+    pointers = np.asarray([a.ctypes.data for a in arrays], dtype=np.uintp)
+    args = pointers.ctypes.data, len(arrays), rows
+    mask = np.empty(rows, dtype=bool) if select else None
+    count = lib.arboris_data_complete_rows(*args, mask.ctypes.data) if select else lib.arboris_data_complete_count(*args)
+    if not 0 <= count <= rows:
+        raise RuntimeError("invalid complete-case buffers")
+    return count, mask
+
+
+def complete_cases(frame: pd.DataFrame, columns: Sequence[str]) -> pd.DataFrame:
+    """Project the requested columns and retain complete rows in original index order."""
+    selected = frame.loc[:, list(columns)]
+    if not selected.columns.is_unique or selected.columns.nlevels != 1:
+        return selected.dropna()
+    nullable = _nullable_columns(selected[column] for column in selected)
+    if not nullable:
+        return selected
+    result = _joint_observations(nullable, select=True)
+    if result is None:
+        return selected.dropna()
+    count, mask = result
+    return selected if count == len(selected) else selected.iloc[mask]
+
+
 def complete_case_count(columns: Sequence[pd.Series]) -> int:
     """Count rows observed on every aligned column without constructing a complete-case frame."""
     if not columns or any(not column.index.equals(columns[0].index) for column in columns[1:]):
         raise ValueError("expected one or more aligned columns")
     rows = len(columns[0])
-    nullable = [column for column in columns
-                if not (isinstance(column.dtype, np.dtype) and column.dtype.kind in "iub")]
+    nullable = _nullable_columns(columns)
     if not nullable:
         return rows
     if len(nullable) == 1:
         return rows - missing_count(nullable[0])
-    arrays = [_borrowed_column(column, "f") for column in nullable]
-    if all(a is not None for a in arrays) and (lib := bitmaps.library()) is not None:
-        pointers = np.asarray([a.ctypes.data for a in arrays], dtype=np.uintp)
-        count = lib.arboris_data_complete_count(pointers.ctypes.data, len(arrays), rows)
-        if not 0 <= count <= rows:
-            raise RuntimeError("invalid complete-case buffers")
-        return count
+    result = _joint_observations(nullable, select=False)
+    if result is not None:
+        return result[0]
     valid = np.ones(rows, dtype=bool)
     for column in nullable:
         valid &= column.notna().to_numpy(dtype=bool)

@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from .data_v2 import numeric_crosstab
+from .data_v2 import complete_cases, numeric_crosstab
 from .statistical_test_values import StatisticalTestContractError, _safe_float
 
 ROLE_PARAMETERS = ("group_column", "outcome_column", "events_column", "trials_column", "non_events_column")
@@ -69,7 +69,7 @@ def _counts(frame: pd.DataFrame, options: dict[str, Any]) -> tuple[dict[Any, tup
             and (event_value is None or type(event_value) in (int, float))):
         table = numeric_crosstab(frame[group], frame[outcome], max_levels=2)
     if table is None:
-        rows = frame.loc[:, proportion_columns(options)].dropna()
+        rows = complete_cases(frame, proportion_columns(options))
         dropped = len(frame) - len(rows)
     else:
         dropped = len(frame) - int(table.to_numpy().sum())

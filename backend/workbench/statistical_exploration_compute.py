@@ -8,7 +8,8 @@ from typing import Any, Mapping
 import numpy as np
 import pandas as pd
 from .data_v2 import (
-    all_nonnegative_integers, complete_case_count, missing_count, numeric_membership, threshold_flags, weighted_frequencies,
+    all_nonnegative_integers, complete_case_count, complete_cases, missing_count,
+    numeric_membership, numeric_ordered_page, threshold_flags, weighted_frequencies,
 )
 from .statistical_exploration_spec import (
     ExplorationSpec,
@@ -382,22 +383,47 @@ def _sorted_floats(series: pd.Series) -> np.ndarray | list[float]:
     return np.sort(values, kind="stable" if negative_zero else "quicksort")
 
 
+def _percentile_ranks(size: int, percentile: float) -> tuple[int, int]:
+    if percentile <= 0:
+        return 0, 0
+    if percentile >= 100:
+        return size - 1, size - 1
+    position = size * float(percentile) / 100.0
+    if math.isclose(position, round(position), rel_tol=0.0, abs_tol=1e-12):
+        index = int(round(position))
+        if not 0 < index < size:
+            endpoint = 0 if index == 0 else 100
+            raise StatisticalExplorationValidationError(
+                f"Percentile {percentile!r} rounds to an out-of-sample adjacent rank for {size} observations. "
+                f"Use percentile {endpoint} for the endpoint or a percentile farther inside the sample."
+            )
+        return index - 1, index
+    index = math.ceil(position) - 1
+    return index, index
+
+
+def _rank_value(values, first: int, last: int) -> float:
+    left = float(values[first])
+    return left if first == last else (left + float(values[last])) / 2.0
+
+
 def _stata_percentile(series: pd.Series, percentile: float) -> float | None:
+    if isinstance(series.dtype, np.dtype) and series.dtype.kind in "iuf" and series.dtype.itemsize == 8:
+        size = len(series) - missing_count(series)
+        if not size:
+            return None
+        first, last = _percentile_ranks(size, percentile)
+        if 0 <= first <= last < size:
+            rows = numeric_ordered_page(series, offset=first, limit=last - first + 1, descending=False)
+            if rows is not None:
+                return _rank_value(series.to_numpy(copy=False)[rows], 0, last - first)
     return _percentile_of_sorted(_sorted_floats(series), percentile)
 
 
 def _percentile_of_sorted(values: np.ndarray | list[float], percentile: float) -> float | None:
     if len(values) == 0:
         return None
-    if percentile <= 0:
-        return float(values[0])
-    if percentile >= 100:
-        return float(values[-1])
-    position = len(values) * float(percentile) / 100.0
-    if math.isclose(position, round(position), rel_tol=0.0, abs_tol=1e-12):
-        index = int(round(position))
-        return (float(values[index - 1]) + float(values[index])) / 2.0
-    return float(values[math.ceil(position) - 1])
+    return _rank_value(values, *_percentile_ranks(len(values), percentile))
 
 
 def _detail_variables(
@@ -414,6 +440,7 @@ def _detail_variables(
         summary = _summary_of_complete(complete)
         series = complete.astype(float)
         version = (options or {}).get("percentile_engine_version", "v1")
+        ordered = None
         if version == "v2":
             from .stats_v2 import type2_percentiles
             computed = type2_percentiles(complete, percentiles) if len(complete) else [None] * len(percentiles)
@@ -424,11 +451,14 @@ def _detail_variables(
                 f"p{percentile}": _safe_number(_percentile_of_sorted(ordered, percentile))
                 for percentile in percentiles
             }
+        smallest = series.nsmallest(4).tolist() if ordered is None or 0.0 in ordered[:4] else list(ordered[:4])
+        largest = series.nlargest(4).sort_values().tolist() if ordered is None or 0.0 in ordered[-4:] else list(ordered[-4:])
+        del ordered
         details[column] = {
             **summary,
             **_stata_moments(series),
-            "smallest": [_safe_number(value) for value in series.nsmallest(4).tolist()],
-            "largest": [_safe_number(value) for value in series.nlargest(4).sort_values().tolist()],
+            "smallest": [_safe_number(value) for value in smallest],
+            "largest": [_safe_number(value) for value in largest],
             "quantile_method": quantile_method,
             "percentiles": percentile_values,
             **({"percentile_engine_version": version} if version == "v2" else {}),
@@ -538,7 +568,7 @@ def _correlation_result(
             "corr supports only listwise missing_policy"
         )
     columns = _numeric_columns(frame, selected)
-    complete = frame[columns].dropna(how="any")
+    complete = complete_cases(frame, columns)
     matrix = complete.corr().to_numpy().tolist()
     safe_matrix = [[_safe_number(value) for value in row] for row in matrix]
     correlation_n = int(len(complete))

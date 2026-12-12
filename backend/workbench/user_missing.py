@@ -13,6 +13,7 @@ import math
 from collections.abc import Mapping
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 FIELD = "user_missing_values"
@@ -42,7 +43,7 @@ def _normalize_code(column: str, code: object) -> Code:
             math.isfinite(float(low)) and math.isfinite(float(high))
         ):
             raise ValueError(f"{FIELD}.{column} range bounds must be finite numbers")
-        if float(low) > float(high):
+        if low > high:
             raise ValueError(f"{FIELD}.{column} range low must not exceed high")
         return {"low": low, "high": high}
     raise ValueError(
@@ -89,6 +90,15 @@ def _matches(series: pd.Series, code: Code) -> pd.Series:
 def code_mask(series: pd.Series, codes: list[Code]) -> pd.Series:
     """True where a value matches any of the declared codes."""
 
+    if (len(codes) > 1 or (codes and isinstance(codes[0], dict))) and not any(
+        isinstance(code, str) for code in codes
+    ):
+        from .data_v2 import numeric_interval_codes
+
+        intervals = [(code["low"], code["high"]) if isinstance(code, dict) else (code, code) for code in codes]
+        matched = numeric_interval_codes(series, intervals)
+        if matched is not None:
+            return pd.Series(matched[0], index=series.index, dtype=bool)
     mask = pd.Series(False, index=series.index)
     for code in codes:
         mask |= _matches(series, code)
@@ -115,6 +125,16 @@ def apply_user_missing(
         mask = code_mask(result[column], codes)
         converted = int(mask.sum())
         if converted:
-            result[column] = result[column].mask(mask)
+            source = result[column]
+            if isinstance(source.dtype, np.dtype) and source.dtype.kind in "iu" and source.dtype.itemsize == 8:
+                from .data_v2 import first_inexact_integer
+
+                position = first_inexact_integer(source, mask)
+                if position is not None:
+                    raise ValueError(
+                        f"Missing codes in {column!r} would round a retained integer at row {position + 1}. "
+                        "Import the column as text or a nullable integer to keep exact values."
+                    )
+            result[column] = source.mask(mask)
         columns[column] = {"codes": list(codes), "converted": converted}
     return result, {"schema_version": 1, "columns": columns}

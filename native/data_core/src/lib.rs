@@ -290,6 +290,150 @@ pub unsafe extern "C" fn arboris_data_missing_count(values: *const f64, rows: us
         .count() as i64
 }
 
+/// First retained integer that cannot survive a conversion to binary64, or rows.
+/// # Safety
+/// Values covers rows aligned 64-bit elements and missing covers rows bytes.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_first_inexact(
+    values: *const u64,
+    missing: *const u8,
+    rows: usize,
+    signed: u8,
+) -> i64 {
+    if values.is_null()
+        || !values.is_aligned()
+        || missing.is_null()
+        || rows > isize::MAX as usize / 8
+        || signed > 1
+    {
+        return -1;
+    }
+    let missing = slice::from_raw_parts(missing, rows);
+    for (row, &bits) in slice::from_raw_parts(values, rows).iter().enumerate() {
+        let magnitude = if signed == 1 {
+            (bits as i64).unsigned_abs()
+        } else {
+            bits
+        };
+        if magnitude > 1 << 53
+            && missing[row] == 0
+            && magnitude.leading_zeros() + magnitude.trailing_zeros() < 11
+        {
+            return row as i64;
+        }
+    }
+    rows as i64
+}
+
+fn discrete_codes(
+    values: &[u64],
+    bounds: &[[u64; 2]],
+    floating: bool,
+    missing: u8,
+    codes: &mut [u8],
+) -> i64 {
+    let mut lookup = std::collections::HashMap::with_capacity(bounds.len());
+    for (i, &[point, _]) in bounds.iter().enumerate() {
+        if let Some(key) = numeric_key(point, floating) {
+            lookup.entry(key).or_insert((i + 1) as u8);
+        }
+    }
+    let mut uncovered = 0;
+    for (&value, code) in values.iter().zip(codes) {
+        *code = match numeric_key(value, floating) {
+            None => missing,
+            Some(key) => match lookup.get(&key) {
+                Some(&label) => label,
+                None => {
+                    uncovered += 1;
+                    0
+                }
+            },
+        };
+    }
+    uncovered
+}
+
+fn interval_codes<T: PartialOrd + Copy>(
+    values: &[T],
+    bounds: &[[T; 2]],
+    missing: u8,
+    is_missing: impl Fn(T) -> bool,
+    codes: &mut [u8],
+) -> i64 {
+    let mut uncovered = 0;
+    for (&value, code) in values.iter().zip(codes) {
+        if is_missing(value) {
+            *code = missing;
+        } else if let Some(i) = bounds
+            .iter()
+            .position(|&[lo, hi]| lo <= value && value <= hi)
+        {
+            *code = (i + 1) as u8;
+        } else {
+            *code = 0;
+            uncovered += 1;
+        }
+    }
+    uncovered
+}
+
+/// Return the uncovered nonmissing count. Codes are one-based, first match wins.
+/// # Safety
+/// Values and bounds cover rows and count aligned 64-bit values and pairs respectively.
+/// The disjoint output holds rows bytes.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_interval_codes(
+    values: *const u64,
+    rows: usize,
+    bounds: *const [u64; 2],
+    count: usize,
+    floating: u8,
+    missing: u8,
+    output: *mut u8,
+) -> i64 {
+    if values.is_null()
+        || !values.is_aligned()
+        || rows > isize::MAX as usize / 8
+        || bounds.is_null()
+        || !bounds.is_aligned()
+        || count > u8::MAX as usize
+        || missing as usize > count
+        || floating > 1
+        || output.is_null()
+    {
+        return -1;
+    }
+    let codes = slice::from_raw_parts_mut(output, rows);
+    let pairs = slice::from_raw_parts(bounds, count);
+    if count > 1 && pairs.iter().all(|[low, high]| low == high) {
+        return discrete_codes(
+            slice::from_raw_parts(values, rows),
+            pairs,
+            floating == 1,
+            missing,
+            codes,
+        );
+    }
+    if floating == 1 {
+        interval_codes(
+            slice::from_raw_parts(values.cast::<f64>(), rows),
+            slice::from_raw_parts(bounds.cast::<[f64; 2]>(), count),
+            missing,
+            f64::is_nan,
+            codes,
+        )
+    } else {
+        interval_codes(
+            slice::from_raw_parts(values.cast::<i64>(), rows),
+            slice::from_raw_parts(bounds.cast::<[i64; 2]>(), count),
+            missing,
+            |_| false,
+            codes,
+        )
+    }
+}
+
 /// # Safety
 /// Flags cover rows bytes. Prefix is a disjoint aligned buffer of capacity i64 positions.
 #[no_mangle]
@@ -700,6 +844,19 @@ pub unsafe extern "C" fn arboris_data_complete_count(
     width: usize,
     rows: usize,
 ) -> i64 {
+    arboris_data_complete_rows(columns, width, rows, std::ptr::null_mut())
+}
+
+/// # Safety
+/// Columns addresses width aligned pointers to rows aligned f64 elements each.
+/// If non-null, output addresses rows writable bytes disjoint from the inputs.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_complete_rows(
+    columns: *const *const f64,
+    width: usize,
+    rows: usize,
+    output: *mut u8,
+) -> i64 {
     if columns.is_null()
         || !columns.is_aligned()
         || width > isize::MAX as usize / std::mem::size_of::<&[f64]>()
@@ -714,7 +871,17 @@ pub unsafe extern "C" fn arboris_data_complete_count(
         }
         inputs.push(slice::from_raw_parts(values, rows));
     }
-    (0..rows)
-        .filter(|&row| inputs.iter().all(|column| !column[row].is_nan()))
-        .count() as i64
+    let observed = |row: usize| inputs.iter().all(|column| !column[row].is_nan());
+    if output.is_null() {
+        return (0..rows).filter(|&row| observed(row)).count() as i64;
+    }
+    let mut count = 0;
+    for (row, slot) in slice::from_raw_parts_mut(output, rows)
+        .iter_mut()
+        .enumerate()
+    {
+        *slot = observed(row) as u8;
+        count += i64::from(*slot);
+    }
+    count
 }

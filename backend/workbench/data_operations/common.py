@@ -5,8 +5,9 @@ from __future__ import annotations
 import difflib
 import math
 from typing import Any, Mapping
+import numpy as np
 import pandas as pd
-from ..data_v2 import numeric_membership
+from ..data_v2 import numeric_interval_labels, numeric_membership
 from .specs import DataColumnCastValidationError, SUBSET_FILTER_OPERATORS
 
 
@@ -275,6 +276,26 @@ def _recode_static_check(parameters: Mapping[str, Any]) -> tuple[str, str]:
     return column, output
 
 
+def _numeric_recode(source: pd.Series, rules: list) -> np.ndarray | None:
+    if source.empty or len(rules) > 255:
+        return None
+    targets = [rule["to"] for rule in rules]
+    intervals = []
+    missing = 0
+    for ordinal, rule in enumerate(rules, 1):
+        origin = rule["from"]
+        if origin == "missing":
+            missing = missing or ordinal
+            intervals.append((1, 0))
+        elif origin == "else":
+            intervals.append(None)
+        elif isinstance(origin, Mapping):
+            intervals.append((origin["low"], origin["high"]))
+        else:
+            intervals.append((origin, origin))
+    return numeric_interval_labels(source, intervals, targets, missing_code=missing, require_coverage=True)
+
+
 def _recode_into_new_column(frame: pd.DataFrame, parameters: Mapping[str, Any]) -> pd.DataFrame:
     """SPSS RECODE ... INTO: map values and closed ranges of one column to codes.
 
@@ -291,49 +312,39 @@ def _recode_into_new_column(frame: pd.DataFrame, parameters: Mapping[str, Any]) 
         raise DataColumnCastValidationError(
             f"recode.output {output!r} already exists; choose a new variable name"
         )
-    rules = parameters.get("rules")
-    if not isinstance(rules, list) or not rules:
-        raise DataColumnCastValidationError("recode.rules must be a non-empty list")
+    rules = parameters["rules"]
     source = frame[column]
     numeric = pd.api.types.is_numeric_dtype(source) and not pd.api.types.is_bool_dtype(source)
-    result = pd.Series([None] * len(frame), index=frame.index, dtype=object)
+    if numeric and (converted := _numeric_recode(source, rules)) is not None:
+        out = frame.copy()
+        out[output] = converted
+        return out
+    result = pd.Series(np.full(len(frame), None, dtype=object), index=frame.index, copy=False)
     assigned = pd.Series(False, index=frame.index)
     missing = source.isna()
-    has_else = False
-    for index, rule in enumerate(rules):
-        parsed = _require_nested_keys(rule, name=f"recode.rules[{index}]", required={"from", "to"}, optional=set())
-        target = parsed["to"]
-        origin = parsed["from"]
+    strings = None
+    for rule in rules:
+        target, origin = rule["to"], rule["from"]
         if origin == "else":
-            if index != len(rules) - 1:
-                raise DataColumnCastValidationError("recode: the else rule must come last")
-            has_else = True
             mask = ~assigned & ~missing
         elif origin == "missing":
             mask = ~assigned & missing
         elif isinstance(origin, Mapping):
-            if set(origin) != {"low", "high"}:
-                raise DataColumnCastValidationError(f"recode.rules[{index}].from range needs exactly low and high")
-            low, high = origin["low"], origin["high"]
-            if not all(isinstance(bound, (int, float)) and not isinstance(bound, bool) for bound in (low, high)) or low > high:
-                raise DataColumnCastValidationError(f"recode.rules[{index}].from range must be numbers with low <= high")
             if not numeric:
                 raise DataColumnCastValidationError(f"recode: ranges need a numeric column; {column} is not")
-            mask = ~assigned & source.between(low, high)
+            mask = ~assigned & source.between(origin["low"], origin["high"])
+        elif numeric:
+            if isinstance(origin, str):
+                raise DataColumnCastValidationError(f"recode: {origin!r} cannot match numeric column {column}")
+            mask = ~assigned & (source == origin)
         else:
-            value = _recode_value(origin, f"recode.rules[{index}].from")
-            if value is None:
-                raise DataColumnCastValidationError(f"recode.rules[{index}].from: use \"missing\" to match missing values")
-            if numeric and isinstance(value, str):
-                raise DataColumnCastValidationError(f"recode: {value!r} cannot match numeric column {column}")
-            mask = ~assigned & (source == value if numeric else source.astype("string") == str(value))
-        if target == "copy":
-            result[mask] = source[mask]
-        else:
-            result[mask] = _recode_value(target, f"recode.rules[{index}].to")
+            if strings is None:
+                strings = source.astype("string")
+            mask = ~assigned & (strings == str(origin))
+        result[mask] = source[mask] if target == "copy" else target
         assigned |= mask.fillna(False)
     unmatched = int((~assigned & ~missing).sum())
-    if unmatched and not has_else:
+    if unmatched:
         examples = ", ".join(
             f"{value:.7g}" if isinstance(value, float) else str(value)
             for value in source[~assigned & ~missing].drop_duplicates().head(5)

@@ -9,7 +9,7 @@ from scipy import stats
 from statsmodels.stats.multitest import multipletests
 
 from . import native_kendall, native_math
-from .data_v2 import bounded_distinct_count, missing_count, numeric_crosstab
+from .data_v2 import bounded_distinct_count, complete_cases, missing_count, numeric_crosstab
 from .statistical_test_values import CATEGORY_MAX_UNIQUE, _safe_float
 from .statistical_test_kernels import _welch_t_statistics
 
@@ -35,7 +35,7 @@ def _categorical_cardinality(series: pd.Series) -> int | None:
 def _pairwise(frame: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
     deduped = list(dict.fromkeys(columns))
     available = [c for c in deduped if c in frame.columns]
-    return frame.loc[:, available].dropna()
+    return complete_cases(frame, available)
 
 
 def _as_series(df: pd.DataFrame, column: str) -> pd.Series | None:

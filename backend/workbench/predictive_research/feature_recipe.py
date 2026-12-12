@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 
 from .contracts import ContractError, FeatureRecipeV1
+from ..data_v2 import numeric_interval_labels
 
 
 def _require_column(frame: pd.DataFrame, column: str) -> None:
@@ -53,6 +54,26 @@ def _string_key_lookup(values: pd.Series, mapping: dict) -> dict:
         if keys:
             lookup[value] = mapping[keys[0]]
     return lookup
+
+
+def _integer_key_recode(source: pd.Series, mapping: dict) -> pd.Series | None:
+    if type(mapping) is not dict or not mapping or len(mapping) > 255:
+        return None
+    if all(type(key) is int for key in mapping):
+        keys = list(mapping)
+    elif all(type(key) is str for key in mapping):
+        try:
+            keys = [int(key) for key in mapping]
+        except ValueError:
+            return None
+        if any(str(value) != key for value, key in zip(keys, mapping)):
+            return None
+    else:
+        return None
+    labels = numeric_interval_labels(
+        source, [(key, key) for key in keys], list(mapping.values()), require_coverage=False,
+    )
+    return None if labels is None else pd.Series(labels, index=source.index, copy=False)
 
 
 def apply_feature_recipe(frame: pd.DataFrame, recipe: FeatureRecipeV1) -> pd.DataFrame:
@@ -108,14 +129,17 @@ def apply_feature_recipe(frame: pd.DataFrame, recipe: FeatureRecipeV1) -> pd.Dat
         mapping = parameters.get("mapping")
         if not isinstance(mapping, dict):
             raise ContractError("PREDICTION_FEATURE_RECIPE_PARAMETERS_INVALID", "recode mapping must be an object")
-        extra = _string_key_lookup(result[source], mapping)
-        recoded = result[source].map({**extra, **mapping} if extra else mapping)
-        present = result[source].dropna()
-        if len(present) and not any(_in_mapping(value, mapping) or value in extra for value in pd.unique(present)):
-            sample = ", ".join(repr(_json_keys(value)[0] if _json_keys(value) else str(value)) for value in pd.unique(present)[:5])
-            raise ContractError(
-                "PREDICTION_FEATURE_RECIPE_MAPPING_UNMATCHED",
-                f"recode mapping matched no value of {source}; its keys are values of {source}, e.g. {sample}")
+        recoded = _integer_key_recode(result[source], mapping)
+        if recoded is None:
+            extra = _string_key_lookup(result[source], mapping)
+            recoded = result[source].map({**extra, **mapping} if extra else mapping)
+            if not extra:
+                present = pd.unique(result[source].dropna())
+                if len(present) and not any(_in_mapping(value, mapping) for value in present):
+                    sample = ", ".join(repr(_json_keys(value)[0] if _json_keys(value) else str(value)) for value in present[:5])
+                    raise ContractError(
+                        "PREDICTION_FEATURE_RECIPE_MAPPING_UNMATCHED",
+                        f"recode mapping matched no value of {source}; its keys are values of {source}, e.g. {sample}")
         if recoded.isna().any():
             if "default" not in parameters or parameters["default"] is None:
                 raise ContractError("PREDICTION_FEATURE_RECIPE_UNMAPPED_VALUE", "recode has an unmapped value")
