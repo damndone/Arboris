@@ -51,7 +51,7 @@ import pandas as pd
 from scipy import stats
 
 from .contracts.common.field_semantics import CONFIDENCE, level_schema
-from .data_v2 import bounded_distinct_count
+from .data_v2 import all_finite, bounded_distinct_count
 from .statistical_test_requests import TestParameter
 from .statistical_test_values import StatisticalTestContractError, finite_or_none
 
@@ -223,7 +223,8 @@ def check_columns(frame: pd.DataFrame, columns: list[str], *, focus: Any = None)
     nonnumeric, empty, constant, binary = [], [], [], []
     for column in columns:
         series = frame[column]
-        if not pd.api.types.is_numeric_dtype(series) or pd.api.types.is_bool_dtype(series):
+        if (not pd.api.types.is_numeric_dtype(series) or pd.api.types.is_bool_dtype(series)
+                or pd.api.types.is_complex_dtype(series)):
             nonnumeric.append(column)
             continue
         distinct = bounded_distinct_count(series)
@@ -280,9 +281,7 @@ def left_out_candidates(source: pd.DataFrame, columns: list[str]) -> dict[str, A
 
 def check_frame(frame: pd.DataFrame, options: dict[str, Any]) -> None:
     """Preflight on the frame of exactly the step's columns, before the person approves the plan."""
-    columns = [str(column) for column in frame.columns]
-    check_columns(frame, columns, focus=options.get("focus"))
-    _focus(options.get("focus"), columns)
+    _analysis_sample(frame, [str(column) for column in frame.columns], options.get("focus"))
 
 
 def _focus(focus: Any, columns: list[str]) -> list[tuple[str, str]]:
@@ -296,22 +295,25 @@ def _focus(focus: Any, columns: list[str]) -> list[tuple[str, str]]:
 
 
 def _collinear(data: np.ndarray, columns: list[str]) -> None:
-    correlation = np.corrcoef(data, rowvar=False)
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        correlation = np.corrcoef(data, rowvar=False)
     for left, right in combinations(range(len(columns)), 2):
+        if not (np.isfinite(correlation[left, left]) and np.isfinite(correlation[right, right])
+                and np.isfinite(correlation[left, right])):
+            raise StatisticalTestContractError(
+                f"causal_direction cannot compute a finite correlation for {columns[left]} and {columns[right]}. "
+                "Check the measurement scales.")
         if 1 - abs(correlation[left, right]) < 1e-12:
             raise StatisticalTestContractError(
                 f"causal_direction cannot orient {columns[left]} and {columns[right]}: they are an exact linear "
                 "function of each other, so neither residual exists")
 
 
-def causal_directions(frame: pd.DataFrame, columns: list[str], options: dict[str, Any]) -> list[dict[str, Any]]:
-    check_columns(frame, columns, focus=options.get("focus"))
-    pairs = _focus(options.get("focus"), columns)
-    replications = int(options.get("bootstrap_replications") or DEFAULT_REPLICATIONS)
-    seed = int(options["seed"]) if options.get("seed") is not None else DEFAULT_SEED
-    level = float(options.get("confidence_level") or 0.95)
-    alpha = 1 - level
-    rows = frame.loc[:, columns].apply(pd.to_numeric, errors="coerce").dropna()
+def _analysis_sample(frame: pd.DataFrame, columns: list[str], focus: Any):
+    check_columns(frame, columns, focus=focus)
+    pairs = _focus(focus, columns)
+    selected = frame if list(frame.columns) == columns else frame.loc[:, columns]
+    rows = selected.dropna()
     dropped = int(len(frame) - len(rows))
     count = len(rows)
     if count < MIN_ROWS:
@@ -319,11 +321,28 @@ def causal_directions(frame: pd.DataFrame, columns: list[str], options: dict[str
             f"causal_direction needs at least {MIN_ROWS} rows complete on every analysis column; "
             f"{count} remain after {dropped} with a missing value")
     data = rows.to_numpy(dtype=float)
-    constant = [column for column, spread in zip(columns, np.ptp(data, axis=0)) if spread == 0]
-    if constant:
+    if not all_finite(data):
+        invalid = [column for column, values in zip(columns, data.T) if not all_finite(values)]
         raise StatisticalTestContractError(
-            "causal_direction cannot orient a constant column: " + ", ".join(constant))
+            f"causal_direction found non-finite values in {', '.join(invalid)} on {count} complete rows. "
+            "Check the source values before fitting.")
+    if dropped or any(dtype.kind != "f" or dtype.itemsize > 8 for dtype in rows.dtypes):
+        try:
+            check_columns(pd.DataFrame(data, columns=columns, copy=False), columns, focus=focus)
+        except StatisticalTestContractError as exc:
+            raise StatisticalTestContractError(
+                f"On {count} complete rows ({dropped} missing rows excluded), {exc}") from exc
     _collinear(data, columns)
+    return data, dropped, pairs
+
+
+def causal_directions(frame: pd.DataFrame, columns: list[str], options: dict[str, Any]) -> list[dict[str, Any]]:
+    data, dropped, pairs = _analysis_sample(frame, columns, options.get("focus"))
+    count = len(data)
+    replications = int(options.get("bootstrap_replications") or DEFAULT_REPLICATIONS)
+    seed = int(options["seed"]) if options.get("seed") is not None else DEFAULT_SEED
+    level = float(options.get("confidence_level") or 0.95)
+    alpha = 1 - level
     order, kept, p_value = _graph(data, alpha)
     coefficient = _edges(data, order)[0]
     size = min(count, MAX_RESAMPLE_ROWS)
