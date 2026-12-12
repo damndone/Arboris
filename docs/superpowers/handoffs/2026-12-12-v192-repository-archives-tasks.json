@@ -64,6 +64,19 @@
    ]
   }
  ],
- "progress": {},
+ "progress": {
+  "D1": {
+   "status": "done",
+   "commits": [
+    "10021f5a"
+   ]
+  },
+  "D2": {
+   "status": "done",
+   "commits": [
+    "fcc93917"
+   ]
+  }
+ },
  "baseline": "64e351a5f8edb5f63ca6d908afa11faf36f954ba"
 }
