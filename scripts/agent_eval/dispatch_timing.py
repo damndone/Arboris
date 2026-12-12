@@ -32,7 +32,7 @@ def _client_steps(task, rows, durations, counts):
         raise ValueError(f"Incomplete client events in {task}")
 
 
-def summarize_dispatch(folder, tapes, rows):
+def summarize_dispatch(folder, tapes, rows, *, task_times=None):
     """Require complete alignment. Tool spans may overlap and are excluded from the additive breakdown."""
     starts = {}
     for path in folder.rglob("shared-serial.json"):
@@ -89,8 +89,10 @@ def summarize_dispatch(folder, tapes, rows):
         for name, value in totals.items():
             seconds[name].append(value)
         seconds["wall"].append(wall)
-        seconds["wall_less_identified_waits"].append(wall - totals["registration_wait"]
-                                                      - totals["rate_limited"] - totals["retry_gap"])
+        adjusted = wall - totals["registration_wait"] - totals["rate_limited"] - totals["retry_gap"]
+        seconds["wall_less_identified_waits"].append(adjusted)
+        if task_times is not None:
+            task_times[task] = {"wall_s": wall, "adjusted_s": adjusted}
         counts["tasks"] += 1
     if not counts["tasks"]:
         raise ValueError("No final tasks with timing evidence")

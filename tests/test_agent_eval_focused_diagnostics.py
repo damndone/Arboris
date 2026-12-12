@@ -1,0 +1,51 @@
+"""Small diagnostic selections must never be reported as complete panels."""
+
+import json
+
+import pytest
+
+from agent_eval.focused_diagnostics import launch, select_tasks
+from agent_eval.recorder import _Tape
+from agent_eval.retest_panels import QR55
+
+
+def test_diagnostics_keep_wrong_and_slow_once_and_separate_provider_waits():
+    results = {"incorrect": dict(correct=False, wall_s=10, adjusted_s=10),
+               "waiting": dict(correct=True, wall_s=90, adjusted_s=1),
+               "slow": dict(correct=True, wall_s=9, adjusted_s=9)}
+    selected = select_tasks(results, 2)
+    assert selected["selected"] == ["incorrect", "slow"]
+    assert selected["slow_wall"] == ["waiting", "incorrect"]
+    assert selected["exploratory"]
+    results["incorrect"]["correct"] = None
+    with pytest.raises(ValueError, match="missing grades"):
+        select_tasks(results, 2)
+
+
+def test_only_registered_entrypoints_receive_the_limited_selection(tmp_path, monkeypatch):
+    selected = {"selected": list(QR55[:2]), "source": "recorded"}
+    monkeypatch.setenv("WORKBENCH_EVAL_ACCEPT_UNKNOWN_USAGE", "1")
+    monkeypatch.setenv("WORKBENCH_EVAL_MIN_START_INTERVAL_S", "18")
+    for live in (False, True):
+        command, env = launch(selected, tmp_path, live=live, reason="Check new scoped proposals.", estimate_gb=0.4)
+        assert command[command.index("--tasks") + 1] == ",".join(QR55[:2])
+        assert "--panel" not in command and "--paid-approval" not in command
+        if live:
+            assert "--exploratory-reason" in command and "--nvidia-free-ledger" in command
+            assert "--nvidia-shared-serial-ledger" in command
+            assert float(env["WORKBENCH_EVAL_MIN_START_INTERVAL_S"]) >= 18
+            assert env["WORKBENCH_EVAL_ACCEPT_UNKNOWN_USAGE"] == "0"
+        else:
+            assert command[1].endswith("replay_round.py") and command[command.index("--workers") + 1] == "1"
+    with pytest.raises(ValueError, match="nonempty"):
+        launch(dict(selected, selected=[]), tmp_path, live=True, reason="No dispatch.", estimate_gb=1)
+
+
+def test_replay_profiles_count_utf8_bytes_without_storing_tool_or_message_text(tmp_path):
+    log = tmp_path / "sizes.jsonl"
+    tape = _Tape(tmp_path / "tape", "record", request_log=log)
+    body = '{"tools":[{"name":"private"}],"messages":[{"role":"user","content":"数据"}]}'.encode()
+    tape.log_request(body)
+    raw = log.read_text()
+    assert "private" not in raw and "数据" not in raw
+    assert json.loads(raw)["request_bytes"] == len(body) and json.loads(raw)["tool_count"] == 1
