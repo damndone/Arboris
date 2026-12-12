@@ -15,7 +15,7 @@ import pandas as pd
 from pandas.api import types as pandas_types
 
 from .checks.ar_cancellation import current_check
-from .data_v2 import gather_numeric_column
+from .data_v2 import binary_score_ranks, gather_numeric_column
 from .native_build import NativeBuildError, artifact_names, default_output, manifest_path, verify_build
 
 ABI_VERSION = 1
@@ -492,8 +492,9 @@ def _classification_metrics(actual: np.ndarray, score: np.ndarray | float, posit
     if positives and negatives:
         auc = 0.5
         if isinstance(score, np.ndarray):
-            ranks = pd.Series(score).rank(method="average").to_numpy()
-            auc = float((ranks[positive].sum() - positives * (positives + 1) / 2) / (positives * negatives))
+            ranked = binary_score_ranks(score, positive)
+            rank_sum = ranked[0] if ranked is not None else pd.Series(score).rank(method="average").to_numpy()[positive].sum()
+            auc = float((rank_sum - positives * (positives + 1) / 2) / (positives * negatives))
     return {
         "log_loss": float((losses / actual.size).sum()),
         "brier_score": float(np.mean(incorrect_probability**2)),

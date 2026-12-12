@@ -420,7 +420,7 @@ def group_positions(series: pd.Series, levels: list, has_missing: bool):
     code_bytes = np.dtype(np.intp).itemsize if text else 1
     if groups <= np.dtype(np.intp).itemsize + code_bytes or len(levels) > 255:
         return None
-    if text and (lib := bitmaps.library()) is not None:
+    if text and bitmaps.library() is not None:
         expected = pd.Index([*levels, pd.NA] if has_missing else levels, dtype=series.dtype)
         if series.dtype.storage == "pyarrow":
             codes = _arrow_codes(series.array.__arrow_array__(), expected.array.__arrow_array__())
@@ -428,7 +428,7 @@ def group_positions(series: pd.Series, levels: list, has_missing: bool):
             codes = expected.get_indexer(series)
         if codes.dtype.kind != "i" or not expected.is_unique:
             raise RuntimeError("text group levels do not cover the selected rows")
-        positions, offsets = _group_slices(codes, groups, lib)
+        positions, offsets = group_slices(codes, groups)
         if (np.diff(offsets) == 0).any():
             raise RuntimeError("text group levels do not cover the selected rows")
         return [positions[offsets[i]:offsets[i + 1]] for i in range(groups)]
@@ -638,6 +638,27 @@ def borrow_design_columns(frame: pd.DataFrame, names: Sequence[str]) -> pd.DataF
     return pd.DataFrame({name: frame[name] for name in names}, index=frame.index, copy=False)
 
 
+def binary_score_ranks(scores: np.ndarray, positive: np.ndarray, thresholds=()):
+    """Sum positive average ranks and count positives and negatives at descending inclusive cuts."""
+    if (scores.ndim != 1 or scores.dtype != np.float64 or positive.dtype != np.bool_
+            or scores.shape != positive.shape or not positive.flags.c_contiguous
+            or not scores.flags.c_contiguous or not scores.flags.aligned
+            or len(scores) * (len(scores) + 1) > 2**53 or (lib := bitmaps.library()) is None):
+        return None
+    cuts = np.require(thresholds, dtype=np.float64, requirements=["C", "A"])
+    if cuts.ndim != 1:
+        raise ValueError("expected a one-dimensional threshold vector")
+    counts = np.empty((len(cuts), 2), dtype=np.uint64)
+    doubled = lib.arboris_data_score_ranks(
+        scores.ctypes.data, positive.ctypes.data, len(scores), cuts.ctypes.data, len(cuts), counts.ctypes.data,
+    )
+    if doubled == -2:
+        return None
+    if not 0 <= doubled <= len(scores) * (len(scores) + 1):
+        raise RuntimeError("invalid binary score ranking buffers or threshold order")
+    return doubled / 2., counts
+
+
 def regular_grid(values: np.ndarray, *, step=None, tolerance=0.) -> bool | None:
     """Check equal integer increments or a floating grid. None means an invalid floating increment."""
     if values.ndim != 1 or len(values) < 2:
@@ -804,8 +825,17 @@ def numeric_crosstab(left: pd.Series, right: pd.Series, *, max_levels: int) -> p
     return pd.DataFrame(table[np.ix_(rows, cols)], index=index, columns=columns, copy=False)
 
 
-def _group_slices(codes, groups, lib):
-    codes = np.ascontiguousarray(codes, dtype=np.intp)
+def group_slices(codes: np.ndarray, groups: int):
+    """Arrange zero-based group codes in stable order and retain empty group offsets."""
+    if codes.ndim != 1 or codes.dtype.kind != "i" or groups < 0:
+        raise ValueError("expected one-dimensional integer group codes")
+    codes = np.require(codes, dtype=np.intp, requirements=["C", "A"])
+    if groups > len(codes) or (lib := bitmaps.library()) is None:
+        positions = np.argsort(codes, kind="stable")
+        ordered = codes[positions]
+        if len(ordered) and (ordered[0] < 0 or ordered[-1] >= groups):
+            raise RuntimeError("invalid group code buffers")
+        return positions, np.searchsorted(ordered, np.arange(groups + 1))
     positions = np.empty_like(codes)
     offsets = np.empty(groups + 1, dtype=np.intp)
     status = lib.arboris_data_group_codes(codes.ctypes.data, len(codes), groups,
@@ -821,7 +851,7 @@ def stable_groups(keys: np.ndarray):
     if lib is not None:
         codes, levels = pd.factorize(keys, sort=False, use_na_sentinel=False)
         if not pd.isna(levels).any():
-            positions, offsets = _group_slices(codes, len(levels), lib)
+            positions, offsets = group_slices(codes, len(levels))
             return ((key, positions[offsets[i]:offsets[i + 1]]) for i, key in enumerate(levels))
     return ((key, np.flatnonzero(keys == key)) for key in pd.unique(keys))
 

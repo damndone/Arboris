@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from itertools import compress
 import math
 from typing import Any
 
@@ -141,20 +142,20 @@ def _validate_inputs(
     if not y_values:
         _fail("ROC_DIAGNOSTICS_EMPTY_INPUT", "at least one observation is required")
 
-    missing_indices = [
-        index
-        for index, (target, score) in enumerate(zip(y_values, score_values))
-        if _is_missing(target) or _is_missing(score)
-    ]
-    if missing_indices and missing_policy == "reject":
+    keep = bytearray(
+        not (_is_missing(target) or _is_missing(score))
+        for target, score in zip(y_values, score_values)
+    )
+    dropped = keep.count(0)
+    if dropped and missing_policy == "reject":
         _fail(
             "ROC_DIAGNOSTICS_MISSING_VALUE",
             "missing target or score requires missing_policy=drop_explicit",
         )
-    if missing_indices:
-        keep = [index for index in range(len(y_values)) if index not in set(missing_indices)]
-        y_values = [y_values[index] for index in keep]
-        score_values = [score_values[index] for index in keep]
+    if dropped:
+        y_values = list(compress(y_values, keep))
+        score_values = list(compress(score_values, keep))
+    del keep
 
     numeric_scores: list[float] = []
     for score in score_values:
@@ -198,7 +199,7 @@ def _validate_inputs(
             "missing_policy": missing_policy,
             "n_input": n_input,
             "n_used": len(y_values),
-            "dropped_count": len(missing_indices),
+            "dropped_count": dropped,
         },
     )
 
@@ -286,10 +287,11 @@ def _probability_metrics(y_binary: np.ndarray, scores: np.ndarray, score_semanti
     if invalid_log_loss:
         log_loss = None
     else:
-        contributions = [
-            -math.log(score) if label == 1 else -math.log1p(-score)
-            for label, score in zip(y_binary.tolist(), scores.tolist())
-        ]
+        contributions = np.fromiter(
+            (-math.log(score) if label == 1 else -math.log1p(-score)
+             for label, score in zip(memoryview(y_binary), memoryview(scores))),
+            dtype=float, count=len(scores),
+        )
         log_loss = float(np.mean(contributions))
     return {
         "available": True,

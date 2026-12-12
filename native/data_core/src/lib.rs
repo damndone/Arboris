@@ -3,6 +3,7 @@ mod duplicates;
 mod frequencies;
 mod network;
 mod replicates;
+mod score_ranks;
 
 use std::slice;
 
