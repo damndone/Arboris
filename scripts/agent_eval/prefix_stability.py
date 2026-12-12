@@ -11,31 +11,80 @@ Run: .venv/bin/python scripts/agent_eval/prefix_stability.py <replay out folder>
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
+from collections import Counter
 from pathlib import Path
 
 
-def _requests(path: Path) -> list[dict]:
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").split("\n") if line.strip()]
+def _rows(path: Path):
+    with (gzip.open(path) if path.suffix == ".gz" else path.open("rb")) as stream:
+        for line in stream:
+            if line.strip():
+                yield json.loads(line)
+
+
+def _usage(row):
+    status = row.get("status")
+    if not isinstance(status, int) or not 200 <= status < 300:
+        return {"attempts": 1, "throttled" if status == 429 else "failed": 1}
+    usage = row.get("usage") or {}
+    details = usage.get("prompt_tokens_details") or {}
+    counts = {"attempts": 1, "successes": 1}
+    total = usage.get("prompt_tokens")
+    if type(total) is not int or total < 0:
+        return dict(counts, unknown_input=1, unknown_cache=1)
+    counts["input"] = total
+    hits = [n for n in (usage.get("prompt_cache_hit_tokens"), details.get("cached_tokens")) if n is not None]
+    miss = usage.get("prompt_cache_miss_tokens")
+    if (not hits or any(type(n) is not int or n != hits[0] or not 0 <= n <= total for n in hits)
+            or miss is not None and (type(miss) is not int or miss != total - hits[0])):
+        return dict(counts, unknown_cache=1)
+    return dict(counts, cached=hits[0], uncached=total - hits[0])
+
+
+def provider_usage(folder: Path) -> dict:
+    """Count recorded inputs separately from grades. First success per final run excludes archived attempts."""
+    totals = {name: Counter() for name in ("all", "final", "first")}
+    for path in folder.rglob("provider_tape.jsonl*"):
+        if path.name not in {"provider_tape.jsonl", "provider_tape.jsonl.gz"} or path.parent.parent.name != "tasks":
+            continue
+        if path.suffix == ".gz" and path.with_suffix("").exists():
+            raise ValueError(f"Two tapes for one run in {path.parent}")
+        archived = any(part.startswith("attempt") for part in path.relative_to(folder).parts[:-3])
+        first = True
+        for row in _rows(path):
+            counts = _usage(row)
+            totals["all"].update(counts)
+            if not archived:
+                totals["final"].update(counts)
+                if first and counts.get("successes"):
+                    totals["first"].update(counts)
+                    first = False
+    return totals
 
 
 def report(folder: Path) -> dict:
     tasks = {}
     first_requests = []
     for path in sorted(folder.glob("qrdata40/ask/*/tasks/*/replayed_requests.jsonl")):
-        requests = _requests(path)
-        if not requests:
+        requests = _rows(path)
+        earlier = next(requests, None)
+        if earlier is None:
             continue
+        first_requests.append(earlier)
+        count = 1
         breaks = []
-        for index, (earlier, later) in enumerate(zip(requests, requests[1:]), start=1):
+        for index, later in enumerate(requests, start=1):
             old = [message["sha256"] for message in earlier["messages"]]
             new = [message["sha256"] for message in later["messages"]]
             if new[: len(old)] != old or later["tools_sha256"] != earlier["tools_sha256"]:
                 shared = next((k for k, (a, b) in enumerate(zip(old, new)) if a != b), min(len(old), len(new)))
                 breaks.append({"request": index, "shared_messages": shared, "of": len(old),
                                "tools_changed": later["tools_sha256"] != earlier["tools_sha256"]})
-        tasks[path.parts[-4]] = {"requests": len(requests), "breaks": breaks}
-        first_requests.append(requests[0])
+            earlier = later
+            count += 1
+        tasks[path.parts[-4]] = {"requests": count, "breaks": breaks}
     across = []
     for k in range(1, 9):
         heads = {(request["tools_sha256"], tuple(message["sha256"] for message in request["messages"][:k]))
@@ -54,11 +103,15 @@ def report(folder: Path) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("folder", type=Path)
+    parser.add_argument("--provider", action="store_true", help="Report actual provider cache counters for one round")
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()
-    result = report(args.folder)
+    result = provider_usage(args.folder) if args.provider else report(args.folder)
     if args.json:
         args.json.write_text(json.dumps(result, indent=1, ensure_ascii=False), encoding="utf-8")
+    if args.provider:
+        print(json.dumps(result))
+        return
     print(f"tasks {len(result['tasks'])}, request transitions {result['transitions']}, prefix breaks {result['breaks']}, "
           f"distinct tool definitions {result['distinct_tools']}")
     for row in result["across_tasks"]:

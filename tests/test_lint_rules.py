@@ -533,3 +533,14 @@ def test_adapter_imports_follow_real_uses_and_keep_public_exports(tmp_path):
     issue, = lint_rules.adapter_imports_are_used(tmp_path)
     assert issue.rule == "unused-adapter-import" and issue.line == 2
     assert "remove the unused import Unused" in issue.message
+
+
+def test_provider_reports_must_stream_tapes(tmp_path):
+    report = tmp_path / "scripts/agent_eval/prefix_stability.py"
+    report.parent.mkdir(parents=True)
+    for expression in ("path.read_text()", "gzip.open(path).read()", "stream.readlines()", "path.read_bytes()"):
+        report.write_text(expression)
+        error, = lint_rules.provider_reports_stream(tmp_path)
+        assert "iterate" in error.message
+    report.write_text("for line in stream: json.loads(line)")
+    assert not list(lint_rules.provider_reports_stream(tmp_path))

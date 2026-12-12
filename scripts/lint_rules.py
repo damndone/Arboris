@@ -389,6 +389,18 @@ def replay_input_retention(root: Path) -> Iterator[Violation]:
         calls = calls[calls.index(expected) + 1:]
 
 
+def provider_reports_stream(root: Path) -> Iterator[Violation]:
+    path = root / "scripts/agent_eval/prefix_stability.py"
+    if path.is_file():
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and (
+                node.func.attr in {"read_text", "read_bytes", "readlines"} or
+                node.func.attr == "read" and not node.args and not node.keywords
+            ):
+                yield Violation("provider-report-stream", _relative(path, root), node.lineno,
+                                "iterate JSONL and gzip streams one record at a time with _rows(path)")
+
+
 def sample_buffer_retention(root: Path) -> Iterator[Violation]:
     workbench = root / "backend/workbench"
     paths = [root / "scripts/agent_eval_run.py", workbench / "ingestion.py", workbench / "cli_commands.py",
@@ -1007,6 +1019,8 @@ RULES: tuple[Rule, ...] = (
     Rule("gitignore-node-modules-symlink",
          "v1.6.5: node_modules/ in .gitignore missed the worktree symlinks and one merge broke every worktree",
          gitignore_names_node_modules_without_a_trailing_slash),
+    Rule("provider-report-stream", "provider and replay summaries retained complete tapes while parsing",
+         provider_reports_stream),
     Rule("jsonl-split-at-newline",
          "v1.9.1 agent pipeline (2026-11-03): one U+2028 in a message made a whole session log unreadable; "
          "21 more readers had the same split",
