@@ -55,6 +55,7 @@ def _reader_scope(facts):
         return None
     if results:
         from .validation_followups import dataset_source
+        from .request_details import registered_workflow_models
         from .workflow_contracts import STEP_PRODUCES_DATASET
 
         if not isinstance(results, list):
@@ -70,6 +71,11 @@ def _reader_scope(facts):
                             or not isinstance(artifact.get("evidence_ref"), dict) or not artifact.get("artifact_id")
                             or artifact["evidence_ref"].get("artifact_id") != artifact["artifact_id"]):
                         scope = "readers"
+                continue
+            if step.get("artifacts") == [] and "model_estimates" in step:
+                if not registered_workflow_models(step):
+                    return None
+                scope = scope or "inline"
                 continue
             entries = step.get("artifacts_without_result_view")
             if (step.get("artifacts") != [] or not isinstance(entries, list) or not entries

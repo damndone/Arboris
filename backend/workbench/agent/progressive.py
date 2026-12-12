@@ -69,8 +69,14 @@ def _inspected_form(call, reply):
             requested = [args["operation_id"], *requested]
         vocabulary = contract["step_vocabulary"]
         specs = vocabulary["step_operations"]
-        if (not vocabulary.get("unknown_step_operation_ids")
-                and requested and set(requested) == specs.keys()
+        if unknown := vocabulary.get("unknown_step_operation_ids"):
+            hint = output.get("compose", {})
+            roles = hint.get("goal_bindings", {})
+            if (hint.get("design") == "compose" and set(requested) == roles.keys() == specs.keys() | set(unknown)
+                    and all(roles[name].get("step_operation_id") for name in unknown)):
+                return "compose"
+            return False
+        if (requested and set(requested) == specs.keys()
                 and all("fields" in spec and "required" in spec for spec in specs.values())):
             return "steps"
     except (KeyError, TypeError, ValueError, AttributeError):

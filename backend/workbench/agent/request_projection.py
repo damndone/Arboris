@@ -10,7 +10,7 @@ from typing import NamedTuple
 from ..egress import REQUEST_RESULT_REF, REQUEST_TOOL_OUT_OF_SCOPE
 from .bounds import column_table, expand_column_table, head
 from .fit_attention import read_fit_checks, split_attention
-from .request_details import STATE_NAME, LocalOperationReference, registered_fit_artifact
+from .request_details import STATE_NAME, LocalOperationReference, registered_workflow_models
 
 
 def names_2sls(question):
@@ -217,7 +217,7 @@ def inspected_proposal_fields(messages, tools, *, question=None):
         fields = branch.get("properties", {})
         operation_id = fields.get("operation_id", {}).get("const")
         if operation_id:
-            branches[operation_id] = fields if operation_id not in branches else None
+            branches[operation_id] = branch if operation_id not in branches else None
     result = list(messages)
     for index in inspected:
         message = messages[index]
@@ -231,10 +231,13 @@ def inspected_proposal_fields(messages, tools, *, question=None):
             continue
         if pending is not None and operation["operation_id"] not in pending:
             continue
-        fields = branches.get(operation["operation_id"])
+        branch = branches.get(operation["operation_id"])
+        if not branch:
+            continue
+        fields = branch["properties"]
         if not fields or fields.get("operation_version", {}).get("const") not in (None, operation.get("operation_version")):
             continue
-        address = {"operation_id": operation["operation_id"]}
+        address = {"operation_id": operation["operation_id"], "required": branch.get("required", [])}
         for key in ("target", "preconditions"):
             spec = fields.get(key, {})
             if isinstance(spec.get("properties"), dict):
@@ -502,6 +505,9 @@ def _inspected_proposal_address(fields, output, *, requested_2sls):
         steps = vocabulary.get("step_operations", {}) if isinstance(vocabulary, dict) else {}
         genesis = steps.get("model.genesis", {}) if isinstance(steps, dict) else {}
         types = genesis.get("field_types", {}) if isinstance(genesis, dict) else {}
+        if isinstance(types, dict) and types.get("branches") == "list":
+            fields = {**fields, "branches[]": {"required": ["branch_id", "outcome", "predictors"],
+                                              "branch_id": "unique, non-empty string"}}
         if requested_2sls and isinstance(types, dict) and all(types.get(k) == "list" for k in ("iv_endog", "iv_instruments", "branches")):
             fields = {**fields, "iv_workflow_fields": {
                 "changes": "JSON object", "changes.steps": "array of workflow steps",
@@ -540,24 +546,10 @@ def _bounded_workflow_fits(steps):
     for step in steps or ():
         if not isinstance(step, dict) or "model_estimates" not in step:
             continue
-        estimates = step["model_estimates"]
-        branches = step.get("model_branches")
-        if (step.get("status") != "completed" or not isinstance(estimates, dict)
-                or not isinstance(branches, list) or not isinstance(estimates.get("models"), list)
-                or not estimates["models"] or estimates.get("runs_not_shown") != []):
+        if not (registered := registered_workflow_models(step)):
             return None
-        for model in estimates["models"]:
-            if not isinstance(model, dict):
-                return None
-            run, model_id = model.get("run_id"), model.get("model_id")
-            rows = model.get("coefficients")
-            if (not isinstance(run, str) or not run or not isinstance(model_id, str) or not model_id
-                    or not any(isinstance(b, dict) and b.get("run_id") == run and b.get("model_id") == model_id
-                               for b in branches)
-                    or not isinstance(rows, list) or len(rows) > 8
-                    or registered_fit_artifact(model, run, model_id) is None):
-                return None
-        models, _ = split_attention(estimates["models"])
+        estimates = step["model_estimates"]
+        models, _ = split_attention(registered)
         fits.append({**_selected(step, ("step_id", "operation_id", "model_branches")),
                      "model_estimates": {**estimates, "models": models}})
     if not fits:

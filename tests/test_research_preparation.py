@@ -85,6 +85,26 @@ def test_first_address_carries_only_requested_plan_roles(panel_seed, monkeypatch
     assert "predictors=[treatment]" in hint["guidance"]
 
 
+@pytest.mark.parametrize("share_rows", [False, True])
+def test_first_binding_explains_user_only_rows_under_the_current_provider_policy(panel_seed, monkeypatch, share_rows):
+    from tests.test_egress import REMOTE
+    from workbench.artifacts import write_json
+    from workbench.egress import REMOTE_DEFAULT_ALLOW
+
+    provider, run = panel_seed
+    index = run / "node_index.json"
+    write_json(index, {**json.loads(index.read_text()), "stage:cleaned": {"node_hash": "b" * 64}})
+    if share_rows:
+        save_policy(provider.project_root, EgressPolicy(providers={REMOTE.provider_id: REMOTE_DEFAULT_ALLOW | {"rows"}}))
+    monkeypatch.setenv("WORKBENCH_AGENT_PROGRESSIVE", "1")
+    _, _, send = chain(panel_seed, monkeypatch)
+    body = send("Estimate the effect of dose on the outcome.")
+    address, = [json.loads(m["content"]) for m in body["messages"] if m.get("name") == "workbench_source_address"]
+    assert "show_dataset_rows" in offered(body)
+    assert ("show_dataset_rows" in address.get("row_access", "")) is not share_rows, (
+        "Explain user-only displays before binding and keep the user's local viewer available")
+
+
 def test_missing_scope_or_invalid_operation_never_opens_data(tmp_path, monkeypatch):
     root, args, _ = selected(tmp_path)
     _, registry, _ = setup(root, monkeypatch)

@@ -790,6 +790,14 @@ def guard_outgoing_messages(
                 and not protocols and not columns and "aggregate" in allowed):
             from .research_actions import project_binding_facts
             outgoing["content"] = project_binding_facts(outgoing.get("content"), payload)
+        if (role == "system" and message.get("name") == "workbench_source_address"
+                and not columns and not protocols and "workbench_state" in allowed
+                and tool_content_class("show_dataset_rows") not in allowed):
+            address = _parse_json(outgoing.get("content"))
+            if isinstance(address, dict) and address.get("protocol_version") == "fit-operation-contract/v1":
+                address["row_access"] = ("show_dataset_rows displays rows only to the user. "
+                                         "Bind from the visible schema or permitted summaries.")
+                outgoing["content"] = json.dumps(address, ensure_ascii=False, separators=(",", ":"))
         decision = "withheld_in_part" if protocols else "redacted" if columns else "sent"
         decisions.append(_Decision(index, role, content_class, decision, tool_id, columns, protocols))
         guarded.append(outgoing)

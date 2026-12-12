@@ -95,6 +95,13 @@ def test_continuation_needs_a_local_successful_receipt_and_keeps_reader_contract
     handoff = dict(table, step_id="sample", input_for_next_step={
         "spec.source": {"from_step": "sample", "output": "produced_dataset"}})
     assert step_vocabulary_lines() not in resume("verified-source", results=[handoff], inline=True)
+    from tests.test_v192_agent_request_workflow_estimates import workflow_receipt
+    repo, _, _ = setup(tmp_path, monkeypatch)
+    prepared = workflow_receipt(repo).payload["metadata"]["results"][0]
+    fitted = dict(prepared, artifacts=[])
+    assert step_vocabulary_lines() not in resume("fitted", results=[handoff, fitted], inline=True)
+    assert resume("wrong-fit", results=[handoff, dict(fitted, model_branches=[])]) == full
+    assert resume("partial-model", results=[handoff, fitted], delivery={"status": "partial", "missing": ["report"]}) == full
     assert step_vocabulary_lines() not in resume("intermediate", results=[handoff], inline=True,
                                                 delivery={"status": "partial", "missing": ["fit"]})
     artifact = {"artifact_id": "summary", "result": {"count": 77}, "evidence_ref": {"artifact_id": "summary"}}
@@ -181,6 +188,24 @@ def test_progressive_start_keeps_all_designs_and_a_stable_prefix_then_restores_e
     followup = ask("继续查看结果。")
     assert set(offered(followup)) == {t["tool_id"] for t in registry.descriptors()}
     assert followup["messages"][0]["content"] == complete
+
+
+def test_capability_in_step_lookup_stays_narrow_until_real_step_contracts_are_available(tmp_path, monkeypatch):
+    root, args, _ = selected(tmp_path)
+    mixed = dict(request(args), step_operation_ids=["data.aggregate", "model.logit"])
+    exact = dict(mixed, step_operation_ids=["data.aggregate", "model.genesis"])
+    first, corrected, enabled = exchange(root, monkeypatch, [(CONTRACT, mixed)], [(CONTRACT, exact)])[0]
+    assert first["tools"] == corrected["tools"] == enabled["tools"], (
+        "Recover a recognized capability in the compose form without republishing every tool")
+    assert first["messages"][0] == corrected["messages"][0] == enabled["messages"][0]
+    assert "proposal_fields" not in replies(corrected)[-1]["output"]
+    assert not any(m.get("name") == "workbench_workflow_forms" for m in corrected["messages"])
+    shape = offered(enabled)["run_operation"]["parameters"]
+    workflow, = [b for b in shape["oneOf"] if "changes" in b["properties"]]
+    fields = replies(enabled)[-1]["output"]["proposal_fields"]
+    assert fields["required"] == workflow["required"], (
+        "Publish every required proposal field with its verified address")
+    assert "branch_id" in fields["branches[]"]["required"]
 
 
 def test_joint_step_receipt_removes_only_the_repeated_index_and_keeps_full_proposal(tmp_path, monkeypatch):

@@ -150,6 +150,28 @@ def registered_fit_artifact(model, run_id, model_id):
     return None
 
 
+def registered_workflow_models(step):
+    """Only compact workflow estimates backed by the corresponding registered model branches."""
+    estimates = step.get("model_estimates")
+    branches = step.get("model_branches")
+    if (step.get("status") != "completed" or not isinstance(estimates, dict)
+            or not isinstance(branches, list) or not isinstance(estimates.get("models"), list)
+            or not estimates["models"] or estimates.get("runs_not_shown") != []):
+        return None
+    for model in estimates["models"]:
+        if not isinstance(model, dict):
+            return None
+        run, model_id = model.get("run_id"), model.get("model_id")
+        rows = model.get("coefficients")
+        if (not isinstance(run, str) or not run or not isinstance(model_id, str) or not model_id
+                or not any(isinstance(b, dict) and b.get("run_id") == run and b.get("model_id") == model_id
+                           for b in branches)
+                or not isinstance(rows, list) or len(rows) > 8
+                or registered_fit_artifact(model, run, model_id) is None):
+            return None
+    return estimates["models"]
+
+
 def confirmed_fit_preview(facts):
     """Address a produced model from its recorded outcome, before request egress filtering."""
     if not isinstance(facts, dict) or facts.get("status") != "completed" or facts.get("error"):
