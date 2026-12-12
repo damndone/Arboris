@@ -581,6 +581,40 @@ def numeric_group_sizes(
     return tuple(map(int, sizes))
 
 
+@dataclass(frozen=True)
+class FiniteSeries:
+    count: int
+    first: int
+    stop: int
+    first_gap: int
+    infinite: int
+    zeros: int
+    negatives: int
+    max_abs: float
+    min_nonzero_abs: float
+
+
+def finite_series(values: np.ndarray) -> FiniteSeries:
+    """Summarize finite rows and their extent. Missing positions use len(values)."""
+    if values.ndim != 1 or values.dtype != np.float64:
+        raise ValueError("expected a float64 vector")
+    if (lib := bitmaps.library()) is not None:
+        data = np.require(values, requirements=["C", "A"])
+        out = np.empty(9, dtype=np.uint64)
+        if lib.arboris_data_finite_series(data.ctypes.data, len(data), out.ctypes.data):
+            raise RuntimeError("invalid finite series buffers")
+        return FiniteSeries(*map(int, out[:7]), *map(float, out[7:].view(np.float64)))
+    valid = np.isfinite(values)
+    finite = values[valid]
+    first = int(valid.argmax()) if finite.size else len(values)
+    stop = len(values) - int(valid[::-1].argmax()) if finite.size else len(values)
+    gap = first + int(valid[first:stop].argmin()) if stop - first > len(finite) else len(values)
+    magnitude = np.abs(finite)
+    return FiniteSeries(len(finite), first, stop, gap, int(np.isinf(values).sum()),
+                        int(np.count_nonzero(finite == 0)), int(np.count_nonzero(finite < 0)),
+                        float(magnitude.max(initial=0)), float(magnitude.min(where=magnitude > 0, initial=np.inf)))
+
+
 def binary_paths(entities: pd.Series, times: pd.Series, states: pd.Series):
     """Summarize unique entity-time observations, or defer nonbinary and nonnumeric paths."""
     if not (len(entities) == len(times) == len(states)):

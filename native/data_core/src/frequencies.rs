@@ -289,3 +289,59 @@ pub unsafe extern "C" fn arboris_data_group_sizes(
     slice::from_raw_parts_mut(output, 3).copy_from_slice(&result);
     0
 }
+
+/// # Safety
+/// Values addresses rows aligned doubles. The disjoint output holds nine aligned
+/// words: seven counts or indices, then absolute maximum and nonzero minimum bits.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_finite_series(
+    values: *const f64,
+    rows: usize,
+    output: *mut u64,
+) -> i32 {
+    if values.is_null()
+        || !values.is_aligned()
+        || output.is_null()
+        || !output.is_aligned()
+        || rows > isize::MAX as usize / 8
+    {
+        return -1;
+    }
+    let (mut first, mut stop, mut gap) = (rows, rows, rows);
+    let (mut count, mut infinite, mut zeros, mut negatives) = (0u64, 0u64, 0u64, 0u64);
+    let (mut maximum, mut minimum) = (0.0_f64, f64::INFINITY);
+    for (i, &value) in slice::from_raw_parts(values, rows).iter().enumerate() {
+        if !value.is_finite() {
+            infinite += value.is_infinite() as u64;
+            if count > 0 && gap == rows {
+                gap = i
+            }
+            continue;
+        }
+        first = first.min(i);
+        stop = i + 1;
+        count += 1;
+        if value == 0.0 {
+            zeros += 1;
+        } else {
+            negatives += (value < 0.0) as u64;
+            maximum = maximum.max(value.abs());
+            minimum = minimum.min(value.abs());
+        }
+    }
+    if gap >= stop {
+        gap = rows
+    }
+    slice::from_raw_parts_mut(output, 9).copy_from_slice(&[
+        count,
+        first as u64,
+        stop as u64,
+        gap as u64,
+        infinite,
+        zeros,
+        negatives,
+        maximum.to_bits(),
+        minimum.to_bits(),
+    ]);
+    0
+}
