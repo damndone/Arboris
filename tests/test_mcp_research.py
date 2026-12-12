@@ -42,7 +42,8 @@ def test_stdio_negotiation_preview_and_session_scoped_status(tmp_path):
         try:
             client = MCPClient(process.stdout, process.stdin)
             tools = client.list_tools()
-            assert [item["name"] for item in tools] == ["arboris_preview_example", "arboris_status"]
+            assert [item["name"] for item in tools] == [
+                "arboris_preview_example", "arboris_status", "arboris_capabilities", "arboris_preview_compose"]
             assert tools[0]["inputSchema"] == catalog()[0]["schema"]
             assert client.call_tool("arboris_status", {"request_id": "foreign"})["isError"]
             assert client.call_tool(tools[0]["name"], {**DESIGN, "target": TARGET})["isError"]
