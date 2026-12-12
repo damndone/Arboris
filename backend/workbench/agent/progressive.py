@@ -7,8 +7,8 @@ from dataclasses import replace
 
 from ..egress import REQUEST_RESULT_REF, REQUEST_TOOL_OUT_OF_SCOPE
 from .compaction import SUMMARY_NAME, UNVERIFIED_SUMMARY_NAME
-from .protocol import CHAIN_AGENT_PROTOCOL, DISCOVERY_PROTOCOL, step_publication
-from .request_details import DETAIL_TOOL
+from .protocol import CHAIN_AGENT_PROTOCOL, CONTINUATION_NOTE, DISCOVERY_PROTOCOL, step_publication
+from .request_details import DETAIL_TOOL, STATE_NAME
 
 
 PROFILE = "research-discovery/v2"
@@ -67,7 +67,7 @@ def _intent_tool(tool):
                            "Use the dataset node for source.node_ref. Normal approval applies."}
 
 
-def discovery_request(request, step, *, verified_followup=False):
+def discovery_request(request, step, *, verified_followup=False, completed_result=False):
     """Return the request and whether dispatch is restricted to the starter forms."""
     full = request, False
     if step > 2 or request.expanded_tool_schemas or request.full_workflow_protocol:
@@ -75,11 +75,15 @@ def discovery_request(request, step, *, verified_followup=False):
     history = [m for m in request.messages if m.get("role") != "system"]
     roles = [m.get("role") for m in history]
     followup = verified_followup and step == 0 and roles and roles[-1] == "user"
-    if not followup and roles != ["user"] + ["assistant", "tool"] * step:
+    resume = (completed_result and step == 0 and len(request.messages) >= 2
+              and request.messages[-1].get("role") == "user"
+              and request.messages[-1].get("content") == CONTINUATION_NOTE
+              and request.messages[-2].get("name") == STATE_NAME and not request.messages[-2].get(REQUEST_RESULT_REF))
+    if not (followup or resume) and roles != ["user"] + ["assistant", "tool"] * step:
         return full
     if step == 2 and history[2].get("name") not in _FOLLOW_UP | {DETAIL_TOOL}:
         return full
-    focused = step > 0 and _has_step_contract(history[-2], history[-1])
+    focused = resume or step > 0 and _has_step_contract(history[-2], history[-1])
     if not focused and (step > 1 or step and history[-1].get("name") not in _FOLLOW_UP):
         return full
     protocols = []
@@ -88,7 +92,7 @@ def discovery_request(request, step, *, verified_followup=False):
             continue
         if (message.get("name") in {SUMMARY_NAME, UNVERIFIED_SUMMARY_NAME, "workbench_fit_contract",
                                     "workbench_research_steps", "workbench_initial_plan"}
-                or message.get("name") == "workbench_operation_result" and not followup):
+                or message.get("name") == STATE_NAME and not (followup or resume)):
             return full
         if message.get("name") == "workbench_agent_protocol":
             protocols.append(i)

@@ -82,6 +82,7 @@ def test_first_followup_uses_only_the_confirmed_term_and_rechecks_the_registered
     from workbench.agent.model import ModelStreamEvent, OpenAICompatibleModelAdapter, provider_request_parts
     from workbench.agent.orchestrator import WorkbenchOrchestrator
     from workbench.agent.permissions import PermissionClass, Rule, Rules
+    from workbench.agent.protocol import step_vocabulary_lines
     from workbench.agent.request_details import request_messages
     from workbench.agent.runtime_adapter import headless_runtime_scope
     from workbench.agent.session import JsonlSessionRepository
@@ -136,6 +137,9 @@ def test_first_followup_uses_only_the_confirmed_term_and_rechecks_the_registered
         proposal, = ask("请把所选模型改成 Logit。")["pending_proposals"]
         assert _confirm(client, root, session, head, proposal)["status"] == "completed"
         asyncio.run(continue_headless(root, session, **options))
+        assert offered[-1] == offered[1] > 12
+        assert step_vocabulary_lines() not in sent[-1][0]["content"], (
+            "Continue with the focused step index and all readers after a completed operation")
         original = json.loads(last_result().split("\nmodel_estimates: ")[1].splitlines()[0])["models"][0]
         question = "刚才估计的 x1 系数和标准误是多少？"
         before = len(sent)

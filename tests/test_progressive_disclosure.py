@@ -45,6 +45,32 @@ def replies(body):
     return [json.loads(m["content"]) for m in body["messages"] if m["role"] == "tool"]
 
 
+def test_continuation_needs_a_local_successful_receipt_and_keeps_reader_contracts(tmp_path, monkeypatch):
+    from workbench.agent.context import ContextBuilder
+    from workbench.agent.model import ModelRequest
+    from workbench.agent.progressive import discovery_request
+    from workbench.agent.protocol import CONTINUATION_NOTE
+
+    def resume(session, **extra):
+        repo, registry, _ = setup(tmp_path, monkeypatch, session=session)
+        metadata = {"status": "completed", "results": [{"status": "completed", "artifacts": ["table"]}], **extra}
+        repo.append(session, "custom_message", {"message_type": "agent_operation_result",
+                    "name": "workbench_operation_result", "content": "Receipt", "metadata": metadata})
+        repo.append(session, "custom_message", {"message_type": "agent_continuation", "model_role": "user",
+                    "name": "workbench_continuation", "content": CONTINUATION_NOTE})
+        state = ContextBuilder(repo).build(session, chronological_state=True)
+        request = ModelRequest(messages=state.messages, tools=registry.descriptors())
+        scoped, limited = discovery_request(request, 0, completed_result=state.continuing_completed_result)
+        assert not limited and scoped.tools == request.tools and scoped.messages[1:] == request.messages[1:]
+        return scoped.messages[0]["content"]
+
+    full = chain_agent_protocol(OperationRegistry())
+    assert step_vocabulary_lines() not in resume("ready")
+    assert resume("partial", delivery={"status": "partial", "missing": ["report"]}) == full
+    assert resume("error", status="failed") == full
+    assert resume("unfinished", results=[{"status": "running"}]) == full
+
+
 def test_progressive_start_keeps_all_designs_and_a_stable_prefix_then_restores_exact_contracts(tmp_path, monkeypatch):
     from workbench.agent.analysis_integrity import ANALYSIS_INTEGRITY_RULES
     root, args, _ = selected(tmp_path)

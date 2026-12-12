@@ -242,13 +242,15 @@ class TurnLoopMixin:
 
                 lookup = getattr(self, "confirmed_term_evidence", None)
                 restored = None
-                if (lookup and self._steps_used == 0 and len(snapshot.confirmed_fits) == 1
+                if (lookup and self._steps_used == 0 and not snapshot.continuing_completed_result
+                        and len(snapshot.confirmed_fits) == 1
                         and not ordinary.full_workflow_protocol and not ordinary.expanded_tool_schemas
                         and any(t["tool_id"] == "inspect_project_model_coefficients" for t in normal_tools)):
                     restored = await asyncio.to_thread(lookup, ordinary.messages)
                     if restored:
                         ordinary = replace(ordinary, messages=restored)
-                scoped, discovery = discovery_request(ordinary, self._steps_used, verified_followup=bool(restored))
+                scoped, discovery = discovery_request(ordinary, self._steps_used, verified_followup=bool(restored),
+                                                       completed_result=snapshot.continuing_completed_result)
                 return current, scoped
             return current, ordinary
 

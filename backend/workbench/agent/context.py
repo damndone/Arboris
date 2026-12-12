@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import islice
 from typing import Any
 
@@ -39,6 +39,25 @@ class ContextSnapshot:
     source_entry_ids: list[str]
     confirmed_fits: dict[str, dict[str, Any]] = field(default_factory=dict)
     local_operation_results: frozenset[str] = frozenset()
+    continuing_completed_result: bool = False
+
+
+def _completed_result(facts):
+    """A successful operation with recorded output need not have finished the user's analysis."""
+    if not isinstance(facts, dict) or facts.get("status") != "completed" or facts.get("error"):
+        return False
+    delivery = facts.get("delivery")
+    if delivery is not None and (not isinstance(delivery, dict) or delivery.get("status") != "requirements_met"
+                                 or delivery.get("missing")):
+        return False
+    results = facts.get("results")
+    if results:
+        return isinstance(results, list) and all(isinstance(step, dict) and step.get("status") == "completed"
+                                                 and not step.get("error") and step.get("artifacts") for step in results)
+    estimates = facts.get("model_estimates")
+    models = estimates.get("models") if isinstance(estimates, dict) else None
+    return isinstance(models, list) and bool(models) and all(isinstance(model, dict) and model.get("evidence_ref")
+                                                            for model in models)
 
 
 _CONTEXT_PAYLOAD_TYPES = frozenset({"message", "custom_message", "compaction"})
@@ -61,6 +80,7 @@ class ContextBuilder:
     ) -> ContextSnapshot:
         confirmed_fits = {}
         local_operation_results = set()
+        last_result = None
         messages: list[dict[str, Any]] = []
         source_entry_ids: list[str] = []
         shown_proposals: dict[str, dict[str, Any]] = {}
@@ -110,6 +130,7 @@ class ContextBuilder:
                     if (entry.session_id == session_id and payload.get("message_type") == "agent_operation_result"
                             and payload.get("name") == "workbench_operation_result"):
                         local_operation_results.add(entry.entry_id)
+                        last_result = entry
                         from .request_details import confirmed_fit_preview
                         preview = confirmed_fit_preview(payload.get("metadata"))
                         if preview:
@@ -151,8 +172,13 @@ class ContextBuilder:
             )
         serialized = json.dumps(messages, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         fingerprint = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+        completed = (last_result is not None and len(source_entry_ids) >= 2
+                     and source_entry_ids[-2] == last_result.entry_id
+                     and messages[-1].get("name") == "workbench_continuation"
+                     and _completed_result(last_result.payload.get("metadata")))
         return ContextSnapshot(messages=messages, fingerprint=fingerprint, source_entry_ids=source_entry_ids,
-                               local_operation_results=frozenset(local_operation_results), confirmed_fits=confirmed_fits)
+                               local_operation_results=frozenset(local_operation_results), confirmed_fits=confirmed_fits,
+                               continuing_completed_result=completed)
 
 
 def project_published_contracts(snapshot: ContextSnapshot, tools: list[dict[str, Any]]) -> ContextSnapshot:
@@ -246,9 +272,8 @@ def project_published_contracts(snapshot: ContextSnapshot, tools: list[dict[str,
     if messages == snapshot.messages:
         return snapshot
     serialized = json.dumps(messages, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return ContextSnapshot(messages=messages, fingerprint=hashlib.sha256(serialized.encode()).hexdigest(),
-                           source_entry_ids=list(snapshot.source_entry_ids), confirmed_fits=snapshot.confirmed_fits,
-                           local_operation_results=snapshot.local_operation_results)
+    return replace(snapshot, messages=messages, fingerprint=hashlib.sha256(serialized.encode()).hexdigest(),
+                   source_entry_ids=list(snapshot.source_entry_ids))
 
 
 # Proposal audit messages repeat the proposal the model already received in its
