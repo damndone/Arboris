@@ -1,10 +1,4 @@
-"""Read chosen items of a long result list by the value of one of their fields.
-
-A public result view has a fixed item budget, so a list of per-node, per-group or
-per-term rows can be cut before the row a question names (v1.9.2 exploratory QR55,
-qrdata.403: the closeness of the seventh of sixteen network nodes). Selecting rows
-by a field value keeps every other part of the result and reads only those rows.
-"""
+"""Select public result items by scalar field values before applying display limits."""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -21,52 +15,67 @@ def _same(left: Any, right: Any) -> bool:
     return isinstance(left, str) and isinstance(right, str) and left.strip().casefold() == right.strip().casefold()
 
 
-def select_items(value: Any, field: str, wanted: Sequence[Any]) -> tuple[Any, int, int]:
-    """Keep, in every list of mappings that carry ``field``, the items whose value matches; (result, kept, of)."""
+def select_items(value: Any, field: str, wanted: Sequence[Any]) -> tuple[Any, int, int, int]:
+    """Return the filtered tree, matches, items carrying the field and incomparable items."""
+    kept = of = incomparable = 0
     if isinstance(value, Mapping):
-        kept = of = 0
         selected: dict[Any, Any] = {}
         for key, item in value.items():
-            selected[key], item_kept, item_of = select_items(item, field, wanted)
-            kept, of = kept + item_kept, of + item_of
-        return selected, kept, of
+            selected[key], count, total, skipped = select_items(item, field, wanted)
+            kept += count
+            of += total
+            incomparable += skipped
+        return selected, kept, of, incomparable
     if isinstance(value, list):
-        rows = [item for item in value if isinstance(item, Mapping) and field in item]
-        if rows:
-            matched = [item for item in rows if any(_same(item[field], target) for target in wanted)]
-            return matched, len(matched), len(rows)
-        kept = of = 0
-        selected_list = []
+        matched = []
         for item in value:
-            chosen, item_kept, item_of = select_items(item, field, wanted)
-            selected_list.append(chosen)
-            kept, of = kept + item_kept, of + item_of
-        return selected_list, kept, of
-    return value, 0, 0
+            if not isinstance(item, Mapping) or field not in item:
+                continue
+            of += 1
+            cell = item[field]
+            if not isinstance(cell, (str, int, float)):
+                incomparable += 1
+            elif any(_same(cell, target) for target in wanted):
+                matched.append(item)
+        if of:
+            return matched, len(matched), of, incomparable
+        for item in value:
+            chosen, count, total, skipped = select_items(item, field, wanted)
+            matched.append(chosen)
+            kept += count
+            of += total
+            incomparable += skipped
+        return matched, kept, of, incomparable
+    return value, 0, 0, 0
 
 
 def item_fields(value: Any) -> list[str]:
-    """Text fields that name the items of the result's lists, longest list first; every one, for the caller to cut."""
-    lists: list[list[Mapping[str, Any]]] = []
+    """Prefer text identifiers on the longest visible list, then numeric fields if needed."""
+    lists: list[tuple[int, Mapping[str, Any]]] = []
 
     def walk(node: Any) -> None:
         if isinstance(node, Mapping):
             for item in node.values():
                 walk(item)
         elif isinstance(node, list):
-            rows = [item for item in node if isinstance(item, Mapping)]
-            if len(rows) > 1:
-                lists.append(rows)
+            first = next((item for item in node if isinstance(item, Mapping)), None)
+            if first:
+                lists.append((len(node), first))
             for item in node:
                 walk(item)
 
     walk(value)
-    fields: list[str] = []
-    for rows in sorted(lists, key=len, reverse=True):
-        for key, item in rows[0].items():
-            if isinstance(key, str) and isinstance(item, str) and key not in fields:
-                fields.append(key)
-    return fields
+    labels: dict[str, None] = {}
+    numbers: dict[str, None] = {}
+    for _, row in sorted(lists, key=lambda pair: -pair[0]):
+        for key, item in row.items():
+            if not isinstance(key, str) or key == "_omitted_item_count":
+                continue
+            if isinstance(item, str) and not item.startswith("[omitted:"):
+                labels[key] = None
+            elif type(item) in (int, float):
+                numbers[key] = None
+    return list(labels or numbers)
 
 
 def omitted(value: Any) -> bool:

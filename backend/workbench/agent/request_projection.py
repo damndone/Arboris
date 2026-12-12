@@ -618,6 +618,15 @@ def summarize_guarded(message, reference, *, tool_id=None, workflow_steps=None):
             if (isinstance(evidence, dict) and isinstance(evidence.get("result"), dict)
                     and evidence["result"].get("contract") == "iv-first-stage.evidence.v1"):
                 preview["artifact_evidence"] = evidence
+            elif isinstance(evidence, dict):
+                preview["artifact_evidence"] = _selected(evidence, ("available", "status", "evidence_ref"))
+                selection = output.get("selection")
+                if isinstance(selection, dict):
+                    preview["selection"] = _selected(selection, (
+                        "field", "status", "matched", "of", "non_scalar_or_missing", "values_omitted",
+                    ))
+                if "items_omitted_for_room" in (output.get("omitted_sections") or []):
+                    preview["items_omitted_for_room"] = True
         if tool_id == "inspect_project_model_coefficients":
             models = _requested_coefficient_models(output)
             if models is not None:

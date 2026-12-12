@@ -35,7 +35,7 @@ def _read(tmp_path: Path, **extra):
     _write_project_run(project_root)
     record_id, artifact_id = _write_completed_workflow_result(
         project_root, artifact_type="workflow_capability_result", artifact_id="centrality",
-        artifact_payload=_centrality_artifact())
+        artifact_payload=extra.pop("payload", None) or _centrality_artifact())
     orchestrator = _make_orchestrator(tmp_path, context_provider=_load_provider_type()(project_root))
     return _inspect_artifact(orchestrator, owner_run_id="run-a", op_node_id="model:ols_1", active_head_run_id="run-a",
                              operation_record_id=record_id, artifact_id=artifact_id, **extra)
@@ -73,14 +73,15 @@ def test_select_that_matches_nothing_reports_zero_of_the_list(tmp_path):
     assert result.ok is True
     assert result.output["artifact_evidence"]["result"]["nodes"] == []
     assert result.output["selection"]["matched"] == 0
+    assert result.output["selection"]["status"] == "no_match"
 
 
 def test_select_items_matches_numbers_and_text_but_not_booleans_as_numbers():
     rows = {"groups": [{"key": 1, "n": 3}, {"key": True, "n": 4}, {"key": "1", "n": 5}], "label": "x"}
-    chosen, kept, of = select_items(rows, "key", [1])
+    chosen, kept, of, skipped = select_items(rows, "key", [1])
     assert (chosen["groups"], kept, of) == ([{"key": 1, "n": 3}], 1, 3)
-    assert chosen["label"] == "x"
-    assert select_items({"a": [1, 2]}, "key", ["x"]) == ({"a": [1, 2]}, 0, 0)
+    assert chosen["label"] == "x" and skipped == 0
+    assert select_items({"a": [1, 2]}, "key", ["x"]) == ({"a": [1, 2]}, 0, 0, 0)
 
 
 def test_item_fields_prefers_the_longest_list():
@@ -105,3 +106,34 @@ def test_select_on_a_result_without_a_list_says_to_read_it_without_select(tmp_pa
     message = json.dumps(result.to_payload())
     assert result.ok is False
     assert "SELECT_FIELD_NOT_IN_RESULT" in message and "without select" in message
+
+
+def test_no_scalar_comparison_is_distinct_from_zero_and_never_suggests_private_fields(tmp_path):
+    payload = _centrality_artifact()
+    nodes = [{"node": "a", "members": [1], "path": "hidden"}, {"node": "b", "members": None}]
+    payload["result"]["result"]["nodes"] = nodes
+    result = _read(tmp_path, payload=payload, select={"field": "members", "values": [1]})
+    selection = result.output["selection"]
+    assert selection["status"] == "not_comparable" and selection["matched"] is None
+    assert selection["non_scalar_or_missing"] == 2 and selection["visible_fields"] == ["node"]
+    assert result.output["artifact_evidence"]["status"] == "selection_unavailable"
+    assert select_items(nodes + [{"members": 1}], "members", [1]) == ([{"members": 1}], 1, 3, 2)
+
+
+def test_selected_matches_can_still_be_truncated_and_receipt_preserves_scope(tmp_path):
+    from workbench.agent.request_projection import summarize_guarded
+
+    payload = _centrality_artifact()
+    payload["result"]["result"]["nodes"] = [{"node": str(i), "group": "g"} for i in range(30)]
+    result = _read(tmp_path, payload=payload, select={"field": "group", "values": ["g"]})
+    evidence = result.output["artifact_evidence"]
+    assert evidence["status"] == "partial" and len(evidence["result"]["nodes"]) == 16
+    assert result.output["selection"]["matched"] == 30
+    assert 'select {"field": "node"' in result.output["selection"]["how_to_read_omitted_items"]
+    message = {"role": "tool", "content": json.dumps(result.to_payload())}
+    receipt = summarize_guarded(message, "r", tool_id="inspect_operation_artifact")
+    preview = json.loads(receipt["content"])["output"]
+    assert preview["items_omitted_for_room"] and preview["selection"]["matched"] == 30
+    assert preview["artifact_evidence"]["status"] == "partial"
+    assert preview["artifact_evidence"]["evidence_ref"] == evidence["evidence_ref"]
+    assert "result" not in preview["artifact_evidence"]

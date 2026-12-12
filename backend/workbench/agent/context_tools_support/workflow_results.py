@@ -372,12 +372,15 @@ class WorkflowResultsMixin:
             )
         artifact_type, artifact_sha256, payload = artifact
         selection = None
+        status = "complete"
         if request.select and isinstance(payload.get("result"), dict):
             field = str(request.select["field"])
             wanted, values_omitted = head(request.select["values"], MAX_VALUES)
-            chosen, kept, of = select_items(payload["result"], field, wanted)
+            chosen, kept, of, incomparable = select_items(payload["result"], field, wanted)
+            if not kept:
+                visible, _ = _public_operation_artifact_result(artifact_type, payload)
+                fields, more_fields = head(item_fields(visible), FIELDS_NAMED)
             if not of:
-                fields, more_fields = head(item_fields(payload["result"]), FIELDS_NAMED)
                 if fields:
                     raise ToolVisibleError(
                         f"SELECT_FIELD_NOT_IN_RESULT: no list in this result has items with the field {field!r}. "
@@ -385,35 +388,52 @@ class WorkflowResultsMixin:
                         + (f" and {more_fields} more" if more_fields else "")
                         + ". Read the result without select, or select one of those fields.")
                 raise ToolVisibleError(
-                    f"SELECT_FIELD_NOT_IN_RESULT: this result has no list of items, so no item carries {field!r} "
-                    "and select has nothing to keep. Read the result without select.")
+                    f"SELECT_FIELD_NOT_IN_RESULT: no selectable list field {field!r} was found. "
+                    "Read the result without select.")
             payload = {**payload, "result": chosen}
             selection = {"field": field, "values": wanted, "matched": kept, "of": of,
                          **({"values_omitted": values_omitted} if values_omitted else {})}
-        public_result, omitted_sections = _public_operation_artifact_result(
-            artifact_type,
-            payload,
-        )
-        if selection is None and public_result is not None and omitted(public_result):
-            fields, more_fields = head(item_fields(payload.get("result")), FIELDS_NAMED)
+            if incomparable:
+                selection["non_scalar_or_missing"] = incomparable
+                if incomparable == of:
+                    selection.update(status="not_comparable", matched=None)
+                    status = "selection_unavailable"
+                else:
+                    selection["status"] = "scalar_only"
+                    status = "partial"
+            elif not kept:
+                selection["status"] = "no_match"
+            if not kept:
+                selection["guidance"] = "Read without select to check labels or use an exact scalar value."
+                if fields:
+                    selection["visible_fields"] = fields
+            if values_omitted and status == "complete":
+                status = "partial"
+        public_result, omitted_sections = _public_operation_artifact_result(artifact_type, payload)
+        if public_result is None:
+            status = "public_result_not_available"
+        elif omitted(public_result):
+            if status == "complete":
+                status = "partial"
+            omitted_sections = [*omitted_sections, "items_omitted_for_room"]
+            candidates = item_fields(public_result)
+            if selection and len(selection["values"]) == 1:
+                candidates = [name for name in candidates if name != selection["field"]]
+            fields, more_fields = head(candidates, FIELDS_NAMED)
             if fields:
-                omitted_sections = [*omitted_sections, "items_omitted_for_room"]
-                selection = {"how_to_read_omitted_items": (
-                    "Some list items were omitted for room. Read the ones you need by calling this tool again with "
-                    f"the same ids and select {json.dumps({'field': fields[0], 'values': ['<value>']}, ensure_ascii=False)}"
-                    f"; fields that name the items: {json.dumps(fields, ensure_ascii=False)}"
-                    + (f" and {more_fields} more" if more_fields else "") + ".")}
+                selection = selection or {}
+                selection["how_to_read_omitted_items"] = (
+                    "Display limited. Match counts precede display limits. Narrow the read with the same ids and "
+                    f"select {json.dumps({'field': fields[0], 'values': ['<value>']}, ensure_ascii=False)}"
+                    f". Visible fields: {json.dumps(fields, ensure_ascii=False)}"
+                    + (f" and {more_fields} more" if more_fields else "") + ".")
         return {
             **({"selection": selection} if selection else {}),
             **canonical,
             "node": _bounded_node(node),
             "artifact_evidence": {
                 "available": public_result is not None,
-                "status": (
-                    "complete"
-                    if public_result is not None
-                    else "public_result_not_available"
-                ),
+                "status": status,
                 "evidence_ref": {
                     "operation_record_id": record.record_id,
                     "artifact_id": request.artifact_id,
