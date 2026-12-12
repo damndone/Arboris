@@ -86,16 +86,22 @@
  ],
  "progress": {
   "U1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "1e76ea18"
+   ]
   },
   "U2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "907f7620"
+   ]
   },
   "U3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "6b57d7bf"
+   ]
   }
  },
  "baseline": "e8c13a3f4323cbd3beae05929f9391cee109803e"
