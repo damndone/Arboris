@@ -87,16 +87,22 @@
  ],
  "progress": {
   "D1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "eca950d4"
+   ]
   },
   "D2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "a4183b2c"
+   ]
   },
   "D3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "06d39398"
+   ]
   }
  },
  "baseline": "d5c394f634e1c1adbe8f74b3b3a8aad1a9830cc9"
