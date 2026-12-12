@@ -14,6 +14,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import lint_rules  # noqa: E402
 
 
+def test_handoff_identifiers_must_fit_the_commit_subject_parser(tmp_path):
+    ledger = tmp_path / "docs/superpowers/handoffs/wave-tasks.json"
+    ledger.parent.mkdir(parents=True)
+    ledger.write_text(json.dumps({"tasks": [{"id": name} for name in ["A27", "AA1", "1A", "X2"]]}))
+    rule = next(rule for rule in lint_rules.RULES if rule.rule_id == "handoff-task-id")
+    problems = list(rule.check(tmp_path))
+    assert len(problems) == 2 and all("A27" in problem.message for problem in problems), (
+        "Use one uppercase letter followed by digits before freezing a task ledger")
+
+
 def test_candidate_lint_checks_git_trailers_only_in_the_incoming_range(tmp_path):
     def git(*args):
         return subprocess.check_output(["git", "-c", "user.name=Test Author", "-c",

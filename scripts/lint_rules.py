@@ -1027,7 +1027,19 @@ def bounded_discovery_tools(root: Path) -> Iterator[Violation]:
             return
 
 
+def handoff_task_ids(root: Path) -> Iterator[Violation]:
+    for path in sorted((root / "docs/superpowers/handoffs").glob("*-tasks.json")):
+        for task in json.loads(path.read_bytes())["tasks"]:
+            name = task.get("id")
+            if not isinstance(name, str) or not re.fullmatch(r"[A-Z]\d+", name):
+                yield Violation("handoff-task-id", _relative(path, root), 1,
+                                f"Replace {name!r} before freezing the ledger. Use one uppercase letter "
+                                "and digits, e.g. A27, so handoff_check recognizes the commit subject.")
+
+
 RULES: tuple[Rule, ...] = (
+    Rule("handoff-task-id", "2026-12-12: double-letter task names failed handoff checks after registration",
+         handoff_task_ids),
     Rule("bounded-discovery-tools",
          "2026-12-12: sending all 35 tool declarations before the first read consumed over 54 KB",
          bounded_discovery_tools),
