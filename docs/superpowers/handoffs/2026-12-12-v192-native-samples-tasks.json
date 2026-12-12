@@ -140,24 +140,34 @@
  ],
  "progress": {
   "M1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "dc439398"
+   ]
   },
   "M2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "5d081975"
+   ]
   },
   "M3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "6ad22fe0"
+   ]
   },
   "M4": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "35762fa3"
+   ]
   },
   "M5": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "3a39bf0a"
+   ]
   }
  },
  "baseline": "7e3361191f560f72cd0411ce41d9b0cfba9909fd"
