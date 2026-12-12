@@ -42,7 +42,6 @@ from .frames import (  # noqa: F401
     __all__,
 )
 from .common import (  # noqa: F401
-    _transform_source_spec,
     _growth_policy,
     _enforce_growth_policy,
     _schema_signature,
@@ -78,7 +77,6 @@ from .casts import (  # noqa: F401
     _resolve_data_column_cast_source as resolve_data_column_cast_source,
     data_column_cast_execution_key,
     apply_data_column_cast,
-    _resolve_batch_source,
     preview_data_columns_cast,
     data_columns_cast_execution_key,
     apply_data_columns_cast,

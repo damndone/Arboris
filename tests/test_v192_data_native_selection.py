@@ -34,7 +34,7 @@ def test_n7_cast_previews_match_materialized_schema_without_copying_the_source(r
     converted = source.copy()
     converted["x"] = _convert_strict(source.x, "numeric")[0]
     expected = _schema_fingerprint(converted)
-    monkeypatch.setattr(casts, "_read_frame", lambda path: source)
+    monkeypatch.setattr(casts, "_read_frame", lambda path, *, stream: source)
     monkeypatch.setattr(source, "copy", lambda: pytest.fail("Compute schema changes from dtypes, not a copy"))
     ref = dict(source_run_id=run_id, source_node_id="stage:source", source_artifact_id=artifact_id)
     single = casts.preview_data_column_cast(project, casts.DataColumnCastSpecV1(**ref, column="x", target_dtype="numeric"))

@@ -31,12 +31,12 @@ _frames: OrderedDict[tuple[str, str, _FileState | None], tuple[pd.DataFrame, int
 _cached_bytes = 0
 
 
-_WorkflowKey = tuple[Path, _FileState, Path, _FileState | None]
+SourceGeneration = tuple[Path, _FileState, Path, _FileState | None]
 
 
 @dataclass(slots=True)
 class _WorkflowSlot:
-    entry: tuple[_WorkflowKey, str, pd.DataFrame] | None = None
+    entry: tuple[SourceGeneration, str, pd.DataFrame] | None = None
 
 
 _workflow_frame: ContextVar[_WorkflowSlot | None] = ContextVar("workflow_frame", default=None)
@@ -65,6 +65,13 @@ def _path_state(path: Path) -> _FileState | None:
         return _state(path.stat())
     except FileNotFoundError:
         return None
+
+
+def source_generation(path: Path, schema_path: Path) -> SourceGeneration:
+    data = _path_state(path)
+    if data is None:
+        raise DataColumnCastValidationError("source artifact fingerprint changed during read")
+    return path, data, schema_path, _path_state(schema_path)
 
 
 def load_verified_frame(

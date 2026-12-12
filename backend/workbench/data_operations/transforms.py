@@ -2,32 +2,17 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
-import math
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal, Mapping
+from typing import Any, Mapping
 import numpy as np
 import pandas as pd
-from ..artifacts import (
-    register_artifact,
-    read_json,
-    sha256_file,
-    write_bytes_durable,
-    write_json,
-    write_text_durable,
-)
+from ..artifacts import read_json, sha256_file, write_json
 from ..data_v2 import duplicate_count
-from ..tabular_io import STATISTICAL_FORMATS, read_table
-from ..graph_model import BranchRef, Edge, Graph, Node, NodeKind, Stage, Trust
-from ..predictive_research.contracts import FeatureRecipeV1
-from ..predictive_research.feature_recipe import apply_feature_recipe
+from ..graph_model import NodeKind
 from .specs import AGGREGATE_FUNCTIONS, DataColumnCastValidationError, DataTransformPreview, DataTransformSpecV1, FILL_MISSING_STRATEGIES, FeatureRecipeEffect, TSSET_FREQUENCIES
 from .frames import _read_frame, _schema_fingerprint, _write_frame_artifact
-from .common import _enforce_growth_policy, _growth_policy, _reject_unknown_parameters, _require_columns_exist, _require_nested_keys, _require_non_empty_string, _require_string_list, _schema_signature, _subset_filter_mask, _transform_source_spec
-from .graph import _commit_data_transform_graph_child, _ensure_node_index_entry, _ensure_registered_artifact, _graph_store_for, _resolve_source
+from .common import _enforce_growth_policy, _growth_policy, _reject_unknown_parameters, _require_columns_exist, _require_nested_keys, _require_non_empty_string, _require_string_list, _schema_signature, _subset_filter_mask
+from .graph import _commit_data_transform_graph_child, _ensure_node_index_entry, _ensure_registered_artifact, _graph_store_for, preview_fingerprint, read_operation_source
 
 
 def _execute_append(
@@ -618,23 +603,20 @@ def _execute_data_transform(
 
 
 def preview_data_transform(project_root: Path | str, spec: DataTransformSpecV1) -> DataTransformPreview:
-    left_root, graph, _node, left_artifact, left_path = _resolve_source(
-        project_root, _transform_source_spec(spec.source_run_id, spec.source_node_id, spec.source_artifact_id)
-    )
-    left = _read_frame(left_path)
-    right = None
-    right_artifact = None
+    preview, _, _, _ = _prepare_data_transform(project_root, spec)
+    return preview
+
+
+def _prepare_data_transform(
+    project_root: Path | str, spec: DataTransformSpecV1,
+):
+    graph, source, left = read_operation_source(project_root, spec, _read_frame)
+    secondary = right = None
     if spec.secondary_run_id and spec.secondary_node_id and spec.secondary_artifact_id:
-        _right_root, _right_graph, _right_node, right_artifact, right_path = _resolve_source(
-            project_root,
-            _transform_source_spec(spec.secondary_run_id, spec.secondary_node_id, spec.secondary_artifact_id),
-        )
-        right = _read_frame(right_path)
+        _, secondary, right = read_operation_source(project_root, spec, _read_frame, secondary=True)
+    source_sha = source.digest
+    secondary_sha = secondary.digest if secondary else None
     output = _execute_data_transform(left, spec, right)
-    source_sha = str(left_artifact.get("sha256") or sha256_file(left_path))
-    secondary_sha = (
-        str(right_artifact.get("sha256") or "") if right_artifact is not None else None
-    )
     before = _schema_fingerprint(left)
     after = _schema_fingerprint(output)
     identity = {
@@ -645,9 +627,7 @@ def preview_data_transform(project_root: Path | str, spec: DataTransformSpecV1) 
         "schema_after": after,
         "row_count_after": len(output),
     }
-    fingerprint = hashlib.sha256(
-        json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
+    fingerprint = preview_fingerprint(identity, source, secondary)
     return DataTransformPreview(
         spec=spec,
         source_sha256=source_sha,
@@ -662,7 +642,7 @@ def preview_data_transform(project_root: Path | str, spec: DataTransformSpecV1) 
         downstream_invalidation=tuple(
             node_id for node_id, candidate in graph.nodes.items() if candidate.kind == NodeKind.MODEL
         ),
-    )
+    ), output, source, secondary
 
 
 def apply_data_transform(
@@ -674,22 +654,13 @@ def apply_data_transform(
 ) -> FeatureRecipeEffect:
     if preview.spec != spec:
         raise DataColumnCastValidationError("preview spec does not match data operation spec")
-    fresh = preview_data_transform(project_root, spec)
+    fresh, output, source, secondary = _prepare_data_transform(project_root, spec)
     if fresh.fingerprint != preview.fingerprint:
         raise DataColumnCastValidationError("data operation preview is stale")
-    left_root, graph, _node, left_artifact, left_path = _resolve_source(
-        project_root, _transform_source_spec(spec.source_run_id, spec.source_node_id, spec.source_artifact_id)
-    )
-    right = None
-    secondary_graph = None
-    secondary_node = None
-    if spec.secondary_run_id and spec.secondary_node_id and spec.secondary_artifact_id:
-        _right_root, secondary_graph, secondary_node, _right_artifact, right_path = _resolve_source(
-            project_root,
-            _transform_source_spec(spec.secondary_run_id, spec.secondary_node_id, spec.secondary_artifact_id),
-        )
-        right = _read_frame(right_path)
-    output = _execute_data_transform(_read_frame(left_path), spec, right)
+    left_root, _, _, _ = source.current()
+    secondary_graph = secondary_node = None
+    if secondary:
+        _, secondary_graph, secondary_node, _ = secondary.current()
     execution = execution_key_value or f"exec_{fresh.fingerprint[:32]}"
     suffix = execution.removeprefix("exec_")
     artifact_id = f"{spec.operation}_{suffix}"

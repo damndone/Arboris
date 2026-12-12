@@ -2,29 +2,14 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
-import math
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal, Mapping
-import pandas as pd
-from ..artifacts import (
-    register_artifact,
-    read_json,
-    sha256_file,
-    write_bytes_durable,
-    write_json,
-    write_text_durable,
-)
-from ..tabular_io import STATISTICAL_FORMATS, read_table
-from ..graph_model import BranchRef, Edge, Graph, Node, NodeKind, Stage, Trust
-from ..predictive_research.contracts import FeatureRecipeV1
+from ..artifacts import read_json, sha256_file, write_json
+from ..data_v2 import missing_count
+from ..graph_model import NodeKind
 from ..predictive_research.feature_recipe import apply_feature_recipe
-from .specs import DataColumnCastSpecV1, DataColumnCastValidationError, FeatureRecipeEffect, FeatureRecipeOperationSpecV1, FeatureRecipePreview
+from .specs import DataColumnCastValidationError, FeatureRecipeEffect, FeatureRecipeOperationSpecV1, FeatureRecipePreview
 from .frames import _read_frame, _schema_fingerprint, _write_frame_artifact
-from .graph import _commit_feature_recipe_graph_child, _ensure_node_index_entry, _ensure_registered_artifact, _graph_store_for, _resolve_source
+from .graph import _commit_feature_recipe_graph_child, _ensure_node_index_entry, _ensure_registered_artifact, _graph_store_for, preview_fingerprint, read_operation_source
 
 
 def preview_feature_recipe(
@@ -33,15 +18,14 @@ def preview_feature_recipe(
 ) -> FeatureRecipePreview:
     """Preview one registered FeatureRecipe without mutating project state."""
 
-    source_spec = DataColumnCastSpecV1(
-        source_run_id=spec.source_run_id,
-        source_node_id=spec.source_node_id,
-        source_artifact_id=spec.source_artifact_id,
-        column=str(spec.recipe.inputs[0]),
-        target_dtype="string",
-    )
-    run_root, graph, _node, artifact, source_path = _resolve_source(project_root, source_spec)
-    frame = _read_frame(source_path)
+    preview, _, _ = _prepare_feature_recipe(project_root, spec)
+    return preview
+
+
+def _prepare_feature_recipe(
+    project_root: Path | str, spec: FeatureRecipeOperationSpecV1,
+):
+    graph, source, frame = read_operation_source(project_root, spec, _read_frame)
     before = _schema_fingerprint(frame)
     try:
         output = apply_feature_recipe(frame, spec.recipe)
@@ -49,23 +33,21 @@ def preview_feature_recipe(
         raise DataColumnCastValidationError(str(exc)) from exc
     outputs = tuple(spec.recipe.outputs)
     if spec.recipe.missing_policy == "fail_closed":
-        missing_outputs = [column for column in outputs if output[column].isna().any()]
+        missing_outputs = [column for column in outputs if missing_count(output[column])]
         if missing_outputs:
             raise DataColumnCastValidationError(
                 "FeatureRecipe produced missing values in fail-closed output(s): "
                 + ", ".join(missing_outputs)
             )
     after = _schema_fingerprint(output)
-    source_sha = str(artifact.get("sha256") or sha256_file(source_path))
+    source_sha = source.digest
     identity = {
         "spec": spec.to_dict(),
         "source_sha256": source_sha,
         "schema_before": before,
         "schema_after": after,
     }
-    fingerprint = hashlib.sha256(
-        json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
+    fingerprint = preview_fingerprint(identity, source)
     return FeatureRecipePreview(
         spec=spec,
         source_sha256=source_sha,
@@ -78,7 +60,7 @@ def preview_feature_recipe(
         downstream_invalidation=tuple(
             node_id for node_id, candidate in graph.nodes.items() if candidate.kind == NodeKind.MODEL
         ),
-    )
+    ), output, source
 
 
 def apply_feature_recipe_operation(
@@ -92,21 +74,12 @@ def apply_feature_recipe_operation(
 
     if preview.spec != spec:
         raise DataColumnCastValidationError("preview spec does not match operation spec")
-    fresh = preview_feature_recipe(project_root, spec)
+    fresh, output, source = _prepare_feature_recipe(project_root, spec)
     if fresh.fingerprint != preview.fingerprint:
         raise DataColumnCastValidationError("feature recipe preview is stale")
     if fresh.status != "ready":
         raise DataColumnCastValidationError("feature recipe preview is blocked")
-    source_spec = DataColumnCastSpecV1(
-        source_run_id=spec.source_run_id,
-        source_node_id=spec.source_node_id,
-        source_artifact_id=spec.source_artifact_id,
-        column=str(spec.recipe.inputs[0]),
-        target_dtype="string",
-    )
-    run_root, graph, _node, source_artifact, source_path = _resolve_source(project_root, source_spec)
-    frame = _read_frame(source_path)
-    output = apply_feature_recipe(frame, spec.recipe)
+    run_root, _, _, _ = source.current()
     execution = execution_key_value or f"exec_{fresh.fingerprint[:32]}"
     suffix = execution.removeprefix("exec_")
     artifact_id = f"feature_recipe_{suffix}"
@@ -120,7 +93,7 @@ def apply_feature_recipe_operation(
     recipe_payload = {
         **spec.recipe.to_dict(),
         "execution_key": execution,
-        "source_sha256": str(source_artifact.get("sha256") or sha256_file(source_path)),
+        "source_sha256": fresh.source_sha256,
         "result": {"artifact_id": artifact_id, "path": artifact_rel},
     }
     if recipe_path.exists() and read_json(recipe_path) != recipe_payload:

@@ -3,39 +3,11 @@
 from __future__ import annotations
 
 import difflib
-
-import hashlib
-import json
 import math
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any, Literal, Mapping
+from typing import Any, Mapping
 import pandas as pd
-from ..artifacts import (
-    register_artifact,
-    read_json,
-    sha256_file,
-    write_bytes_durable,
-    write_json,
-    write_text_durable,
-)
-from ..tabular_io import STATISTICAL_FORMATS, read_table
 from ..data_v2 import numeric_membership
-from ..graph_model import BranchRef, Edge, Graph, Node, NodeKind, Stage, Trust
-from ..predictive_research.contracts import FeatureRecipeV1
-from ..predictive_research.feature_recipe import apply_feature_recipe
-from .specs import DataColumnCastSpecV1, DataColumnCastValidationError, SUBSET_FILTER_OPERATORS
-
-
-def _transform_source_spec(run_id: str, node_id: str, artifact_id: str) -> DataColumnCastSpecV1:
-    return DataColumnCastSpecV1(
-        source_run_id=run_id,
-        source_node_id=node_id,
-        source_artifact_id=artifact_id,
-        column="__data_operation_source__",
-        target_dtype="string",
-    )
+from .specs import DataColumnCastValidationError, SUBSET_FILTER_OPERATORS
 
 
 def _growth_policy(
