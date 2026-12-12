@@ -65,6 +65,29 @@
    ]
   }
  ],
- "progress": {},
+ "progress": {
+  "A1": {
+   "status": "done",
+   "commits": [
+    "a60a5767"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_network_centrality.py",
+     "reason": "Require bijective labels and exact equivalence to explicitly ordered directed and undirected graphs."
+    },
+    {
+     "path": "tests/test_research_input_readiness.py",
+     "reason": "Test identical preview and Agent requests, local MCP discovery and refusal of invalid matrices and edge lists."
+    }
+   ]
+  },
+  "A2": {
+   "status": "done",
+   "commits": [
+    "7771245e"
+   ]
+  }
+ },
  "baseline": "6a0514c85151f70366b967dd46c6b4c3f8984c25"
 }
