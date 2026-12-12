@@ -1004,7 +1004,33 @@ def agent_code_ignores_evaluation_positions(root: Path) -> Iterator[Violation]:
                                     "Use the scientific task and available evidence; keep benchmark IDs in evaluation code.")
 
 
+def bounded_discovery_tools(root: Path) -> Iterator[Violation]:
+    """Count the static tool IDs across overlapping starter sets without importing the backend."""
+    name = "backend/workbench/agent/progressive.py"
+    path = root / name
+    if not path.is_file():
+        return
+    tools = set()
+    for statement in ast.parse(path.read_text(encoding="utf-8")).body:
+        if not isinstance(statement, ast.Assign) or not any(
+                isinstance(t, ast.Name) and t.id in {"_REQUIRED", "_FOLLOW_UP", "STARTER"} for t in statement.targets):
+            continue
+        for item in ast.walk(statement.value):
+            if isinstance(item, ast.Constant) and isinstance(item.value, str):
+                tools.add(item.value)
+            elif isinstance(item, ast.Name) and item.id == "DETAIL_TOOL":
+                tools.add("inspect_request_details")
+        if len(tools) > 12:
+            yield Violation("bounded-discovery-tools", name, statement.lineno,
+                            "Keep at most 12 starter tools. Defer additional tools through inspect_request_details "
+                            "and check the serialized opening request in test_progressive_disclosure.py.")
+            return
+
+
 RULES: tuple[Rule, ...] = (
+    Rule("bounded-discovery-tools",
+         "2026-12-12: sending all 35 tool declarations before the first read consumed over 54 KB",
+         bounded_discovery_tools),
     Rule("unused-adapter-import",
          "2026-12-12: splitting pack adapters copied the same result contracts into unrelated execution modules",
          adapter_imports_are_used),

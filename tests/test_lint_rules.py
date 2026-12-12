@@ -180,6 +180,18 @@ def test_private_cross_package_import_only_allows_the_frozen_occurrence(tmp_path
     assert "export a public name from workbench.repository.run_repository" in violation.message
 
 
+def test_progressive_registration_cannot_grow_the_first_request_unconditionally(tmp_path):
+    path = tmp_path / "backend/workbench/agent/progressive.py"
+    path.parent.mkdir(parents=True)
+    rule = next(r for r in lint_rules.RULES if r.rule_id == "bounded-discovery-tools")
+    source = (lint_rules.ROOT / path.relative_to(tmp_path)).read_text()
+    path.write_text(source)
+    assert list(rule.check(tmp_path)) == []
+    path.write_text(source.replace("STARTER = ", "STARTER = {'another_export'} | "))
+    [violation] = rule.check(tmp_path)
+    assert "inspect_request_details" in violation.message
+
+
 def test_agents_md_pin_flags_a_policy_edit(tmp_path):
     target = tmp_path / "AGENTS.md"
     target.write_bytes((lint_rules.ROOT / "AGENTS.md").read_bytes())

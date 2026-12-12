@@ -56,6 +56,7 @@ def test_progressive_start_keeps_all_designs_and_a_stable_prefix_then_restores_e
     assert len(json.dumps(first, ensure_ascii=False, separators=(",", ":")).encode()) <= 50000, (
         "Defer workflow details through inspect_request_details and keep the research discovery request bounded")
     tools = offered(first)
+    assert len(tools) <= 12, "Defer extra tool declarations through inspect_request_details"
     assert {SCHEMA, CONTRACT, DETAIL, "run_operation"} <= set(tools) < set(offered(expanded))
     narrow = tools["run_operation"]["parameters"]
     assert set(narrow["properties"]) == {"source", "intent"}
