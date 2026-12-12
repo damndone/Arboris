@@ -91,6 +91,32 @@
    ]
   }
  ],
- "progress": {},
+ "progress": {
+  "K6": {
+   "status": "done",
+   "commits": [
+    "fefdb6fe"
+   ],
+   "test_changes": []
+  },
+  "K7": {
+   "status": "done",
+   "commits": [
+    "a47f3086"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_agent_eval_replay_registration.py",
+     "reason": "Use the actual task record shape in the existing worker-failure fixture so the coverage check can also catch missing or flat sources. Keep the existing failing-worker assertions."
+    }
+   ]
+  },
+  "K8": {
+   "status": "done",
+   "commits": [
+    "3c0133fa"
+   ]
+  }
+ },
  "baseline": "813695398f1b1bbdf285b23aa00fb459658ab636"
 }
