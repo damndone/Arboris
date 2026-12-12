@@ -77,6 +77,8 @@ def test_logical_tape_digest_survives_gzip_and_catches_changed_evidence(tmp_path
     compressed = tmp_path / "compacted.jsonl.gz"
     compressed.write_bytes(gzip.compress(raw))
     assert audit.tape_digest(plain) == audit.tape_digest(compressed) == hashlib.sha256(raw).hexdigest()
+    with pytest.raises(ValueError, match="answered exchange count changed"):
+        audit.tape_digest(compressed, expected_replies=1)
     pins = {"qr_record_set_sha256": "a", "positions": [{"id": "case", "requests": 2}]}
     audit.verify_pins(pins, pins)
     with pytest.raises(ValueError, match="changed"):
@@ -125,10 +127,13 @@ def test_product_replay_serves_every_pinned_reply_offline(offline_source):
     manifest = json.loads(audit.MANIFEST.read_bytes())
     for pin in manifest["positions"]:
         with audit.replay_position(offline_source, pin["id"]) as tape:
-            assert len(tape.queue) == pin["requests"]
-            for _ in range(pin["requests"]):
-                reply = tape.take(tape.queue[0]["request_sha256"])
-                assert reply["response_raw"] and reply["status"] == 200
+            path = audit.recording_path(offline_source / pin["directory"])
+            with audit.open_tape(path) as source:
+                for count, line in enumerate(source, 1):
+                    expected = json.loads(line)
+                    reply = tape.take(expected["request_sha256"])
+                    assert reply == expected and reply["response_raw"] and reply["status"] == 200
+                assert count == pin["requests"]
             assert tape.mismatches == 0
             with pytest.raises(RuntimeError, match="no recorded response"):
                 tape.take("exhausted")

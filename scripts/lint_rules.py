@@ -390,15 +390,17 @@ def replay_input_retention(root: Path) -> Iterator[Violation]:
 
 
 def provider_reports_stream(root: Path) -> Iterator[Violation]:
-    path = root / "scripts/agent_eval/prefix_stability.py"
-    if path.is_file():
+    for name in ("prefix_stability.py", "recorder.py", "tape_rows.py"):
+        path = root / "scripts/agent_eval" / name
+        if not path.is_file():
+            continue
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and (
                 node.func.attr in {"read_text", "read_bytes", "readlines"} or
                 node.func.attr == "read" and not node.args and not node.keywords
             ):
                 yield Violation("provider-report-stream", _relative(path, root), node.lineno,
-                                "iterate JSONL and gzip streams one record at a time with _rows(path)")
+                                "iterate JSONL and gzip streams one record at a time with tape_rows.rows(path)")
 
 
 def sample_buffer_retention(root: Path) -> Iterator[Violation]:

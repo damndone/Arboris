@@ -644,7 +644,7 @@ def main(*, guard_storage: bool = False) -> int:
                     finally:
                         if args.replay_round is not None:
                             record["replay"] = {"request_mismatches": tape.mismatches,
-                                                "replies_left_unused": len(tape.queue)}
+                                                "replies_left_unused": tape.finish_replay()}
                 record["status"] = "ran"
             except TaskStop as exc:
                 # An explicitly permitted interruption/incomplete reply ends only this task.

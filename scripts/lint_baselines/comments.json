@@ -861,7 +861,7 @@
  "scripts/agent_eval/final_coverage.py": 2,
  "scripts/agent_eval/nvidia_serial.py": 3,
  "scripts/agent_eval/offline_latency.py": 1,
- "scripts/agent_eval/recorder.py": 27,
+ "scripts/agent_eval/recorder.py": 26,
  "scripts/agent_eval/runner.py": 18,
  "scripts/agent_eval/tasks.py": 1,
  "scripts/agent_eval_grade.py": 11,

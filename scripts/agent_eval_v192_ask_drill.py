@@ -94,8 +94,9 @@ def replay(plan, root, product):
             with replay_position(source, name, request_log=directory / "replayed_requests.jsonl") as tape:
                 record["conversation"] = run_conversation(client, project.root, seed, task.prompt,
                     Policy(mode="ask", language=task.language), progress_path=directory / "conversation-progress.json")
-                record["tape"] = {"consumed": slot["historical_requests"] - len(tape.queue),
-                                  "remaining": len(tape.queue), "request_mismatches": tape.mismatches}
+                remaining = tape.finish_replay()
+                record["tape"] = {"consumed": slot["historical_requests"] - remaining,
+                                  "remaining": remaining, "request_mismatches": tape.mismatches}
         turns = record["conversation"]["turns"]
         record["status"] = "harness_error" if any(t["status"] == "transport_error" for t in turns) else "ran"
         record["elapsed_s"] = round(time.monotonic() - started, 2)

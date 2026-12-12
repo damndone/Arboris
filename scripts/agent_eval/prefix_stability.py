@@ -11,17 +11,15 @@ Run: .venv/bin/python scripts/agent_eval/prefix_stability.py <replay out folder>
 from __future__ import annotations
 
 import argparse
-import gzip
 import json
 from collections import Counter
 from pathlib import Path
 
 
-def _rows(path: Path):
-    with (gzip.open(path) if path.suffix == ".gz" else path.open("rb")) as stream:
-        for line in stream:
-            if line.strip():
-                yield json.loads(line)
+if __package__:
+    from .tape_rows import rows as _rows
+else:
+    from tape_rows import rows as _rows
 
 
 def _usage(row):

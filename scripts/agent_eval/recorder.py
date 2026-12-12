@@ -16,7 +16,6 @@ requiring identical hashes.
 
 from __future__ import annotations
 
-import gzip
 import hashlib
 import asyncio
 import json
@@ -165,7 +164,8 @@ class _Tape:
         self.request_log = request_log
         self.lock = threading.Lock()
         self.context: dict[str, Any] = {}
-        self.queue: list[dict[str, Any]] = []
+        self._records = None
+        self._unused = 0
         self.mismatches = 0
         self.minted_ids = _MintedIdMap()
         self.proposal_replay = None
@@ -174,12 +174,24 @@ class _Tape:
             from .replay_proposals import ProposalReplay
             self.proposal_replay = ProposalReplay(recorded_task or path.parent, request_log.parent)
         if mode == "replay":
-            compacted = path.with_name(path.name + ".gz")  # scripts/agent_eval/compact_rounds.py
-            text = (gzip.decompress(compacted.read_bytes()).decode("utf-8")
-                    if not path.exists() and compacted.exists() else path.read_text(encoding="utf-8"))
-            self.queue = [json.loads(line) for line in jsonl_lines(text) if line.strip()]
-            if answered_only:
-                self.queue = [record for record in self.queue if record.get("status") == 200]
+            if __package__:
+                from .tape_rows import rows
+            else:
+                from agent_eval.tape_rows import rows
+
+            compacted = path.with_name(path.name + ".gz")
+            source = compacted if not path.exists() and compacted.exists() else path
+            if not source.is_file():
+                raise FileNotFoundError(source)
+            self._records = rows(source, answered_only=answered_only)
+
+    def finish_replay(self) -> int:
+        """Validate the tail, close its stream and return the final count of unused replies."""
+        with self.lock:
+            if self._records is not None:
+                remaining, self._records = self._records, None
+                self._unused = sum(1 for _ in remaining)
+            return self._unused
 
     def write(self, record: dict[str, Any], *, durable: bool = False) -> None:
         with self.lock, self.path.open("a", encoding="utf-8") as handle:
@@ -214,9 +226,9 @@ class _Tape:
 
     def take(self, digest: str) -> dict[str, Any]:
         with self.lock:
-            if not self.queue:
+            record = next(self._records, None) if self._records is not None else None
+            if record is None:
                 raise RuntimeError(f"replay: no recorded response left for request {digest[:12]}")
-            record = self.queue.pop(0)
             if record["request_sha256"] != digest:
                 self.mismatches += 1
             return record
@@ -538,3 +550,5 @@ def provider_tape(path: Path, *, mode: str = "record", budget=None, answered_onl
         if stream_original is not None:
             llm_client.async_stream_chat_completion = stream_original
             agent_model.async_stream_chat_completion = model_original
+        if mode == "replay":
+            tape.finish_replay()

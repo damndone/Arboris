@@ -544,3 +544,6 @@ def test_provider_reports_must_stream_tapes(tmp_path):
         assert "iterate" in error.message
     report.write_text("for line in stream: json.loads(line)")
     assert not list(lint_rules.provider_reports_stream(tmp_path))
+    (report.parent / "recorder.py").write_text("gzip.decompress(compacted.read_bytes())")
+    issue, = lint_rules.provider_reports_stream(tmp_path)
+    assert "iterate" in issue.message

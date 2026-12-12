@@ -1,7 +1,46 @@
 import gzip
 import json
 
+import pytest
+
 from agent_eval import prefix_stability
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_replay_reads_one_reply_at_a_time_and_counts_unused_successes(tmp_path, compressed):
+    from agent_eval.recorder import provider_tape
+
+    path = tmp_path / "provider_tape.jsonl"
+    rows = [{"status": status, "request_sha256": str(i), "response_raw": "a\u2028b"}
+            for i, status in enumerate([429, 200, 0, 200, 200])]
+    raw = "\n\n".join(json.dumps(row, ensure_ascii=False) for row in rows).encode()
+    if compressed:
+        path.with_name(path.name + ".gz").write_bytes(gzip.compress(raw))
+    else:
+        path.write_bytes(raw)
+    with provider_tape(path, mode="replay", answered_only=True) as tape:
+        assert tape.take("1") == rows[1]
+        assert tape.take("changed") == rows[3] and tape.mismatches == 1
+        assert tape.finish_replay() == 1
+        with pytest.raises(RuntimeError, match="no recorded response"):
+            tape.take("late")
+    assert tape.finish_replay() == 1
+    with provider_tape(path, mode="replay") as tape:
+        assert tape.take("0") == rows[0]
+    assert tape.finish_replay() == 4
+
+
+def test_replay_reports_an_unread_malformed_tail_without_loading_it_up_front(tmp_path):
+    from agent_eval.recorder import provider_tape
+
+    path = tmp_path / "provider_tape.jsonl"
+    path.write_bytes(b'{"request_sha256":"head"}\n{"incomplete"')
+    delivered = []
+    with pytest.raises(json.JSONDecodeError):
+        with provider_tape(path, mode="replay") as tape:
+            delivered.append(tape.take("head"))
+            assert not tape.mismatches
+    assert delivered == [{"request_sha256": "head"}], "Read each reply on demand and validate the unused tail on exit"
 
 
 def test_provider_cache_uses_one_counter_per_success_and_keeps_unknowns(tmp_path):

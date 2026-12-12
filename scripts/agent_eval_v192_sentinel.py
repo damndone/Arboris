@@ -34,9 +34,17 @@ def open_tape(path: Path):
     return gzip.open(path, "rb") if path.suffix == ".gz" else path.open("rb")
 
 
-def tape_digest(path: Path) -> str:
+def tape_digest(path: Path, *, expected_replies=None) -> str:
+    checksum = hashlib.sha256()
+    answered = 0
     with open_tape(path) as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        for line in stream:
+            checksum.update(line)
+            if expected_replies is not None and not line.isspace() and json.loads(line).get("status") == 200:
+                answered += 1
+    if expected_replies is not None and answered != expected_replies:
+        raise ValueError(f"answered exchange count changed for {path.parent.name}")
+    return checksum.hexdigest()
 
 
 def tool_results(entries: list) -> dict:
@@ -215,11 +223,10 @@ def replay_position(source: Path, position_id: str, *, request_log: Path | None 
     if request_log is not None and request_log.resolve().is_relative_to(source.resolve()):
         raise ValueError("a replay cannot write to the source rounds")
     with (directory / "record.json").open("rb") as record:
-        if hashlib.file_digest(record, "sha256").hexdigest() != pin["record_sha256"] or tape_digest(path) != pin["tape_sha256"]:
+        if (hashlib.file_digest(record, "sha256").hexdigest() != pin["record_sha256"]
+                or tape_digest(path, expected_replies=pin["requests"]) != pin["tape_sha256"]):
             raise ValueError(f"raw evidence changed for {position_id}")
     with provider_tape(directory / "provider_tape.jsonl", mode="replay", answered_only=True, request_log=request_log) as tape:
-        if len(tape.queue) != pin["requests"]:
-            raise ValueError(f"answered exchange count changed for {position_id}")
         yield tape
 
 

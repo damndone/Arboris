@@ -223,7 +223,7 @@ def test_inprocess_headless_retains_existing_provider_tape_without_network(tmp_p
         result = runner._turn(None, project, session, 'Inspect.', 'proposal_only', 'ask', transport='headless')
     assert 'delivery status unverified' in result['reply']
     assert 'ANALYSIS COMPLETE' not in result['reply']
-    assert not tape.queue
+    assert tape.finish_replay() == 0
     # This pre-existing evaluator tape reports mismatches; it is not the strict
     # product ReplayAdapter and must never be described as one.
     assert tape.mismatches == 1
