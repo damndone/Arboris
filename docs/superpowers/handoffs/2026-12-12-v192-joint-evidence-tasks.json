@@ -65,12 +65,22 @@
  ],
  "progress": {
   "K1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "8477d571"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_preparation.py",
+     "reason": "Compare original field receipts and reject revoked authorization or unresolved measurement levels."
+    }
+   ]
   },
   "K2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "d8a58e69"
+   ]
   }
  },
  "baseline": "ac37d4735a76167e75abcb790066781f50edabb3"
