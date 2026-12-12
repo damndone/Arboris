@@ -191,7 +191,9 @@ def _flagged_rows(project_root, main_ref, main, threshold) -> dict[str, Any] | N
         return None
     if len(frame) > MAX_INFLUENCE_ROWS:
         return {'unavailable': 'rows_above_limit'}
-    sample = frame.dropna(subset=used)
+    projected = frame[used]
+    projected.index = range(len(frame))
+    sample = projected.dropna()
     try:
         y = sample[branch['outcome']].to_numpy(dtype=float)
         x = np.column_stack([np.ones(len(sample)), sample[branch['predictors']].to_numpy(dtype=float)])
@@ -207,12 +209,14 @@ def _flagged_rows(project_root, main_ref, main, threshold) -> dict[str, Any] | N
     if scale <= 0 or np.any(leverage >= 1):
         return {'unavailable': 'degenerate_fit'}
     cooks = residuals ** 2 / (k * scale) * leverage / (1 - leverage) ** 2
-    flagged = sample.index[cooks > threshold]
-    if len(flagged) == 0:
+    flagged = cooks > threshold
+    count = np.count_nonzero(flagged)
+    if not count:
         return None
-    if len(flagged) >= n - k - 1:
+    if count >= n - k - 1:
         return {'unavailable': 'too_many_flagged'}
-    return {'spec': spec, 'branch': branch, 'dataset': dataset, 'frame': frame, 'used': used, 'flagged': flagged}
+    return {'spec': spec, 'branch': branch, 'dataset': dataset, 'frame': frame, 'used': used,
+            'sample': sample, 'flagged': flagged}
 
 
 def _partial_leave_outs(project_root, found, leave_outs):
@@ -224,21 +228,15 @@ def _partial_leave_outs(project_root, found, leave_outs):
 
     used = found['used']
 
-    def rows(projected):
-        return np.ascontiguousarray(projected.dropna().to_numpy(dtype=float))
-
-    try:
-        primary = rows(found['frame'][used])
-        flagged = rows(found['frame'].loc[found['flagged'], used])
-    except (TypeError, ValueError):
-        return []
+    primary = np.ascontiguousarray(found['sample'].to_numpy(dtype=float))
+    flagged = primary[found['flagged']]
 
     def keeps_flagged(ref, alternate):
         read = _model_frame(project_root, ref['run_id'], alternate.get('model_id'))
         if read is None or any(column not in read[1] for column in used):
             return False
         try:
-            kept = rows(read[1][used])
+            kept = read[1][used].dropna().to_numpy(dtype=float)
         except (TypeError, ValueError):
             return False
         return retains_flagged(primary, flagged, kept)
@@ -268,18 +266,18 @@ def _refit_option(main_ref, threshold, found) -> dict[str, Any] | None:
     if found is None or 'unavailable' in found:
         return found
     spec, branch, dataset, frame = found['spec'], found['branch'], found['dataset'], found['frame']
-    used, flagged = found['used'], found['flagged']
+    used, flagged = found['used'], found['sample'].index[found['flagged']]
     identifier = next((column for column in frame.columns if column not in used
                        and frame[column].notna().all() and frame[column].is_unique
                        and (is_string_dtype(frame[column]) or is_integer_dtype(frame[column]))), None)
     refit = {**spec, 'branches': [{**branch, 'branch_id': 'without_high_influence'}],
              'source': {'from_step': 'drop_high_influence', 'output': 'produced_dataset'}}
     if identifier is not None:
-        excluded = [value.item() if hasattr(value, 'item') else value for value in frame.loc[flagged, identifier]]
+        excluded = [value.item() if hasattr(value, 'item') else value for value in frame[identifier].iloc[flagged]]
         named, columns = f'{identifier}: ', [str(identifier), *used]
         subset = {'columns': columns, 'filters': [{'column': identifier, 'op': 'not_in', 'value': excluded}]}
     else:
-        excluded = sorted(int(position) for position in frame.index.get_indexer(flagged))
+        excluded = [int(position) for position in flagged]
         named = 'zero-based rows: '
         subset = {'columns': used, 'exclude_row_indices': excluded}
     return {'label': f"the primary specification without the {len(excluded)} rows whose Cook's distance exceeds "

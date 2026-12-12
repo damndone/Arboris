@@ -40,3 +40,16 @@ def test_native_distinct_errors_are_not_silently_recounted(monkeypatch):
     monkeypatch.setattr(bitmaps, 'library', lambda: lib)
     with pytest.raises(ValueError, match='distinct'):
         bounded_distinct_count(pd.Series([1., 2.]))
+
+
+def test_workflow_checks_numeric_columns_once_and_publishes_limits(monkeypatch):
+    from workbench import statistical_test_causal_direction as direction
+    from workbench.agent.protocol import step_vocabulary_lines
+
+    count = Mock(wraps=bounded_distinct_count)
+    monkeypatch.setattr(direction, "bounded_distinct_count", count)
+    frame = pd.DataFrame({"a": [1., 2., 3.], "b": [8, 4, 2], "c": [0, 1, 0]})
+    direction.check_columns(frame, ["a", "b"])
+    assert direction.left_out_candidates(frame, ["a", "b"])["left_out_count"] == 0
+    assert count.call_count == 3
+    assert direction.CAUSAL_DIRECTION_SUMMARY in step_vocabulary_lines()

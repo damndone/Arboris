@@ -241,3 +241,19 @@ def test_influence_reuses_one_verified_primary_only_within_each_check(fitted, tm
         assert diagnostic.call_count == check_number, 'Share Cook distances only within one completion check'
         assert sum(run_id in call.args[0].parts for call in decode.call_args_list) == check_number
         assert all(call.kwargs.get('stream') is not None for call in decode.call_args_list)
+
+
+def test_influence_uses_source_positions_across_missing_rows_and_duplicate_index_labels(monkeypatch):
+    from workbench.agent import completion_sensitivity as sensitivity
+
+    frame = _leverage_frame()
+    frame.loc[10, 'density'] = np.nan
+    frame.index = [7] * len(frame)
+    spec = {'branches': [{'outcome': 'rent', 'predictors': ['density']}]}
+    monkeypatch.setattr(sensitivity, 'primary_specification', lambda *_: (spec, []))
+    monkeypatch.setattr(sensitivity, '_model_frame', lambda *_: ('dataset', frame))
+    _, _, option = sensitivity.influence_comparison(None, {'run_id': 'primary'}, {}, 4 / len(frame), [])
+    subset = option['workflow']['steps'][0]['spec']
+    excluded = subset['filters'][0]['value']
+    assert 'city_10' not in excluded and {'city_0', 'city_1', 'city_2'} <= set(excluded)
+    assert len(excluded) < len(frame) and frame.index.is_unique is False
