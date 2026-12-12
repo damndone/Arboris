@@ -106,20 +106,40 @@
  ],
  "progress": {
   "V1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "ed5937ad"
+   ]
   },
   "V2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "0816d5b0"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_agent_tool_schema_cache.py",
+     "reason": "Verify a single admission scan for each distinct normalized input, including invalid wrapped values"
+    }
+   ]
   },
   "V3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "522d413f"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_orchestrator_module_boundaries.py",
+     "reason": "Verify fresh schema ownership and isolation of borrowed envelopes"
+    }
+   ]
   },
   "V4": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "db1bff26"
+   ]
   }
  },
  "baseline": "936ed64a02ae91c3b1726c33cedfa6a857f4fa94"
