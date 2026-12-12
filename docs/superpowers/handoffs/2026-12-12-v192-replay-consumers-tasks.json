@@ -49,6 +49,27 @@
    ]
   }
  ],
- "progress": {},
+ "progress": {
+  "Y1": {
+   "status": "done",
+   "commits": [
+    "6c0b61c7"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_provider_cache_usage.py",
+     "reason": "Exercise direct gzip seed remapping, unused tail checks and absence of a staged recording"
+    },
+    {
+     "path": "tests/test_v192_eval_sentinel.py",
+     "reason": "Verify historical request pin access without materializing the full tape and reject mismatched counts before serving"
+    },
+    {
+     "path": "tests/test_lint_rules.py",
+     "reason": "Guard the timing worker against stale queue length access and copying its input bytes"
+    }
+   ]
+  }
+ },
  "baseline": "a42b39f7650d39f70f09440778614f0879740744"
 }
