@@ -988,25 +988,52 @@ PyObject* dta_rows(PyObject*, PyObject* args) {
     }
 }
 
-PyObject* integer_labels(PyObject*, PyObject* values) {
+PyObject* numeric_block(PyObject* values, bool as_text, bool null_nonfinite, bool labels_only) {
     Py_buffer data{};
     if (PyObject_GetBuffer(values, &data, PyBUF_C_CONTIGUOUS | PyBUF_FORMAT) < 0) return nullptr;
     std::unique_ptr<Py_buffer, decltype(&PyBuffer_Release)> release(&data, PyBuffer_Release);
-    if (data.ndim != 1 || data.itemsize != 8 || data.len % 8 ||
-        (std::strcmp(data.format, "l") && std::strcmp(data.format, "q"))) {
+    const bool doubles = data.itemsize == 8 && !std::strcmp(data.format, "d");
+    const bool integers = data.itemsize == 8 && (!std::strcmp(data.format, "l") || !std::strcmp(data.format, "q"));
+    const bool flags = data.itemsize == 1 && !std::strcmp(data.format, "?");
+    if (labels_only && (!integers || data.ndim != 1)) {
         PyErr_SetString(PyExc_ValueError, "expected a contiguous native int64 label vector");
         return nullptr;
     }
+    if ((!doubles && !integers && !flags) || (data.ndim != 1 && data.ndim != 2)) {
+        PyErr_SetString(PyExc_ValueError, "expected a native float64, int64 or bool vector or matrix");
+        return nullptr;
+    }
     try {
+        const auto* next = static_cast<const char*>(data.buf);
+        const Py_ssize_t cols = data.ndim == 2 ? data.shape[1] : 1;
         std::string out;
-        out.reserve(static_cast<size_t>(data.len));
-        for (Py_ssize_t pos = 0; pos < data.len; pos += 8) {
-            int64_t label;
-            std::memcpy(&label, static_cast<const char*>(data.buf) + pos, sizeof label);
-            if (pos) out += ',';
-            out += '"';
-            append_int64(label, out);
-            out += '"';
+        for (Py_ssize_t row = 0; row < data.shape[0]; ++row) {
+            if (row) out += ',';
+            if (data.ndim == 2) out += '[';
+            for (Py_ssize_t col = 0; col < cols; ++col, next += data.itemsize) {
+                if (col) out += ',';
+                if (as_text) out += '"';
+                if (integers) {
+                    int64_t value;
+                    std::memcpy(&value, next, sizeof value);
+                    append_int64(value, out);
+                } else if (flags) {
+                    out += as_text ? (*next ? "True" : "False") : (*next ? "true" : "false");
+                } else {
+                    double value;
+                    std::memcpy(&value, next, sizeof value);
+                    if (as_text) {
+                        if (!Repr::format(value, out)) return nullptr;
+                    } else if (!std::isfinite(value)) {
+                        if (!null_nonfinite) Py_RETURN_NONE;
+                        out += "null";
+                    } else if (!CanonicalFloat::format(value, out)) {
+                        return nullptr;
+                    }
+                }
+                if (as_text) out += '"';
+            }
+            if (data.ndim == 2) out += ']';
         }
         return bytes_of(out);
     } catch (const std::bad_alloc&) {
@@ -1014,7 +1041,19 @@ PyObject* integer_labels(PyObject*, PyObject* values) {
     }
 }
 
+PyObject* integer_labels(PyObject*, PyObject* values) {
+    return numeric_block(values, true, false, true);
+}
+
+PyObject* canonical_array_block(PyObject*, PyObject* args) {
+    PyObject* values;
+    int as_text, null_nonfinite;
+    if (!PyArg_ParseTuple(args, "Opp", &values, &as_text, &null_nonfinite)) return nullptr;
+    return numeric_block(values, as_text, null_nonfinite, false);
+}
+
 PyMethodDef methods[] = {
+    {"canonical_array_block", canonical_array_block, METH_VARARGS, "Canonical elements of one numeric array block."},
     {"integer_labels", integer_labels, METH_O, "Compact JSON strings for an int64 vector, without outer brackets."},
     {"encode_json", encode_json, METH_VARARGS, "UTF-8 bytes of json.dumps, or None for a shape it must handle."},
     {"json_safe", json_safe, METH_VARARGS, "The model-family _json_safe over exact builtins."},

@@ -161,6 +161,10 @@ def _first_disagreement(loaded) -> str | None:
     values = np.array([0.1, -0.0, float("nan"), 1e16, float("inf"), 2.5e-7, 3.0])
     texts = ["x", "a,b", 'q"q', "line\nbreak", "cr\r", None, "é"]
     integers = np.array([0, -5, 2**62, 7, -(2**63), 1, 2], dtype=np.int64)
+    if (loaded.canonical_array_block(np.array(floats), False, False) != loaded.canonical_list(floats)[1:-1].encode()
+            or loaded.canonical_array_block(values, False, True) != b"0.1,0,null,10000000000000000,null,2.5e-7,3"
+            or loaded.canonical_array_block(integers, True, False) != loaded.integer_labels(integers)):
+        return "canonical_array_block"
     if loaded.integer_labels(integers) != json.dumps(list(map(str, integers)), separators=(",", ":"))[1:-1].encode():
         return "integer_labels"
     flags = np.array([True, False, True, True, False, False, True])
@@ -186,6 +190,66 @@ def _first_disagreement(loaded) -> str | None:
 
 
 # --------------------------------------------------------------- encoders
+
+def canonical_array_sha256(value, *, text_fields=(), nonfinite_as_null=False) -> str:
+    """Stream legacy canonical-v1 array bytes, optionally inside a flat metadata mapping."""
+    import hashlib
+    import unicodedata
+    import numpy as np
+    import pandas as pd
+
+    from .canonical import CanonicalJSONError, canonical_json_v1
+
+    digest = hashlib.sha256()
+    if nonfinite_as_null and not (isinstance(value, np.ndarray) and value.ndim == 1 and value.dtype.kind == "f"):
+        raise TypeError("null substitution requires a floating-point vector")
+
+    def update(item, as_text=False):
+        if not isinstance(item, (np.ndarray, pd.Series)):
+            digest.update(canonical_json_v1(item).encode())
+            return
+        if item.ndim not in (1, 2) or (as_text and item.ndim != 1):
+            raise ValueError("expected a vector or numeric matrix")
+        width = item.shape[1] if item.ndim == 2 else 1
+        stride = max(1, 4096 // max(1, width))
+        numeric = item.dtype in (np.dtype(float), np.dtype(np.int64), np.dtype(bool))
+        loaded = module() if numeric else None
+        digest.update(b"[")
+        for offset in range(0, len(item), stride):
+            if offset:
+                digest.update(b",")
+            rows = slice(offset, offset + stride)
+            block = item.iloc[rows] if isinstance(item, pd.Series) else item[rows]
+            if loaded is not None:
+                data = np.require(block, requirements=["C", "A"])
+                encoded = loaded.canonical_array_block(data, as_text, nonfinite_as_null)
+                if encoded is None:
+                    raise CanonicalJSONError("canonical JSON does not allow NaN or Infinity")
+            else:
+                elements = list(map(str, block)) if as_text else block.tolist()
+                if nonfinite_as_null:
+                    elements = [x if math.isfinite(x) else None for x in elements]
+                encoded = canonical_json_v1(elements)[1:-1].encode()
+            digest.update(encoded)
+        digest.update(b"]")
+
+    if isinstance(value, dict):
+        if not all(isinstance(key, str) for key in value):
+            raise CanonicalJSONError("canonical JSON object keys must be strings")
+        fields = {unicodedata.normalize("NFC", key): item for key, item in value.items()}
+        if len(fields) != len(value):
+            raise CanonicalJSONError("Unicode normalization produced duplicate object keys")
+        digest.update(b"{")
+        for index, key in enumerate(sorted(fields)):
+            if index:
+                digest.update(b",")
+            digest.update(canonical_json_v1(key).encode() + b":")
+            update(fields[key], key in text_fields)
+        digest.update(b"}")
+    else:
+        update(value)
+    return digest.hexdigest()
+
 
 def row_label_bytes(labels) -> bytes:
     """Encode one index batch as compact UTF-8 JSON string elements without brackets."""

@@ -13,6 +13,7 @@ from statsmodels.stats.stattools import jarque_bera
 from statsmodels.tsa.stattools import adfuller, kpss
 
 from workbench.canonical import sha256_canonical
+from workbench.native_io import canonical_array_sha256
 
 
 def stationarity(values):
@@ -36,7 +37,7 @@ def innovation_diagnostics(values, innovations, *, model_df, burn):
     errors = np.asarray(innovations, dtype=float)[burn:]
     result = {'burn_in': int(burn), 'residual_n': len(errors), 'model_df': int(model_df),
               'stationarity': stationarity(values),
-              'innovations_sha256': sha256_canonical([float(e) if np.isfinite(e) else None for e in errors])}
+              'innovations_sha256': canonical_array_sha256(errors, nonfinite_as_null=True)}
     if not np.isfinite(errors).all() or len(errors) < 14 or np.ptp(errors) == 0:
         return result | {'status': 'unavailable', 'reason': 'nonfinite_or_short_innovations'}
     lag = min(10, len(errors)//5)
@@ -56,15 +57,17 @@ def innovation_diagnostics(values, innovations, *, model_df, burn):
 def ordered_positions(frame, prepared):
     positions = np.asarray(prepared.retained_positions)
     if prepared.time_order == 'sort_by_time':
-        permutation = np.argsort(frame.iloc[positions][prepared.time_column].to_numpy(), kind='stable')
+        permutation = np.argsort(frame[prepared.time_column].iloc[positions].to_numpy(), kind='stable')
         positions = positions[permutation]
     return positions.tolist()
 
 
 def input_fingerprint(prepared):
-    return sha256_canonical({'times': [str(t) for t in prepared.frame[prepared.time_column]],
-        'values': prepared.frame[list(prepared.value_columns)].to_numpy(dtype=float).tolist(),
-        'variables': list(prepared.value_columns), 'time_column': prepared.time_column})
+    variables = list(prepared.value_columns)
+    frame = prepared.frame
+    values = frame[variables[0]].to_numpy(dtype=float)[:, None] if len(variables) == 1 else frame[variables].to_numpy(dtype=float)
+    return canonical_array_sha256({'times': frame[prepared.time_column], 'values': values,
+        'variables': variables, 'time_column': prepared.time_column}, text_fields=('times',))
 
 
 def arima_evidence(fitted, prepared, frame, *, order, seasonal_order, trend):
@@ -100,7 +103,7 @@ def arima_evidence(fitted, prepared, frame, *, order, seasonal_order, trend):
         'converged': bool(fitted.mle_retvals.get('converged', False)),
         'coefficients': {name: {'estimate': float(value), 'std_error': float(se) if np.isfinite(se) else None}
             for name, value, se in zip(fitted.param_names, fitted.params, fitted.bse, strict=True)},
-        'input_fingerprint': input_fingerprint(prepared), 'ordered_positions': positions,
+        'input_fingerprint': definition['input'], 'ordered_positions': positions,
         'point_estimation_fingerprint': sha256_canonical(definition),
         'analysis_sample_fingerprint': sha256_canonical(positions), 'diagnostics': diag,
         'scientific_validity': 'not_certified'}

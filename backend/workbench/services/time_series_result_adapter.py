@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from workbench.canonical import sha256_canonical
+from workbench.native_io import canonical_array_sha256
 from workbench.engine.packs.time_series.completion import input_fingerprint, ordered_positions
 from workbench.engine.packs.time_series.input import prepare_time_series
 from workbench.services.pinned_run_directory import open_pinned_run_directory, LmmPersistenceError, PinnedRunError
@@ -76,7 +77,7 @@ def read_garch_completion(run_root, artifact):
     """Verify the full-sample child, never promote the training-only parent."""
     from workbench.contracts.model.arma_garch import ArmaGarchAnalysisContract
     from workbench.engine.packs.arma_garch.input import prepare_arma_garch_input, ROW_ID_COLUMN
-    from workbench.engine.packs.arma_garch.completion import input_fingerprint as garch_input, point_fingerprint, POINT_FIELDS
+    from workbench.engine.packs.arma_garch.completion import input_and_point_fingerprints, POINT_FIELDS
     from workbench.engine.packs.arma_garch.errors import ArmaGarchInputError
     import hashlib
     import json
@@ -127,10 +128,11 @@ def read_garch_completion(run_root, artifact):
         frame = pd.read_parquet(io.BytesIO(raw)) if record['path'].endswith('.parquet') else pd.read_csv(io.BytesIO(raw))
         contract = ArmaGarchAnalysisContract.from_dict(native['analysis_contract'])
         prepared = prepare_arma_garch_input(frame, contract)
-        if (native['nobs'] != len(prepared.transformed_view) or native['nobs'] != summary['nobs']
-                or native['input_fingerprint'] != garch_input(prepared)
-                or native['point_estimation_fingerprint'] != point_fingerprint(prepared, spec)
-                or native['analysis_sample_fingerprint'] != sha256_canonical(prepared.transformed_view[ROW_ID_COLUMN].tolist())):
+        if native['nobs'] != len(prepared.transformed_view) or native['nobs'] != summary['nobs']:
+            return None
+        fingerprint, point = input_and_point_fingerprints(prepared, spec)
+        if (native['input_fingerprint'] != fingerprint or native['point_estimation_fingerprint'] != point
+                or native['analysis_sample_fingerprint'] != canonical_array_sha256(prepared.transformed_view[ROW_ID_COLUMN])):
             return None
         coefficients = native['coefficients']
         if (not isinstance(coefficients, dict) or not coefficients or not all(
