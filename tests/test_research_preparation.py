@@ -57,6 +57,32 @@ def test_one_preparation_preserves_both_registered_views_and_only_opens_one_snap
     assert "hidden value" not in str(result.output)
 
 
+@pytest.mark.parametrize("question,targets,field", [
+    ("Estimate ATT for outcome.", ["ATT"], "completion.target"),
+    ("Estimate ATE and ATC.", ["ATC", "ATE"], "completion.targets"),
+    ("Estimate ATT for income and savings.", ["ATT"], "completion.targets"),
+    ("Estimate the effect of dose on the outcome.", [], None),
+])
+def test_first_address_carries_only_requested_plan_roles(panel_seed, monkeypatch, question, targets, field):
+    from workbench.artifacts import write_json
+    from workbench.agent.completion_targets import TARGET_SCHEMA
+
+    _, run = panel_seed
+    index = run / "node_index.json"
+    write_json(index, {**json.loads(index.read_text()), "stage:cleaned": {"node_hash": "b" * 64}})
+    monkeypatch.setenv("WORKBENCH_AGENT_PROGRESSIVE", "1")
+    _, _, send = chain(panel_seed, monkeypatch)
+    body = send(question)
+    address, = [json.loads(m["content"]) for m in body["messages"] if m.get("name") == "workbench_source_address"]
+    if not targets:
+        assert "update_plan" not in address
+        return
+    hint = address["update_plan"]
+    assert hint["requested_estimands"] == targets and hint["bind_in"] == field
+    assert hint["required_per_target"] == TARGET_SCHEMA["required"], "Publish the plan owner's actual binding keys"
+    assert not {"outcome", "treatment"} & hint.keys(), "Leave the research bindings under user control"
+
+
 def test_missing_scope_or_invalid_operation_never_opens_data(tmp_path, monkeypatch):
     root, args, _ = selected(tmp_path)
     _, registry, _ = setup(root, monkeypatch)

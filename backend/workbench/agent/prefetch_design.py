@@ -190,6 +190,20 @@ def bind_visible_contract(messages, offered):
                     and inspected.get("target") == {"run_id": source["run_id"], "node_ref": source["node_ref"]}
                     and inspected.get("preconditions", {}).get("active_head_run_id") == source["run_id"]
                     and not any(c.get("values_withheld") for c in facts["dataset"]["columns"])):
+                if len(messages) >= 3 and messages[-3].get("role") == "user":
+                    from .completion_targets import TARGET_SCHEMA, requested_outcomes, requested_targets
+
+                    question = messages[-3].get("content")
+                    targets = sorted(requested_targets(question)) if isinstance(question, str) else []
+                    if targets:
+                        multiple = len(targets) > 1 or len(requested_outcomes(question)) > 1
+                        packet["update_plan"] = {
+                            "requested_estimands": targets,
+                            "required_per_target": TARGET_SCHEMA["required"],
+                            "bind_in": "completion.targets" if multiple else "completion.target",
+                            "guidance": "Bind each requested outcome before estimates. Clarify ambiguous roles. "
+                                        "Check saved before continuing. Use an intent only for an exact method match.",
+                        }
                 return [*messages[:-1], {**last, "content": json.dumps(packet, separators=(",", ":"), sort_keys=True)}]
         except (KeyError, ValueError, TypeError, AttributeError):
             pass
