@@ -518,12 +518,10 @@ def _survival_curve(
         group_time = time[rows]
         curve = SurvfuncRight(group_time, status[rows], entry=group_entry)
         points = np.asarray(curve.surv_times)
-        curves.extend(
-            {"group": label, "time": _json_safe(point), "survival": _json_safe(probability), "n_at_risk": at_risk}
-            for point, probability, at_risk in zip(
-                memoryview(points), memoryview(np.asarray(curve.surv_prob)),
-                memoryview(_at_risk_counts(points, group_time, group_entry)), strict=True)
-        )
+        curves.extend(native_io.column_records({
+            "group": label, "time": points, "survival": np.asarray(curve.surv_prob),
+            "n_at_risk": _at_risk_counts(points, group_time, group_entry),
+        }, null_nonfinite=True))
     return curves
 
 
@@ -571,15 +569,11 @@ def fit_survival(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
     event_axis = duration[event_mask]
     event_times, event_counts = np.unique(event_axis, return_counts=True)
     censored_sorted = np.sort(duration[~event_mask])
-    risk_set = [
-        {"time": point, "at_risk": at_risk, "events": events, "censored": censored}
-        for point, at_risk, events, censored in zip(
-            memoryview(event_times),
-            memoryview(_at_risk_counts(event_times, duration, entry)),
-            memoryview(event_counts),
-            memoryview(np.searchsorted(censored_sorted, event_times, "right") - np.searchsorted(censored_sorted, event_times, "left")),
-            strict=True)
-    ]
+    risk_set = native_io.column_records({
+        "time": event_times, "at_risk": _at_risk_counts(event_times, duration, entry),
+        "events": event_counts,
+        "censored": np.searchsorted(censored_sorted, event_times, "right") - np.searchsorted(censored_sorted, event_times, "left"),
+    })
     log_rank: dict[str, Any] = {"status": "not_requested"}
     group_levels = None
     if group is not None:

@@ -223,7 +223,8 @@ def prepare_arma_garch_input(
         build_transform_profiles,
     )
 
-    profiles = build_transform_profiles(audited.analysis_view)
+    analysis_view = audited.analysis_view
+    profiles = build_transform_profiles(analysis_view)
     selected = profiles[contract.transform]
     if not selected.eligible:
         raise ArmaGarchInputError(
@@ -244,11 +245,11 @@ def prepare_arma_garch_input(
                 ),
             )
         )
-    transformed_view = apply_transform(audited.analysis_view, contract.transform)
+    transformed_view = apply_transform(analysis_view, contract.transform)
     return PreparedArmaGarchInput(
         contract=contract,
         audited=audited,
-        _analysis_view=audited.analysis_view,
+        _analysis_view=analysis_view,
         _transformed_view=transformed_view,
         transform_profiles=MappingProxyType(dict(profiles)),
     )

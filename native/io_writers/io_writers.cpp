@@ -706,6 +706,54 @@ bool read_columns(PyObject* specs, Py_ssize_t rows, Columns& columns, const char
     return true;
 }
 
+PyObject* column_records(PyObject*, PyObject* args) {
+    PyObject *names, *specs;
+    Py_ssize_t rows;
+    int null_nonfinite;
+    if (!PyArg_ParseTuple(args, "O!O!np", &PyTuple_Type, &names, &PyList_Type, &specs, &rows, &null_nonfinite)) return nullptr;
+    const Py_ssize_t width = PyTuple_GET_SIZE(names);
+    if (rows < 0 || width != PyList_GET_SIZE(specs)) {
+        PyErr_SetString(PyExc_ValueError, "expected one name per column and a nonnegative record count");
+        return nullptr;
+    }
+    for (Py_ssize_t i = 0; i < width; ++i) {
+        if (!PyUnicode_CheckExact(PyTuple_GET_ITEM(names, i))) {
+            PyErr_SetString(PyExc_TypeError, "record keys must be strings");
+            return nullptr;
+        }
+    }
+    try {
+        Columns columns;
+        if (!read_columns(specs, rows, columns, "fio")) return nullptr;
+        Owned result(PyList_New(rows));
+        if (!result) return nullptr;
+        for (Py_ssize_t row = 0; row < rows; ++row) {
+            Owned record(PyDict_New());
+            if (!record) return nullptr;
+            for (Py_ssize_t i = 0; i < width; ++i) {
+                const Column& column = columns.items[i];
+                Owned item;
+                if (column.kind == 'o') {
+                    item.reset(Py_NewRef(PyList_GET_ITEM(column.objects, row)));
+                } else if (column.kind == 'i') {
+                    int64_t value;
+                    std::memcpy(&value, static_cast<const char*>(column.buffer.buf) + row * 8, 8);
+                    item.reset(PyLong_FromLongLong(value));
+                } else {
+                    double value;
+                    std::memcpy(&value, static_cast<const char*>(column.buffer.buf) + row * 8, 8);
+                    item.reset(null_nonfinite && !std::isfinite(value) ? Py_NewRef(Py_None) : PyFloat_FromDouble(value));
+                }
+                if (!item || PyDict_SetItem(record.get(), PyTuple_GET_ITEM(names, i), item.get()) < 0) return nullptr;
+            }
+            PyList_SET_ITEM(result.get(), row, record.release());
+        }
+        return result.release();
+    } catch (const std::bad_alloc&) {
+        return PyErr_NoMemory();
+    }
+}
+
 bool utf8_span(const Column& column, Py_ssize_t row, const char*& data, Py_ssize_t& length) {
     const auto& offsets = column.auxiliary;
     const auto* pair = static_cast<const char*>(offsets.buf) + row * offsets.itemsize;
@@ -1053,6 +1101,7 @@ PyObject* canonical_array_block(PyObject*, PyObject* args) {
 }
 
 PyMethodDef methods[] = {
+    {"column_records", column_records, METH_VARARGS, "Build ordered records from aligned typed columns."},
     {"canonical_array_block", canonical_array_block, METH_VARARGS, "Canonical elements of one numeric array block."},
     {"integer_labels", integer_labels, METH_O, "Compact JSON strings for an int64 vector, without outer brackets."},
     {"encode_json", encode_json, METH_VARARGS, "UTF-8 bytes of json.dumps, or None for a shape it must handle."},

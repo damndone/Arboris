@@ -165,6 +165,11 @@ def _first_disagreement(loaded) -> str | None:
             or loaded.canonical_array_block(values, False, True) != b"0.1,0,null,10000000000000000,null,2.5e-7,3"
             or loaded.canonical_array_block(integers, True, False) != loaded.integer_labels(integers)):
         return "canonical_array_block"
+    if loaded.column_records(("x", "k", "t"), [("f", values), ("i", integers), ("o", texts)], 7, True) != [
+        {"x": float(x) if math.isfinite(x) else None, "k": int(k), "t": t}
+        for x, k, t in zip(values, integers, texts, strict=True)
+    ]:
+        return "column_records"
     if loaded.integer_labels(integers) != json.dumps(list(map(str, integers)), separators=(",", ":"))[1:-1].encode():
         return "integer_labels"
     flags = np.array([True, False, True, True, False, False, True])
@@ -249,6 +254,41 @@ def canonical_array_sha256(value, *, text_fields=(), nonfinite_as_null=False) ->
     else:
         update(value)
     return digest.hexdigest()
+
+
+def column_records(fields, *, null_nonfinite=False):
+    """Materialize declared output rows from aligned vectors and repeated string labels."""
+    import numpy as np
+
+    lengths = {len(column) for column in fields.values() if type(column) is not str}
+    if (len(lengths) != 1 or any(type(key) is not str for key in fields)
+            or any(isinstance(column, np.ndarray) and column.ndim != 1 for column in fields.values())):
+        raise ValueError("expected equally sized vectors with string names")
+    rows = lengths.pop()
+    names = tuple(fields)
+    loaded = module()
+    result = []
+    for start in range(0, rows, 4096):
+        stop = min(start + 4096, rows)
+        specs = []
+        for column in fields.values():
+            if type(column) is str:
+                specs.append(("o", [column] * (stop - start)))
+            elif isinstance(column, np.ndarray) and column.dtype.kind in "fi" and column.dtype.itemsize <= 8:
+                dtype = float if column.dtype.kind == "f" else np.int64
+                specs.append((column.dtype.kind, np.require(column[start:stop], dtype=dtype, requirements=["C", "A"])))
+            elif isinstance(column, np.ndarray):
+                specs.append(("o", column[start:stop].tolist()))
+            else:
+                specs.append(("o", list(column[start:stop])))
+        if loaded is not None:
+            result.extend(loaded.column_records(names, specs, stop - start, null_nonfinite))
+        else:
+            vectors = [data if kind == "o" else memoryview(data) for kind, data in specs]
+            for row in zip(*vectors, strict=True):
+                result.append({key: None if null_nonfinite and kind == "f" and not math.isfinite(value) else value
+                               for key, (kind, _), value in zip(names, specs, row, strict=True)})
+    return result
 
 
 def row_label_bytes(labels) -> bytes:
