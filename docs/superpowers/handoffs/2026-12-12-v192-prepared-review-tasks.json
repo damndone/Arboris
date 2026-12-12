@@ -84,6 +84,41 @@
    ]
   }
  ],
- "progress": {},
+ "progress": {
+  "B1": {
+   "status": "done",
+   "commits": [
+    "1d66061b"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_lint_rules.py",
+     "reason": "Fail unsupported ledger identifiers before they become immutable."
+    }
+   ]
+  },
+  "B2": {
+   "status": "done",
+   "commits": [
+    "a8ccc3ea"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_agent_eval_tool_reliability.py",
+     "reason": "Distinguish rejected and blocked preparations from actual submissions."
+    },
+    {
+     "path": "tests/test_agent_plan_preflight.py",
+     "reason": "Exercise blocked plan guidance, independent activation denial and explicit revision without execution."
+    }
+   ]
+  },
+  "B3": {
+   "status": "done",
+   "commits": [
+    "f146bc03"
+   ]
+  }
+ },
  "baseline": "750e0b938bb435e202d38ce5da23d33fc2544cc8"
 }
