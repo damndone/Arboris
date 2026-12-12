@@ -49,3 +49,26 @@ def test_ids_already_paired_are_set_aside_before_counting():
     ids.learn(_request(f"head {OLD_RUN}"), _request(f"head {NEW_RUN}"))
     ids.learn(_request(f"read_with {OLD_RUN}; branch {old_branch}"), _request(f"branch {new_branch}"))
     assert ids.rewrite(old_branch) == new_branch
+
+
+def test_workflow_artifacts_require_same_operation_and_step_even_if_reordered():
+    old = "workflow_capability_example_" + "1" * 16 + "_"
+    new = "workflow_capability_example_" + "2" * 16 + "_"
+    a, b = "a" * 24, "b" * 24
+    ids = _MintedIdMap()
+    ids.learn(_request(f"{old}{a} {old}{b}"), _request(f"{new}{b} {new}{a}"))
+    assert ids.rewrite(f"{old}{a} {old}{b}") == f"{new}{a} {new}{b}"
+    ids = _MintedIdMap()
+    ids.learn(_request(old + a, old + b), _request(new + b, new.replace("example", "other") + b))
+    assert not ids.old_to_new
+
+
+def test_ambiguous_or_user_supplied_workflow_ids_stay_unmapped():
+    def artifact(workflow):
+        return "workflow_p7_example_" + workflow * 16 + "_" + "e" * 24
+
+    ids = _MintedIdMap()
+    ids.learn(_request(f"{artifact('1')} {artifact('2')}"), _request(f"{artifact('3')} {artifact('4')}"))
+    ids.learn({"messages": [{"role": "user", "content": artifact("1")}]},
+              {"messages": [{"role": "user", "content": artifact("3")}]})
+    assert ids.rewrite(artifact("1")) == artifact("1")

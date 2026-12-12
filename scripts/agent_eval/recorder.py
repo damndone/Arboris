@@ -93,15 +93,20 @@ _MINTED_ID_KINDS = (
 )
 
 
-def _minted_ids(kind: re.Pattern, value: Any) -> list[str]:
-    return list(dict.fromkeys(kind.findall(json.dumps(value, ensure_ascii=False))))
+_WORKFLOW_ARTIFACT = re.compile(r"(workflow_[a-z0-9_]+)_[0-9a-f]{16}_([0-9a-f]{24})")
 
 
-def _by_prefix(ids: list[str]) -> dict[str, list[str]]:
-    groups: dict[str, list[str]] = {}
-    for identifier in ids:
-        named = re.fullmatch(r"([a-z][a-z0-9_]*?)_[0-9a-f]{24}", identifier)
-        groups.setdefault(named.group(1) if named else "", []).append(identifier)
+def _by_prefix(kind: re.Pattern, message: str) -> dict[tuple[str, str], list[str]]:
+    """A workflow artifact has a changing workflow digest between the operation and the step fingerprint."""
+    groups: dict[tuple[str, str], list[str]] = {}
+    for identifier in dict.fromkeys(kind.findall(message)):
+        workflow = _WORKFLOW_ARTIFACT.fullmatch(identifier)
+        if workflow:
+            key = workflow[1], workflow[2]
+        else:
+            named = re.fullmatch(r"([a-z][a-z0-9_]*?)_[0-9a-f]{24}", identifier)
+            key = (named[1] if named else "", "")
+        groups.setdefault(key, []).append(identifier)
     return groups
 
 
@@ -123,10 +128,19 @@ class _MintedIdMap:
         recorded = (recorded_request or {}).get("messages") or []
         replayed = (replayed_request or {}).get("messages") or []
         for old_message, new_message in zip(recorded, replayed):
+            if not isinstance(old_message, dict) or not isinstance(new_message, dict):
+                continue
+            old_text = json.dumps(old_message, ensure_ascii=False)
+            new_text = json.dumps(new_message, ensure_ascii=False)
             for kind in _MINTED_ID_KINDS:
-                old_groups = _by_prefix(_minted_ids(kind, old_message))
-                new_groups = _by_prefix(_minted_ids(kind, new_message))
+                old_groups = _by_prefix(kind, old_text)
+                new_groups = _by_prefix(kind, new_text)
                 for prefix, old_ids in old_groups.items():
+                    if prefix[1] and (len(old_ids) != 1 or len(new_groups.get(prefix, ())) != 1
+                                      or old_message.get("role") not in {"system", "tool"}
+                                      or old_message.get("role") != new_message.get("role")
+                                      or old_message.get("name") != new_message.get("name")):
+                        continue
                     known = set(self.old_to_new.values())
                     old_ids = [item for item in old_ids if item not in self.old_to_new]
                     new_ids = [item for item in new_groups.get(prefix, []) if item not in known]
