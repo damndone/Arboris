@@ -1,6 +1,8 @@
 """Only matching receipts count as local repairs. Approval and execution are separate events."""
 import json
 
+import pytest
+
 from agent_eval.tool_reliability import observe
 
 
@@ -44,3 +46,69 @@ def test_tool_denials_and_previews_do_not_become_successful_executions():
     counts = observe({"status": "ran", "conversation": {"entries": entries}})
     assert counts["execution_failed"] == 1 and counts["operation_errors"] == 2, (
         "Deduplicate immediate and confirmed results by the operation record, even after an OK tool envelope")
+
+
+def _call(entries, args, response, tool="run_operation"):
+    ref = str(len(entries))
+    entries.extend([
+        {"entry_type": "message", "payload": {"role": "assistant", "tool_calls": [
+            {"tool_id": tool, "tool_call_id": ref, "arguments": args}]}},
+        {"entry_type": "message", "payload": {"role": "tool", "name": tool, "tool_call_id": ref,
+                                                  "content": json.dumps(response)}},
+    ])
+
+
+def _result(status):
+    return {"entry_type": "custom_message", "payload": {"name": "workbench_operation_result", "metadata": {
+        "operation_record_id": "run", "operation_id": "workflow", "proposal_id": "idea", "status": status}}}
+
+
+def test_recovery_requires_matching_review_and_one_terminal_result():
+    entries = []
+    proposal = dict(proposal_id="idea", operation_id="workflow", revision=1, fingerprint="abc", session_id="s")
+    args = {"target": {"run_id": "source", "node_ref": "stage"}, "operation_id": "workflow",
+            "changes": {"steps": [{"operation_id": "test"}]}}
+    proposal.update(args)
+    _call(entries, args, {"ok": False})
+    _call(entries, args, {"ok": True, "output": {"proposal": proposal, "requires_confirmation": True}})
+    confirmation = dict(proposal, actor_type="user", status="confirmed")
+    entries.append({"entry_type": "custom_message", "payload": {"message_type": "operation_confirmation",
+                    "operation_record_id": "run", "confirmation": confirmation}})
+    record = {"status": "ran", "conversation": {"entries": entries}}
+    entries.append(_result("running"))
+    assert not observe(record)["proposal_repair_completed"], "Approval alone is not a successful execution"
+    entries.extend([_result("completed"), _result("completed")])
+    counts = observe(record)
+    assert counts["proposal_repairs"] == counts["execution_completed"] == counts["proposal_repair_completed"] == 1
+    assert counts["repair_human_confirmed"] == 1 and not counts["execution_other"]
+    for idx in (0, 2):
+        entries[idx]["payload"]["tool_calls"][0]["arguments"] = dict(args, target=dict(args["target"], node_ref="other"))
+    mismatch = observe(record)
+    assert mismatch["repair_scope_unverified"] == 1 and not mismatch["proposal_repair_completed"]
+    for idx in (0, 2):
+        entries[idx]["payload"]["tool_calls"][0]["arguments"] = args
+    confirmation["revision"] = 2
+    assert not observe(record)["proposal_repair_completed"], "Never credit a changed proposal revision"
+    confirmation.update(revision=1, fingerprint="changed")
+    assert not observe(record)["proposal_repair_completed"]
+    entries.append(_result("failed"))
+    with pytest.raises(ValueError, match="conflicting terminal"):
+        observe(record)
+
+
+def test_intent_correction_does_not_credit_a_different_method_and_counts_policy_separately():
+    entries = []
+    base = {"source": {"run_id": "source", "node_ref": "stage"}, "intent": {"design": "estimate", "method": "X"}}
+    _call(entries, base, {"ok": False, "error": "permission_required"})
+    _call(entries, base, {"ok": False, "error": "permission_denied"})
+    _call(entries, base, {"ok": False, "error": "invalid_tool_arguments"})
+    _call(entries, dict(base, intent={"design": "estimate", "method": "Y"}),
+          {"ok": True, "output": {"executed": True, "operation": {"record_id": "other", "status": "completed"}}})
+    _call(entries, {}, {"ok": True, "output": {"saved": True, "preflight": {"status": "blocked",
+          "blockers": [{"code": "PROJECT_OPERATION_DENIED"}]}}}, "update_plan")
+    record = {"status": "ran", "conversation": {"entries": entries}}
+    counts = observe(record)
+    assert counts["permission_denials"] == counts["permission_required"] == counts["plans_policy_blocked"] == 1
+    assert counts["intent_submissions"] == 4 and counts["intent_incidents"] == 1 and not counts["intent_repairs"]
+    _call(entries, base, {"ok": True, "output": {"executed": True, "operation": {"record_id": "ok", "status": "completed"}}})
+    assert observe(record)["intent_repair_completed"] == 1
