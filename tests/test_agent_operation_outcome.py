@@ -85,3 +85,33 @@ def test_a_running_operation_is_told_again_when_it_finishes(tmp_path, monkeypatc
     assert "status completed" in second and "already existed in run(s) r2" in second
     agent_routes._tell_agent_finished_outcomes(tmp_path, "agent_chain_s")
     assert len(repository.get_branch("agent_chain_s")) == 2  # told once
+
+
+def test_confirmation_reads_model_metadata_once_and_skips_unmatchable_history(tmp_path, monkeypatch):
+    from workbench.agent import operation_outcome
+    from workbench.http.agent_operation_routes import _tell_agent_the_outcome
+    from tests.test_agent_refit_outcome_estimates import _record
+    from tests.test_agent_context_tools import _write_project_run
+
+    root = tmp_path / "project"
+    _write_project_run(root)
+    run(root, "r2", "h-other", "robust")
+    repository = JsonlSessionRepository(root / "workbench")
+    repository.create_session("agent_chain_s", chain_id="chain:r1", role="chain")
+    reads = []
+    read = operation_outcome._json
+
+    def observe(path):
+        reads.append(path.relative_to(root / "runs").as_posix())
+        return read(path)
+
+    monkeypatch.setattr(operation_outcome, "_json", observe)
+    _tell_agent_the_outcome(root, "agent_chain_s", _record())
+    message = repository.get_branch("agent_chain_s")[-1].payload
+    assert message["metadata"]["model_estimates"]["models"]
+    assert reads.count("run-a/node_index.json") == 1
+    assert len(reads) == len(set(reads))
+    assert any(path.startswith("run-a/model_results/") for path in reads)
+    reads.clear()
+    assert outcome(root, RECORD)["identical_runs"] == {}
+    assert reads == ["r3/node_index.json"]

@@ -58,10 +58,16 @@ def model_nodes(project_root: Path, run_id: str) -> dict[str, dict[str, Any]]:
     return nodes
 
 
-def identical_runs(project_root: Path, run_id: str) -> dict[str, list[str]]:
+def identical_runs(
+    project_root: Path, run_id: str, *, nodes: Mapping[str, Mapping[str, Any]] | None = None,
+) -> dict[str, list[str]]:
     """Other runs holding a node with the same content hash, per model node."""
 
-    mine = {node: info["node_hash"] for node, info in model_nodes(project_root, run_id).items() if info.get("node_hash")}
+    if nodes is None:
+        nodes = model_nodes(project_root, run_id)
+    mine = {node: info["node_hash"] for node, info in nodes.items() if info.get("node_hash")}
+    if not mine:
+        return {}
     found: dict[str, list[str]] = {node: [] for node in mine}
     runs_root = Path(project_root) / "runs"
     for other in sorted(runs_root.iterdir()) if runs_root.is_dir() else []:
@@ -88,11 +94,13 @@ def outcome(project_root: Path, record: Mapping[str, Any]) -> dict[str, Any]:
         facts["error"] = record.get("error")
     if run_id:
         facts["model_nodes"] = model_nodes(project_root, run_id)
-        facts["identical_runs"] = identical_runs(project_root, run_id)
+        facts["identical_runs"] = identical_runs(project_root, run_id, nodes=facts["model_nodes"])
     return facts
 
 
-def outcome_extras(project_root: Path, session_id: str, record: Any) -> dict[str, Any]:
+def outcome_extras(
+    project_root: Path, session_id: str, record: Any, *, receipt: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     """What an Ask-mode confirmation tells the Agent beyond the receipt, as Auto mode's
     tool result already does: the results, the plan step it completed, and the delivery
     check. In the free-route DeepSeek rounds the Agent otherwise spent about three
@@ -118,8 +126,12 @@ def outcome_extras(project_root: Path, session_id: str, record: Any) -> dict[str
             # A confirmed refit is no workflow, so its estimates came with no result: every refit in
             # the 2026-11-08 NVIDIA positions was followed by an inspect_project_model_coefficients
             # call the outcome message itself asked for. Hand them over, as workflows do.
-            run_id = produced_run(record.to_dict()) if hasattr(record, "to_dict") else None
-            if run_id and model_nodes(project_root, run_id):
+            if receipt is None:
+                run_id = produced_run(record.to_dict()) if hasattr(record, "to_dict") else None
+                nodes = model_nodes(project_root, run_id) if run_id else {}
+            else:
+                run_id, nodes = receipt.get("produced_run_id"), receipt.get("model_nodes")
+            if run_id and nodes:
                 try:
                     estimates = NodeOperationContextProvider(project_root).produced_model_estimates(run_id)
                 except Exception:  # the run stays readable with inspect_project_model_coefficients

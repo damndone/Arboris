@@ -444,7 +444,7 @@ def _tell_agent_the_outcome(root: Path, session_id: str, record: Any) -> None:
     else:
         facts = operation_outcome(root, record.to_dict())
         if hasattr(record, "changes") and facts.get("status") in OUTCOME_TERMINAL:
-            facts.update(outcome_extras(root, session_id, record))
+            facts.update(outcome_extras(root, session_id, record, receipt=facts))
     try:
         repository, _events, _metadata = _get_session(root, session_id)
         repository.append(session_id, "custom_message", {
