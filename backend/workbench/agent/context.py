@@ -40,44 +40,53 @@ class ContextSnapshot:
     confirmed_fits: dict[str, dict[str, Any]] = field(default_factory=dict)
     local_operation_results: frozenset[str] = frozenset()
     continuing_completed_result: bool = False
+    inline_results: bool = False
 
 
-def _completed_result(facts):
-    """A successful operation with recorded output need not have finished the user's analysis."""
+def _reader_scope(facts):
+    """Choose reader publication only. The operation status and any unmet delivery remain unchanged."""
     if not isinstance(facts, dict) or facts.get("status") != "completed" or facts.get("error"):
-        return False
+        return None
     delivery = facts.get("delivery")
-    if delivery is not None and (not isinstance(delivery, dict) or delivery.get("status") != "requirements_met"
-                                 or delivery.get("missing")):
-        return False
     results = facts.get("results")
+    partial = isinstance(delivery, dict) and delivery.get("status") == "partial"
+    if delivery is not None and not partial and (
+            not isinstance(delivery, dict) or delivery.get("status") != "requirements_met" or delivery.get("missing")):
+        return None
     if results:
         from .validation_followups import dataset_source
         from .workflow_contracts import STEP_PRODUCES_DATASET
 
         if not isinstance(results, list):
-            return False
-        has_reader = False
-        has_handoff = False
+            return None
+        scope = None
         for step in results:
             if not isinstance(step, dict) or step.get("status") != "completed" or step.get("error"):
-                return False
+                return None
             if isinstance(step.get("artifacts"), list) and step["artifacts"]:
-                has_reader = True
+                scope = scope or "inline"
+                for artifact in step["artifacts"]:
+                    if (not isinstance(artifact, dict) or artifact.get("available") is False or not artifact.get("result")
+                            or not isinstance(artifact.get("evidence_ref"), dict) or not artifact.get("artifact_id")
+                            or artifact["evidence_ref"].get("artifact_id") != artifact["artifact_id"]):
+                        scope = "readers"
                 continue
             entries = step.get("artifacts_without_result_view")
             if (step.get("artifacts") != [] or not isinstance(entries, list) or not entries
                     or not isinstance(step.get("operation_id"), str) or step["operation_id"] not in STEP_PRODUCES_DATASET):
-                return False
+                return None
             handoff = step.get("input_for_next_step")
-            if (isinstance(handoff, dict) and isinstance(step.get("step_id"), str) and step["step_id"]
-                    and handoff.get("spec.source") == dataset_source(step["step_id"])):
-                has_handoff = True
-        return has_reader or has_handoff
+            if (len(results) == 1 and isinstance(handoff, dict) and isinstance(step.get("step_id"), str)
+                    and step["step_id"] and handoff.get("spec.source") == dataset_source(step["step_id"])):
+                return "inline"
+        return None if partial else scope
+    if partial:
+        return None
     estimates = facts.get("model_estimates")
     models = estimates.get("models") if isinstance(estimates, dict) else None
-    return isinstance(models, list) and bool(models) and all(isinstance(model, dict) and model.get("evidence_ref")
-                                                            for model in models)
+    if isinstance(models, list) and models and all(isinstance(model, dict) and model.get("evidence_ref") for model in models):
+        return "readers"
+    return None
 
 
 _CONTEXT_PAYLOAD_TYPES = frozenset({"message", "custom_message", "compaction"})
@@ -192,13 +201,13 @@ class ContextBuilder:
             )
         serialized = json.dumps(messages, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         fingerprint = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
-        completed = (last_result is not None and len(source_entry_ids) >= 2
+        scope = _reader_scope(last_result.payload.get("metadata")) if last_result is not None else None
+        completed = (scope is not None and len(source_entry_ids) >= 2
                      and source_entry_ids[-2] == last_result.entry_id
-                     and messages[-1].get("name") == "workbench_continuation"
-                     and _completed_result(last_result.payload.get("metadata")))
+                     and messages[-1].get("name") == "workbench_continuation")
         return ContextSnapshot(messages=messages, fingerprint=fingerprint, source_entry_ids=source_entry_ids,
                                local_operation_results=frozenset(local_operation_results), confirmed_fits=confirmed_fits,
-                               continuing_completed_result=completed)
+                               continuing_completed_result=completed, inline_results=scope == "inline")
 
 
 def project_published_contracts(snapshot: ContextSnapshot, tools: list[dict[str, Any]]) -> ContextSnapshot:

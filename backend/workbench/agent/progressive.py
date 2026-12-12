@@ -33,7 +33,8 @@ _EXPLANATION = (
     "(1-based) beside bindings. depends_on alone never selects a sample. "
     "Inspect operation.multi_step with research_capability=ID and include_data_schema=true "
     "or step_operation_ids together for direct workflows. IDs are in the steps enum. "
-    "Use inspect_request_details(tools=[...]) or protocol=true for more forms. Wait for the next request."
+    "For absent tools including result readers call inspect_request_details(tools=[...]) "
+    "or protocol=true and wait for the next request."
 )
 
 
@@ -114,8 +115,16 @@ def publish_workflow_forms(messages, tools):
         note = {"role": "system", "name": "workbench_workflow_forms",
                 "content": "Workflow forms enabled. Use inspected_address and verified specifications. "
                            "Use plan_step_id or request_ref alone only for prepared work.\n" + constraints}
-        start = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"), 0)
-        index = next((i for i in range(start + 1, len(messages)) if messages[i].get("role") == "assistant"), start)
+        index = len(messages)
+        for i in range(len(messages) - 1, -1, -1):
+            message = messages[i]
+            if message.get("role") == "user":
+                index = i
+                if message.get("content") != CONTINUATION_NOTE:
+                    break
+            if message.get("role") == "assistant" and message.get("tool_calls") and message.get("discovery") != "workflow":
+                index = i
+                break
         messages = [*messages[:index], note, *messages[index:]]
     return messages, [published if t is proposal else t for t in tools]
 
@@ -176,7 +185,7 @@ def _continued_workflow(history):
     return False
 
 
-def discovery_request(request, step, *, verified_followup=False, completed_result=False):
+def discovery_request(request, step, *, verified_followup=False, completed_result=False, inline_results=False):
     """Offer a stable base and only the forms needed for the current decision."""
     full = request, False
     if request.full_workflow_protocol:
@@ -237,7 +246,7 @@ def discovery_request(request, step, *, verified_followup=False, completed_resul
             break
     common = DISCOVERY_PROTOCOL.replace("{step_vocabulary}", intro) + text[len(workflow):]
     selected = request.expanded_tool_schemas - STARTER
-    if resume or step and any(m.get("name") == STATE_NAME for m in request.messages):
+    if not inline_results and (resume or step and any(m.get("name") == STATE_NAME for m in request.messages)):
         selected |= names & _READERS
     tools = [t for name, t in available.items() if name in STARTER and name != "run_operation"]
     tools.append(proposal)

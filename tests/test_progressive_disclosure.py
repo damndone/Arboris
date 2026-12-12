@@ -51,7 +51,7 @@ def test_continuation_needs_a_local_successful_receipt_and_keeps_reader_contract
     from workbench.agent.progressive import discovery_request
     from workbench.agent.protocol import CONTINUATION_NOTE
 
-    def resume(session, *, previous=None, **extra):
+    def resume(session, *, previous=None, inline=False, **extra):
         repo, registry, _ = setup(tmp_path, monkeypatch, session=session)
         if previous:
             repo.append(session, "message", {"role": "assistant", "content": "", "tool_calls": [
@@ -65,13 +65,18 @@ def test_continuation_needs_a_local_successful_receipt_and_keeps_reader_contract
                     "name": "workbench_continuation", "content": CONTINUATION_NOTE})
         state = ContextBuilder(repo).build(session, chronological_state=True)
         request = ModelRequest(messages=state.messages, tools=registry.descriptors())
-        scoped, limited = discovery_request(request, 0, completed_result=state.continuing_completed_result)
+        scoped, limited = discovery_request(request, 0, completed_result=state.continuing_completed_result,
+                                            inline_results=state.inline_results)
         assert scoped.messages[1:] == request.messages[1:]
         if state.continuing_completed_result:
             names = {t["tool_id"] for t in scoped.tools}
-            assert limited and {"inspect_operation_artifact", "inspect_completed_operations"} <= names
-            assert names < {t["tool_id"] for t in request.tools} and "export_dataset" not in names
-            assert "inspect_completed_operations" in str(scoped.tools) and "Notebook" in str(scoped.tools)
+            assert limited and names < {t["tool_id"] for t in request.tools} and "export_dataset" not in names
+            if inline:
+                assert "inspect_request_details" in names and "inspect_operation_artifact" not in names
+                assert len(names) <= 12, "Keep the starter when an addressable result is already attached"
+            else:
+                assert {"inspect_operation_artifact", "inspect_completed_operations"} <= names
+                assert "Notebook" in str(scoped.tools)
             assert (limited == "workflow") == bool(previous and previous.get("operation_id")), (
                 "Preserve the previous workflow form alongside readers after a confirmed result")
         else:
@@ -89,7 +94,15 @@ def test_continuation_needs_a_local_successful_receipt_and_keeps_reader_contract
     assert resume("only-table", results=[table]) == full
     handoff = dict(table, step_id="sample", input_for_next_step={
         "spec.source": {"from_step": "sample", "output": "produced_dataset"}})
-    assert step_vocabulary_lines() not in resume("verified-source", results=[handoff])
+    assert step_vocabulary_lines() not in resume("verified-source", results=[handoff], inline=True)
+    assert step_vocabulary_lines() not in resume("intermediate", results=[handoff], inline=True,
+                                                delivery={"status": "partial", "missing": ["fit"]})
+    artifact = {"artifact_id": "summary", "result": {"count": 77}, "evidence_ref": {"artifact_id": "summary"}}
+    assert step_vocabulary_lines() not in resume("attached", results=[dict(visible, artifacts=[artifact])], inline=True)
+    assert step_vocabulary_lines() not in resume("missing-view", results=[
+        dict(visible, artifacts=[dict(artifact, available=False)])])
+    assert resume("partial-fit", results=[dict(visible, artifacts=[artifact])],
+                  delivery={"status": "partial", "missing": ["fit"]}) == full
     assert resume("wrong-source", results=[dict(handoff, step_id="other")]) == full
     assert resume("no-view", results=[dict(table, operation_id="statistical.explore"), visible]) == full
     assert resume("partial", delivery={"status": "partial", "missing": ["report"]}) == full
