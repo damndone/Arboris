@@ -122,7 +122,16 @@ def test_default_contingency_tests_prepare_each_pair_once(monkeypatch):
         "sparse": [None] * 7 + ["x", "y", "x"],
     }, index=[4, 8, 1, 7, 2, 5, 3, 0, 9, 6])
     pairwise, crosstab = statistical_test_pairs._pairwise, pd.crosstab
+    native_table = statistical_test_pairs.numeric_crosstab
     pairwise_calls, table_calls = [], []
+
+    def count_native_pairs(left, right, **kwargs):
+        table = native_table(left, right, **kwargs)
+        if table is not None:
+            pairwise_calls.append((left.name, right.name))
+            if table.to_numpy().sum() >= 2:
+                table_calls.append((left.name, right.name))
+        return table
 
     def prepare(data, columns):
         pairwise_calls.append(tuple(columns))
@@ -133,6 +142,7 @@ def test_default_contingency_tests_prepare_each_pair_once(monkeypatch):
         return crosstab(left, right)
 
     with monkeypatch.context() as patch:
+        patch.setattr(statistical_test_pairs, "numeric_crosstab", count_native_pairs)
         patch.setattr(statistical_test_pairs, "_pairwise", prepare)
         patch.setattr(pd, "crosstab", tabulate)
         results = run_statistical_tests(frame, analysis_columns=list(frame.columns))

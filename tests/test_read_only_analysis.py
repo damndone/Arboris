@@ -257,6 +257,7 @@ def test_identical_rows_are_kept_as_observations(tmp_path: Path, monkeypatch, wi
 
     import json
 
+    from workbench import cleaning
     from workbench.orchestrator import run_workflow
     from workbench.projects import create_project
 
@@ -266,6 +267,7 @@ def test_identical_rows_are_kept_as_observations(tmp_path: Path, monkeypatch, wi
         frame["respondent_id"] = np.arange(len(frame))
     expected_duplicates = int(frame.duplicated().sum())
     duplicated = pd.DataFrame.duplicated
+    duplicate_count = cleaning.duplicate_count
     scanned = []
 
     def count_duplicate_scan(data, *args, **kwargs):
@@ -273,6 +275,14 @@ def test_identical_rows_are_kept_as_observations(tmp_path: Path, monkeypatch, wi
             scanned.append(id(data))
         return duplicated(data, *args, **kwargs)
 
+    def count_shared_scan(data, *args, **kwargs):
+        before = len(scanned)
+        count = duplicate_count(data, *args, **kwargs)
+        if len(scanned) == before and data.shape == frame.shape and tuple(data.columns) == tuple(frame.columns):
+            scanned.append(id(data))
+        return count
+
+    monkeypatch.setattr(cleaning, "duplicate_count", count_shared_scan)
     monkeypatch.setattr(pd.DataFrame, "duplicated", count_duplicate_scan)
     source = tmp_path / "women.csv"
     frame.to_csv(source, index=False)
