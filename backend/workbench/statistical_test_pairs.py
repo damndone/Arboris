@@ -9,7 +9,7 @@ from scipy import stats
 from statsmodels.stats.multitest import multipletests
 
 from . import native_kendall, native_math
-from .data_v2 import bounded_distinct_count, complete_cases, missing_count, numeric_crosstab
+from .data_v2 import bounded_distinct_count, complete_cases, group_positions, missing_count, numeric_crosstab
 from .statistical_test_values import CATEGORY_MAX_UNIQUE, _safe_float
 from .statistical_test_kernels import _welch_t_statistics
 
@@ -61,18 +61,24 @@ class _PreparedGroups:
         self.pair = _pairwise(frame, [outcome, group])
         self.group_series = _as_series(self.pair, group)
         self.labels = ([] if self.group_series is None else
-                       sorted(self.group_series.dropna().unique().tolist(), key=str))
+                       sorted(self.group_series.unique().tolist(), key=str))
         self.outcome = outcome
         # Index by label position; raw labels with equal str() forms stay distinct.
+        self._positions = None
         self._numeric: dict[int, pd.Series] = {}
         self._samples: dict[int, pd.Series] = {}
 
     def numeric(self, index: int) -> pd.Series:
         if index not in self._numeric:
-            self._numeric[index] = pd.to_numeric(
-                self.pair.loc[self.group_series == self.labels[index], self.outcome],
-                errors="coerce",
-            )
+            if not self._numeric:
+                self._positions = group_positions(self.group_series, self.labels, False)
+            if self._positions is None:
+                values = self.pair.loc[self.group_series == self.labels[index], self.outcome]
+            else:
+                values = self.pair[self.outcome].iloc[self._positions[index]]
+            self._numeric[index] = pd.to_numeric(values, errors="coerce")
+            if len(self._numeric) == len(self.labels):
+                self._positions = None
         return self._numeric[index]
 
     def sample(self, index: int) -> pd.Series:

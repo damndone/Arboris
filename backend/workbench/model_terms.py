@@ -196,26 +196,30 @@ def expand_branch_terms(
     if not categorical and not polynomials:
         return frame, list(predictors), {}
 
-    augmented = frame.copy()
+    augmented = frame if categorical else frame.copy()
     expanded = list(predictors)
     references: dict[str, Any] = {}
 
     for column in categorical:
         if column not in augmented.columns:
             raise ModelTermError(f"categorical column is not in the data: {column}")
-        levels = augmented[column].dropna().unique().tolist()
-        levels.sort(key=lambda value: (str(type(value)), value))
-        if len(levels) < 2:
+        unique = augmented[column].unique()
+        observed = ~pd.isna(unique)
+        count = int(observed.sum())
+        if count < 2:
             raise ModelTermError(
                 f"categorical column {column} has fewer than two observed levels, "
                 "so it carries no information to expand"
             )
-        if len(levels) > MAX_CATEGORICAL_LEVELS:
+        if count > MAX_CATEGORICAL_LEVELS:
             raise ModelTermError(
-                f"categorical column {column} has {len(levels)} levels, above the "
+                f"categorical column {column} has {count} levels, above the "
                 f"limit of {MAX_CATEGORICAL_LEVELS}; expanding it would add one "
                 "regressor per level"
             )
+        levels = sorted(unique[observed].tolist(), key=lambda value: (str(type(value)), value))
+        if augmented is frame:
+            augmented = frame.copy()
         # Drop the first level as the reference category. Keeping every level
         # alongside the intercept is exact collinearity, which is the mistake
         # the assignment language ("one will be dropped") is describing.
