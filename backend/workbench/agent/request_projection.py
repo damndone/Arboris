@@ -596,32 +596,42 @@ def _summary_cells(result):
 
 
 def _bounded_workflow_summaries(steps):
+    from ..contracts.treatment_effects import inference_label
+
     summaries = []
     for step in steps or ():
-        if not isinstance(step, dict) or step.get("operation_id") != "statistical.explore":
+        if not isinstance(step, dict):
             continue
         artifacts = step.get("artifacts")
         if not isinstance(artifacts, list):
             continue
         for item in artifacts:
-            if not isinstance(item, dict) or item.get("artifact_type") != "statistical_exploration":
+            if not isinstance(item, dict):
                 continue
             result = item.get("result")
-            if not isinstance(result, dict) or result.get("operation") != "summarize" or "group_by" not in result:
+            if not isinstance(result, dict):
+                continue
+            if (item.get("artifact_type") == "p7_analysis" and result.get("operation_id") == step.get("operation_id")
+                    and (label := inference_label(result))):
+                cells = {"inference": label, "method": result["result"]["method"]}
+            elif (step.get("operation_id") == "statistical.explore" and item.get("artifact_type") == "statistical_exploration"
+                  and result.get("operation") == "summarize" and "group_by" in result):
+                if result.get("schema_version") != "statistical-exploration.v1":
+                    return None
+                cells = _summary_cells(result)
+            else:
                 continue
             ref = item.get("evidence_ref")
             scope = step.get("read_with")
             record_id = step.get("operation_record_id") or (scope.get("operation_record_id")
                                                             if isinstance(scope, dict) else None)
             if (step.get("status") != "completed" or not isinstance(step.get("step_id"), str)
-                    or result.get("schema_version") != "statistical-exploration.v1"
                     or not isinstance(record_id, str) or not record_id
                     or not isinstance(ref, dict) or ref.get("operation_record_id") != record_id
                     or not isinstance(item.get("artifact_id"), str) or not item["artifact_id"]
                     or ref.get("artifact_id") != item["artifact_id"] or ref.get("artifact_type") != item["artifact_type"]
                     or not isinstance(ref.get("sha256"), str) or not re.fullmatch("[a-f0-9]{64}", ref["sha256"])):
                 return None
-            cells = _summary_cells(result)
             if not cells or len(summaries) >= 4:
                 return None
             summaries.append({"step_id": step["step_id"],
@@ -673,6 +683,9 @@ def summarize_guarded(message, reference, *, tool_id=None, workflow_steps=None):
                     output = _reuse_inspected_steps(output, proposal)
                 return {**message, "content": _json({**payload, "output": {**output, "proposal_fields": fields}})}
         preview = _inspection_preview(output)
+        if tool_id == "run_operation" and output.get("executed") is True:
+            if summaries := _bounded_workflow_summaries(output.get("results")):
+                preview["workflow_summaries"] = summaries
         schema = output.get("data_schema")
         if tool_id == "inspect_data_schema" and isinstance(schema, dict) and schema.get("available") is True:
             dataset = schema.get("dataset_node_id")
@@ -709,6 +722,12 @@ def summarize_guarded(message, reference, *, tool_id=None, workflow_steps=None):
                 preview["artifact_evidence"] = evidence
             elif isinstance(evidence, dict):
                 preview["artifact_evidence"] = _selected(evidence, ("available", "status", "evidence_ref"))
+                from ..contracts.treatment_effects import inference_label
+
+                result = evidence.get("result")
+                if (evidence.get("available") is True and evidence.get("evidence_ref")
+                        and isinstance(result, dict) and (label := inference_label(result))):
+                    preview["artifact_evidence"]["inference"] = label
                 selection = output.get("selection")
                 if isinstance(selection, dict):
                     preview["selection"] = _selected(selection, (

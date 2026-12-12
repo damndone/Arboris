@@ -43,6 +43,7 @@ from typing import Any, Literal, get_args
 from urllib.parse import urlparse
 
 from .canonical import sha256_canonical
+from .contracts.treatment_effects import TREATMENT_EFFECTS_CONTRACT
 from .formula_terms import QUOTED_COLUMN, literal_value
 
 POLICY_VERSION = 1
@@ -621,7 +622,8 @@ def _fit_section(content):
         return intro + marker, body, newline + tail, dict
     intro, marker, rest = content.partition(_WORKFLOW_RESULTS_LINE)
     line, newline, tail = rest.partition("\n")
-    if not marker or ('"model_estimates":' not in line and '"statistical-exploration.v1"' not in line):
+    if not marker or ('"model_estimates":' not in line and '"statistical-exploration.v1"' not in line
+                      and TREATMENT_EFFECTS_CONTRACT not in line):
         return None
     scope = ", all read_with "
     offset = 0
@@ -842,7 +844,8 @@ def _withhold_evidence(value: Any, allowed: frozenset[str], withheld: set[str], 
         withheld.add("invalid_column_table")
         return value
     research = _research_summary(value)
-    if research or _statistical_attachment(value):
+    treatment = value.get("contract") == TREATMENT_EFFECTS_CONTRACT
+    if research or treatment or _statistical_attachment(value):
         required = {"aggregate", "schema", "metadata"}
         if research:
             if value.get("includes_model") is not False:
@@ -851,6 +854,13 @@ def _withhold_evidence(value: Any, allowed: frozenset[str], withheld: set[str], 
             if type(minimum) is not int or minimum < 2:
                 required.add("rows")
             columns = value.get("columns")
+        elif treatment:
+            required.add("model_result")
+            columns = value.get("source_columns")
+            details = value.get("result")
+            if not isinstance(details, Mapping) or any(
+                    type(details.get(key)) is not int or details[key] < 2 for key in ("treated_rows", "control_rows")):
+                required.add("rows")
         else:
             columns = value.get("source_columns")
             rows = value.get("results")
@@ -859,7 +869,11 @@ def _withhold_evidence(value: Any, allowed: frozenset[str], withheld: set[str], 
                     sizes = row["group_sizes"]
                     if not isinstance(sizes, list) or not sizes or any(type(n) is not int or n < 2 for n in sizes):
                         required.add("rows")
-        incomplete = value.get("source_columns_incomplete", not research and value.get("_omitted_item_count"))
+        if treatment:
+            incomplete = (not isinstance(columns, list) or len(columns) != value.get("source_column_count")
+                          or len(columns) < 2)
+        else:
+            incomplete = value.get("source_columns_incomplete", not research and value.get("_omitted_item_count"))
         bound = (isinstance(columns, list) and columns and not incomplete
                  and all(isinstance(col, str) and col and not col.startswith("[omitted:") for col in columns))
         private = redactor.protected.intersection(columns) if bound else set()

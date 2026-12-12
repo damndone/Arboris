@@ -68,3 +68,33 @@ def test_descriptive_receipt_does_not_require_model_access_or_leak_when_oversize
     assert "9812.75" in _guard(tmp_path, cells, policy, "confirmation")
     oversized = {**cells, "assumptions": ["x" * 10000]}
     assert "9812.75" not in _guard(tmp_path, oversized, policy, "confirmation")
+
+
+@pytest.mark.parametrize("mode", ["confirmation", "tool", "read"])
+def test_treatment_result_uses_model_and_all_source_permissions(tmp_path, mode):
+    from tests.test_treatment_effects_pack import _fit, _frame
+    from workbench.agent.context_tools_support.summaries_public import _public_operation_artifact_result
+
+    packet = _fit(_frame(80, 9)[0], "ATT")
+    packet["result"]["estimate"] = 9023.1234
+    packet["result"]["covariate_columns"] = [f"control{i}" for i in range(22)] + ["private_control"]
+    public, _ = _public_operation_artifact_result("p7_analysis", {"result": packet})
+    assert public["source_column_count"] == 25
+    step = {"operation_id": packet["operation_id"], "artifacts": [{"result": public}]}
+    facts = {"status": "completed", "operation_id": "operation.multi_step", "results": [step]}
+    if mode == "confirmation":
+        messages = [{"role": "system", "name": "workbench_operation_result", "content": outcome_text(facts)}]
+    else:
+        tool = "run_operation" if mode == "tool" else "inspect_operation_artifact"
+        output = facts if mode == "tool" else {"artifact_evidence": {"result": public}}
+        messages = [{"role": "assistant", "tool_calls": [{"id": "x", "type": "function", "function": {
+            "name": tool, "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "x", "content": json.dumps({"ok": True, "output": output})}]
+    limited = EgressPolicy(providers={"remote": frozenset({"workbench_state", "schema", "metadata", "aggregate"})})
+    for policy, visible in [(EgressPolicy(), True), (limited, False),
+                            (EgressPolicy(columns={"private_control": "restricted"}), False)]:
+        save_policy(tmp_path, policy)
+        with egress_project(tmp_path):
+            content = guard_outgoing_messages(messages, base_url="https://remote.example/v1")[-1]["content"]
+        assert ("9023.1234" in content) is visible
+        assert ("Influence function" in content) is visible

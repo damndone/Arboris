@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from collections.abc import Mapping
+import json
 import re
 from typing import Any
 from ..context_compiler import (
@@ -211,6 +212,22 @@ def _public_operation_artifact_result(
             result = {**result, "groups": [_lift_group_variables(group) for group in groups]}
         budget, max_depth = _PublicResultBudget(remaining_items=320), 5
     public = _bounded_public_result_value(result, budget=budget, max_depth=max_depth)
+    if artifact_type == "p7_analysis":
+        from ...contracts.treatment_effects import TREATMENT_EFFECTS_CONTRACT, inference_label
+
+        if result.get("contract") == TREATMENT_EFFECTS_CONTRACT:
+            public.pop("source_columns", None)
+            public.pop("inference", None)
+            if label := inference_label(result):
+                public["inference"] = label
+            details = result.get("result")
+            controls = details.get("covariate_columns") if isinstance(details, dict) else None
+            if isinstance(controls, list) and len(controls) <= 126:
+                columns = [details.get("treatment_column"), details.get("outcome_column"), *controls]
+                if (all(isinstance(c, str) and 0 < len(c) <= 300 for c in columns)
+                        and len(json.dumps(columns, ensure_ascii=False).encode()) <= 3072):
+                    public["source_columns"] = columns
+                    public["source_column_count"] = len(columns)
     if "source_columns" in result and public.get("_omitted_item_count"):
         public["source_columns_incomplete"] = public.get("source_columns") != result["source_columns"]
     public.update(source)

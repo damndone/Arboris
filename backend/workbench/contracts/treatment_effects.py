@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import re
 from typing import Any
 
 from workbench.contracts.model.p7_extension import P7ScopeMetadata
@@ -13,6 +14,24 @@ TREATMENT_EFFECTS_OPERATION_IDS = frozenset({"treatment_effects.estimate"})
 TREATMENT_EFFECTS_ESTIMANDS = ("ATE", "ATT", "ATC")
 TREATMENT_EFFECTS_METHODS = ("aipw", "ipw", "ra")
 _FIELDS = {"contract", "contract_version", "operation_id", "status", "reason_code", "n_observations", "result"}
+
+
+def inference_label(packet: Mapping[str, Any]) -> str | None:
+    """Describe the recorded estimator, never the options of a proposal."""
+    result = packet.get("result")
+    if (packet.get("contract") != TREATMENT_EFFECTS_CONTRACT
+            or packet.get("contract_version") != TREATMENT_EFFECTS_CONTRACT_VERSION
+            or packet.get("operation_id") != "treatment_effects.estimate" or packet.get("status") != "completed"
+            or not isinstance(result, Mapping) or result.get("estimand") not in TREATMENT_EFFECTS_ESTIMANDS):
+        return None
+    method, se = result.get("method"), result.get("se_method")
+    if method == "aipw" and se == "influence_function":
+        return "Influence function (no bootstrap)"
+    if method == "ipw" and se == "influence_function_estimated_propensity":
+        return "Influence function with estimated propensity (no bootstrap)"
+    if method == "ra" and isinstance(se, str) and (match := re.fullmatch(r"bootstrap_([1-9][0-9]{0,18})", se)):
+        return f"Bootstrap ({match[1]} valid resamples)"
+    return None
 
 
 def validate_treatment_effects_result(value: Mapping[str, Any]) -> None:
@@ -32,5 +51,5 @@ def validate_treatment_effects_result(value: Mapping[str, Any]) -> None:
 
 __all__ = [
     "TREATMENT_EFFECTS_CONTRACT", "TREATMENT_EFFECTS_CONTRACT_VERSION", "TREATMENT_EFFECTS_ESTIMANDS",
-    "TREATMENT_EFFECTS_METHODS", "TREATMENT_EFFECTS_OPERATION_IDS", "validate_treatment_effects_result",
+    "TREATMENT_EFFECTS_METHODS", "TREATMENT_EFFECTS_OPERATION_IDS", "validate_treatment_effects_result", "inference_label",
 ]
