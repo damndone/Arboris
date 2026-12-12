@@ -958,28 +958,44 @@ class OrchestrationTools:
                                         chain_id: str) -> dict[str, Any]:
         from .validation_followups import reading_completed_output, without_completed_dependencies
 
-        def finished_steps():
+        from functools import cache
+
+        from .workflow_contracts import STEP_PRODUCES_DATASET
+
+        @cache
+        def finished():
+            completed: set[str] = set()
+            tables: dict[str, set[tuple[str, str]]] = {}
+            unavailable: set[str] = set()
             for record in self.operation_store.list_records():
                 if record.status != "completed" or record.chain_id != chain_id or record.agent_session_id != session_id:
                     continue
                 states = ((record.outputs or {}).get("workflow_state") or {}).get("steps") or {}
-                for step_id, state in states.items():
-                    if isinstance(state, dict) and state.get("status") == "completed":
-                        yield record, step_id, state
-
-        def completed() -> set[str]:
-            return {step_id for _record, step_id, _state in finished_steps()}
-
-        def produced() -> dict[str, set[tuple[str, str]]]:
-            tables: dict[str, set[tuple[str, str]]] = {}
-            for record, step_id, state in finished_steps():
-                node = (state.get("produced_dataset") or {}).get("node_ref")
+                if not states:
+                    continue
+                steps = (getattr(record, "changes", None) or {}).get("steps") or ()
+                producers = {step.get("step_id") for step in steps if isinstance(step, dict)
+                             and step.get("operation_id") in STEP_PRODUCES_DATASET}
                 run_id = (getattr(record, "target", None) or {}).get("run_id")
-                if isinstance(node, str) and isinstance(run_id, str):
-                    tables.setdefault(step_id, set()).add((run_id, node))
-            return tables
+                for step_id, state in states.items():
+                    if not isinstance(state, dict) or state.get("status") != "completed":
+                        continue
+                    completed.add(step_id)
+                    binding = state.get("produced_dataset")
+                    node = binding.get("node_ref") if isinstance(binding, dict) else None
+                    if isinstance(node, str) and node and isinstance(run_id, str) and run_id:
+                        tables.setdefault(step_id, set()).add((run_id, node))
+                    elif step_id in producers or binding is not None:
+                        unavailable.add(step_id)
+            for step_id in unavailable:
+                tables[step_id] = set()
+            return completed, tables
 
-        return without_completed_dependencies(reading_completed_output(arguments, produced), completed)
+        def produced():
+            return finished()[1]
+
+        return without_completed_dependencies(reading_completed_output(arguments, produced),
+                                              lambda: finished()[0], produced)
 
     def _run_target_recorded(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """An operation on a whole run (variable metadata) is recorded from the run's record node.

@@ -145,6 +145,29 @@ def _reading(*steps, target_run="run-a"):
             "changes": {"steps": list(steps)}}
 
 
+@pytest.mark.parametrize("nodes,target,met", [
+    (["derived"], "stage:cleaned", False),
+    (["derived"], "derived", True),
+    (["derived", "other"], "derived", False),
+    ([None], "stage:cleaned", False),
+])
+def test_an_earlier_transform_cannot_be_removed_as_order_only_on_an_unrelated_frame(nodes, target, met):
+    from workbench.agent.orchestration_tools import OrchestrationTools
+
+    records = [SimpleNamespace(
+        status="completed", agent_session_id="session", chain_id="chain", target={"run_id": "run-a"},
+        changes={"steps": [{"step_id": "chosen", "operation_id": "data.subset"}]},
+        outputs={"workflow_state": {"steps": {"chosen": {
+            "status": "completed", "produced_dataset": {"node_ref": node} if node else None}}}}) for node in nodes]
+    owner = SimpleNamespace(operation_store=SimpleNamespace(list_records=lambda: records))
+    request = _reading({"step_id": "fit", "operation_id": "model.genesis", "depends_on": ["chosen"]})
+    request["target"]["node_ref"] = target
+    result = OrchestrationTools._without_completed_dependencies(owner, request, session_id="session", chain_id="chain")
+    assert result["target"] == request["target"]
+    assert result["changes"]["steps"][0]["depends_on"] == ([] if met else ["chosen"]), (
+        "Require an explicit table binding before removing a completed data dependency")
+
+
 def _aggregate_then_ratio():
     return (
         {"step_id": "agg", "operation_id": "data.aggregate", "depends_on": ["subset"],

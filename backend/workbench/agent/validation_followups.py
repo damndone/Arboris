@@ -51,14 +51,16 @@ def earlier_step_note(message: str, revisions: Sequence[Any], status_of: Callabl
     return " ".join(notes) or None
 
 
-def without_completed_dependencies(arguments: dict[str, Any], completed: Callable[[], set[str]]) -> dict[str, Any]:
-    """depends_on entries naming steps this conversation already ran to completion are met, so they are removed.
+def without_completed_dependencies(arguments: dict[str, Any], completed: Callable[[], set[str]],
+                                   produced: Callable[[], dict[str, set[tuple[str, str]]]] | None = None) -> dict[str, Any]:
+    """Remove satisfied ordering edges only when a frame consumer cannot lose a previous table.
 
     2,119 live runs: about 60 requests were refused because depends_on named a step of an earlier request
     (describe, did_model, cox) that had run; ordering after it is already true. A step that has not run, or one
     a step reads through source, is left for validation to refuse with the proposal that holds it.
     """
     from .tools import tool_note
+    from .workflow_contracts import STEP_CONSUMES_INPUT_FRAME
 
     changes = arguments.get("changes")
     steps = changes.get("steps") if isinstance(changes, dict) else None
@@ -79,6 +81,17 @@ def without_completed_dependencies(arguments: dict[str, Any], completed: Callabl
         if not set(earlier) <= finished:
             rewritten.append(step)
             continue
+        if produced and step.get("operation_id") in STEP_CONSUMES_INPUT_FRAME:
+            tables = produced()
+            target = arguments.get("target") or {}
+            address = (target.get("run_id"), target.get("node_ref")) if isinstance(target, dict) else None
+            unbound = [name for name in earlier if name in tables and (
+                len(tables[name]) != 1 or next(iter(tables[name])) != address)]
+            if unbound:
+                rewritten.append(step)
+                tool_note(f"Step {step.get('step_id')} would ignore the dataset from {', '.join(unbound)}. "
+                          "Target the verified output table or bind spec.source.from_step in one workflow.")
+                continue
         rewritten.append({**step, "depends_on": [item for item in depends if item not in earlier]})
         tool_note(f"step {step.get('step_id')}: {', '.join(earlier)} already ran in this conversation, so the order "
                   "is met; removed from depends_on. Its results are read with inspect_operation_artifact.")
