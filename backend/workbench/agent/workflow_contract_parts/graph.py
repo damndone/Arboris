@@ -570,6 +570,20 @@ def validate_workflow_steps(
                     step["operation_id"], step["spec"], input_visible
                 )
             output_columns[step["step_id"]] = result_visible
+    for step in ordered:
+        if WORKFLOW_STEP_SPEC_CONTRACTS[step["operation_id"]].reference_resolver_key != "workflow.model_branch":
+            continue
+        matches = sum(
+            branch["branch_id"] == step["spec"]["branch_id"]
+            for producer in (by_id[key] for key in step["depends_on"])
+            if WORKFLOW_STEP_SPEC_CONTRACTS[producer["operation_id"]].produces_model_branches
+            for branch in producer["spec"]["branches"]
+        )
+        if matches != 1:
+            raise OperationValidationError(
+                f"workflow step {step['step_id']} needs exactly one direct model dependency declaring its branch_id. "
+                "Bind the matching model step with depends_on in this workflow."
+            )
     return ordered
 
 

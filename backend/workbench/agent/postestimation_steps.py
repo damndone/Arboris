@@ -174,6 +174,30 @@ def validate_postestimation_spec(operation_id: str, spec: Mapping[str, Any]) -> 
             raise OperationValidationError("postestimation.margins `at` must be average or means")
 
 
+def check_default_model_owners(root, run_id, steps):
+    """Check implicit kernel references on the resolved source without probing other runs."""
+    from ..contracts.common.errors import OperationValidationError
+    from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
+
+    for step in steps:
+        record = isinstance(step, Mapping)
+        contract = WORKFLOW_STEP_SPEC_CONTRACTS[step["operation_id"] if record else step.operation_id]
+        if contract.dispatcher_key != DISPATCHER_KEY:
+            continue
+        spec = step["spec"] if record else step.spec
+        for field in contract.model_reference_fields:
+            owner = field.replace("_ref", "_run_id")
+            if field not in spec or owner in spec or model_step_reference(spec[field]) is not None:
+                continue
+            kernel = kernel_relative_path(model_id_from_ref(spec[field]))
+            if not (Path(root) / "runs" / run_id / kernel).is_file():
+                step_id = step["step_id"] if record else step.step_id
+                raise OperationValidationError(
+                    f"Step {step_id} cannot resolve {field} on the selected run. "
+                    f"Set {owner} to the verified fit's run or reference a model step in this workflow."
+                )
+
+
 def _run_root(root: Path, run_id: str) -> Path:
     if not _RUN_ID.fullmatch(run_id):
         raise _execution_error(f"{run_id!r} is not a run id")

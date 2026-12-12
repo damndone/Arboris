@@ -96,6 +96,9 @@ def _compile(root: Path, request: Mapping[str, Any], token: str):
         workflow_id=f"workflow_manual_{token}", target=target, preconditions=preconditions,
         steps=steps, available_columns=[str(column) for column in frame.columns],
     )
+    from ..agent.postestimation_steps import check_default_model_owners
+
+    check_default_model_owners(root, target["run_id"], draft.steps)
     for step in draft.steps:
         contract = WORKFLOW_STEP_SPEC_CONTRACTS[step.operation_id]
         if contract.dispatcher_key == "capability_factory.custom_dispatcher":

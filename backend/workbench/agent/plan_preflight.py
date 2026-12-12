@@ -302,6 +302,9 @@ def _workflow_checks(root, proposal, checks, cache, *, completion=None):
         workflow_id="plan-preflight", target=proposal.target, preconditions=proposal.preconditions,
         steps=proposal.changes["steps"], available_columns=list(frame.columns) if frame is not None else None,
     )
+    from .postestimation_steps import check_default_model_owners
+
+    check_default_model_owners(root, proposal.target["run_id"], draft.steps)
     checks.append(_check("L0", "passed", "WORKFLOW_SPEC_CHECKED",
                          "The workflow parameter and dependency declarations passed the registered contract."
                          if frame is None else

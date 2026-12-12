@@ -13,6 +13,7 @@ from workbench.agent.workflow_contracts import (
     WORKFLOW_STEP_OPERATIONS,
     WORKFLOW_STEP_SPEC_CONTRACTS,
     _validate_step_spec,
+    validate_workflow_steps,
 )
 from workbench.agent.workflow import WorkflowExecutor, compile_workflow
 from workbench.agent.workflow_runtime import build_workflow_step_executor
@@ -88,6 +89,17 @@ def _plan() -> list[dict]:
             },
         },
     ]
+
+
+def test_declared_branch_reader_needs_one_matching_direct_producer_before_approval():
+    model = dict(_plan()[-1], depends_on=[])
+    other = dict(model, step_id="other")
+    check = {"step_id": "check", "operation_id": "model.white_test", "spec": {"branch_id": "m2"}}
+    linked = dict(check, depends_on=["models"])
+    assert validate_workflow_steps([model, other, linked])[-1]["depends_on"] == ["models"]
+    for invalid in (check, dict(linked, spec={"branch_id": "absent"}), dict(check, depends_on=["models", "other"])):
+        with pytest.raises(OperationValidationError, match="exactly one direct"):
+            validate_workflow_steps([model, other, invalid])
 
 
 def test_an_arbitrary_agent_composed_plan_compiles(tmp_path):

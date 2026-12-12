@@ -87,6 +87,9 @@ class OrchestrationProposals:
             if decisive is None:
                 raise
             raise OperationValidationError(f"{missing} Also, with the columns that exist, {decisive}") from missing
+        from .postestimation_steps import check_default_model_owners
+
+        check_default_model_owners(project_root, target["run_id"], normalized)
         return source["source_sha256"], frame, check_direct_inputs(frame, normalized)
 
     def _proposal_source_frame(self, target: dict[str, Any]) -> Any:

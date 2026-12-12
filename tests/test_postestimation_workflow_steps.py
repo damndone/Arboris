@@ -57,6 +57,20 @@ def _execute(project: Path, run_id: str, steps: list[dict]):
 JOINT = [{"terms": {"x1": 1}, "value": 0}, {"terms": {"x2": 1}, "value": 0}]
 
 
+def test_missing_default_model_owner_is_visible_before_execution(logit_run):
+    from workbench.agent.postestimation_steps import check_default_model_owners
+
+    root, run_id = logit_run
+    step = {"step_id": "contrast", "operation_id": "postestimation.lr",
+            "spec": {"model_ref": "model:logit_1", "restricted_model_ref": "model:logit_2"}}
+    with pytest.raises(OperationValidationError, match="restricted_model_run_id"):
+        check_default_model_owners(root, run_id, [step])
+    step["spec"]["restricted_model_ref"] = "step:previous:smaller"
+    check_default_model_owners(root, run_id, [step])
+    step["spec"] = {"model_ref": "model:logit_1", "model_run_id": run_id}
+    check_default_model_owners(root, "different", [step])
+
+
 def test_a_wald_step_reads_the_selected_models_kernel(logit_run) -> None:
     project, run_id = logit_run
     [result] = _execute(project, run_id, [{
