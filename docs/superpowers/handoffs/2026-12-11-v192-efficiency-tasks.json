@@ -147,27 +147,27 @@
  ],
  "progress": {
   "E1": {
-   "status": "pending",
+   "status": "in_progress",
    "commits": []
   },
   "E2": {
-   "status": "pending",
+   "status": "in_progress",
    "commits": []
   },
   "E3": {
-   "status": "pending",
+   "status": "in_progress",
    "commits": []
   },
   "E4": {
-   "status": "pending",
+   "status": "in_progress",
    "commits": []
   },
   "E5": {
-   "status": "pending",
+   "status": "in_progress",
    "commits": []
   },
   "E6": {
-   "status": "pending",
+   "status": "in_progress",
    "commits": []
   }
  },

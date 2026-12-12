@@ -158,13 +158,13 @@ def specification_options(project_root, main_ref, main) -> list[dict[str, Any]]:
 
 
 def _model_frame(project_root, run_id, model_id):
-    from ..data_operations.casts import _resolve_data_column_cast_source
+    from ..data_operations import resolve_data_column_cast_source
 
     dataset = _dataset(project_root, run_id, model_id)
     if dataset is None:
         return None
     try:
-        _, frame = _resolve_data_column_cast_source(project_root, source_run_id=run_id, source_node_id=dataset)
+        _, frame = resolve_data_column_cast_source(project_root, source_run_id=run_id, source_node_id=dataset)
         return dataset, frame
     except Exception:
         return None
@@ -252,10 +252,6 @@ def influence_comparison(project_root, main_ref, main, threshold, leave_outs):
     partial = _partial_leave_outs(project_root, found, leave_outs)
     needs_refit = not main.get('analysis_sample_fingerprint') or len(partial) == len(leave_outs)
     return partial, needs_refit, _refit_option(main_ref, threshold, found) if needs_refit else None
-
-
-def influence_option(project_root, main_ref, main, threshold) -> dict[str, Any] | None:
-    return _refit_option(main_ref, threshold, _flagged_rows(project_root, main_ref, main, threshold))
 
 
 def _refit_option(main_ref, threshold, found) -> dict[str, Any] | None:

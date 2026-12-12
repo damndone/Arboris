@@ -19,7 +19,7 @@ import pytest
 from tests.operation_request_fixtures import admit_proposal
 from tests.test_agent_workflow_integration import IdleAdapter
 from workbench.agent.completion import derive_evidence, evaluate
-from workbench.agent.completion_sensitivity import influence_option, primary_specification, specification_options
+from workbench.agent.completion_sensitivity import influence_comparison, primary_specification, specification_options
 
 
 def _leverage_frame():
@@ -148,7 +148,7 @@ def test_rows_are_named_by_an_identifying_column_or_else_by_position(fitted):
             item['sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
     index.write_text(json.dumps(data))
     # Without an identifying column the rows are named by position (Hy3 Auto iv_weak looped on no option).
-    option = influence_option(project, {'run_id': run_id, 'artifact_id': 'ols_1'}, {'model_id': 'ols_1'}, 0.05)
+    _, _, option = influence_comparison(project, {'run_id': run_id, 'artifact_id': 'ols_1'}, {'model_id': 'ols_1'}, 0.05, [])
     subset = option['workflow']['steps'][0]['spec']
     assert 'filters' not in subset and subset['columns'] == ['rent', 'density']
     assert {0, 1, 2} <= set(subset['exclude_row_indices']) and 'zero-based rows: 0, 1, 2' in option['label']

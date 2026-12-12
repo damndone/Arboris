@@ -11,9 +11,6 @@
     "workbench.capability_factory.contracts._digest": 1,
     "workbench.capability_factory.contracts._text": 1
   },
-  "backend/workbench/agent/completion_sensitivity.py": {
-    "workbench.data_operations._read_frame": 1
-  },
   "backend/workbench/agent/context_tools_support/coefficients.py": {
     "workbench.services.lmm_coefficients._kernel_fixed_effects": 1,
     "workbench.services.lmm_coefficients._lmm_published_results": 1

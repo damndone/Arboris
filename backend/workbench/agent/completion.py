@@ -551,6 +551,7 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
             partial, needs_refit, option = influence_comparison(project_root, main_ref, main, threshold, leave_outs)
             if partial and suggest:
                 repairs.append({'family': family, 'reason': 'leave_out_keeps_flagged_rows', 'sensitivity': partial[:4],
+                                **({'sensitivity_omitted': len(partial) - 4} if len(partial) > 4 else {}),
                                 'action': LEAVE_OUT_KEEPS_FLAGGED_STEP})
             if needs_refit:
                 if option and 'unavailable' in option:
