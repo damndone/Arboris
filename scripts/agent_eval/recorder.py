@@ -224,7 +224,8 @@ class _Tape:
             return
         canonical = lambda value: json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         messages = request.get("messages") or []
-        line = {"tools_sha256": _body_hash(canonical(request.get("tools")).encode("utf-8")),
+        line = {"request_bytes": len(body), "tool_count": len(request.get("tools") or ()),
+                "tools_sha256": _body_hash(canonical(request.get("tools")).encode("utf-8")),
                 "messages": [{"role": message.get("role"), "chars": len(canonical(message)),
                               "sha256": _body_hash(canonical(message).encode("utf-8"))} for message in messages]}
         with self.lock, self.request_log.open("a", encoding="utf-8") as handle:
