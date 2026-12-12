@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tarfile
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -238,3 +239,29 @@ def test_inventory_counts_shared_blocks_once_and_cannot_launch(tmp_path, monkeyp
     assert f"physical_estimate={size} bytes" in capsys.readouterr().out
     with pytest.raises(SystemExit):
         guard.main(["--inventory", "--run", "false"])
+
+
+def test_archive_membership_and_duplicate_hash_have_independent_cache_lifetimes(tmp_path, capsys):
+    local = tmp_path / "local"
+    registry = local / "perf-inputs" / "registered.json"
+    registry.parent.mkdir(parents=True)
+    registry.write_text(json.dumps([{"bytes": len(INPUT), "sha256": "a" * 64}]))
+    archive = local / "run" / "results.tar.gz"
+    write_archive(archive, {"input.csv": INPUT})
+    (local / "copy.bin").write_bytes(archive.read_bytes())
+    first, out = run(tmp_path, capsys)
+    assert first and "[dup]" in out and "[no-inputs]" not in out
+    registry.write_text(json.dumps([{"bytes": len(INPUT), "sha256": hashlib.sha256(INPUT).hexdigest()}]))
+    second, out = run(tmp_path, capsys)
+    assert second and "[no-inputs]" in out and "[dup]" in out
+    current = json.loads((local / ".storage-guard-cache.json").read_text())
+    assert len(current) == 3, "Keep only the two current file hashes and the current membership result."
+
+
+def test_zip_representatives_use_the_same_registered_digest_check(tmp_path, capsys):
+    local = tmp_path / "local"
+    write_input(local)
+    with zipfile.ZipFile(local / "run.zip", "w") as archive:
+        archive.writestr("nested/raw.csv", INPUT)
+    code, output = run(tmp_path, capsys)
+    assert code and "[no-inputs]" in output and "nested/raw.csv" in output

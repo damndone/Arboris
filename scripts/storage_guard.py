@@ -44,6 +44,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -74,23 +75,22 @@ def first_block(path: Path) -> int | None:
 
 
 class Cache:
-    """SHA-256 by (path, size, mtime), so repeated runs only hash what changed."""
+    """Keep only live file identities, separating hashes from registry-specific archive checks."""
 
     def __init__(self, path: Path):
         self.path = path
+        self.data = {}
         try:
-            self.data = json.loads(path.read_text())
+            previous = json.loads(path.read_text())
         except (OSError, ValueError):
-            self.data = {}
+            previous = {}
+        self.previous = previous if isinstance(previous, dict) else {}
 
-    def key(self, p: Path, st: os.stat_result) -> str:
-        return f"{p}|{st.st_ino}|{st.st_size}|{st.st_mtime_ns}|{st.st_ctime_ns}"
-
-    def get(self, p: Path, st: os.stat_result, compute):
-        k = self.key(p, st)
-        if k not in self.data:
-            self.data[k] = compute()
-        return self.data[k]
+    def get(self, p: Path, st: os.stat_result, compute, *, scope="sha256"):
+        key = f"{scope}|{p}|{st.st_ino}|{st.st_size}|{st.st_mtime_ns}|{st.st_ctime_ns}"
+        if key not in self.data:
+            self.data[key] = self.previous.pop(key) if key in self.previous else compute()
+        return self.data[key]
 
     def save(self) -> None:
         tmp = self.path.with_name(f"{self.path.stem}.{os.getpid()}.{time.monotonic_ns()}.tmp")
@@ -144,17 +144,25 @@ def registered_inputs(local: Path) -> dict[int, set[str]]:
 
 def archive_members_matching(p: Path, inputs: dict[int, set[str]]) -> list[str]:
     hits = []
+
+    def check(name, size, stream):
+        with stream:
+            h = hashlib.sha256()
+            for chunk in iter(lambda: stream.read(8 << 20), b""):
+                h.update(chunk)
+            if h.hexdigest() in inputs[size]:
+                hits.append(name)
+
     if p.name.endswith(".zip"):
-        return hits
-    with tarfile.open(p) as tf:
-        for m in tf:
-            if m.isfile() and m.size in inputs:
-                h = hashlib.sha256()
-                f = tf.extractfile(m)
-                for b in iter(lambda: f.read(8 << 20), b""):
-                    h.update(b)
-                if h.hexdigest() in inputs[m.size]:
-                    hits.append(m.name)
+        with zipfile.ZipFile(p) as archive:
+            for item in archive.infolist():
+                if not item.is_dir() and item.file_size in inputs:
+                    check(item.filename, item.file_size, archive.open(item))
+    else:
+        with tarfile.open(p) as archive:
+            for item in archive:
+                if item.isfile() and item.size in inputs:
+                    check(item.name, item.size, archive.extractfile(item))
     return hits
 
 
@@ -306,12 +314,14 @@ def run(checkout: Path, estimate_gb: float, fix_clones: bool) -> int:
                             f"superseded evidence into local/archive-store/ with verified checksums.")
 
     inputs = registered_inputs(local)
+    registered = sorted((size, sorted(values)) for size, values in inputs.items())
+    archive_scope = "members:" + hashlib.sha256(json.dumps(registered).encode()).hexdigest()
     for paths in archives.values():
         for p in paths:
             st = p.stat()
             if st.st_mtime < RULE_DATE or not inputs:
                 continue
-            hits = cache.get(p, st, lambda: archive_members_matching(p, inputs))
+            hits = cache.get(p, st, lambda: archive_members_matching(p, inputs), scope=archive_scope)
             if hits:
                 failures.append(f"[no-inputs] {p.relative_to(local)} packs registered input bytes ({', '.join(hits[:3])}). "
                                 f"Fix: leave inputs out of archives and record their SHA-256 from "
