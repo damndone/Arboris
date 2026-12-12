@@ -141,15 +141,17 @@ def test_compact_form_cannot_mix_approvals_or_bypass_plan(tmp_path, monkeypatch)
     assert not case.orchestrator.operation_store.list_records()
 
 
-def test_wire_signatures_cover_accepted_roles_and_binary_requires_both_levels():
+def test_wire_schema_covers_accepted_roles_and_binary_requires_both_levels():
     from workbench.contracts.common.errors import OperationValidationError
-    from workbench.research_intents import compile_intent, intent_signatures
+    from workbench.research_intents import agent_intent_schema, compile_intent
 
-    for design in catalog():
-        fields = design["schema"]["properties"]
-        required = design["schema"]["required"]
-        roles = [name if name in required else name + "?" for name in fields if name != "design"]
-        assert design["id"] + "(" + ",".join(roles) + ")" in intent_signatures()
+    before = catalog()
+    for design, wire in zip(before, agent_intent_schema()["oneOf"], strict=True):
+        schema = design["schema"]
+        assert wire["required"] == schema["required"]
+        assert wire["properties"].keys() == schema["properties"].keys()
+        assert wire["properties"]["design"]["const"] == design["id"]
+    assert before == catalog(), "Project from a private copy so the form keeps its field selectors"
     intent = {"design": "compare_binary_specs", "outcome": "x", "predictors": ["z"]}
     frame = pd.DataFrame({"x": [0., 1., None], "z": [1., 2., 3.]})
     assert compile_intent(intent, {}, frame)[0]

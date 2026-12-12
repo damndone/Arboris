@@ -133,10 +133,13 @@ def _treatment_fields():
     contract = p7_request_schema("treatment_effects.estimate").field_schemas()
     bindings = contract["column_bindings"]["properties"]
     options = contract["options"]["properties"]
-    return {**{key: {**bindings[key], "title": title, "x-column": True} for key, title in (
-        ("treatment", "Treatment (0 or 1)"), ("outcome", "Outcome"), ("covariates", "Adjustment variables"))},
+    return {
+        "treatment": {**bindings["treatment"], "title": "Treatment (0 or 1)", "x-column": True},
+        "outcome": {**bindings["outcome"], "title": "Outcome", "x-column": True},
+        "covariates": {**bindings["covariates"], "title": "Adjustment variables", "x-column": True, "uniqueItems": True},
         "estimand": {**options["estimand"], "title": "Target population"},
-        "method": {**options["method"], "title": "Estimator"}}
+        "method": {**options["method"], "title": "Estimator",
+                   "description": "Distinct numeric columns, treatment 0 and 1 in complete cases. IPW/AIPW use influence SEs, RA uses bootstrap. Use a full workflow for custom options."}}
 
 
 def _treatment_step(intent):
@@ -213,13 +216,18 @@ def catalog():
     return [{"id": name, "title": spec.title, "schema": deepcopy(spec.schema(name))} for name, spec in _DESIGNS.items()]
 
 
-def intent_signatures():
-    """List every accepted role from the same declarations as the manual form and MCP."""
-    return ", ".join(
-        name + "(" + ",".join(role + ("?" if role in design.optional else "")
-                              for role in design.fields) + ")"
-        for name, design in _DESIGNS.items()
-    )
+def agent_intent_schema():
+    """Retain validation and method constraints without the local form's presentation hints."""
+    branches = []
+    for item in catalog():
+        schema = item["schema"]
+        for field in schema["properties"].values():
+            for key in ("title", "x-column", "x-model"):
+                field.pop(key, None)
+            if "items" in field:
+                field["items"].pop("title", None)
+        branches.append(schema)
+    return {"oneOf": branches}
 
 
 def compile_intent(intent, target, frame):

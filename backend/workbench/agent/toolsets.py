@@ -67,14 +67,13 @@ def _run_schema(operation_schema):
             fit_form = {"fit_ref": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "playbook": two_period}
             changes["properties"]["playbook"] = {"oneOf": [binary, existing, two_period]}
     if fit_form:
-        from ..research_intents import intent_signatures
+        from ..research_intents import agent_intent_schema
 
         identity = {"type": "string", "minLength": 1}
         schema["properties"].update(
             source={"type": "object", "properties": {"run_id": identity, "node_ref": identity},
                     "additionalProperties": False, "required": ["run_id", "node_ref"]},
-            intent={"type": "object", "required": ["design"], "properties": {"design": {"type": "string"}},
-                    "description": "Bind design and its fields (? optional, predictors is a list). " + intent_signatures()})
+            intent=agent_intent_schema())
         schema["oneOf"].append({"type": "object", "required": ["source", "intent"], "maxProperties": 2,
                                 "properties": {"source": {}, "intent": {}}})
         schema["properties"].update(fit_form)

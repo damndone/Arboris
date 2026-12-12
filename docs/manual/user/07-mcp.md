@@ -62,3 +62,15 @@ Choose **Analyze → Research** on a dataset to work without a model. An externa
 Choose the treatment and timing yourself. Use numbers for numerical levels. Omit `control_group` and `pre_period` only when each has a unique alternative on the common complete sample. Review both bindings and excluded rows before confirmation. The result shows the four cell means, treated and control changes, their difference and evidence references. Below the modeling minimum it remains descriptive. Otherwise the interaction coefficient must agree with the contrast on the same observations. The displayed OLS standard error uses the unadjusted covariance. Two periods cannot test parallel trends. Repeated measurements or group-level shocks require further inference choices.
 
 For independent groups, `compare_means` binds `outcome` and `group`. For an existing IV fit, `iv_first_stage` binds a `model_ref` in this run. For a 0/1 outcome, `compare_binary_specs` takes `outcome` and an array of `predictors`. Review the saved step outputs for these designs. The built-in Agent can submit the same object as `intent` alongside `source` with the inspected `run_id` and `node_ref` in a single `run_operation` call. The usual permissions, plan checks and confirmations still apply.
+
+### Estimate a treatment effect
+
+Select **Estimate a treatment effect** in the research form or call `arboris_preview_treatment_effect`. Replace these column names with the ones you verified in the selected dataset.
+
+```json
+{"design":"treatment_effect","treatment":"arm","outcome":"score","covariates":["age"],"estimand":"ATT","method":"aipw"}
+```
+
+Choose the target population explicitly (`ATE` for everyone, `ATT` for treated units, `ATC` for controls). Choose the adjustment variables and estimator before submitting. Complete observations must include both 0 and 1 in the treatment column. Review the sample exclusions, overlap and identification assumptions before interpreting the estimate. The data alone cannot establish that all confounders were measured.
+
+The `ipw` and `aipw` methods use influence-function standard errors. The `ra` method requests 500 bootstrap draws. Use the full operation for custom settings. Confirm in Workbench to see the estimate, inference method and evidence references. The connected host receives the review status only.

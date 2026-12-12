@@ -1,6 +1,11 @@
 """Preserve selected source names when a subsequent contract displaces the schema."""
 import json
 
+from jsonschema import Draft202012Validator
+
+from tests.test_research_intents import DID
+from tests.test_research_treatment import INTENT
+from tests.test_v192_agent_chain_two_period import DESIGN
 from tests.test_v192_agent_request_projection import append_result, offered, setup
 from workbench.research_intents import catalog
 
@@ -20,3 +25,26 @@ def test_first_contract_does_not_erase_the_column_bindings(tmp_path, monkeypatch
     declaration = offered(request)["run_operation"]
     assert "intent" in declaration["description"] and "source" in declaration["description"]
     assert all(item["id"] in str(declaration["parameters"]) for item in catalog())
+
+
+def test_offered_roles_match_manual_and_mcp_even_before_the_first_call(tmp_path, monkeypatch):
+    _, _, ask = setup(tmp_path, monkeypatch)
+    params = offered(ask("Check the design.", answered=False))["run_operation"]["parameters"]
+    run = Draft202012Validator(params)
+    source = {"run_id": "data", "node_ref": "stage:source"}
+    bindings = [DID, INTENT, {"design": "compare_means", "group": "g", "outcome": "y"},
+                {"design": "iv_first_stage", "model_ref": "model:selected"},
+                {"design": "compare_binary_specs", "outcome": "y", "predictors": ["x"]}]
+    examples = {item["design"]: item for item in bindings}
+    for design in catalog():
+        declaration = design["schema"]
+        example = examples[design["id"]]
+        run.validate({"source": source, "intent": example})
+        invalid = [dict(example, unknown=True), *({k: v for k, v in example.items() if k != role}
+                                                  for role in declaration["required"])]
+        for args in invalid:
+            assert not run.is_valid({"source": source, "intent": args}), "Publish the exact required role set"
+    for change in ({"method": "auto"}, {"estimand": "other"}, {"covariates": "x"},
+                   {"covariates": []}, {"covariates": ["x", "x"]}):
+        assert not run.is_valid({"source": source, "intent": dict(INTENT, **change)})
+    run.validate({"fit_ref": "a" * 64, "playbook": DESIGN})
