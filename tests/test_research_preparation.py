@@ -159,3 +159,40 @@ def test_joint_metadata_goes_through_the_column_redactor(tmp_path, monkeypatch, 
     columns = expand_column_table(receipt(bodies[1])["output"]["data_schema"])["columns"]
     arm = next(c for c in columns if c["name"] == "arm")
     assert arm.get("distinct_non_null") != 2, "Do not restore a protected count in a joint contract"
+
+
+def test_field_check_reuses_the_original_joint_schema_only_while_authorized(tmp_path, monkeypatch):
+    from workbench.agent.completion import _Products
+    from workbench.agent.permission_config import MISSING_PERMISSIONS_REVISION, save_project_permission_settings
+    from workbench.agent.prefetch_field_evidence import field_delivery
+    from workbench.agent.tool_receipts import persist
+
+    root, args, _ = selected(tmp_path)
+    repo, registry, _ = setup(root, monkeypatch)
+
+    def original(name, arguments):
+        call = dict(tool_call_id="read", tool_id=name, arguments=arguments)
+        result = read(registry, name, arguments)
+        assert result.ok
+        identity = dict(session_id="chain", command_id="ask", provider_step=1, tool_call_id="read",
+                        tool_call=call, invocation_id=name)
+        intent = repo.append_once("chain", "tool_intent", identity, key=name, stage="tool_intent")
+        payload = json.loads(json.dumps(result.to_payload(), allow_nan=False))
+        return [intent, persist(repo, **identity, payload=payload)]
+
+    def verify(entries, field="stratum"):
+        return field_delivery(root, f"Is {field} numerical or categorical?", entries, _Products(root))
+
+    standalone = original(SCHEMA, args)
+    joint = original(CONTRACT, dict(request(args), include_data_schema=True))
+    separate = verify(standalone)["evidence"]
+    assert separate["classification"] == "categorical"
+    expected = dict(separate, entry_id=joint[1].entry_id)
+    assert verify(joint)["evidence"] == expected, "Bind the same registered schema without a second tool call"
+    assert verify(joint, "arm")["missing"], "Two stored codes alone do not determine the measurement level"
+    save_policy(root, EgressPolicy(providers={"remote": frozenset({"metadata", "schema"})}))
+    assert verify(joint)["missing"] and verify(standalone)["evidence"] == separate
+    save_policy(root, EgressPolicy())
+    save_project_permission_settings(root, expected_revision=MISSING_PERMISSIONS_REVISION,
+                                     payload={"deny": [{"class": "read", "operation_id": CONTRACT}]})
+    assert verify(joint)["missing"] and verify(standalone)["evidence"] == separate

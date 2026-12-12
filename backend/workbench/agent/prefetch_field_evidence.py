@@ -17,7 +17,7 @@ from .permission_config import project_permission_rules
 from .plan_preflight import registered_workflow_context
 from .request_question_text import IMPORT_NAME, focused_clauses
 from .session import _payload_digest
-from ..egress import load_policy
+from ..egress import load_policy, tool_content_class
 
 
 _FIELD = r'[`"“]?(?P<field>[^\W\d]\w{0,95}?)[`"”]?'
@@ -69,14 +69,15 @@ def is_field_question(text):
     return bool(text and _requested_field(text))
 
 
-def _receipts(entries, field):
+def _receipts(entries, field, *, allow_joint):
     intents = {}
     for entry in entries:
         payload = entry.payload
         if entry.entry_type == "tool_intent":
             intents[payload.get("invocation_id")] = entry
             continue
-        if entry.entry_type != "tool_receipt" or payload.get("tool_id") != "inspect_data_schema":
+        joint = allow_joint and payload.get("tool_id") == "inspect_operation_contract"
+        if entry.entry_type != "tool_receipt" or not (joint or payload.get("tool_id") == "inspect_data_schema"):
             continue
         intent_entry = intents.get(payload.get("invocation_id"))
         if not intent_entry:
@@ -93,6 +94,9 @@ def _receipts(entries, field):
                 continue
             output = result["output"]
             args = _named_coordinates(intent["tool_call"]["arguments"])
+            if joint and (args.get("include_data_schema") is not True
+                          or output["operation"]["operation_id"] != args["operation_id"]):
+                continue
             if any(not isinstance(output.get(k), str) or args.get(k, output[k]) != output[k]
                    for k in _ADDRESS_FIELDS) or any(k not in args for k in _REQUIRED_ADDRESS):
                 continue
@@ -226,12 +230,17 @@ def field_delivery(project_root, question_text, entries, products):
         policy = load_policy(root)
         allowed = policy.allowed_classes(provider_id="", locality="remote").intersection(*policy.providers.values())
         rules = project_permission_rules(root)
-        permits = permissions.decide(permissions.Mode.ASK, permissions.Request(
-            "inspect_data_schema", permissions.PermissionClass.READ), rules)
-        if (permits.outcome != permissions.Outcome.ALLOW or policy.protected_column(field, locality="remote")
-                or not {"schema", "metadata"} <= allowed):
+
+        def can_read(tool):
+            request = permissions.Request(tool, permissions.PermissionClass.READ)
+            return (tool_content_class(tool) in allowed
+                    and permissions.decide(permissions.Mode.ASK, request, rules).outcome == permissions.Outcome.ALLOW)
+
+        if ("schema" not in allowed or not can_read("inspect_data_schema")
+                or policy.protected_column(field, locality="remote")):
             return missing
-        matches = [*_receipts(entries, field), *_prefetch(entries, field)]
+        matches = [*_receipts(entries, field, allow_joint=can_read("inspect_operation_contract")),
+                   *_prefetch(entries, field)]
         if len({(row[0], row[1]) for row in matches}) != 1:
             return missing
         for run_id, node, node_hash, pin, dtype, level, entry_id, inspected_at in reversed(matches):
