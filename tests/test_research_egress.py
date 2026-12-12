@@ -34,6 +34,28 @@ def test_statistical_artifact_reads_check_group_sizes_and_complete_column_bindin
     assert "123.57" not in read([f"x{i}" for i in range(16)] + ["ssn"], [2, 3])
 
 
+def test_project_bound_sources_and_group_sizes_before_optional_details():
+    from workbench.agent.context_tools_support.summaries_public import _public_operation_artifact_result
+
+    def project(columns, sizes):
+        rows = [{"statistic": 4.1, "group_sizes": sizes, "notes": ["context " * 24] * 16} for _ in range(12)]
+        payload = {"result": {"operation_id": "test.t_tests", "source_columns": columns,
+                              "result": {"test_type": "t_tests", "results": rows, "source_columns": ["unbound"]}}}
+        item, _ = _public_operation_artifact_result("workflow_capability_result", payload)
+        assert item["_omitted_item_count"] and item["results"][0]["statistic"] == 4.1
+        return item
+
+    names = [f"factor_{i}" for i in range(9)]
+    item = project(names, [3, 2])
+    assert item["source_columns"] == names and item["source_columns_incomplete"] is False, (
+        "Reserve space for the original source bindings before charging optional result text")
+    assert item["results"][0]["group_sizes"] == [3, 2]
+    assert project(names * 2, [3, 2])["source_columns_incomplete"] is True
+    assert project(["wide" * 100], [2, 3])["source_columns_incomplete"] is True
+    truncated = project(names, [3] * 16 + [1])["results"][0]
+    assert truncated["group_sizes_incomplete"] is True, "Never treat a truncated group list as a safe minimum"
+
+
 def _guard(tmp_path, receipt, policy, form):
     save_policy(tmp_path, policy)
     facts = {"status": "completed", "operation_id": "operation.multi_step", "results": [{"research": receipt}]}

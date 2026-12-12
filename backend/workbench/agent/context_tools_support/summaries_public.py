@@ -164,9 +164,9 @@ def _public_operation_artifact_result(
         # result holds the statistics; lifting it keeps them inside the
         # projection's nesting limit.
         result = {
+            **result["result"],
             "operation_id": result.get("operation_id"),
             "source_columns": result.get("source_columns"),
-            **result["result"],
         }
     if (
         artifact_type == "statistical_exploration"

@@ -10,6 +10,7 @@ from ..bounds import head
 
 
 _MAX_GROUPS_PROJECTED = 12
+_BINDING_FIELDS = frozenset({"operation_id", "source_columns", "group_sizes"})
 
 
 def _bounded_test_by_group(block: Mapping[str, Any]) -> dict[str, Any]:
@@ -106,7 +107,10 @@ def _bounded_public_result_value(
     kept: dict[str, Any] = {}
     omissions_at_entry = budget.omitted_items
     admitted: list[tuple[str, str]] = []
-    for key in sorted(value):
+    keys = sorted(value)
+    if not _BINDING_FIELDS.isdisjoint(value):
+        keys.sort(key=lambda key: key not in _BINDING_FIELDS)
+    for key in keys:
         if not isinstance(key, str):
             continue
         normalized = key.lower()
@@ -128,7 +132,12 @@ def _bounded_public_result_value(
             budget.omitted_items += 1
             continue
         admitted.append((bounded_key, key))
-    for bounded_key, key in sorted(admitted, key=lambda pair: not _short(value[pair[1]])):
+
+    def priority(pair):
+        key = pair[1]
+        return key not in _BINDING_FIELDS and not _short(value[key])
+
+    for bounded_key, key in sorted(admitted, key=priority):
         kept[bounded_key] = _bounded_public_result_value(
             value[key], depth=depth + 1, budget=budget, max_depth=max_depth
         )
@@ -136,6 +145,8 @@ def _bounded_public_result_value(
     omitted_here = budget.omitted_items - omissions_at_entry
     if omitted_here:
         bounded["_omitted_item_count"] = omitted_here
+        if isinstance(value.get("group_sizes"), list) and bounded.get("group_sizes") != value["group_sizes"]:
+            bounded["group_sizes_incomplete"] = True
     return bounded
 
 
