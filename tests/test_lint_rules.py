@@ -504,6 +504,21 @@ def test_completion_does_not_expand_numeric_samples_into_lists(tmp_path):
     assert not list(lint_rules.sample_buffer_retention(tmp_path))
 
 
+def test_verified_uploads_and_replay_seeds_are_passed_as_files(tmp_path):
+    for relative, expression in (
+        ("backend/workbench/services/rerun_service.py", "verify_upload(root, sha)"),
+        ("backend/workbench/orchestrator/__init__.py", "input_files[0]"),
+        ("scripts/agent_eval_run.py", "dataset"),
+    ):
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"payload = {expression}.read_bytes()\n")
+        [error] = lint_rules.sample_buffer_retention(tmp_path)
+        assert "registered_upload" in error.message
+        path.write_text(f"payload = {expression}\nmanifest = small_manifest.read_bytes()\n")
+    assert not list(lint_rules.sample_buffer_retention(tmp_path))
+
+
 def test_adapter_imports_follow_real_uses_and_keep_public_exports(tmp_path):
     adapters = tmp_path / "backend/workbench/agent/p7_pack_adapters"
     adapters.mkdir(parents=True)

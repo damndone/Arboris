@@ -390,6 +390,26 @@ def replay_input_retention(root: Path) -> Iterator[Violation]:
 
 
 def sample_buffer_retention(root: Path) -> Iterator[Violation]:
+    workbench = root / "backend/workbench"
+    paths = [root / "scripts/agent_eval_run.py", workbench / "ingestion.py", workbench / "cli_commands.py",
+             workbench / "lineage/upload_store.py", workbench / "orchestrator/__init__.py",
+             workbench / "agent/orchestration_proposals.py", workbench / "http/data_operation_routes.py",
+             workbench / "http/rerun_routes.py", workbench / "services/draft_service.py",
+             workbench / "services/rerun_service.py", workbench / "services/run_service.py"]
+    inputs = {"verify_upload", "resolve_upload", "input_files", "upload_file", "upload_path",
+              "registered_upload", "dataset", "source", "source_path", "saved_path", "data"}
+    for path in paths:
+        if not path.is_file():
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute) or node.func.attr != "read_bytes":
+                continue
+            if any((isinstance(part, ast.Name) and part.id in inputs)
+                   or (isinstance(part, ast.Attribute) and part.attr in inputs)
+                   for part in ast.walk(node.func.value)):
+                yield Violation("sample-buffer-retention", _relative(path, root), node.lineno,
+                                "Pass upload_file or registered_upload to dispatch. Use sha256_file or "
+                                "copy_upload for input snapshots without reading the entire file into Python.")
     for path in (root / "backend/workbench/agent").glob("completion*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):

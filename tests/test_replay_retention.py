@@ -160,6 +160,20 @@ def test_reuse_dataset_already_cloned_by_the_launcher_instead_of_creating_anothe
     assert group
 
 
+def test_launcher_creates_an_independent_private_fixture(tmp_path):
+    from agent_eval_run import _place_dataset
+
+    source, target = tmp_path / "public.csv", tmp_path / "placed.csv"
+    source.write_bytes(b"name\na\n")
+    source.chmod(0o644)
+    _place_dataset(source, target)
+    assert target.read_bytes() == source.read_bytes()
+    assert target.stat().st_mode & 0o777 == 0o600
+    assert source.stat().st_mode & 0o777 == 0o644
+    target.write_bytes(b"changed")
+    assert source.read_bytes() == b"name\na\n"
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="APFS clones")
 def test_same_size_different_content_and_unsafe_metadata_are_kept(tmp_path):
     import subprocess

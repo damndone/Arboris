@@ -50,6 +50,7 @@ from workbench.app import app  # noqa: E402
 from workbench.artifacts import write_text_durable  # noqa: E402
 from workbench.dev_fixtures.agent_navigation import _wait_for_terminal_run  # noqa: E402
 from workbench.events import get_event_manager  # noqa: E402
+from workbench.lineage.upload_store import copy_upload  # noqa: E402
 from workbench.llm.config import load_llm_config  # noqa: E402
 from workbench.projects import create_project  # noqa: E402
 from workbench.services.run_service import _submit_run  # noqa: E402
@@ -73,7 +74,7 @@ def _seed(root: Path, dataset: Path, form: dict[str, str]) -> str:
             raise TimeoutError("timed out waiting for the run slot")
         time.sleep(0.05)
     try:
-        result = _submit_run(root, form=form, upload_bytes=dataset.read_bytes(),
+        result = _submit_run(root, form=form, upload_file=dataset,
                              upload_filename=dataset.name, started_at="agent-eval-seed")
     except Exception:
         events.release_slot(None)
@@ -96,11 +97,7 @@ def _hold_machine_awake() -> None:
 def _place_dataset(source: Path, target: Path) -> None:
     """Place the task data where the run reads it, as an APFS clone so identical inputs share blocks."""
     target.unlink(missing_ok=True)
-    if sys.platform == "darwin" and shutil.which("cp"):
-        if subprocess.run(["cp", "-c", str(source), str(target)],
-                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-            return
-    target.write_bytes(source.read_bytes())
+    copy_upload(source, target)
 
 
 def _taped_replies(round_folder: Path, task_name: str) -> Path:
