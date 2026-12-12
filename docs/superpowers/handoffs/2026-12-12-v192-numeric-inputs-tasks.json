@@ -87,16 +87,22 @@
  ],
  "progress": {
   "Y1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "3ef9e4db"
+   ]
   },
   "Y2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "00d14378"
+   ]
   },
   "Y3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "2dd119b8"
+   ]
   }
  },
  "baseline": "6d789561f55ce977379b2dccbed5bd3a986be590"
