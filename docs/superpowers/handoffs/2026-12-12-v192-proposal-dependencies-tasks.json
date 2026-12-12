@@ -13,6 +13,45 @@
   {"id":"X2","lane":"X2","priority":"P0","title":"Check unique local model branches and default saved model owners before dispatch","allowed_paths":["backend/workbench/agent/workflow_contract_parts/graph.py","backend/workbench/agent/postestimation_steps.py","backend/workbench/agent/orchestration_proposals.py","backend/workbench/agent/plan_preflight.py","backend/workbench/services/manual_operations.py","backend/workbench/research_intents.py","tests/test_agent_generic_workflow.py","tests/test_postestimation_workflow_steps.py"],"depends_on":["X1"],"done_when":[{"kind":"command","run":"git diff --check f11a5f6a HEAD"}]},
   {"id":"X3","lane":"X3","priority":"P0","title":"Verify shared compilation, model-facing forms and a single recorded case","allowed_paths":["docs/superpowers/evaluations/2026-12-12-v192-proposal-dependencies.md"],"depends_on":["X2"],"done_when":[{"kind":"command","run":"test -s docs/superpowers/evaluations/2026-12-12-v192-proposal-dependencies.md && git diff --check f11a5f6a HEAD"}]}
  ],
- "progress":{},
+ "progress":{
+ "X1": {
+  "status": "done",
+  "commits": [
+   "83a4e646"
+  ],
+  "test_changes": [
+   {
+    "path": "tests/test_research_preparation.py",
+    "reason": "Check saved plan guidance."
+   },
+   {
+    "path": "tests/test_dispatch_recovery.py",
+    "reason": "Keep mixed arguments refused."
+   }
+  ]
+ },
+ "X2": {
+  "status": "done",
+  "commits": [
+   "466fe307"
+  ],
+  "test_changes": [
+   {
+    "path": "tests/test_agent_generic_workflow.py",
+    "reason": "Require a unique direct model producer."
+   },
+   {
+    "path": "tests/test_postestimation_workflow_steps.py",
+    "reason": "Check implicit owners only."
+   }
+  ]
+ },
+ "X3": {
+  "status": "done",
+  "commits": [
+   "9db656e3"
+  ]
+ }
+},
  "baseline":"f11a5f6a8a46dec144248ee0f922ac6637ef74d5"
 }
