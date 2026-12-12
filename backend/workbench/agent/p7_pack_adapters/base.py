@@ -322,11 +322,15 @@ def _row_matrix(frame: pd.DataFrame, columns: Sequence[str]) -> np.ndarray:
     return values
 
 
-def _values(frame: pd.DataFrame, column: str) -> np.ndarray:
-    values = frame.loc[:, column].to_numpy(dtype=float)
+def _finite_series(series: pd.Series, message: str) -> np.ndarray:
+    values = series.to_numpy(dtype=float)
     if not np.isfinite(values).all():
-        raise P7PackAdapterError(f"P7 pack numeric source contains non-finite values: {column}")
+        raise P7PackAdapterError(message)
     return values
+
+
+def _values(frame: pd.DataFrame, column: str) -> np.ndarray:
+    return _finite_series(frame.loc[:, column], f"P7 pack numeric source contains non-finite values: {column}")
 
 
 def validate_finite_roles(
@@ -336,8 +340,8 @@ def validate_finite_roles(
     source = _frame(frame)
     _, bindings, _ = _request_parts(request)
     _require_columns(source, bindings)
-    for role in bindings if roles is None else roles:
-        column = _binding(bindings, role)
+    names = bindings if roles is None else roles
+    for column in dict.fromkeys(_binding(bindings, role) for role in names):
         try:
             _values(source, column)
         except P7PackAdapterError:

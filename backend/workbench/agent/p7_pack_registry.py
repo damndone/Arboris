@@ -668,7 +668,7 @@ def _build_initial_operations() -> tuple[P7PackOperation, ...]:
                 execute=adapter.execute,
                 validate_result=adapter.validate_result,
                 validate_frame_request=adapter.validate_frame_request,
-                validate_bounded_input=adapter.validate_bounded_input,
+                validate_bounded_input=adapter.bounded_input_validator(operation_id),
                 request_schema=p7_request_schema(operation_id),
                 has_frame_preflight=(
                     declaration.consumes_input_frame and adapter.handlers[operation_id].has_frame_preflight
