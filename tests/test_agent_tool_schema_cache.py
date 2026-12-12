@@ -11,6 +11,27 @@ def definition(schema, name="inspect"):
     return tools.ToolDefinition(name, "v1", schema, "none", lambda args, ctx: {})
 
 
+def test_tool_admission_validates_each_distinct_input_once_and_rechecks_wrapped_strings(monkeypatch):
+    schema = {"type": "object", "properties": {
+        "keys": {"type": "array", "items": {"type": "string", "minLength": 2}}}}
+    passes = []
+    original = tools.Draft202012Validator.iter_errors
+
+    def count(validator, instance, *args, **kwargs):
+        if validator.schema is schema:
+            passes.append(deepcopy(instance))
+        return original(validator, instance, *args, **kwargs)
+
+    monkeypatch.setattr(tools.Draft202012Validator, "iter_errors", count)
+    for value, ok in [(["ab"], True), (3, False), ("ab", True), ("x", False)]:
+        passes.clear()
+        submitted = {"keys": value}
+        arguments, failures = tools._validate_arguments(schema, submitted)
+        assert (not failures) is ok
+        assert passes == [{"keys": value}] + ([{"keys": [value]}] if isinstance(value, str) else [])
+        assert arguments == passes[-1] and submitted == {"keys": value}
+
+
 @pytest.fixture
 def checked(monkeypatch):
     cache = getattr(tools, "_SCHEMA_CHECK_CACHE", None)

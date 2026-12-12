@@ -690,6 +690,10 @@ def _operation_envelope_example(schema, arguments):
 
 
 def _specific_validation_errors(schema, arguments):
+    return _selected_errors(Draft202012Validator(schema).iter_errors(arguments))
+
+
+def _selected_errors(errors):
     """Select explanations only within failed unions, preserving every enclosing constraint."""
 
     def relevant(error):
@@ -704,12 +708,17 @@ def _specific_validation_errors(schema, arguments):
                     return
         yield best_match(error.context) if error.context else error, ()
 
-    for error in Draft202012Validator(schema).iter_errors(arguments):
+    for error in errors:
         yield from relevant(error)
 
 
 def validation_details(schema: dict[str, Any], arguments: Any, *, workflow_reader_schema=None,
                        address_readers: tuple[str, ...] = (), address_snapshot: Any = None) -> list[dict[str, Any]]:
+    return _explain_errors(schema, arguments, _specific_validation_errors(schema, arguments),
+                           workflow_reader_schema, address_readers, address_snapshot)
+
+
+def _explain_errors(schema, arguments, failures, workflow_reader_schema, address_readers, address_snapshot):
     """Explain why arguments failed a tool's schema, in terms the model can act on.
 
     Without this a rejection is just `invalid_tool_arguments`, and the model can
@@ -729,7 +738,7 @@ def validation_details(schema: dict[str, Any], arguments: Any, *, workflow_reade
     additional_required = []
     required_paths = set()
     seen = set()
-    errors = sorted(_specific_validation_errors(schema,arguments),
+    errors = sorted(failures,
                     key=lambda pair:[str(p) for p in (*pair[1],*pair[0].absolute_path)])
     if errors and isinstance(arguments, dict):
         from .contract_help import workflow_step_hint
@@ -1029,7 +1038,19 @@ def tool_note(text: str) -> None:
         notes.append(text)
 
 
-def _wrap_single_strings(definition: "ToolDefinition", arguments: dict[str, Any]) -> dict[str, Any]:
+def _validate_arguments(schema, arguments):
+    """Reuse the complete validation result unless normalization changed the input."""
+    validator = Draft202012Validator(schema)
+    errors = list(validator.iter_errors(arguments))
+    if not errors or not isinstance(arguments, dict):
+        return arguments, list(_selected_errors(errors))
+    repaired = _wrap_single_strings(arguments, errors)
+    if repaired is not arguments:
+        errors = validator.iter_errors(repaired)
+    return repaired, list(_selected_errors(errors))
+
+
+def _wrap_single_strings(arguments: dict[str, Any], errors) -> dict[str, Any]:
     """A string given where the schema wants a list of strings means that one-item list.
 
     A weaker model sent playbooks 'iv' for ['iv'] and lost a turn to the refusal (free-route
@@ -1039,7 +1060,7 @@ def _wrap_single_strings(definition: "ToolDefinition", arguments: dict[str, Any]
     from copy import deepcopy
 
     wrapped, paths = None, []
-    for error in Draft202012Validator(definition.input_schema).iter_errors(arguments):
+    for error in errors:
         items = error.schema.get("items") if isinstance(error.schema, dict) else None
         if (error.validator == "type" and error.validator_value == "array" and isinstance(error.instance, str)
                 and isinstance(items, dict) and items.get("type") == "string"
@@ -1400,8 +1421,6 @@ class ToolRegistry:
             arguments = _clamp_read_counts(definition, _drop_undeclared_nulls(definition, arguments))
         if definition.normalize is not None and isinstance(arguments, dict):
             arguments = definition.normalize(arguments)
-        if isinstance(arguments, dict):
-            arguments = _wrap_single_strings(definition, arguments)
         reader_schema = None
         if tool_id == "run_operation":
             reader = self._definitions.get("inspect_operation_contract")
@@ -1413,9 +1432,9 @@ class ToolRegistry:
         offered = (metadata or {}).get("request_tool_names")
         address_readers = tuple(name for name in ADDRESS_READERS
                                 if name in self._definitions and (offered is None or name in offered))
-        details = validation_details(definition.input_schema, arguments, workflow_reader_schema=reader_schema,
-                                     address_readers=address_readers,
-                                     address_snapshot=(metadata or {}).get("address_snapshot"))
+        arguments, failures = _validate_arguments(definition.input_schema, arguments)
+        details = _explain_errors(definition.input_schema, arguments, failures, reader_schema, address_readers,
+                                  (metadata or {}).get("address_snapshot")) if failures else []
         if details:
             if tool_id == "update_plan":
                 for detail in details:
