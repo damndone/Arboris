@@ -93,6 +93,49 @@
    ]
   }
  ],
- "progress": {},
+ "progress": {
+  "X1": {
+   "status": "done",
+   "commits": [
+    "1bbad4bf"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_treatment.py",
+     "reason": "Count actual verified reads on an estimate and a statistical comparison before admission"
+    }
+   ]
+  },
+  "X2": {
+   "status": "done",
+   "commits": [
+    "0623cca0"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_provider_cache_usage.py",
+     "reason": "Check incremental response consumption, terminal counts and malformed tails on plain and gzip recordings"
+    },
+    {
+     "path": "tests/test_agent_eval_headless_transport.py",
+     "reason": "Assert zero unused responses through the terminal accounting interface"
+    },
+    {
+     "path": "tests/test_v192_eval_sentinel.py",
+     "reason": "Check the hash and count before opening replay and match each response to the pinned source exactly"
+    },
+    {
+     "path": "tests/test_lint_rules.py",
+     "reason": "Prohibit whole recording reads in the runtime replay transport too"
+    }
+   ]
+  },
+  "X3": {
+   "status": "done",
+   "commits": [
+    "0d938579"
+   ]
+  }
+ },
  "baseline": "296d6ba32257ffeb8c908ec79e61893b8275e4af"
 }
