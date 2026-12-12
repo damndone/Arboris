@@ -66,16 +66,14 @@ def _run_schema(operation_schema):
             fit_form = {"fit_ref": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "playbook": two_period}
             changes["properties"]["playbook"] = {"oneOf": [binary, existing, two_period]}
     if fit_form:
-        from ..research_intents import catalog
+        from ..research_intents import intent_signatures
 
-        roles = [item["id"] + "(" + ",".join(item["schema"]["required"][1:]) + ")" for item in catalog()]
         identity = {"type": "string", "minLength": 1}
         schema["properties"].update(
             source={"type": "object", "properties": {"run_id": identity, "node_ref": identity},
                     "additionalProperties": False, "required": ["run_id", "node_ref"]},
             intent={"type": "object", "required": ["design"], "properties": {"design": {"type": "string"}},
-                    "description": "Send only source and intent. Bind design and named fields: " + "; ".join(roles)
-                    + ". Use actual levels and explicit treatment and timing. Predictors is a column list."})
+                    "description": "Bind design and its fields (? optional, predictors is a list). " + intent_signatures()})
         schema["oneOf"].append({"type": "object", "required": ["source", "intent"], "maxProperties": 2,
                                 "properties": {"source": {}, "intent": {}}})
         schema["properties"].update(fit_form)
@@ -267,20 +265,18 @@ def build_chain_tool_registry(
         model_schema=_model_run_schema(run_schema), max_output_budget=24_000,
         side_effect="proposal", scope_requirements=("chain",), handler=run_operation, normalize=normalize_operation,
         description=(
-            "Prefer source (run_id, node_ref) and intent (design and its bindings) alone for an exact match. "
-            "Use exact column_names from inspect_data_schema. Ask when roles are unclear. "
-            "In Ask, submit compatible steps together in one proposal under current permissions. "
-            "For review omit prepare_only. Split when a later choice needs a result or separate approval. "
-            "Full call, top-level: operation_id, target, preconditions, changes, evidence_refs, expected_effect, risks. "
-            "changes must be a JSON object, never a JSON-encoded string. Place step fields inside changes.steps. "
-            "evidence_refs names inspected source evidence; "
-            "use the bound target and preconditions, and never invent references."
-            " For plan preflight use prepare_only: true. Workbench binds a matching open step. "
-            "Run it under normal permissions with only its plan_step_id."
-            " Alternatively submit only request_ref from inspect_analysis_completion's operation_requests; "
-            "a reference needs the usual execution permission. For the planned delivery report, use its "
-            "request_ref after fitting the needed models so the report includes the verified results. "
-            "If delivery_check.status is requirements_met, answer from the registered evidence and report."
+            "For a matching design send only fit_ref and playbook if supplied, else only source and intent. "
+            "Use inspected column_names. Map owner_run_id to source.run_id and dataset_node_id "
+            "(or dataset op_node_id) to source.node_ref. Ask about ambiguous roles. "
+            "In Ask group compatible steps in one proposal. Split for dependent decisions or separate approval. "
+            "For review omit prepare_only. Full call top-level fields include operation_id, target, preconditions, "
+            "changes, evidence_refs, expected_effect, risks. Use inspected references and bound addresses. "
+            "changes must be a JSON object, never a JSON-encoded string. Step fields (including "
+            "expected_artifacts) go on that step in changes.steps, never on changes itself. "
+            "Use prepare_only=true for plan preflight. Run a bound step with only plan_step_id, or send only "
+            "request_ref from inspect_analysis_completion.operation_requests. Normal permissions apply. "
+            "Request the planned report after fitting. When delivery_check.status is requirements_met, "
+            "answer from registered evidence and the report."
         )
     ))
     registry.register(ToolDefinition(

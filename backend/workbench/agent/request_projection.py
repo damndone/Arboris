@@ -75,7 +75,7 @@ def continues_two_period_fit(messages, tools, source):
         args = call.get("arguments") or {}
         if not isinstance(args, dict):
             return False
-        for scope in (args, args.get("target", {}), args.get("preconditions", {})):
+        for scope in (args, args.get("source", {}), args.get("target", {}), args.get("preconditions", {})):
             if not isinstance(scope, dict):
                 return False
             for key, expected in (("run_id", "run_id"), ("owner_run_id", "run_id"), ("active_head_run_id", "run_id"),
@@ -371,7 +371,9 @@ async def first_fit_contract(runtime, tools, session_id, source, *, denied=False
     props = form["properties"]
     if playbook:
         forms = props.get("changes", {}).get("properties", {}).get("playbook", {}).get("oneOf", [])
-        if not any(branch.get("properties", {}).get("id", {}).get("const") == playbook for branch in forms):
+        compact = schema.get("properties", {}).get("playbook")
+        if (not compact or compact not in forms or compact.get("properties", {}).get("id", {}).get("const") != playbook
+                or not any(set(branch.get("required", ())) == {"fit_ref", "playbook"} for branch in schema["oneOf"])):
             return None
     result = await runtime.execute({
         "tool_id": "inspect_operation_contract", "tool_call_id": "first-fit-contract",
@@ -394,10 +396,10 @@ async def first_fit_contract(runtime, tools, session_id, source, *, denied=False
                                   inspected_address=fields["inspected_address"], playbook_id=playbook)
         return {"role": "system", "name": "workbench_fit_contract", "content": _json({
             "protocol_version": "fit-operation-contract/v1",
-            "guidance": "To propose this design, send run_operation with just fit_ref and a playbook object "
-                        "(id, outcome, group, period, control, treated, pre, post). Use the actual column roles and levels.",
-            "observations": {"operation_id": operation, "operation_version": output["operation"]["operation_version"],
-                             "playbook_id": playbook, "fit_ref": reference, "inspected_address": fields["inspected_address"]}})}
+            "guidance": "Send only fit_ref and playbook to run_operation. Set playbook.id to playbook_id. "
+                        "Bind the observed roles and levels in playbook (" + ", ".join(compact["required"]) + ").",
+            "observations": {"playbook_id": playbook, "fit_ref": reference,
+                             "inspected_address": fields["inspected_address"]}})}
     if "iv_workflow_fields" not in fields or "inspected_address" not in fields:
         return None
     return {"role": "system", "name": "workbench_fit_contract", "content": _json({
@@ -592,6 +594,9 @@ def summarize_guarded(message, reference, *, tool_id=None, workflow_steps=None):
         preview = _inspection_preview(output)
         schema = output.get("data_schema")
         if tool_id == "inspect_data_schema" and isinstance(schema, dict) and schema.get("available") is True:
+            dataset = schema.get("dataset_node_id")
+            if isinstance(dataset, str) and 0 < len(dataset) <= 180:
+                preview["dataset_node_id"] = dataset
             columns = schema.get("columns")
             if isinstance(columns, list) and 0 < len(columns) <= 128:
                 names = [item.get("name") for item in columns if isinstance(item, dict)]

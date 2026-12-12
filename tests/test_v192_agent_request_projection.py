@@ -287,3 +287,17 @@ def test_registered_diagnostic_verification_warnings_survive_request_summaries(t
               if m["role"] == "tool"}
     assert public["risk"]["output"] == diagnostics
     assert public["advisory"]["output"] == advisory
+
+
+def test_compact_schema_keeps_the_source_dataset_behind_a_selected_model():
+    from workbench.agent.request_projection import summarize_guarded
+
+    schema = {"available": True, "dataset_node_id": "stage:upstream",
+              "columns": [{"name": "amount", "dtype": "float64"}], "irrelevant": "x" * 600}
+    output = {"owner_run_id": "source", "op_node_id": "model:selected", "data_schema": schema}
+    msg = {"role": "tool", "content": json.dumps({"ok": True, "output": output})}
+    receipt = summarize_guarded(msg, "receipt", tool_id="inspect_data_schema")
+    visible = json.loads(receipt["content"])["output"]
+    assert visible["dataset_node_id"] == "stage:upstream"
+    assert visible["owner_run_id"] == "source" and visible["op_node_id"] == "model:selected"
+    assert visible["column_names"] == ["amount"] and "irrelevant" not in visible

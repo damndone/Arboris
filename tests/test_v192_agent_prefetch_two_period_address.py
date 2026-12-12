@@ -36,11 +36,14 @@ def cross_section(panel_seed):
 def test_two_period_receives_only_the_scoped_address(cross_section, monkeypatch):
     _, run = cross_section
     _, _, send = chain(cross_section, monkeypatch, focus={"kind": "node", "id": "stage:cleaned", "run_id": run.name})
-    view = fit_contract(send(QUESTION))
+    body = send(QUESTION)
+    view = fit_contract(body)
+    packet = next(json.loads(m["content"]) for m in body["messages"] if m.get("name") == "workbench_fit_contract")
+    assert "only fit_ref and playbook" in packet["guidance"]
     assert view["playbook_id"] == "two_group_two_period"
     assert view["inspected_address"]["target"] == {"run_id": run.name, "node_ref": "stage:cleaned"}
     assert view["inspected_address"]["preconditions"]["active_head_run_id"] == run.name
-    assert set(view) == {"operation_id", "operation_version", "playbook_id", "fit_ref", "inspected_address"}
+    assert set(view) == {"playbook_id", "fit_ref", "inspected_address"}
     assert len(bytes.fromhex(view["fit_ref"])) == 32
 
 

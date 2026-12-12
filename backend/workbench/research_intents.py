@@ -9,6 +9,7 @@ from typing import Callable
 from jsonschema import Draft202012Validator
 
 from .contracts.common.errors import OperationValidationError
+from .data_v2 import all_zero_one, bounded_distinct_count
 
 
 @dataclass(frozen=True)
@@ -57,7 +58,7 @@ def _means(intent, target, frame):
     outcome, group = intent["outcome"], intent["group"]
     if not pd.api.types.is_numeric_dtype(frame[outcome]) or pd.api.types.is_bool_dtype(frame[outcome]):
         raise OperationValidationError("Select a numeric outcome for the mean comparison.")
-    if frame[group][frame[outcome].notna()].nunique() != 2:
+    if bounded_distinct_count(frame[group][frame[outcome].notna()], limit=3) != 2:
         raise OperationValidationError("Select a group with two observed levels.")
     return [{"step_id": "comparison", "operation_id": "test.t_tests", "spec": {
         "input_mode": "frame", "column_bindings": {"columns": [outcome, group]}, "options": {}}}], [
@@ -75,7 +76,8 @@ def _binary(intent, target, frame):
 
     playbook = {"id": "binary_response", "outcome": intent["outcome"], "predictors": intent["predictors"]}
     observed = frame[intent["outcome"]].dropna()
-    if not observed.isin([0, 1]).all() or observed.nunique() != 2:
+    binary = all_zero_one(observed.to_numpy(copy=False)) if observed.dtype == "float64" else observed.isin([0, 1]).all()
+    if not binary or bounded_distinct_count(observed, limit=2) != 2:
         raise OperationValidationError("Select a binary outcome coded 0 and 1.")
     return expand_workflow_playbook({"changes": {"playbook": playbook}})["changes"]["steps"], [
         "Compare effects on the probability scale. Link coefficients use different scales."]
@@ -104,6 +106,15 @@ _DESIGNS = {
 
 def catalog():
     return [{"id": name, "title": spec.title, "schema": deepcopy(spec.schema(name))} for name, spec in _DESIGNS.items()]
+
+
+def intent_signatures():
+    """List every accepted role from the same declarations as the manual form and MCP."""
+    return ", ".join(
+        name + "(" + ",".join(role + ("?" if role in design.optional else "")
+                              for role in design.fields) + ")"
+        for name, design in _DESIGNS.items()
+    )
 
 
 def compile_intent(intent, target, frame):

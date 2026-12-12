@@ -134,3 +134,20 @@ def test_compact_form_cannot_mix_approvals_or_bypass_plan(tmp_path, monkeypatch)
     result = _execute_tool(case, "run_operation", args)
     assert result.ok and result.output["plan_required"], result
     assert not case.orchestrator.operation_store.list_records()
+
+
+def test_wire_signatures_cover_accepted_roles_and_binary_requires_both_levels():
+    from workbench.contracts.common.errors import OperationValidationError
+    from workbench.research_intents import compile_intent, intent_signatures
+
+    for design in catalog():
+        fields = design["schema"]["properties"]
+        required = design["schema"]["required"]
+        roles = [name if name in required else name + "?" for name in fields if name != "design"]
+        assert design["id"] + "(" + ",".join(roles) + ")" in intent_signatures()
+    intent = {"design": "compare_binary_specs", "outcome": "x", "predictors": ["z"]}
+    frame = pd.DataFrame({"x": [0., 1., None], "z": [1., 2., 3.]})
+    assert compile_intent(intent, {}, frame)[0]
+    for values in ([1., 1., None], [0., 1., 2.], [0., 1., float("inf")]):
+        with pytest.raises(OperationValidationError, match="binary outcome"):
+            compile_intent(intent, {}, frame.assign(x=values))

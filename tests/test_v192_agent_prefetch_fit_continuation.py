@@ -108,3 +108,14 @@ def test_only_argument_validation_can_bridge_a_run_operation_receipt():
         result = {"role": "tool", "name": "run_operation", "tool_call_id": "proposal",
                   "content": json.dumps(receipt)}
         assert not continues_two_period_fit([call, result], [], {})
+
+
+def test_invalid_intent_for_another_dataset_does_not_carry_the_previous_fit_reference():
+    from workbench.agent.request_projection import continues_two_period_fit
+
+    source = {"run_id": "r", "node_ref": "stage:current"}
+    call = {"role": "assistant", "tool_calls": [{"tool_id": "run_operation", "tool_call_id": "c",
+            "arguments": {"source": {**source, "node_ref": "stage:other"}, "intent": {}}}]}
+    result = {"role": "tool", "name": "run_operation", "tool_call_id": "c",
+              "content": json.dumps({"ok": False, "error": "invalid_tool_arguments"})}
+    assert not continues_two_period_fit([call, result], [], source)
