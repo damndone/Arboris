@@ -51,6 +51,7 @@ class _InspectedProposal(NamedTuple):
     fields: dict
     requested_2sls: bool
     steps_sha256: str | None
+    requested_step: str | None
 
 
 def continues_two_period_fit(messages, tools, source):
@@ -165,6 +166,11 @@ def _reuse_inspected_steps(output, proposal):
         registered = steps["items"]["properties"]["operation_id"]["enum"]
     except (KeyError, TypeError):
         return output
+    if proposal.requested_step is not None:
+        details = vocabulary.get("step_operations")
+        if (not isinstance(details, dict) or not isinstance(details.get(proposal.requested_step), dict)
+                or not isinstance(registered, list) or proposal.requested_step not in registered):
+            return output
     reference = {"published_in": f"run_operation.{operation}.changes.steps", "schema_sha256": proposal.steps_sha256}
     if len(_json(reference)) >= len(_json(steps)):
         return output
@@ -191,7 +197,7 @@ def inspected_proposal_fields(messages, tools, *, question=None):
             for call in msg.get("tool_calls") or ():
                 if (isinstance(call, dict) and call.get("tool_id") == "inspect_operation_contract"
                         and isinstance(call.get("arguments"), dict)):
-                    requested[call.get("tool_call_id")] = call["arguments"].get("operation_id")
+                    requested[call.get("tool_call_id")] = call["arguments"]
             break
         if (msg.get("role") == "tool" and msg.get("name") == "inspect_operation_contract"
                 and not msg.get(REQUEST_TOOL_OUT_OF_SCOPE)):
@@ -239,13 +245,18 @@ def inspected_proposal_fields(messages, tools, *, question=None):
         if "target" in address and "preconditions" in address:
             if "plan_step_id" in run_schema.get("properties", {}) and "plan_step_id" not in fields:
                 address["omit_from_full_proposal"] = ["plan_step_id"]
+            lookup = requested.get(message.get("tool_call_id"), {})
+            name = lookup.get("operation_id")
+            child = (name if isinstance(name, str) and name not in branches
+                     and operation["operation_id"] == "operation.multi_step" else None)
+            version = operation.get("operation_version")
             steps_sha256 = None
-            if (pending is None and requested.get(message.get("tool_call_id")) == operation["operation_id"]
-                    and not message.get(REQUEST_RESULT_REF) and operation.get("operation_version")
-                    and fields.get("operation_version", {}).get("const") == operation["operation_version"]):
+            if (pending is None and not message.get(REQUEST_RESULT_REF) and version
+                    and (name == operation["operation_id"] or child is not None)
+                    and fields.get("operation_version", {}).get("const") == lookup.get("operation_version", version) == version):
                 steps_sha256 = _steps_digest(fields.get("changes"))
             result[index] = {**message, REQUEST_RESULT_REF: _InspectedProposal(
-                message.get(REQUEST_RESULT_REF), address, names_2sls(question), steps_sha256)}
+                message.get(REQUEST_RESULT_REF), address, names_2sls(question), steps_sha256, child)}
     return result
 
 
