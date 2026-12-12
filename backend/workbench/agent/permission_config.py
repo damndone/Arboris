@@ -115,6 +115,17 @@ def read_project_permission_settings(root: Path) -> tuple[Rules, str]:
         return _permission_snapshot(directory_fd)
 
 
+def allowed_read_names(root: Path, turn_rules: Rules | None, names) -> set[str]:
+    """Restrict reads to the intersection of the original turn and current project permissions."""
+    from .permissions import Mode, Outcome, PermissionClass, Request, decide
+
+    current, _ = read_project_permission_settings(root)
+    policies = (current,) if turn_rules is None or turn_rules == current else (current, turn_rules)
+    return {name for name in names if all(
+        decide(Mode.ASK, Request(name, PermissionClass.READ), rules).outcome == Outcome.ALLOW
+        for rules in policies)}
+
+
 def _replace_permission_document(directory_fd: int, raw: bytes) -> None:
     temporary = f".{_RULES_FILENAME}.{uuid4().hex}.tmp"
     file_fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory_fd)

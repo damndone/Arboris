@@ -83,6 +83,39 @@ def test_registered_chain_checks_current_project_rules_before_joint_read(panel_s
     assert not denied.ok and SCHEMA in str(denied.error_details)
 
 
+def test_single_and_joint_reads_recheck_current_rights_before_loading_any_node(tmp_path, monkeypatch):
+    from tests.test_research_intents import data, design_fixture
+    from workbench.agent.permission_config import MISSING_PERMISSIONS_REVISION, save_project_permission_settings
+    from workbench.agent.permissions import PermissionClass, Rule, Rules
+
+    case = design_fixture(tmp_path, monkeypatch, data())
+    session, core = case.orchestrator._chain("chain-a")
+    args = dict(run_id=case.run_id, node_id="stage:source", active_head_run_id=case.run_id)
+    provider = case.orchestrator.context_provider
+    opened = []
+    original = provider._read_node_snapshot
+
+    def observe(**kwargs):
+        opened.append(kwargs["op_node_id"])
+        return original(**kwargs)
+
+    monkeypatch.setattr(provider, "_read_node_snapshot", observe)
+
+    def invoke(tool, params):
+        call = {"tool_call_id": "read", "tool_id": tool, "arguments": params}
+        return asyncio.run(core.tool_runtime.execute(call, session_id=session,
+            metadata={"request_tool_names": [SCHEMA, CONTRACT, "inspect_node_context"]}))
+
+    case.orchestrator.permission_rules = Rules(deny=(Rule(PermissionClass.READ, "inspect_node_context"),))
+    save_project_permission_settings(case.project_root, expected_revision=MISSING_PERMISSIONS_REVISION,
+                                     payload={"deny": [{"class": "read", "operation_id": SCHEMA}]})
+    for tool, params in ((SCHEMA, args), ("inspect_node_context", args),
+                         (CONTRACT, dict(request(args), include_data_schema=True))):
+        reply = invoke(tool, params)
+        assert not reply.ok and not opened, "Apply the live project rule and the original grant before reading a node"
+    assert invoke(CONTRACT, request(args)).ok and opened == ["stage:source"]
+
+
 def test_joint_read_respects_original_schema_budget(tmp_path, monkeypatch):
     from workbench.agent.context_tools_support import tool_specs
 

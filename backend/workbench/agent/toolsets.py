@@ -216,6 +216,7 @@ def build_chain_tool_registry(
     plan_analysis: ToolHandler,
     inspect_analysis_completion: ToolHandler,
     normalize_target: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+    read_guard: Callable | None = None,
 ) -> ToolRegistry:
     """Keep context reads first, followed by scoped planning and operation tools.
 
@@ -224,7 +225,7 @@ def build_chain_tool_registry(
     The schema factory supplies a fresh document owned by this registry.
     """
 
-    registry = ToolRegistry()
+    registry = ToolRegistry(read_guard=read_guard)
     for definition in context_tools:
         registry.register(definition)
 

@@ -72,17 +72,18 @@ async def _invoke(core, call, tool_context):
         from .request_details import DETAIL_TOOL
         scoped = tool_id in {DETAIL_TOOL, "run_operation", "inspect_operation_contract"}
         request_scope = {"request_tool_names": [t.get("tool_id") for t in core.tools]} if scoped else {}
-        discovery = (tool_context or {}).get("discovery_tools")
-        if discovery is not None:
-            from .progressive import STARTER, offered_call
+        original = (tool_context or {}).get("offered_tools")
+        if original is not None:
+            from .progressive import offered_call
 
+            discovery = tool_context["discovery"]
             current = {tool["tool_id"] for tool in core.tools}
-            offered = STARTER.intersection(discovery, current)
-            if not offered_call(call, offered):
+            offered = current.intersection(original)
+            if not offered_call(call, offered, discovery=discovery):
                 return ToolResult(tool_call_id=call_id, tool_id=tool_id, ok=False, error="tool_not_offered",
-                                  error_details=[{"message": "Nothing ran. Use the full forms on the next request."}])
+                                  error_details=[{"message": "Nothing ran. Use only tools and forms in the next request."}])
             request_scope = {"request_tool_names": sorted(offered)}
-            if tool_id == DETAIL_TOOL:
+            if discovery and tool_id == DETAIL_TOOL:
                 request_scope["discoverable_tool_names"] = sorted(current)
         return await core.tool_runtime.execute(call, session_id=core.session_id, metadata={
             **(tool_context or {}), **request_scope, 'command_id':core._active_command_id, 'provider_step':core._steps_used,

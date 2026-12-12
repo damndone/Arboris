@@ -249,8 +249,9 @@ class FinishMixin:
             else:
                 from ..tool_batches import partition, run_reads, run_single
                 batch_context = tool_context
-                if self.progressive and payload.get("discovery_tools", []) is not None:
-                    batch_context = {**(tool_context or {}), "discovery_tools": payload.get("discovery_tools", [])}
+                if self.progressive:
+                    batch_context = {**(tool_context or {}), "offered_tools": payload.get("offered_tools", []),
+                                     "discovery": payload.get("discovery", True)}
                 confirmation_ready = False
                 recovery_stopped = False
                 prepared = {}

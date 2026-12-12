@@ -11,7 +11,7 @@ from .request_details import DETAIL_TOOL
 from .workflow_contracts import workflow_step_operations
 
 
-PROFILE = "research-discovery/v1"
+PROFILE = "research-discovery/v2"
 _REQUIRED = frozenset({DETAIL_TOOL, "inspect_data_schema", "inspect_operation_contract", "run_operation"})
 _FOLLOW_UP = frozenset({"inspect_data_schema", "list_project_datasets", "show_dataset_rows", "calculate"})
 STARTER = _REQUIRED | _FOLLOW_UP | {
@@ -96,9 +96,9 @@ def discovery_request(request, step):
     return replace(request, messages=messages, tools=tools)
 
 
-def offered_call(call, offered):
+def offered_call(call, offered, *, discovery):
     name = call.get("tool_id")
-    if name not in offered:
+    if name not in offered or discovery and name not in STARTER:
         return False
     arguments = call.get("arguments")
-    return name != "run_operation" or isinstance(arguments, dict) and arguments.keys() == _INTENT_FIELDS
+    return not discovery or name != "run_operation" or isinstance(arguments, dict) and arguments.keys() == _INTENT_FIELDS

@@ -1323,8 +1323,9 @@ class ToolDefinition:
 class ToolRegistry:
     """Explicit allowlist; AgentCore never discovers arbitrary functions."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, read_guard=None) -> None:
         self._definitions: dict[str, ToolDefinition] = {}
+        self._read_guard = read_guard
 
     def register(self, definition: ToolDefinition) -> None:
         if definition.tool_id in self._definitions:
@@ -1520,8 +1521,13 @@ class ToolRegistry:
             )
         try:
             context = ToolContext(session_id=session_id, metadata=dict(metadata or {}))
-            if definition.side_effect == "none" and not inspect.iscoroutinefunction(definition.handler):
-                output = await asyncio.to_thread(definition.handler, arguments, context)
+            if definition.side_effect == "none":
+                def checked_read():
+                    if self._read_guard is not None:
+                        self._read_guard(tool_id, arguments, context)
+                    return definition.handler(arguments, context)
+
+                output = await asyncio.to_thread(checked_read)
             else:
                 output = definition.handler(arguments, context)
             if inspect.isawaitable(output):

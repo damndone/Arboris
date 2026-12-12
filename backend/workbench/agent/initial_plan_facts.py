@@ -352,12 +352,15 @@ def initial_plan_facts(
 
 
 def _profile_reads_allowed(orchestrator):
-    from . import permissions
+    from ..api_errors import WorkbenchAPIError
+    from .permission_config import allowed_read_names
     from .prefetch_design import PROFILE_READERS
 
-    rules = orchestrator.permission_rules or permissions.Rules()
-    return all(permissions.decide(permissions.Mode.ASK, permissions.Request(name, permissions.PermissionClass.READ),
-                                  rules).outcome == permissions.Outcome.ALLOW for name in PROFILE_READERS)
+    try:
+        return PROFILE_READERS == allowed_read_names(orchestrator.repository.root.parent,
+                                                     orchestrator.permission_rules, PROFILE_READERS)
+    except WorkbenchAPIError:
+        return False
 
 
 def _bound_facts(orchestrator, chain_id: str, session_id: str, *, config, first_prefetch=False,

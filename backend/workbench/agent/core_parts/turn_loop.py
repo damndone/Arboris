@@ -533,7 +533,8 @@ class TurnLoopMixin:
         if tool_calls:
             payload["tool_calls"] = list(tool_calls.values())
             if self.progressive:
-                payload["discovery_tools"] = [tool["tool_id"] for tool in request.tools] if discovery else None
+                payload["offered_tools"] = [tool["tool_id"] for tool in request.tools]
+                payload["discovery"] = discovery
         if reasoning is not None and reasoning.delta and finish_reason != "aborted":
             payload["reasoning_content"] = reasoning.delta
             payload["reasoning_source"] = dict(reasoning.reasoning_source or {})

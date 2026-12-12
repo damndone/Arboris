@@ -414,18 +414,26 @@ class OrchestrationTools:
         session_id, _agent = self._chain(chain_id)
         context_tools = ()
 
-        if self.context_provider is not None:
-            from .context_tools import NodeOperationContextProvider
-            from .initial_plan_facts import _profile_reads_allowed
+        def guard_read(name, arguments, context):
+            from .permission_config import allowed_read_names
+            from .prefetch_design import PROFILE_READERS
+            from .request_details import DETAIL_TOOL
 
-            options = {}
-            if isinstance(self.context_provider, NodeOperationContextProvider):
-                options["joint_read_allowed"] = lambda: _profile_reads_allowed(self)
+            required = (PROFILE_READERS if name == "inspect_operation_contract"
+                        and arguments.get("include_data_schema") is True else {name})
+            recall = name == DETAIL_TOOL and arguments.get("references")
+            references = set(context.metadata.get("request_tool_names", ())) if recall else set()
+            allowed = allowed_read_names(self.repository.root.parent, self.permission_rules, required | references)
+            if missing := required - allowed:
+                raise ToolVisibleError("Project permission required before reading " + ", ".join(sorted(missing)) + ".")
+            if recall:
+                context.metadata["request_tool_names"] = sorted(references & allowed)
+
+        if self.context_provider is not None:
             context_tools = self.context_provider.tool_definitions(
                 chain_id=chain_id,
                 session_id=session_id,
                 operation_registry=self.operation_registry,
-                **options,
             )
 
         if self.repository.get_metadata(session_id)["role"] == "main":
@@ -919,6 +927,7 @@ class OrchestrationTools:
         if plan is not None and plan.approved_version is not None and plan.status in {"approved", "completed"}:
             context_tools = (*context_tools, delegation_tool(self, session_id, _agent, run_operation))
         return build_chain_tool_registry(
+            read_guard=guard_read,
             context_tools=(proposal_tool(tool, run_operation, lambda: self._resolve_chain_head(chain_id, None))
                            for tool in context_tools),
             proposal_tool_schema=lambda: self.operation_registry.proposal_tool_schema(),

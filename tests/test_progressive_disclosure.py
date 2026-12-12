@@ -151,7 +151,8 @@ def test_scope_rechecks_joint_read_permission_after_the_request(tmp_path, monkey
     assert not receipt["ok"] and SCHEMA in str(receipt) and "deposits" not in str(receipt)
 
 
-def test_discovery_survives_restart_and_cannot_expand_during_recovery(tmp_path, monkeypatch):
+@pytest.mark.parametrize("expanded", [False, True])
+def test_discovery_survives_restart_and_cannot_expand_during_recovery(tmp_path, monkeypatch, expanded):
     root, _, _ = selected(tmp_path / "read")
     _, registry, _ = setup(root, monkeypatch)
     monkeypatch.setenv(SWITCH, "1")
@@ -159,8 +160,13 @@ def test_discovery_survives_restart_and_cannot_expand_during_recovery(tmp_path, 
     def open_core(adapter, create=False):
         core, store, repo = restart(tmp_path, adapter, runtime=Runtime(tmp_path), create=create)
         core.tools = registry.descriptors()
+        if expanded:
+            core.tools = [t for t in core.tools if t["tool_id"] != "save_report_version"]
         if create:
             attach_protocol(repo, "session-a")
+            if expanded:
+                repo.append("session-a", "message", {"role": "user", "content": "Earlier question"})
+                repo.append("session-a", "message", {"role": "assistant", "content": "Earlier answer"})
         return core, store
 
     async def crash(*args, **kwargs):
