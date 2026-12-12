@@ -11,8 +11,7 @@ import pandas as pd
 
 from .errors import TimeSeriesPackError
 from workbench.contracts.model.time_series_pack import TIME_ORDER_POLICIES
-
-
+from workbench.data_v2 import all_finite, complete_case_mask
 
 
 @dataclass(frozen=True)
@@ -56,7 +55,7 @@ def prepare_time_series(
     missing = [column for column in [time_column, *values] if column not in frame.columns]
     if missing:
         raise TimeSeriesPackError("TIME_SERIES_MISSING_COLUMN", "unknown columns: " + ", ".join(missing))
-    selected = frame.loc[:, [time_column, *values]].copy()
+    selected = frame.loc[:, [time_column, *values]]
     for column in values:
         dtype = selected[column].dtype
         if (
@@ -67,9 +66,8 @@ def prepare_time_series(
             raise TimeSeriesPackError(
                 "TIME_SERIES_NON_NUMERIC_VALUE", f"value column {column!r} is not real numeric"
             )
-    mask = selected.notna().all(axis=1)
-    retained_positions = tuple(np.flatnonzero(mask.to_numpy()).tolist())
-    complete = selected.loc[mask].copy()
+    mask = complete_case_mask(selected)
+    complete = selected.iloc[mask]
     if complete.empty:
         raise TimeSeriesPackError("TIME_SERIES_NO_COMPLETE_CASES", "no complete observations remain")
     try:
@@ -78,7 +76,7 @@ def prepare_time_series(
         raise TimeSeriesPackError(
             "TIME_SERIES_NON_NUMERIC_VALUE", "values cannot be represented as real numbers"
         ) from exc
-    if not np.isfinite(numeric_values).all():
+    if not all_finite(numeric_values):
         raise TimeSeriesPackError(
             "TIME_SERIES_NON_FINITE_VALUE", "values contain NaN or infinity after filtering"
         )
@@ -89,7 +87,7 @@ def prepare_time_series(
         )
     if pd.api.types.is_numeric_dtype(time_values.dtype):
         try:
-            if not np.isfinite(time_values.to_numpy(dtype=float)).all():
+            if not all_finite(time_values.to_numpy(dtype=float)):
                 raise TimeSeriesPackError(
                     "TIME_SERIES_NON_FINITE_TIME", "time contains NaN or infinity"
                 )
@@ -98,33 +96,30 @@ def prepare_time_series(
                 "TIME_SERIES_INVALID_TIME", "time cannot be represented as numeric values"
             ) from exc
     if time_order == "sort_by_time":
-        complete = complete.sort_values(time_column, kind="mergesort").reset_index(drop=True)
-    elif not time_values.is_monotonic_increasing or time_values.duplicated().any():
-        raise TimeSeriesPackError(
-            "TIME_SERIES_ORDER_INVALID", "declared_monotonic requires increasing unique time values"
-        )
-    sorted_time = complete[time_column]
-    if not sorted_time.is_monotonic_increasing or sorted_time.duplicated().any():
-        raise TimeSeriesPackError(
-            "TIME_SERIES_ORDER_INVALID", "time values must be increasing and unique"
-        )
+        complete = complete.sort_values(time_column, kind="mergesort", ignore_index=True)
+        time_values = complete[time_column]
+    if not time_values.is_monotonic_increasing or time_values.duplicated().any():
+        message = ("declared_monotonic requires increasing unique time values"
+                   if time_order == "declared_monotonic" else "time values must be increasing and unique")
+        raise TimeSeriesPackError("TIME_SERIES_ORDER_INVALID", message)
     if len(complete) < 3:
         raise TimeSeriesPackError(
             "TIME_SERIES_TOO_FEW_OBSERVATIONS", "at least three observations are required"
         )
-    normalized = pd.DataFrame(
-        {time_column: complete[time_column].tolist()}
-        | {column: numeric_values[:, index] for index, column in enumerate(values)}
-    )
     if time_order == "sort_by_time":
-        normalized = complete.reset_index(drop=True)
+        normalized = complete
+    else:
+        axis = time_values.to_numpy(copy=False) if time_values.dtype in (np.int64, np.float64) else time_values.tolist()
+        normalized = pd.DataFrame(
+            {time_column: axis} | {column: numeric_values[:, index] for index, column in enumerate(values)}
+        )
     return PreparedTimeSeries(
         frame=normalized,
         time_column=time_column,
         value_columns=tuple(values),
         n_input_rows=len(frame),
         n_observations=len(normalized),
-        retained_positions=retained_positions,
+        retained_positions=tuple(map(int, np.flatnonzero(mask))),
         time_order=time_order,
     )
 

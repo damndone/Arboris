@@ -8,10 +8,10 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from workbench.contracts.model.multivariate import make_result_envelope
+from workbench.contracts.model.multivariate import MCA_MISSING_POLICIES, make_result_envelope
+from workbench.data_v2 import borrow_design_columns, complete_case_mask
 
-from .common import MultivariatePackError, json_native
-from workbench.contracts.model.multivariate import MCA_MISSING_POLICIES
+from .common import MultivariatePackError, category_codes, json_native
 
 
 MAX_CA_CATEGORIES = 100
@@ -259,46 +259,42 @@ def fit_mca(
             "MULTIVARIATE_UNSUPPORTED_MISSING_POLICY",
             "only complete_case_v1 is currently declared for MCA",
         )
-    selected = frame.loc[:, selected_columns].copy()
-    mask = selected.notna().all(axis=1)
-    retained_positions = tuple(np.flatnonzero(mask.to_numpy()).tolist())
-    complete = selected.loc[mask].reset_index(drop=True)
-    if complete.empty:
+    selected = borrow_design_columns(frame, selected_columns)
+    mask = complete_case_mask(selected)
+    nobs = int(np.count_nonzero(mask))
+    if not nobs:
         raise MultivariatePackError(
             "MULTIVARIATE_NO_COMPLETE_CASES", "no complete-case MCA observations remain"
         )
-    if len(complete) > MAX_MCA_ROWS:
+    if nobs > MAX_MCA_ROWS:
         raise MultivariatePackError(
             "MULTIVARIATE_OUTPUT_TOO_LARGE", f"MCA output is bounded at {MAX_MCA_ROWS} rows"
         )
 
+    retained_positions = np.flatnonzero(mask)
     indicator_labels: list[str] = []
     encoded_columns: list[np.ndarray] = []
     category_counts: dict[str, int] = {}
     for column in selected_columns:
-        values = list(complete[column])
-        categories = sorted({_category_token(value) for value in values})
+        codes, categories = category_codes(selected[column].iloc[retained_positions], _category_token)
         category_counts[column] = len(categories)
-        for type_name, representation in categories:
+        if len(indicator_labels) + len(categories) > MAX_CA_CATEGORIES:
+            continue
+        encoded_columns.append(codes + len(indicator_labels))
+        for _, representation in categories:
             display = representation
             if representation.startswith("'") and representation.endswith("'"):
                 display = representation[1:-1]
-            label = f"{column}={display}"
-            indicator_labels.append(label)
-            encoded_columns.append(
-                np.asarray(
-                    [
-                        1.0 if _category_token(value) == (type_name, representation) else 0.0
-                        for value in values
-                    ]
-                )
-            )
-    if len(indicator_labels) > MAX_CA_CATEGORIES:
+            indicator_labels.append(f"{column}={display}")
+    if sum(category_counts.values()) > MAX_CA_CATEGORIES:
         raise MultivariatePackError(
             "MULTIVARIATE_CATEGORY_OVERFLOW",
             f"MCA indicator categories cannot exceed {MAX_CA_CATEGORIES}",
         )
-    indicator = np.column_stack(encoded_columns)
+    indicator = np.zeros((nobs, len(indicator_labels)), dtype=float)
+    rows = np.arange(nobs)
+    for codes in encoded_columns:
+        indicator[rows, codes] = 1.0
     result = _ca_payload(
         indicator,
         row_labels=[str(position) for position in retained_positions],
@@ -311,16 +307,16 @@ def fit_mca(
         {
             "indicator_columns": indicator_labels,
             "category_counts": category_counts,
-            "n_observations": len(complete),
+            "n_observations": nobs,
             "missing_policy": missing_policy,
-            "retained_positions": list(retained_positions),
+            "retained_positions": retained_positions.tolist(),
         }
     )
     return make_result_envelope(
         operation_id="multivariate.mca",
         status="completed",
         reason_code="ANALYSIS_COMPLETED",
-        n_observations=len(complete),
+        n_observations=nobs,
         columns=selected_columns,
         result=json_native(result),
     )

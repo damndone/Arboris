@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 
 from workbench.contracts.model.multivariate import MULTIVARIATE_MISSING_POLICIES
+from workbench.data_v2 import all_finite, complete_case_mask, factorized_labels
 
 
 class MultivariatePackError(ValueError):
@@ -51,6 +52,20 @@ def _validate_columns(frame: pd.DataFrame, columns: list[str]) -> None:
         )
 
 
+def category_codes(series: pd.Series, normalize):
+    """Encode validated nonmissing categories in type and label order."""
+    encoded = factorized_labels(series)
+    codes, raw = encoded if encoded is not None else (None, series)
+    slots = {}
+    labels = np.fromiter((slots.setdefault(normalize(value), len(slots)) for value in raw), dtype=np.intp)
+    levels = tuple(sorted(slots, key=lambda value: (type(value).__name__, value)))
+    order = np.empty(len(levels), dtype=np.intp)
+    for index, level in enumerate(levels):
+        order[slots[level]] = index
+    mapped = order[labels]
+    return mapped if codes is None else mapped[codes], levels
+
+
 def prepare_numeric_frame(
     frame: pd.DataFrame,
     columns: list[str] | tuple[str, ...],
@@ -86,7 +101,7 @@ def prepare_numeric_frame(
         ) from exc
     _validate_columns(frame, normalized_columns)
 
-    selected = frame.loc[:, normalized_columns].copy()
+    selected = frame.loc[:, normalized_columns]
     for column in normalized_columns:
         dtype = selected[column].dtype
         if not pd.api.types.is_numeric_dtype(dtype) or pd.api.types.is_bool_dtype(dtype):
@@ -100,20 +115,19 @@ def prepare_numeric_frame(
                 f"column {column!r} is complex-valued",
             )
 
-    complete_mask = selected.notna().all(axis=1)
-    retained_positions = tuple(np.flatnonzero(complete_mask.to_numpy()).tolist())
-    complete = selected.loc[complete_mask]
+    complete_mask = complete_case_mask(selected)
+    complete = selected.iloc[complete_mask]
     if complete.empty:
         raise MultivariatePackError(
             "MULTIVARIATE_NO_COMPLETE_CASES", "no complete-case observations remain"
         )
     try:
-        numeric_values = complete.to_numpy(dtype=float, na_value=np.nan)
+        numeric_values = complete.to_numpy(dtype=float, na_value=np.nan, copy=True)
     except (TypeError, ValueError) as exc:
         raise MultivariatePackError(
             "MULTIVARIATE_NON_NUMERIC_COLUMN", "selected columns cannot be represented as real numbers"
         ) from exc
-    if not np.isfinite(numeric_values).all():
+    if not all_finite(numeric_values):
         raise MultivariatePackError(
             "MULTIVARIATE_NON_FINITE_VALUE",
             "complete-case data contains NaN or infinite values",
@@ -133,7 +147,7 @@ def prepare_numeric_frame(
         columns=tuple(normalized_columns),
         n_input_rows=len(frame),
         n_observations=len(normalized_frame),
-        retained_positions=retained_positions,
+        retained_positions=tuple(map(int, np.flatnonzero(complete_mask))),
         missing_policy=missing_policy,
     )
 
