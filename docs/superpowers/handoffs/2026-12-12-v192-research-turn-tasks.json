@@ -141,24 +141,46 @@
  ],
  "progress": {
   "Z1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "d2d954c4"
+   ]
   },
   "Z2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "fb41d8d1"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_v192_agent_idle_steps.py",
+     "reason": "Cover the retained partial state and durable tool closure, leaving ordinary recovery intact."
+    }
+   ]
   },
   "Z3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "4c30cbd4"
+   ]
   },
   "Z4": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "4478cb6e"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_preparation.py",
+     "reason": "Add coverage of historical joint constraints and both authorizations on recall."
+    }
+   ]
   },
   "Z5": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "932e0413"
+   ]
   }
  },
  "baseline": "2ca9b21e718b8b3ed989437d2c742efecaa6baae"
