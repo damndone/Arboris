@@ -166,6 +166,8 @@ class _Tape:
         self.context: dict[str, Any] = {}
         self._records = None
         self._unused = 0
+        self.queue = None
+        self.consumed = 0
         self.mismatches = 0
         self.minted_ids = _MintedIdMap()
         self.proposal_replay = None
@@ -184,6 +186,10 @@ class _Tape:
             if not source.is_file():
                 raise FileNotFoundError(source)
             self._records = rows(source, answered_only=answered_only)
+
+    def map_replay(self, transform):
+        """Apply an offline harness's mapping to one reply at a time, including the unused tail."""
+        self._records = map(transform, self._records)
 
     def finish_replay(self) -> int:
         """Validate the tail, close its stream and return the final count of unused replies."""
@@ -229,6 +235,9 @@ class _Tape:
             record = next(self._records, None) if self._records is not None else None
             if record is None:
                 raise RuntimeError(f"replay: no recorded response left for request {digest[:12]}")
+            if self.queue is not None and (not self.queue or self.queue.popleft()["request_sha256"] != record["request_sha256"]):
+                raise ValueError("recorded request differs from its verified replay position")
+            self.consumed += 1
             if record["request_sha256"] != digest:
                 self.mismatches += 1
             return record

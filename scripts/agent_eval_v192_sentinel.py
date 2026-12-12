@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from collections import Counter
+from collections import Counter, deque
 from contextlib import contextmanager
 import gzip
 import hashlib
@@ -34,16 +34,15 @@ def open_tape(path: Path):
     return gzip.open(path, "rb") if path.suffix == ".gz" else path.open("rb")
 
 
-def tape_digest(path: Path, *, expected_replies=None) -> str:
+def tape_digest(path: Path, *, request_pins=None) -> str:
     checksum = hashlib.sha256()
-    answered = 0
     with open_tape(path) as stream:
         for line in stream:
             checksum.update(line)
-            if expected_replies is not None and not line.isspace() and json.loads(line).get("status") == 200:
-                answered += 1
-    if expected_replies is not None and answered != expected_replies:
-        raise ValueError(f"answered exchange count changed for {path.parent.name}")
+            if request_pins is not None and not line.isspace():
+                row = json.loads(line)
+                if row.get("status") == 200:
+                    request_pins.append({"request_sha256": row["request_sha256"]})
     return checksum.hexdigest()
 
 
@@ -222,11 +221,15 @@ def replay_position(source: Path, position_id: str, *, request_log: Path | None 
     path = recording_path(directory)
     if request_log is not None and request_log.resolve().is_relative_to(source.resolve()):
         raise ValueError("a replay cannot write to the source rounds")
+    requests = deque()
     with (directory / "record.json").open("rb") as record:
         if (hashlib.file_digest(record, "sha256").hexdigest() != pin["record_sha256"]
-                or tape_digest(path, expected_replies=pin["requests"]) != pin["tape_sha256"]):
+                or tape_digest(path, request_pins=requests) != pin["tape_sha256"]):
             raise ValueError(f"raw evidence changed for {position_id}")
+    if len(requests) != pin["requests"]:
+        raise ValueError(f"answered exchange count changed for {position_id}")
     with provider_tape(directory / "provider_tape.jsonl", mode="replay", answered_only=True, request_log=request_log) as tape:
+        tape.queue = requests
         yield tape
 
 

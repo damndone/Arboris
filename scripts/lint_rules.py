@@ -390,6 +390,18 @@ def replay_input_retention(root: Path) -> Iterator[Violation]:
 
 
 def provider_reports_stream(root: Path) -> Iterator[Violation]:
+    worker = root / "scripts/perf_agent_turn_replay.py"
+    if worker.is_file():
+        for node in ast.walk(ast.parse(worker.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Attribute) and _dotted_name(node) == "tape.queue":
+                yield Violation("provider-report-stream", _relative(worker, root), node.lineno,
+                                "use tape.finish_replay() for the final count outside hash-pinned positions")
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and (
+                    _dotted_name(node.func) == "gzip.decompress" or
+                    node.func.attr == "write_bytes" and any(isinstance(arg, ast.Attribute) and arg.attr == "read_bytes"
+                                                           for arg in ast.walk(node))):
+                yield Violation("provider-report-stream", _relative(worker, root), node.lineno,
+                                "reference the registered dataset directly and map replies with _seed_replay")
     for name in ("prefix_stability.py", "recorder.py", "tape_rows.py"):
         path = root / "scripts/agent_eval" / name
         if not path.is_file():

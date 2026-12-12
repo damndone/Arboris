@@ -6,6 +6,27 @@ import pytest
 from agent_eval import prefix_stability
 
 
+def test_timing_replay_uses_original_files_and_checks_even_unused_seed_ids(tmp_path):
+    from perf_agent_turn_replay import _seed_replay
+
+    source = tmp_path / "provider_tape.jsonl.gz"
+    raw = 'data: {"choices":[{"delta":{"content":"seed"}}]}\n'
+    row = {"status": 200, "request_sha256": "reply", "response_raw": raw}
+    with gzip.open(source, "wt") as out:
+        for item in ({"status": 429}, row, row):
+            print(json.dumps(item), file=out)
+    with _seed_replay(source, "seed", "next") as tape:
+        assert tape.take("reply") == dict(row, response_raw=raw.replace("seed", "next"))
+        assert tape.finish_replay() == 1
+    assert list(tmp_path.iterdir()) == [source]
+    chunks = raw.replace("seed", "se") + raw.replace("seed", "ed")
+    with gzip.open(source, "wt") as out:
+        print(json.dumps(dict(row, response_raw=chunks)), file=out)
+    with pytest.raises(ValueError, match="stream chunks"):
+        with _seed_replay(source, "seed", "next"):
+            pass
+
+
 @pytest.mark.parametrize("compressed", [False, True])
 def test_replay_reads_one_reply_at_a_time_and_counts_unused_successes(tmp_path, compressed):
     from agent_eval.recorder import provider_tape

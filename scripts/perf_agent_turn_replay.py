@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import argparse
 import cProfile
-import gzip
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -82,23 +82,23 @@ def _delta_text(raw: str) -> str:
     return "".join(parts)
 
 
-def _answered_tape(source: Path, destination: Path, renames: dict[str, str]) -> int:
-    """Answered exchanges only, with recorded run ids mapped to this replay's run ids."""
-    records = [json.loads(line) for line in gzip.decompress(source.read_bytes()).split(b"\n") if line.strip()]
-    answered = []
-    for record in records:
-        if record["status"] != 200:
-            continue
-        raw = record["response_raw"]
-        for old, new in renames.items():
-            if len(old) != len(new):
-                raise ValueError("run id rename must keep the length")
-            raw = raw.replace(old, new)
-            if old in _delta_text(raw):
-                raise ValueError("a recorded run id is split across stream chunks; replay would diverge")
-        answered.append(json.dumps({**record, "response_raw": raw}, ensure_ascii=False))
-    destination.write_text("\n".join(answered) + "\n", encoding="utf-8")
-    return len(answered)
+@contextmanager
+def _seed_replay(source: Path, old: str, new: str):
+    """Map the recorded seed id without writing a second uncompressed recording."""
+    from agent_eval.recorder import provider_tape
+
+    if len(old) != len(new):
+        raise ValueError("run id rename must keep the length")
+
+    def mapped(record):
+        raw = record["response_raw"].replace(old, new)
+        if old in _delta_text(raw):
+            raise ValueError("a recorded run id is split across stream chunks; replay would diverge")
+        return {**record, "response_raw": raw}
+
+    with provider_tape(source, mode="replay", answered_only=True) as tape:
+        tape.map_replay(mapped)
+        yield tape
 
 
 def _check_product_origin(backend: Path) -> None:
@@ -160,12 +160,8 @@ def run(args) -> dict:
     _check_product_origin(backend)
 
     [source_dataset] = args.task_dir.glob("*.csv")
-    dataset = args.work / source_dataset.name
-    dataset.write_bytes(source_dataset.read_bytes())
     project = create_project(args.work, "project")
-    run_id = _seed(project.root, dataset, record["seed_model"])
-    answered = _answered_tape(args.task_dir / "provider_tape.jsonl.gz", args.work / "provider_tape.jsonl",
-                              {record["seed_run_id"]: run_id})
+    run_id = _seed(project.root, source_dataset, record["seed_model"])
     seeded = perf_counter()
 
     exchanges: list[dict] = []
@@ -174,7 +170,8 @@ def run(args) -> dict:
     async def timed_handle(transport, request):
         t0 = perf_counter()
         response = await original_handle(transport, request)
-        exchanges.append({"sent": t0, "answered": perf_counter(), "body": request.content})
+        digest = hashlib.sha256(normalized(request.content.decode("utf-8")).encode()).hexdigest()
+        exchanges.append({"sent": t0, "answered": perf_counter(), "digest": digest})
         return response
 
     recorder._RecordingTransport.handle_async_request = timed_handle
@@ -206,10 +203,11 @@ def run(args) -> dict:
     client = TestClient(app, base_url="http://127.0.0.1", raise_server_exceptions=False)
     policy = runner.Policy(max_nudges=8, max_wall_s=1800, language=record["language"], mode="ask",
                            transport="headless")
-    with recorder.provider_tape(args.work / "provider_tape.jsonl", mode="replay") as tape:
+    with _seed_replay(args.task_dir / "provider_tape.jsonl.gz", record["seed_run_id"], run_id) as tape:
         conversation = runner.run_conversation(client, project.root, run_id, record["prompt"], policy,
                                                focus_node="stage:cleaned")
-        mismatches, left = tape.mismatches, len(tape.queue)
+        mismatches, left = tape.mismatches, tape.finish_replay()
+        answered = tape.consumed + left
     finished = perf_counter()
     runner._turn = original_turn
     recorder._RecordingTransport.handle_async_request = original_handle
@@ -220,8 +218,7 @@ def run(args) -> dict:
     semantic = [{"entry_type": e["entry_type"], "payload": e.get("payload")} for e in entries]
     normalized_journal = normalized(json.dumps(semantic, ensure_ascii=False, sort_keys=True))
     steps = [value for turn in turns for value in turn["step_nonmodel_s"]]
-    request_digests = [hashlib.sha256(normalized(item.pop("body").decode("utf-8")).encode()).hexdigest()
-                       for item in exchanges]
+    request_digests = [item["digest"] for item in exchanges]
     summary = {
         "schema_version": 1, "scope": "offline_full_turn_replay", "task": record["task_id"], "backend": str(backend),
         "source_task_dir": str(args.task_dir), "answered_exchanges": answered, "replay_mismatches": mismatches,

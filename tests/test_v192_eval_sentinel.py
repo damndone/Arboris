@@ -77,12 +77,27 @@ def test_logical_tape_digest_survives_gzip_and_catches_changed_evidence(tmp_path
     compressed = tmp_path / "compacted.jsonl.gz"
     compressed.write_bytes(gzip.compress(raw))
     assert audit.tape_digest(plain) == audit.tape_digest(compressed) == hashlib.sha256(raw).hexdigest()
-    with pytest.raises(ValueError, match="answered exchange count changed"):
-        audit.tape_digest(compressed, expected_replies=1)
+    requests = []
+    audit.tape_digest(compressed, request_pins=requests)
+    assert requests == []
     pins = {"qr_record_set_sha256": "a", "positions": [{"id": "case", "requests": 2}]}
     audit.verify_pins(pins, pins)
     with pytest.raises(ValueError, match="changed"):
         audit.verify_pins({**pins, "positions": [{"id": "case", "requests": 1}]}, pins)
+
+
+def test_sentinel_rejects_changed_answer_count_before_serving_a_reply(tmp_path, monkeypatch):
+    record = tmp_path / "record.json"
+    record.write_bytes(b"{}")
+    source = tmp_path / "provider_tape.jsonl"
+    source.write_bytes(b'{"status":429}\n{"status":200,"request_sha256":"head"}\n')
+    manifest = tmp_path / "manifest.json"
+    manifest.write_bytes(encoded({"positions": [{"id": "case", "directory": ".", "requests": 2,
+        "record_sha256": hashlib.sha256(record.read_bytes()).hexdigest(), "tape_sha256": audit.tape_digest(source)}]}))
+    monkeypatch.setattr(audit, "MANIFEST", manifest)
+    with pytest.raises(ValueError, match="answered exchange count changed"):
+        with audit.replay_position(tmp_path, "case"):
+            pytest.fail("Do not expose a reply until the pinned count agrees")
 
 
 def test_checked_in_sentinel_baseline_is_self_consistent():
@@ -127,12 +142,15 @@ def test_product_replay_serves_every_pinned_reply_offline(offline_source):
     manifest = json.loads(audit.MANIFEST.read_bytes())
     for pin in manifest["positions"]:
         with audit.replay_position(offline_source, pin["id"]) as tape:
+            assert len(tape.queue) == pin["requests"]
             path = audit.recording_path(offline_source / pin["directory"])
             with audit.open_tape(path) as source:
                 for count, line in enumerate(source, 1):
                     expected = json.loads(line)
+                    assert tape.queue[0] == {"request_sha256": expected["request_sha256"]}
                     reply = tape.take(expected["request_sha256"])
                     assert reply == expected and reply["response_raw"] and reply["status"] == 200
+                    assert len(tape.queue) == pin["requests"] - count
                 assert count == pin["requests"]
             assert tape.mismatches == 0
             with pytest.raises(RuntimeError, match="no recorded response"):

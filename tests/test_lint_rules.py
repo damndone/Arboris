@@ -547,3 +547,6 @@ def test_provider_reports_must_stream_tapes(tmp_path):
     (report.parent / "recorder.py").write_text("gzip.decompress(compacted.read_bytes())")
     issue, = lint_rules.provider_reports_stream(tmp_path)
     assert "iterate" in issue.message
+    worker = tmp_path / "scripts/perf_agent_turn_replay.py"
+    worker.write_text("dataset.write_bytes(source.read_bytes())\nleft = len(tape.queue)\n")
+    assert len(list(lint_rules.provider_reports_stream(tmp_path))) == 3
