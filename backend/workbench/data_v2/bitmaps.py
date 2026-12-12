@@ -66,6 +66,8 @@ def library():
     lib.arboris_data_weighted_frequencies.restype = ctypes.c_int32
     lib.arboris_data_complete_count.argtypes = [ptr, size, size]
     lib.arboris_data_complete_count.restype = ctypes.c_int64
+    lib.arboris_data_mark_missing.argtypes = [ptr, size, ctypes.c_ssize_t, ptr, size, ctypes.c_uint8]
+    lib.arboris_data_mark_missing.restype = ctypes.c_int64
     lib.arboris_data_complete_rows.argtypes = [ptr, size, size, ptr]
     lib.arboris_data_complete_rows.restype = ctypes.c_int64
     lib.arboris_data_score_ranks.argtypes = [ptr, ptr, size, ptr, size, ptr]

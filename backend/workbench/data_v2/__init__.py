@@ -610,6 +610,34 @@ def _nullable_columns(columns):
             if not (isinstance(column.dtype, np.dtype) and column.dtype.kind in "iub")]
 
 
+def missing_profile(frame: pd.DataFrame, columns: Sequence[str], *, patterns=False):
+    """Nonzero column counts and either a missing-row mask or packed, most-significant-bit-first patterns."""
+    width = (len(columns) + 7) // 8 if patterns else 1
+    marks = np.zeros((len(frame), width), dtype=np.uint8)
+    counts = {}
+    for i, name in enumerate(columns):
+        column = frame[name]
+        if isinstance(column.dtype, np.dtype) and column.dtype.kind in "iub":
+            continue
+        target = marks[:, i // 8 if patterns else 0]
+        flag = 128 >> (i % 8) if patterns else 1
+        values = _borrowed_column(column, "f", allow_strided=True)
+        if values is not None and (lib := bitmaps.library()) is not None:
+            count = lib.arboris_data_mark_missing(
+                values.ctypes.data, len(frame), values.strides[0] if len(frame) > 1 else 0,
+                target.ctypes.data, width, flag,
+            )
+            if not 0 <= count <= len(frame):
+                raise RuntimeError("invalid missing profile buffers")
+        else:
+            missing = column.isna().to_numpy(dtype=bool)
+            count = int(np.count_nonzero(missing))
+            np.bitwise_or(target, flag, out=target, where=missing)
+        if count:
+            counts[name] = count
+    return counts, marks if patterns else marks[:, 0].view(np.bool_)
+
+
 def _joint_observations(nullable, *, select: bool):
     arrays = [_borrowed_column(column, "f", allow_strided=True) for column in nullable]
     if any(a is None for a in arrays) or (lib := bitmaps.library()) is None:

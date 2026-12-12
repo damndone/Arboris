@@ -22,6 +22,7 @@ from workbench.contracts.treatment_effects import (
     TREATMENT_EFFECTS_ESTIMANDS,
     TREATMENT_EFFECTS_METHODS,
 )
+from workbench.data_v2 import all_zero_one, missing_profile
 from workbench.engine.packs.p7_common import make_p7_scope
 
 
@@ -112,14 +113,17 @@ def estimate_treatment_effect(
     infinite = [c for c in columns if np.isinf(values[c]).any()]
     if infinite:
         _fail("TREATMENT_EFFECTS_NON_FINITE", f"these columns hold infinite values: {', '.join(infinite)}")
-    missing = {column: int(count) for column, count in values.isna().sum().items() if count}
-    values = values.dropna()
+    missing, excluded = missing_profile(values, columns)
+    if missing:
+        values = values.iloc[~excluded]
     t = values[treatment_column].to_numpy()
-    if set(np.unique(t)) != {0.0, 1.0}:
-        _fail("TREATMENT_EFFECTS_TREATMENT", f"{treatment_column} must hold both 0 and 1; it holds {sorted(set(t.tolist()))[:6]}")
+    treated = int(np.count_nonzero(t))
+    controls = len(t) - treated
+    if not treated or not controls or not all_zero_one(t):
+        shown = np.sort(pd.unique(t))[:6].tolist()
+        _fail("TREATMENT_EFFECTS_TREATMENT", f"{treatment_column} must hold both 0 and 1; it holds {shown}")
     y = values[outcome_column].to_numpy()
     x = np.column_stack((np.ones(len(values)), values.loc[:, list(covariate_columns)].to_numpy()))
-    treated, controls = int(t.sum()), int((1 - t).sum())
     if min(treated, controls) <= x.shape[1]:
         _fail("TREATMENT_EFFECTS_TOO_FEW_ROWS", f"{treated} treated and {controls} control rows cannot fit {x.shape[1]} parameters in each group")
     for label, arm in (("treated", x[t == 1]), ("control", x[t == 0])):

@@ -1010,6 +1010,39 @@ pub unsafe extern "C" fn arboris_data_complete_strided(
     })
 }
 
+/// Accumulate a column into a row-wise union or into one bit of a joint pattern.
+/// # Safety
+/// Each source step addresses a live aligned double. Output steps address
+/// writable bytes disjoint from the source. Strides are in bytes.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_mark_missing(
+    values: *const f64,
+    rows: usize,
+    stride: isize,
+    output: *mut u8,
+    width: usize,
+    flag: u8,
+) -> i64 {
+    if values.is_null()
+        || !values.is_aligned()
+        || output.is_null()
+        || width == 0
+        || !flag.is_power_of_two()
+        || !valid_numeric_stride(rows, stride)
+        || width > isize::MAX as usize / rows.saturating_sub(1).max(1)
+    {
+        return -1;
+    }
+    let mut missing = 0;
+    for row in 0..rows {
+        if (*values.byte_offset(row as isize * stride)).is_nan() {
+            *output.add(row * width) |= flag;
+            missing += 1;
+        }
+    }
+    missing
+}
+
 unsafe fn observation_mask(rows: usize, output: *mut u8, observed: impl Fn(usize) -> bool) -> i64 {
     if output.is_null() {
         return (0..rows).filter(|&row| observed(row)).count() as i64;
