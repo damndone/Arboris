@@ -85,6 +85,32 @@
    ]
   }
  ],
- "progress": {},
+ "progress": {
+  "E1": {
+   "status": "done",
+   "commits": [
+    "5d032483",
+    "2c875b48"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_egress.py",
+     "reason": "Add public projection regression cases for repeated column orders, truncated groups and complete binding identity without changing prior expectations."
+    }
+   ]
+  },
+  "E2": {
+   "status": "done",
+   "commits": [
+    "e7fed6eb"
+   ]
+  },
+  "E3": {
+   "status": "done",
+   "commits": [
+    "b0512adb"
+   ]
+  }
+ },
  "baseline": "5d08a271596091b0efb01ab81e95ab36677aeb96"
 }
