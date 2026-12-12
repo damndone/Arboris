@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -110,27 +109,9 @@ def launch(selection, out, *, live, reason, estimate_gb, request_cap=None):
 
 def live_receipts(out):
     """Count stopped attempts and unsaved plans separately from the frozen answer grade."""
-    from .replay_round import _tool_results
+    from .tool_reliability import summarize
 
-    receipts = Counter()
-    for path in out.glob("tasks/*/record.json"):
-        record = json.loads(path.read_bytes())
-        receipts["records"] += 1
-        seen = set()
-        for result in _tool_results(record):
-            name = result["tool"]
-            if name not in {"run_operation", "update_plan"}:
-                continue
-            output = result.get("output")
-            saved = output.get("saved") if name == "update_plan" and isinstance(output, dict) else None
-            receipts[name] += 1
-            if saved is False:
-                receipts["plans_not_saved"] += 1
-            if name not in seen:
-                receipts["first_" + name] += 1
-                accepted = result.get("ok") is True and (name != "update_plan" or saved is True)
-                receipts["first_" + name + "_ok"] += int(accepted)
-                seen.add(name)
+    receipts = summarize(out)
     usage = provider_usage(out)["all"]
     budget = out / "guard.json"
     guard = json.loads(budget.read_bytes()) if budget.exists() else {}

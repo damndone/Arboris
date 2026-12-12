@@ -60,13 +60,32 @@ def test_a_replay_with_tasks_that_did_not_run_says_so_and_fails(monkeypatch, tmp
                         lambda task, *args: (task, 1 if task == "qrdata.2" else 0))
     monkeypatch.setattr(replay_round, "compare",
                         lambda round_folder, out: {"recorded_refusals": 0, "replayed_refusals": 0,
-                                                   "tasks_diverged": 0, "tasks": ["qrdata.1"]})
+                                                   "tasks_diverged": 0, "tasks": [{"task": "qrdata.1"}]})
     monkeypatch.setattr(sys, "argv", ["replay_round.py", str(tmp_path / "round"), str(tmp_path / "out"),
                                       "--tasks", "qrdata.1,qrdata.2", "--reason", "r", "--workers", "1"])
     assert replay_round.main() == 1
     assert "REPLAY INCOMPLETE: 1 of 2 tasks did not run (qrdata.2)" in capsys.readouterr().out
     report = json.loads((tmp_path / "out" / "replay_report.json").read_text())
     assert report["tasks_failed"] == ["qrdata.2"]
+
+
+def test_focused_flat_recordings_are_compared_and_missing_sources_never_pass(monkeypatch, tmp_path):
+    source, out = tmp_path / "recorded", tmp_path / "replay"
+    flat = source / "tasks" / "known.r1" / "record.json"
+    replay = out / "qrdata40" / "ask" / "known" / "tasks" / "known.r1" / "record.json"
+    for path in (flat, replay):
+        path.parent.mkdir(parents=True)
+        receipt = {"role": "tool", "name": "read", "content": json.dumps({"ok": False})}
+        path.write_text(json.dumps({"status": "ran", "conversation": {
+            "entries": [{"entry_type": "message", "payload": receipt}]}}))
+    assert replay_round._recorded_tasks(source) == ["known"], "Discover the flat single-task recording"
+    summary = replay_round.compare(source, out)
+    assert summary["recorded_refusals"] == summary["replayed_refusals"] == 1
+    assert summary["tasks"][0]["aligned_results"] == 1
+    monkeypatch.setattr(replay_round, "_replay_one", lambda task, *args: (task, 0))
+    monkeypatch.setattr(sys, "argv", ["replay_round.py", str(tmp_path / "absent"), str(out),
+                                      "--tasks", "known", "--reason", "offline"])
+    assert replay_round.main() == 1, "A zero exit cannot certify a replay with no source record"
 
 
 def test_a_zero_exit_with_only_transport_errors_is_incomplete(monkeypatch, tmp_path):

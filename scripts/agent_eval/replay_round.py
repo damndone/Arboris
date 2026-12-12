@@ -37,9 +37,27 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from agent_eval_v192_state import worker_state_dirs  # noqa: E402
 
 
+def recording_paths(round_folder: Path) -> dict[str, Path]:
+    """Index one final record per task in a panel or a focused runner directory."""
+    found = {}
+    for pattern in ("qrdata40/ask/*/tasks/*/record.json", "tasks/*/record.json"):
+        for path in round_folder.glob(pattern):
+            if "attempt0" in str(path):
+                continue
+            if path.parents[2] == round_folder:
+                name, suffix, repeat = path.parent.name.rpartition(".r")
+                if not suffix or not repeat.isdigit():
+                    name = path.parent.name
+            else:
+                name = path.parts[-4]
+            if name in found:
+                raise ValueError(f"Select one recording per task before comparing {name}")
+            found[name] = path
+    return found
+
+
 def _recorded_tasks(round_folder: Path) -> list[str]:
-    return sorted({path.parts[-4] for path in round_folder.glob("qrdata40/ask/*/tasks/*/record.json")
-                   if "attempt0" not in str(path)})
+    return sorted(recording_paths(round_folder))
 
 
 def _replay_one(task: str, round_folder: Path, out: Path, registration: list[str],
@@ -127,10 +145,10 @@ def compare(round_folder: Path, out: Path) -> dict:
     """Refusals per task up to the first tool result whose outcome differs from the recording."""
     rows = []
     transport_failures = []
+    sources = recording_paths(round_folder)
     for replayed_path in sorted(out.glob("qrdata40/ask/*/tasks/*/record.json")):
         task_folder = replayed_path.parts[-4]
-        recorded_path = next((path for path in round_folder.glob(f"qrdata40/ask/{task_folder}/tasks/*/record.json")
-                              if "attempt0" not in str(path)), None)
+        recorded_path = sources.get(task_folder)
         if recorded_path is None:
             continue
         replayed_record = json.loads(replayed_path.read_text())
@@ -182,6 +200,8 @@ def main() -> int:
     args = parser.parse_args()
     round_folder, out = args.round_folder.resolve(), args.out.resolve()
     tasks = [task for task in args.tasks.split(",") if task] or _recorded_tasks(round_folder)
+    if not tasks:
+        parser.error("Supply a recorded panel or focused task directory with final records.")
     if len(set(tasks)) != len(tasks):
         parser.error("a replay task can only have one writer")
     out.mkdir(parents=True, exist_ok=True)
@@ -197,6 +217,11 @@ def main() -> int:
     report = compare(round_folder, out)
     transport_failures = report.get("transport_failures", ())
     failed.extend(task for task in transport_failures if task in tasks and task not in failed)
+    compared = {row["task"] for row in report["tasks"]}
+    unmatched = sorted(set(tasks).difference(failed, compared))
+    if unmatched:
+        print("Missing recorded or replayed results for " + ", ".join(unmatched))
+        failed.extend(unmatched)
     report["tasks_failed"] = failed
     report["input_sharing"] = inputs.totals
     (out / "replay_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1))
