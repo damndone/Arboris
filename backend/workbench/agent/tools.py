@@ -1323,11 +1323,20 @@ class ToolRegistry:
         definition = self._definitions.get(tool_id)
         return definition is not None and definition.side_effect == "none"
 
-    def parallel_read_batch(self, calls):
-        names = [str(call.get("tool_id", "")) for call in calls]
+    def read_batches(self, calls):
+        """Group adjacent read-only calls once. Unknown tools and effects always run alone."""
         # The same read tool twice (two datasets' schemas, two contracts) overlaps too: each
         # call has its own id, intent and receipt, published in request order.
-        return len(names) > 1 and all(self.is_read_only(name) for name in names)
+        groups = []
+        previous_read = False
+        for call in calls:
+            read = self.is_read_only(str(call.get("tool_id", "")))
+            if previous_read and read:
+                groups[-1].append(call)
+            else:
+                groups.append([call])
+            previous_read = read
+        return groups
 
     async def execute(
         self,

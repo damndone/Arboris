@@ -15,24 +15,10 @@ from .tool_activity import describe_tool_call
 READ_CONCURRENCY = 4
 
 
-def can_parallelize(core, calls):
-    return isinstance(core.tool_runtime, ToolRegistry) and core.tool_runtime.parallel_read_batch(calls)
-
-
 def partition(core, calls):
-    """Consecutive read-only calls form one overlapping batch; every other call runs alone, in order.
-
-    Claude Code's partitioning: a write or proposal is a barrier, so a read after it still sees
-    its effect, and results keep the order the model asked for.
-    """
-
-    groups = []
-    for call in calls:
-        if groups and can_parallelize(core, [*groups[-1], call]):
-            groups[-1].append(call)
-        else:
-            groups.append([call])
-    return groups
+    """Only the registered runtime can identify independent reads."""
+    runtime = core.tool_runtime
+    return runtime.read_batches(calls) if isinstance(runtime, ToolRegistry) else [[call] for call in calls]
 
 
 def _start(core, call):
@@ -54,7 +40,7 @@ def _latest_address(core):
     step, and the common case is that no address field is missing.
     """
     try:
-        for entry in reversed(core.repository.get_branch(core.session_id)):
+        for entry in reversed(core.repository.get_branch(core.session_id, payload_entry_types=frozenset({"message"}))):
             payload = getattr(entry, "payload", None) or {}
             if payload.get("role") != "tool" or payload.get("name") not in ADDRESS_READERS:
                 continue
