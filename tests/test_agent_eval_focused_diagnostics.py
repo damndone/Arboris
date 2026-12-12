@@ -49,6 +49,11 @@ def test_small_probes_exclude_untouched_tasks_before_ranking():
     assert limited["selected"] == ["slow"] and limited["candidates"] == selection["selected"]
     with pytest.raises(ValueError, match="No prior"):
         previously_explored(selection, set(), 1)
+    eligible = {"quick", "slow", "other"}
+    assert previously_explored(selection, eligible, None, ["quick"])["selected"] == ["quick"]
+    for invalid in (["other"], ["unseen"], ["slow", "slow"]):
+        with pytest.raises(ValueError, match="unique eligible"):
+            previously_explored(selection, eligible, None, invalid)
 
 
 def test_replay_profiles_count_utf8_bytes_without_storing_tool_or_message_text(tmp_path):
@@ -59,6 +64,25 @@ def test_replay_profiles_count_utf8_bytes_without_storing_tool_or_message_text(t
     raw = log.read_text()
     assert "private" not in raw and "数据" not in raw
     assert json.loads(raw)["request_bytes"] == len(body) and json.loads(raw)["tool_count"] == 1
+
+
+def test_stability_keeps_key_order_and_unknown_legacy_profiles_separate(tmp_path):
+    from agent_eval.prefix_stability import report
+
+    directory = tmp_path / "qrdata40/ask/case/tasks/attempt"
+    directory.mkdir(parents=True)
+    log = directory / "replayed_requests.jsonl"
+    tape = _Tape(tmp_path / "tape", "record", request_log=log)
+    for tool in ({"a": 1, "b": 2}, {"b": 2, "a": 1}, {"b": 2, "a": 1}):
+        tape.log_request(json.dumps({"tools": [tool], "messages": []}).encode())
+    legacy = json.loads(log.read_text().splitlines()[-1])
+    legacy.pop("tools_ordered_sha256")
+    with log.open("a") as stream:
+        stream.write(json.dumps(legacy) + "\n")
+    results = report(tmp_path)
+    assert results["transitions"] == results["same_tools"] == 3
+    assert results["ordered_pairs"] == 2 and results["same_ordered_tools"] == 1
+    assert results["distinct_tools"] == 1 and results["distinct_ordered_tools"] == 2
 
 
 def test_stopped_probe_keeps_the_charge_and_distinguishes_a_plan_that_was_not_saved(tmp_path):

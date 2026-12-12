@@ -35,11 +35,15 @@ def select_tasks(results, slowest=5):
             "selected": sorted(set(wrong) | set(adjusted)), "exploratory": True}
 
 
-def previously_explored(selection, explored, limit):
+def previously_explored(selection, explored, limit, only=None):
     """Bound live probes without exposing previously unexplored questions."""
     if limit is not None and limit < 1:
         raise ValueError("Choose at least one task.")
     eligible = set(selection["selected"]).intersection(explored)
+    if only is not None:
+        if len(set(only)) != len(only) or not set(only) <= eligible or not only or limit is not None:
+            raise ValueError("Use --only with unique eligible explored tasks and no --limit.")
+        eligible = set(only)
     ranked = sorted(eligible, key=lambda name: (-selection["timings"][name]["adjusted_s"], name))
     if not ranked:
         raise ValueError("No prior exploratory task matches the diagnostic selection.")
@@ -140,12 +144,13 @@ def main():
     parser.add_argument("--explored-registry", type=Path, action="append", default=[],
                         help="Restrict to prior exploratory tasks in these registries")
     parser.add_argument("--limit", type=int, help="Take the most expensive eligible tasks from --explored-registry")
+    parser.add_argument("--only", action="append", help="One already explored eligible task ID. Repeat to select more.")
     parser.add_argument("--run", choices=("replay", "nvidia"))
     parser.add_argument("--label")
     parser.add_argument("--reason", default="")
     add_round_estimate(parser)
     args = parser.parse_args()
-    if args.limit is not None and not args.explored_registry:
+    if (args.limit is not None or args.only) and not args.explored_registry:
         parser.error("Use --explored-registry to limit diagnostic probes.")
     if args.run:
         if not args.label or args.label in {".", ".."} or Path(args.label).name != args.label:
@@ -156,7 +161,7 @@ def main():
     selection = from_panel(args.panel.resolve(), args.slowest)
     if args.explored_registry:
         explored = {name for registry in args.explored_registry for name in tuned_tasks(registry)}
-        selection = previously_explored(selection, explored, args.limit)
+        selection = previously_explored(selection, explored, args.limit, args.only)
         selection["registries"] = [str(path.resolve()) for path in args.explored_registry]
     print(json.dumps(selection, indent=2), flush=True)
     if not args.run:

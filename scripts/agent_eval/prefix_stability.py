@@ -76,15 +76,31 @@ def provider_usage(folder: Path) -> dict:
 def report(folder: Path) -> dict:
     tasks = {}
     first_requests = []
-    for path in sorted(folder.glob("qrdata40/ask/*/tasks/*/replayed_requests.jsonl")):
+    same = ordered_pairs = same_ordered = 0
+    all_tools, ordered_tools = set(), set()
+    for path in sorted(folder.glob("qrdata40/ask/*/tasks/*/replayed_requests.jsonl*")):
+        if path.name not in {"replayed_requests.jsonl", "replayed_requests.jsonl.gz"}:
+            continue
+        if path.suffix == ".gz" and path.with_suffix("").exists():
+            raise ValueError(f"Two request profiles for one run in {path.parent}")
         requests = _rows(path)
         earlier = next(requests, None)
         if earlier is None:
             continue
         first_requests.append(earlier)
+        all_tools.add(earlier["tools_sha256"])
+        if digest := earlier.get("tools_ordered_sha256"):
+            ordered_tools.add(digest)
         count = 1
         breaks = []
         for index, later in enumerate(requests, start=1):
+            all_tools.add(later["tools_sha256"])
+            same += later["tools_sha256"] == earlier["tools_sha256"]
+            if digest := later.get("tools_ordered_sha256"):
+                ordered_tools.add(digest)
+                if previous := earlier.get("tools_ordered_sha256"):
+                    ordered_pairs += 1
+                    same_ordered += digest == previous
             old = [message["sha256"] for message in earlier["messages"]]
             new = [message["sha256"] for message in later["messages"]]
             if new[: len(old)] != old or later["tools_sha256"] != earlier["tools_sha256"]:
@@ -106,6 +122,9 @@ def report(folder: Path) -> dict:
             "transitions": sum(max(task["requests"] - 1, 0) for task in tasks.values()),
             "breaks": sum(len(task["breaks"]) for task in tasks.values()),
             "distinct_tools": len({request["tools_sha256"] for request in first_requests}),
+            "distinct_all_tools": len(all_tools), "same_tools": same,
+            "ordered_pairs": ordered_pairs, "same_ordered_tools": same_ordered,
+            "distinct_ordered_tools": len(ordered_tools),
             "across_tasks": across}
 
 
@@ -125,7 +144,9 @@ def main() -> None:
         print(json.dumps(result))
         return
     print(f"tasks {len(result['tasks'])}, request transitions {result['transitions']}, prefix breaks {result['breaks']}, "
-          f"distinct tool definitions {result['distinct_tools']}")
+          f"distinct initial tool definitions {result['distinct_tools']}")
+    print(f"same tools {result['same_tools']}/{result['transitions']}, "
+          f"same including field order {result['same_ordered_tools']}/{result['ordered_pairs']} measured pairs")
     for row in result["across_tasks"]:
         print(f"first {row['leading_messages']} message(s): {row['distinct']} distinct over {row['tasks']} tasks, "
               f"median {row['median_chars']} chars, roles {row['roles']}")
