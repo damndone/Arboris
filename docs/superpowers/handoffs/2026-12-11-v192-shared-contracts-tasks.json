@@ -132,20 +132,48 @@
  ],
  "progress": {
   "G1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "5cb48fd1"
+   ]
   },
   "G2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "cf1ac7ee"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_agent_protocol_inline_signatures.py",
+     "reason": "Refresh exact protocol digests for the declared binding paths and direct versus indirect guidance without changing the byte limit."
+    },
+    {
+     "path": "tests/test_statistical_causal_direction.py",
+     "reason": "Assert distinct binary and constant refusals and retain the original numerical checks."
+    },
+    {
+     "path": "tests/test_v192_agent_reported_quantities.py",
+     "reason": "Check exact binary and constant labels plus omitted counts and simultaneous eligibility blockers."
+    }
+   ]
   },
   "G3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "a78b4fba"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_agent_tool_contract_recovery.py",
+     "reason": "Exercise the verified source through its public resolver in place of raw path mocks, retaining the refusal assertions."
+    }
+   ]
   },
   "G4": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "3bb853b9"
+   ]
   }
  },
  "baseline": "c36abba584c8e3876181a9d4c9b119743dc09738"
