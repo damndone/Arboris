@@ -25,6 +25,8 @@ from typing import Any
 
 import pandas as pd
 
+from .data_v2 import complete_case_count
+
 #: A stratum or PSU column is coarse relative to the sample. Beyond this share of
 #: distinct values it is an identifier, not a design variable.
 _MAX_DISTINCT_SHARE = 0.5
@@ -90,7 +92,10 @@ def collect_design_findings(
         # The analysis sample is the rows complete on every modelled column:
         # listwise deletion at estimation drops rows just as cleaning would.
         present = [column for column in modelled_columns if column in frame.columns]
-        rows_analysed = int(frame[present].notna().all(axis=1).sum()) if present else len(frame)
+        if present and frame.columns.is_unique and frame.columns.nlevels == 1:
+            rows_analysed = complete_case_count([frame[column] for column in present])
+        else:
+            rows_analysed = int(frame[present].notna().all(axis=1).sum()) if present else len(frame)
         findings.extend(
             _filtered_data_findings(rows_analysed, rows_before_cleaning)
         )

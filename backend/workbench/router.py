@@ -5,6 +5,7 @@ from typing import Any
 
 import pandas as pd
 
+from .data_v2 import bounded_distinct_count, duplicate_count
 from .domain import DatasetKind
 
 
@@ -24,7 +25,7 @@ def classify_dataset(
     time_col = times[0]
     if ids:
         id_col = ids[0]
-        duplicate_pairs = frame.duplicated(subset=[id_col, time_col]).any()
+        duplicate_pairs = duplicate_count(frame, [id_col, time_col], stop_at_first=True)
         if duplicate_pairs:
             return {
                 "kind": DatasetKind.UNKNOWN_MIXED.value,
@@ -33,15 +34,16 @@ def classify_dataset(
                 "evidence": [f"{id_col}-{time_col} duplicates"],
             }
         counts = frame.groupby(id_col)[time_col].nunique()
-        obs_per_entity = float(len(frame)) / max(int(frame[id_col].nunique()), 1)
+        entities = int(frame[id_col].nunique())
+        obs_per_entity = float(len(frame)) / max(entities, 1)
         if obs_per_entity < 1.5:
             return {
                 "kind": DatasetKind.CROSS_SECTION.value,
                 "confidence": 0.7,
                 "secondary_labels": ["no_repeated_entities"],
-                "evidence": [f"id={id_col} has {int(frame[id_col].nunique())} unique values in {len(frame)} rows"],
+                "evidence": [f"id={id_col} has {entities} unique values in {len(frame)} rows"],
             }
-        if counts.nunique() == 1:
+        if bounded_distinct_count(counts, limit=2) == 1:
             labels.append("panel_balanced")
         else:
             labels.append("panel_unbalanced")
@@ -86,7 +88,7 @@ def _looks_like_count_name(name: str) -> bool:
 
 def detect_y_kind(frame: pd.DataFrame, y: str) -> YKind:
     series = frame[y].dropna()
-    nunique = int(series.nunique())
+    nunique = bounded_distinct_count(series, limit=_POISSON_MAX_UNIQUE + 1)
     if nunique == 2:
         unique_vals = set(series.unique())
         if unique_vals <= {0, 1} or unique_vals <= {True, False}:

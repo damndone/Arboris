@@ -6,7 +6,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from .data_v2 import missing_count
+from .data_v2 import duplicate_count, missing_count
 
 
 def normalize_column_name(name: str) -> str:
@@ -100,7 +100,7 @@ def clean_frame(frame: pd.DataFrame, date_candidates: list[str]) -> tuple[pd.Dat
     # observations (two respondents with the same answers), and dropping them
     # silently changed the sample. Removing true duplicates is an explicit
     # data.dedupe the user chooses, recorded in the analysis ledger.
-    duplicates = int(cleaned.duplicated().sum())
+    duplicates = duplicate_count(cleaned)
     if duplicates:
         actions.append({"action": "duplicate_rows_found", "rows": duplicates, "kept": True})
     return cleaned, actions

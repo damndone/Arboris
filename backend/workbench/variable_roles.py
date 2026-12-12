@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import pandas as pd
 
+from .data_v2 import numeric_traits
+
 VARIABLE_ROLE_PATTERNS: dict[str, list[str]] = {
     "treatment": ["treatment", "treated", "intervention", "policy", "program", "assigned", "did", "post"],
     "proxy": ["proxy", "index", "score", "intensity", "interaction"],
@@ -42,7 +44,7 @@ def _detect_name_hints(col_name: str) -> dict[str, list[str]]:
     return hints
 
 
-def _detect_data_hints(series: pd.Series) -> list[str]:
+def _detect_data_hints(series: pd.Series) -> tuple[list[str], int]:
     """Derive data-type hints from a pandas Series.
 
     Possible hints returned:
@@ -51,18 +53,24 @@ def _detect_data_hints(series: pd.Series) -> list[str]:
         string_dtype, no_missing, high_missing, highly_unique
     """
     hints: list[str] = []
-    series_clean = series.dropna()
-    if len(series_clean) == 0:
-        return ["all_missing"]
-    nunique = int(series_clean.nunique())
-    if nunique == 2:
-        vals = set(series_clean.unique())
-        if vals <= {0, 1} or vals <= {0.0, 1.0}:
-            hints.append("binary_0_1")
-    if pd.api.types.is_numeric_dtype(series_clean):
-        if (series_clean > 0).all():
+    traits = numeric_traits(series)
+    data = series.dropna() if traits is None else series
+    observed = len(data) if traits is None else traits.observed
+    if not observed:
+        return ["all_missing"], 0
+    if traits and not traits.binary and observed < len(series):
+        data = series.dropna()
+    nunique = 2 if traits and traits.binary else int(data.nunique())
+    if nunique == 2 and (traits.binary if traits else set(data.unique()) <= {0, 1}):
+        hints.append("binary_0_1")
+    if pd.api.types.is_numeric_dtype(data):
+        positive = traits.positive if traits else (data > 0).all()
+        if positive:
             hints.append("positive_numeric")
-        if series_clean.dtype.kind in ("i", "u") or all(s == int(s) for s in series_clean if pd.notna(s)):
+        integral = traits.integral if traits else (
+            data.dtype.kind in ("i", "u") or all(s == int(s) for s in data if pd.notna(s))
+        )
+        if integral:
             hints.append("integer")
         if nunique <= 20 and nunique >= 3:
             hints.append("low_unique_numeric")
@@ -70,15 +78,15 @@ def _detect_data_hints(series: pd.Series) -> list[str]:
     else:
         hints.append("non_numeric")
     # Only use pandas string dtype check (no isinstance fallback).
-    if pd.api.types.is_string_dtype(series_clean):
+    if pd.api.types.is_string_dtype(data):
         hints.append("string_dtype")
-    if len(series_clean) / len(series) > 0.95:
+    if observed / len(series) > 0.95:
         hints.append("no_missing")
-    elif len(series_clean) / len(series) < 0.5:
+    elif observed / len(series) < 0.5:
         hints.append("high_missing")
-    if nunique / max(len(series_clean), 1) > 0.95:
+    if nunique / max(observed, 1) > 0.95:
         hints.append("highly_unique")
-    return hints
+    return hints, nunique
 
 
 def infer_variable_roles(
@@ -104,8 +112,7 @@ def infer_variable_roles(
         series = frame[var]
         # Cast to str so name-hint detection works with non-string column names.
         name_hints = _detect_name_hints(str(var))
-        data_hints = _detect_data_hints(series)
-        nunique = int(series.dropna().nunique())
+        data_hints, nunique = _detect_data_hints(series)
         var_roles: list[dict] = []
 
         # ------- treatment --------------------------------------------------

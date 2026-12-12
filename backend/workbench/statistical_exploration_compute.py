@@ -7,7 +7,9 @@ import re
 from typing import Any, Mapping
 import numpy as np
 import pandas as pd
-from .data_v2 import all_nonnegative_integers, missing_count, threshold_flags
+from .data_v2 import (
+    all_nonnegative_integers, complete_case_count, missing_count, numeric_membership, threshold_flags, weighted_frequencies,
+)
 from .statistical_exploration_spec import (
     ExplorationSpec,
     FilterSpec,
@@ -21,13 +23,15 @@ from .statistical_exploration_spec import (
 def execute_exploration(frame: Any, spec: ExplorationSpec) -> dict[str, Any]:
     """Execute one typed operation over an in-memory source frame."""
     _validate_frame(frame)
-    filtered = _apply_filters(frame, spec.filters)
+    return _execute_selection(frame, spec, _filter_mask(frame, spec.filters))
+
+
+def _execute_selection(frame: pd.DataFrame, spec: ExplorationSpec, mask: pd.Series | None) -> dict[str, Any]:
     base = {
         "schema_version": SCHEMA_VERSION,
         "operation": spec.operation,
         "filters": [item.to_dict() for item in spec.filters],
         "source_row_count": int(len(frame)),
-        "filtered_row_count": int(len(filtered)),
     }
 
     # Grouping is a property of the request, not of one operation. Handling it
@@ -45,11 +49,13 @@ def execute_exploration(frame: Any, spec: ExplorationSpec) -> dict[str, Any]:
         groups = _summarize_groups(
             frame,
             spec,
+            mask=mask,
             group_by=group_by,
             group_values=spec.options.get("group_values"),
         )
         return {
             **base,
+            "filtered_row_count": len(frame) if mask is None else int(mask.sum()),
             "group_by": _require_column(frame, group_by),
             "groups": groups,
             # Group values are typed by hand.  A mistyped year matches no
@@ -60,6 +66,9 @@ def execute_exploration(frame: Any, spec: ExplorationSpec) -> dict[str, Any]:
             ],
         }
 
+    filtered = frame if mask is None else frame.loc[mask]
+    del mask
+    base["filtered_row_count"] = len(filtered)
     if spec.operation == "summarize":
         numeric, skipped = _split_numeric(filtered, spec.selected_columns)
         return {
@@ -120,20 +129,16 @@ def execute_exploration(frame: Any, spec: ExplorationSpec) -> dict[str, Any]:
 
     if spec.operation == "scatter":
         x_column, y_column = _scatter_columns(frame, spec)
-        aligned = pd.concat(
-            [
-                pd.to_numeric(filtered[x_column], errors="coerce").rename("x"),
-                pd.to_numeric(filtered[y_column], errors="coerce").rename("y"),
-            ],
-            axis=1,
-        ).dropna()
+        plotted_rows = complete_case_count([
+            pd.to_numeric(filtered[column], errors="coerce") for column in (x_column, y_column)
+        ])
         return {
             **base,
             "missing_policy": "complete_case_for_plot",
             "plot": {
                 "x_column": x_column,
                 "y_column": y_column,
-                "plotted_row_count": int(len(aligned)),
+                "plotted_row_count": plotted_rows,
             },
         }
 
@@ -218,20 +223,16 @@ def _frequency_tables(frame: pd.DataFrame, selected: tuple[str, ...], weights: p
             valid = series.dropna()
             counts = valid.value_counts(sort=True)
             valid_count = len(valid)
+            shown, distinct = counts.head(MAX_TABULATE_VALUES), len(counts)
         else:
-            present = series.notna()
-            valid_weights = weights[present]
-            counts = valid_weights.groupby(series[present], observed=True, sort=False).sum()
-            counts = counts[counts > 0].sort_values(ascending=False, kind='stable')
-            valid_count = int(valid_weights.sum())
+            shown, distinct, valid_count = weighted_frequencies(series, weights, MAX_TABULATE_VALUES)
         missing_count = total - valid_count
-        shown = counts.head(MAX_TABULATE_VALUES)
         variables[column] = {
             "obs": int(total),
             "valid": int(valid_count),
             "missing": int(missing_count),
-            "distinct": int(len(counts)),
-            "truncated": bool(len(counts) > MAX_TABULATE_VALUES),
+            "distinct": distinct,
+            "truncated": distinct > MAX_TABULATE_VALUES,
         }
         for value, count in shown.items():
             rows.append(
@@ -267,13 +268,26 @@ def _numeric_columns(frame: pd.DataFrame, selected: tuple[str, ...]) -> list[str
 
 
 def _apply_filters(frame: pd.DataFrame, filters: tuple[FilterSpec, ...]) -> pd.DataFrame:
+    mask = _filter_mask(frame, filters)
+    return frame if mask is None else frame.loc[mask]
+
+
+def _filter_mask(frame: pd.DataFrame, filters: tuple[FilterSpec, ...], initial: pd.Series | None = None):
     if not filters:
-        return frame
-    mask = pd.Series(True, index=frame.index)
+        return initial
+    mask = pd.Series(True, index=frame.index) if initial is None else initial.copy()
     for item in filters:
         column = _require_column(frame, item.column)
         series = frame[column]
         _validate_filter_value(series, item)
+        if item.operator in {"eq", "neq", "in", "not_in"}:
+            targets = item.value if item.operator in {"in", "not_in"} else [item.value]
+            matched = numeric_membership(series, targets, exclude=item.operator in {"neq", "not_in"},
+                                         report_absent=False)
+            if matched is not None:
+                mask &= matched[0]
+                del matched
+                continue
         try:
             if item.operator == "eq":
                 current = series.eq(item.value)
@@ -298,7 +312,7 @@ def _apply_filters(frame: pd.DataFrame, filters: tuple[FilterSpec, ...]) -> pd.D
                 f"filter value is incompatible with column: {item.column}"
             ) from exc
         mask &= series.notna() & current.fillna(False)
-    return frame.loc[mask]
+    return mask
 
 
 def _validate_filter_value(series: pd.Series, item: FilterSpec) -> None:
@@ -446,6 +460,7 @@ def _summarize_groups(
     frame: pd.DataFrame,
     spec: ExplorationSpec,
     *,
+    mask: pd.Series | None,
     group_by: Any,
     group_values: Any,
 ) -> list[dict[str, Any]]:
@@ -467,8 +482,13 @@ def _summarize_groups(
             options={key: item for key, item in spec.options.items() if key not in {"group_by", "group_values"}},
         )
         groups = []
+        rowwise = all(item.operator in {"in", "not_in"} or pd.api.types.is_scalar(item.value)
+                      for item in spec.filters)
         for key, value, selection in planned:
-            result = execute_exploration(frame.iloc[selection], base_spec)
+            if mask is not None and rowwise:
+                result = _execute_selection(frame.iloc[selection], base_spec, mask.iloc[selection])
+            else:
+                result = execute_exploration(frame.iloc[selection], base_spec)
             carried = {
                 key: item
                 for key, item in result.items()
@@ -492,7 +512,8 @@ def _summarize_groups(
             filters=(*spec.filters, group_filter),
             options={key: item for key, item in spec.options.items() if key not in {"group_by", "group_values"}},
         )
-        result = execute_exploration(frame, group_spec)
+        selected = _filter_mask(frame, (group_filter,), initial=mask)
+        result = _execute_selection(frame, group_spec, selected)
         # Carry the whole per-group result through: summarize_detail adds
         # percentiles and quantile_method, misstable reports different counts.
         # Naming the keys here would drop whatever a groupable operation adds.

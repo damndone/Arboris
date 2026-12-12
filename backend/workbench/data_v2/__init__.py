@@ -167,15 +167,13 @@ def bounded_distinct_count(series: pd.Series, *, limit: int = 3) -> int:
     """Cap nonmissing cardinality, stopping early for small limits on native 64-bit columns."""
     if type(limit) is not int or limit < 1:
         raise ValueError("expected a positive distinct count limit")
-    dtype = series.dtype
-    if limit <= 16 and isinstance(dtype, np.dtype) and dtype.isnative and dtype.itemsize == 8 and dtype.kind in "fiu":
-        values = series.to_numpy(copy=False)
-        if values.flags.c_contiguous and values.flags.aligned and (lib := bitmaps.library()) is not None:
-            args = (values.ctypes.data, len(values), int(dtype.kind == "f"))
-            count = lib.arboris_data_distinct3(*args) if limit == 3 else lib.arboris_data_distinct_limit(*args, limit)
-            if not 0 <= count <= min(limit, len(values)):
-                raise ValueError("invalid native distinct count")
-            return count
+    if limit <= 32 and (native := _native_numbers(series)) is not None:
+        values, lib = native
+        args = (values.ctypes.data, len(values), int(values.dtype.kind == "f"))
+        count = lib.arboris_data_distinct3(*args) if limit == 3 else lib.arboris_data_distinct_limit(*args, limit)
+        if not 0 <= count <= min(limit, len(values)):
+            raise ValueError("invalid native distinct count")
+        return count
     return min(series.nunique(dropna=True), limit)
 
 
@@ -244,7 +242,7 @@ def missing_count(series: pd.Series) -> int:
     return int(series.isna().sum())
 
 
-def numeric_membership(series: pd.Series, targets: list, *, exclude: bool):
+def numeric_membership(series: pd.Series, targets: Sequence, *, exclude: bool, report_absent: bool = True):
     """A nonmissing row mask and absent requests, or None for pandas-only comparison semantics."""
     dtype = series.dtype
     if dtype == np.dtype(np.int64):
@@ -261,18 +259,26 @@ def numeric_membership(series: pd.Series, targets: list, *, exclude: bool):
         return None
     keys = np.asarray(targets, dtype=dtype)
     mask = np.empty(len(series), dtype=bool)
-    found = np.empty(len(keys), dtype=bool)
+    found = np.empty(len(keys), dtype=bool) if report_absent else None
     if lib.arboris_data_membership(values.ctypes.data, len(values), keys.ctypes.data, len(keys),
-                                   dtype.kind == "f", exclude, mask.ctypes.data, found.ctypes.data) != 0:
+                                   dtype.kind == "f", exclude, mask.ctypes.data,
+                                   found.ctypes.data if report_absent else None) != 0:
         raise RuntimeError("invalid membership buffers")
-    return pd.Series(mask, index=series.index, name=series.name, copy=False), [targets[i] for i in np.flatnonzero(~found)]
+    absent = [targets[i] for i in np.flatnonzero(~found)] if report_absent else None
+    return pd.Series(mask, index=series.index, name=series.name, copy=False), absent
+
+
+def _borrowed_column(series: pd.Series, kinds: str):
+    dtype = series.dtype
+    if not (isinstance(dtype, np.dtype) and dtype.isnative and dtype.itemsize == 8 and dtype.kind in kinds):
+        return None
+    values = series.to_numpy(copy=False)
+    return values if values.flags.c_contiguous and values.flags.aligned else None
 
 
 def _native_numbers(series: pd.Series):
-    if series.dtype not in (np.dtype(float), np.dtype(np.int64), np.dtype(np.uint64)):
-        return None
-    values = series.to_numpy(copy=False)
-    if values.flags.c_contiguous and values.flags.aligned and (lib := bitmaps.library()) is not None:
+    values = _borrowed_column(series, "fiu")
+    if values is not None and (lib := bitmaps.library()) is not None:
         return values, lib
     return None
 
@@ -330,3 +336,96 @@ def sorted_run_bins(series: pd.Series, max_bins: int):
     if not 0 <= distinct <= len(values):
         raise RuntimeError("invalid ordered bin buffers")
     return distinct, bounds[:distinct]
+
+
+def duplicate_count(frame: pd.DataFrame, subset: list[str] | None = None, *, stop_at_first: bool = False) -> int:
+    """Count repeats after each first occurrence, optionally stopping at one."""
+    names = frame.columns if subset is None else subset
+    if len(names) > 1 and frame.columns.is_unique and frame.columns.nlevels == 1:
+        columns = []
+        for name in names:
+            values = _borrowed_column(frame[name], "fiuMm")
+            if values is None:
+                break
+            columns.append(values)
+        else:
+            if (lib := bitmaps.library()) is not None:
+                pointers = np.asarray([c.ctypes.data for c in columns], dtype=np.uintp)
+                floating = np.asarray([c.dtype.kind == "f" for c in columns], dtype=np.uint8)
+                count = lib.arboris_data_duplicate_count(pointers.ctypes.data, floating.ctypes.data,
+                                                         len(columns), len(frame), stop_at_first)
+                if not 0 <= count <= (1 if stop_at_first else len(frame)):
+                    raise RuntimeError("invalid duplicate count buffers")
+                return count
+    repeats = frame.duplicated(subset=subset)
+    return int(repeats.any() if stop_at_first else repeats.sum())
+
+
+@dataclass(frozen=True)
+class NumericTraits:
+    observed: int
+    positive: bool
+    integral: bool
+    binary: bool
+
+
+def numeric_traits(series: pd.Series) -> NumericTraits | None:
+    """Scan nonmissing numeric values. Infinite values retain the caller's conversion semantics."""
+    if (native := _native_numbers(series)) is None:
+        return None
+    values, lib = native
+    result = np.empty(4, dtype=np.uintp)
+    status = lib.arboris_data_numeric_traits(values.ctypes.data, len(values), ord(values.dtype.kind), result.ctypes.data)
+    if status == 1:
+        return None
+    if status != 0:
+        raise RuntimeError("invalid numeric traits buffers")
+    return NumericTraits(int(result[0]), bool(result[1]), bool(result[2]), bool(result[3]))
+
+
+def weighted_frequencies(series: pd.Series, weights: pd.Series, limit: int) -> tuple[pd.Series, int, int]:
+    """Rank positive sums of validated integer weights, breaking ties by first row even at zero weight."""
+    if limit < 0 or not series.index.equals(weights.index):
+        raise ValueError("expected aligned weights and a nonnegative frequency limit")
+    amounts = _borrowed_column(weights, "i")
+    if amounts is None or (native := _native_numbers(series)) is None:
+        present = series.notna()
+        valid_weights = weights[present]
+        counts = valid_weights.groupby(series[present], observed=True, sort=False).sum()
+        counts = counts[counts > 0].sort_values(ascending=False, kind="stable")
+        return counts.head(limit), len(counts), int(valid_weights.sum())
+    values, lib = native
+    limit = min(len(series), limit)
+    table = np.empty((limit + 1, 2), dtype=np.int64)
+    status = lib.arboris_data_weighted_frequencies(values.ctypes.data, amounts.ctypes.data, len(values),
+                                                   values.dtype.kind == "f", table.ctypes.data, limit)
+    if status != 0:
+        raise RuntimeError("invalid weighted frequency buffers")
+    distinct, valid = map(int, table[0])
+    shown = table[1:distinct + 1]
+    labels = pd.Index(values[shown[:, 0]], name=series.name)
+    return pd.Series(shown[:, 1], index=labels, name=weights.name, copy=False), distinct, valid
+
+
+def complete_case_count(columns: Sequence[pd.Series]) -> int:
+    """Count rows observed on every aligned column without constructing a complete-case frame."""
+    if not columns or any(not column.index.equals(columns[0].index) for column in columns[1:]):
+        raise ValueError("expected one or more aligned columns")
+    rows = len(columns[0])
+    nullable = [column for column in columns
+                if not (isinstance(column.dtype, np.dtype) and column.dtype.kind in "iub")]
+    if not nullable:
+        return rows
+    if len(nullable) == 1:
+        return rows - missing_count(nullable[0])
+    arrays = [_borrowed_column(column, "f") for column in nullable]
+    if all(a is not None for a in arrays) and (lib := bitmaps.library()) is not None:
+        pointers = np.asarray([a.ctypes.data for a in arrays], dtype=np.uintp)
+        count = lib.arboris_data_complete_count(pointers.ctypes.data, len(arrays), rows)
+        if not 0 <= count <= rows:
+            raise RuntimeError("invalid complete-case buffers")
+        return count
+    valid = np.ones(rows, dtype=bool)
+    for column in nullable:
+        valid &= column.notna().to_numpy(dtype=bool)
+    return int(np.count_nonzero(valid))

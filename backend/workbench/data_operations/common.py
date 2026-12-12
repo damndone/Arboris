@@ -214,12 +214,25 @@ def _subset_filter_mask(series: pd.Series, filter_spec: Mapping[str, Any], name:
 
     value = filter_keys.get("value")
     try:
-        if operator == "eq":
-            _require_present_values(series, [value], name)
-            mask = series.eq(value)
-        elif operator == "ne":
-            _require_present_values(series, [value], name)
-            mask = series.notna() & series.ne(value)
+        if operator in {"eq", "ne", "in", "not_in"}:
+            scalar = operator in {"eq", "ne"}
+            if not scalar and (not isinstance(value, list) or not value):
+                raise DataColumnCastValidationError(
+                    f"{name}.value must be a non-empty list for {operator}"
+                )
+            targets = [value] if scalar else value
+            matched = numeric_membership(series, targets, exclude=operator in {"ne", "not_in"})
+            if matched is not None:
+                mask, absent = matched
+                _refuse_absent_values(series, absent, name)
+                return mask
+            _require_present_values(series, targets, name)
+            if scalar:
+                mask = series.eq(value) if operator == "eq" else series.notna() & series.ne(value)
+            else:
+                mask = series.isin(value)
+                if operator == "not_in":
+                    mask = series.notna() & ~mask
         elif operator == "gt":
             mask = series.notna() & series.gt(value)
         elif operator == "ge":
@@ -228,20 +241,6 @@ def _subset_filter_mask(series: pd.Series, filter_spec: Mapping[str, Any], name:
             mask = series.notna() & series.lt(value)
         elif operator == "le":
             mask = series.notna() & series.le(value)
-        elif operator in {"in", "not_in"}:
-            if not isinstance(value, list) or not value:
-                raise DataColumnCastValidationError(
-                    f"{name}.value must be a non-empty list for {operator}"
-                )
-            matched = numeric_membership(series, value, exclude=operator == "not_in")
-            if matched is not None:
-                mask, absent = matched
-                _refuse_absent_values(series, absent, name)
-                return mask
-            _require_present_values(series, value, name)
-            mask = series.isin(value)
-            if operator == "not_in":
-                mask = series.notna() & ~mask
         elif operator == "between":
             if not isinstance(value, list) or len(value) != 2:
                 raise DataColumnCastValidationError(

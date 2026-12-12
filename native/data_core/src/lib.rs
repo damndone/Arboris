@@ -1,4 +1,7 @@
 //! Registered-column validity bitmaps, little-endian within each byte.
+mod duplicates;
+mod frequencies;
+
 use std::slice;
 
 pub fn pack_validity(valid: &[u8], bits: &mut [u8]) -> bool {
@@ -173,7 +176,7 @@ pub unsafe extern "C" fn arboris_data_distinct_limit(
     floating: u8,
     limit: usize,
 ) -> i32 {
-    let mut seen = [0; 16];
+    let mut seen = [0; 32];
     if values.is_null()
         || !values.is_aligned()
         || rows > isize::MAX as usize / 8
@@ -326,7 +329,7 @@ fn numeric_key(bits: u64, floating: bool) -> Option<u64> {
 
 /// # Safety
 /// Values and targets address rows and size aligned 64-bit elements respectively.
-/// The disjoint byte outputs mask and present have the same corresponding lengths.
+/// Mask covers rows. If non-null, present covers size. Outputs must be disjoint.
 #[no_mangle]
 pub unsafe extern "C" fn arboris_data_membership(
     values: *const u64,
@@ -344,7 +347,6 @@ pub unsafe extern "C" fn arboris_data_membership(
         || !targets.is_aligned()
         || rows.max(size) > isize::MAX as usize / 8
         || mask.is_null()
-        || present.is_null()
         || floating > 1
         || exclude > 1
     {
@@ -352,6 +354,29 @@ pub unsafe extern "C" fn arboris_data_membership(
     }
     let floating = floating == 1;
     let targets = slice::from_raw_parts(targets, size);
+    let values = slice::from_raw_parts(values, rows);
+    let mask = slice::from_raw_parts_mut(mask, rows);
+    let present = (!present.is_null()).then(|| slice::from_raw_parts_mut(present, size));
+    if let [target] = targets {
+        let Some(target) = numeric_key(*target, floating) else {
+            return -1;
+        };
+        let mut found = 0;
+        for (&value, flag) in values.iter().zip(mask) {
+            *flag = match numeric_key(value, floating) {
+                None => 0,
+                Some(key) => {
+                    let equal = u8::from(key == target);
+                    found |= equal;
+                    equal ^ exclude
+                }
+            };
+        }
+        if let Some(present) = present {
+            present[0] = found;
+        }
+        return 0;
+    }
     let mut found = std::collections::HashMap::new();
     for &target in targets {
         let Some(key) = numeric_key(target, floating) else {
@@ -359,10 +384,7 @@ pub unsafe extern "C" fn arboris_data_membership(
         };
         found.insert(key, false);
     }
-    for (&value, flag) in slice::from_raw_parts(values, rows)
-        .iter()
-        .zip(slice::from_raw_parts_mut(mask, rows))
-    {
+    for (&value, flag) in values.iter().zip(mask) {
         *flag = match numeric_key(value, floating) {
             None => 0,
             Some(key) => match found.get_mut(&key) {
@@ -374,8 +396,10 @@ pub unsafe extern "C" fn arboris_data_membership(
             },
         };
     }
-    for (&target, seen) in targets.iter().zip(slice::from_raw_parts_mut(present, size)) {
-        *seen = numeric_key(target, floating).is_some_and(|key| found[&key]) as u8;
+    if let Some(present) = present {
+        for (&target, seen) in targets.iter().zip(present) {
+            *seen = numeric_key(target, floating).is_some_and(|key| found[&key]) as u8;
+        }
     }
     0
 }
@@ -559,4 +583,95 @@ pub unsafe extern "C" fn arboris_data_sorted_run_bins(
         *bounds = [start, last, row];
     }
     distinct as i64
+}
+
+/// # Safety
+/// Values addresses rows aligned 64-bit numbers. Output addresses four disjoint
+/// usize slots for observed count, positive, integer, and both binary levels.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_numeric_traits(
+    values: *const u64,
+    rows: usize,
+    kind: u8,
+    output: *mut usize,
+) -> i32 {
+    if values.is_null()
+        || !values.is_aligned()
+        || rows > isize::MAX as usize / 8
+        || !matches!(kind, b'f' | b'i' | b'u')
+        || output.is_null()
+        || !output.is_aligned()
+    {
+        return -1;
+    }
+    let mut observed = 0;
+    let mut positive = true;
+    let mut integral = true;
+    let mut levels = 0u8;
+    for &bits in slice::from_raw_parts(values, rows) {
+        let Some(key) = numeric_key(bits, kind == b'f') else {
+            continue;
+        };
+        observed += 1;
+        let one = match kind {
+            b'f' => {
+                let value = f64::from_bits(key);
+                if value.is_infinite() {
+                    return 1;
+                }
+                positive &= value > 0.0;
+                integral &= value.trunc() == value;
+                value == 1.0
+            }
+            _ => {
+                positive &= if kind == b'i' {
+                    (key as i64) > 0
+                } else {
+                    key > 0
+                };
+                key == 1
+            }
+        };
+        levels |= if key == 0 {
+            1
+        } else if one {
+            2
+        } else {
+            4
+        };
+    }
+    slice::from_raw_parts_mut(output, 4).copy_from_slice(&[
+        observed,
+        usize::from(positive),
+        usize::from(integral),
+        usize::from(levels == 3),
+    ]);
+    0
+}
+
+/// # Safety
+/// Columns addresses width aligned pointers to rows aligned f64 elements each.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_complete_count(
+    columns: *const *const f64,
+    width: usize,
+    rows: usize,
+) -> i64 {
+    if columns.is_null()
+        || !columns.is_aligned()
+        || width > isize::MAX as usize / std::mem::size_of::<&[f64]>()
+        || rows > isize::MAX as usize / 8
+    {
+        return -1;
+    }
+    let mut inputs = Vec::with_capacity(width);
+    for &values in slice::from_raw_parts(columns, width) {
+        if values.is_null() || !values.is_aligned() {
+            return -1;
+        }
+        inputs.push(slice::from_raw_parts(values, rows));
+    }
+    (0..rows)
+        .filter(|&row| inputs.iter().all(|column| !column[row].is_nan()))
+        .count() as i64
 }

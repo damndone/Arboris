@@ -19,6 +19,7 @@ from ..artifacts import (
     write_json,
     write_text_durable,
 )
+from ..data_v2 import duplicate_count
 from ..tabular_io import STATISTICAL_FORMATS, read_table
 from ..graph_model import BranchRef, Edge, Graph, Node, NodeKind, Stage, Trust
 from ..predictive_research.contracts import FeatureRecipeV1
@@ -85,7 +86,7 @@ def _execute_merge(
         raise DataColumnCastValidationError(
             f"merge keys missing: left={missing_left}, right={missing_right}"
         )
-    if left.duplicated(keys).any() and right.duplicated(keys).any():
+    if duplicate_count(left, keys, stop_at_first=True) and duplicate_count(right, keys, stop_at_first=True):
         raise DataColumnCastValidationError(
             "DATA_MERGE_MANY_TO_MANY_BLOCKED; next_step=declare a one-to-one or one-to-many key contract"
         )
@@ -525,7 +526,7 @@ def _execute_tsset(
     duplicate_keys = [panel_column, time_column] if panel_column else [time_column]
     if panel_column and left[panel_column].isna().any():
         raise DataColumnCastValidationError("tsset.panel_id_column must not contain missing values")
-    if left.duplicated(duplicate_keys).any():
+    if duplicate_count(left, duplicate_keys, stop_at_first=True):
         raise DataColumnCastValidationError(
             "tsset rejects duplicate time keys for the declared panel"
         )

@@ -9,6 +9,7 @@ from scipy import stats
 from statsmodels.stats.multitest import multipletests
 
 from . import native_kendall, native_math
+from .data_v2 import bounded_distinct_count, missing_count
 from .statistical_test_values import CATEGORY_MAX_UNIQUE, _safe_float
 from .statistical_test_kernels import _welch_t_statistics
 
@@ -17,14 +18,15 @@ def _is_numeric(series: pd.Series) -> bool:
     return bool(pd.api.types.is_numeric_dtype(series))
 
 
-def _non_null_unique(series: pd.Series) -> int:
-    return int(series.nunique())  # dropna=True already; no copy of the column
+def _non_null_unique(series: pd.Series, *, limit: int = 2) -> int:
+    """Stop once the constancy or category decision is known."""
+    return bounded_distinct_count(series, limit=limit)  # dropna=True already; no copy of the column
 
 
 def _categorical_cardinality(series: pd.Series) -> int | None:
-    unique = _non_null_unique(series)
+    unique = _non_null_unique(series, limit=CATEGORY_MAX_UNIQUE + 1)
     if 2 <= unique <= CATEGORY_MAX_UNIQUE and (
-        not _is_numeric(series) or unique < int(series.count())
+        not _is_numeric(series) or unique < len(series) - missing_count(series)
     ):
         return unique
     return None
