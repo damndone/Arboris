@@ -32,6 +32,9 @@ else:
     import replay_retention
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from agent_eval_v192_state import worker_state_dirs  # noqa: E402
 
 
 def _recorded_tasks(round_folder: Path) -> list[str]:
@@ -45,7 +48,8 @@ def _replay_one(task: str, round_folder: Path, out: Path, registration: list[str
     if not task or Path(task).name != task or folder.resolve() != folder:
         raise ValueError(f"unsafe replay task folder: {folder}")
     folder.mkdir(parents=True, exist_ok=True)
-    env = {**os.environ, "PYTHONPATH": str(ROOT / "backend"), "LC_ALL": "en_US.UTF-8", "LANG": "en_US.UTF-8",
+    env = {**os.environ, **worker_state_dirs(folder),
+           "PYTHONPATH": str(ROOT / "backend"), "LC_ALL": "en_US.UTF-8", "LANG": "en_US.UTF-8",
            "WORKBENCH_AGENT_MODEL": "nvidia/nemotron-3-ultra-550b-a55b", "WORKBENCH_REASONING_EFFORT": "high",
            "WORKBENCH_EVAL_RETRY_DELAYS_S": "0"}
     command = [sys.executable, str(ROOT / "scripts/agent_eval_run.py"), "--out", str(folder), "--suite", "external",
@@ -122,14 +126,20 @@ def _change(old, new, index):
 def compare(round_folder: Path, out: Path) -> dict:
     """Refusals per task up to the first tool result whose outcome differs from the recording."""
     rows = []
+    transport_failures = []
     for replayed_path in sorted(out.glob("qrdata40/ask/*/tasks/*/record.json")):
         task_folder = replayed_path.parts[-4]
         recorded_path = next((path for path in round_folder.glob(f"qrdata40/ask/{task_folder}/tasks/*/record.json")
                               if "attempt0" not in str(path)), None)
         if recorded_path is None:
             continue
-        recorded = _tool_results(json.loads(recorded_path.read_text()))
         replayed_record = json.loads(replayed_path.read_text())
+        turns = (replayed_record.get("conversation") or {}).get("turns") or []
+        if turns and all(turn.get("status") == "transport_error" for turn in turns):
+            transport_failures.append({"task": task_folder, "status": "transport_error",
+                                       "replay": replayed_record.get("replay")})
+            continue
+        recorded = _tool_results(json.loads(recorded_path.read_text()))
         replayed = _tool_results(replayed_record)
         aligned = 0
         first_change = None
@@ -145,7 +155,7 @@ def compare(round_folder: Path, out: Path) -> dict:
             "aligned_results": aligned, "recorded_results": len(recorded), "replayed_results": len(replayed),
             "first_change": first_change,
         })
-    return {"tasks": rows,
+    return {"tasks": rows + transport_failures, "transport_failures": [row["task"] for row in transport_failures],
             "recorded_refusals": sum(row["recorded_refusals"] for row in rows),
             "replayed_refusals": sum(row["replayed_refusals"] for row in rows),
             "tasks_diverged": sum(row["first_change"] is not None for row in rows)}
@@ -185,11 +195,13 @@ def main() -> int:
             if code:
                 failed.append(task)
     report = compare(round_folder, out)
+    transport_failures = report.get("transport_failures", ())
+    failed.extend(task for task in transport_failures if task in tasks and task not in failed)
     report["tasks_failed"] = failed
     report["input_sharing"] = inputs.totals
     (out / "replay_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1))
     print(f"recorded refusals {report['recorded_refusals']}, replayed {report['replayed_refusals']}, "
-          f"tasks diverged {report['tasks_diverged']} of {len(report['tasks'])}")
+          f"tasks diverged {report['tasks_diverged']} of {len(report['tasks']) - len(transport_failures)}")
     if failed:
         print(f"REPLAY INCOMPLETE: {len(failed)} of {len(tasks)} tasks did not run ({', '.join(failed)}); "
               "read their run.log, fix the cause and replay them with --tasks", flush=True)
