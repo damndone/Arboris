@@ -62,6 +62,25 @@
    ]
   }
  ],
- "progress": {},
+ "progress": {
+  "W1": {
+   "status": "done",
+   "commits": [
+    "8a392703"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_actions.py",
+     "reason": "Extend the real provider-boundary tests with complete, unknown and restricted wide schema counts under the existing size limit. Preserve existing assertions."
+    }
+   ]
+  },
+  "W2": {
+   "status": "done",
+   "commits": [
+    "7ae62912"
+   ]
+  }
+ },
  "baseline": "f5f04125c7a8743025ca9094c2f81a8fff96cd06"
 }
