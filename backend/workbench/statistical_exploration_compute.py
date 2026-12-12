@@ -7,6 +7,7 @@ import re
 from typing import Any, Mapping
 import numpy as np
 import pandas as pd
+from .data_v2 import all_nonnegative_integers, missing_count, threshold_flags
 from .statistical_exploration_spec import (
     ExplorationSpec,
     FilterSpec,
@@ -81,38 +82,31 @@ def execute_exploration(frame: Any, spec: ExplorationSpec) -> dict[str, Any]:
 
     if spec.operation == "tabulate":
         weights = None
+        total = len(filtered)
         if (column := spec.options.get('frequency_weight')) is not None:
             column = _require_column(frame, column)
             counts = filtered[column]
-            if not pd.api.types.is_numeric_dtype(counts) or pd.api.types.is_bool_dtype(counts):
+            if counts.dtype.kind not in "iuf":
                 raise StatisticalExplorationValidationError('frequency weights must be finite nonnegative integer counts')
-            import numpy as np
             values = counts.to_numpy(dtype=float, na_value=np.nan)
-            if (not np.isfinite(values).all() or (values < 0).any() or (values != np.floor(values)).any()
-                    or not 0 < values.sum() <= 2 ** 53):
+            if not all_nonnegative_integers(values) or not 0 < values.sum() <= 2 ** 53:
                 raise StatisticalExplorationValidationError('frequency weights must be finite nonnegative integer counts with positive total at most 2^53')
             weights = counts.astype('int64')
-            if weights.sum() > 2 ** 53:
+            total = int(weights.sum())
+            if total > 2 ** 53:
                 raise StatisticalExplorationValidationError('frequency total exceeds the exact-count limit 2^53')
-        result = {**base, "missing_policy": "variablewise", **_frequency_tables(filtered, spec.selected_columns, weights)}
+        result = {**base, "missing_policy": "variablewise", **_frequency_tables(filtered, spec.selected_columns, weights, total)}
         if weights is not None:
-            result.update(frequency_weight=column, weighted_count=int(weights.sum()),
+            result.update(frequency_weight=column, weighted_count=total,
                           observation_unit='represented individuals; source_row_count counts stored rows')
         return result
 
     if spec.operation == "misstable":
-        columns = _selected_columns(frame, spec.selected_columns)
-        return {
-            **base,
-            "missing_policy": "variablewise",
-            "variables": {
-                column: {
-                    "missing": int(filtered[column].isna().sum()),
-                    "nonmissing": int(filtered[column].notna().sum()),
-                }
-                for column in columns
-            },
-        }
+        variables = {}
+        for column in _selected_columns(frame, spec.selected_columns):
+            missing = missing_count(filtered[column])
+            variables[column] = {"missing": missing, "nonmissing": len(filtered) - missing}
+        return {**base, "missing_policy": "variablewise", "variables": variables}
 
     if spec.operation == "corr":
         return _correlation_result(base, filtered, spec.selected_columns, spec.options)
@@ -212,7 +206,7 @@ def _split_numeric(frame: pd.DataFrame, selected: tuple[str, ...]) -> tuple[list
 MAX_TABULATE_VALUES = 100
 
 
-def _frequency_tables(frame: pd.DataFrame, selected: tuple[str, ...], weights=None) -> dict[str, Any]:
+def _frequency_tables(frame: pd.DataFrame, selected: tuple[str, ...], weights: pd.Series | None, total: int) -> dict[str, Any]:
     """Frequencies per value (SPSS FREQUENCIES / Stata tabulate), any column type."""
 
     columns = _selected_columns(frame, selected)
@@ -220,16 +214,17 @@ def _frequency_tables(frame: pd.DataFrame, selected: tuple[str, ...], weights=No
     rows: list[dict[str, Any]] = []
     for column in columns:
         series = frame[column]
-        valid = series.dropna()
         if weights is None:
+            valid = series.dropna()
             counts = valid.value_counts(sort=True)
-            total, valid_count, missing_count = len(series), len(valid), int(series.isna().sum())
+            valid_count = len(valid)
         else:
-            counts = weights[series.notna()].groupby(valid, observed=True, sort=False).sum()
+            present = series.notna()
+            valid_weights = weights[present]
+            counts = valid_weights.groupby(series[present], observed=True, sort=False).sum()
             counts = counts[counts > 0].sort_values(ascending=False, kind='stable')
-            total = int(weights.sum())
-            valid_count = int(weights[series.notna()].sum())
-            missing_count = total - valid_count
+            valid_count = int(valid_weights.sum())
+        missing_count = total - valid_count
         shown = counts.head(MAX_TABULATE_VALUES)
         variables[column] = {
             "obs": int(total),
@@ -458,11 +453,11 @@ def _summarize_groups(
         # "Group by year" means every year the column has, and a missing year is
         # a group of its own: the by-group combinator plans them (sorted, the
         # missing group last, at most 50), so every capability groups alike.
-        from .combinators.by_group import ByGroupRefusal, plan_groups
+        from .combinators.by_group import ByGroupRefusal, group_selections
 
         column = _require_column(frame, group_by)
         try:
-            planned = plan_groups(frame, column)
+            planned = group_selections(frame, column)
         except ByGroupRefusal as refusal:
             raise StatisticalExplorationValidationError(refusal.message) from refusal
         base_spec = ExplorationSpec(
@@ -472,15 +467,15 @@ def _summarize_groups(
             options={key: item for key, item in spec.options.items() if key not in {"group_by", "group_values"}},
         )
         groups = []
-        for group in planned:
-            result = execute_exploration(frame.loc[group.mask], base_spec)
+        for key, value, selection in planned:
+            result = execute_exploration(frame.iloc[selection], base_spec)
             carried = {
                 key: item
                 for key, item in result.items()
                 if key not in {"schema_version", "operation", "source_row_count"}
             }
-            groups.append({"value": group.value if group.value is not None else group.key,
-                           **({"missing_group": True} if group.value is None else {}), **carried})
+            groups.append({"value": value if value is not None else key,
+                           **({"missing_group": True} if value is None else {}), **carried})
         return groups
     if not isinstance(group_values, (list, tuple)) or not group_values:
         raise StatisticalExplorationValidationError(
@@ -587,27 +582,13 @@ def _derived_boolean_series(
             f"derive_boolean source column must be numeric: {source_column}"
         )
     source = frame[source_column]
-    complete = source.dropna()
-    if complete.empty:
-        raise StatisticalExplorationValidationError(
-            f"derive_boolean source column has no nonmissing values: {source_column}"
-        )
-    threshold_value = _stata_percentile(complete, percentile)
+    threshold_value = _stata_percentile(source, percentile)
     if threshold_value is None:
         raise StatisticalExplorationValidationError(
             f"derive_boolean source column has no nonmissing values: {source_column}"
         )
     threshold = float(threshold_value)
-    derived = pd.Series(pd.NA, index=frame.index, dtype="boolean")
-    if comparison == "lte":
-        derived.loc[source.notna()] = source.loc[source.notna()] <= threshold
-    else:
-        derived.loc[source.notna()] = source.loc[source.notna()] >= threshold
-    counts = {
-        "true": int((derived == True).sum()),  # noqa: E712
-        "false": int((derived == False).sum()),  # noqa: E712
-        "missing": int(derived.isna().sum()),
-    }
+    derived, counts = threshold_flags(source, threshold, at_least=comparison == "gte")
     definition = {
         "source_column": source_column,
         "percentile": percentile,
@@ -616,7 +597,7 @@ def _derived_boolean_series(
         "threshold": threshold,
         "quantile_method": STATA_QUANTILE_METHOD,
         "counts": counts,
-        "preview": [None if pd.isna(value) else bool(value) for value in derived.tolist()[:20]],
+        "preview": [None if pd.isna(value) else bool(value) for value in derived.iloc[:20]],
     }
     return derived, definition
 

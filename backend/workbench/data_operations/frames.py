@@ -129,9 +129,10 @@ def _convert_strict(series: pd.Series, target_dtype: DataCastTarget) -> tuple[pd
     return converted, failures
 
 
-def _schema_fingerprint(frame: pd.DataFrame) -> str:
+def _schema_fingerprint(frame: pd.DataFrame, dtypes: Mapping[str, str] | None = None) -> str:
+    dtypes = dtypes or {}
     payload = {
-        "columns": [{"name": str(name), "dtype": str(frame[name].dtype)} for name in frame.columns],
+        "columns": [{"name": str(name), "dtype": dtypes.get(name) or str(frame[name].dtype)} for name in frame.columns],
         "row_count": len(frame),
     }
     return hashlib.sha256(

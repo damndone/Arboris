@@ -12,6 +12,7 @@ import pandas as pd
 from scipy import stats
 
 from . import native_kernels
+from .data_v2 import all_finite
 from .native_studentized_range import accelerate_statsmodels_tukey
 from .statistical_test_values import _safe_float
 
@@ -89,18 +90,14 @@ def _finite_array(values: Sequence[float], *, label: str, minimum: int = 2) -> n
     array = np.asarray(values, dtype=float)
     if array.size < minimum:
         raise ValueError(f"{label} requires at least two observations")
-    if not np.isfinite(array).all():
+    if not all_finite(array):
         raise ValueError(f"{label} requires finite observations")
     return array
 
 
-def _finite_values(values: Sequence[float], *, label: str, minimum: int = 2) -> list[float]:
-    array = np.asarray(values, dtype=float)
-    if array.size < minimum:
-        raise ValueError(f"{label} requires at least two observations")
-    if not np.isfinite(array).all():
-        raise ValueError(f"{label} requires finite observations")
-    return array.tolist()
+def _finite_values(values: Sequence[float], *, label: str, minimum: int = 2) -> np.ndarray:
+    """Preserve the contiguous reduction order of the original list round-trip."""
+    return np.require(_finite_array(values, label=label, minimum=minimum), requirements=["C", "A"])
 
 
 def _evidence_result(
@@ -291,18 +288,14 @@ def statsmodels_pairwise_tukey(values: Sequence[float], labels: Sequence[str]) -
     return comparisons
 
 
-def _mean_interval(values: Sequence[float], level: float = 0.95) -> dict[str, Any] | None:
+def _mean_interval(mean: float, variance: float, n: int, level: float = 0.95) -> dict[str, Any] | None:
     """Student t interval for a mean, n - 1 df, as Stata's ttest and R's t.test print it.
 
     QRData 106 (3f281a47 round) asked for the interval of a paired difference; the results had none,
     so the model worked it out by hand and the numeric check could not tie it to a result.
     """
 
-    n = len(values)
-    if n < 2:
-        return None
-    mean = math.fsum(values) / n
-    standard_error = math.sqrt(sample_variance(values) / n)
+    standard_error = math.sqrt(variance / n)
     if standard_error == 0:
         return None
     half_width = float(stats.t.ppf(0.5 + level / 2, n - 1)) * standard_error
@@ -314,16 +307,17 @@ def _mean_interval(values: Sequence[float], level: float = 0.95) -> dict[str, An
 def one_sample_t_test(values: Sequence[float], *, population_mean: float) -> dict[str, Any]:
     observations = _finite_values(values, label="one_sample_t_test")
     statistic, p_value = stats.ttest_1samp(observations, population_mean)
+    summary = _GroupSummary(observations)
     result = _evidence_result(
         test_id="one_sample_t_test",
         test_type="one_sample_t_test",
         nobs=len(observations),
         statistic=statistic,
         p_value=p_value,
-        effect_size={"effect_size_name": "mean_difference", "value": sum(observations) / len(observations) - population_mean},
+        effect_size={"effect_size_name": "mean_difference", "value": summary.total / summary.n - population_mean},
         assumptions=["independent observations", "approximately normal observations"],
     )
-    interval = _mean_interval(observations)
+    interval = _mean_interval(math.fsum(observations) / summary.n, summary.variance, summary.n)
     if interval is not None:
         result["confidence_interval"] = {**interval, "of": "mean"}
     return result
@@ -335,7 +329,11 @@ def paired_t_test(left: Sequence[float], right: Sequence[float]) -> dict[str, An
     if len(left_values) != len(right_values):
         raise ValueError("paired_t_test requires equal-length pairs")
     # First minus second, as Stata's `ttest a == b`, R's t.test(a, b, paired=TRUE) and SciPy's ttest_rel.
-    differences = [left_values[index] - right_values[index] for index in range(len(left_values))]
+    try:
+        with np.errstate(over="raise"):
+            differences = left_values - right_values
+    except FloatingPointError as exc:
+        raise ValueError("paired_t_test requires finite paired differences") from exc
     mean_difference = math.fsum(differences) / len(differences)
     difference_variance = sample_variance(differences)
     if math.isclose(difference_variance, 0.0, abs_tol=1e-24):
@@ -356,7 +354,7 @@ def paired_t_test(left: Sequence[float], right: Sequence[float]) -> dict[str, An
         assumptions=["valid one-to-one pairing", "approximately normal paired differences"],
         warnings=warning_codes,
     )
-    interval = _mean_interval(differences)
+    interval = _mean_interval(mean_difference, difference_variance, len(differences))
     if interval is not None:
         result["confidence_interval"] = {**interval, "of": "mean paired difference (first minus second)"}
     return result

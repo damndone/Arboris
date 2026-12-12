@@ -214,6 +214,7 @@ def _execute_subset(
         filters = []
     if not isinstance(filters, list):
         raise DataColumnCastValidationError("subset.filters must be a list")
+    mask = pd.Series(True, index=left.index) if filters or legacy_equals else None
     filter_columns: list[str] = []
     for index, filter_spec in enumerate(filters):
         parsed = _require_nested_keys(
@@ -227,22 +228,18 @@ def _execute_subset(
         )
         filter_columns.append(filter_column)
         _require_columns_exist(left, [filter_column], "subset.filters")
-        _subset_filter_mask(left[filter_column], parsed, f"subset.filters[{index}]")
+        mask &= _subset_filter_mask(left[filter_column], parsed, f"subset.filters[{index}]")
     overlap = set(legacy_equals) & set(filter_columns)
     if overlap:
         raise DataColumnCastValidationError(
             "subset.equals and subset.filters cannot both declare: "
             + ", ".join(sorted(overlap))
         )
-    mask = pd.Series(True, index=left.index)
     for column, value in legacy_equals.items():
         mask &= left[column].eq(value).fillna(False)
-    for index, filter_spec in enumerate(filters):
-        column = str(filter_spec["column"])
-        mask &= _subset_filter_mask(
-            left[column], filter_spec, f"subset.filters[{index}]"
-        )
-    result = left.loc[mask].loc[:, columns].copy()
+    result = left.loc[:, columns]
+    if mask is not None:
+        result = result.loc[mask]
     row_indices = parameters.get("row_indices")
     if "row_index_range" in parameters and "row_range" in parameters:
         raise DataColumnCastValidationError(

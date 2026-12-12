@@ -3,7 +3,10 @@ from __future__ import annotations
 import re
 from typing import Any
 
+import numpy as np
 import pandas as pd
+
+from .data_v2 import missing_count
 
 
 def normalize_column_name(name: str) -> str:
@@ -54,8 +57,8 @@ def _coerce_numeric_like_columns(
         is_likely_numeric = any(pat in col.lower() for pat in _NUMERIC_HEURISTIC_PATTERNS)
         threshold = 0.80 if is_likely_numeric else 0.90
         numeric = pd.to_numeric(frame[col], errors="coerce")
-        good = numeric.notna().sum()
-        total = numeric.notna().sum() + numeric.isna().sum()
+        total = np.int64(len(numeric))
+        good = total - missing_count(numeric)
         if total > 0 and (good / total) >= threshold:
             frame[col] = numeric
             actions.append({

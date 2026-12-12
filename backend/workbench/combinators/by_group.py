@@ -138,18 +138,37 @@ def check_group_cardinality(frame: pd.DataFrame, column: str, *, max_groups: int
     _validated_group_values(frame, column, max_groups)
 
 
-def plan_groups(frame: pd.DataFrame, column: str, *, max_groups: int = MAX_GROUPS) -> list[Group]:
-    """The groups of ``column``, sorted by value, the missing group last."""
+def _ordered_levels(frame, column, max_groups):
     values, present, has_missing = _validated_group_values(frame, column, max_groups)
     distinct = sorted(present.tolist(), key=lambda item: (str(type(item)), item))
-    groups = [
-        Group(index=index, key=_display(value), value=value, mask=(values == value).to_numpy())
-        for index, value in enumerate(distinct, start=1)
-    ]
+    return values, distinct, has_missing
+
+
+def _masks(values, distinct, has_missing):
+    for value in distinct:
+        yield _display(value), value, (values == value).to_numpy(dtype=bool, na_value=False)
     if has_missing:
-        groups.append(Group(index=len(groups) + 1, key=MISSING_GROUP, value=None,
-                            mask=values.isna().to_numpy()))
-    return groups
+        yield MISSING_GROUP, None, values.isna().to_numpy()
+
+
+def plan_groups(frame: pd.DataFrame, column: str, *, max_groups: int = MAX_GROUPS) -> list[Group]:
+    """The groups of ``column``, sorted by value, the missing group last."""
+    masks = _masks(*_ordered_levels(frame, column, max_groups))
+    return [Group(index=i, key=key, value=value, mask=mask) for i, (key, value, mask) in enumerate(masks, 1)]
+
+
+def group_selections(frame: pd.DataFrame, column: str):
+    """Yield positional selectors for subset-only operations, validating the full request first."""
+    from ..data_v2 import group_positions
+
+    values, distinct, missing = _ordered_levels(frame, column, MAX_GROUPS)
+    selectors = group_positions(values, distinct, missing)
+    if selectors is None:
+        return _masks(values, distinct, missing)
+    labels = [(_display(value), value) for value in distinct]
+    if missing:
+        labels.append((MISSING_GROUP, None))
+    return ((key, value, selector) for (key, value), selector in zip(labels, selectors, strict=True))
 
 
 def too_small(nobs: int, parameters: int, *, events: int | None = None) -> str | None:
@@ -221,10 +240,11 @@ def run_by_group(frame: pd.DataFrame, column: str, run_one: Any) -> list[dict[st
     """Run ``run_one(subset)`` on each group's rows; a failure is not estimable, with its reason."""
     import numpy as np
     outcomes: list[dict[str, Any]] = []
-    for group in plan_groups(frame, column):
-        entry: dict[str, Any] = {"key": group.key, "index": group.index, "nobs": group.nobs}
+    for index, (key, _, selection) in enumerate(group_selections(frame, column), 1):
+        nobs = len(selection) if selection.dtype == np.intp else int(selection.sum())
+        entry: dict[str, Any] = {"key": key, "index": index, "nobs": nobs}
         try:
-            entry.update(status="estimated", result=run_one(frame.loc[group.mask]))
+            entry.update(status="estimated", result=run_one(frame.iloc[selection]))
         except (ValueError, ArithmeticError, np.linalg.LinAlgError) as error:
             entry.update(status="not_estimable", reason=str(error) or type(error).__name__)
         outcomes.append(entry)

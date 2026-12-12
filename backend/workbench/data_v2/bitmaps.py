@@ -29,6 +29,25 @@ def library():
     lib.arboris_data_retains_flagged.restype = ctypes.c_int32
     lib.arboris_data_distinct3.argtypes = [ptr, size, ctypes.c_uint8]
     lib.arboris_data_distinct3.restype = ctypes.c_int32
+    for predicate in (lib.arboris_data_all_zero_one, lib.arboris_data_all_finite, lib.arboris_data_all_counts):
+        predicate.argtypes = [ptr, size]
+        predicate.restype = ctypes.c_int32
+    lib.arboris_data_distinct_limit.argtypes = [ptr, size, ctypes.c_uint8, size]
+    lib.arboris_data_distinct_limit.restype = ctypes.c_int32
+    lib.arboris_data_threshold.argtypes = [ptr, size, ctypes.c_double, ctypes.c_uint8, ptr, ptr, ptr]
+    lib.arboris_data_threshold.restype = ctypes.c_int32
+    lib.arboris_data_missing_count.argtypes = [ptr, size]
+    lib.arboris_data_missing_count.restype = ctypes.c_int64
+    lib.arboris_data_mask_summary.argtypes = [ptr, size, ptr, size]
+    lib.arboris_data_mask_summary.restype = ctypes.c_int64
+    lib.arboris_data_membership.argtypes = [ptr, size, ptr, size, ctypes.c_uint8, ctypes.c_uint8, ptr, ptr]
+    lib.arboris_data_membership.restype = ctypes.c_int32
+    lib.arboris_data_group_positions.argtypes = [ptr, size, ptr, size, ctypes.c_uint8, ptr, ptr]
+    lib.arboris_data_group_positions.restype = ctypes.c_int32
+    lib.arboris_data_ordered_page.argtypes = [ptr, size, ctypes.c_uint8, ctypes.c_uint8, size, size, ptr]
+    lib.arboris_data_ordered_page.restype = ctypes.c_int32
+    lib.arboris_data_sorted_run_bins.argtypes = [ptr, size, ctypes.c_uint8, ptr, size]
+    lib.arboris_data_sorted_run_bins.restype = ctypes.c_int64
     return lib
 
 
@@ -65,3 +84,25 @@ def positions(bitmap, rows):
     if lib.arboris_data_positions(*args, result.ctypes.data, count) != count:
         raise ValueError("invalid registered position buffer")
     return result
+
+
+def mask_summary(flags: np.ndarray, limit: int) -> tuple[int, np.ndarray]:
+    """Count all true entries and retain only the first requested positions."""
+    if flags.ndim != 1 or flags.dtype != np.bool_ or limit < 0:
+        raise ValueError("expected a boolean vector and nonnegative position limit")
+    prefix = np.empty(min(limit, len(flags)), dtype=np.int64)
+    lib = library()
+    if lib is not None and flags.flags.c_contiguous:
+        count = lib.arboris_data_mask_summary(flags.ctypes.data, len(flags), prefix.ctypes.data, len(prefix))
+        if not 0 <= count <= len(flags):
+            raise RuntimeError("invalid native mask count")
+    else:
+        count = int(np.count_nonzero(flags))
+        filled = 0
+        for start in range(0, len(flags), 4096):
+            if filled >= min(count, limit):
+                break
+            part = np.flatnonzero(flags[start:start + 4096])[:limit - filled]
+            prefix[filled:filled + len(part)] = start + part
+            filled += len(part)
+    return count, prefix[:count]

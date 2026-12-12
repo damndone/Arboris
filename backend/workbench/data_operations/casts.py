@@ -19,6 +19,8 @@ from ..artifacts import (
     write_text_durable,
 )
 from ..tabular_io import STATISTICAL_FORMATS, read_table
+from ..data_v2 import missing_count
+from ..data_v2.bitmaps import mask_summary
 from ..graph_model import BranchRef, Edge, Graph, Node, NodeKind, Stage, Trust
 from ..predictive_research.contracts import FeatureRecipeV1
 from ..predictive_research.feature_recipe import apply_feature_recipe
@@ -26,6 +28,23 @@ from .specs import DataColumnCastEffect, DataColumnCastItemResult, DataColumnCas
 from .frames import _convert_strict, _read_frame, _schema_fingerprint, _schema_sidecar_path, _write_frame_artifact
 from .source_cache import load_verified_frame
 from .graph import _commit_batch_graph_child, _commit_graph_child, _ensure_node_index_entry, _ensure_registered_artifact, _graph_store_for, _resolve_source
+
+
+def _preview_cast_item(source: pd.Series, target_dtype: DataCastTarget) -> DataColumnCastItemResult:
+    converted, failures = _convert_strict(source, target_dtype)
+    before_missing = missing_count(source)
+    failure_count, examples = mask_summary(failures.to_numpy(dtype=bool), 5)
+    return DataColumnCastItemResult(
+        column=source.name,
+        target_dtype=target_dtype,
+        before_dtype=str(source.dtype),
+        after_dtype=str(converted.dtype),
+        success_count=len(source) - before_missing - failure_count,
+        failure_count=failure_count,
+        failure_examples=tuple(str(value) for value in source.iloc[examples].tolist()),
+        new_missing_count=max(0, missing_count(converted) - before_missing),
+        status="blocked" if failure_count else "ready",
+    )
 
 
 def preview_data_column_cast(
@@ -41,14 +60,9 @@ def preview_data_column_cast(
             f"column {spec.column!r} is not present in source artifact"
         )
 
-    source = frame[spec.column]
-    converted, failures = _convert_strict(source, spec.target_dtype)
-    before_missing = int(source.isna().sum())
-    after_missing = int(converted.isna().sum())
+    item = _preview_cast_item(frame[spec.column], spec.target_dtype)
     schema_before = _schema_fingerprint(frame)
-    after_frame = frame.copy()
-    after_frame[spec.column] = converted
-    schema_after = _schema_fingerprint(after_frame)
+    schema_after = _schema_fingerprint(frame, {spec.column: item.after_dtype})
     source_sha = str(artifact.get("sha256") or sha256_file(source_path))
     identity = {
         "spec": spec.to_dict(),
@@ -61,7 +75,6 @@ def preview_data_column_cast(
             "utf-8"
         )
     ).hexdigest()
-    failure_examples = tuple(str(value) for value in source[failures].head(5).tolist())
     downstream = tuple(
         node_id
         for node_id, candidate in graph.nodes.items()
@@ -71,17 +84,17 @@ def preview_data_column_cast(
         spec=spec,
         source_sha256=source_sha,
         row_count=len(frame),
-        before_dtype=str(source.dtype),
-        after_dtype=str(converted.dtype),
-        success_count=int((~failures & ~source.isna()).sum()),
-        failure_count=int(failures.sum()),
-        failure_examples=failure_examples,
-        new_missing_count=max(0, after_missing - before_missing),
+        before_dtype=item.before_dtype,
+        after_dtype=item.after_dtype,
+        success_count=item.success_count,
+        failure_count=item.failure_count,
+        failure_examples=item.failure_examples,
+        new_missing_count=item.new_missing_count,
         schema_fingerprint_before=schema_before,
         schema_fingerprint_after=schema_after,
         fingerprint=fingerprint,
         downstream_invalidation=downstream,
-        status="blocked" if bool(failures.any()) else "ready",
+        status=item.status,
     )
 
 
@@ -381,30 +394,8 @@ def preview_data_columns_cast(
             )
 
     schema_before = _schema_fingerprint(frame)
-    after_frame = frame.copy()
-    results: list[DataColumnCastItemResult] = []
-    for item in spec.casts:
-        source = frame[item.column]
-        converted, failures = _convert_strict(source, item.target_dtype)
-        after_frame[item.column] = converted
-        before_missing = int(source.isna().sum())
-        after_missing = int(converted.isna().sum())
-        results.append(
-            DataColumnCastItemResult(
-                column=item.column,
-                target_dtype=item.target_dtype,
-                before_dtype=str(source.dtype),
-                after_dtype=str(converted.dtype),
-                success_count=int((~failures & ~source.isna()).sum()),
-                failure_count=int(failures.sum()),
-                failure_examples=tuple(
-                    str(value) for value in source[failures].head(5).tolist()
-                ),
-                new_missing_count=max(0, after_missing - before_missing),
-                status="blocked" if bool(failures.any()) else "ready",
-            )
-        )
-    schema_after = _schema_fingerprint(after_frame)
+    results = [_preview_cast_item(frame[item.column], item.target_dtype) for item in spec.casts]
+    schema_after = _schema_fingerprint(frame, {item.column: item.after_dtype for item in results})
     source_sha = str(artifact.get("sha256") or sha256_file(source_path))
     identity = {
         "spec": spec.to_dict(),

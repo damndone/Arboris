@@ -12,6 +12,7 @@ import math
 import numpy as np
 from scipy import optimize, stats
 
+from ..data_v2 import all_zero_one
 from .context import UNSERVED_OUTCOME, CheckContext, families_serving, public_column, served_outcome_types
 from .contracts import CheckOutcome, CheckSpec, Threshold
 
@@ -70,7 +71,7 @@ def separation_reason(model) -> str | None:
 
     design = design_from_fitted(SimpleNamespace(model=model))
     y = np.asarray(getattr(model, "endog", []), dtype=float)
-    if design is None or not len(y) or not set(np.unique(y).tolist()) <= {0.0, 1.0}:
+    if design is None or not len(y) or not all_zero_one(y):
         return None
     direction = _separating_direction(design.matrix, np.where(y > 0.5, 1.0, -1.0))
     if direction is None:
@@ -87,8 +88,7 @@ def separation(context: CheckContext, spec: CheckSpec) -> CheckOutcome:
     y = context.outcome
     if design is None or y is None:
         return CheckOutcome("not_checked", "The fit does not expose its design matrix and outcome.")
-    values = set(np.unique(y).tolist())
-    if not values <= {0.0, 1.0}:
+    if not all_zero_one(y):
         return CheckOutcome("not_checked", "Separation is checked for 0/1 outcomes.")
     sign = np.where(y > 0.5, 1.0, -1.0)
     direction = _separating_direction(design.matrix, sign)

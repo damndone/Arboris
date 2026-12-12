@@ -21,6 +21,7 @@ from ..artifacts import (
     write_text_durable,
 )
 from ..tabular_io import STATISTICAL_FORMATS, read_table
+from ..data_v2 import numeric_membership
 from ..graph_model import BranchRef, Edge, Graph, Node, NodeKind, Stage, Trust
 from ..predictive_research.contracts import FeatureRecipeV1
 from ..predictive_research.feature_recipe import apply_feature_recipe
@@ -173,9 +174,13 @@ def _require_nested_keys(
 def _require_present_values(series: pd.Series, values: list[Any], name: str) -> None:
     """A filter on a value the column does not hold keeps or drops nothing it meant to, without any sign of it."""
     absent = [value for value in values if not series.eq(value).any()]
+    _refuse_absent_values(series, absent, name)
+
+
+def _refuse_absent_values(series: pd.Series, absent: list[Any], name: str) -> None:
     if not absent:
         return
-    levels = series.dropna().astype(str).unique().tolist()
+    levels = series.dropna().astype(str).unique()
     close = [match for value in absent for match in difflib.get_close_matches(str(value), levels, n=3, cutoff=0.6)]
     hint = f" Closest values: {', '.join(dict.fromkeys(close))}." if close else (
         f" Values: {', '.join(levels[:20])}." if len(levels) <= 20 else "")
@@ -228,6 +233,11 @@ def _subset_filter_mask(series: pd.Series, filter_spec: Mapping[str, Any], name:
                 raise DataColumnCastValidationError(
                     f"{name}.value must be a non-empty list for {operator}"
                 )
+            matched = numeric_membership(series, value, exclude=operator == "not_in")
+            if matched is not None:
+                mask, absent = matched
+                _refuse_absent_values(series, absent, name)
+                return mask
             _require_present_values(series, value, name)
             mask = series.isin(value)
             if operator == "not_in":

@@ -163,14 +163,170 @@ def read_registered_columns(pinned, artifact_id: str, names: Sequence[str], *, l
     return _from_frame(record, frame, names, labels, physical)
 
 
-def bounded_distinct_count(series: pd.Series) -> int:
-    """Count nonmissing distinct values, stopping at three for native 64-bit columns."""
+def bounded_distinct_count(series: pd.Series, *, limit: int = 3) -> int:
+    """Cap nonmissing cardinality, stopping early for small limits on native 64-bit columns."""
+    if type(limit) is not int or limit < 1:
+        raise ValueError("expected a positive distinct count limit")
     dtype = series.dtype
-    if isinstance(dtype, np.dtype) and dtype.isnative and dtype.itemsize == 8 and dtype.kind in "fiu":
+    if limit <= 16 and isinstance(dtype, np.dtype) and dtype.isnative and dtype.itemsize == 8 and dtype.kind in "fiu":
         values = series.to_numpy(copy=False)
         if values.flags.c_contiguous and values.flags.aligned and (lib := bitmaps.library()) is not None:
-            count = lib.arboris_data_distinct3(values.ctypes.data, len(values), int(dtype.kind == "f"))
-            if not 0 <= count <= min(3, len(values)):
+            args = (values.ctypes.data, len(values), int(dtype.kind == "f"))
+            count = lib.arboris_data_distinct3(*args) if limit == 3 else lib.arboris_data_distinct_limit(*args, limit)
+            if not 0 <= count <= min(limit, len(values)):
                 raise ValueError("invalid native distinct count")
             return count
-    return min(series.nunique(dropna=True), 3)
+    return min(series.nunique(dropna=True), limit)
+
+
+def _all_values(values, predicate, reference):
+    if values.dtype == np.float64 and values.flags.forc and values.flags.aligned:
+        lib = bitmaps.library()
+        if lib is not None:
+            result = getattr(lib, predicate)(values.ctypes.data, values.size)
+            if result not in (0, 1):
+                raise RuntimeError(f"invalid input buffer for {predicate}")
+            return bool(result)
+    return bool(np.all(reference(values)))
+
+
+def all_zero_one(values: np.ndarray) -> bool:
+    """Accept only exact zeros and ones. Neither value needs to occur."""
+    return _all_values(values, "arboris_data_all_zero_one", lambda v: (v == 0) | (v == 1))
+
+
+def all_finite(values: np.ndarray) -> bool:
+    return _all_values(values, "arboris_data_all_finite", np.isfinite)
+
+
+def threshold_flags(source: pd.Series, threshold: float, *, at_least: bool) -> tuple[pd.Series, dict[str, int]]:
+    """Inclusive threshold with a nullable flag and exact true, false and missing counts."""
+    values = source.to_numpy(copy=False) if source.dtype == np.dtype(float) else None
+    if (values is not None and values.flags.c_contiguous and values.flags.aligned
+            and (lib := bitmaps.library()) is not None):
+        flags = np.empty(len(source), dtype=bool)
+        mask = np.empty(len(source), dtype=bool)
+        counts = np.empty(2, dtype=np.uintp)
+        result = lib.arboris_data_threshold(
+            values.ctypes.data, len(source), threshold, at_least,
+            flags.ctypes.data, mask.ctypes.data, counts.ctypes.data,
+        )
+        if result != 0:
+            raise RuntimeError("invalid threshold buffers")
+        derived = pd.Series(pd.arrays.BooleanArray(flags, mask), index=source.index, copy=False)
+        true, missing = map(int, counts)
+    else:
+        valid = source.notna()
+        derived = pd.Series(pd.NA, index=source.index, dtype="boolean")
+        complete = source.loc[valid]
+        derived.loc[valid] = complete >= threshold if at_least else complete <= threshold
+        true, missing = int(derived.sum()), len(source) - int(valid.sum())
+    return derived, {"true": true, "false": len(source) - true - missing, "missing": missing}
+
+
+def all_nonnegative_integers(values: np.ndarray) -> bool:
+    """Per-value count validity, independent of total weight restrictions."""
+    return _all_values(values, "arboris_data_all_counts",
+                       lambda v: np.isfinite(v) & (v >= 0) & (v == np.floor(v)))
+
+
+def missing_count(series: pd.Series) -> int:
+    """Physical missing entries only. Declared missing codes stay a separate policy."""
+    if isinstance(series.dtype, np.dtype) and series.dtype.kind in "iub":
+        return 0
+    if series.dtype == np.dtype(float):
+        values = series.to_numpy(copy=False)
+        if values.flags.c_contiguous and values.flags.aligned and (lib := bitmaps.library()) is not None:
+            missing = lib.arboris_data_missing_count(values.ctypes.data, len(values))
+            if not 0 <= missing <= len(values):
+                raise RuntimeError("invalid native missing count")
+            return missing
+    return int(series.isna().sum())
+
+
+def numeric_membership(series: pd.Series, targets: list, *, exclude: bool):
+    """A nonmissing row mask and absent requests, or None for pandas-only comparison semantics."""
+    dtype = series.dtype
+    if dtype == np.dtype(np.int64):
+        if any(type(v) is not int or not -(2**63) <= v < 2**63 for v in targets):
+            return None
+    elif dtype == np.dtype(np.float64):
+        if not all((type(v) is float and not np.isnan(v)) or (type(v) is int and abs(v) <= 2**53)
+                   for v in targets):
+            return None
+    else:
+        return None
+    values = series.to_numpy(copy=False)
+    if not values.flags.c_contiguous or not values.flags.aligned or (lib := bitmaps.library()) is None:
+        return None
+    keys = np.asarray(targets, dtype=dtype)
+    mask = np.empty(len(series), dtype=bool)
+    found = np.empty(len(keys), dtype=bool)
+    if lib.arboris_data_membership(values.ctypes.data, len(values), keys.ctypes.data, len(keys),
+                                   dtype.kind == "f", exclude, mask.ctypes.data, found.ctypes.data) != 0:
+        raise RuntimeError("invalid membership buffers")
+    return pd.Series(mask, index=series.index, name=series.name, copy=False), [targets[i] for i in np.flatnonzero(~found)]
+
+
+def _native_numbers(series: pd.Series):
+    if series.dtype not in (np.dtype(float), np.dtype(np.int64), np.dtype(np.uint64)):
+        return None
+    values = series.to_numpy(copy=False)
+    if values.flags.c_contiguous and values.flags.aligned and (lib := bitmaps.library()) is not None:
+        return values, lib
+    return None
+
+
+def group_positions(series: pd.Series, levels: list, has_missing: bool):
+    """Stable positions for ordered unique numeric levels, with missing rows last.
+
+    Use a shared index only when positions and temporary byte codes together
+    require fewer row bytes than the full set of boolean masks.
+    """
+    groups = len(levels) + int(has_missing)
+    if groups <= np.dtype(np.intp).itemsize + 1 or len(levels) > 255:
+        return None
+    if (native := _native_numbers(series)) is None:
+        return None
+    values, lib = native
+    keys = np.asarray(levels, dtype=values.dtype)
+    positions = np.empty(len(values), dtype=np.intp)
+    offsets = np.empty(len(keys) + 2, dtype=np.uintp)
+    status = lib.arboris_data_group_positions(values.ctypes.data, len(values), keys.ctypes.data, len(keys),
+                                              values.dtype.kind == "f", positions.ctypes.data, offsets.ctypes.data)
+    if status != 0 or offsets[groups] != len(values):
+        raise RuntimeError("numeric group levels do not cover the selected rows")
+    return [positions[offsets[i]:offsets[i + 1]] for i in range(groups)]
+
+
+def ordered_page(series: pd.Series, *, offset: int, limit: int, descending: bool) -> np.ndarray:
+    """Positions in a stable value order, with missing rows last in either direction."""
+    if offset < 0 or limit < 1:
+        raise ValueError("expected nonnegative offset and positive page size")
+    if (native := _native_numbers(series)) is None:
+        values = pd.Series(series.array, copy=False)
+        order = values.sort_values(ascending=not descending, kind="mergesort", na_position="last")
+        return order.index[offset:offset + limit].to_numpy(dtype=np.intp, copy=True)
+    values, lib = native
+    count = max(0, min(limit, len(values) - offset))
+    positions = np.empty(count, dtype=np.intp)
+    if count and lib.arboris_data_ordered_page(values.ctypes.data, len(values), ord(values.dtype.kind),
+                                                descending, offset, count, positions.ctypes.data) != 0:
+        raise RuntimeError("invalid ordered page buffers")
+    return positions
+
+
+def sorted_run_bins(series: pd.Series, max_bins: int):
+    """Split sorted nonmissing levels equally, returning each bin's first row, last level start and stop.
+
+    Missing values must be last. An unsupported column returns None for pandas grouping.
+    """
+    if max_bins < 0 or (native := _native_numbers(series)) is None:
+        return None
+    values, lib = native
+    bounds = np.empty((min(len(values), max_bins), 3), dtype=np.intp)
+    distinct = lib.arboris_data_sorted_run_bins(values.ctypes.data, len(values), values.dtype.kind == "f",
+                                                 bounds.ctypes.data, len(bounds))
+    if not 0 <= distinct <= len(values):
+        raise RuntimeError("invalid ordered bin buffers")
+    return distinct, bounds[:distinct]

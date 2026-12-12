@@ -161,28 +161,402 @@ pub unsafe extern "C" fn arboris_data_distinct3(
     rows: usize,
     floating: u8,
 ) -> i32 {
-    if values.is_null() || !values.is_aligned() || rows > isize::MAX as usize / 8 || floating > 1 {
+    arboris_data_distinct_limit(values, rows, floating, 3)
+}
+
+/// # Safety
+/// Input must address rows readable, aligned 64-bit integers or IEEE doubles.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_distinct_limit(
+    values: *const u64,
+    rows: usize,
+    floating: u8,
+    limit: usize,
+) -> i32 {
+    let mut seen = [0; 16];
+    if values.is_null()
+        || !values.is_aligned()
+        || rows > isize::MAX as usize / 8
+        || floating > 1
+        || !(1..=seen.len()).contains(&limit)
+    {
         return -1;
     }
-    let mut seen = [0; 2];
     let mut count = 0;
-    for mut key in slice::from_raw_parts(values, rows).iter().copied() {
-        if floating == 1 {
-            let value = f64::from_bits(key);
-            if value.is_nan() {
-                continue;
-            }
-            if value == 0.0 {
-                key = 0;
-            }
-        }
+    for &bits in slice::from_raw_parts(values, rows) {
+        let Some(key) = numeric_key(bits, floating == 1) else {
+            continue;
+        };
         if !seen[..count].contains(&key) {
-            if count == seen.len() {
-                return 3;
+            if count + 1 == limit {
+                return limit as i32;
             }
             seen[count] = key;
             count += 1;
         }
     }
     count as i32
+}
+
+unsafe fn all_values(values: *const f64, rows: usize, test: impl Fn(f64) -> bool) -> i32 {
+    if values.is_null() || !values.is_aligned() || rows > isize::MAX as usize / 8 {
+        return -1;
+    }
+    slice::from_raw_parts(values, rows)
+        .iter()
+        .copied()
+        .all(test) as i32
+}
+
+/// # Safety
+/// Values must address rows readable, aligned doubles.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_all_zero_one(values: *const f64, rows: usize) -> i32 {
+    all_values(values, rows, |v| v == 0.0 || v == 1.0)
+}
+
+/// # Safety
+/// Values must address rows readable, aligned doubles.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_all_finite(values: *const f64, rows: usize) -> i32 {
+    all_values(values, rows, f64::is_finite)
+}
+
+/// # Safety
+/// Input and outputs are disjoint, aligned buffers of rows elements each.
+/// Counts must hold two aligned usizes for true and missing totals.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_threshold(
+    values: *const f64,
+    rows: usize,
+    threshold: f64,
+    at_least: u8,
+    flags: *mut u8,
+    missing: *mut u8,
+    counts: *mut usize,
+) -> i32 {
+    if values.is_null()
+        || !values.is_aligned()
+        || rows > isize::MAX as usize / 8
+        || at_least > 1
+        || flags.is_null()
+        || missing.is_null()
+        || counts.is_null()
+        || !counts.is_aligned()
+    {
+        return -1;
+    }
+    let flags = slice::from_raw_parts_mut(flags, rows);
+    let missing = slice::from_raw_parts_mut(missing, rows);
+    let mut totals = [0usize; 2];
+    for (i, &value) in slice::from_raw_parts(values, rows).iter().enumerate() {
+        let matches = if at_least == 1 {
+            value >= threshold
+        } else {
+            value <= threshold
+        };
+        flags[i] = matches as u8;
+        missing[i] = value.is_nan() as u8;
+        totals[0] += matches as usize;
+        totals[1] += missing[i] as usize;
+    }
+    slice::from_raw_parts_mut(counts, 2).copy_from_slice(&totals);
+    0
+}
+
+/// # Safety
+/// Values must address rows readable, aligned doubles.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_all_counts(values: *const f64, rows: usize) -> i32 {
+    all_values(values, rows, |v| {
+        v.is_finite() && v >= 0.0 && v.trunc() == v
+    })
+}
+
+/// # Safety
+/// Values must address rows readable, aligned doubles.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_missing_count(values: *const f64, rows: usize) -> i64 {
+    if values.is_null() || !values.is_aligned() || rows > isize::MAX as usize / 8 {
+        return -1;
+    }
+    slice::from_raw_parts(values, rows)
+        .iter()
+        .filter(|v| v.is_nan())
+        .count() as i64
+}
+
+/// # Safety
+/// Flags cover rows bytes. Prefix is a disjoint aligned buffer of capacity i64 positions.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_mask_summary(
+    flags: *const u8,
+    rows: usize,
+    prefix: *mut i64,
+    capacity: usize,
+) -> i64 {
+    if flags.is_null()
+        || rows > isize::MAX as usize
+        || prefix.is_null()
+        || !prefix.is_aligned()
+        || capacity > isize::MAX as usize / 8
+    {
+        return -1;
+    }
+    let prefix = slice::from_raw_parts_mut(prefix, capacity);
+    let mut count = 0;
+    for (position, &flag) in slice::from_raw_parts(flags, rows).iter().enumerate() {
+        if flag != 0 {
+            if count < capacity {
+                prefix[count] = position as i64;
+            }
+            count += 1;
+        }
+    }
+    count as i64
+}
+
+fn numeric_key(bits: u64, floating: bool) -> Option<u64> {
+    if !floating {
+        return Some(bits);
+    }
+    let value = f64::from_bits(bits);
+    (!value.is_nan()).then_some(if value == 0.0 { 0 } else { bits })
+}
+
+/// # Safety
+/// Values and targets address rows and size aligned 64-bit elements respectively.
+/// The disjoint byte outputs mask and present have the same corresponding lengths.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_membership(
+    values: *const u64,
+    rows: usize,
+    targets: *const u64,
+    size: usize,
+    floating: u8,
+    exclude: u8,
+    mask: *mut u8,
+    present: *mut u8,
+) -> i32 {
+    if values.is_null()
+        || !values.is_aligned()
+        || targets.is_null()
+        || !targets.is_aligned()
+        || rows.max(size) > isize::MAX as usize / 8
+        || mask.is_null()
+        || present.is_null()
+        || floating > 1
+        || exclude > 1
+    {
+        return -1;
+    }
+    let floating = floating == 1;
+    let targets = slice::from_raw_parts(targets, size);
+    let mut found = std::collections::HashMap::new();
+    for &target in targets {
+        let Some(key) = numeric_key(target, floating) else {
+            return -1;
+        };
+        found.insert(key, false);
+    }
+    for (&value, flag) in slice::from_raw_parts(values, rows)
+        .iter()
+        .zip(slice::from_raw_parts_mut(mask, rows))
+    {
+        *flag = match numeric_key(value, floating) {
+            None => 0,
+            Some(key) => match found.get_mut(&key) {
+                Some(hit) => {
+                    *hit = true;
+                    1 - exclude
+                }
+                None => exclude,
+            },
+        };
+    }
+    for (&target, seen) in targets.iter().zip(slice::from_raw_parts_mut(present, size)) {
+        *seen = numeric_key(target, floating).is_some_and(|key| found[&key]) as u8;
+    }
+    0
+}
+
+/// # Safety
+/// Values and levels address rows and groups aligned 64-bit elements respectively.
+/// The disjoint aligned outputs hold rows positions and groups + 2 offsets,
+/// including a final range for missing observations.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_group_positions(
+    values: *const u64,
+    rows: usize,
+    levels: *const u64,
+    groups: usize,
+    floating: u8,
+    positions: *mut usize,
+    offsets: *mut usize,
+) -> i32 {
+    if values.is_null()
+        || !values.is_aligned()
+        || levels.is_null()
+        || !levels.is_aligned()
+        || rows > isize::MAX as usize / 8
+        || groups > u8::MAX as usize
+        || floating > 1
+        || positions.is_null()
+        || !positions.is_aligned()
+        || offsets.is_null()
+        || !offsets.is_aligned()
+    {
+        return -1;
+    }
+    let mut index = std::collections::HashMap::with_capacity(groups);
+    for (rank, &bits) in slice::from_raw_parts(levels, groups).iter().enumerate() {
+        let Some(key) = numeric_key(bits, floating == 1) else {
+            return -1;
+        };
+        if index.insert(key, rank as u8).is_some() {
+            return -1;
+        }
+    }
+    let offsets = slice::from_raw_parts_mut(offsets, groups + 2);
+    offsets.fill(0);
+    let mut codes = Vec::with_capacity(rows);
+    for &bits in slice::from_raw_parts(values, rows) {
+        let rank = match numeric_key(bits, floating == 1) {
+            None => groups as u8,
+            Some(key) => match index.get(&key) {
+                Some(&rank) => rank,
+                None => return -1,
+            },
+        };
+        codes.push(rank);
+        offsets[rank as usize + 1] += 1;
+    }
+    for i in 1..offsets.len() {
+        offsets[i] += offsets[i - 1];
+    }
+    let positions = slice::from_raw_parts_mut(positions, rows);
+    let mut next = offsets[..=groups].to_vec();
+    for (position, rank) in codes.into_iter().enumerate() {
+        let slot = &mut next[rank as usize];
+        positions[*slot] = position;
+        *slot += 1;
+    }
+    0
+}
+
+fn select_page<T: PartialOrd>(values: &[T], offset: usize, descending: bool, output: &mut [usize]) {
+    let compare = |&left: &usize, &right: &usize| {
+        let (a, b) = (&values[left], &values[right]);
+        match a.partial_cmp(b) {
+            Some(order) if descending => order.reverse(),
+            Some(order) => order,
+            None => (a.partial_cmp(a).is_none()).cmp(&b.partial_cmp(b).is_none()),
+        }
+        .then(left.cmp(&right))
+    };
+    let mut order: Vec<usize> = (0..values.len()).collect();
+    if offset > 0 {
+        order.select_nth_unstable_by(offset, compare);
+    }
+    let tail = &mut order[offset..];
+    if output.len() < tail.len() {
+        tail.select_nth_unstable_by(output.len(), compare);
+    }
+    output.copy_from_slice(&tail[..output.len()]);
+    output.sort_unstable_by(compare);
+}
+
+/// # Safety
+/// Values addresses rows aligned 64-bit numbers. Output addresses count
+/// aligned positions, disjoint from the input.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_ordered_page(
+    values: *const u64,
+    rows: usize,
+    kind: u8,
+    descending: u8,
+    offset: usize,
+    count: usize,
+    output: *mut usize,
+) -> i32 {
+    if values.is_null()
+        || !values.is_aligned()
+        || rows > isize::MAX as usize / 8
+        || descending > 1
+        || count == 0
+        || offset >= rows
+        || count > rows - offset
+        || output.is_null()
+        || !output.is_aligned()
+    {
+        return -1;
+    }
+    let output = slice::from_raw_parts_mut(output, count);
+    match kind {
+        b'f' => select_page(
+            slice::from_raw_parts(values.cast::<f64>(), rows),
+            offset,
+            descending == 1,
+            output,
+        ),
+        b'i' => select_page(
+            slice::from_raw_parts(values.cast::<i64>(), rows),
+            offset,
+            descending == 1,
+            output,
+        ),
+        b'u' => select_page(
+            slice::from_raw_parts(values, rows),
+            offset,
+            descending == 1,
+            output,
+        ),
+        _ => return -1,
+    }
+    0
+}
+
+/// # Safety
+/// Values addresses rows aligned 64-bit numbers, sorted with missing values last.
+/// Output addresses capacity disjoint aligned triples (first row, last run start, stop).
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_sorted_run_bins(
+    values: *const u64,
+    rows: usize,
+    floating: u8,
+    output: *mut [usize; 3],
+    capacity: usize,
+) -> i64 {
+    if values.is_null()
+        || !values.is_aligned()
+        || rows > isize::MAX as usize / 8
+        || floating > 1
+        || output.is_null()
+        || !output.is_aligned()
+        || capacity > isize::MAX as usize / std::mem::size_of::<[usize; 3]>()
+    {
+        return -1;
+    }
+    let values = slice::from_raw_parts(values, rows);
+    let key = |&bits: &u64| numeric_key(bits, floating == 1);
+    let end = values.partition_point(|bits| key(bits).is_some());
+    let runs = || values[..end].chunk_by(|a, b| key(a) == key(b));
+    let distinct = runs().count();
+    let bins = capacity.min(distinct);
+    let mut runs = runs();
+    let mut row = 0;
+    for (i, bounds) in slice::from_raw_parts_mut(output, bins)
+        .iter_mut()
+        .enumerate()
+    {
+        let start = row;
+        let mut last = row;
+        let width = distinct / bins + usize::from(i < distinct % bins);
+        for run in runs.by_ref().take(width) {
+            last = row;
+            row += run.len();
+        }
+        *bounds = [start, last, row];
+    }
+    distinct as i64
 }
