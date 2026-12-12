@@ -158,28 +158,68 @@
  ],
  "progress": {
   "W1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "3681bd6a"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_lint_rules.py",
+     "reason": "Catch whole tape reads in summaries"
+    }
+   ]
   },
   "W2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "28d3c40f"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_agent_tool_schema_cache.py",
+     "reason": "Measure validation through real execution and suggestions"
+    }
+   ]
   },
   "W3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "824883df"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_egress.py",
+     "reason": "Enforce model data and all source permissions for both reply forms and rereads"
+    }
+   ]
   },
   "W4": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "f163386c"
+   ]
   },
   "W5": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "6a3182cc"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_wire.py",
+     "reason": "Assert the registered schema on provider requests"
+    },
+    {
+     "path": "tests/test_research_intents.py",
+     "reason": "Test actual role validation and catalog isolation in place of signatures"
+    }
+   ]
   },
   "W6": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "8b8d93ef"
+   ]
   }
  },
  "baseline": "4ce5da0656fa4a50668099070b9794bd49aa8b23"
