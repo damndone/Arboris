@@ -69,6 +69,11 @@ def validate_did_spec(
     status: str | None = None,
 ) -> dict:
     """Refuse an unusable specification; returns the cohort of each entity, so callers need not rebuild it."""
+    cohorts, _, _, _ = _validated_panel(frame, mode, entity, time, y, cohort, treat, post, status)
+    return cohorts
+
+
+def _validated_panel(frame, mode, entity, time, y, cohort, treat, post, status):
     if mode not in {"cohort", "two_by_two", "status"}:
         raise DIDSpecError(f"DID_BAD_MODE: unknown mode '{mode}'.")
     for label, col in (("entity", entity), ("time", time)):
@@ -91,12 +96,13 @@ def validate_did_spec(
     # not-yet-treated) must use a numeric series so a string time column raises a
     # structured DID_ error instead of a raw TypeError.
     t_numeric = pd.to_numeric(frame[time], errors="coerce")
-    if t_numeric.notna().sum() == 0:
+    periods = bounded_distinct_count(t_numeric, limit=2)
+    if periods == 0:
         raise DIDSpecError(
             "DID_TIME_NOT_NUMERIC: the time column could not be interpreted as "
             "numeric periods."
         )
-    if bounded_distinct_count(t_numeric, limit=2) < 2:
+    if periods < 2:
         raise DIDSpecError(
             "DID_TOO_FEW_PERIODS: DID requires at least 2 distinct time periods."
         )
@@ -106,26 +112,25 @@ def validate_did_spec(
             "panel must have one row per unit-period."
         )
     # Build the cohort series for the comparison-group check (cheap; reused logic).
-    cohort_by_entity = _cohort_series(frame, mode=mode, entity=entity, time=time,
+    cohort_by_entity = _cohort_series(frame, mode=mode, entity=entity, time=time, t_numeric=t_numeric,
                                       cohort=cohort, treat=treat, post=post, status=status)
     dates = np.fromiter(cohort_by_entity.values(), dtype=float, count=len(cohort_by_entity))
-    never = np.isnan(dates)
-    if never.all():
+    never = int(np.count_nonzero(np.isnan(dates)))
+    if never == len(dates):
         raise DIDSpecError("DID_NO_TREATED_UNITS: no treated unit found.")
-    if not (never.any() or float(dates.max()) > t_numeric.min()):
+    if not (never or float(dates.max()) > t_numeric.min()):
         raise DIDSpecError(
             "DID_NO_COMPARISON_GROUP: need at least one never-treated or "
             "not-yet-treated unit to form a comparison group."
         )
-    return cohort_by_entity
+    return cohort_by_entity, t_numeric, dates, never
 
 
-def _cohort_series(frame, *, mode, entity, time, cohort, treat, post, status) -> dict:
+def _cohort_series(frame, *, mode, entity, time, cohort, treat, post, status, t_numeric=None) -> dict:
     """Return {entity_value: cohort_period or NaN}. Pure helper shared by
     validate + normalize."""
     # One pass per column instead of one pandas group per entity: a 100,000-unit panel
     # spent 18 s here. Entities in sorted order, as groupby gives them; the first bad one is named.
-    t_numeric = pd.to_numeric(frame[time], errors="coerce")
     entities = frame[entity]
     if mode == "cohort":
         profile = group_variation(entities, frame[cohort], sort=True)
@@ -144,6 +149,8 @@ def _cohort_series(frame, *, mode, entity, time, cohort, treat, post, status) ->
             return dict(zip(levels, map(_coerce_cohort_value, frame[cohort].iloc[positions]), strict=True))
         first = frame.loc[entities.notna(), [entity, cohort]].drop_duplicates(entity).set_index(entity)[cohort]
         return {ent: _coerce_cohort_value(value) for ent, value in first.reindex(distinct.index).items()}
+    if t_numeric is None:
+        t_numeric = pd.to_numeric(frame[time], errors="coerce")
     if mode == "two_by_two":
         treated_periods = t_numeric[frame[post].astype(float) == 1]
         first_post = treated_periods.min() if treated_periods.notna().any() else np.nan
@@ -174,17 +181,7 @@ def normalize_did_input(
     cohort: str | None = None, treat: str | None = None, post: str | None = None,
     status: str | None = None,
 ) -> NormalizedDID:
-    cohort_by_entity = validate_did_spec(frame, mode=mode, entity=entity, time=time, y=y,
-                                         cohort=cohort, treat=treat, post=post, status=status)
-    out = frame.copy()
-    out["_did_cohort"] = out[entity].map(cohort_by_entity).astype(float)
-    t = pd.to_numeric(out[time], errors="coerce")
-    out["_did_D"] = ((t >= out["_did_cohort"]) & out["_did_cohort"].notna()).astype(int)
-    out["_did_event_time"] = (t - out["_did_cohort"])
-    out.loc[out["_did_cohort"].isna(), "_did_event_time"] = np.nan
-
-    dates = np.fromiter(cohort_by_entity.values(), dtype=float, count=len(cohort_by_entity))
-    never = int(np.count_nonzero(np.isnan(dates)))
+    cohort_by_entity, t, dates, never = _validated_panel(frame, mode, entity, time, y, cohort, treat, post, status)
     summary = {
         "entity": entity, "time": time, "cohort": "_did_cohort",
         "n_treated_units": len(dates) - never,
@@ -192,4 +189,11 @@ def normalize_did_input(
         "staggered": bounded_distinct_count(pd.Series(dates, copy=False), limit=2) > 1,
         "mode": mode,
     }
+    del dates
+    out = frame.copy()
+    out["_did_cohort"] = out[entity].map(cohort_by_entity).astype(float)
+    del cohort_by_entity
+    out["_did_D"] = ((t >= out["_did_cohort"]) & out["_did_cohort"].notna()).astype(int)
+    out["_did_event_time"] = (t - out["_did_cohort"])
+    out.loc[out["_did_cohort"].isna(), "_did_event_time"] = np.nan
     return NormalizedDID(frame=out, entity=entity, time=time, y=y, summary=summary)
