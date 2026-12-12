@@ -66,6 +66,25 @@
    ]
   }
  ],
- "progress": {},
+ "progress": {
+  "G1": {
+   "status": "done",
+   "commits": [
+    "f5926526"
+   ],
+   "test_changes": [
+    {
+     "path": "frontend/src/workspace/WorkspaceShell.test.tsx",
+     "reason": "Exercise narrow map access, the same conversation through folding and restoration of the saved desktop dock on resize."
+    }
+   ]
+  },
+  "G2": {
+   "status": "done",
+   "commits": [
+    "02cd1648"
+   ]
+  }
+ },
  "baseline": "68378475e9ae55964f90a938ec5ce258661a445f"
 }
