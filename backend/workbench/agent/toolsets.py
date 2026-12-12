@@ -276,7 +276,7 @@ def build_chain_tool_registry(
             "changes, evidence_refs, expected_effect, risks. Use inspected references and bound addresses. "
             "changes must be a JSON object, never a JSON-encoded string. Step fields (including "
             "expected_artifacts) go on that step in changes.steps, never on changes itself. "
-            "Run a bound step with only plan_step_id, or send only "
+            "Use a prepared step reference alone when available, or send only "
             "request_ref from inspect_analysis_completion.operation_requests. Normal permissions apply. "
             "Request the planned report after fitting. When delivery_check.status is requirements_met, "
             "answer from registered evidence and the report."

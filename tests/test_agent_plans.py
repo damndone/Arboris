@@ -114,6 +114,21 @@ def test_store_keeps_every_version(tmp_path: Path) -> None:
     assert store.current("s").approved_version == 1
 
 
+def test_latest_plan_reads_only_required_lf_records(tmp_path):
+    import json
+
+    store = PlanStore(tmp_path)
+    path = store._path("s")
+    path.parent.mkdir()
+    path.touch()
+    assert store.current("s") is None
+    row = {"plan_id": "p", "question": "甲\u2028乙"}
+    declaration = {**row, "task_requirements": {"status": "verified", "latest_request": {
+        "kind": "user_message", "session_id": "s", "entry_id": "a", "sha256": "a" * 64}}}
+    path.write_text(json.dumps(declaration) + "\n\n" + json.dumps(row, ensure_ascii=False), encoding="utf-8")
+    assert store._current_row("s") == {**row, "delivery_request_sha256": "a" * 64}
+
+
 def test_auto_mode_runs_an_approved_plan_step_and_marks_it_done(tmp_path: Path) -> None:
     fixture = _Fixture(tmp_path)
     seen = _with_authority_runner(fixture)

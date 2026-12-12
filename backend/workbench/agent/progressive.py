@@ -142,16 +142,39 @@ def _answer_correction(messages, index=None):
     return check in ANSWER_CHECKS and isinstance(messages[index - 1].get(check), dict)
 
 
+def plan_forms(request, plan):
+    """Keep the inspection catalog local while a new plan needs a proposal."""
+    if plan is None or any(s.proposal_ref and s.status in {"pending", "awaiting"} for s in plan.steps):
+        return request
+    tools = list(request.tools)
+    for i, tool in enumerate(tools):
+        if tool["tool_id"] != "run_operation":
+            continue
+        if "publication_schema" in tool and not tool["workflow_context"]:
+            tools[i] = {**tool, "publish_intent_only": True}
+            continue
+        schema = tool["input_schema"]
+        if "plan_step_id" in schema.get("properties", {}):
+            fields = dict(schema["properties"])
+            del fields["plan_step_id"]
+            form = {**schema, "properties": fields,
+                    "oneOf": [b for b in schema["oneOf"] if b.get("required") != ["plan_step_id"]]}
+            tools[i] = {**tool, "input_schema": form}
+            if "publication_schema" in tool:
+                tools[i]["publication_schema"] = form
+    return replace(request, tools=tools)
+
+
 def publish_workflow_forms(messages, tools):
-    """Publish a constant vocabulary after address projection has used the actual scoped form."""
+    """Publish the scoped vocabulary after inspection address projection."""
     proposal = next((t for t in tools if t.get("tool_id") == "run_operation" and "publication_schema" in t), None)
-    if proposal is None:
+    if proposal is None or proposal.get("publish_intent_only"):
         return messages, tools
     published = {**proposal, "input_schema": proposal["publication_schema"]}
     if constraints := proposal["workflow_context"]:
         note = {"role": "system", "name": "workbench_workflow_forms",
                 "content": "Workflow forms enabled. Use inspected_address and verified specifications. "
-                           "Use plan_step_id or request_ref alone only for prepared work.\n" + constraints}
+                           "Use a prepared reference alone when available.\n" + constraints}
         index = len(messages)
         for i in range(index - 1, -1, -1):
             message = messages[i]

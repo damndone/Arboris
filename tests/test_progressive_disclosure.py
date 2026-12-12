@@ -45,6 +45,29 @@ def replies(body):
     return [json.loads(m["content"]) for m in body["messages"] if m["role"] == "tool"]
 
 
+def test_plan_forms_follow_prepared_steps_on_the_wire(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from workbench.agent.plans import Plan, PlanProposalRef, PlanStep, PlanStore
+
+    monkeypatch.setenv(SWITCH, "1")
+    repo, registry, ask = setup(tmp_path, monkeypatch)
+    store = PlanStore(repo.root)
+    step = PlanStep("s", "Explore", ("statistical.explore",))
+    plan = Plan("p", 1, "draft", "Explore", (), (step,), ("analyze",))
+
+    def send(version, item):
+        store.save("chain", replace(plan, version=version, steps=(item,)))
+        return offered(ask("继续分析"))["run_operation"]["parameters"]
+
+    first = send(1, step)
+    assert set(first["properties"]) == {"source", "intent"}, "Show only usable intent fields before binding"
+    bound = replace(step, proposal_ref=PlanProposalRef("a", 1, "f" * 64))
+    assert Draft202012Validator(send(2, bound)).is_valid({"plan_step_id": "s"})
+    done = send(3, replace(bound, status="done"))
+    assert "plan_step_id" not in done["properties"] and "request_ref" in done["properties"]
+    assert not Draft202012Validator(done).is_valid({"plan_step_id": "s"})
+
+
 def test_continuation_needs_a_local_successful_receipt_and_keeps_reader_contracts(tmp_path, monkeypatch):
     from workbench.agent.context import ContextBuilder
     from workbench.agent.model import ModelRequest

@@ -13,6 +13,7 @@ Design: ``docs/superpowers/specs/2026-10-18-v1.9.1-agent-autonomy-design.md`` §
 from __future__ import annotations
 
 import json
+import mmap
 import os
 import re
 import tempfile
@@ -525,9 +526,19 @@ class PlanStore:
             return sha256_canonical(row["question"])
         return ""
 
+    @staticmethod
+    def _newest_first(contents: bytes | mmap.mmap):
+        end = len(contents)
+        while end > 0:
+            start = contents.rfind(b"\n", 0, end) + 1
+            line = contents[start:end]
+            if line.strip():
+                yield json.loads(line.decode("utf-8"))
+            end = start - 1
+
     @classmethod
-    def _last_row(cls, contents: str | bytes) -> dict[str, Any] | None:
-        rows = (json.loads(line) for line in reversed(jsonl_lines(contents)) if line.strip())
+    def _last_row(cls, contents: bytes | mmap.mmap) -> dict[str, Any] | None:
+        rows = cls._newest_first(contents)
         latest = next(rows, None)
         if latest is None or "delivery_request_sha256" in latest:
             return latest
@@ -560,7 +571,11 @@ class PlanStore:
         path = self._path(session_id)
         if not path.is_file():
             return None
-        return self._last_row(path.read_text(encoding="utf-8"))
+        with path.open("rb") as stream:
+            if not os.fstat(stream.fileno()).st_size:
+                return None
+            with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as history:
+                return self._last_row(history)
 
     def current(self, session_id: str) -> Plan | None:
         row = self._current_row(session_id)

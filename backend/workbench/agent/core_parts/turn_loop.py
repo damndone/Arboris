@@ -46,7 +46,7 @@ class TurnLoopMixin:
         return tool
 
     async def _ordinary_request(self, context, normal_tools, *, detail_view, can_read_prefetch,
-                                fit_contract, command_id, continuation):
+                                fit_contract, command_id, continuation, plan):
         expanded, full_protocol = set(), False
         if detail_view:
             expanded, selected, full_protocol = requested_details(context.messages)
@@ -85,7 +85,7 @@ class TurnLoopMixin:
                     fit_contract = contract
         if detail_view and self._steps_used == 0 and "delegate_plan_step" in offered:
             from ..request_projection import approved_research_step_addresses
-            addresses = approved_research_step_addresses(self.repository, self.session_id)
+            addresses = approved_research_step_addresses(plan)
             if addresses:
                 normal_messages = [*normal_messages[:-1], addresses, *normal_messages[-1:]]
         if fit_contract is not None:
@@ -237,11 +237,15 @@ class TurnLoopMixin:
 
         async def prepare(snapshot):
             nonlocal discovery
+            plan = None
+            if detail_view and normal_tools and (progressive_ask or not self._steps_used and "delegate_plan_step" in available):
+                from ..plans import PlanStore
+                plan = PlanStore(self.repository.root).current(self.session_id)
             current, ordinary = await self._ordinary_request(snapshot, normal_tools, detail_view=detail_view,
                 can_read_prefetch=can_read_prefetch, fit_contract=fit_contract, command_id=command_id,
-                continuation=continuation)
+                continuation=continuation, plan=plan)
             if progressive_ask and normal_tools:
-                from ..progressive import discovery_request
+                from ..progressive import discovery_request, plan_forms
 
                 lookup = getattr(self, "confirmed_term_evidence", None)
                 restored = None
@@ -255,7 +259,7 @@ class TurnLoopMixin:
                 scoped, discovery = discovery_request(ordinary, self._steps_used, verified_followup=bool(restored),
                                                        completed_result=snapshot.continuing_completed_result,
                                                        inline_results=snapshot.inline_results)
-                return current, scoped
+                return current, plan_forms(scoped, plan)
             return current, ordinary
 
         if phase_request is None:

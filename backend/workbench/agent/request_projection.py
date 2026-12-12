@@ -21,13 +21,11 @@ def names_2sls(question):
                 and not re.search(r"\bgmm\b|generalized method of moments|广义矩", question, re.I | re.ASCII))
 
 
-def approved_research_step_addresses(repository, session_id):
+def approved_research_step_addresses(plan):
     """Compact handles for bound independent analysis in this session's approved plan."""
     from ..analysis_ledger import step_category
-    from .plans import PlanStore
     from .read_only_policy import READ_ONLY_CATEGORIES
 
-    plan = PlanStore(repository.root).current(session_id)
     if not plan or plan.approved_version is None or plan.status not in {"approved", "completed"}:
         return None
     done = {step.step_id for step in plan.steps if step.status == "done"}
