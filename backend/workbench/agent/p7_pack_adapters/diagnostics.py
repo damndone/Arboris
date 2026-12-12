@@ -123,30 +123,40 @@ def _complete_rows(
     source: pd.DataFrame,
     operation_id: str,
     bindings: Mapping[str, object],
-) -> tuple[pd.DataFrame, dict[str, object] | None]:
-    """Keep the rows OLS keeps (complete on the response and design), and report what went."""
+) -> tuple[pd.Series | None, dict[str, object] | None]:
+    """Select complete response and design rows without materializing a filtered frame."""
+    _require_columns(source, bindings)
     design_columns = _binding_columns(bindings, "design")
     columns = [*design_columns]
     if "response" in bindings and (response := _binding(bindings, "response")) not in columns:
         columns.append(response)
-    missing = source.loc[:, columns].isna()
-    counts = {column: int(count) for column, count in missing.sum().items() if count}
-    if not counts:
-        return source, None
+    complete = None
+    counts = {}
+    for column in columns:
+        missing = source[column].isna()
+        if count := int(missing.sum()):
+            counts[column] = count
+            complete = ~missing if complete is None else complete & ~missing
+    if complete is None:
+        return None, None
     named = ", ".join(f"{column}: {count}" for column, count in counts.items())
     if operation_id in _ROW_ORDER_DIAGNOSTICS:
         raise P7PackAdapterError(
             f"{operation_id} depends on row positions, so missing rows are not dropped here. "
             f"Missing values: {named}. Remove those rows in a data step first."
         )
-    complete = ~missing.any(axis=1)
     rows_used = int(complete.sum())
     if rows_used <= len(design_columns):
         raise P7PackAdapterError(
             f"{operation_id} needs more complete rows than design columns: "
             f"{rows_used} of {len(source)} rows are complete. Missing values: {named}."
         )
-    return source.loc[complete], {"rows_total": len(source), "rows_used": rows_used, "missing_by_column": counts}
+    return complete, {"rows_total": len(source), "rows_used": rows_used, "missing_by_column": counts}
+
+
+def validate_diagnostics_inputs(frame: pd.DataFrame | None, request: Request) -> None:
+    operation_id, bindings, _ = _request_parts(request)
+    _complete_rows(_frame(frame), operation_id, bindings)
 
 
 def _diagnostic_design(
@@ -251,8 +261,9 @@ _DIAGNOSTIC_METADATA_PREPARERS: Mapping[
 def execute_diagnostics(frame: pd.DataFrame | None, request: Request) -> Result:
     source = _frame(frame)
     operation_id, bindings, options = _request_parts(request)
-    _require_columns(source, bindings)
-    source, missing_rows = _complete_rows(source, operation_id, bindings)
+    complete, missing_rows = _complete_rows(source, operation_id, bindings)
+    if complete is not None:
+        source = source.loc[complete]
     (
         design,
         design_columns,

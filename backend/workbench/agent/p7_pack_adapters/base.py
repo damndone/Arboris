@@ -329,6 +329,23 @@ def _values(frame: pd.DataFrame, column: str) -> np.ndarray:
     return values
 
 
+def validate_finite_roles(
+    frame: pd.DataFrame | None, request: Request, *, roles: tuple[str, ...] | None = None,
+) -> None:
+    """Check the scalar inputs read by the executor with _values, one column at a time."""
+    source = _frame(frame)
+    _, bindings, _ = _request_parts(request)
+    _require_columns(source, bindings)
+    for role in bindings if roles is None else roles:
+        column = _binding(bindings, role)
+        try:
+            _values(source, column)
+        except P7PackAdapterError:
+            raise
+        except (TypeError, ValueError, OverflowError):
+            raise P7PackAdapterError(f"P7 pack source cannot be converted to numbers: {column}") from None
+
+
 def _mapping_options(options: Mapping[str, object], name: str) -> Mapping[str, object]:
     value = options.get(name)
     if not isinstance(value, Mapping):

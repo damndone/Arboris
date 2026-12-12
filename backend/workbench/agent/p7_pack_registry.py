@@ -351,6 +351,7 @@ class P7PackOperation:
         default_factory=lambda: P7RequestSchema((), {})
     )
     has_frame_preflight: bool = False
+    validate_bounded_input: FrameRequestValidator | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.operation_id, str) or not self.operation_id:
@@ -372,6 +373,8 @@ class P7PackOperation:
                 raise P7PackRegistryError(
                     f"P7 operation {self.operation_id!r} has no callable {field_name}"
                 )
+        if self.validate_bounded_input is not None and not callable(self.validate_bounded_input):
+            raise P7PackRegistryError(f"P7 operation {self.operation_id!r} has no callable validate_bounded_input")
         if not isinstance(self.request_schema, P7RequestSchema):
             raise P7PackRegistryError(
                 f"P7 operation {self.operation_id!r} has no request schema"
@@ -401,6 +404,19 @@ class P7PackOperation:
 
         validated = self.validate(request)
         self.validate_frame_request(frame, validated)
+        return validated
+
+    @property
+    def has_input_preflight(self) -> bool:
+        return self.has_frame_preflight or self.validate_bounded_input is not None
+
+    def preflight_inputs(self, frame: pd.DataFrame, request: Request) -> Request:
+        """Run declared checks on a direct input already bounded by the plan preflight budget."""
+        if not self.has_input_preflight:
+            raise P7PackRegistryError(f"No input check is declared for {self.operation_id}")
+        validated = self.preflight(frame, request)
+        if self.validate_bounded_input is not None:
+            self.validate_bounded_input(frame, validated)
         return validated
 
 
@@ -652,6 +668,7 @@ def _build_initial_operations() -> tuple[P7PackOperation, ...]:
                 execute=adapter.execute,
                 validate_result=adapter.validate_result,
                 validate_frame_request=adapter.validate_frame_request,
+                validate_bounded_input=adapter.validate_bounded_input,
                 request_schema=p7_request_schema(operation_id),
                 has_frame_preflight=(
                     declaration.consumes_input_frame and adapter.handlers[operation_id].has_frame_preflight
