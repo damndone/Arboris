@@ -153,6 +153,10 @@ def compose_roles(names):
         schema = _binding_schema(name)
         required = schema["required"]
         roles[name] = {"required": required, "optional": sorted(schema["properties"].keys() - set(required))}
+        minimums = {key: schema["properties"][key]["minItems"] for key in required
+                    if schema["properties"][key].get("minItems")}
+        if minimums:
+            roles[name]["minimum_items"] = minimums
         if STEPS[name].produces_dataset:
             roles[name]["produces_dataset"] = STEPS[name].produced_dataset_kind
         if STEPS[name].consumes_input_frame:
@@ -228,10 +232,11 @@ def capability_page(*, query="", offset=0, capability=None) -> CapabilityPage:
     return {"items": rows[offset:offset + 20], "total": len(rows)}
 
 
-def _validate(schema, obj):
+def validate_bindings(schema, obj):
     error = next(Draft202012Validator(schema).iter_errors(obj), None)
     if error:
-        raise OperationValidationError(f"{error.json_path}: {error.message}")
+        hint = error.schema.get("description") if error.validator == "minItems" else None
+        raise OperationValidationError(f"{error.json_path}: {error.message}" + (f". {hint}" if hint else ""))
 
 
 def _spec(goal, number):
@@ -239,7 +244,7 @@ def _spec(goal, number):
     operation = operation_for(name)
     contract = STEPS[operation]
     fields = deepcopy(goal["bindings"])
-    _validate(_binding_schema(name), fields)
+    validate_bindings(_binding_schema(name), fields)
     if name != operation:
         branch = {"branch_id": f"fit{number}", **{k: fields.pop(k) for k in sorted(_BRANCH_ONLY) if k in fields}}
         fields.update(model_family=name[6:], branches=[branch])
@@ -254,7 +259,7 @@ def _spec(goal, number):
 
 def verify_single_source(intent):
     """MCP may propose only operations bound to its selected dataset and plan-local inputs."""
-    _validate(COMPOSE_SCHEMA, intent)
+    validate_bindings(COMPOSE_SCHEMA, intent)
     for i, goal in enumerate(intent["goals"], 1):
         operation, spec = _spec(goal, i)
         if STEPS[operation].reference_resolver_key == "workflow.step_artifacts":
@@ -380,7 +385,7 @@ def compile_goals(intent, frame, *, project_root=None):
     from .agent.plan_preflight import check_workflow_inputs
     from .agent.workflow import WorkflowExecutionError
 
-    _validate(COMPOSE_SCHEMA, intent)
+    validate_bindings(COMPOSE_SCHEMA, intent)
     planned = []
     for index, goal in enumerate(intent["goals"], 1):
         try:

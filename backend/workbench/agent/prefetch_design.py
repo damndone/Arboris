@@ -202,7 +202,10 @@ def bind_visible_contract(messages, offered):
                             "required_per_target": TARGET_SCHEMA["required"],
                             "bind_in": "completion.targets" if multiple else "completion.target",
                             "guidance": "Bind each requested outcome before estimates. Clarify ambiguous roles. "
-                                        "Check saved before continuing. Use an intent only for an exact method match.",
+                                        "Check saved before continuing. The estimand does not select the estimator. "
+                                        "Preserve the requested method and sample. For unadjusted regression compose "
+                                        "model.<family> with outcome and predictors=[treatment]. Link any prior "
+                                        "sample goal using from. Keep identification separate.",
                         }
                 return [*messages[:-1], {**last, "content": json.dumps(packet, separators=(",", ":"), sort_keys=True)}]
         except (KeyError, ValueError, TypeError, AttributeError):

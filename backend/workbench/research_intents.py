@@ -7,8 +7,6 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Callable
 
-from jsonschema import Draft202012Validator
-
 from .config import WorkbenchConfig
 from .contracts.common.errors import OperationValidationError
 from .data_v2 import all_zero_one, bounded_distinct_count
@@ -144,7 +142,7 @@ def _treatment_fields():
         "covariates": {**bindings["covariates"], "title": "Adjustment variables", "x-column": True, "uniqueItems": True},
         "estimand": {**options["estimand"], "title": "Target population"},
         "method": {**options["method"], "title": "Estimator",
-                   "description": "Distinct numeric columns, treatment 0 and 1 in complete cases. IPW/AIPW use influence SEs, RA uses bootstrap. Use a full workflow for custom options."}}
+                   "description": "Distinct numeric columns, complete 0/1 treatment. IPW/AIPW influence SEs, RA bootstrap."}}
 
 
 def _treatment_step(intent):
@@ -278,9 +276,9 @@ def compile_intent(intent, target, frame, *, project_root=None):
     if not isinstance(name, str) or name not in DESIGNS:
         raise OperationValidationError("Choose a declared research design.")
     spec = DESIGNS[name]
-    error = next(Draft202012Validator(spec.schema(name)).iter_errors(intent), None)
-    if error:
-        raise OperationValidationError(f"{error.json_path}: {error.message}")
+    from .research_orchestration import validate_bindings
+
+    validate_bindings(spec.schema(name), intent)
     columns = []
     for key, field in spec.fields.items():
         value = intent.get(key)

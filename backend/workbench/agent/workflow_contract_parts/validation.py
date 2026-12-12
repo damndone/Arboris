@@ -975,7 +975,8 @@ def _schema_leaf_mismatch(value: Any, schema: Mapping[str, Any], path: str) -> s
         if schema.get("uniqueItems") and len({repr(item) for item in value}) < len(value):
             return f"{path} must not contain duplicates"
         if "minItems" in schema and len(value) < schema["minItems"]:
-            return f"{path} needs at least {schema['minItems']} item(s)"
+            hint = schema.get("description")
+            return f"{path} needs at least {schema['minItems']} item(s)" + (f". {hint}" if hint else "")
         if "maxItems" in schema and len(value) > schema["maxItems"]:
             return f"{path} allows at most {schema['maxItems']} item(s)"
     if isinstance(value, (str, list)) and ("minLength" in schema or "minItems" in schema):

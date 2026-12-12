@@ -53,3 +53,47 @@ def test_never_discard_an_unverified_source(consumer, fields):
     request = {"operation_id": "operation.multi_step", "changes": {"steps": [step]},
                "target": {"run_id": "run", "node_ref": "raw"}}
     assert reading_completed_output(request, lambda: {"trim": {("run", "sample")}}) is request
+
+
+def test_empty_adjustment_roles_explain_the_requested_model_route_without_changing_methods():
+    from workbench.agent.workflow_contracts import validate_workflow_steps
+    from workbench.contracts.common.errors import OperationValidationError
+    from workbench.research_intents import compile_intent
+    from workbench.research_orchestration import compose_roles
+
+    method = "treatment_effects.estimate"
+    declarations = compose_roles([method, "matching.att", "iv.gmm"])
+    for name in (method, "matching.att"):
+        assert declarations[name]["minimum_items"]["covariates"] == 1
+    assert declarations["iv.gmm"]["minimum_items"]["instruments"] == 1
+    frame = pd.DataFrame({"price": [1, 2, 3, 4], "coupon": [1, 0, 0, 1]})
+    roles = {"outcome": "price", "treatment": "coupon", "covariates": []}
+    options = {"method": "ra", "estimand": "ATE"}
+    direct = {"step_id": "effect", "operation_id": method, "spec": {
+        "column_bindings": roles, "input_mode": "frame", "options": options}}
+    with pytest.raises(OperationValidationError, match="unadjusted regression"):
+        validate_workflow_steps([direct], available_columns=list(frame))
+    for intent in ({"design": "treatment_effect", **roles, **options},
+                   {"design": "compose", "goals": [{"capability": method, "bindings": dict(roles, options=options)}]}):
+        with pytest.raises(OperationValidationError, match="unadjusted regression"):
+            compile_intent(intent, {}, frame)
+
+
+def test_one_proposal_keeps_the_requested_unadjusted_model_on_the_derived_frame(tmp_path, monkeypatch):
+    case = design_fixture(tmp_path, monkeypatch, pd.DataFrame({
+        "eligible": [True] * 40 + [False] * 20, "coupon": [1, 0, 0, 1] * 15,
+        "price": [4, 9, 7, 6] * 10 + [40, 11, 9, 42] * 5}))
+    args = {"source": {"run_id": case.run_id, "node_ref": "stage:source"},
+            "intent": {"design": "compose", "goals": [
+                {"capability": "data.subset", "bindings": {
+                    "filters": [{"column": "eligible", "op": "eq", "value": True}]}},
+                {"capability": "model.ols", "from": [1],
+                 "bindings": {"outcome": "price", "predictors": ["coupon"]}}]}}
+    result = _execute_tool(case, "run_operation", args)
+    assert result.ok and result.output["requires_confirmation"], result
+    done = confirm(case, result)
+    assert done.status == "completed", done.error
+    _, fitted = case.orchestrator.context_provider.executed_workflow_results(done)
+    model, = fitted["model_estimates"]["models"]
+    term, = [x for x in model["coefficients"] if x["term"] == "coupon"]
+    assert model["nobs"] == 40 and term["estimate"] == pytest.approx(-3)

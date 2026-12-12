@@ -81,6 +81,8 @@ def test_first_address_carries_only_requested_plan_roles(panel_seed, monkeypatch
     assert hint["requested_estimands"] == targets and hint["bind_in"] == field
     assert hint["required_per_target"] == TARGET_SCHEMA["required"], "Publish the plan owner's actual binding keys"
     assert not {"outcome", "treatment"} & hint.keys(), "Leave the research bindings under user control"
+    assert "estimand does not select the estimator" in hint["guidance"]
+    assert "predictors=[treatment]" in hint["guidance"]
 
 
 def test_missing_scope_or_invalid_operation_never_opens_data(tmp_path, monkeypatch):
