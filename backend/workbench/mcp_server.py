@@ -13,12 +13,21 @@ from .research_actions import next_actions
 VERSION = "2025-11-25"
 LINE_LIMIT = 1 << 20
 STATUS = "arboris_status"
+CAPABILITIES = "arboris_capabilities"
+COMPOSE = "arboris_preview_compose"
 ACTION_META = "arboris/nextActions"
 IDENTITY = {"name": "arboris-research", "version": "1"}
 
 
+def _frame(message):
+    return json.dumps(message, allow_nan=False, separators=(",", ":")).encode() + b"\n"
+
+
 def write_message(stream, message):
-    stream.write(json.dumps(message, allow_nan=False, separators=(",", ":")).encode() + b"\n")
+    frame = _frame(message)
+    if len(frame) > LINE_LIMIT:
+        raise ValueError("MCP message exceeds 1 MiB")
+    stream.write(frame)
     stream.flush()
 
 
@@ -31,6 +40,10 @@ def _result(text, data=None):
     if data is not None:
         result["structuredContent"] = data
     return {"result": result}
+
+
+def _structured(data):
+    return _result(json.dumps(data, separators=(",", ":")), data)
 
 
 def _unique_fields(pairs):
@@ -46,6 +59,8 @@ def _not_finite(_):
 
 class ResearchServer:
     def __init__(self, project_root, target, catalog, preview, lookup):
+        from .research_orchestration import COMPOSE_SCHEMA
+
         self.project = validate_project_root(project_root)
         self.target = dict(target)
         self.preview, self.lookup = preview, lookup
@@ -63,8 +78,21 @@ class ResearchServer:
             "inputSchema": {"type": "object", "properties": {"request_id": {"type": "string"}},
                             "required": ["request_id"], "additionalProperties": False},
         }
+        self.tools[CAPABILITIES] = {
+            "description": "Search static declarations in pages of 20. Request one capability ID for its binding schema.",
+            "inputSchema": {"type": "object", "properties": {
+                "query": {"type": "string"}, "offset": {"type": "integer", "minimum": 0},
+                "capability": {"type": "string", "minLength": 1},
+            }, "additionalProperties": False},
+        }
+        self.tools[COMPOSE] = {
+            "description": "Preview goals on the selected dataset. Use arboris_capabilities for bindings. Review in Workbench.",
+            "inputSchema": COMPOSE_SCHEMA,
+        }
 
     def _call(self, params):
+        from .research_orchestration import capability_page, verify_single_source
+
         name = params.get("name")
         if not isinstance(name, str) or name not in self.tools:
             return _error(-32602, "Unknown tool")
@@ -76,12 +104,16 @@ class ResearchServer:
         try:
             if validate_project_root(root) != self.project:
                 return _result("Project changed. Reconnect to the selected project.")
+            if name == CAPABILITIES:
+                return _structured(capability_page(**args))
             if name == STATUS:
                 request_id = args["request_id"]
                 if not isinstance(request_id, str) or request_id not in self.pending:
                     return _result("Use a request ID from this connection.")
                 receipt = self.lookup(root, request_id)
             else:
+                if name == COMPOSE:
+                    verify_single_source(args)
                 request_id = "mcp-" + uuid4().hex
                 receipt = self.preview(root, self.target, args, request_id)
             target = receipt["target"]
@@ -98,7 +130,7 @@ class ResearchServer:
             meta = params.get("_meta")
             if isinstance(meta, dict) and meta.get(ACTION_META) is True:
                 data["next_actions"] = next_actions(data["status"])
-            return _result(json.dumps(data, separators=(",", ":")), data)
+            return _structured(data)
         except Exception:
             return _result("Workbench refused the request. Check the selected dataset and bindings in Analyze.")
 
@@ -124,6 +156,7 @@ class ResearchServer:
         return _error(-32601, "Method not found")
 
     def serve(self, reader, writer):
+        invalid_response = _error(-32603, "Response exceeds 1 MiB or is invalid")
         while raw := reader.readline(LINE_LIMIT + 1):
             envelope = {"jsonrpc": "2.0", "id": None}
             if len(raw) > LINE_LIMIT:
@@ -141,8 +174,15 @@ class ResearchServer:
                 if obj["method"] == "notifications/initialized" and self.phase == "negotiated":
                     self.phase = "ready"
             else:
+                if isinstance(obj["id"], str) and len(_frame(envelope | invalid_response | {"id": obj["id"]})) > LINE_LIMIT:
+                    write_message(writer, envelope | _error(-32600, "Request ID exceeds the response budget"))
+                    continue
                 envelope["id"] = obj["id"]
-                write_message(writer, envelope | self._handle(obj["method"], obj.get("params", {})))
+                response = self._handle(obj["method"], obj.get("params", {}))
+                try:
+                    write_message(writer, envelope | response)
+                except ValueError:
+                    write_message(writer, envelope | invalid_response)
 
 
 def scope_parser():

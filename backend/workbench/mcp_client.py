@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from .mcp_server import ACTION_META, IDENTITY, LINE_LIMIT, VERSION, scope_parser, write_message
+from .mcp_server import ACTION_META, CAPABILITIES, IDENTITY, LINE_LIMIT, VERSION, scope_parser, write_message
 
 
 class MCPClient:
@@ -42,11 +42,23 @@ class MCPClient:
     def list_tools(self):
         return self._request("tools/list", {})["tools"]
 
+    def capabilities(self, *, query="", offset=0, capability=None):
+        fields = {"query": query, "offset": offset}
+        if capability is not None:
+            fields["capability"] = capability
+        return _tool_data(self.call_tool(CAPABILITIES, fields))
+
     def call_tool(self, name, arguments, *, next_actions=False):
         params = {"name": name, "arguments": arguments}
         if next_actions:
             params["_meta"] = {ACTION_META: True}
         return self._request("tools/call", params)
+
+
+def _tool_data(result):
+    if result.get("isError"):
+        raise ValueError(result["content"][0]["text"])
+    return result["structuredContent"]
 
 
 @contextmanager
@@ -69,20 +81,26 @@ def connect(project_root: str, run_id: str, node_id: str, artifact_id: str):
 def main():
     parser = scope_parser()
     parser.description = __doc__
-    parser.add_argument("action", choices=("list", "preview"))
+    parser.add_argument("action", choices=("list", "capabilities", "preview"))
+    parser.add_argument("--query", default="", help="Search capability declarations.")
+    parser.add_argument("--offset", type=int, default=0, help="Start the page at this index.")
+    parser.add_argument("--capability", help="Get the binding schema for one capability ID.")
     parser.add_argument("--next-actions", action="store_true", help="Include the next local review action.")
     args = parser.parse_args()
     with connect(args.project_root, args.run_id, args.node_id, args.artifact_id) as client:
-        if args.action == "list":
-            result = client.list_tools()
-        else:
-            intent = json.load(sys.stdin)
-            if not isinstance(intent, dict) or not isinstance(intent.get("design"), str):
-                parser.error("Supply a JSON object with a design on stdin.")
-            result = client.call_tool("arboris_preview_" + intent["design"], intent, next_actions=args.next_actions)
-            if result.get("isError"):
-                parser.error(result["content"][0]["text"])
-            result = result["structuredContent"]
+        try:
+            if args.action == "list":
+                result = client.list_tools()
+            elif args.action == "capabilities":
+                result = client.capabilities(query=args.query, offset=args.offset, capability=args.capability)
+            else:
+                intent = json.load(sys.stdin)
+                if not isinstance(intent, dict) or not isinstance(intent.get("design"), str):
+                    parser.error("Supply a JSON object with a design on stdin.")
+                result = _tool_data(client.call_tool("arboris_preview_" + intent["design"], intent,
+                                                     next_actions=args.next_actions))
+        except (ValueError, RuntimeError) as error:
+            parser.error(str(error))
         print(json.dumps(result, indent=2))
 
 
