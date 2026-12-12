@@ -267,7 +267,10 @@ def test_retained_row_positions_do_not_depend_on_dataframe_labels():
     frame.iloc[7, frame.columns.get_loc('x')] = np.nan
     prepared = prepare_lmm_input(frame, outcome='y', controls=['x'], options=dict(
         subject_id='g', time='time', group='arm', fit_method='reml', random_slope=True))
-    assert prepared.source_row_positions == tuple(i for i in range(len(frame)) if i != 7)
+    positions = prepared.source_row_positions
+    assert tuple(positions) == tuple(i for i in range(len(frame)) if i != 7)
+    assert positions.readonly and positions.c_contiguous
+    assert np.shares_memory(np.asarray(positions, dtype="<i8"), positions), "Use the retained index buffer directly for the sample fingerprint"
 
 
 def test_legacy_dictionary_cannot_impersonate_native_lmm_result(tmp_path):
@@ -377,3 +380,18 @@ def test_historical_row_evidence_remains_readable(tmp_path):
     next(r for r in index['artifacts'] if r['artifact_id']=='linear_mixed_effects_1.analysis_evidence')['sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
     index_path.write_text(json.dumps(index))
     assert read_completion_artifact(run, 'linear_mixed_effects_1.result') is not None
+
+
+def test_historical_sample_digest_keeps_exact_order_across_batches():
+    from workbench.services.lmm_result_adapter import _legacy_positions_match
+
+    positions = list(range(0, 8202, 2))
+    sample = memoryview(np.asarray(positions, dtype=np.int64)).toreadonly()
+    rows = [{"source_row_position": value} for value in positions]
+    digest = sha256_canonical(positions)
+    assert _legacy_positions_match(rows, sample, 8202, digest)
+    assert not _legacy_positions_match(rows, sample, 8202, "0" * 64)
+    assert not _legacy_positions_match(rows, sample, 8200, digest)
+    rows[4095], rows[4096] = rows[4096], rows[4095]
+    reordered = sha256_canonical([row["source_row_position"] for row in rows])
+    assert not _legacy_positions_match(rows, sample, 8202, reordered)

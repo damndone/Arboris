@@ -63,7 +63,7 @@ class PreparedLmmInput:
     formula: str
     fixed_effects: tuple[str, ...]
     random_effects: tuple[str, ...]
-    source_row_positions: tuple[int, ...]
+    source_row_positions: memoryview
     outcome: str
     primary_result_id: str = LMM_PRIMARY_RESULT_ID
 
@@ -157,8 +157,13 @@ def prepare_lmm_input(
         )
 
     exclusion_counts, excluded = missing_profile(frame, required_columns)
-    retained_positions = np.flatnonzero(~excluded)
-    retained = frame.iloc[retained_positions] if exclusion_counts else frame.copy()
+    if exclusion_counts:
+        retained_positions = np.flatnonzero(np.logical_not(excluded, out=excluded))
+        retained = frame.iloc[retained_positions]
+    else:
+        retained_positions = np.arange(len(frame), dtype=np.intp)
+        retained = frame.copy()
+    del excluded
     group_values = [
         value.item() if hasattr(value, "item") else value
         for value in retained[model_input.group].unique()
@@ -210,7 +215,7 @@ def prepare_lmm_input(
     return PreparedLmmInput(
         frame=retained,
         outcome=outcome,
-        source_row_positions=tuple(map(int, retained_positions)),
+        source_row_positions=memoryview(retained_positions).toreadonly(),
         input=model_input,
         reference_group=groups[0],
         comparison_group=groups[1],

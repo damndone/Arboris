@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any, NoReturn
 
-from workbench.canonical import sha256_canonical
+from workbench.canonical import canonical_json_v1, sha256_canonical
 from workbench.contracts.common.envelope import ContractError, PacketEnvelope
 from workbench.contracts.model.linear_mixed_effects import LMM_READABLE_ESTIMATOR_VERSIONS, LmmDiagnostic
 from workbench.contracts.model.result_versions import ResultVersions, VERSIONS_KEY, V1
@@ -962,6 +962,23 @@ __all__ = [
 ]
 
 
+def _legacy_positions_match(rows, expected, source_count, fingerprint):
+    """Check historical canonical integer lists in order without a second full list of positions."""
+    if len(rows) != len(expected):
+        return False
+    digest = hashlib.sha256(b"[")
+    for start in range(0, len(rows), 4096):
+        positions = [row["source_row_position"] for row in rows[start:start + 4096]]
+        if any(type(position) is not int or not 0 <= position < source_count
+               or position != expected[start + offset] for offset, position in enumerate(positions)):
+            return False
+        if start:
+            digest.update(b",")
+        digest.update(canonical_json_v1(positions)[1:-1].encode("ascii"))
+    digest.update(b"]")
+    return digest.hexdigest() == fingerprint
+
+
 def read_lmm_completion_product(run_root: Path, artifact_id: str) -> dict[str, Any] | None:
     """Verify the native result/seal/source companion and return a bounded view.
 
@@ -973,7 +990,6 @@ def read_lmm_completion_product(run_root: Path, artifact_id: str) -> dict[str, A
     if artifact_id not in {terminal_id, evidence_id}:
         return None
     try:
-        from workbench.canonical import canonical_json_v1
         with open_pinned_run_directory(Path(run_root).parent, Path(run_root).name) as pinned:
             results = read_lmm_public_results_from_pinned_run(pinned)
             if len(results) != 1:
@@ -1054,10 +1070,8 @@ def read_lmm_completion_product(run_root: Path, artifact_id: str) -> dict[str, A
                 rows = value['rows']
                 if not isinstance(rows, list) or len(rows) != payload['nobs'] or not rows:
                     return None
-                positions = [r['source_row_position'] for r in rows]
-                if (any(type(p) is not int or p < 0 or p >= source['row_count'] for p in positions)
-                        or positions != list(prepared.source_row_positions)
-                        or sha256_canonical(positions) != value['analysis_sample_sha256']):
+                if not _legacy_positions_match(rows, prepared.source_row_positions, source['row_count'],
+                                               value['analysis_sample_sha256']):
                     return None
             if value['residual_definitions'] != DEFINITIONS:
                 return None

@@ -58,7 +58,7 @@ def test_n85_mixed_effects_use_the_same_complete_rows_for_provenance_and_exclusi
     options = dict(subject_id="id", time="time", group="arm", fit_method="reml", random_slope=True)
     prepared = prepare_lmm_input(frame, outcome="y", controls=["x"], options=options)
     assert prepared.exclusion_counts == {"y": 1, "x": 1, "arm": 1}
-    assert prepared.source_row_positions == (1, 2, 3, 4, 5, 6, 8, 9, 10, 11)
+    assert tuple(prepared.source_row_positions) == (1, 2, 3, 4, 5, 6, 8, 9, 10, 11)
     pd.testing.assert_frame_equal(prepared.frame, frame.dropna(subset=["y", "x", "arm", "time"]))
 
 
