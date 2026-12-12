@@ -783,6 +783,10 @@ def guard_outgoing_messages(
         elif tool_id == "run_operation" and not protocols and not columns:
             from .agent.request_projection import project_verified_research
             outgoing["content"] = project_verified_research(outgoing.get("content"), payload)
+        if (tool_id in {"inspect_data_schema", "inspect_operation_contract"} and index == len(messages) - 1
+                and not protocols and not columns and "aggregate" in allowed):
+            from .research_actions import project_binding_facts
+            outgoing["content"] = project_binding_facts(outgoing.get("content"), payload)
         decision = "withheld_in_part" if protocols else "redacted" if columns else "sent"
         decisions.append(_Decision(index, role, content_class, decision, tool_id, columns, protocols))
         guarded.append(outgoing)

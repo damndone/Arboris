@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 
+BINDING_FACTS_BUDGET = 512
+
+
 def next_actions(status: str) -> list[str]:
     if status == "awaiting_confirmation":
         return ["review_in_workbench"]
@@ -13,16 +16,87 @@ def next_actions(status: str) -> list[str]:
     return []
 
 
-def inspection_actions(tool, view, offered):
-    """Return candidate reads and proposal forms, never a claim of eligibility or a binding."""
+def inspection_actions(tool, view, metadata):
+    """Offer only current reads and designs whose mandatory steps are in scope."""
+    from .agent.permission_config import permitted_reads
+    from .agent.permissions import Mode, Outcome, decide, request_for_operation
+    from .research_intents import _DESIGNS
+
+    offered = metadata["request_tool_names"]
+    policies = metadata.get("read_policies", ())
     schema = view.get("data_schema")
     contract = tool == "inspect_operation_contract"
-    choices = []
+    reads = []
+    options = {}
     if schema is not None and schema.get("available") is not True:
-        choices.append("list_project_datasets")
-    elif contract or schema is not None:
-        choices.extend(("run_operation", "update_plan"))
-        if not contract:
-            choices.append("inspect_operation_contract")
-    choices.append("inspect_request_details")
-    return [name for name in choices if name in offered]
+        reads.append("list_project_datasets")
+    elif not contract:
+        reads.append("inspect_operation_contract")
+    reads.append("inspect_request_details")
+    allowed = permitted_reads(policies, set(offered).intersection(reads))
+    choices = [name for name in reads if name in allowed]
+    if schema and schema.get("available") is True:
+        if "update_plan" in offered:
+            choices.insert(0, "update_plan")
+        if ("run_operation" in offered and ("allowed_operations" not in metadata
+                or "operation.multi_step" in (metadata["allowed_operations"] or ()))):
+            checks = {}
+            for name, design in _DESIGNS.items():
+                if any(policy.deny for policy in policies):
+                    steps = [{"operation_id": op} for op in design.required_operations]
+                    request = request_for_operation("operation.multi_step", {"steps": steps})
+                    if any(decide(Mode.ASK, request, policy).outcome == Outcome.DENY for policy in policies):
+                        continue
+                checks[name] = design.checks
+            if checks:
+                choices.insert(0, "run_operation")
+                options["design_checks"] = checks
+    if choices:
+        options["next_actions"] = choices
+    return options
+
+
+def project_binding_facts(content, payload):
+    """Derive only necessary conditions from a complete schema that passed egress."""
+    import json
+
+    if not isinstance(payload, dict) or payload.get("ok") is not True:
+        return content
+    view = payload.get("output")
+    if not isinstance(view, dict) or not isinstance(view.get("design_checks"), dict) or view.get("truncated_sections"):
+        return content
+    from .research_intents import _DESIGNS
+
+    schema = view.get("data_schema")
+    if not isinstance(schema, dict) or schema.get("available") is not True or schema.get("columns_omitted"):
+        return content
+    rows, columns = schema.get("row_count"), schema.get("columns")
+    if (type(rows) is not int or rows < 0 or not isinstance(columns, list) or not 0 < len(columns) <= 128
+            or not all(isinstance(c, dict) and isinstance(c.get("name"), str) for c in columns)):
+        return content
+    facts = {}
+    for name in view["design_checks"]:
+        design = _DESIGNS.get(name)
+        if design is None:
+            continue
+        required = sum(f.get("minItems", 1) for key, f in design.fields.items()
+                       if f.get("x-column") and key not in design.optional)
+        if rows < design.minimum_rows or len(columns) < required:
+            facts.setdefault("insufficient_rows_or_columns", []).append(name)
+        elif rows < design.descriptive_below:
+            facts.setdefault("descriptive_only", []).append(name)
+    for key, levels in (("two_observed_levels", (2,)), ("at_most_one_level", (0, 1))):
+        names = [c["name"] for c in columns if type(c.get("distinct_non_null")) is int
+                 and c["distinct_non_null"] in levels]
+        if names:
+            facts[key] = names
+    if not facts:
+        return content
+    facts["scope"] = "Source only. Verify complete cases after binding. Unlisted counts unknown. Two levels do not establish 0/1 coding."
+    if len(json.dumps({"binding_facts": facts}, ensure_ascii=False).encode()) > BINDING_FACTS_BUDGET:
+        return content
+    wire = json.loads(content)
+    if not isinstance(wire.get("output"), dict) or not wire["output"].get("design_checks"):
+        return content
+    wire["output"]["binding_facts"] = facts
+    return json.dumps(wire, ensure_ascii=False, separators=(",", ":"))

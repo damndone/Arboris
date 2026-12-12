@@ -117,10 +117,18 @@ def read_project_permission_settings(root: Path) -> tuple[Rules, str]:
 
 def allowed_read_names(root: Path, turn_rules: Rules | None, names) -> set[str]:
     """Restrict reads to the intersection of the original turn and current project permissions."""
+    return permitted_reads(read_policies(root, turn_rules), names)
+
+
+def read_policies(root: Path, turn_rules: Rules | None) -> tuple[Rules, ...]:
+    """Use one current project snapshot for the read and its optional follow-ups."""
+    current, _ = read_project_permission_settings(root)
+    return (current,) if turn_rules is None or turn_rules == current else (current, turn_rules)
+
+
+def permitted_reads(policies, names):
     from .permissions import Mode, Outcome, PermissionClass, Request, decide
 
-    current, _ = read_project_permission_settings(root)
-    policies = (current,) if turn_rules is None or turn_rules == current else (current, turn_rules)
     return {name for name in names if all(
         decide(Mode.ASK, Request(name, PermissionClass.READ), rules).outcome == Outcome.ALLOW
         for rules in policies)}

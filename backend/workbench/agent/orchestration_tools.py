@@ -415,7 +415,7 @@ class OrchestrationTools:
         context_tools = ()
 
         def guard_read(name, arguments, context):
-            from .permission_config import allowed_read_names
+            from .permission_config import permitted_reads, read_policies
             from .prefetch_design import PROFILE_READERS
             from .request_details import DETAIL_TOOL
 
@@ -423,11 +423,14 @@ class OrchestrationTools:
                         and arguments.get("include_data_schema") is True else {name})
             recall = name == DETAIL_TOOL and arguments.get("references")
             references = set(context.metadata.get("request_tool_names", ())) if recall else set()
-            allowed = allowed_read_names(self.repository.root.parent, self.permission_rules, required | references)
+            policies = read_policies(self.repository.root.parent, self.permission_rules)
+            allowed = permitted_reads(policies, required | references)
             if missing := required - allowed:
                 raise ToolVisibleError("Project permission required before reading " + ", ".join(sorted(missing)) + ".")
             if recall:
                 context.metadata["request_tool_names"] = sorted(references & allowed)
+            if context.metadata.get("discovery"):
+                context.metadata["read_policies"] = policies
 
         if self.context_provider is not None:
             context_tools = self.context_provider.tool_definitions(

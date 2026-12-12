@@ -8,6 +8,7 @@ from typing import Callable
 
 from jsonschema import Draft202012Validator
 
+from .config import WorkbenchConfig
 from .contracts.common.errors import OperationValidationError
 from .data_v2 import all_zero_one, bounded_distinct_count
 
@@ -17,8 +18,12 @@ class Design:
     title: str
     fields: dict
     build: Callable
+    checks: str
+    required_operations: tuple[str, ...]
     optional: tuple = ()
     results: Callable | None = None
+    descriptive_below: int = 0
+    minimum_rows: int = 0
 
     def schema(self, name):
         return {"type": "object", "additionalProperties": False,
@@ -42,7 +47,6 @@ def _design(intent):
 
 def _difference(intent, target, frame):
     from .agent.playbook_chains import two_period_steps
-    from .config import WorkbenchConfig
 
     design = _design(intent)
     steps, limits = two_period_steps(design, frame, minimum_fit_n=WorkbenchConfig().min_model_n)
@@ -199,21 +203,30 @@ _DESIGNS = {
         "outcome": _column("Outcome"), "group": _column("Group"), "time": _column("Time"),
         "treated_group": _level("Treated group"), "post_period": _level("Post period"),
         "control_group": _level("Control group"), "pre_period": _level("Pre period")},
-        _difference, ("control_group", "pre_period"), _did_results),
+        _difference, "Finite numeric outcome, two groups and two periods, all four cells on complete rows. "
+        "Two periods cannot test parallel trends.", ("statistical.explore",),
+        ("control_group", "pre_period"), _did_results, descriptive_below=WorkbenchConfig().min_model_n, minimum_rows=4),
     "compare_means": Design("Compare group means", {"outcome": _column("Outcome"), "group": _column("Group")},
-                            _means, results=_mean_results),
+        _means, "Welch requires a numeric outcome and two independent groups with at least two complete rows each.",
+        ("test.t_tests",), results=_mean_results, minimum_rows=4),
     "iv_first_stage": Design("Inspect IV first stage", {
-        "model_ref": {"type": "string", "pattern": "^model:[^/\\\\]+$", "title": "IV model", "x-model": True}}, _first_stage),
+        "model_ref": {"type": "string", "pattern": "^model:[^/\\\\]+$", "title": "IV model", "x-model": True}},
+        _first_stage, "Requires an existing IV model on this run. Strength cannot establish exogeneity.",
+        ("iv.first_stage",)),
     "compare_binary_specs": Design("Compare binary response models", {
         "outcome": _column("Outcome"), "predictors": {"type": "array", "items": _column("Predictor"),
-        "title": "Predictors", "minItems": 1, "uniqueItems": True, "x-column": True}}, _binary),
+        "title": "Predictors", "minItems": 1, "uniqueItems": True, "x-column": True}},
+        _binary, "Both 0/1 outcome values required. Compare on the probability scale.",
+        ("model.genesis", "postestimation.margins", "report.compose")),
     "treatment_effect": Design("Estimate a treatment effect", _treatment_fields(), _treatment,
-                               results=_treatment_results),
+        "Numeric roles and both 0/1 treatment values on complete rows. Justify overlap and no unmeasured confounding.",
+        ("treatment_effects.estimate",), results=_treatment_results),
 }
 
 
 def catalog():
-    return [{"id": name, "title": spec.title, "schema": deepcopy(spec.schema(name))} for name, spec in _DESIGNS.items()]
+    return [{"id": name, "title": spec.title, "schema": dict(deepcopy(spec.schema(name)), description=spec.checks)}
+            for name, spec in _DESIGNS.items()]
 
 
 def agent_intent_schema():
@@ -221,6 +234,7 @@ def agent_intent_schema():
     branches = []
     for item in catalog():
         schema = item["schema"]
+        schema.pop("description")
         for field in schema["properties"].values():
             for key in ("title", "x-column", "x-model"):
                 field.pop(key, None)

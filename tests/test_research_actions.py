@@ -13,6 +13,12 @@ def test_status_is_local_and_does_not_rebuild_workflow_results(tmp_path, monkeyp
     case = design_fixture(tmp_path, monkeypatch, data())
     root = str(case.project_root)
     with connect(root, case.run_id, "stage:source", case.artifact_id) as mcp:
+        catalog = client.get("/research/intents").json()["intents"]
+        public = {item["name"]: item["inputSchema"] for item in mcp.list_tools()}
+        for item in catalog:
+            schema = public["arboris_preview_" + item["id"]]
+            assert schema == item["schema"] and schema["description"], "Publish the declared checks before binding"
+            assert "deposits" not in str(schema)
         draft = mcp.call_tool("arboris_preview_" + DID["design"], DID, next_actions=True)["structuredContent"]
         assert draft["next_actions"] == ["review_in_workbench"]
         assert mcp.call_tool("arboris_status", {"request_id": "foreign"}, next_actions=True)["isError"]
@@ -43,3 +49,56 @@ def test_status_is_local_and_does_not_rebuild_workflow_results(tmp_path, monkeyp
     assert light["status"] == "completed" and light["steps"] == status["steps"]
     assert light["target"]["artifact_id"] == target(case)["artifact_id"]
     assert set(light) == {"target", "request_id", "status", "steps"}
+
+
+def test_schema_decisions_use_only_visible_profiles_and_keep_joint_read_equivalent(tmp_path, monkeypatch):
+    from tests.test_progressive_disclosure import exchange, replies
+    from tests.test_research_preparation import CONTRACT, SCHEMA, request, selected
+    from workbench.egress import EgressPolicy, save_policy
+    from workbench.research_intents import catalog
+
+    for label in ("single", "joint", "restricted"):
+        root, args, _ = selected(tmp_path / label)
+        if label == "restricted":
+            save_policy(root, EgressPolicy(columns={"arm": "restricted"}))
+        call = (CONTRACT, dict(request(args), include_data_schema=True)) if label == "joint" else (SCHEMA, args)
+        sent = exchange(root, monkeypatch, [call])[0]
+        assert len(sent) == 2
+        output = replies(sent[1])[0]["output"]
+        if label == "restricted":
+            hidden = next(c for c in output["data_schema"]["columns"] if c["name"] == "arm")
+            assert "binding_facts" not in output and hidden["values_withheld"] and "distinct_non_null" not in hidden
+            continue
+        checks = {item["id"]: item["schema"]["description"] for item in catalog()}
+        assert output["design_checks"] == checks
+        facts = output["binding_facts"]
+        assert facts["two_observed_levels"] == ["arm"] and facts["at_most_one_level"] == ["fixed"]
+        assert facts["descriptive_only"] == [DID["design"]]
+        assert "0/1" in checks["compare_binary_specs"] and "balance" not in str(facts)
+        assert "ready" not in facts and "hidden value" not in str(sent)
+
+
+def test_discovery_intersects_current_reads_and_required_steps_without_granting_optional_fits(tmp_path, monkeypatch):
+    import asyncio
+    from tests.test_research_preparation import CONTRACT, SCHEMA
+    from workbench.agent.permission_config import MISSING_PERMISSIONS_REVISION, save_project_permission_settings
+    from workbench.agent.permissions import PermissionClass, Rule, Rules
+
+    case = design_fixture(tmp_path, monkeypatch, data(1))
+    session, core = case.orchestrator._chain("chain-a")
+    case.orchestrator.permission_rules = Rules(deny=(Rule(PermissionClass.HIGH, "model.genesis"),))
+    save_project_permission_settings(case.project_root, expected_revision=MISSING_PERMISSIONS_REVISION,
+        payload={"deny": [{"class": "read", "operation_id": CONTRACT}, {"class": "analyze", "operation_id": "test.t_tests"}]})
+    call = {"tool_call_id": "inspect", "tool_id": SCHEMA, "arguments": {
+            "run_id": case.run_id, "node_id": "stage:source", "active_head_run_id": case.run_id}}
+    scope = {"request_tool_names": [SCHEMA, CONTRACT, "run_operation"], "discovery": True}
+    def inspect(**extra):
+        result = asyncio.run(core.tool_runtime.execute(call, session_id=session, metadata={**scope, **extra}))
+        assert result.ok
+        return result.output
+    result = inspect()
+    assert CONTRACT not in result["next_actions"], "Filter all follow-up reads with the current project grants"
+    assert "compare_means" not in result["design_checks"] and "compare_binary_specs" not in result["design_checks"]
+    assert DID["design"] in result["design_checks"], "Recheck optional steps once the sample is bound"
+    limited = inspect(allowed_operations=[])
+    assert "run_operation" not in limited.get("next_actions", []) and "design_checks" not in limited

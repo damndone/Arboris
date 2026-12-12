@@ -90,12 +90,15 @@ def with_inspected_address(definition: ToolDefinition) -> ToolDefinition:
         view = {**output, "inspected_address": address}
         if (context.metadata.get("discovery") and definition.tool_id in
                 {"inspect_data_schema", "inspect_operation_contract"}):
-            from ...research_actions import inspection_actions
+            from ...research_actions import BINDING_FACTS_BUDGET, inspection_actions
             from ..tools import _json_size
 
-            actions = inspection_actions(definition.tool_id, view, context.metadata["request_tool_names"])
-            if actions and _json_size({**view, "next_actions": actions}) <= definition.max_output_budget:
-                view["next_actions"] = actions
+            actions = inspection_actions(definition.tool_id, view, context.metadata)
+            if actions and _json_size({**view, **actions}) + BINDING_FACTS_BUDGET <= definition.max_output_budget:
+                view.update(actions)
+            elif ("next_actions" in actions
+                  and _json_size({**view, "next_actions": actions["next_actions"]}) <= definition.max_output_budget):
+                view["next_actions"] = actions["next_actions"]
         return view
 
     return dataclasses.replace(definition, handler=addressed)
