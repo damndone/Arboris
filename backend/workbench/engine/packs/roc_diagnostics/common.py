@@ -19,6 +19,8 @@ from workbench.contracts.model.roc_diagnostics import (
     ROC_THRESHOLD_POLICIES,
 )
 
+from workbench.data_v2 import all_finite
+
 from .errors import RocDiagnosticsPackError
 
 
@@ -134,6 +136,49 @@ def _validate_inputs(
     if type(score_semantics) is not str or score_semantics not in ROC_SCORE_SEMANTICS:
         _fail("ROC_DIAGNOSTICS_INVALID_SCORE_SEMANTICS", "score_semantics is not declared")
     _validate_choice(missing_policy, ROC_MISSING_POLICIES, "missing_policy")
+    prepared = _numeric_binary_pair(y_true, scores, positive_label, score_semantics)
+    if prepared is None:
+        prepared = _scalar_binary_pair(y_true, scores, positive_label, score_semantics, missing_policy)
+    n_input, y_binary, numeric_scores, negative_label = prepared
+    return PreparedBinaryData(
+        y_binary=y_binary,
+        scores=numeric_scores,
+        positive_label=_json_scalar(positive_label, "positive_label"),
+        negative_label=_json_scalar(negative_label, "negative_label"),
+        missing_metadata={
+            "missing_policy": missing_policy,
+            "n_input": n_input,
+            "n_used": len(y_binary),
+            "dropped_count": n_input - len(y_binary),
+        },
+    )
+
+
+def _numeric_binary_pair(target, scores, positive_label, semantics):
+    """Keep complete native numeric columns in arrays. Scalar validation owns errors and missing rows."""
+    if (type(target) is not np.ndarray or target.ndim != 1 or not len(target)
+            or target.dtype.kind not in "biuf" or type(scores) is not np.ndarray
+            or scores.shape != target.shape or scores.dtype != np.float64
+            or type(positive_label) not in (int, float, bool)
+            or not all_finite(scores) or (target.dtype.kind == "f" and not all_finite(target))):
+        return None
+    if semantics == "probability" and (scores.min() < 0. or scores.max() > 1.):
+        return None
+    first = target[0]
+    binary = np.empty(len(target), dtype=np.int64)
+    np.not_equal(target, first, out=binary)
+    other = target[binary.argmax()]
+    if np.count_nonzero(target == other) != binary.sum():
+        return None
+    first_positive = _safe_equal(first, positive_label)
+    if first_positive == _safe_equal(other, positive_label):
+        return None
+    if first_positive:
+        np.subtract(1, binary, out=binary)
+    return len(target), binary, np.ascontiguousarray(scores), other if first_positive else first
+
+
+def _scalar_binary_pair(y_true, scores, positive_label, score_semantics, missing_policy):
     y_values = _as_1d_list(y_true, "y_true")
     score_values = _as_1d_list(scores, "scores")
     n_input = len(y_values)
@@ -175,7 +220,10 @@ def _validate_inputs(
     for target in y_values:
         if not any(_safe_equal(target, existing) for existing in labels):
             labels.append(target)
-    if not any(_safe_equal(positive_label, label) for label in labels):
+            if len(labels) > 2:
+                break
+    candidates = y_values if len(labels) > 2 else labels
+    if not any(_safe_equal(positive_label, label) for label in candidates):
         _fail("ROC_DIAGNOSTICS_EMPTY_CLASS", "positive_label is absent from the target")
     if len(labels) != 2:
         _fail("ROC_DIAGNOSTICS_NON_BINARY_TARGET", "target must contain exactly two classes")
@@ -190,18 +238,7 @@ def _validate_inputs(
     if positive_count == 0 or negative_count == 0:
         _fail("ROC_DIAGNOSTICS_EMPTY_CLASS", "both target classes must be non-empty")
 
-    return PreparedBinaryData(
-        y_binary=y_binary,
-        scores=np.asarray(numeric_scores, dtype=float),
-        positive_label=_json_scalar(positive_label, "positive_label"),
-        negative_label=_json_scalar(negative_label, "negative_label"),
-        missing_metadata={
-            "missing_policy": missing_policy,
-            "n_input": n_input,
-            "n_used": len(y_values),
-            "dropped_count": dropped,
-        },
-    )
+    return n_input, y_binary, np.asarray(numeric_scores, dtype=float), negative_label
 
 
 def _validate_threshold_options(

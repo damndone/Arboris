@@ -133,3 +133,49 @@ def test_n81_keep_empty_bins_when_declared_groups_outnumber_rows():
     assert tuple(positions) == (1, 0, 2) and tuple(offsets) == (0, 0, 1, 1, 3, 3, 3)
     with pytest.raises(RuntimeError, match="group code"):
         group_slices(np.array([-1, 1, 1]), 2)
+
+
+@pytest.mark.parametrize("operation,options", [
+    ("roc.curve", {"threshold_policy": "unique_scores"}),
+    ("roc.calibration", {"calibration_method": "equal_width", "n_bins": 4}),
+])
+def test_registered_binary_diagnostics_keep_arrays_and_match_scalar_receipts(operation, options, monkeypatch):
+    from workbench.agent.p7_pack_registry import p7_pack_registry
+    from workbench.engine.packs.roc_diagnostics import common
+
+    frame = pd.DataFrame({"case": [7, 3, 7, 3, 3], "risk": [.4, .2, .6, .4, .125]})
+    request = {
+        "operation_id": operation, "input_mode": "frame",
+        "column_bindings": {"truth": "case", "scores": "risk"},
+        "options": {"positive_label": 7, "score_semantics": "probability", **options},
+    }
+    adapter = p7_pack_registry.get(operation)
+    adapter.validate(request)
+    with monkeypatch.context() as patch:
+        patch.setattr(common, "_numeric_binary_pair", lambda *_: None)
+        expected = adapter.execute(frame, request)
+    monkeypatch.setattr(common, "_as_1d_list", lambda *_: pytest.fail("Keep complete numeric inputs in arrays"))
+    result = adapter.execute(frame, request)
+    adapter.validate_result(result)
+    assert json.dumps(result) == json.dumps(expected)
+
+
+def test_binary_diagnostic_columns_preserve_labels_and_rejection_priority():
+    from workbench.engine.packs.roc_diagnostics import common
+
+    def prepare(labels, scores, positive):
+        return common._validate_inputs(labels, scores, positive_label=positive,
+                                       score_semantics="probability", missing_policy="reject")
+
+    scores = np.array([.2, .7, .6, .8])
+    for labels, value in ((np.array([-0., 2., 0., 2.]), 2), (np.array([False, True] * 2), True),
+                          (np.array([2**63, 2**63 + 1] * 2, dtype=np.uint64), 2**63 + 1)):
+        current = prepare(labels, scores, value)
+        reference = prepare(list(labels), list(scores), value)
+        assert np.shares_memory(current.scores, scores)
+        assert current.y_binary.tobytes() == reference.y_binary.tobytes()
+        assert json.dumps(current.negative_label) == json.dumps(reference.negative_label)
+    for value, reason in [(8, "EMPTY_CLASS"), (4, "NON_BINARY_TARGET")]:
+        with pytest.raises(common.RocDiagnosticsPackError) as rejected:
+            prepare(np.arange(1, 5), scores, value)
+        assert rejected.value.reason_code == "ROC_DIAGNOSTICS_" + reason
