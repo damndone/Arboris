@@ -166,6 +166,59 @@
    ]
   }
  ],
- "progress": {},
+ "progress": {
+  "K1": {
+   "status": "done",
+   "commits": [
+    "42bdff55",
+    "581f1f07",
+    "8754fe1f",
+    "dfa09538"
+   ],
+   "test_changes": []
+  },
+  "K2": {
+   "status": "done",
+   "commits": [
+    "4973fa5e",
+    "b74db7b9",
+    "d44e2743"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_statistical_causal_direction.py",
+     "reason": "Preserve the full graph assertion as graph_context and independently check the controls used by the fitted predecessor regression."
+    }
+   ]
+  },
+  "K3": {
+   "status": "done",
+   "commits": [
+    "27b5ae5c",
+    "ebba04f3",
+    "1ee2bd5f"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_progressive_disclosure.py",
+     "reason": "Verify identical wire tool definitions, all step IDs in the typed enum, enforced scoped forms, all reader fallbacks and workflow constraints at activation."
+    }
+   ]
+  },
+  "K4": {
+   "status": "done",
+   "commits": [
+    "a273f9e2",
+    "5c8ac957"
+   ],
+   "test_changes": []
+  },
+  "K5": {
+   "status": "done",
+   "commits": [
+    "b6c3320e"
+   ]
+  }
+ },
  "baseline": "50287276a2e892ccc3e856ebaf28c5a13fc91d60"
 }
