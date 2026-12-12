@@ -502,3 +502,19 @@ def test_completion_does_not_expand_numeric_samples_into_lists(tmp_path):
     assert "native comparison" in error.message
     path.write_text("rows = frame.dropna().to_numpy(dtype=float)\n")
     assert not list(lint_rules.sample_buffer_retention(tmp_path))
+
+
+def test_adapter_imports_follow_real_uses_and_keep_public_exports(tmp_path):
+    adapters = tmp_path / "backend/workbench/agent/p7_pack_adapters"
+    adapters.mkdir(parents=True)
+    (adapters / "__init__.py").write_text("from .runner import execute\n")
+    (adapters / "runner.py").write_text(
+        "from __future__ import annotations\n"
+        "from contracts import Outcome as Unused, Spec as Input\n"
+        "import helper as public\n"
+        "__all__ = ['public']\n"
+        "def execute(data: Input): return data\n"
+    )
+    issue, = lint_rules.adapter_imports_are_used(tmp_path)
+    assert issue.rule == "unused-adapter-import" and issue.line == 2
+    assert "remove the unused import Unused" in issue.message

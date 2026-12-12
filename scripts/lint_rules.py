@@ -659,6 +659,26 @@ def imported_names_are_not_rebound_where_called(root: Path) -> Iterator[Violatio
                             f"reaches the local value; rename the local (for example {name}_value)")
 
 
+def adapter_imports_are_used(root: Path) -> Iterator[Violation]:
+    """Check implementation modules while leaving the package export facade intact."""
+    for path in sorted((root / "backend/workbench/agent/p7_pack_adapters").glob("*.py")):
+        if path.name == "__init__.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+        for export in tree.body:
+            if isinstance(export, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "__all__" for t in export.targets):
+                used.update(n.value for n in ast.walk(export.value) if isinstance(n, ast.Constant) and isinstance(n.value, str))
+        for node in tree.body:
+            if not isinstance(node, (ast.Import, ast.ImportFrom)) or getattr(node, "module", None) == "__future__":
+                continue
+            for alias in node.names:
+                name = alias.asname or alias.name.split(".")[0]
+                if name != "*" and name not in used:
+                    yield Violation("unused-adapter-import", _relative(path, root), alias.lineno,
+                                    f"remove the unused import {name} or export it from the package facade")
+
+
 _FROZEN_EVALUATION_FILES = {
     "scripts/agent_eval/tasks.py": "3fe9a27f0deee09b55dec0dfc5ac3cadcbdc93c65443a3451680d9942a12a1b1",
     "scripts/agent_eval/dgps.py": "2d9c3da2bd5dd25bbdb2003a4140009f1612922d5863806cc0fa31c0ee4937cb",
@@ -939,6 +959,9 @@ def agent_code_ignores_evaluation_positions(root: Path) -> Iterator[Violation]:
 
 
 RULES: tuple[Rule, ...] = (
+    Rule("unused-adapter-import",
+         "2026-12-12: splitting pack adapters copied the same result contracts into unrelated execution modules",
+         adapter_imports_are_used),
     Rule("agent-cuts-state-omissions",
          "2026-12-10 interface audit: 121 cuts in Agent-visible output said nothing about what they left out; "
          "QRData 171 read a 60-column list as the whole table and said r_heel_pain did not exist",
