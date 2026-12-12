@@ -76,3 +76,25 @@ def test_streamed_csv_and_uploads_converge_on_the_same_blob(tmp_path):
         assert second.result() == digest
     blob = verify_upload(tmp_path, digest)
     assert list(blob.parent.iterdir()) == [blob] and blob.read_bytes() == contents
+
+
+@pytest.mark.parametrize("fallback", [True, False])
+def test_store_file_uses_independent_private_snapshot_without_full_read(tmp_path, monkeypatch, fallback):
+    from workbench.lineage import upload_store
+
+    source = tmp_path / "in.csv"
+    source.write_bytes(b"key\n2\n")
+    source.chmod(0o644)
+    if fallback:
+        monkeypatch.setattr(upload_store, "clone_private_file", lambda *args: False)
+    with monkeypatch.context() as guard:
+        guard.setattr(Path, "read_bytes", lambda path: pytest.fail("Stream or clone the upload"))
+        digest = upload_store.store_upload_file(tmp_path, source)
+        blob = verify_upload(tmp_path, digest)
+    assert not source.samefile(blob)
+    assert blob.stat().st_mode & 0o777 == 0o600
+    assert source.stat().st_mode & 0o777 == 0o644
+    source.write_bytes(b"changed")
+    assert blob.read_bytes() == b"key\n2\n"
+    with pytest.raises(UploadHashMismatch):
+        verify_upload(tmp_path, "../../in.csv")

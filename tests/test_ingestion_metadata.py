@@ -123,3 +123,19 @@ def test_coerce_datetime_to_numeric_converts_numeric_hint_columns():
     assert pd.api.types.is_numeric_dtype(frame["exposure_months"])
     # Column without numeric hint should stay datetime
     assert pd.api.types.is_datetime64_any_dtype(frame["label"])
+
+
+def test_ingestion_rejects_snapshot_that_differs_from_registered_input(tmp_path):
+    from workbench.lineage.upload_store import UploadHashMismatch, store_upload_file, verify_upload
+
+    source = tmp_path / "measure.csv"
+    source.write_bytes(b"x\n1\n")
+    project = create_project(tmp_path, "demo")
+    digest = store_upload_file(project.root, source)
+    run = create_run(project.root, mode="auto")
+    source.write_bytes(b"x\n2\n")
+    with pytest.raises(UploadHashMismatch, match="measure.csv"):
+        ingest_files([source], run.root, WorkbenchConfig(), expected_upload_sha=digest)
+    source.write_bytes(b"changed")
+    assert (run.root / "raw_snapshot" / source.name).read_bytes() == b"x\n2\n"
+    assert verify_upload(project.root, digest).read_bytes() == b"x\n1\n"

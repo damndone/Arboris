@@ -239,7 +239,7 @@ def run_workflow(
 ) -> dict[str, str]:
     from ..lineage.hashing import dag_hash
     from ..lineage.run_inputs import write_run_inputs
-    from ..lineage.upload_store import store_upload_bytes
+    from ..lineage.upload_store import store_upload_bytes, store_upload_file
     from ..model_options import ModelOptionsError, bind_new_model_options
     from ..services.run_service import _normalize_labels
 
@@ -340,12 +340,10 @@ def run_workflow(
     if normalized_labels:
         direct_form["labels"] = normalized_labels
     upload_path = input_files[0] if input_files else None
-    upload_bytes = upload_path.read_bytes() if upload_path is not None else b""
     upload_filename = upload_path.name if upload_path is not None else None
-    upload_sha = store_upload_bytes(
-        project_root,
-        upload_bytes,
-        filename=upload_filename or "upload.csv",
+    upload_sha = (
+        store_upload_file(project_root, upload_path) if upload_path is not None
+        else store_upload_bytes(project_root, b"", filename="upload.csv")
     )
     from ..contracts.model.execution_profile import request_contract_summary
 
@@ -449,6 +447,7 @@ def run_workflow(
             survey_df=survey_df,
             estimation_engine=estimation_engine,
             labels=normalized_labels,
+            expected_upload_sha=upload_sha if input_files else None,
             on_step=on_step,
             stop_reason=stop_reason,
         )
@@ -677,6 +676,7 @@ def _run_workflow(
     labels: dict[str, object] | None = None,
     lmm_execution_admission: object | None = None,
     stop_reason: Callable[[], str | None] | None = None,
+    expected_upload_sha: str | None = None,
 ) -> dict[str, str]:
     """Thin pipeline driver: build env+ctx, iterate PIPELINE, short-circuit on
     terminal_status. All per-stage work lives in ``backend/workbench/engine/stages/``
@@ -782,14 +782,14 @@ def _run_workflow(
 
     from .. import flags
     from ..lineage.incremental import run_pipeline_traced
-    from ..lineage.upload_store import sha256_bytes
+    from ..artifacts import sha256_file
     # Always run the traced pipeline so the lineage index (node_index.json) + the
     # cross-run forest exist for EVERY run — the lineage graph IS the forest, so it
     # must be available without any flag. The incremental-cache flag now only controls
     # compute-skip (MICE restore); with it off we force_full (skip nothing), so results
     # stay byte-identical to the old plain pipeline (golden 0-drift). node_index / CAS /
     # trace are additive serve-layer artifacts and never touch engine outputs.
-    upload_hash = sha256_bytes(input_files[0].read_bytes()) if input_files else ""
+    upload_hash = (expected_upload_sha or sha256_file(input_files[0])) if input_files else ""
     form = {
         "model_type": model_type,
         "covariance": effective_covariance,

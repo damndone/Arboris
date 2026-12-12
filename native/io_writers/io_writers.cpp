@@ -8,6 +8,10 @@
 
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
+#ifdef __APPLE__
+#include <fcntl.h>
+#include <sys/clonefile.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -1100,7 +1104,23 @@ PyObject* canonical_array_block(PyObject*, PyObject* args) {
     return numeric_block(values, as_text, null_nonfinite, false);
 }
 
+PyObject* clone_file(PyObject*, PyObject* args) {
+    int fd;
+    const char* destination;
+    if (!PyArg_ParseTuple(args, "iy", &fd, &destination)) return nullptr;
+#ifdef __APPLE__
+    int result;
+    Py_BEGIN_ALLOW_THREADS
+    result = fclonefileat(fd, AT_FDCWD, destination, CLONE_NOOWNERCOPY);
+    Py_END_ALLOW_THREADS
+    return PyBool_FromLong(result == 0);
+#else
+    Py_RETURN_FALSE;
+#endif
+}
+
 PyMethodDef methods[] = {
+    {"clone_file", clone_file, METH_VARARGS, "Clone an open file to a new independent path when supported."},
     {"column_records", column_records, METH_VARARGS, "Build ordered records from aligned typed columns."},
     {"canonical_array_block", canonical_array_block, METH_VARARGS, "Canonical elements of one numeric array block."},
     {"integer_labels", integer_labels, METH_O, "Compact JSON strings for an int64 vector, without outer brackets."},

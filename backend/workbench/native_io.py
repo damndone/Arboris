@@ -14,7 +14,9 @@ import io
 import json
 import logging
 import math
+import os
 import struct
+import sys
 import sysconfig
 from functools import lru_cache
 from pathlib import Path
@@ -30,6 +32,14 @@ DTA_MISSING_LONG = struct.pack("<I", 0x7FFFFFE5)
 
 def _directory() -> Path:
     return Path(__file__).resolve().parents[2] / "local/native-io"
+
+
+def clone_private_file(source: Path, target: Path) -> bool:
+    """Try copy-on-write into a fresh private directory without changing the source."""
+    if sys.platform != "darwin" or (native := module()) is None:
+        return False
+    with source.open("rb") as handle:
+        return native.clone_file(handle.fileno(), os.fsencode(target))
 
 
 def _open(path: Path):

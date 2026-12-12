@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 from ..artifacts import sha256_file
+from ..native_io import clone_private_file
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -60,19 +62,40 @@ def _publish(project_root: Path, staged: Path, digest: str) -> str:
 
 def store_verified_source(project_root: Path, source: Path, *, expected_sha256: str) -> str:
     """Reuse the verified content key, or check an independent staged copy before publication."""
-    if len(expected_sha256) != 64 or any(c not in "0123456789abcdef" for c in expected_sha256):
+    _validate_digest(expected_sha256)
+    return _store_file(project_root, source, expected_sha256)
+
+
+def _validate_digest(sha256: str) -> None:
+    if not isinstance(sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", sha256):
         raise UploadHashMismatch("Invalid upload digest")
+
+
+def copy_upload(source: Path, target: Path) -> None:
+    """Create a private, independently writable snapshot in a fresh staging directory."""
+    if not clone_private_file(source, target):
+        shutil.copyfile(source, target)
+    target.chmod(0o600)
+
+
+def store_upload_file(project_root: Path, source: Path) -> str:
+    """Hash the independent file that will be published, without materializing it in Python."""
+    return _store_file(project_root, source, None)
+
+
+def _store_file(project_root: Path, source: Path, expected_sha256: str | None) -> str:
     directory = _uploads_dir(project_root)
     directory.mkdir(parents=True, exist_ok=True)
-    if (directory / expected_sha256).exists():
+    if expected_sha256 is not None and (directory / expected_sha256).exists():
         verify_upload(project_root, expected_sha256)
         return expected_sha256
     with TemporaryDirectory(dir=directory) as scratch:
         staged = Path(scratch) / "upload"
-        shutil.copyfile(source, staged)
-        if sha256_file(staged) != expected_sha256:
+        copy_upload(source, staged)
+        digest = sha256_file(staged)
+        if expected_sha256 is not None and digest != expected_sha256:
             raise UploadHashMismatch("Selected source changed during read")
-        return _publish(project_root, staged, expected_sha256)
+        return _publish(project_root, staged, digest)
 
 
 def store_upload_csv(project_root: Path, frame: pd.DataFrame) -> str:
@@ -86,6 +109,7 @@ def store_upload_csv(project_root: Path, frame: pd.DataFrame) -> str:
 
 
 def resolve_upload(project_root: Path, sha256: str) -> Path:
+    _validate_digest(sha256)
     path = _uploads_dir(project_root) / sha256
     if not path.is_file():
         raise UploadBlobMissing(f"No upload blob for sha256={sha256}")
