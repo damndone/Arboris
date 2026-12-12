@@ -10,7 +10,7 @@ from .compaction import SUMMARY_NAME, UNVERIFIED_SUMMARY_NAME
 from .protocol import (
     CHAIN_AGENT_PROTOCOL, CONTINUATION_NOTE, DISCOVERY_PROTOCOL, _ARTIFACT_READERS, _OPERATION_FORMS, step_publication,
 )
-from .request_details import DETAIL_TOOL, STATE_NAME
+from .request_details import DETAIL_TOOL, STATE_NAME, ReviewResultReference
 
 
 PROFILE = "research-discovery/v4"
@@ -111,6 +111,16 @@ def _proposal_tool(tool, mode, constraints):
             "description": "Only source + intent until the system enables workflow forms. Normal approval applies."}
 
 
+def _answer_correction(messages):
+    if (len(messages) < 3 or messages[-1].get("role") != "user"
+            or messages[-2].get("role") != "assistant" or messages[-2].get("tool_calls")):
+        return False
+    from .core_parts.finish import ANSWER_CHECKS
+
+    check = messages[-1].get("name")
+    return check in ANSWER_CHECKS and isinstance(messages[-2].get(check), dict)
+
+
 def publish_workflow_forms(messages, tools):
     """Publish a constant vocabulary after address projection has used the actual scoped form."""
     proposal = next((t for t in tools if t.get("tool_id") == "run_operation" and "publication_schema" in t), None)
@@ -121,8 +131,8 @@ def publish_workflow_forms(messages, tools):
         note = {"role": "system", "name": "workbench_workflow_forms",
                 "content": "Workflow forms enabled. Use inspected_address and verified specifications. "
                            "Use plan_step_id or request_ref alone only for prepared work.\n" + constraints}
-        index = len(messages)
-        for i in range(len(messages) - 1, -1, -1):
+        index = len(messages) - 2 if _answer_correction(messages) else len(messages)
+        for i in range(index - 1, -1, -1):
             message = messages[i]
             if message.get("role") == "user":
                 index = i
@@ -136,13 +146,7 @@ def publish_workflow_forms(messages, tools):
 
 
 def _batch_mode(history):
-    end = len(history) - 1
-    if end >= 2 and history[end].get("role") == "user" and history[end - 1].get("role") == "assistant":
-        from .core_parts.finish import ANSWER_CHECKS
-
-        check = history[end].get("name")
-        if check in ANSWER_CHECKS and isinstance(history[end - 1].get(check), dict):
-            end -= 2
+    end = len(history) - (3 if _answer_correction(history) else 1)
     after = end + 1
     while end >= 0 and history[end].get("role") == "tool":
         end -= 1
@@ -198,13 +202,18 @@ def discovery_request(request, step, *, verified_followup=False, completed_resul
         return full
     history = [m for m in request.messages if m.get("role") != "system"]
     followup = verified_followup and step == 0 and history and history[-1].get("role") == "user"
-    resume = (completed_result and step == 0 and len(request.messages) >= 2
-              and request.messages[-1].get("role") == "user"
-              and request.messages[-1].get("content") == CONTINUATION_NOTE
-              and request.messages[-2].get("name") == STATE_NAME and not request.messages[-2].get(REQUEST_RESULT_REF))
-    mode = _batch_mode(history) if step else (resume or followup or len(history) == 1 and history[0].get("role") == "user")
-    if resume and _continued_workflow(history):
-        mode = "workflow"
+    reviewing = completed_result and step == 1 and _answer_correction(request.messages)
+    end = len(request.messages) - (2 if reviewing else 0)
+    reference = request.messages[end - 2].get(REQUEST_RESULT_REF) if end >= 2 else None
+    resume = (completed_result and (step == 0 or reviewing) and end >= 2
+              and request.messages[end - 1].get("role") == "user"
+              and request.messages[end - 1].get("content") == CONTINUATION_NOTE
+              and request.messages[end - 2].get("name") == STATE_NAME
+              and (not reference or reviewing and isinstance(reference, ReviewResultReference)))
+    if resume:
+        mode = "workflow" if _continued_workflow(history[:-2] if reviewing else history) else True
+    else:
+        mode = _batch_mode(history) if step else (followup or len(history) == 1 and history[0].get("role") == "user")
     if not mode and not request.expanded_tool_schemas:
         return full
     protocols = []

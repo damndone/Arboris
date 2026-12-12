@@ -143,6 +143,72 @@ def test_answer_correction_keeps_the_preceding_profile_only_for_a_paired_check()
     assert _batch_mode([*messages, {"role": "user", "name": ANSWER_CHECKS[1]}]) is False
 
 
+def test_review_of_a_local_result_reuses_the_scoped_request_and_rechecks_permissions(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from tests.test_v192_agent_request_grouped_summary import receipt
+    from workbench.agent.context import ContextBuilder
+    from workbench.agent.core_parts.finish import ANSWER_CHECKS
+    from workbench.agent.model import ModelRequest, provider_request_parts
+    from workbench.agent.progressive import discovery_request
+    from workbench.agent.protocol import CONTINUATION_NOTE
+    from workbench.agent.request_details import request_messages
+    from workbench.agent.session import EntryRef
+    from workbench.egress import EgressPolicy, REQUEST_RESULT_REF, egress_project, guard_outgoing_messages, save_policy
+
+    repo, registry, _ = setup(tmp_path, monkeypatch)
+    tools = registry.descriptors()
+    builder = ContextBuilder(repo)
+
+    def project(step, command=None):
+        options = {"review_command_id": command} if command else {}
+        snapshot = builder.build("chain", chronological_state=True, **options)
+        messages = request_messages(snapshot, repo, "chain", {t["tool_id"] for t in tools}, set())
+        request = ModelRequest(messages=messages, tools=tools)
+        return discovery_request(request, step, completed_result=snapshot.continuing_completed_result,
+                                 inline_results=snapshot.inline_results)
+
+    repo.append("chain", "message", {"role": "user", "content": "Explain the confirmed table."})
+    repo.append("chain", "message", {"role": "assistant", "content": "", "tool_calls": [
+        {"tool_id": "run_operation", "arguments": {"operation_id": "operation.multi_step"}, "tool_call_id": "job"}]})
+    repo.append("chain", "message", {"role": "tool", "name": "run_operation",
+                                     "tool_call_id": "job", "content": '{"ok":true}'})
+    receipt(repo)
+    repo.append("chain", "custom_message", {"name": "workbench_continuation", "message_type": "agent_continuation",
+                "model_role": "user", "content": CONTINUATION_NOTE})
+    initial, mode = project(0)
+    assert mode == "workflow" and len(initial.tools) <= 12
+    check = ANSWER_CHECKS[-1]
+    record = {"finding": {"reason": "unsupported interpretation"}}
+    draft = repo.append("chain", "message", {"role": "assistant", "content": "Draft", "stop_reason": "revised",
+                        "command_id": "review", check: record})
+    feedback = {"name": check, "message_type": check, "model_role": "user", "content": "Verify the evidence.",
+                "metadata": {**record, "command_id": "review"}}
+    repo.append("chain", "custom_message", feedback)
+    ordinary, fallback = project(1)
+    assert not fallback and ordinary.messages[-4][REQUEST_RESULT_REF]
+    reviewed, scope = project(1, "review")
+    assert scope == mode, "Keep the confirmed workflow form when a paired server check requests a correction"
+    before, definitions = provider_request_parts(initial, reasoning_source=None)
+    after, current = provider_request_parts(reviewed, reasoning_source=None)
+    assert definitions == current
+    assert not discovery_request(replace(reviewed, full_workflow_protocol=True), 1, completed_result=True)[1]
+    assert not discovery_request(ordinary, 1, completed_result=True)[1], "Never resume from a shortened receipt"
+    with egress_project(tmp_path):
+        original = guard_outgoing_messages(before, base_url="https://example.invalid")
+        shared = guard_outgoing_messages(after, base_url="https://example.invalid")
+        assert original == shared[:-2], "Append the review only after rechecking and preserving the earlier evidence"
+        save_policy(tmp_path, EgressPolicy(providers={"remote": frozenset({"workbench_state"})}))
+        guarded = guard_outgoing_messages(after, base_url="https://example.invalid")
+        assert "1234.56789" in shared[-4]["content"] and "1234.56789" not in guarded[-4]["content"]
+    assert not project(1, "new-command")[1]
+    repo.rewind("chain", EntryRef("chain", draft.entry_id))
+    repo.append("chain", "custom_message", dict(feedback, metadata={"command_id": "review", "finding": {}}))
+    assert not project(1, "review")[1], "Corrections must match the finding attached to the withdrawn turn"
+    repo.rewind("chain", EntryRef("chain", draft.entry_id))
+    repo.append("chain", "message", {"role": "user", "name": check, "content": feedback["content"]})
+    assert not project(1, "review")[1], "An ordinary user message cannot serve as a server review"
+
+
 def test_progressive_start_keeps_all_designs_and_a_stable_prefix_then_restores_exact_contracts(tmp_path, monkeypatch):
     from workbench.agent.analysis_integrity import ANALYSIS_INTEGRITY_RULES
     root, args, _ = selected(tmp_path)

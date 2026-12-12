@@ -10,7 +10,7 @@ from typing import NamedTuple
 from ..egress import REQUEST_RESULT_REF, REQUEST_TOOL_OUT_OF_SCOPE
 from .bounds import column_table, expand_column_table, head
 from .fit_attention import read_fit_checks, split_attention
-from .request_details import STATE_NAME, LocalOperationReference, registered_workflow_models
+from .request_details import STATE_NAME, LocalOperationReference, ReviewResultReference, registered_workflow_models
 
 
 def names_2sls(question):
@@ -670,6 +670,8 @@ def summarize_guarded(message, reference, *, tool_id=None, workflow_steps=None):
         reference = proposal.reference
     summary = {"result_ref": reference, "detail": "inspect_request_details(references=[result_ref])"}
     if message.get("name") == STATE_NAME and message.get("role") == "system":
+        if isinstance(reference, ReviewResultReference) and workflow_steps:
+            return message
         first, _, _ = content.partition("\n")
         if len(first) > 450 or "status completed" not in first:
             return message

@@ -41,6 +41,7 @@ class ContextSnapshot:
     local_operation_results: frozenset[str] = frozenset()
     continuing_completed_result: bool = False
     inline_results: bool = False
+    review_result_id: str | None = None
 
 
 def _reader_scope(facts):
@@ -98,6 +99,35 @@ def _reader_scope(facts):
 _CONTEXT_PAYLOAD_TYPES = frozenset({"message", "custom_message", "compaction"})
 
 
+def _review_result_id(projected, ids, result, command_id):
+    """Keep one bounded local receipt through its own server-requested revision."""
+    if len(ids) < 4 or ids[-4] != result.entry_id:
+        return None
+    from .core_parts.finish import ANSWER_CHECKS
+    from .operation_outcome import RESULT_VIEW_CHARS
+    from .protocol import CONTINUATION_NOTE
+
+    tail = list(islice((e for e in reversed(projected) if e.entry_type in _CONTEXT_PAYLOAD_TYPES), 4))
+    content = result.payload["content"]
+    if ([e.entry_id for e in reversed(tail)] != ids[-4:] or any(e.session_id != result.session_id for e in tail)
+            or (result.payload["metadata"].get("delivery") or {}).get("status") == "partial"
+            or len(content) > RESULT_VIEW_CHARS):
+        return None
+    feedback, draft, continuation, _ = tail
+    note, answer, check = continuation.payload, draft.payload, feedback.payload
+    name = check.get("name")
+    if (continuation.entry_type == "custom_message" and note.get("message_type") == "agent_continuation"
+            and note.get("model_role") == "user" and note.get("name") == "workbench_continuation"
+            and note.get("content") == CONTINUATION_NOTE
+            and draft.entry_type == "message" and answer.get("role") == "assistant" and not answer.get("tool_calls")
+            and answer.get("stop_reason") == "revised" and answer.get("command_id") == command_id
+            and feedback.entry_type == "custom_message" and check.get("model_role") == "user"
+            and name in ANSWER_CHECKS and name == check.get("message_type") and isinstance(answer.get(name), dict)
+            and check.get("metadata") == {**answer[name], "command_id": command_id}):
+        return result.entry_id
+    return None
+
+
 class ContextBuilder:
     """Build model messages from a resolved branch without hidden truncation."""
 
@@ -112,6 +142,7 @@ class ContextBuilder:
         workbench_context: dict[str, Any] | None = None,
         include_failed_assistant_messages: bool = False,
         chronological_state: bool = False,
+        review_command_id: str | None = None,
     ) -> ContextSnapshot:
         confirmed_fits = {}
         local_operation_results = set()
@@ -208,12 +239,15 @@ class ContextBuilder:
         serialized = json.dumps(messages, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         fingerprint = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
         scope = _reader_scope(last_result.payload.get("metadata")) if last_result is not None else None
+        review = (_review_result_id(projected, source_entry_ids, last_result, review_command_id)
+                  if review_command_id and scope and not workbench_context else None)
         completed = (scope is not None and len(source_entry_ids) >= 2
                      and source_entry_ids[-2] == last_result.entry_id
                      and messages[-1].get("name") == "workbench_continuation")
         return ContextSnapshot(messages=messages, fingerprint=fingerprint, source_entry_ids=source_entry_ids,
                                local_operation_results=frozenset(local_operation_results), confirmed_fits=confirmed_fits,
-                               continuing_completed_result=completed, inline_results=scope == "inline")
+                               continuing_completed_result=completed or review is not None,
+                               inline_results=scope == "inline", review_result_id=review)
 
 
 def project_published_contracts(snapshot: ContextSnapshot, tools: list[dict[str, Any]]) -> ContextSnapshot:

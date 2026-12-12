@@ -193,6 +193,10 @@ class TurnLoopMixin:
                     }, key=command_id, stage="refit_prefetch")
         detail_view = active_phase is None and initial_plan_tool is None and DETAIL_TOOL in available
         build_options = {"chronological_state": True} if detail_view else {}
+        progressive_ask = (self.progressive and detail_view and self.initial_plan_context is None
+                           and not getattr(self, "_proposals_closed", False) and self.research_review_mode() == "ask")
+        if progressive_ask and self._steps_used == 1:
+            build_options["review_command_id"] = command_id
         context = self.context_builder.build(self.session_id, **build_options)
         from ..research_review import requested as review_requested
         if append_user and active_phase is None and self.research_review_context is not None and review_requested(text):
@@ -236,8 +240,7 @@ class TurnLoopMixin:
             current, ordinary = await self._ordinary_request(snapshot, normal_tools, detail_view=detail_view,
                 can_read_prefetch=can_read_prefetch, fit_contract=fit_contract, command_id=command_id,
                 continuation=continuation)
-            if (self.progressive and detail_view and normal_tools and self.research_review_mode() == "ask"
-                    and self.initial_plan_context is None):
+            if progressive_ask and normal_tools:
                 from ..progressive import discovery_request
 
                 lookup = getattr(self, "confirmed_term_evidence", None)

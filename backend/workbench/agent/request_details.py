@@ -19,6 +19,10 @@ class LocalOperationReference(str):
     """A result_ref for a confirmation recorded in this session."""
 
 
+class ReviewResultReference(LocalOperationReference):
+    """Retain the confirmed workflow only if egress authorizes the steps again."""
+
+
 def result_reference(project_scope, session_id, entry_id, source_name, content):
     digest = hashlib.sha256()
     for part in (project_scope, session_id, entry_id, source_name, content):
@@ -246,7 +250,8 @@ def request_messages(snapshot, repository, session_id, offered, requested):
                     message = {**message, REQUEST_RESULT_REF: receipt}
             else:
                 if name == STATE_NAME and entry_id in snapshot.local_operation_results:
-                    reference = LocalOperationReference(reference)
+                    kind = ReviewResultReference if entry_id == snapshot.review_result_id else LocalOperationReference
+                    reference = kind(reference)
                 message = {**message, REQUEST_RESULT_REF: reference}
         messages.append(message)
     messages.extend(snapshot.messages[len(messages):])
