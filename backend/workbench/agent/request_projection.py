@@ -1,6 +1,7 @@
 """Bound provider declarations and evidence views. All evidence here has passed egress."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -49,6 +50,7 @@ class _InspectedProposal(NamedTuple):
     reference: str | None
     fields: dict
     requested_2sls: bool
+    steps_sha256: str | None
 
 
 def continues_two_period_fit(messages, tools, source):
@@ -131,12 +133,65 @@ def _edited_contract_operations(messages):
     return _saved_operations(messages[-1])
 
 
+def _steps_digest(schema):
+    try:
+        steps = schema["properties"]["steps"]
+    except (KeyError, TypeError):
+        return None
+    if not isinstance(steps, dict):
+        return None
+    encoded = json.dumps(steps, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def _reuse_inspected_steps(output, proposal):
+    """Reuse only an exact field declaration offered beside this guarded receipt."""
+    contract = output.get("contract")
+    operation = proposal.fields["operation_id"]
+    if (not proposal.steps_sha256 or not isinstance(contract, dict)
+            or contract.get("contract_owner") != "operation_registry" or contract.get("op_type") != operation
+            or contract.get("schema_id") != f"{operation}@{output['operation']['operation_version']}"
+            or output.get("omitted_sections") or output.get("truncated_sections")):
+        return output
+    vocabulary = contract.get("step_vocabulary")
+    if not isinstance(vocabulary, dict) or vocabulary.get("unknown_step_operation_ids"):
+        return output
+    editable = contract.get("editable_schema")
+    if _steps_digest(editable) != proposal.steps_sha256:
+        return output
+    properties = editable["properties"]
+    steps = properties["steps"]
+    try:
+        registered = steps["items"]["properties"]["operation_id"]["enum"]
+    except (KeyError, TypeError):
+        return output
+    reference = {"published_in": f"run_operation.{operation}.changes.steps", "schema_sha256": proposal.steps_sha256}
+    if len(_json(reference)) >= len(_json(steps)):
+        return output
+    editable = {**editable, "properties": {**properties, "steps": reference}}
+    source = vocabulary.get("source")
+    members = source.get("declarable_by") if isinstance(source, dict) else None
+    if (isinstance(members, list) and isinstance(registered, list)
+            and all(isinstance(name, str) for group in (members, registered) for name in group)):
+        included = set(members)
+        exceptions = {"all_step_operation_ids_except": [name for name in registered if name not in included]}
+        if ([name for name in registered if name in included] == members
+                and len(_json(exceptions)) < len(_json(members))):
+            vocabulary = {**vocabulary, "source": {**source, "declarable_by": exceptions}}
+    return {**output, "contract": {**contract, "editable_schema": editable, "step_vocabulary": vocabulary}}
+
+
 def inspected_proposal_fields(messages, tools, *, question=None):
     """Attach the offered operation's address fields to its compact inspection receipt."""
     inspected = []
+    requested = {}
     for index in range(len(messages) - 1, -1, -1):
         msg = messages[index]
         if msg.get("role") == "assistant":
+            for call in msg.get("tool_calls") or ():
+                if (isinstance(call, dict) and call.get("tool_id") == "inspect_operation_contract"
+                        and isinstance(call.get("arguments"), dict)):
+                    requested[call.get("tool_call_id")] = call["arguments"].get("operation_id")
             break
         if (msg.get("role") == "tool" and msg.get("name") == "inspect_operation_contract"
                 and not msg.get(REQUEST_TOOL_OUT_OF_SCOPE)):
@@ -147,13 +202,16 @@ def inspected_proposal_fields(messages, tools, *, question=None):
         if not pending:
             return messages
         inspected = [len(messages) - 3]
-    run_schema = next((tool["input_schema"] for tool in tools if tool.get("tool_id") == "run_operation"), {})
+    schemas = [tool["input_schema"] for tool in tools if tool.get("tool_id") == "run_operation"]
+    if len(schemas) != 1:
+        return messages
+    run_schema = schemas[0]
     branches = {}
     for branch in run_schema.get("oneOf", ()):
         fields = branch.get("properties", {})
         operation_id = fields.get("operation_id", {}).get("const")
         if operation_id:
-            branches[operation_id] = fields
+            branches[operation_id] = fields if operation_id not in branches else None
     result = list(messages)
     for index in inspected:
         message = messages[index]
@@ -181,8 +239,13 @@ def inspected_proposal_fields(messages, tools, *, question=None):
         if "target" in address and "preconditions" in address:
             if "plan_step_id" in run_schema.get("properties", {}) and "plan_step_id" not in fields:
                 address["omit_from_full_proposal"] = ["plan_step_id"]
+            steps_sha256 = None
+            if (pending is None and requested.get(message.get("tool_call_id")) == operation["operation_id"]
+                    and not message.get(REQUEST_RESULT_REF) and operation.get("operation_version")
+                    and fields.get("operation_version", {}).get("const") == operation["operation_version"]):
+                steps_sha256 = _steps_digest(fields.get("changes"))
             result[index] = {**message, REQUEST_RESULT_REF: _InspectedProposal(
-                message.get(REQUEST_RESULT_REF), address, names_2sls(question))}
+                message.get(REQUEST_RESULT_REF), address, names_2sls(question), steps_sha256)}
     return result
 
 
@@ -523,6 +586,8 @@ def summarize_guarded(message, reference, *, tool_id=None, workflow_steps=None):
         if proposal is not None:
             fields = _inspected_proposal_address(proposal.fields, output, requested_2sls=proposal.requested_2sls)
             if proposal.reference is None:
+                if tool_id == "inspect_operation_contract":
+                    output = _reuse_inspected_steps(output, proposal)
                 return {**message, "content": _json({**payload, "output": {**output, "proposal_fields": fields}})}
         preview = _inspection_preview(output)
         schema = output.get("data_schema")
