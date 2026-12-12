@@ -168,6 +168,40 @@ def compose_roles(names):
     return roles
 
 
+def capability_patch(intent, policies):
+    """Move a declared capability into one compose goal without filling or echoing model-supplied values."""
+    from .research_actions import workflow_allowed
+
+    name = intent["design"]
+    if _route(name)[0] not in {"workflow", "model"}:
+        return None
+    operation = operation_for(name)
+    if not workflow_allowed([operation], policies):
+        return None
+    schema = _binding_schema(name)
+    bindings = {key: value for key, value in intent.items() if key != "design"}
+    nested = "column_bindings" in bindings and "column_bindings" not in schema["properties"]
+    if nested:
+        columns = bindings.pop("column_bindings")
+        roles = STEPS[operation].field_schemas.get("column_bindings", {}).get("properties", {})
+        if not isinstance(columns, dict) or not columns or columns.keys() - roles.keys() or columns.keys() & bindings.keys():
+            return None
+    else:
+        columns = {}
+    if ("goals" in bindings or bindings.keys() - schema["properties"].keys()
+            or not Draft202012Validator(schema).is_valid({**bindings, **columns})):
+        return None
+    dest = "/intent/goals/0/bindings"
+    patch = [{"op": "replace", "path": "/intent/design", "value": "compose"},
+             {"op": "add", "path": "/intent/goals", "value": [{"capability": name, "bindings": {}}]}]
+    if nested:
+        patch.append({"op": "move", "from": "/intent/column_bindings", "path": dest})
+    for field in sorted(bindings):
+        token = field.replace("~", "~0").replace("/", "~1")
+        patch.append({"op": "move", "from": f"/intent/{token}", "path": f"{dest}/{token}"})
+    return patch
+
+
 def _requirements(operation, step):
     from .agent.permissions import request_for_operation
     from .agent.plan_preflight import input_check_kind

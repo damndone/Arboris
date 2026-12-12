@@ -7,7 +7,7 @@ import json
 from typing import Any
 from ...analysis_loop.recovery import RECOVERY_ACTIONS
 from ..operations import OperationRegistry
-from ..tools import ToolContext, ToolDefinition, ToolVisibleError
+from ..tools import ToolContext, ToolDefinition, ToolPermissionError, ToolVisibleError
 from ..skill_tools import skill_tool_definitions
 from ..extension_tools import extension_tool
 from ..statistical_claim_tools import statistical_claim_tool
@@ -169,9 +169,10 @@ class RegistrationMixin:
                     raise ToolVisibleError(str(exc)) from exc
                 scope = context.metadata
                 if ("run_operation" not in scope.get("request_tool_names", ())
-                        or "allowed_operations" in scope and "operation.multi_step" not in (scope["allowed_operations"] or ())
-                        or not workflow_allowed(step_ids, scope.get("read_policies", ()))):
+                        or "allowed_operations" in scope and "operation.multi_step" not in (scope["allowed_operations"] or ())):
                     raise ToolVisibleError("Project permission required to compose this operation.")
+                if not workflow_allowed(step_ids, scope.get("read_policies", ())):
+                    raise ToolPermissionError("Project permission required to compose this operation.")
             result = self.inspect_operation_contract(
                 InspectOperationContractRequest(
                     request_id=str(

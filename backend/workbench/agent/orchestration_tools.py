@@ -13,7 +13,7 @@ from . import plan_binding
 from .operation_requests import OperationRequest
 from .operations import RERUN_OPERATIONS, is_rerun_operation
 from .proposals import ProposalConfirmationError, ProposalInvocation, ProposalRevision
-from .tools import ToolRegistry, ToolVisibleError
+from .tools import ToolPermissionError, ToolRegistry, ToolVisibleError
 from .toolsets import build_chain_tool_registry, plan_tool_view
 from .operations import normalize_operation_target
 from .operation_handlers.proposal_arguments import _canonicalize_data_columns_cast_arguments, _canonicalize_workflow_arguments, _precheck_model_options, _clustered_analysis_loop_intent
@@ -426,7 +426,12 @@ class OrchestrationTools:
             policies = read_policies(self.repository.root.parent, self.permission_rules)
             allowed = permitted_reads(policies, required | references)
             if missing := required - allowed:
-                raise ToolVisibleError("Project permission required before reading " + ", ".join(sorted(missing)) + ".")
+                from .permissions import Mode, Outcome, PermissionClass, Request, decide
+
+                denied = any(decide(Mode.ASK, Request(tool, PermissionClass.READ), policy).outcome == Outcome.DENY
+                             for tool in missing for policy in policies)
+                raise ToolPermissionError("Project permission required before reading " + ", ".join(sorted(missing)) + ".",
+                                          denied=denied)
             if recall:
                 context.metadata["request_tool_names"] = sorted(references & allowed)
             if context.metadata.get("discovery") or arguments.get("research_capability"):
@@ -506,7 +511,7 @@ class OrchestrationTools:
 
                     operations = [operation_for(goal["capability"]) for goal in intent["goals"]]
                     if not workflow_allowed(operations, read_policies(self.repository.root.parent, self.permission_rules)):
-                        raise ToolVisibleError("Project permission required to compose the requested operations.")
+                        raise ToolPermissionError("Project permission required to compose the requested operations.")
                 arguments = {"operation_id": "operation.multi_step", "target": arguments["source"], "preconditions": {},
                              "changes": {}, "evidence_refs": [], "expected_effect": [], "risks": []}
             fit_ref = arguments.get("fit_ref")
@@ -869,6 +874,9 @@ class OrchestrationTools:
                         'guidance': 'The rejected bindings were not saved. Copy exact registered completion_ref values; '
                                     'keep existing results and recheck completion after correcting the plan.'}
             except plan_module.PlanError as exc:
+                if denied_steps:
+                    return {"saved": False, "error": str(exc), "preflight": {"status": "blocked", "blockers": denied_steps},
+                            "guidance": "Revise the denied steps. Approval cannot override project policy."}
                 if missing_roles:
                     return {"saved": False, "error": str(exc), "update_plan": missing_roles,
                             "guidance": "Resubmit the full plan with these bindings. Keep the requested scope, "

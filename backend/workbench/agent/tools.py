@@ -984,6 +984,14 @@ class ToolVisibleError(ValueError):
     """
 
 
+class ToolPermissionError(ToolVisibleError):
+    """Expose the policy decision separately from an invalid argument."""
+
+    def __init__(self, message, *, denied=True):
+        super().__init__(message)
+        self.code = "permission_denied" if denied else "permission_required"
+
+
 @dataclass(frozen=True)
 class ToolResult:
     tool_call_id: str
@@ -1408,6 +1416,40 @@ class ToolRegistry:
         return ToolResult(tool_call_id=result.tool_call_id, tool_id=result.tool_id, ok=True,
                           output={**result.output, "workbench_notes": list(notes)})
 
+    def _design_error(self, schema, arguments, session_id, metadata, reader_schema):
+        from ..api_errors import WorkbenchAPIError
+        from ..research_orchestration import capability_patch
+
+        intent = arguments.get("intent")
+        design = intent.get("design") if isinstance(intent, dict) else None
+        fields = schema.get("properties", {})
+        forms = fields.get("intent", {}).get("oneOf", ())
+        declared = [form.get("properties", {}).get("design", {}).get("const") for form in forms if isinstance(form, dict)]
+        if ("compose" not in declared or "source" not in fields or not isinstance(design, str) or not design
+                or arguments.keys() != {"source", "intent"} or design in declared
+                or not Draft202012Validator(fields["source"]).is_valid(arguments["source"])):
+            return None
+        detail = {"path": "intent.design", "constraint": "enum",
+                  "message": "Choose a declared design. A workflow capability belongs in intent.goals with "
+                             "design=compose and its declared bindings. Keep the original source and method."}
+        offered = (metadata or {}).get("request_tool_names", ())
+        if (not reader_schema or self._read_guard is None
+                or not {"inspect_operation_contract", "run_operation"} <= set(offered)):
+            return detail
+        context = ToolContext(session_id=session_id, metadata=dict(metadata))
+        try:
+            self._read_guard("inspect_operation_contract", {"research_capability": design}, context)
+        except (ToolVisibleError, WorkbenchAPIError):
+            return detail
+        policies = context.metadata.get("read_policies")
+        patch = capability_patch(intent, policies) if policies else None
+        if patch:
+            example = {**detail, "example_arguments_patch": patch,
+                       "example_scope": "Schema correction only. Resubmit for data checks, permissions and approval."}
+            if _json_size(example) < MAX_VALIDATION_DETAIL_CHARS:
+                return example
+        return detail
+
     async def _execute_defined(self, definition, tool_call, *, session_id, metadata):
         tool_id = str(tool_call.get("tool_id", ""))
         call_id = str(tool_call.get("tool_call_id", ""))
@@ -1437,6 +1479,11 @@ class ToolRegistry:
         details = _explain_errors(definition.input_schema, arguments, failures, reader_schema, address_readers,
                                   (metadata or {}).get("address_snapshot")) if failures else []
         if details:
+            if tool_id == "run_operation" and isinstance(arguments, dict) and "intent" in arguments:
+                design_error = self._design_error(definition.input_schema, arguments, session_id, metadata, reader_schema)
+                if design_error:
+                    return ToolResult(tool_call_id=call_id, tool_id=tool_id, ok=False,
+                                      error="invalid_tool_arguments", error_details=[design_error])
             if tool_id == "update_plan":
                 for detail in details:
                     if (detail.get("constraint") == "additionalProperties"
@@ -1563,7 +1610,7 @@ class ToolRegistry:
                 tool_call_id=call_id,
                 tool_id=tool_id,
                 ok=False,
-                error=type(exc).__name__,
+                error=exc.code if isinstance(exc, ToolPermissionError) else type(exc).__name__,
                 error_details=[_input_fault_detail(str(exc))],
             )
         except Exception as exc:
