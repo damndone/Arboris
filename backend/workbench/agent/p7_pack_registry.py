@@ -516,7 +516,7 @@ P7_FAMILY_DECLARATIONS: tuple[P7FamilyDeclaration, ...] = (
         SYNTHETIC_CONTROL_OPERATION_IDS,
         "typed",
         SYNTHETIC_CONTROL_CONTRACT,
-        option_column_fields=("unit_column", "time_column"),
+        option_column_fields=("unit_column", "time_column", "treated_indicator_column", "post_indicator_column"),
     ),
     P7FamilyDeclaration(
         "time_series", TIME_SERIES_PACK_OPERATION_IDS, "frame", TIME_SERIES_PACK_CONTRACT

@@ -119,6 +119,50 @@ def _validate_synthetic_placebo_request(request: Request) -> Request:
     return normalized
 
 
+def synthetic_assignment(source: pd.DataFrame, outcomes: Sequence[str], options: Mapping[str, object]) -> dict:
+    """Resolve user-bound indicators over unique keys, independent of panel row order."""
+    import numpy as np
+
+    unit, time = _long_panel_keys(outcomes, options)
+    treated, post = options.get("treated_indicator_column"), options.get("post_indicator_column")
+    if (not isinstance(treated, str) or not isinstance(post, str) or treated not in source or post not in source
+            or len({treated, post, unit, time, outcomes[0]}) != 5):
+        raise P7PackAdapterError("Bind distinct treated and post indicator columns on a long panel.")
+    _require_columns(source, {"unit": unit, "time": time, "outcomes": outcomes})
+    for column in (treated, post):
+        if not source[column].isin((0, 1)).all():
+            raise P7PackAdapterError(f"The indicator {column} requires complete 0/1 values.")
+    if (not pd.api.types.is_numeric_dtype(source[time]) or not np.isfinite(source[time]).all()
+            or source[time].hasnans or source[unit].hasnans):
+        raise P7PackAdapterError("Assignment requires complete unit identifiers and finite numeric periods.")
+    assigned = source[unit][source[treated].eq(1)].unique()
+    if len(assigned) != 1 or not (source[unit].eq(assigned[0]) == source[treated].eq(1)).all():
+        raise P7PackAdapterError(f"The indicator {treated} must mark exactly one unit in every period.")
+    units = source[unit].unique()
+    labels = {_unit_label(label) for label in units}
+    if len(labels) != len(units) or len(labels) < 3 or "" in labels:
+        raise P7PackAdapterError("Use distinct unit labels with at least two donor units.")
+    periods = source[post].eq(1).groupby(source[time], observed=True, sort=True)
+    flags = periods.any()
+    if not flags.equals(periods.all()) or not flags.is_monotonic_increasing or not flags.any() or (~flags).sum() < 2:
+        raise P7PackAdapterError(f"The indicator {post} needs two or more pre periods then a common switch to post.")
+    if len(flags) > 1024:
+        raise P7PackAdapterError("For more than 1024 periods use explicit period lists in the full workflow.")
+    return {"treated_unit": _unit_label(assigned[0]), "pre_periods": list(flags.index[~flags]),
+            "post_periods": list(flags.index[flags])}
+
+
+def _check_assignment(source, bindings, options):
+    if "treated_indicator_column" not in options and "post_indicator_column" not in options:
+        return
+    expected = synthetic_assignment(source, _binding_columns(bindings, "outcomes"), options)
+    if _unit_label(_option(options, "treated_unit")) != expected["treated_unit"]:
+        raise P7PackAdapterError("The treated unit conflicts with the bound unit indicator.")
+    for key in ("pre_periods", "post_periods"):
+        if not set(options[key]).issubset(expected[key]):
+            raise P7PackAdapterError(f"The {key} labels conflict with the bound post indicator.")
+
+
 def validate_synthetic_frame_request(
     frame: pd.DataFrame | None,
     request: Request,
@@ -127,6 +171,7 @@ def validate_synthetic_frame_request(
 
     source = _frame(frame)
     _operation_id, bindings, options = _request_parts(request)
+    _check_assignment(source, bindings, options)
     if options.get("unit_column") is not None:
         outcomes = _binding_columns(bindings, "outcomes")
         unit, time = _long_source_keys(source, outcomes, options)
@@ -235,6 +280,7 @@ def _unit_label(value: object) -> str:
 def execute_synthetic(frame: pd.DataFrame | None, request: Request) -> Result:
     source = _frame(frame)
     operation_id, bindings, options = _request_parts(request)
+    _check_assignment(source, bindings, options)
     outcome_columns = _binding_columns(bindings, "outcomes")
     if options.get("unit_column") is not None:
         source, outcome_columns, options = _wide_from_long(source, outcome_columns, options)

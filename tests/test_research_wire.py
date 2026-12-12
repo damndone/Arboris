@@ -34,6 +34,8 @@ def test_offered_roles_match_manual_and_mcp_even_before_the_first_call(tmp_path,
     source = {"run_id": "data", "node_ref": "stage:source"}
     bindings = [DID, INTENT, {"design": "compare_means", "group": "g", "outcome": "y"},
                 {"design": "iv_first_stage", "model_ref": "model:selected"},
+                {"design": "synthetic_control", "outcome": "y", "unit": "id", "time": "year",
+                 "treated_indicator": "treated", "post_indicator": "post"},
                 {"design": "compare_binary_specs", "outcome": "y", "predictors": ["x"]}]
     examples = {item["design"]: item for item in bindings}
     for design in catalog():

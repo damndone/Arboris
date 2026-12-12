@@ -216,8 +216,10 @@ OPTION_VOCABULARIES: dict[str, dict[str, tuple[str, ...]]] = {
 OPEN_STRING_OPTIONS: dict[str, frozenset[str]] = {
     **{operation_id: frozenset({"intercept_column"})
        for operation_id in (*_DIAGNOSTICS, "diagnostics.breusch_godfrey", "iv.gmm", "iv.weak_instruments")},
-    "synthetic_control.fit": frozenset({"treated_unit", "unit_column", "time_column"}),
-    "synthetic_control.placebo": frozenset({"treated_unit", "unit_column", "time_column"}),
+    "synthetic_control.fit": frozenset({"treated_unit", "unit_column", "time_column",
+                                        "treated_indicator_column", "post_indicator_column"}),
+    "synthetic_control.placebo": frozenset({"treated_unit", "unit_column", "time_column",
+                                        "treated_indicator_column", "post_indicator_column"}),
 }
 
 __all__ = ["OPEN_STRING_OPTIONS", "OPTION_VOCABULARIES"]

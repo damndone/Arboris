@@ -632,6 +632,7 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
             option_levels={"confidence_level": CONFIDENCE},
         ),
     )
+    assignment_columns = {"treated_indicator_column": "string", "post_indicator_column": "string"}
     register(
         ("synthetic_control.fit",),
         request_schema(
@@ -639,6 +640,7 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
             binding_shapes={"outcomes": "columns"},
             required_options=("treated_unit", "pre_periods", "post_periods"),
             option_shapes={
+                **assignment_columns,
                 "unit_column": "string",
                 "time_column": "string",
                 "treated_unit": "label",
@@ -663,6 +665,7 @@ def declare_request_schemas(register: Callable[..., None], request_schema: Calla
                 "placebo_policy",
             ),
             option_shapes={
+                **assignment_columns,
                 "unit_column": "string",
                 "time_column": "string",
                 "treated_unit": "label",

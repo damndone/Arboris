@@ -199,6 +199,21 @@ def _treatment_results(root, record, intent):
     return [{"label": k, "value": v, "refs": [ref]} for k, v in values], min(counts), True
 
 
+def _synthetic(intent, target, frame):
+    from .agent.p7_pack_adapters.synthetic_power import P7PackAdapterError, synthetic_assignment
+
+    outcomes = [intent["outcome"]]
+    options = {key + "_column": intent[key] for key in ("unit", "time", "treated_indicator", "post_indicator")}
+    try:
+        options.update(synthetic_assignment(frame, outcomes, options))
+    except P7PackAdapterError as exc:
+        raise OperationValidationError(str(exc)) from exc
+    return [{"step_id": "synthetic", "operation_id": "synthetic_control.fit", "spec": {
+        "input_mode": "typed", "column_bindings": {"outcomes": outcomes}, "options": options}}], [
+        "All other units are donors. Use the full workflow for a restricted pool or window.",
+        "Assess pre-treatment fit, spillovers and other simultaneous interventions before causal interpretation."]
+
+
 DESIGNS = MappingProxyType({
     "difference_in_differences": Design("Difference in differences", {
         "outcome": _column("Outcome"), "group": _column("Group"), "time": _column("Time"),
@@ -222,6 +237,14 @@ DESIGNS = MappingProxyType({
     "treatment_effect": Design("Estimate a treatment effect", _treatment_fields(), _treatment,
         "Numeric roles and both 0/1 treatment values on complete rows. Justify overlap and no unmeasured confounding.",
         ("treatment_effects.estimate",), results=_treatment_results),
+    "synthetic_control": Design("Synthetic control with all other units", {
+        "outcome": _column("Outcome"), "unit": _column("Unit"), "time": _column("Numeric period"),
+        "treated_indicator": {**_column("Treated unit indicator"),
+                              "description": "One unit always 1, all other units 0 and used as donors."},
+        "post_indicator": {**_column("Post-treatment indicator"),
+                           "description": "All periods. Common switch from 0 to 1."}},
+        _synthetic, "Balanced long panel, 2+ donors, 2+ pre periods. Bind unit and post flags, never guess labels.",
+        ("synthetic_control.fit",), minimum_rows=9),
 })
 
 
