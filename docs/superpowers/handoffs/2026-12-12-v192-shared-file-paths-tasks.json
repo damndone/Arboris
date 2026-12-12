@@ -142,28 +142,68 @@
  ],
  "progress": {
   "K1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "7e450d13"
+   ]
   },
   "K2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "7e450d13"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_agent_session_log_index.py",
+     "reason": "Check byte offsets over CRLF, whitespace and multibyte content across appends."
+    }
+   ]
   },
   "K3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "7e450d13"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_workflow_failure_reports.py",
+     "reason": "Compare the original CSV and Parquet bytes and reject divergent content without replacement."
+    }
+   ]
   },
   "K4": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "7e450d13"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_imputation_cache.py",
+     "reason": "Add an observed file read guard and independent inode checks to the existing cache miss and hit assertions."
+    },
+    {
+     "path": "tests/test_node_store.py",
+     "reason": "Verify the compatibility byte API and independent stored files."
+    }
+   ]
   },
   "K5": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "bc033ed1"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_agent_eval_replay_ids.py",
+     "reason": "Cover shifted receipts and forbid ambiguous and cross-producer identifier mappings."
+    }
+   ]
   },
   "K6": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "7510d3c0"
+   ]
   }
  },
  "baseline": "71fb4f2e05e9085e575f84591145971e58a73492"
