@@ -19,6 +19,17 @@ from workbench.agent.workflow import WorkflowExecutor, compile_workflow
 from workbench.agent.workflow_runtime import build_workflow_step_executor
 
 
+def test_agent_requests_inference_while_the_server_binds_the_analysis_loop():
+    registry = OperationRegistry()
+    stored = registry.require("model.rerun").proposal_schema
+    branch, = (item["properties"] for item in registry.proposal_tool_schema()["oneOf"]
+               if item["properties"]["operation_id"]["const"] == "model.rerun")
+    patch, = (item for item in branch["changes"]["oneOf"] if set(item["properties"]) == {"covariance", "entity_col"})
+    assert "server binds preconditions.analysis_loop" in patch["description"]
+    assert "Required without a source primary" in branch["target"]["properties"]["result_id"]["description"]
+    assert patch not in stored["properties"]["changes"]["oneOf"], "Keep the persisted proposal contract separate"
+
+
 def _frame() -> pd.DataFrame:
     return pd.DataFrame(
         {

@@ -827,8 +827,14 @@ class OperationRegistry:
                 # the durable proposal still uses the source-resolved target.
                 schema["properties"]["target"]["properties"]["result_id"] = {
                     "type": "string", "minLength": 1, "maxLength": 500,
-                    "description": "Optional exact source result for a clustered OLS Analysis Loop; invalid for other reruns.",
+                    "description": "Clustered OLS only. Preserve the requested result ID. Required without a source primary.",
                 }
+                for patch in schema["properties"]["changes"]["oneOf"]:
+                    if set(patch.get("properties", {})) == {"covariance", "entity_col"}:
+                        patch["description"] = (
+                            "Eligible unadjusted OLS only. Supply covariance=clustered and entity_col naming "
+                            "the cluster column. The server binds preconditions.analysis_loop before approval."
+                        )
                 preconditions = schema["properties"]["preconditions"]
                 preconditions["required"] = ["active_head_run_id"]
                 preconditions["description"] = (
