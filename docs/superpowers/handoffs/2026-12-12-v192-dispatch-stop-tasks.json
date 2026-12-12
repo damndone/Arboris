@@ -64,12 +64,22 @@
  ],
  "progress": {
   "J1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "0a44fff5"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_agent_eval_nvidia_serial.py",
+     "reason": "Cover independent leases, stop propagation, durable unknown state and spacing at actual registration."
+    }
+   ]
   },
   "J2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "3f916e17"
+   ]
   }
  },
  "baseline": "aaa54541dba127d6c9d5e7ead83724ef1dbe99ec"
