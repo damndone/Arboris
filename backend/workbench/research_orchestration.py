@@ -144,6 +144,18 @@ def _binding_schema(name):
     return schema
 
 
+def compose_roles(names):
+    """Project the actual binding contract beside a detailed step lookup, without duplicating its options."""
+    roles = {}
+    for name in sorted(names):
+        if _route(name)[0] != "workflow":
+            return {}
+        schema = _binding_schema(name)
+        required = schema["required"]
+        roles[name] = {"required": required, "optional": sorted(schema["properties"].keys() - set(required))}
+    return roles
+
+
 def _requirements(operation, step):
     from .agent.permissions import request_for_operation
     from .agent.plan_preflight import input_check_kind

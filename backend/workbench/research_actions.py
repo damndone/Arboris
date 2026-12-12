@@ -26,6 +26,24 @@ def workflow_allowed(operations, policies):
     return all(decide(Mode.ASK, request, policy).outcome != Outcome.DENY for policy in policies)
 
 
+def _compose_hint(view, policies):
+    from .research_orchestration import compose_roles
+
+    selected = view.get("research_capability")
+    if selected:
+        return {"design": "compose", "capability": selected["id"], "bindings": "research_capability.schema"}
+    vocab = view.get("contract", {}).get("step_vocabulary", {})
+    specs = vocab.get("step_operations")
+    if (not specs or len(specs) > 12 or vocab.get("unknown_step_operation_ids")
+            or any("fields" not in spec for spec in specs.values()) or not workflow_allowed(specs, policies)):
+        return None
+    roles = compose_roles(specs)
+    if roles:
+        return {"design": "compose", "goal_bindings": roles,
+                "use": "Each goal uses capability and bindings. Use these binding keys directly, retain nested options. "
+                       "Use from for earlier goal numbers. Inspect research_capability for missing types."}
+
+
 def inspection_actions(tool, view, metadata):
     """Offer only current reads and designs whose mandatory steps are in scope."""
     from .agent.permission_config import permitted_reads
@@ -44,21 +62,23 @@ def inspection_actions(tool, view, metadata):
     reads.append("inspect_request_details")
     allowed = permitted_reads(policies, set(offered).intersection(reads))
     choices = [name for name in reads if name in allowed]
-    if contract and view.get("research_capability") and (schema is None or schema.get("available") is True):
-        if "run_operation" in offered:
-            choices.insert(0, "run_operation")
-    elif schema and schema.get("available") is True:
+    can_propose = "run_operation" in offered and ("allowed_operations" not in metadata
+                    or "operation.multi_step" in (metadata["allowed_operations"] or ()))
+    if can_propose and contract and (schema is None or schema.get("available") is True):
+        if hint := _compose_hint(view, policies):
+            options["compose"] = hint
+    if not view.get("research_capability") and schema and schema.get("available") is True:
         if "update_plan" in offered:
             choices.insert(0, "update_plan")
-        if ("run_operation" in offered and ("allowed_operations" not in metadata
-                or "operation.multi_step" in (metadata["allowed_operations"] or ()))):
+        if can_propose:
             checks = {}
             for name, design in DESIGNS.items():
                 if workflow_allowed(design.required_operations, policies):
                     checks[name] = design.checks
             if checks:
-                choices.insert(0, "run_operation")
                 options["design_checks"] = checks
+    if options:
+        choices.insert(0, "run_operation")
     if choices:
         options["next_actions"] = choices
     return options
@@ -100,7 +120,8 @@ def project_binding_facts(content, payload):
             facts[key] = names
     if not facts:
         return content
-    facts["scope"] = "Source only. Verify complete cases after binding. Unlisted counts unknown. Two levels do not establish 0/1 coding."
+    facts["scope"] = ("Source only. Use distinct role columns. Check levels again on complete cases. "
+                      "Unlisted counts unknown. Two levels do not establish 0/1 coding.")
     if len(json.dumps({"binding_facts": facts}, ensure_ascii=False).encode()) > BINDING_FACTS_BUDGET:
         return content
     wire = json.loads(content)

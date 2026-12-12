@@ -672,6 +672,9 @@ def guard_outgoing_messages(
     parsed = [_expanded(message[CONTEXT_PACKET_KEY]) if message.get(CONTEXT_PACKET_KEY) is not None
               else _expanded(_parse_json(message.get("content"))) for message in messages]
     protected = _protected_columns(policy, locality, parsed)
+    batch_start = len(messages)
+    while batch_start and messages[batch_start - 1].get("role") == "tool":
+        batch_start -= 1
     guarded: list[dict[str, Any]] = []
     decisions: list[_Decision] = []
     for index, message in enumerate(messages):
@@ -783,7 +786,7 @@ def guard_outgoing_messages(
         elif tool_id == "run_operation" and not protocols and not columns:
             from .agent.request_projection import project_verified_research
             outgoing["content"] = project_verified_research(outgoing.get("content"), payload)
-        if (tool_id in {"inspect_data_schema", "inspect_operation_contract"} and index == len(messages) - 1
+        if (tool_id in {"inspect_data_schema", "inspect_operation_contract"} and index >= batch_start
                 and not protocols and not columns and "aggregate" in allowed):
             from .research_actions import project_binding_facts
             outgoing["content"] = project_binding_facts(outgoing.get("content"), payload)

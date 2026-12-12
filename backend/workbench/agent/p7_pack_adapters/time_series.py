@@ -18,6 +18,15 @@ def validate_time_series_request(request: Request) -> Request:
     return request
 
 
+def validate_time_series_inputs(frame: pd.DataFrame | None, request: Request) -> None:
+    from workbench.engine.packs.time_series.input import validate_time_series_inputs as validate
+
+    _, bindings, options = _request_parts(request)
+    time_column, time_order = _time_columns(bindings, options)
+    values = [column for role in bindings if role != "time" for column in _binding_columns(bindings, role)]
+    validate(_frame(frame), time_column=time_column, value_columns=values, time_order=time_order)
+
+
 def execute_time_series(frame: pd.DataFrame | None, request: Request) -> Result:
     source = _frame(frame)
     operation_id, bindings, options = _request_parts(request)

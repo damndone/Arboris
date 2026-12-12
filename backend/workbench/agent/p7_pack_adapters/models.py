@@ -64,13 +64,24 @@ def validate_glm_request(request: Request) -> Request:
     return _validate_declared_bindings(request)
 
 
-def execute_glm(frame: pd.DataFrame | None, request: Request) -> Result:
+def _glm_inputs(frame: pd.DataFrame | None, request: Request):
     source = _frame(frame)
     operation_id, bindings, options = _request_parts(request)
     _require_columns(source, bindings)
     outcome = _binding(bindings, "outcome")
     predictors = _binding_columns(bindings, "predictors")
-    y = source[outcome].to_numpy()
+    return source, operation_id, options, source[outcome].to_numpy(copy=False), predictors
+
+
+def validate_glm_inputs(frame: pd.DataFrame | None, request: Request) -> None:
+    from workbench.engine.packs.glm_extensions.runtime import prepare_glm_response
+
+    _, operation_id, options, y, predictors = _glm_inputs(frame, request)
+    prepare_glm_response(operation_id, y, predictors, **options)
+
+
+def execute_glm(frame: pd.DataFrame | None, request: Request) -> Result:
+    source, operation_id, options, y, predictors = _glm_inputs(frame, request)
     design = source.loc[:, list(predictors)]
     from workbench.engine.packs.glm_extensions import run_glm_extension
 

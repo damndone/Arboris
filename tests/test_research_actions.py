@@ -102,3 +102,25 @@ def test_discovery_intersects_current_reads_and_required_steps_without_granting_
     assert DID["design"] in result["design_checks"], "Recheck optional steps once the sample is bound"
     limited = inspect(allowed_operations=[])
     assert "run_operation" not in limited.get("next_actions", []) and "design_checks" not in limited
+
+
+def test_parallel_schema_and_steps_offer_the_composer_from_the_binding_contract(tmp_path, monkeypatch):
+    from tests.test_progressive_disclosure import exchange, replies
+    from tests.test_research_preparation import CONTRACT, SCHEMA, request, selected, STEPS
+    from workbench.research_orchestration import capability_page
+    from workbench.research_actions import inspection_actions
+
+    root, args, _ = selected(tmp_path)
+    first, second = exchange(root, monkeypatch, [(SCHEMA, args), (CONTRACT, request(args))])[0]
+    schema, contract = (reply["output"] for reply in replies(second))
+    assert schema["binding_facts"]["two_observed_levels"] == ["arm"]
+    assert contract["next_actions"][0] == "run_operation"
+    hint = contract["compose"]
+    assert hint["design"] == "compose" and set(hint["goal_bindings"]) == set(STEPS)
+    for name, roles in hint["goal_bindings"].items():
+        item, = capability_page(capability=name)["items"]
+        assert roles["required"] == item["schema"]["required"]
+        assert set(roles["required"] + roles["optional"]) == set(item["schema"]["properties"])
+    scope = {"request_tool_names": ["run_operation", SCHEMA, CONTRACT], "allowed_operations": []}
+    assert "compose" not in inspection_actions(CONTRACT, contract, scope)
+    assert first["messages"][0] == second["messages"][0]

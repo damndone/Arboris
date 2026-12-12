@@ -268,3 +268,53 @@ def test_group_values_include_missing_keys_and_leave_labels_untouched(operation_
 def test_nonparametric_matrix_stays_deferred_without_a_bounded_input_check():
     operation = p7_pack_registry.get("nonparametric.friedman")
     assert not operation.has_input_preflight, "Do not apply scalar checks to matrix inputs in the same family."
+
+
+def test_declared_time_series_and_glm_validators_accept_their_execution_inputs():
+    from tests.test_p7_adoption_calls import _cases
+
+    checked = set()
+    for name, (frame, request) in _cases().items():
+        if name.startswith(("glm.", "time_series.")):
+            p7_pack_registry.get(name).preflight_inputs(frame, request)
+            checked.add(name)
+    assert len(checked) == 15, "Cover every declared time-series and GLM pack using its execution sample"
+
+
+@pytest.mark.parametrize(("operation_id", "values", "reason"), [
+    ("glm.hurdle_poisson", [-1, 2], "GLM_INVALID_COUNT"),
+    ("glm.zero_inflated_poisson", [0.2, 2], "GLM_INVALID_COUNT"),
+    ("glm.beta", [0.3, 1], "GLM_BETA_BOUNDARY_RESPONSE"),
+    ("glm.beta", [0, 0.5], "GLM_BETA_BOUNDARY_RESPONSE"),
+    ("glm.beta", [0.1, float("inf")], "GLM_NONFINITE_INPUT"),
+])
+def test_glm_preflight_uses_the_runtime_response_domain(operation_id, values, reason):
+    import pandas as pd
+
+    frame = pd.DataFrame({"value": values, "x": [1, 2]})
+    check = _preflight(frame, operation_id, {"outcome": "value", "predictors": ["x"]}, {})
+    assert check["status"] == "blocked" and reason in check["message"]
+
+
+def test_time_validation_checks_only_the_joint_sample_before_fitting():
+    import pandas as pd
+    from workbench.engine.packs.time_series.input import prepare_time_series
+
+    frame = pd.DataFrame({"t": [2, 1, 1, 3], "x": [1, float("inf"), 3, 4], "y": [1., None, 2., 3.]})
+    bindings = {"time": "t", "cause": "x", "effect": "y"}
+    options = {"max_lag": 1, "time_order": "sort_by_time", "test": "ssr_ftest"}
+    op = "time_series.granger"
+    assert _preflight(frame, op, bindings, options)["status"] == "passed"
+    strict = dict(options, time_order="declared_monotonic")
+    for source, settings, code in [
+        (frame, strict, "TIME_SERIES_ORDER_INVALID"),
+        (frame.assign(t=[1, 2, 1, 3]), options, "TIME_SERIES_ORDER_INVALID"),
+        (frame.assign(x="1.25"), options, "TIME_SERIES_NON_NUMERIC_VALUE"),
+        (frame.assign(y=float("nan")), options, "TIME_SERIES_NO_COMPLETE_CASES"),
+        (frame.assign(y=0.0), options, "TIME_SERIES_NON_FINITE_VALUE"),
+        (frame.iloc[:3], options, "TIME_SERIES_TOO_FEW_OBSERVATIONS"),
+    ]:
+        check = _preflight(source, op, bindings, settings)
+        assert check["status"] == "blocked" and code in check["message"]
+        with pytest.raises(ValueError, match=code):
+            prepare_time_series(source, time_column="t", value_columns=["x", "y"], time_order=settings["time_order"])

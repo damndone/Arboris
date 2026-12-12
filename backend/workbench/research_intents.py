@@ -208,7 +208,7 @@ DESIGNS = MappingProxyType({
         "Two periods cannot test parallel trends.", ("statistical.explore",),
         ("control_group", "pre_period"), _did_results, descriptive_below=WorkbenchConfig().min_model_n, minimum_rows=4),
     "compare_means": Design("Compare group means", {"outcome": _column("Outcome"), "group": _column("Group")},
-        _means, "Welch requires a numeric outcome and two independent groups with at least two complete rows each.",
+        _means, "Welch requires a numeric outcome and a distinct group column with exactly two independent groups on complete rows, at least two rows each.",
         ("test.t_tests",), results=_mean_results, minimum_rows=4),
     "iv_first_stage": Design("Inspect IV first stage", {
         "model_ref": {"type": "string", "pattern": "^model:[^/\\\\]+$", "title": "IV model", "x-model": True}},
