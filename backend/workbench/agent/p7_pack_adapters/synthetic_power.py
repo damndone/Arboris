@@ -9,7 +9,6 @@ from typing import cast
 import pandas as pd
 
 from workbench.contracts.model.power_analysis import POWER_ANALYSIS_SOLVE_TARGETS
-from ..bounds import listed
 from .base import P7PackAdapterError, Request, RequestValidator, Result, _binding_columns, _frame, _mapping_options, _option, _request_parts, _require_columns, _validate_declared_bindings
 
 
@@ -23,11 +22,25 @@ def validate_synthetic_request(request: Request) -> Request:
         ) from exc
 
 
+def _long_panel_keys(outcomes: Sequence[str], options: Mapping[str, object]) -> tuple[str, str]:
+    unit, time = options.get("unit_column"), options.get("time_column")
+    if (type(unit) is not str or not unit or type(time) is not str or not time or len(outcomes) != 1
+            or len({unit, time, outcomes[0]}) != 3 or "predictors" in options):
+        raise P7PackAdapterError(
+            "SYNTHETIC_CONTROL_LONG_SHAPE: long data needs distinct unit_column, time_column and one outcome column"
+        )
+    return unit, time
+
+
 def _validate_synthetic_common(request: Request) -> tuple[Mapping[str, object], Request]:
-    _operation_id, _bindings, options = _request_parts(request)
+    _operation_id, bindings, options = _request_parts(request)
     _validate_declared_bindings(request)
     required = ("treated_unit", "pre_periods", "post_periods")
-    for name in (*required, *(() if options.get("unit_column") is not None else ("donor_pool", "periods"))):
+    if options.get("unit_column") is not None or options.get("time_column") is not None:
+        _long_panel_keys(_binding_columns(bindings, "outcomes"), options)
+    else:
+        required += ("donor_pool", "periods")
+    for name in required:
         _option(options, name)
     _refuse_unlisted_periods(options)
     return options, request
@@ -110,15 +123,27 @@ def validate_synthetic_frame_request(
     frame: pd.DataFrame | None,
     request: Request,
 ) -> None:
-    """Reject a period vector that cannot index the source rows, or period lists written as ranges."""
+    """Check declared periods against a wide source or the keys of a balanced long panel."""
 
     source = _frame(frame)
-    _operation_id, _bindings, options = _request_parts(request)
+    _operation_id, bindings, options = _request_parts(request)
     if options.get("unit_column") is not None:
-        time_column = options.get("time_column")
-        if isinstance(time_column, str) and time_column in source.columns:
-            periods = sorted(value.item() if hasattr(value, "item") else value for value in source[time_column].dropna().unique())
-            _refuse_period_ranges({**options, "periods": periods})
+        outcomes = _binding_columns(bindings, "outcomes")
+        unit, time = _long_source_keys(source, outcomes, options)
+        periods = pd.Index(source[time].unique())
+        if isinstance(periods, pd.CategoricalIndex):
+            periods = periods.categories.take(periods.codes)
+        counts = source[outcomes[0]].groupby(source[unit], sort=False, observed=True).count()
+        _require_balanced_panel(counts.index[counts != len(periods)])
+        treated = _unit_label(_option(options, "treated_unit"))
+        if not any(_unit_label(label) == treated for label in counts.index):
+            raise P7PackAdapterError(f"SYNTHETIC_CONTROL_LONG_SHAPE: treated_unit {treated} is not a value of {unit}")
+        requested = (value for key in ("pre_periods", "post_periods") for value in cast(Sequence[object], options[key]))
+        if len(periods) < 3 or any(value not in periods for value in requested):
+            raise P7PackAdapterError(
+                f"SYNTHETIC_CONTROL_INVALID_PERIODS: {time} needs at least three periods including every requested label"
+            )
+        _refuse_period_ranges({**options, "periods": periods})
         return
     periods = _option(options, "periods")
     if not isinstance(periods, Sequence) or isinstance(periods, (str, bytes)):
@@ -135,28 +160,33 @@ def validate_synthetic_frame_request(
     _refuse_period_ranges(options)
 
 
+def _long_source_keys(
+    source: pd.DataFrame, outcomes: Sequence[str], options: Mapping[str, object]
+) -> tuple[str, str]:
+    unit, time = _long_panel_keys(outcomes, options)
+    _require_columns(source, {"unit": unit, "time": time, "outcomes": outcomes})
+    if source[unit].hasnans or source[time].hasnans or source.duplicated([unit, time]).any():
+        raise P7PackAdapterError(f"SYNTHETIC_CONTROL_LONG_SHAPE: {unit} and {time} do not identify one row each")
+    return unit, time
+
+
+def _require_balanced_panel(gaps: pd.Index) -> None:
+    if len(gaps):
+        more = f" and {len(gaps) - 20} more" if len(gaps) > 20 else ""
+        raise P7PackAdapterError(
+            "SYNTHETIC_CONTROL_LONG_SHAPE: the panel is not balanced. These units miss periods or values: "
+            + ", ".join(_unit_label(label) for label in gaps[:20]) + more
+        )
+
+
 def _wide_from_long(
     source: pd.DataFrame, outcome_columns: Sequence[str], options: Mapping[str, object]
 ) -> tuple[pd.DataFrame, list[str], dict[str, object]]:
     """One row per unit and period, as most panels arrive: the engine still sees a balanced unit-by-period matrix."""
-    unit, time = options.get("unit_column"), options.get("time_column")
-    if type(unit) is not str or type(time) is not str or len(outcome_columns) != 1 or "predictors" in options:
-        raise P7PackAdapterError(
-            "SYNTHETIC_CONTROL_LONG_SHAPE: long data needs unit_column, time_column and one outcome column"
-        )
-    missing = [column for column in (unit, time) if column not in source.columns]
-    if missing:
-        raise P7PackAdapterError(f"P7 pack source is missing column(s): {', '.join(missing)}")
-    if source.duplicated([unit, time]).any():
-        raise P7PackAdapterError(f"SYNTHETIC_CONTROL_LONG_SHAPE: {unit} and {time} do not identify one row each")
+    unit, time = _long_source_keys(source, outcome_columns, options)
     wide = source.pivot(index=time, columns=unit, values=outcome_columns[0]).sort_index()
     wide.columns = [_unit_label(label) for label in wide.columns]
-    gaps = wide.columns[wide.isna().any()].tolist()
-    if gaps:
-        raise P7PackAdapterError(
-            "SYNTHETIC_CONTROL_LONG_SHAPE: the panel is not balanced; these units miss periods or values: "
-            + listed(gaps, 20)
-        )
+    _require_balanced_panel(wide.columns[wide.isna().any()])
     labels = [str(label) for label in wide.columns]
     treated = _unit_label(_option(options, "treated_unit"))
     if treated not in labels:
@@ -178,14 +208,19 @@ def _refuse_period_ranges(options: Mapping[str, object]) -> None:
     """
     periods = options.get("periods")
     declared = [*cast(Sequence[object], options.get("pre_periods") or ()), *cast(Sequence[object], options.get("post_periods") or ())]
-    if not isinstance(periods, Sequence) or not declared:
+    if not isinstance(periods, (Sequence, pd.Index)) or not declared:
         return
     try:
         low, high = min(declared), max(declared)  # type: ignore[type-var]
-        skipped = [period for period in periods if low < period < high and period not in declared]  # type: ignore[operator]
-    except TypeError:
+        if isinstance(periods, pd.Index):
+            skipped = periods[(periods > low) & (periods < high) & ~periods.isin(declared)].sort_values()
+        else:
+            skipped = [period for period in periods if low < period < high and period not in declared]  # type: ignore[operator]
+    except TypeError as exc:
+        if isinstance(periods, pd.Index):
+            raise P7PackAdapterError("SYNTHETIC_CONTROL_INVALID_PERIODS: period labels must be comparable") from exc
         return
-    if skipped:
+    if len(skipped):
         raise P7PackAdapterError(
             "SYNTHETIC_CONTROL_PERIOD_GAPS: pre_periods and post_periods list every period, not a range; "
             f"{len(skipped)} period(s) lie between them in neither list: {', '.join(map(str, skipped[:12]))}"
@@ -202,7 +237,6 @@ def execute_synthetic(frame: pd.DataFrame | None, request: Request) -> Result:
     operation_id, bindings, options = _request_parts(request)
     outcome_columns = _binding_columns(bindings, "outcomes")
     if options.get("unit_column") is not None:
-        _require_columns(source, {"outcomes": outcome_columns})
         source, outcome_columns, options = _wide_from_long(source, outcome_columns, options)
     else:
         _require_columns(source, bindings)

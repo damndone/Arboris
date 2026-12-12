@@ -413,6 +413,7 @@ class P7FamilyDeclaration:
     input_mode: InputMode
     result_contract: str
     consumes_input_frame: bool = True
+    option_column_fields: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.pack_family or not self.operation_ids or not self.result_contract:
@@ -499,6 +500,7 @@ P7_FAMILY_DECLARATIONS: tuple[P7FamilyDeclaration, ...] = (
         SYNTHETIC_CONTROL_OPERATION_IDS,
         "typed",
         SYNTHETIC_CONTROL_CONTRACT,
+        option_column_fields=("unit_column", "time_column"),
     ),
     P7FamilyDeclaration(
         "time_series", TIME_SERIES_PACK_OPERATION_IDS, "frame", TIME_SERIES_PACK_CONTRACT

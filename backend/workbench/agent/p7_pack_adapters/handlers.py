@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from types import MappingProxyType
 
 import pandas as pd
@@ -186,13 +187,20 @@ class P7FamilyAdapter:
         self._handler(request.get("operation_id")).validate_frame_request(frame, request)
 
 
-P7_FAMILY_ADAPTERS: Mapping[str, P7FamilyAdapter] = {
-    family: P7FamilyAdapter(
-        handlers,
-        _no_columns if family == "power_analysis" else _generic_columns,
-    )
-    for family, handlers in P7_FAMILY_HANDLER_MAPS.items()
-}
+def _build_family_adapters() -> Mapping[str, P7FamilyAdapter]:
+    from ..p7_pack_registry import P7_FAMILY_DECLARATIONS
+
+    return {
+        family.pack_family: P7FamilyAdapter(
+            P7_FAMILY_HANDLER_MAPS[family.pack_family],
+            partial(_generic_columns, option_column_fields=family.option_column_fields)
+            if family.consumes_input_frame else _no_columns,
+        )
+        for family in P7_FAMILY_DECLARATIONS
+    }
+
+
+P7_FAMILY_ADAPTERS = _build_family_adapters()
 
 
 def p7_family_adapter(pack_family: str) -> P7FamilyAdapter:
