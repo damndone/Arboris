@@ -219,12 +219,23 @@ def model_history_message(payload: Mapping[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in payload.items() if key not in {"stop_reason", "command_id"}}
 
 
+def model_custom_content(payload: Mapping[str, Any]) -> str | None:
+    """Use the public outcome or tool for evidence. Internal execution records only identify the operation."""
+    if payload.get("message_type") != "operation_result":
+        return payload.get("content")
+    record = payload.get("operation_result")
+    if not isinstance(record, Mapping):
+        return None
+    status = {k: record[k] for k in ("record_id", "operation_id", "status") if isinstance(record.get(k), str)}
+    return json.dumps(status, separators=(",", ":")) if status else None
+
+
 def _entry_message(entry: SessionTreeEntry) -> dict[str, Any] | None:
     payload = entry.payload
     if entry.entry_type == "message" and isinstance(payload.get("content"), str):
         return model_history_message(payload)
     if entry.entry_type == "custom_message" and payload.get("audience", "model") == "model":
-        content = payload.get("content")
+        content = model_custom_content(payload)
         if isinstance(content, str):
             return {"role": "system", "content": content, "name": payload.get("name", "workbench")}
     return None
@@ -330,7 +341,9 @@ def serialize_for_summary(entries: Sequence[SessionTreeEntry]) -> str:
         elif entry.entry_type == "custom_message" and payload.get("audience", "model") == "model":
             if payload.get("name") in PREFETCH_NAMES:
                 continue
-            lines.append(f"[Workbench]: {payload.get('content')}")
+            content = model_custom_content(payload)
+            if isinstance(content, str):
+                lines.append(f"[Workbench]: {content}")
     return "\n".join(lines)
 
 

@@ -80,3 +80,32 @@ def test_legacy_scoped_confirmation_and_broken_result_do_not_escape_filtering(tm
     assert "791.31" in send(tmp_path, TABLES, confirmation=True, text=scoped)
     assert "791.31" not in send(tmp_path, STATE, confirmation=True, text=scoped)
     assert "791.31" not in send(tmp_path, TABLES, confirmation=True, text=scoped[:-1])
+
+
+@pytest.mark.parametrize("length", [2, 45])
+def test_execution_journal_only_supplies_status_to_model_history(tmp_path, length):
+    from workbench.agent.compaction import serialize_for_summary
+    from workbench.agent.context import ContextBuilder
+    from workbench.agent.operation_outcome import result_view
+    from workbench.agent.session import JsonlSessionRepository
+
+    repo = JsonlSessionRepository(tmp_path / "workbench")
+    repo.create_session("s", chain_id="c", role="chain")
+    status = {"record_id": "record", "operation_id": "operation.multi_step", "status": "completed"}
+    result = {"statistic": 489.3592, "periods": list(range(length))}
+    packet = {**status, "outputs": {"post_estimation_results": [{"result": result}]}}
+    internal = repo.append("s", "custom_message", {"message_type": "operation_result", "audience": "model",
+        "operation_result": packet, "content": result_view(packet)})
+    assert "489.3592" not in serialize_for_summary([internal]), "Keep internal outputs out of summary prose"
+    facts = {"operation_record_id": "record", "status": "completed", "operation_id": "operation.multi_step",
+             "results": [{"artifacts": [{"artifact_id": "table", "result": result}]}]}
+    repo.append("s", "custom_message", {"message_type": "agent_operation_result", "name": "workbench_operation_result",
+        "metadata": facts, "content": outcome_text(facts)})
+    messages = ContextBuilder(repo).build("s").messages
+    assert json.loads(messages[0]["content"]) == status
+    for policy, expected in [(STATE, 0), (TABLES, 1)]:
+        save_policy(tmp_path, policy)
+        with egress_project(tmp_path):
+            sent = guard_outgoing_messages(messages, base_url="https://model.invalid/v1")
+        assert json.dumps(sent).count("489.3592") == expected, "Only publish evidence through its permitted reader"
+    assert repo.get_branch("s")[0].payload["operation_result"] == packet

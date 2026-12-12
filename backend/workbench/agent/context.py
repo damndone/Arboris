@@ -8,7 +8,10 @@ from dataclasses import dataclass, field, replace
 from itertools import islice
 from typing import Any
 
-from .compaction import SUMMARY_NAME, UNVERIFIED_SUMMARY_NAME, is_standing, latest_compaction, live_start, model_history_message
+from .compaction import (
+    SUMMARY_NAME, UNVERIFIED_SUMMARY_NAME, is_standing, latest_compaction, live_start, model_custom_content,
+    model_history_message,
+)
 from .delivery_gap import with_delivery_gap
 from .prefetch_design import PREFETCH_NAMES
 from .session import JsonlSessionRepository, SessionTreeEntry
@@ -186,7 +189,7 @@ class ContextBuilder:
                     command = (payload.get("metadata") or {}).get("request_command")
                     if entry.session_id != session_id or (command and command != user_command):
                         continue
-                content = payload.get("content")
+                content = model_custom_content(payload)
                 if isinstance(content, str):
                     # A server message that asks the model to act now (e.g. the
                     # numeric check's rewrite request) opens a new turn as a user
