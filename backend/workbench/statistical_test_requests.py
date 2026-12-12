@@ -23,6 +23,7 @@ class TestParameter:
     schema: Mapping[str, Any]
     column_role: str | None = None
     automatic_argument: str | None = None
+    named_only: bool = False
 
 
 DEFAULT_TEST_PARAMETERS = {

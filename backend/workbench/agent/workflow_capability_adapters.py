@@ -323,7 +323,8 @@ def _execute_statistical(frame: pd.DataFrame, request: Mapping[str, Any]) -> Wor
     from ..statistical_tests import TEST_FAMILIES, run_named_statistical_test, run_statistical_tests
 
     family = operation_id.removeprefix("test.")
-    if not TEST_FAMILIES[family].automatic:
+    contract = TEST_FAMILIES[family]
+    if not contract.automatic or any(p.named_only and key in options for key, p in contract.parameters.items()):
         # Declared roles cannot come from the automatic matrix; this family runs only as named.
         try:
             results = {family: run_named_statistical_test(

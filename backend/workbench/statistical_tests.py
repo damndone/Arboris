@@ -107,6 +107,11 @@ TEST_FAMILIES: dict[str, TestFamilyContract] = {
         "t_tests.json",
         "Welch two-sample t-test of a numeric outcome across a binary group. "
         "Two paired measurements are test.evidence with options.paired_columns.",
+        {**DEFAULT_TEST_PARAMETERS, "group_column": TestParameter(
+            "For one named Welch test, bind the grouping column. The other column is the outcome. "
+            "Multiple testing correction covers this comparison only.",
+            "string", {"type": "string", "minLength": 1}, column_role="column", named_only=True,
+        )},
     ),
     "anova": TestFamilyContract(
         "anova.json",
@@ -484,6 +489,32 @@ def _finish_statistical_results(results, advanced, dataset_sha256, lineage_paren
     return results
 
 
+def check_welch_columns(frame, outcome, group):
+    from .data_v2 import bounded_distinct_count
+
+    if not _is_numeric(frame[outcome]) or pd.api.types.is_bool_dtype(frame[outcome]):
+        raise StatisticalTestContractError("Select a numeric outcome for the mean comparison.")
+    observed = frame[outcome].notna()
+    groups = frame[group] if observed.all() else frame[group][observed]
+    if bounded_distinct_count(groups, limit=3) != 2:
+        raise StatisticalTestContractError("Select two groups among complete observations.")
+
+
+def _bound_welch(frame, columns, group):
+    if len(columns) != 2 or group not in columns:
+        raise StatisticalTestContractError("Select one declared group_column and one numeric outcome.")
+    outcome = next(name for name in columns if name != group)
+    check_welch_columns(frame, outcome, group)
+    prepared = _PreparedGroups(frame, outcome, group)
+    if len(prepared.labels) != 2 or str(prepared.labels[0]) == str(prepared.labels[1]):
+        raise StatisticalTestContractError("Select two distinct group labels among complete observations.")
+    row = _welch_t_test(frame, outcome, group, prepared=prepared)
+    if row is None:
+        raise StatisticalTestContractError("Welch's test needs two or more complete observations in each group.")
+    row["group_sizes"] = [len(prepared.sample(i)) for i in (0, 1)]
+    return row
+
+
 def run_named_statistical_test(
     frame: pd.DataFrame,
     *,
@@ -528,15 +559,18 @@ def run_named_statistical_test(
             "use a family published by TEST_FAMILIES"
         )
     columns = _named_analysis_columns(frame, analysis_columns)
-    numeric, categorical, binary, multi = _statistical_columns(frame, columns)
-    unclassified = [column for column in columns if column not in {*numeric, *categorical}]
-    # A family run by declared roles checks its own columns (a one-valued group column says so there);
-    # the dtype classification would call it an "unsupported semantic type" (QRData 070, 3724e8b2 round).
-    if unclassified and TEST_FAMILIES[family].automatic:
-        raise StatisticalTestContractError(
-            f"named {family} analysis columns have unsupported semantic type(s): "
-            + ", ".join(unclassified)
-        )
+    bound_welch = family == "t_tests" and "group_column" in family_options
+    if not bound_welch:
+        numeric, categorical, binary, multi = _statistical_columns(frame, columns)
+        classified = set(numeric).union(categorical)
+        unclassified = [column for column in columns if column not in classified]
+        # A family run by declared roles checks its own columns (a one-valued group column says so there);
+        # the dtype classification would call it an "unsupported semantic type" (QRData 070, 3724e8b2 round).
+        if unclassified and TEST_FAMILIES[family].automatic:
+            raise StatisticalTestContractError(
+                f"named {family} analysis columns have unsupported semantic type(s): "
+                + ", ".join(unclassified)
+            )
 
     payload: dict[str, Any] = {
         "schema_version": 1,
@@ -548,7 +582,11 @@ def run_named_statistical_test(
             f"Benjamini-Hochberg only across p-values returned by named:{family}."
         ),
     }
-    if family in {"correlations", "rank_correlations"}:
+    if bound_welch:
+        if reference_means or paired_columns:
+            raise StatisticalTestContractError("Use test.evidence for reference means or paired measurements.")
+        payload["results"].append(_bound_welch(frame, columns, family_options["group_column"]))
+    elif family in {"correlations", "rank_correlations"}:
         if len(numeric) < 2 or any(column not in numeric for column in columns):
             raise StatisticalTestContractError(
                 f"named {family} requires at least two numeric analysis columns "

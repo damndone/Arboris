@@ -29,6 +29,28 @@ def test_a_statistical_family_adapter_is_explicit_and_bounded() -> None:
     assert result["assumptions"]
 
 
+def test_bound_welch_runs_just_the_selected_comparison(monkeypatch):
+    from workbench import statistical_tests
+    from workbench.agent.workflow_capability_registry import workflow_capability_registry
+
+    operation = workflow_capability_registry().require("test.t_tests")
+    frame = pd.DataFrame({"arm": [0, 0, 1, 1, 1, 2], "y": [1., 2., 3., 5., 6., None]})
+    request = dict(operation_id=operation.operation_id, input_mode="frame",
+                   column_bindings={"columns": ["arm", "y"]}, options={"group_column": "arm"})
+    monkeypatch.setattr(statistical_tests, "run_statistical_tests",
+                        lambda *a, **kw: pytest.fail("Use only the explicitly named family"))
+    value = operation.execute(frame, operation.validate(request))
+    operation.validate_result(value)
+    row, = value["result"]["results"]
+    assert value["correction_scope"] == "named:t_tests"
+    assert row["group_sizes"] == [2, 3] and row["effect"]["difference"] > 0 > row["statistic"]
+    assert row["p_value_corrected"] == row["p_value"]
+    with pytest.raises(ValueError, match="complete observations in each group"):
+        operation.execute(frame.iloc[1:], operation.validate(request))
+    with pytest.raises(ValueError, match="declared columns"):
+        operation.validate(dict(request, options={"group_column": "unknown"}))
+
+
 def test_statistical_adapter_rejects_unbound_reference_mean() -> None:
     """An explicit one-sample target must not be silently dropped."""
     from workbench.agent.workflow_capability_registry import workflow_capability_registry
