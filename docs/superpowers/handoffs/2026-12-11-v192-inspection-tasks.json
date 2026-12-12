@@ -88,16 +88,28 @@
  ],
  "progress": {
   "K1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "4a58f105"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_v192_agent_artifact_select.py",
+     "reason": "Allow synthetic result payloads and assert incomparable counts alongside the original item, match and total checks."
+    }
+   ]
   },
   "K2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "e40c0052"
+   ]
   },
   "K3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "5c9322b8"
+   ]
   }
  },
  "baseline": "6ebaa2152985c79984995d730bb54297adba536a"
