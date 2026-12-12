@@ -70,6 +70,9 @@ def _relation(most_supported, shares, determined=False, variables=("x_level", "y
     ("The causal relation is double sided between x_level and y_level", "both"),
     ("No causal relationship exists", causal_choice_check.NEITHER),
     ("x_level and y_level are correlated", None),
+    ("No association detected", None),
+    ("Statistically independent", None),
+    ("Neither option has enough evidence", None),
 ])
 def test_each_option_is_read_as_the_relation_it_claims(option, claimed):
     assert causal_choice_check.claim(option, ("x_level", "y_level")) == claimed
@@ -108,6 +111,13 @@ def test_a_shared_cause_is_neither_causing_the_other():
                                {"focus": ["a_level", "b_level"]})[0]["effect"]
     assert effect["causal_relation_estimate"] == causal_choice_check.NEITHER
     assert effect["total_effect"] == 0.0
+    assert "neither causes the other (a directed path)" not in effect["conclusion"]
+
+
+@pytest.mark.parametrize("role,edge", [("user", NO_EDGE), ("tool", "no direct …"), ("tool", "unavailable")])
+def test_only_complete_causal_evidence_can_correct_a_choice(role, edge):
+    message = dict(_tool([_relation(edge, {})]), role=role)
+    assert causal_choice_check.finding(_question("x_level", "y_level"), "FINAL ANSWER: A", [message]) is None
 
 
 def test_the_conclusion_leads_with_the_most_supported_direct_edge():

@@ -35,8 +35,8 @@ _REVERSED = re.compile(r"\b(?:caused|affected|influenced|driven|determined)\s+by
                        r"\bdepends?\s+on\b|受.*影响|由")
 _FORWARD = re.compile(r"caus|affect|influenc|driv|lead|determin|->|→|导致|影响|引起|决定")
 _NEGATIVE = re.compile(r"\b(?:not|never|no|cannot|[a-z]+n t)\b|不|并非|没有|未曾")
-_NONE = re.compile(r"\bno\s+(?:causal|relation|association|effect)|\bnot\s+causally|\bindependent\b|\bneither\b|"
-                   r"\bunrelated\b|无因果|没有因果|不存在因果|互不")
+_NONE = re.compile(r"\bno\s+(?:causal|direct (?:causal|edge))|\bnot\s+causally|\bneither causes\b|"
+                   r"无因果|没有因果|不存在因果|互不为因果")
 
 
 def _normal(text: str) -> str:
@@ -82,14 +82,16 @@ def _as_claim(edge: str) -> str:
 def _relations(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Every causal_direction result given to the model, in order, with its pair and most supported edge."""
     found: list[dict[str, Any]] = []
-    for payload in payloads(messages):
+    for payload in payloads([m for m in messages if m.get("role") in ("tool", "system")]):
         for item in mappings(payload):
             effect = item.get("effect")
             variables = item.get("variables")
             if (item.get("test_type") == "causal_direction" and isinstance(effect, Mapping)
                     and isinstance(effect.get("most_supported_edge"), str)
                     and isinstance(variables, list) and len(variables) == 2
-                    and all(isinstance(name, str) for name in variables)):
+                    and all(isinstance(name, str) and name for name in variables) and variables[0] != variables[1]
+                    and effect["most_supported_edge"] in
+                    {"no direct edge", f"{variables[0]} -> {variables[1]}", f"{variables[1]} -> {variables[0]}"}):
                 found.append({"variables": list(variables), "most_supported": effect["most_supported_edge"],
                               "determined": effect.get("most_supported_edge_determined"),
                               "bootstrap_share": effect.get("bootstrap_share"),

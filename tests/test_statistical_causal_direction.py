@@ -122,7 +122,10 @@ def test_focus_reports_one_pair_and_the_result_is_reproducible():
     [row] = first
     effect = row["effect"]
     assert row["variables"] == ["y", "x"] and row["nobs"] == 598 and row["rows_dropped_missing"] == 2
-    assert effect["conditioned_on"] == ["z", "c"] and sorted(effect["causal_order"]) == ["c", "x", "y", "z"]
+    assert effect["graph_context"] == ["z", "c"] and sorted(effect["causal_order"]) == ["c", "x", "y", "z"]
+    order = effect["causal_order"]
+    end = max(order.index("x"), order.index("y"))
+    assert effect["conditioned_on"] == [name for name in order[:end] if name not in {"x", "y"}]
     assert effect["bootstrap"]["replications"] == 60
     assert sum(effect["bootstrap_share"].values()) == pytest.approx(1.0)
     assert len(_run(frame, ["x", "y", "z", "c"], bootstrap_replications=60)) == 6

@@ -201,7 +201,8 @@ def _relation(shares: dict[str, float], estimate: str) -> str:
 def _relation_sentence(shares: dict[str, float], estimate: str, level: float) -> str:
     supported = _relation(shares, estimate)
     others = ", ".join(f"{outcome} {share:.0%}" for outcome, share in shares.items() if outcome != supported)
-    sentence = (f"{supported} (a directed path) in {shares[supported]:.0%} of resamples, "
+    path = "no directed path" if supported == "neither causes the other" else "a directed path"
+    sentence = (f"{supported} ({path}) in {shares[supported]:.0%} of resamples, "
                 + ("determined" if shares[supported] >= level else "the most supported but not determined")
                 + f" at the {level:.0%} level ({others})")
     if supported != estimate:
@@ -211,7 +212,7 @@ def _relation_sentence(shares: dict[str, float], estimate: str, level: float) ->
 
 def _edge_sentence(shares: dict[str, float], supported: str, level: float, conditioned: bool) -> str:
     others = ", ".join(f"{outcome} {share:.0%}" for outcome, share in shares.items() if outcome != supported)
-    return (f"most supported direct edge{' given the other analysis columns' if conditioned else ''}: {supported} in "
+    return (f"most supported direct edge{' in the joint graph' if conditioned else ''}: {supported} in "
             f"{shares[supported]:.0%} of resamples, "
             + ("determined" if shares[supported] >= level else "not determined")
             + f" at the {level:.0%} level ({others})")
@@ -366,7 +367,8 @@ def causal_directions(frame: pd.DataFrame, columns: list[str], options: dict[str
         reported = edge or "no direct edge"
         determined = shares[reported] >= level
         others = [column for column in columns if column not in (first, second)]
-        given = f" given {', '.join(others)}" if others else ""
+        controls = [name for name in names[:position[effect]] if name != columns[cause]]
+        given = f" controlling for {', '.join(controls)}" if controls else ""
         causes, caused = f"{first} causes {second}", f"{second} causes {first}"
         relation_shares = {causes: float(path_share[b, a]), caused: float(path_share[a, b]),
                            "neither causes the other": float((completed - connected[b, a] - connected[a, b]) / completed)}
@@ -418,7 +420,8 @@ def causal_directions(frame: pd.DataFrame, columns: list[str], options: dict[str
                               "method": "nonparametric bootstrap" if size == count else
                               f"resamples of {size} of the {count} rows; shares describe samples of that size"},
                 "causal_order": names,
-                "conditioned_on": others,
+                "graph_context": others,
+                "conditioned_on": controls,
                 "dependence": {"pearson_r": finite_or_none(dependence.statistic),
                                "p_value": finite_or_none(dependence.pvalue)},
                 "negentropy": {first: finite_or_none(negentropy[a]), second: finite_or_none(negentropy[b]),
