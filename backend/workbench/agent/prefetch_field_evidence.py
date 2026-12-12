@@ -10,6 +10,7 @@ import struct
 from pathlib import Path
 
 from . import permissions, tool_receipts
+from .bounds import expand_column_table
 from .context_compiler import bounded_context_index_ready
 from .initial_plan_facts import _read_metadata
 from .permission_config import project_permission_rules
@@ -97,7 +98,7 @@ def _receipts(entries, field):
             if any(not isinstance(output.get(k), str) or args.get(k, output[k]) != output[k]
                    for k in _ADDRESS_FIELDS) or any(k not in args for k in _REQUIRED_ADDRESS):
                 continue
-            schema = output["data_schema"]
+            schema = expand_column_table(output["data_schema"])
             columns = [c for c in schema["columns"] if c["name"] == field]
             if schema.get("available") is not True or len(columns) != 1:
                 continue

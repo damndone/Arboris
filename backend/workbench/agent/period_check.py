@@ -14,7 +14,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from .bounds import head
+from .bounds import expand_column_table, head
 from .result_payloads import mappings, payloads, tool_call_text
 
 MESSAGE_NAME = "period_check"
@@ -54,7 +54,7 @@ def column_names(messages: Sequence[Mapping[str, Any]]) -> set[str]:
     names: set[str] = set()
     for payload in payloads(messages):
         for item in mappings(payload):
-            columns = item.get("columns")
+            columns = expand_column_table(item).get("columns")
             if isinstance(columns, list):
                 names.update(column if isinstance(column, str) else column.get("name")
                              for column in columns if isinstance(column, str)

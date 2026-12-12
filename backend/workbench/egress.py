@@ -793,6 +793,9 @@ def _parse_json(content: Any) -> Any:
         return None
 
 
+_INVALID_COLUMN_TABLE = {"available": False, "egress_withheld": True}
+
+
 def _expanded(value: Any) -> Any:
     """The payload with JSON text inside it decoded, so a value cannot hide in a string.
 
@@ -803,7 +806,14 @@ def _expanded(value: Any) -> Any:
     if isinstance(value, list):
         return [_expanded(item) for item in value]
     if isinstance(value, Mapping):
-        return {key: _expanded(item) for key, item in value.items()}
+        expanded = {key: _expanded(item) for key, item in value.items()}
+        schema = expanded.get("data_schema")
+        if isinstance(schema, dict) and "column_fields" in schema:
+            from .agent.bounds import expand_column_table
+
+            restored = expand_column_table(schema)
+            expanded["data_schema"] = restored if restored.get("available") is True else _INVALID_COLUMN_TABLE
+        return expanded
     if isinstance(value, str):
         inner = _parse_json(value)
         if isinstance(inner, (Mapping, list)):
@@ -819,6 +829,9 @@ def _withhold_evidence(value: Any, allowed: frozenset[str], withheld: set[str], 
     if isinstance(value, list):
         return [_withhold_evidence(item, allowed, withheld, redactor) for item in value]
     if not isinstance(value, Mapping):
+        return value
+    if value is _INVALID_COLUMN_TABLE:
+        withheld.add("invalid_column_table")
         return value
     if _research_summary(value):
         required = {"aggregate", "schema", "metadata"}

@@ -8,7 +8,7 @@ import re
 from typing import NamedTuple
 
 from ..egress import REQUEST_RESULT_REF, REQUEST_TOOL_OUT_OF_SCOPE
-from .bounds import head
+from .bounds import expand_column_table, head
 from .fit_attention import read_fit_checks, split_attention
 from .request_details import STATE_NAME, LocalOperationReference, registered_fit_artifact
 
@@ -629,7 +629,7 @@ def summarize_guarded(message, reference, *, tool_id=None, workflow_steps=None):
             dataset = schema.get("dataset_node_id")
             if isinstance(dataset, str) and 0 < len(dataset) <= 180:
                 preview["dataset_node_id"] = dataset
-            columns = schema.get("columns")
+            columns = expand_column_table(schema).get("columns")
             if isinstance(columns, list) and 0 < len(columns) <= 128:
                 names = [item.get("name") for item in columns if isinstance(item, dict)]
                 if (len(names) == len(columns) and all(isinstance(name, str) and name for name in names)

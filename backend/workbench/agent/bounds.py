@@ -16,6 +16,41 @@ from collections.abc import Iterable
 from typing import Any, NamedTuple
 
 
+_SCHEMA_FIELDS = ["name", "dtype", "distinct_non_null"]
+
+
+def column_table(schema):
+    """Represent ordered column metadata once, with no omitted rows or observation values."""
+    columns = schema.get("columns")
+    if (not isinstance(columns, list) or not 4 <= len(columns) <= 128
+            or not all(isinstance(column, dict) for column in columns)):
+        return schema
+    fields = _SCHEMA_FIELDS if any("distinct_non_null" in c for c in columns) else _SCHEMA_FIELDS[:2]
+    allowed = set(fields)
+    if any(not {"name", "dtype"} <= c.keys() <= allowed or not isinstance(c["dtype"], str)
+           or not isinstance(c["name"], str) or c["name"].lstrip().startswith(("[", "{")) for c in columns):
+        return schema
+    return {**schema, "column_fields": list(fields), "columns": [[c.get(f) for f in fields] for c in columns]}
+
+
+def expand_column_table(schema):
+    """Restore the same named records for access checks, local consumers and historical receipts."""
+    if "column_fields" not in schema:
+        return schema
+    fields = schema["column_fields"]
+    rows = schema.get("columns")
+    if fields not in (_SCHEMA_FIELDS, _SCHEMA_FIELDS[:2]) or not isinstance(rows, list) or len(rows) > 128:
+        return {"available": False, "reason": "Invalid column metadata header"}
+    columns = []
+    for row in rows:
+        if (not isinstance(row, list) or len(row) != len(fields)
+                or not isinstance(row[0], str) or not isinstance(row[1], str)
+                or (len(row) == 3 and row[2] is not None and (type(row[2]) is not int or not 0 <= row[2] <= 2))):
+            return {"available": False, "reason": "Invalid column metadata row"}
+        columns.append({key: value for key, value in zip(fields, row) if value is not None})
+    return {key: value for key, value in schema.items() if key not in {"columns", "column_fields"}} | {"columns": columns}
+
+
 class Cut(NamedTuple):
     """A bounded projection, how many of its own entries it left out, and how many below those."""
 
