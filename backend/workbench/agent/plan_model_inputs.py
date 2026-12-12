@@ -4,6 +4,7 @@ from __future__ import annotations
 import numpy as np
 
 from ..contracts.model.family import model_family_contract
+from ..data_v2 import group_variation
 from ..econometrics.fit_support import _ensure_numeric_x, _ensure_numeric_y
 from ..model_terms import expand_branch_terms
 
@@ -19,12 +20,47 @@ def _check_numeric_sample(frame, outcome, predictors):
     return selected
 
 
+def check_model_bindings(frame, spec):
+    """Check declared input roles without fitting or inferring a changed sample."""
+    if spec.get("by_group") or spec.get("multiple_imputations"):
+        return
+    contract = model_family_contract(spec["model_family"])
+    if contract.preflight_inputs:
+        contract.preflight_inputs(frame, spec)
+    fields = contract.fixed_effect_fields
+    if not fields:
+        return
+    names = dict.fromkeys(name for branch in spec["branches"] for name in branch.get("predictors", ()))
+    columns = [name for name in names if name in frame and frame[name].dtype.kind in "iuf"]
+    if not columns or frame.empty:
+        return
+    for field in fields:
+        key = spec.get(field)
+        if not key or key not in frame or frame[key].hasnans:
+            continue
+        profile = group_variation(frame[key], *(frame[name] for name in columns), sort=False)
+        if profile is None:
+            changed = frame.groupby(key, observed=True, sort=False)[columns].nunique(dropna=False).gt(1).any()
+        else:
+            changed = profile[3].any(axis=1)
+        for name, varies in zip(columns, changed):
+            if not varies and frame[name].nunique() > 1:
+                raise ValueError(
+                    f"Predictor {name!r} is absorbed by fixed effects for {key!r}. "
+                    "It has no within-group variation. Clustering standard errors alone does not require "
+                    "fixed effects. Confirm the intended specification before changing it."
+                )
+
+
 def check_model_inputs(frame, spec) -> str | None:
     """Check the root frame with the model's own input preparation and validators."""
     family = spec["model_family"]
     contract = model_family_contract(family)
     if spec.get("by_group") or spec.get("multiple_imputations"):
         return None  # The execution sample differs from the unpartitioned input.
+    check_model_bindings(frame, spec)
+    if contract.preflight_inputs:
+        return "The model's input preparation accepted the declared roles and rows. Execution permissions still apply."
     if family not in {"ols", "panel_ols", "iv_2sls", "did", "cs_did", "sa_did"} and contract.validate_branch_frame is None:
         return None
     for branch in spec["branches"]:

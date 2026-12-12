@@ -478,6 +478,28 @@ def test_unbound_plan_remains_approvable_and_has_unknown_timing(fixture):
         assert client.post(PLAN + "/approve", params=params, json={"version": 1}).status_code == 200
 
 
+@pytest.mark.parametrize("field", ["entity_col", "time_col"])
+def test_derived_or_cluster_only_groups_never_trigger_fixed_effect_absorption(field):
+    import pandas as pd
+    from workbench.agent.plan_model_inputs import check_model_inputs
+    from workbench.agent.plan_preflight import check_direct_inputs
+    from workbench.contracts.common.errors import OperationValidationError
+
+    frame = pd.DataFrame(dict(site=[1, 1, 2, 2], period=[1, 2, 1, 2],
+                              price=[7, 7, 9, 9], y=[4, 8, 3, 6]), index=[3, 6, 1, 2])
+    spec = {"model_family": "panel_ols", field: "site", "model_options": {"cluster": "site"},
+            "branches": [dict(branch_id="b1", outcome="y", predictors=["price"])]}
+    step = {"step_id": "fit", "operation_id": "model.genesis", "spec": spec}
+    with pytest.raises(OperationValidationError, match="price.*site"):
+        check_direct_inputs(frame, [step])
+    with pytest.raises(ValueError, match="price.*site"):
+        check_model_inputs(frame, spec)
+    assert check_direct_inputs(frame, [{**step, "spec": {**spec, "source": {"from_step": "derived"}}}]) == {"fit"}
+    spec[field] = "period"
+    assert not check_direct_inputs(frame, [step])
+    assert check_model_inputs(frame, spec)
+
+
 @pytest.mark.parametrize("family, declaration, expected", [
     ("iv_2sls", {"iv_endog": ["event"], "iv_instruments": ["instrument"]}, "ready"),
     ("iv_2sls", {"iv_endog": ["event"], "iv_instruments": ["constant"]}, "blocked"),

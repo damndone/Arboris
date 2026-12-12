@@ -252,8 +252,8 @@ def check_direct_inputs(frame, steps):
     for step in steps:
         spec = step["spec"]
         operation = step["operation_id"]
-        replayed = _recipe_inputs(recipes, step["step_id"], step.get("depends_on", ()),
-                                  WORKFLOW_STEP_SPEC_CONTRACTS[operation], spec)
+        declaration = WORKFLOW_STEP_SPEC_CONTRACTS[operation]
+        replayed = _recipe_inputs(recipes, step["step_id"], step.get("depends_on", ()), declaration, spec)
         if "source" in spec or replayed and not replayed.isdisjoint(_spec_columns(operation, spec)):
             pending.add(step["step_id"])
             continue
@@ -262,6 +262,10 @@ def check_direct_inputs(frame, steps):
             if bounded and not spec.get("by_group"):
                 if operation in _SOURCE_CHECKS:
                     _SOURCE_CHECKS[operation](frame, spec)
+                elif declaration.produces_model_branches:
+                    from .plan_model_inputs import check_model_bindings
+
+                    check_model_bindings(frame, spec)
                 elif operation in P7_REQUEST_SCHEMAS:
                     validate = p7_pack_registry.get(operation).validate_bounded_input
                     if validate:

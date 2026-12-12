@@ -23,6 +23,38 @@ def compose(*goals):
     return {"design": "compose", "goals": list(goals)}
 
 
+def test_repeated_measures_schema_and_genesis_share_the_fitting_contract():
+    from workbench.agent.workflow_contract_parts.validation import validate_model_genesis_spec
+    from workbench.research_orchestration import capability_page
+
+    entry, = capability_page(capability="model.linear_mixed_effects")["items"]
+    schema = Draft202012Validator(entry["schema"]["properties"]["model_options"])
+    options = dict(subject_id="unit", time="visit", group="arm", fit_method="ml", random_slope=False)
+    spec = dict(model_family="linear_mixed_effects",
+                branches=[dict(branch_id="b1", outcome="y", predictors=["x"])])
+    schema.validate(options)
+    validate_model_genesis_spec(dict(spec, model_options=options))
+    for key, bad in (("fit_method", "ML"), ("random_slope", 0)):
+        for invalid in ({k: v for k, v in options.items() if k != key}, {**options, key: bad}):
+            with pytest.raises(OperationValidationError, match=key):
+                validate_model_genesis_spec(dict(spec, model_options=invalid))
+            assert not schema.is_valid(invalid), "Expose the same required values before submission"
+
+
+def test_genesis_covariance_choices_match_the_available_bindings():
+    from workbench.agent.workflow_contract_parts.validation import validate_model_genesis_spec
+    from workbench.research_orchestration import capability_page
+
+    for family, cluster_allowed in (("ols", False), ("panel_ols", True)):
+        entry, = capability_page(capability="model." + family)["items"]
+        covariance = Draft202012Validator(entry["schema"]["properties"]["covariance"])
+        assert covariance.is_valid("clustered") == cluster_allowed
+        assert covariance.is_valid("robust")
+    with pytest.raises(OperationValidationError, match="model.rerun"):
+        validate_model_genesis_spec(dict(model_family="ols", branches=[
+            dict(branch_id="b1", outcome="y", predictors=["x"], covariance="clustered")]))
+
+
 def test_every_active_capability_has_one_route_and_fetches_only_its_own_schema(client):
     expected = ({c.capability_id for c in capability_inventory()} | set(OperationRegistry().operation_ids())
                 | {r[0] for r in _DEDICATED} | set(WORKFLOW_STEP_SPEC_CONTRACTS))

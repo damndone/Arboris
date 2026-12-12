@@ -22,6 +22,8 @@ if TYPE_CHECKING:
 
 from ..common.errors import OperationValidationError
 from .execution_profile import ols_request_covariance, panel_request_covariance
+from .linear_mixed_effects import LMM_FIT_METHODS, LMM_INPUT_FIELDS, LmmModelInput
+from .ols import OLS_COVARIANCE_VALUES, PANEL_COVARIANCE_VALUES
 from .result_versions import ResultVersions, poisson_versions_after_fit
 from .result_shapes import (
     ResultShapeError,
@@ -73,6 +75,8 @@ class ModelFamilyContract:
     allows_polynomial_terms: bool = True
     requires_nonempty_predictors: bool = True
     allows_covariance: bool = True
+    genesis_covariances: tuple[str, ...] = OLS_COVARIANCE_VALUES
+    fixed_effect_fields: tuple[str, ...] = ()
     #: v1.8.11. The covariance a branch gets when it names none. Panel and DID
     #: fits cluster by entity, as Stata's xtreg, fe vce(robust); the others keep
     #: the conventional default.
@@ -96,9 +100,11 @@ class ModelFamilyContract:
     builds_native_params: bool = False
     validate_spec: ModelFamilySpecValidator | None = None
     validate_branch_frame: ModelFamilyDataValidator | None = None
+    preflight_inputs: ModelFamilyDataValidator | None = None
     model_options_fields: tuple[str, ...] = ()
     model_options_required_fields: tuple[str, ...] = ()
     model_options_column_fields: tuple[str, ...] = ()
+    model_option_schema: Callable[[], dict[str, Any]] | None = None
     validate_model_options: ModelFamilySpecValidator | None = None
     #: v1.8.12. What a Notebook option of this family publishes: artifact id
     #: -> artifact kind. Each id is one of ``expected_artifacts`` or a part of
@@ -254,6 +260,19 @@ def validate_family_options(
         )
     if contract.validate_model_options is not None:
         contract.validate_model_options(options)
+
+def _validate_lmm_options(options: Mapping[str, Any]) -> None:
+    try:
+        LmmModelInput.from_dict(options)
+    except ValueError as exc:
+        raise OperationValidationError(f"model.genesis linear_mixed_effects model_options: {exc}") from exc
+
+def _preflight_lmm(frame: pd.DataFrame, spec: Mapping[str, Any]) -> None:
+    from ...engine.packs.linear_mixed_effects.input import prepare_lmm_input
+
+    for branch in spec["branches"]:
+        prepare_lmm_input(frame, outcome=branch["outcome"], controls=branch.get("predictors", ()),
+                          options=spec["model_options"])
 
 def _validate_nb_options(options: Mapping[str, Any]) -> None:
     from .count_models import validate_negative_binomial_model_options
@@ -579,6 +598,7 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
         required_spec_field_mode="all",
         forbidden_spec_fields=("entity_col", "time_col"),
         build_model_params=_build_ols_model_params,
+        genesis_covariances=tuple(value for value in OLS_COVARIANCE_VALUES if value != "clustered"),
         expected_artifacts=("ols_1", "diagnostic_summary"),
         result_shape="coefficient_intervals",
         forbidden_spec_fields_message="model.genesis ols does not accept panel entity_col or time_col",
@@ -706,6 +726,8 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
         required_spec_field_mode="any",
         forbidden_spec_fields=(),
         build_model_params=_build_panel_ols_model_params,
+        genesis_covariances=PANEL_COVARIANCE_VALUES,
+        fixed_effect_fields=("entity_col", "time_col"),
         expected_artifacts=("panel_ols_1",),
         result_shape="coefficient_intervals",
         missing_required_fields_message=(
@@ -746,6 +768,7 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
         request_covariance=panel_request_covariance,
         required_spec_fields=("entity_col", "time_col"),
         required_spec_field_mode="all",
+        genesis_covariances=PANEL_COVARIANCE_VALUES,
         forbidden_spec_fields=(),
         build_model_params=_build_did_model_params,
         expected_artifacts=(
@@ -923,13 +946,15 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
         allows_covariance=False,
         allows_categorical_terms=False,
         allows_polynomial_terms=False,
-        model_options_fields=(
-            "subject_id", "time", "group", "fit_method", "random_slope",
-        ),
+        model_options_fields=LMM_INPUT_FIELDS,
         # A plan without these would fit an ordinary regression and call it a
         # repeated-measures model.
-        model_options_required_fields=("subject_id", "time", "group"),
+        model_options_required_fields=LMM_INPUT_FIELDS,
         model_options_column_fields=("subject_id", "time", "group"),
+        model_option_schema=lambda: {"fit_method": {"enum": list(LMM_FIT_METHODS)},
+                                     "random_slope": {"type": "boolean"}},
+        validate_model_options=_validate_lmm_options,
+        preflight_inputs=_preflight_lmm,
         supported_split_kinds=("grouped",),
     ),
     "quantile_regression": ModelFamilyContract(

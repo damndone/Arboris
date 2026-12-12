@@ -97,12 +97,21 @@ def _binding_schema(name):
             if not supported:
                 props.pop(key, None)
         column = {"type": "string", "minLength": 1, "x-column": True}
+        if family.allows_covariance:
+            props["covariance"]["enum"] = list(family.genesis_covariances)
+            if "clustered" not in family.genesis_covariances:
+                props["covariance"]["description"] = (
+                    "For clustered inference inspect model.rerun on a conventional fit. "
+                    "Adding fixed effects changes the specification."
+                )
         for key in family.column_spec_fields:
             if key in family.required_column_lists:
                 props[key].update(type="array", minItems=1, items=column, uniqueItems=True)
                 required.add(key)
             else:
                 props[key].update(column)
+            if key in family.fixed_effect_fields:
+                props[key]["description"] = "Adds fixed effects. Predictors must vary within these groups."
         if family.column_variants:
             field, variants = family.column_variants
             required.add(field)
@@ -112,6 +121,8 @@ def _binding_schema(name):
             options = props["model_options"]
             options["properties"] = {k: column if k in family.model_options_column_fields else {}
                                      for k in family.model_options_fields}
+            if family.model_option_schema:
+                options["properties"].update(family.model_option_schema())
             options["additionalProperties"] = False
             if family.model_options_required_fields:
                 options["required"] = list(family.model_options_required_fields)

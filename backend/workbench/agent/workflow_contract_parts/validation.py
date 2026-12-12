@@ -275,6 +275,11 @@ def validate_model_genesis_spec(spec: Mapping[str, Any]) -> ModelFamilyContract:
                 f"model branch {branch_id} covariance must be one of: "
                 + ", ".join(OLS_COVARIANCE_VALUES)
             )
+        if covariance == "clustered" and covariance not in contract.genesis_covariances:
+            raise OperationValidationError(
+                f"model.genesis {contract.family} cannot bind clustered covariance in branch {branch_id}. "
+                "Inspect model.rerun on a conventional fit for clustered inference."
+            )
         cluster_option = None
         if contract.allows_covariance:
             # Covariance-specific options (HAC's time order, a panel's cluster
