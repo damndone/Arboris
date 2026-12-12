@@ -32,6 +32,9 @@ _FIT_ACTION = re.compile(
     r"(?:^|[.!?。！？;；,，])\s*(?:(?:please|can you|could you)\s+)?(?:fit|estimate|run)\b"
     r"|(?:^|[。！？;；,，])\s*(?:请|先)?(?:拟合|估计|提交[^。！？;；]{0,60}(?:拟合|估计))", re.I)
 _FOLLOW_ON = re.compile(r"\b(?:robustness|sensitivity|diagnostics)\b|稳健性|敏感性|诊断", re.I)
+_PRIOR_FIT = re.compile(r"\b(?:previous|last|latest|prior|just fitted|just estimated)\b|刚才|刚刚|上次|上一[轮个次]|之前|刚估计", re.I)
+_TERM_STATISTIC = re.compile(
+    r"\b(?:coefficients?|standard errors?|p[- ]?values?|confidence intervals?)\b|系数|标准误|置信区间|p\s*值", re.I)
 _ASK_ANALYSIS = re.compile(
     r"(?:^|[\n.!?。！？;；])\s*(?:(?:please|can you|could you)\s+)?"
     r"(?:estimate|fit|analy[sz]e|calculate|compute|test|(?:use|apply)\s+(?:a |an |the |linear |logistic )?"
@@ -626,10 +629,122 @@ def two_period_contract_target(orchestrator, chain_id, session_id, command_id, o
         return None
 
 
+def _confirmed_refit(orchestrator, chain_id, session_id, receipt, head):
+    from .operation_outcome import produced_run
+
+    if (receipt.get("operation_id") != "model.rerun" or receipt.get("status") != "completed"
+            or not head or head != receipt.get("conversation_head_run_id")):
+        return None
+    record = orchestrator.operation_store.get(receipt["operation_record_id"])
+    owner = produced_run(record.to_dict())
+    if (not owner or owner == head or owner != receipt.get("produced_run_id") or record.status != "completed"
+            or record.actor_type != "user" or record.confirmation.get("status") != "confirmed"
+            or record.proposal_id != receipt.get("proposal_id") or record.operation_id != "model.rerun"
+            or record.agent_session_id != session_id or record.chain_id != chain_id
+            or record.target.get("run_id") != head or record.preconditions.get("active_head_run_id") != head):
+        return None
+    return record, owner
+
+
+def confirmed_term_evidence(orchestrator, chain_id, session_id, messages, *, config):
+    """Reopen a named term only from the current chain's latest confirmed single-model receipt."""
+    from ..api_errors import WorkbenchAPIError
+    from ..egress import REQUEST_RESULT_REF, load_policy
+    from .context_compiler import read_completion_artifact
+    from .context_tools_support.model_tools import _read_requested_models
+    from .permission_config import allowed_read_names
+    from .request_details import DETAIL_TOOL, STATE_NAME, registered_fit_artifact
+    from .request_projection import _requested_coefficient_models
+    from .session import EntryRef
+
+    if not config or not messages or messages[-1].get("role") != "user":
+        return None
+    question = messages[-1].get("content")
+    if (not isinstance(question, str) or _FIT_ACTION.search(question)
+            or not _PRIOR_FIT.search(question) or not _TERM_STATISTIC.search(question)):
+        return None
+    index = next((i for i in reversed(range(len(messages))) if messages[i].get("name") in {
+        STATE_NAME, "workbench_agent_focus", "workbench_context"}), None)
+    if index is None or messages[index].get("name") != STATE_NAME:
+        return None
+    preview = messages[index].get(REQUEST_RESULT_REF)
+    if not isinstance(preview, dict) or preview.get("additional_model_nodes"):
+        return None
+    repo = orchestrator.repository
+    root = repo.root.parent
+    try:
+        node, = preview["models"]
+        artifact = node["artifact_id"]
+        readers = {DETAIL_TOOL, "inspect_project_model_coefficients"}
+        if readers != allowed_read_names(root, orchestrator.permission_rules, readers):
+            return None
+        policy = load_policy(root)
+        allowed = policy.allowed_classes(provider_id=config.provider_id, locality=config.data_location)
+        if not {"model_result", "workbench_state", "metadata", "schema"} <= allowed:
+            return None
+        entry = repo.get_entry(EntryRef(session_id, preview["result_ref"].partition(".")[0]))
+        receipt = entry.payload["metadata"]
+        prior, = receipt["model_estimates"]["models"]
+        rows = prior["coefficients"]
+        terms = tuple(row["term"] for row in rows if _name(row.get("term")) and re.search(
+            r"(?<![A-Za-z0-9_])" + re.escape(row["term"]) + r"(?![A-Za-z0-9_])", question))
+        if not 1 <= len(terms) <= 4 or len(set(terms)) != len(terms):
+            return None
+        head = orchestrator._resolve_chain_head(chain_id, None)
+        match = _confirmed_refit(orchestrator, chain_id, session_id, receipt, head)
+        if not match:
+            return None
+        record, owner = match
+        if (record.effect_status != "committed" or not record.verification.get("passed")
+                or registered_fit_artifact(prior, owner, prior["model_id"]) != artifact
+                or node["op_node_id"] != "model:" + prior["model_id"]):
+            return None
+        run = orchestrator.context_provider._verified_model_root(owner)
+        if (run != root.resolve() / "runs" / owner
+                or not bounded_context_index_ready(run, max_bytes=_MAX_METADATA_BYTES)):
+            return None
+        manifest = _read_metadata(run, "run_manifest.json")
+        routing = manifest["model_routing"]
+        if (manifest["run_id"] != owner or manifest["status"] != "completed"
+                or routing["effective_model_id"] != prior["model_id"]
+                or routing["effective_model_type"] != prior["model_type"]
+                or not isinstance(manifest["x"], list)):
+            return None
+        fields = [manifest["y"], *manifest["x"], *(row["term"] for row in rows)]
+        if any(not _name(key) or policy.protected_column(key, locality=config.data_location) for key in fields):
+            return None
+        pinned = receipt["model_nodes"][node["op_node_id"]]["node_hash"]
+        if not pinned or _read_metadata(run, NODE_INDEX_FILENAME)[node["op_node_id"]]["node_hash"] != pinned:
+            return None
+        result = read_completion_artifact(run, artifact)
+        if (not result or result.artifact_type != "model_result" or not result.inputs
+                or result.sha256 != prior["evidence_ref"]["registered_sha256"] or not result.payload):
+            return None
+        current, = _read_requested_models(run, terms, results=[result.payload])
+        expected = [row for row in rows if row["term"] in terms]
+        if (current["coefficients"] != expected or current["evidence_ref"] != prior["evidence_ref"]
+                or current["model_type"] != prior["model_type"] or current["missing_terms"]):
+            return None
+        bounded = _requested_coefficient_models({"models": [{**current, "outcome": manifest["y"]}]})
+        if not bounded:
+            return None
+        for key in ("covariance_estimator", "covariance_details"):
+            if current.get(key):
+                bounded[0][key] = current[key]
+        body = json.dumps({"models": bounded}, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        if len(body.encode()) > 4096:
+            return None
+        intro = json.dumps(preview, ensure_ascii=False, separators=(",", ":"))
+        message = {"role": "system", "name": STATE_NAME, "content": intro +
+                   "\nNamed terms from this confirmed historical fit only. Use its evidence_ref.\nmodel_estimates: " + body}
+        return [*messages[:index], message, *messages[index + 1:]]
+    except (KeyError, OSError, ValueError, TypeError, AttributeError, WorkbenchAPIError):
+        return None
+
+
 def admitted_refit_contrast(orchestrator, chain_id, session_id, *, config):
     """Rebind a recent confirmed refit to the exact question and source that requested it."""
     from ..egress import EgressPolicyError, load_policy
-    from .operation_outcome import produced_run
     from .session import EntryRef
 
     repo = orchestrator.repository
@@ -660,17 +775,10 @@ def admitted_refit_contrast(orchestrator, chain_id, session_id, *, config):
         if result.get("message_type") != "agent_operation_result" or result.get("name") != "workbench_operation_result":
             return None
         receipt = result.get("metadata") or {}
-        if (receipt.get("operation_id") != "model.rerun" or receipt.get("status") != "completed"
-                or not head or head != receipt.get("conversation_head_run_id")):
+        match = _confirmed_refit(orchestrator, chain_id, session_id, receipt, head)
+        if not match:
             return None
-        record = orchestrator.operation_store.get(receipt["operation_record_id"])
-        owner = produced_run(record.to_dict())
-        if (not owner or owner == head or owner != receipt.get("produced_run_id") or record.status != "completed"
-                or record.actor_type != "user" or record.confirmation.get("status") != "confirmed"
-                or record.proposal_id != receipt.get("proposal_id") or record.operation_id != "model.rerun"
-                or record.agent_session_id != session_id or record.chain_id != chain_id
-                or record.target.get("run_id") != head or record.preconditions.get("active_head_run_id") != head):
-            return None
+        record, owner = match
         seed = None
         question = None
         for entry in reversed(dialogue[:-1]):

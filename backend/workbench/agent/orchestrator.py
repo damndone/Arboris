@@ -652,6 +652,8 @@ class WorkbenchOrchestrator(OrchestrationWorkflows, OrchestrationProposals, Orch
             self, chain_id, session_id, config=getattr(agent.adapter, "config", None)
         ) if self.execution_mode == "ask" else None
         agent.first_turn_prefetch = first_turn_prefetch
+        agent.confirmed_term_evidence = lambda messages: initial_plan_facts.confirmed_term_evidence(
+            self, chain_id, session_id, messages, config=getattr(agent.adapter, "config", None))
         if self.execution_mode == "auto":
             agent.initial_plan_context = lambda question: initial_plan_facts.initial_plan_message(
                 self, chain_id, session_id, question, config=getattr(agent.adapter, "config", None))
