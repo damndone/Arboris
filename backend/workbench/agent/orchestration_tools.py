@@ -559,7 +559,7 @@ class OrchestrationTools:
             if bound_design:
                 from ..research_intents import bind_workflow
 
-                arguments, contrast_digest = bind_workflow(arguments, intent, self.data_operation_project_root)
+                arguments, contrast_digest, frame = bind_workflow(arguments, intent, self.data_operation_project_root)
             denial = self._operation_policy_denial(arguments, allowed_operations=allowed_operations)
             if denial is not None:
                 return denial
@@ -568,6 +568,8 @@ class OrchestrationTools:
                 arguments = bind_declarations(self, session_id, arguments)
             if bound_proposal is None and not plan_only:
                 bound_proposal = self._prepared_operation_for_request(session_id, arguments)
+            if bound_design and (bound_proposal is not None or plan_only):
+                del frame
             if bound_proposal is not None and not plan_only:
                 return await self._run_bound_plan_proposal(bound_proposal, session_id, named_step=named_step,
                                                            server_report=server_report)
@@ -630,9 +632,11 @@ class OrchestrationTools:
                     current_plan = self._current_plan(session_id)
                     if current_plan is None or current_plan.status in {"draft", "needs_approval"}:
                         return dict(_AUTO_WORKFLOW_PLAN_REQUIRED)
-                source_sha, frame = (contrast_digest, None) if bound_design else self._preflight_workflow_columns(arguments)
-                if contrast_digest and source_sha != contrast_digest:
-                    raise ToolVisibleError("The selected contrast source changed.")
+                source_sha = contrast_digest
+                if not bound_design:
+                    source_sha, frame = self._preflight_workflow_columns(arguments)
+                    if contrast_digest and source_sha != contrast_digest:
+                        raise ToolVisibleError("The selected contrast source changed.")
                 if source_sha is not None:
                     preconditions["source_artifact_fingerprint"] = source_sha
                 self._preflight_pack_steps(arguments, frame=frame)

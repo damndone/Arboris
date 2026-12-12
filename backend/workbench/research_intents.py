@@ -301,4 +301,4 @@ def bind_workflow(arguments, intent, root):
     return {**arguments, "changes": {"steps": steps},
             "preconditions": {**arguments["preconditions"], "research": research, "design_column_types": types},
             "expected_effect": arguments.get("expected_effect") or [WORKFLOW_STEP_SPEC_CONTRACTS[step["operation_id"]].summary for step in steps],
-            "risks": [*arguments.get("risks", []), *research["assumptions"]]}, context["source_sha256"]
+            "risks": [*arguments.get("risks", []), *research["assumptions"]]}, context["source_sha256"], frame

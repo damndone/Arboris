@@ -22,6 +22,21 @@ def sample():
     return frame
 
 
+@pytest.mark.parametrize("intent", [INTENT, {"design": "compare_means", "outcome": "score", "group": "arm"}])
+def test_bound_design_reuses_verified_frame_for_pack_and_statistical_preflight(tmp_path, monkeypatch, intent):
+    from cProfile import Profile
+    from workbench.data_operations.casts import _resolve_data_column_cast_source
+
+    case = design_fixture(tmp_path, monkeypatch, sample())
+    case.orchestrator.read_only_runner = None
+    args = {"source": {"run_id": case.run_id, "node_ref": "stage:source"}, "intent": intent}
+    with Profile() as calls:
+        proposed = _execute_tool(case, "run_operation", args)
+    assert proposed.ok and proposed.output["requires_confirmation"], proposed
+    reads = sum(e.callcount for e in calls.getstats() if e.code == _resolve_data_column_cast_source.__code__)
+    assert reads == 1, "Reuse the verified design frame through preflight and discard it before admission"
+
+
 def test_same_intent_via_local_mcp_review_and_agent_execution(tmp_path, monkeypatch, client):
     from workbench.mcp_client import connect
 

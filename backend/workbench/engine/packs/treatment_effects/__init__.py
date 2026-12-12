@@ -109,8 +109,8 @@ def treatment_sample(frame, *, treatment_column, outcome_column, covariate_colum
     x = np.column_stack((np.ones(len(values)), values.loc[:, list(covariate_columns)].to_numpy()))
     if min(treated, controls) <= x.shape[1]:
         _fail("TREATMENT_EFFECTS_TOO_FEW_ROWS", f"{treated} treated and {controls} control rows cannot fit {x.shape[1]} parameters in each group")
-    for label, arm in (("treated", x[t == 1]), ("control", x[t == 0])):
-        if np.linalg.matrix_rank(arm) < x.shape[1]:
+    for label, level in (("treated", 1), ("control", 0)):
+        if np.linalg.matrix_rank(x[t == level]) < x.shape[1]:
             _fail("TREATMENT_EFFECTS_COLLINEAR", f"the covariates are collinear within the {label} group; drop the redundant ones")
     return y, t, x, treated, controls, missing
 
