@@ -16,7 +16,7 @@ from ..context_compiler import (
 from ...graph_store import GraphStore
 from ...graph_model import NodeKind
 from ..tools import ToolVisibleError, _json_size
-from ..bounds import _public_positive_int, _public_stat_number, head
+from ..bounds import _public_positive_int, _public_stat_number, column_table, head
 from .coefficients import (
     _MAX_VALUE_LABELS_PER_COLUMN,
     _bounded_declared_metadata,
@@ -362,6 +362,8 @@ class DatasetsMixin:
     def inspect_data_schema(
         self,
         request: InspectDataSchemaRequest,
+        *,
+        tabular: bool = False,
     ) -> dict[str, Any]:
         """Return a dataset node's columns and dtypes, read-only.
 
@@ -422,10 +424,15 @@ class DatasetsMixin:
                     count = bounded_distinct_count(series, max_fallback_rows=4096)
                     if count is not None and count < 3:
                         column["distinct_non_null"] = count
+            schema = result["data_schema"]
+            if tabular:
+                result["data_schema"] = column_table(schema)
             if (any("distinct_non_null" in c for c in columns)
                     and _json_size({**result, "inspected_address": inspected_address(result)}) > DATA_SCHEMA_BUDGET):
                 for column in columns:
                     column.pop("distinct_non_null", None)
+                if tabular:
+                    result["data_schema"] = column_table(schema)
         return result
 
 

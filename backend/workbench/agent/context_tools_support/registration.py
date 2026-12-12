@@ -6,7 +6,6 @@ import inspect
 import json
 from typing import Any
 from ...analysis_loop.recovery import RECOVERY_ACTIONS
-from ..bounds import column_table
 from ..operations import OperationRegistry
 from ..tools import ToolContext, ToolDefinition, ToolVisibleError
 from ..skill_tools import skill_tool_definitions
@@ -281,16 +280,15 @@ class RegistrationMixin:
         ) -> dict[str, Any]:
             if context.session_id != session_id:
                 raise ValueError("tool session is outside the registered chain scope")
-            output = self.inspect_data_schema(
+            return self.inspect_data_schema(
                 InspectDataSchemaRequest(
                     request_id=str(arguments.get("request_id") or "inspect-data-schema"),
                     owner_run_id=self._tool_run_id(arguments),
                     op_node_id=self._tool_node_id(arguments),
                     active_head_run_id=self._tool_read_head(chain_id, session_id, arguments),
-                )
+                ),
+                tabular=True,
             )
-
-            return {**output, "data_schema": column_table(output["data_schema"])}
 
         def inspect_completed_operations(
             arguments: dict[str, Any],
