@@ -269,9 +269,19 @@ def _model_facts(run: Path, graph: Graph, records: list[dict], source_id: str, c
     return model
 
 
+def matches_registered_import(context, filename):
+    """Require the named upload itself or its direct, single-parent cleaned dataset."""
+    raw = [r["artifact_id"] for r in context.records if r.get("artifact_type") == "raw_data"
+           and r.get("path") == "raw_snapshot/" + filename]
+    source = context.source.artifact_id
+    parents = [r.get("inputs") for r in context.records if r.get("artifact_id") == source]
+    return len(raw) == len(parents) == 1 and (source == raw[0] or parents[0] == raw)
+
+
 def initial_plan_facts(
     provider: NodeOperationContextProvider | None, *, owner_run_id: str, active_head_run_id: str,
     forest_key: str | None = None, label_column_allowed: Callable[[str], bool] | None = None,
+    named_import: str | None = None,
 ) -> dict[str, Any] | None:
     """Project bounded metadata from the selected active run and its registered artifacts."""
     project_root = getattr(provider, "project_root", None)
@@ -302,6 +312,8 @@ def initial_plan_facts(
         if not _name(source.artifact_id):
             return None
         records = context.records
+        if named_import and not matches_registered_import(context, named_import):
+            return None
         profile = _registered_metadata(run, records, artifact_id="data_profile",
                                        ref=CONTEXT_DATA_PROFILE_REF, input_id=source.artifact_id)
         rows, count, columns = profile.get("row_count"), profile.get("column_count"), profile.get("columns")
@@ -311,7 +323,7 @@ def initial_plan_facts(
                                       ref="staged/analysis_router.json", input_id="data_profile")
         panel = _panel_roles(router, columns)
         design = _structure(router, columns, panel)
-        model = _model_facts(run, graph, records, source.artifact_id, columns, panel, node_index)
+        model = {} if named_import else _model_facts(run, graph, records, source.artifact_id, columns, panel, node_index)
         preferred = [*panel.values(), design.get("time_col"), model.get("outcome"), *model.get("predictors", ()),
                      model.get("cluster_col")]
         selected_columns = dict.fromkeys([*preferred, *columns])
@@ -349,7 +361,7 @@ def _profile_reads_allowed(orchestrator):
 
 
 def _bound_facts(orchestrator, chain_id: str, session_id: str, *, config, first_prefetch=False,
-                 declared_labels=False, fit_scope=False, profile_scope=False) -> dict | None:
+                 declared_labels=False, fit_scope=False, profile_scope=False, named_import=None) -> dict | None:
     from ..egress import EgressPolicyError, load_policy
     from .permission_config import permission_rules_document
 
@@ -411,6 +423,13 @@ def _bound_facts(orchestrator, chain_id: str, session_id: str, *, config, first_
             aggregates = "aggregate" in allowed
     except EgressPolicyError:
         return None  # The provider's normal egress path reports the invalid policy.
+    profile_allowed = (profile_scope and config is not None and "workbench_state" in allowed
+                       and _profile_reads_allowed(orchestrator))
+    if named_import:
+        if (not profile_allowed or selected != _CLEANED_REF or focus.get("kind") not in {"dataset", "node"}
+                or "schema" not in allowed):
+            return None
+        selection["named_import"] = named_import
     if declared_labels:
         locality = "local" if config is not None and config.data_location == "local" else "remote"
         selection["label_column_allowed"] = lambda name: not policy.protected_column(name, locality=locality)
@@ -425,14 +444,15 @@ def _bound_facts(orchestrator, chain_id: str, session_id: str, *, config, first_
     if (isinstance(selected, str) and selected.startswith(("model:", "stage:"))
             and selected not in {facts["source"].get("node_ref"), model.get("node_ref")}):
         return None
-    if (profile_scope and config is not None and "workbench_state" in allowed
-            and (not selected or selected != model.get("node_ref")) and _profile_reads_allowed(orchestrator)):
+    if profile_allowed and (not selected or selected != model.get("node_ref")):
         from .prefetch_design import profile_signature
 
         signature = profile_signature(facts)
         if signature and not any(policy.protected_column(column["name"], locality=locality)
                                  for column in facts["dataset"]["columns"]):
             facts["inspect_profile_source"] = signature
+    if named_import and "inspect_profile_source" not in facts:
+        return None
     if fit_scope:
         changes = {"steps": [{"operation_id": "model.genesis", "spec": {"model_family": "iv_2sls"}}]}
         if orchestrator.operation_denied("operation.multi_step", changes=changes):
@@ -500,14 +520,21 @@ def prefetch_message(orchestrator, chain_id: str, session_id: str, question: str
                             re.split(r"[.!?。！？;；\n]", _EXCLUDED_ALTERNATIVE.sub("", question))))
     did_request = orchestrator.execution_mode == "ask" and two_by_two_did_request(question)
     family = requested_design_family(question)
+    named_import = None
     if not (explicit_fit or did_request or family or declared_labels or _ASK_ANALYSIS.search(question) or asks_to_finish(question)):
-        return None
+        from .request_question_text import named_import_question
+
+        if orchestrator.execution_mode != "ask" or not (named_import := named_import_question(question)):
+            return None
     facts = _bound_facts(orchestrator, chain_id, session_id, config=config, first_prefetch=not explicit_fit,
-                         declared_labels=declared_labels, fit_scope=explicit_fit,
+                         declared_labels=declared_labels, fit_scope=explicit_fit, named_import=named_import,
                          profile_scope=orchestrator.execution_mode == "ask" and not (
                              explicit_fit or did_request or declared_labels))
     if facts is None:
         return None
+    if named_import:
+        return _facts_message(facts, "Use the selected import's registered profile. Inspect only missing evidence. "
+                              "Confirm roles and obtain approval before executing an analysis.")
     if family and facts.get("panel"):
         facts.setdefault("design", {})["requested_family"] = family
     if explicit_fit:

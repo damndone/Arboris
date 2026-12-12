@@ -406,3 +406,66 @@ def test_address_rechecks_registration_and_outgoing_policy(panel_seed, monkeypat
     body = send(QUESTION)
     assert calls == ["inspect_node_context"]
     assert all(m.get("name") != "workbench_source_address" for m in body["messages"])
+
+
+@pytest.fixture
+def selected_import(panel_seed):
+    from workbench.artifacts import register_artifact, write_json
+
+    _, run = panel_seed
+    upload = run / "raw_snapshot/visits.csv"
+    upload.parent.mkdir()
+    upload.write_text("private observations")
+    register_artifact(run, "original", upload, "raw_data", "import", [])
+    path = run / "artifacts_index.json"
+    index = json.loads(path.read_text())
+    cleaned, = [record for record in index["artifacts"] if record["artifact_id"] == "cleaned_dataset"]
+    cleaned["inputs"] = ["original"]
+    write_json(path, index)
+    write_json(run / "node_index.json", {"stage:cleaned": {"node_hash": "b" * 64}})
+    return {"kind": "node", "id": "stage:cleaned", "run_id": RUN_ID}
+
+
+@pytest.mark.parametrize("question", [
+    "For visits.csv, how strong is the correlation between outcome and dose?",
+    "请问 visits.csv 中 outcome 和 dose 的相关性如何？",
+])
+def test_named_import_binds_complete_profile_without_opening_observations_or_seed(
+        panel_seed, monkeypatch, selected_import, question):
+    _, run = panel_seed
+    orch, _, send = chain(panel_seed, monkeypatch, focus=selected_import)
+    reads = track_source_reads(run, monkeypatch)
+    body = send(question)
+    packet, = initial_packets(body)
+    assert "model" not in packet and "seed_summary_read" not in packet
+    assert packet["dataset"]["columns_omitted"] == 0
+    address, = [json.loads(m["content"]) for m in body["messages"] if m.get("name") == "workbench_source_address"]
+    assert address["observations"]["inspected_address"]["target"] == {"run_id": RUN_ID, "node_ref": "stage:cleaned"}
+    assert orch._current_plan("session") is None
+    assert reads["staged/data_profile.json"] == 1
+    assert not (set(reads) & {"processed/cleaned_dataset.parquet", "raw_snapshot/visits.csv", "model_results/ols_1.json"})
+
+
+@pytest.mark.parametrize("question", [
+    "The data is in visits.csv. Is dose numerical or categorical?",
+    "For another.csv, how strong is the correlation between outcome and dose?",
+    "Do not use visits.csv. How strong is the correlation?",
+    "For visits.csv and other.dta, how strong is the correlation?",
+    "For visits.csv, what does correlation mean?",
+    'Translate "For visits.csv, how strong is the correlation?"',
+])
+def test_no_unsolicited_profile_for_unrelated_or_unregistered_upload(panel_seed, monkeypatch, selected_import, question):
+    _, run = panel_seed
+    _, _, send = chain(panel_seed, monkeypatch, focus=selected_import)
+    reads = track_source_reads(run, monkeypatch)
+    assert not initial_packets(send(question))
+    assert reads["staged/data_profile.json"] == 0
+
+
+def test_named_import_needs_a_complete_permitted_profile(panel_seed, monkeypatch, selected_import):
+    provider, _ = panel_seed
+    save_policy(provider.project_root, EgressPolicy(columns={"dose": "restricted"}))
+    _, _, send = chain(panel_seed, monkeypatch, focus=selected_import)
+    body = send("How strong is the correlation between site and outcome in visits.csv?")
+    assert not initial_packets(body)
+    assert all(m.get("name") != "workbench_source_address" for m in body["messages"])

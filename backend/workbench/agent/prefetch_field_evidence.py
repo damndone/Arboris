@@ -12,9 +12,10 @@ from pathlib import Path
 from . import permissions, tool_receipts
 from .bounds import expand_column_table
 from .context_compiler import bounded_context_index_ready
-from .initial_plan_facts import _read_metadata
+from .initial_plan_facts import _read_metadata, matches_registered_import
 from .permission_config import project_permission_rules
 from .plan_preflight import registered_workflow_context
+from .request_question_text import IMPORT_NAME, focused_clauses
 from .session import _payload_digest
 from ..egress import load_policy
 
@@ -38,12 +39,9 @@ _BACKGROUND = re.compile(
 _ACTION = re.compile(
     r'\b(?:then|also|please|should|must|need|want|would|could|can you|and (?:to )?[a-z]+|'
     r'fit|estimate|calculate|compute|test|compare|report|plot|graph|explain|classify|summari[sz]e|predict)\b', re.I)
-_CSV_NAME = re.compile(r'(?<![\w./-])([\w-]+\.csv)\b', re.I)
 
 
 def _requested_field(text):
-    from .request_question_text import focused_clauses
-
     field = None
     for clause in focused_clauses(text):
         clause = clause.strip().rstrip("?.!？。！").strip()
@@ -54,7 +52,7 @@ def _requested_field(text):
             continue
         else:
             return None
-    files = set(_CSV_NAME.findall(text))
+    files = set(IMPORT_NAME.findall(text))
     return (field, next(iter(files), None)) if field and len(files) <= 1 else None
 
 
@@ -213,16 +211,6 @@ def _boolean_domain(source, field, profile, run, inspected_at):
     return labels in _BOOLEAN_PAIRS
 
 
-def _matches_filename(context, filename):
-    if not filename:
-        return True
-    source = context.source
-    raw = [r for r in context.records if r.get("artifact_type") == "raw_data"
-           and r.get("path") == "raw_snapshot/" + filename]
-    parents = next(r["inputs"] for r in context.records if r["artifact_id"] == source.artifact_id)
-    return len(raw) == 1 and (source.artifact_id == raw[0]["artifact_id"] or parents == [raw[0]["artifact_id"]])
-
-
 def field_delivery(project_root, question_text, entries, products):
     """Return field-level evidence, or None when other analytical work could be required."""
     requested = _requested_field(question_text)
@@ -256,7 +244,7 @@ def field_delivery(project_root, question_text, entries, products):
                 continue
             context = registered_workflow_context(root, {"run_id": run_id, "node_ref": node})
             source = context.source
-            if (pin is not None and pin != source.view()) or not _matches_filename(context, filename):
+            if (pin is not None and pin != source.view()) or (filename and not matches_registered_import(context, filename)):
                 continue
             missing["next_step"] = (
                 f"The inspected storage type does not establish the measurement level of {field}. "
