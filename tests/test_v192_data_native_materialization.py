@@ -186,3 +186,56 @@ def test_workflow_transform_evaluates_once_and_checks_lineage_before_publishing(
     result = _persist_data_management_step(**arguments, lineage=lineage)
     assert execute.call_count == 1
     assert result.row_counts == {"source": 2, "output": 2}
+
+
+def test_csv_publication_keeps_exact_utf8_and_never_buffers_the_whole_csv(tmp_path, monkeypatch):
+    from workbench.data_operations.frames import _write_frame_artifact
+
+    frame = pd.DataFrame({17: ['a,"b"', "é\n人", None], 4: [1.25, -0., None]})
+    expected = frame.to_csv(index=False).encode()
+    path = tmp_path / "data.csv"
+    write = frame.to_csv
+
+    def stream_only(destination, **options):
+        assert hasattr(destination, "write"), "Stream both publication and idempotent comparison"
+        return write(destination, **options)
+
+    monkeypatch.setattr(frame, "to_csv", stream_only)
+    _write_frame_artifact(path, frame, "csv")
+    stamp = path.stat().st_ino
+    _write_frame_artifact(path, frame, "csv")
+    assert path.stat().st_ino == stamp and path.read_bytes() == expected
+
+
+def test_recipe_data_and_sidecar_conflicts_leave_existing_files_untouched(tmp_path):
+    from workbench.data_operations.frames import write_derived_artifact
+
+    path, schema, recipe = (tmp_path / name for name in ("data.csv", "data.schema.json", "recipe.json"))
+    frame = pd.DataFrame({"x": [1]})
+    recipe.write_text('{"occupied": true}')
+    with pytest.raises(casts.DataColumnCastValidationError, match="recipe path is occupied"):
+        write_derived_artifact(path, frame, "csv", recipe, {})
+    assert not path.exists() and not schema.exists()
+    path.write_text("x\n2\n")
+    with pytest.raises(casts.DataColumnCastValidationError, match="artifact path is occupied"):
+        write_derived_artifact(path, frame, "csv", recipe, {"occupied": True})
+    assert not schema.exists() and path.read_text() == "x\n2\n"
+    schema.write_text('{"dtypes":{"x":"float32"}}')
+    with pytest.raises(casts.DataColumnCastValidationError, match="schema path is occupied"):
+        write_derived_artifact(path, frame, "csv", recipe, {"occupied": True})
+    assert schema.read_text() == '{"dtypes":{"x":"float32"}}'
+
+
+def test_failed_stream_publishes_neither_partial_table_nor_sidecar(tmp_path, monkeypatch):
+    from workbench.data_operations.frames import _write_frame_artifact
+
+    frame = pd.DataFrame({"x": [1]})
+
+    def interrupted(stream, **options):
+        stream.write(b"partial")
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(frame, "to_csv", interrupted)
+    with pytest.raises(OSError, match="interrupted"):
+        _write_frame_artifact(tmp_path / "data.csv", frame, "csv")
+    assert not list(tmp_path.iterdir())

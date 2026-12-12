@@ -221,15 +221,15 @@ def _ensure_registered_artifact(
     artifact_type: str,
     step: str,
     inputs: list[str],
-) -> None:
+) -> str:
     index_path = run_root / "artifacts_index.json"
     index = read_json(index_path)
     existing = [item for item in index.get("artifacts", []) if item.get("artifact_id") == artifact_id]
     if existing:
         if len(existing) != 1 or existing[0].get("sha256") != sha256_file(path):
             raise DataColumnCastValidationError("artifact binding is not deterministic")
-        return
-    register_artifact(run_root, artifact_id, path, artifact_type, step, inputs)
+        return existing[0]["sha256"]
+    return register_artifact(run_root, artifact_id, path, artifact_type, step, inputs).sha256
 
 
 def _ensure_node_index_entry(

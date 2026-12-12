@@ -337,7 +337,7 @@
  "backend/workbench/http/agent_routes.py": 1,
  "backend/workbench/http/agent_session_routes.py": 3,
  "backend/workbench/http/agent_turn_routes.py": 15,
- "backend/workbench/http/data_operation_routes.py": 9,
+ "backend/workbench/http/data_operation_routes.py": 7,
  "backend/workbench/http/disclosure_routes.py": 1,
  "backend/workbench/http/drafts_routes.py": 10,
  "backend/workbench/http/egress_routes.py": 1,

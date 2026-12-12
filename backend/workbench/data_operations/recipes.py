@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
-from ..artifacts import read_json, sha256_file, write_json
 from ..data_v2 import missing_count
 from ..graph_model import NodeKind
 from ..predictive_research.feature_recipe import apply_feature_recipe
 from .specs import WorkflowInput, require_data_preview, DataColumnCastValidationError, FeatureRecipeEffect, FeatureRecipeOperationSpecV1, FeatureRecipePreview
-from .frames import _read_frame, _schema_fingerprint, _write_frame_artifact
+from .frames import _read_frame, _schema_fingerprint, write_derived_artifact
 from .graph import _commit_feature_recipe_graph_child, _ensure_node_index_entry, _ensure_registered_artifact, _graph_store_for, preview_fingerprint, read_operation_source
 
 
@@ -91,18 +90,14 @@ def confirm_feature_recipe(project_root, spec, expected: str | WorkflowInput, *,
     recipe_rel = (relative_dir / "recipe.json").as_posix()
     artifact_path = run_root / artifact_rel
     recipe_path = run_root / recipe_rel
-    _write_frame_artifact(artifact_path, output, "csv")
     recipe_payload = {
         **spec.recipe.to_dict(),
         "execution_key": execution,
         "source_sha256": fresh.source_sha256,
         "result": {"artifact_id": artifact_id, "path": artifact_rel},
     }
-    if recipe_path.exists() and read_json(recipe_path) != recipe_payload:
-        raise DataColumnCastValidationError("deterministic feature recipe path is occupied")
-    if not recipe_path.exists():
-        write_json(recipe_path, recipe_payload)
-    _ensure_registered_artifact(
+    write_derived_artifact(artifact_path, output, "csv", recipe_path, recipe_payload)
+    digest = _ensure_registered_artifact(
         run_root,
         artifact_id=artifact_id,
         path=artifact_path,
@@ -129,13 +124,13 @@ def confirm_feature_recipe(project_root, spec, expected: str | WorkflowInput, *,
             recipe_rel=recipe_rel,
             child_node_id=child_node_id,
             execution_key=execution,
-            node_hash=sha256_file(artifact_path),
+            node_hash=digest,
         ),
     )
     _ensure_node_index_entry(
         run_root,
         child_node_id=child_node_id,
-        node_hash=sha256_file(artifact_path),
+        node_hash=digest,
         artifact_rel=artifact_rel,
         producing_stage=spec.recipe.operation_id,
         create_if_missing=True,

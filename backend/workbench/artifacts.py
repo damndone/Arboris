@@ -7,6 +7,7 @@ import os
 import platform
 from pathlib import Path
 from collections.abc import Mapping
+from contextlib import contextmanager
 from typing import Any
 from uuid import uuid4
 
@@ -36,34 +37,36 @@ PACKAGE_VERSION_NAMES = (
 )
 
 
-def write_text_durable(path: Path, text: str) -> None:
+@contextmanager
+def durable_file(path: Path, *, binary: bool = False):
+    """Publish a fully flushed file in its destination directory."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
-    with temp_path.open("w", encoding="utf-8") as handle:
-        handle.write(text)
-        handle.flush()
-        os.fsync(handle.fileno())
-    temp_path.replace(path)
+    handle = temp_path.open("xb" if binary else "x", encoding=None if binary else "utf-8")
+    try:
+        with handle:
+            yield handle
+            handle.flush()
+            os.fsync(handle.fileno())
+        temp_path.replace(path)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise
     directory_fd = os.open(path.parent, os.O_RDONLY)
     try:
         os.fsync(directory_fd)
     finally:
         os.close(directory_fd)
+
+
+def write_text_durable(path: Path, text: str) -> None:
+    with durable_file(path) as handle:
+        handle.write(text)
 
 
 def write_bytes_durable(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
-    with temp_path.open("wb") as handle:
+    with durable_file(path, binary=True) as handle:
         handle.write(data)
-        handle.flush()
-        os.fsync(handle.fileno())
-    temp_path.replace(path)
-    directory_fd = os.open(path.parent, os.O_RDONLY)
-    try:
-        os.fsync(directory_fd)
-    finally:
-        os.close(directory_fd)
 
 
 def write_json(path: Path, payload: Any) -> None:

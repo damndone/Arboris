@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 from pathlib import Path
 from typing import BinaryIO, Mapping
 import pandas as pd
-from ..artifacts import read_json, write_bytes_durable, write_json, write_text_durable
+from ..artifacts import durable_file, read_json, sha256_file, write_json
 from ..tabular_io import TABULAR_SUFFIXES, read_table
 from .specs import DataCastTarget, DataColumnCastValidationError, _SCHEMA_SIDECAR_SUFFIX
 
@@ -75,34 +76,58 @@ def _frame_dtypes(frame: pd.DataFrame) -> dict[str, str]:
     return {str(name): str(frame[name].dtype) for name in frame.columns}
 
 
+class _CsvDigest(io.RawIOBase):
+    def __init__(self):
+        super().__init__()
+        self.digest = hashlib.sha256()
+
+    def writable(self):
+        return True
+
+    def write(self, data):
+        self.digest.update(data)
+        return len(data)
+
+
+def _csv_matches(path: Path, frame: pd.DataFrame) -> bool:
+    sink = _CsvDigest()
+    with io.BufferedWriter(sink) as stream:
+        frame.to_csv(stream, index=False, encoding="utf-8")
+    return sink.digest.hexdigest() == sha256_file(path)
+
+
 def _write_frame_artifact(data_path: Path, frame: pd.DataFrame, fmt: str) -> None:
-    """Write the derived data file plus its dtype sidecar, idempotently.
-
-    The sidecar is written first so a crash never leaves a data file without
-    its schema. The existence guard compares by re-read frame equality (not raw
-    bytes) because xlsx serialization is not byte-deterministic. A CSV also
-    matches on its text: a reshape's integer column labels come back from a CSV
-    as strings, so the same result would not equal its own file.
-    """
-
-    write_json(_schema_sidecar_path(data_path), {"dtypes": _frame_dtypes(frame)})
-    if data_path.exists():
-        same_text = fmt == "csv" and data_path.read_text(encoding="utf-8") == frame.to_csv(index=False)
-        if not same_text and not _read_frame(data_path).equals(frame):
-            raise DataColumnCastValidationError(
-                "deterministic cast artifact path is occupied"
-            )
-        return
-    if fmt == "csv":
-        write_text_durable(data_path, frame.to_csv(index=False))
-    elif fmt == "xlsx":
-        import io
-
-        buffer = io.BytesIO()
-        frame.to_excel(buffer, index=False)
-        write_bytes_durable(data_path, buffer.getvalue())
-    else:
+    """Stream to a sibling file and publish its schema before the table."""
+    if fmt not in ("csv", "xlsx"):
         raise DataColumnCastValidationError(f"unsupported output format: {fmt!r}")
+    sidecar = _schema_sidecar_path(data_path)
+    schema = {"dtypes": _frame_dtypes(frame)}
+    existing_schema = sidecar.exists()
+    if existing_schema and read_json(sidecar) != schema:
+        raise DataColumnCastValidationError("deterministic cast schema path is occupied")
+    if data_path.exists():
+        if not (fmt == "csv" and _csv_matches(data_path, frame)) and not _read_frame(data_path).equals(frame):
+            raise DataColumnCastValidationError("deterministic cast artifact path is occupied")
+        if not existing_schema:
+            write_json(sidecar, schema)
+        return
+    with durable_file(data_path, binary=True) as stream:
+        if fmt == "csv":
+            frame.to_csv(stream, index=False, encoding="utf-8")
+        else:
+            frame.to_excel(stream, index=False)
+        if not existing_schema:
+            write_json(sidecar, schema)
+
+
+def write_derived_artifact(path, frame, fmt, recipe_path, recipe):
+    """Reject an occupied deterministic recipe before modifying its data or metadata."""
+    existing = recipe_path.exists()
+    if existing and read_json(recipe_path) != recipe:
+        raise DataColumnCastValidationError("deterministic data operation recipe path is occupied")
+    _write_frame_artifact(path, frame, fmt)
+    if not existing:
+        write_json(recipe_path, recipe)
 
 
 def _convert_strict(series: pd.Series, target_dtype: DataCastTarget) -> tuple[pd.Series, pd.Series]:
@@ -127,24 +152,3 @@ def _schema_fingerprint(frame: pd.DataFrame, dtypes: Mapping[str, str] | None = 
             "utf-8"
         )
     ).hexdigest()
-
-
-__all__ = [
-    "ALLOWED_CAST_TARGETS",
-    "DataColumnCastPreview",
-    "DataColumnCastSpecV1",
-    "DataColumnCastValidationError",
-    "DataColumnCastEffect",
-    "DataCastItem",
-    "DataColumnsCastSpecV1",
-    "DataColumnCastItemResult",
-    "DataColumnsCastPreview",
-    "DataColumnsCastEffect",
-    "apply_data_column_cast",
-    "apply_data_columns_cast",
-    "data_column_cast_execution_key",
-    "data_columns_cast_execution_key",
-    "preview_data_column_cast",
-    "preview_data_columns_cast",
-    "resolve_data_column_cast_context",
-]

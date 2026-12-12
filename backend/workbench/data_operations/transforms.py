@@ -6,11 +6,10 @@ from pathlib import Path
 from typing import Any, Mapping
 import numpy as np
 import pandas as pd
-from ..artifacts import read_json, sha256_file, write_json
 from ..data_v2 import duplicate_count
 from ..graph_model import NodeKind
 from .specs import WorkflowInput, require_data_preview, AGGREGATE_FUNCTIONS, DataColumnCastValidationError, DataTransformPreview, DataTransformSpecV1, FILL_MISSING_STRATEGIES, FeatureRecipeEffect, TSSET_FREQUENCIES
-from .frames import _read_frame, _schema_fingerprint, _write_frame_artifact
+from .frames import _read_frame, _schema_fingerprint, write_derived_artifact
 from .common import _enforce_growth_policy, _growth_policy, _reject_unknown_parameters, _require_columns_exist, _require_nested_keys, _require_non_empty_string, _require_string_list, _schema_signature, _subset_filter_mask
 from .graph import _commit_data_transform_graph_child, _ensure_node_index_entry, _ensure_registered_artifact, _graph_store_for, preview_fingerprint, read_operation_source
 
@@ -674,7 +673,6 @@ def confirm_data_transform(project_root, spec, expected: str | WorkflowInput, *,
     recipe_rel = (relative_dir / "recipe.json").as_posix()
     artifact_path = left_root / artifact_rel
     recipe_path = left_root / recipe_rel
-    _write_frame_artifact(artifact_path, output, "csv")
     recipe_payload = {
         "payload_schema": "workbench.data-operation",
         "schema_version": 1,
@@ -683,14 +681,11 @@ def confirm_data_transform(project_root, spec, expected: str | WorkflowInput, *,
         "preview": fresh.to_dict(),
         "result": {"artifact_id": artifact_id, "path": artifact_rel},
     }
-    if recipe_path.exists() and read_json(recipe_path) != recipe_payload:
-        raise DataColumnCastValidationError("deterministic data operation path is occupied")
-    if not recipe_path.exists():
-        write_json(recipe_path, recipe_payload)
+    write_derived_artifact(artifact_path, output, "csv", recipe_path, recipe_payload)
     inputs = [spec.source_artifact_id]
     if spec.secondary_artifact_id:
         inputs.append(spec.secondary_artifact_id)
-    _ensure_registered_artifact(left_root, artifact_id=artifact_id, path=artifact_path, artifact_type="derived_data", step=f"data.{spec.operation}", inputs=inputs)
+    digest = _ensure_registered_artifact(left_root, artifact_id=artifact_id, path=artifact_path, artifact_type="derived_data", step=f"data.{spec.operation}", inputs=inputs)
     _ensure_registered_artifact(left_root, artifact_id=recipe_artifact_id, path=recipe_path, artifact_type="metadata", step=f"data.{spec.operation}", inputs=inputs + [artifact_id])
     child_node_id = f"data-{spec.operation}:{suffix}"
     _graph_store_for(left_root).mutate(
@@ -703,7 +698,7 @@ def confirm_data_transform(project_root, spec, expected: str | WorkflowInput, *,
             recipe_rel=recipe_rel,
             child_node_id=child_node_id,
             execution_key=execution,
-            node_hash=sha256_file(artifact_path),
+            node_hash=digest,
             secondary_graph=secondary_graph,
             secondary_node=secondary_node,
         ),
@@ -711,7 +706,7 @@ def confirm_data_transform(project_root, spec, expected: str | WorkflowInput, *,
     _ensure_node_index_entry(
         left_root,
         child_node_id=child_node_id,
-        node_hash=sha256_file(artifact_path),
+        node_hash=digest,
         artifact_rel=artifact_rel,
         producing_stage=f"data.{spec.operation}",
         create_if_missing=True,

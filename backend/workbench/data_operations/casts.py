@@ -7,12 +7,12 @@ import json
 from pathlib import Path
 from typing import Any
 import pandas as pd
-from ..artifacts import read_json, sha256_file, write_json
+from ..artifacts import read_json
 from ..data_v2 import missing_count
 from ..data_v2.bitmaps import mask_summary
 from ..graph_model import NodeKind
 from .specs import StaleDataPreview, BlockedDataPreview, DataCastTarget, DataColumnCastEffect, DataColumnCastItemResult, DataColumnCastPreview, DataColumnCastSpecV1, DataColumnCastValidationError, DataColumnsCastEffect, DataColumnsCastPreview, DataColumnsCastSpecV1
-from .frames import _convert_strict, _read_frame, _schema_fingerprint, _schema_sidecar_path, _write_frame_artifact
+from .frames import _convert_strict, _read_frame, _schema_fingerprint, _schema_sidecar_path, write_derived_artifact
 from .source_cache import load_verified_frame
 from .graph import _commit_batch_graph_child, _commit_graph_child, _ensure_node_index_entry, _ensure_registered_artifact, _graph_store_for, locate_source, node_artifact, preview_fingerprint, read_operation_source
 
@@ -251,7 +251,6 @@ def _persist_column_cast(fresh, output_frame, source, execution_key_value):
     artifact_path = run_root / artifact_rel
     recipe_path = run_root / recipe_rel
 
-    _write_frame_artifact(artifact_path, output_frame, "csv")
 
     recipe = {
         "schema_version": "data-column-cast.v1",
@@ -269,12 +268,9 @@ def _persist_column_cast(fresh, output_frame, source, execution_key_value):
             "schema_fingerprint": fresh.schema_fingerprint_after,
         },
     }
-    if recipe_path.exists() and read_json(recipe_path) != recipe:
-        raise DataColumnCastValidationError("deterministic cast recipe path is occupied")
-    if not recipe_path.exists():
-        write_json(recipe_path, recipe)
+    write_derived_artifact(artifact_path, output_frame, "csv", recipe_path, recipe)
 
-    _ensure_registered_artifact(
+    digest = _ensure_registered_artifact(
         run_root,
         artifact_id=artifact_id,
         path=artifact_path,
@@ -306,14 +302,14 @@ def _persist_column_cast(fresh, output_frame, source, execution_key_value):
                 recipe_rel=recipe_rel,
                 child_node_id=child_node_id,
                 execution_key=execution,
-                node_hash=sha256_file(artifact_path),
+                node_hash=digest,
             )
         ),
     )
     _ensure_node_index_entry(
         run_root,
         child_node_id=child_node_id,
-        node_hash=sha256_file(artifact_path),
+        node_hash=digest,
         artifact_rel=artifact_rel,
     )
 
@@ -383,7 +379,6 @@ def _persist_columns_cast(fresh, output_frame, source, execution_key_value):
     artifact_path = run_root / artifact_rel
     recipe_path = run_root / recipe_rel
 
-    _write_frame_artifact(artifact_path, output_frame, spec.output_format)
 
     recipe = {
         "schema_version": "data-columns-cast.v1",
@@ -402,12 +397,9 @@ def _persist_columns_cast(fresh, output_frame, source, execution_key_value):
             "schema_fingerprint": fresh.schema_fingerprint_after,
         },
     }
-    if recipe_path.exists() and read_json(recipe_path) != recipe:
-        raise DataColumnCastValidationError("deterministic cast recipe path is occupied")
-    if not recipe_path.exists():
-        write_json(recipe_path, recipe)
+    write_derived_artifact(artifact_path, output_frame, spec.output_format, recipe_path, recipe)
 
-    _ensure_registered_artifact(
+    digest = _ensure_registered_artifact(
         run_root,
         artifact_id=artifact_id,
         path=artifact_path,
@@ -439,14 +431,14 @@ def _persist_columns_cast(fresh, output_frame, source, execution_key_value):
                 recipe_rel=recipe_rel,
                 child_node_id=child_node_id,
                 execution_key=execution,
-                node_hash=sha256_file(artifact_path),
+                node_hash=digest,
             )
         ),
     )
     _ensure_node_index_entry(
         run_root,
         child_node_id=child_node_id,
-        node_hash=sha256_file(artifact_path),
+        node_hash=digest,
         artifact_rel=artifact_rel,
         producing_stage="data.columns.cast",
     )
