@@ -67,12 +67,26 @@
  ],
  "progress": {
   "Y1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "112d4cff"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_context_compiler_projection.py",
+     "reason": "Verify selection before resolution, one family pass and independent refresh for stale shared nodes."
+    },
+    {
+     "path": "tests/test_node_write_validation.py",
+     "reason": "Exercise the batched membership interface on the original parent-scoped variable fixture."
+    }
+   ]
   },
   "Y2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "a1a69e59"
+   ]
   }
  },
  "baseline": "898059a91b1584124ef8dec196b977880fea9327"
