@@ -90,16 +90,22 @@
  ],
  "progress": {
   "C1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "cab6f073"
+   ]
   },
   "C2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "f1c77082"
+   ]
   },
   "C3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "2680f470"
+   ]
   }
  },
  "baseline": "5228e235949fc9cb02139fc49d8f6e0231a373cd"
