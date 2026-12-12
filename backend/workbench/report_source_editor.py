@@ -23,7 +23,6 @@ from .report_tex_preview import compile_tex, render_registered_svg, ReportSource
 
 MAX_SOURCE_BYTES = 2_000_000
 _FORMATS = {"markdown", "html", "tex", "docx", "pdf-print"}
-_MARKERS = re.compile(r"\[\[([vc]):([\w.-]+)\]\]|\\wbcite\{([\w.-]+)\}", re.ASCII)
 
 
 def _source_bytes(source: str) -> bytes:
@@ -41,32 +40,6 @@ def initial_report_source(tex_zip: bytes) -> str:
         if item.file_size > MAX_SOURCE_BYTES:
             raise ReportSourceError("REPORT_SOURCE_INVALID", "The exported TeX source exceeds the editor limit.")
         return bundle.read(item).decode("utf-8")
-
-
-def report_source_evidence(text: str, facts: list[dict]) -> list[dict]:
-    """Locate explicit references in source lines; a citation does not validate prose."""
-    by_id = {fact["id"]: fact for fact in facts}
-    positions = {fact["id"]: i for i, fact in enumerate(facts)}
-    if len(by_id) != len(facts):
-        raise ReportSourceError("REPORT_SOURCE_INVALID", "The saved snapshot contains duplicate fact identifiers.")
-    rows = []
-    for line, excerpt in enumerate(text.splitlines(), 1):
-        if not excerpt.strip():
-            continue
-        references = []
-        unresolved = []
-        for match in _MARKERS.finditer(excerpt):
-            kind, marker, tex_marker = match.groups()
-            identity = resolve(marker, by_id) if kind == "v" else (tex_marker or marker)
-            if identity not in by_id:
-                unresolved.append(match.group())
-                continue
-            references.append({"marker": match.group(), "column": match.start() + 1, "end_column": match.end() + 1,
-                               "pointer": f"/facts/{positions[identity]}/value",
-                               "fact": by_id[identity]})
-        rows.append({"line": line, "excerpt": excerpt, "references": references, "unresolved": unresolved,
-                     "status": "unresolved" if unresolved else "cited" if references else "uncited"})
-    return rows
 
 
 def _key(value: str) -> str:

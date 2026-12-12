@@ -19,6 +19,7 @@ from typing import Any
 
 from ..checks.fit_checks import OUTCOME_TYPE_SERVED
 from . import numeric_grounding
+from .result_payloads import mappings
 
 MESSAGE_NAME = "method_check"
 MAX_REPAIRS = 1
@@ -35,26 +36,15 @@ def _payloads(messages: Sequence[Mapping[str, Any]]):
             continue
 
 
-def _dicts(value: Any):
-    stack = [value]
-    while stack:
-        current = stack.pop()
-        if isinstance(current, dict):
-            yield current
-            stack.extend(current.values())
-        elif isinstance(current, list):
-            stack.extend(current)
-
-
 def unserved_reads(messages: Sequence[Mapping[str, Any]]) -> list[tuple[int, dict[str, Any]]]:
     """Tool results that carry a fit's record that its family does not serve its outcome."""
     return [(index, dict(item.get("evidence") or {})) for index, payload in _payloads(messages)
-            for item in _dicts(payload)
+            for item in mappings(payload)
             if item.get("check_id") == OUTCOME_TYPE_SERVED.check_id and item.get("status") == "caution"]
 
 
 def served_fit_read(messages: Sequence[Mapping[str, Any]], serving: set[str]) -> bool:
-    return any(item.get(key) in serving for _, payload in _payloads(messages) for item in _dicts(payload)
+    return any(item.get(key) in serving for _, payload in _payloads(messages) for item in mappings(payload)
                for key in ("model_family", "model_type") if isinstance(item.get(key), str))
 
 

@@ -13,7 +13,8 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from .method_check import _dicts, _payloads
+from .method_check import _payloads
+from .result_payloads import mappings
 from .bounds import head
 
 MESSAGE_NAME = "convention_check"
@@ -42,7 +43,7 @@ def asks_percent_change(question: str) -> bool:
 
 
 def fitted_outcomes(messages: Sequence[Mapping[str, Any]]) -> set[str]:
-    return {item[key].strip() for _, payload in _payloads(messages) for item in _dicts(payload)
+    return {item[key].strip() for _, payload in _payloads(messages) for item in mappings(payload)
             for key in _OUTCOME_KEYS if isinstance(item.get(key), str) and item[key].strip()
             and ("model_family" in item or "model_type" in item or "predictors" in item)}
 

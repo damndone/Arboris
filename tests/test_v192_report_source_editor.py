@@ -7,15 +7,10 @@ import pytest
 from workbench import report_source_editor as editor
 
 
-def test_evidence_uses_only_unique_snapshot_markers_and_preserves_excerpt():
-    facts = [{"id": "f_abc1", "value": 1.25, "field": "estimate", "source": {"result_ref": "model_results:m"}},
-             {"id": "f_abc2", "value": 9}]
-    text = "Uncited assertion.\nEffect [[v:f_abc1]] [[c:f_abc2]].\nAmbiguous [[v:f_ab]]."
-    rows = editor.report_source_evidence(text, facts)
-    assert [(row["line"], row["status"]) for row in rows] == [(1, "uncited"), (2, "cited"), (3, "unresolved")]
-    assert rows[1]["excerpt"] == text.splitlines()[1]
-    assert [(r["pointer"], r["fact"]) for r in rows[1]["references"]] == [("/facts/0/value", facts[0]), ("/facts/1/value", facts[1])]
-    assert not rows[2]["references"]
+def test_ambiguous_values_stay_unresolved_in_editable_source():
+    facts = {"f_abc1": {"value": 1.25}, "f_abc2": {"value": 9}}
+    source = "Uncited assertion.\nAmbiguous [[v:f_abc]]."
+    assert editor.annotate_value_markers(source, facts) == source
 
 
 def test_linked_immutable_versions_retry_and_stale_parent(tmp_path):
@@ -62,8 +57,6 @@ def test_tex_citations_retain_the_same_fact_in_source_and_pdf_links():
                             evidence_index={"facts": {"1": fact}, "run_id": "run1", "report_id": "r1"})
     assert r"1.25 \wbcite{f_1234567890}" in tex
     assert r"\hypertarget{wb-fact-1}" in tex and r"\hyperlink" in tex
-    bound = [row for row in editor.report_source_evidence(tex, [fact]) if row["status"] == "cited"]
-    assert len(bound) == 1 and bound[0]["references"][0]["fact"] == fact
 
 
 def test_bundle_is_discovered_from_linked_worktree_common_directory(tmp_path):

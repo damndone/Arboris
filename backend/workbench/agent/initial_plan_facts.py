@@ -339,26 +339,8 @@ def initial_plan_facts(
     }
 
 
-def _project_head_selection(entries, session_id):
-    payload = next((entry.payload for entry in reversed(entries) if entry.session_id == session_id
-                    and entry.entry_type == "custom_message" and entry.payload.get("name") == "workbench_context"), {})
-    try:
-        packet = json.loads(payload["content"].partition("\n")[2])
-        overview = packet["project_overview"]
-        head = overview["active_head_run_id"]
-        if (packet.get("packet_version") != "agent-project-context/v1" or packet.get("scope") != "global_project"
-                or not _name(head) or len([h for h in overview["heads"] if h.get("run_id") == head
-                                           and h.get("status") == "completed"]) != 1):
-            return None, {}
-        keys = [node["node_key"] for node in overview["nodes"] if head in node["runs"]
-                and node["node_key"].endswith("::" + _CLEANED_REF)]
-        return (head, {"forest_key": keys[0]}) if len(keys) == 1 else (None, {})
-    except (AttributeError, KeyError, TypeError, ValueError):
-        return None, {}
-
-
 def _bound_facts(orchestrator, chain_id: str, session_id: str, *, config, first_prefetch=False,
-                 declared_labels=False, fit_scope=False, main_method=False) -> dict | None:
+                 declared_labels=False, fit_scope=False) -> dict | None:
     from ..egress import EgressPolicyError, load_policy
     from .permission_config import permission_rules_document
 
@@ -366,20 +348,16 @@ def _bound_facts(orchestrator, chain_id: str, session_id: str, *, config, first_
         session = orchestrator.repository.get_metadata(session_id)
     except (KeyError, OSError, ValueError):
         return None
-    role = "main" if main_method else "chain"
-    if session.get("role") != role or session.get("chain_id") != chain_id:
+    if session.get("role") != "chain" or session.get("chain_id") != chain_id:
         return None
     if orchestrator._current_plan(session_id) is not None:
         return None
     entries = orchestrator.repository.get_branch(session_id, payload_entry_types=frozenset({"custom_message"}))
     selection = {}
-    if main_method:
-        head, selection = _project_head_selection(entries, session_id)
-    else:
-        try:
-            head = orchestrator._resolve_chain_head(chain_id, None)
-        except (OSError, ValueError):
-            return None
+    try:
+        head = orchestrator._resolve_chain_head(chain_id, None)
+    except (OSError, ValueError):
+        return None
     if head is None:
         return None
     if first_prefetch and any(entry.session_id == session_id and entry.payload.get("name") == "workbench_data_prefetch"
@@ -396,8 +374,6 @@ def _bound_facts(orchestrator, chain_id: str, session_id: str, *, config, first_
         if not isinstance(selected, str):
             return None
         if "::" in selected:
-            if main_method and selected != selection["forest_key"]:
-                return None
             selection["forest_key"], selected = selected, selected.partition("::")[2]
         run_focus = focus.get("kind") == "node" and selected == "" and focus.get("run_id") == head and not selection
         if not run_focus and selected != _CLEANED_REF and not selected.startswith("model:"):
@@ -493,31 +469,6 @@ def two_by_two_did_request(question):
                or (re.search(r"\b(?:one|the) pre(?:[- ](?:intervention|treatment))?[- ]period\b", question, re.I)
                    and re.search(r"\b(?:one|the) post(?:[- ](?:intervention|treatment))?[- ]period\b", question, re.I)))
     return bool(groups and periods)
-
-
-def main_method_prefetch(orchestrator, session_id, question, *, config):
-    """Select only the active registered source for an explicit project method request."""
-    from . import permissions
-
-    family = requested_design_family(question)
-    if not family or config is None or orchestrator.execution_mode not in ("ask", "auto"):
-        return None
-    rules = orchestrator.permission_rules or permissions.Rules()
-    mode = permissions.Mode(orchestrator.execution_mode)
-    if any(permissions.decide(mode, permissions.Request(name, permissions.PermissionClass.READ),
-                              rules).outcome != permissions.Outcome.ALLOW
-           for name in ("inspect_data_schema", "inspect_node_context")):
-        return None
-    chain_id = f"project:{orchestrator.repository.root.parent}"
-    facts = _bound_facts(orchestrator, chain_id, session_id, config=config, main_method=True)
-    if not facts or not facts.get("panel"):
-        return None
-    facts.setdefault("design", {})["requested_family"] = family
-    facts["method_request_scope"] = "current command"
-    if model := facts.get("model"):
-        facts["model"] = {k: model[k] for k in ("node_ref", "model_type", "outcome", "observed_outcome") if k in model}
-    return _facts_message(facts, "Use the selected source profile to check the requested method. "
-                          "Confirm the design roles and comparison units before proposing a fit.")
 
 
 def prefetch_message(orchestrator, chain_id: str, session_id: str, question: str, *, config=None,

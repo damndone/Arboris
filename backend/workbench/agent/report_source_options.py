@@ -1,27 +1,4 @@
-"""Copyable report selections from a delivery check's verified model companions."""
-
-
-def report_source_options(check):
-    options = []
-    for fit in check.get("effect_fit_candidates") or ():
-        if not isinstance(fit, dict):
-            continue
-        model, diagnostic = fit.get("model"), fit.get("diagnostic")
-        if (not isinstance(model, dict) or not isinstance(diagnostic, dict)
-                or diagnostic.get("run_id") != model.get("run_id")
-                or not all(isinstance(value, str) and value for value in (
-                    diagnostic.get("artifact_id"), diagnostic.get("sha256"), diagnostic.get("run_id"),
-                    fit.get("step_id"), fit.get("method")))):
-            continue
-        options.append({"step_id": fit["step_id"], "method": fit["method"],
-                        "result_ref": {"run_id": diagnostic["run_id"], "artifact_id": diagnostic["artifact_id"],
-                                       "role": "diagnostic"}})
-    if not options:
-        return None
-    result = {"operation_id": "report.compose", "parameter": "spec.result_refs", "options": options[:8]}
-    if len(options) > 8:
-        result.update(omitted=len(options) - 8, read_all_with="inspect_analysis_completion")
-    return result
+"""Validate saved report choices before projecting older receipts."""
 
 
 def projected_report_source_options(selection):

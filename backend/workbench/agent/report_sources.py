@@ -85,21 +85,6 @@ def _selected_probability_change(products, ref, artifact, source, models, active
             "source_run_id": ref["run_id"], "source_artifact_id": ref["artifact_id"]}
 
 
-def report_refs_from_receipts(receipts):
-    refs = []
-    for receipt in receipts:
-        for artifact in receipt['artifacts']:
-            kind = artifact['artifact_type']
-            if kind not in {'model_result', 'statistical_exploration'}:
-                raise WorkflowExecutionError('The approved receipt has an unsupported report product.')
-            ref = {**artifact, 'role': 'model' if kind == 'model_result' else 'descriptive',
-                   'step_id': receipt['step_id'], 'operation_record_id': receipt['operation_record_id']}
-            if kind == 'model_result' and len(receipt['artifacts']) > 1:
-                ref['branch_id'] = f"{artifact['run_id']}:{artifact['artifact_id']}"
-            refs.append(ref)
-    return refs
-
-
 def collect_report_sources(root, target, refs, *, active_dependencies=None, structured_explorations=False):
     active_dependencies = active_dependencies or {}
     products = _Products(root)
