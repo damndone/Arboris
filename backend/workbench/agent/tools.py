@@ -689,21 +689,23 @@ def _operation_envelope_example(schema, arguments):
     return example, patch
 
 
-def _specific_validation_errors(schema, arguments, prefix=()):
-    """Errors against the branch the operation_id selects, or none when another branch accepts the call.
+def _specific_validation_errors(schema, arguments):
+    """Select explanations only within failed unions, preserving every enclosing constraint."""
 
-    run_operation's {operation_id, operation_version, proposal_ref} matched the proposal_ref branch but was
-    refused from the operation's own branch for a missing target (252 live refusals).
-    """
-    selected = _discriminated_branch(schema, arguments) or schema
-    if selected is not schema and Draft202012Validator(schema).is_valid(arguments):
-        return
-    for error in Draft202012Validator(selected).iter_errors(arguments):
-        nested = _discriminated_branch(error.schema, error.instance) if error.context else None
-        if nested is not None:
-            yield from _specific_validation_errors(nested,error.instance,prefix+tuple(error.absolute_path))
-        else:
-            yield best_match(error.context) if error.context else error, prefix
+    def relevant(error):
+        if error.validator == "oneOf" and error.context:
+            selected = _discriminated_branch(error.schema, error.instance)
+            if selected is not None:
+                index = next(i for i, branch in enumerate(error.validator_value) if branch is selected)
+                children = [child for child in error.context if child.schema_path and child.schema_path[0] == index]
+                if children:
+                    for child in children:
+                        yield from relevant(child)
+                    return
+        yield best_match(error.context) if error.context else error, ()
+
+    for error in Draft202012Validator(schema).iter_errors(arguments):
+        yield from relevant(error)
 
 
 def validation_details(schema: dict[str, Any], arguments: Any, *, workflow_reader_schema=None,
