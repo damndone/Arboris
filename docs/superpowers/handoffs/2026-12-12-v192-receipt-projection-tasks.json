@@ -88,6 +88,37 @@
    ]
   }
  ],
- "progress": {},
+ "progress": {
+  "H1": {
+   "status": "done",
+   "commits": [
+    "17bfa49d"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_workflow_result_sharing.py",
+     "reason": "Exercise both journal formats alongside a confirmed public result."
+    }
+   ]
+  },
+  "H2": {
+   "status": "done",
+   "commits": [
+    "90fdec21"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_workflow_result_sharing.py",
+     "reason": "Cover actual manual compression, cross-provider reuse, local corrections and repeated tool identifiers."
+    }
+   ]
+  },
+  "H3": {
+   "status": "done",
+   "commits": [
+    "1370fb11"
+   ]
+  }
+ },
  "baseline": "3b35e2cf3e520778afd639674f51f8e10c4a6a4b"
 }
