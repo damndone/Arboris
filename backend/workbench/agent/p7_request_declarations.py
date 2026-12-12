@@ -15,6 +15,12 @@ from workbench.contracts.model.repeated_measures_anova import REPEATED_MEASURES_
 from workbench.contracts.model.spatial_statistics import SPATIAL_STATISTICS_OPERATION_IDS
 
 
+REQUIRED_BINDING_GUIDANCE = {
+    "covariates": "Needs adjustment variables. For a requested unadjusted regression use compose with "
+                  "model.<family>, outcome and predictors. Never add controls to pass validation.",
+}
+
+
 def declare_request_schemas(register: Callable[..., None], request_schema: Callable[..., Any]) -> None:
     register(
         ("categorical.cramers_v",),

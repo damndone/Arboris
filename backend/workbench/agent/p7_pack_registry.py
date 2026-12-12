@@ -15,7 +15,7 @@ import pandas as pd
 
 from workbench.agent.p7_option_vocabularies import OPTION_VOCABULARIES
 from workbench.contracts.common.field_semantics import LEVEL_KINDS, level_schema
-from workbench.agent.p7_request_declarations import declare_request_schemas
+from workbench.agent.p7_request_declarations import REQUIRED_BINDING_GUIDANCE, declare_request_schemas
 
 from workbench.contracts.model.categorical import (
     CATEGORICAL_CONTRACT,
@@ -296,7 +296,9 @@ class P7RequestSchema:
                 "type": "object",
                 "required": list(self.required_bindings),
                 "properties": {
-                    name: self._binding_schema(shape)
+                    name: {**self._binding_schema(shape),
+                           **({"description": REQUIRED_BINDING_GUIDANCE[name]}
+                              if name in self.required_bindings and name in REQUIRED_BINDING_GUIDANCE else {})}
                     for name, shape in self.binding_shapes.items()
                 },
                 "additionalProperties": False,
