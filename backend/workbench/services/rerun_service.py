@@ -26,7 +26,7 @@ from ..lineage.node_write_validation import (
     validate_rerun_operation_target,
 )
 from ..lineage.run_inputs import read_run_inputs
-from ..lineage.upload_store import UploadHashMismatch, resolve_upload, sha256_bytes
+from ..lineage.upload_store import verify_upload
 from ..model_options import ModelOptionsError
 from ..repository.run_repository import _read_manifest, _resolve_run_root
 from .run_service import (
@@ -215,15 +215,6 @@ def saved_rerun_input_fingerprint(project_root: Path, run_id: str) -> str:
     return rerun_input_fingerprint(saved_rerun_inputs(project_root, run_id))
 
 
-def read_verified_rerun_upload(project_root: Path, sha: str) -> bytes:
-    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
-        raise ValueError("Saved rerun upload SHA-256 is invalid.")
-    data = resolve_upload(project_root, sha).read_bytes()
-    if sha256_bytes(data) != sha:
-        raise UploadHashMismatch("Saved rerun upload differs from its registered SHA-256.")
-    return data
-
-
 def _validate_workbench_context(
     runs_root: Path,
     request: RerunSubmissionRequest,
@@ -362,7 +353,7 @@ class RerunService:
                 "Parent run_inputs.json has no upload sha256.",
             )
         try:
-            upload_bytes = read_verified_rerun_upload(self.project_root, parent_sha)
+            upload_path = verify_upload(self.project_root, parent_sha)
         except (OSError, ValueError) as exc:
             raise RerunServiceError("unusable_parent_upload", str(exc)) from exc
 
@@ -370,7 +361,7 @@ class RerunService:
             reject_invalid_rerun_declarations(
                 inputs["form"],
                 request.op_overrides,
-                upload_bytes,
+                upload_path,
                 str((inputs.get("upload") or {}).get("filename") or ""),
                 metadata_edit=request.metadata_edit,
             )
@@ -389,7 +380,7 @@ class RerunService:
             result = _submit_run(
                 self.project_root,
                 form=merged_form,
-                upload_bytes=upload_bytes,
+                registered_upload=upload_path,
                 upload_filename=inputs["upload"].get("filename") or "upload.csv",
                 started_at=datetime.now(timezone.utc).isoformat(),
                 rerun_of=request.source_run_id,

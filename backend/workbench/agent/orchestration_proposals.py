@@ -238,7 +238,8 @@ class OrchestrationProposals:
         """
 
         from ..repository.run_repository import _resolve_run_root
-        from ..services.rerun_service import read_verified_rerun_upload, rerun_input_fingerprint
+        from ..lineage.upload_store import verify_upload
+        from ..services.rerun_service import rerun_input_fingerprint
         from ..services.run_service import (
             RerunDeclarationError,
             reject_invalid_rerun_declarations,
@@ -253,7 +254,7 @@ class OrchestrationProposals:
             _require_editable_rerun_target(run_root, run_id, arguments)
             inputs = read_run_inputs(run_root)
             input_fingerprint = rerun_input_fingerprint(inputs)
-            upload_bytes = read_verified_rerun_upload(Path(project_root), inputs["upload"]["sha256"])
+            upload_path = verify_upload(Path(project_root), inputs["upload"]["sha256"])
         except ToolVisibleError:
             raise
         except (WorkbenchAPIError, OSError, ValueError) as exc:
@@ -266,7 +267,7 @@ class OrchestrationProposals:
             reject_invalid_rerun_declarations(
                 inputs["form"],
                 _overrides_from_proposal_changes(dict(arguments.get("changes") or {})),
-                upload_bytes,
+                upload_path,
                 str((inputs.get("upload") or {}).get("filename") or ""),
                 metadata_edit=metadata_edit,
             )

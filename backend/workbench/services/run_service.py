@@ -33,7 +33,7 @@ from ..lineage.hashing import dag_hash, override_hash
 from ..lineage.role_layer import canonicalize_focal_x
 from ..lineage.run_family import ensure_run_family_binding
 from ..lineage.run_inputs import write_run_inputs
-from ..lineage.upload_store import store_upload_bytes
+from ..lineage.upload_store import copy_upload, resolve_upload, store_upload_bytes, store_upload_file
 from ..model_options import (
     ModelOptionsBinding,
     ModelOptionsError,
@@ -133,39 +133,26 @@ def _normalize_labels(value: object) -> dict[str, object]:
     return normalized
 
 
-def _upload_header(upload_bytes: bytes, upload_filename: str) -> Any:
-    """Column header of an upload in any supported format."""
-
+def _upload_header(source: bytes | Path, upload_filename: str) -> Any:
+    """Read just the header, using the declared format for extensionless registered blobs."""
     import io
-    import tempfile
-
-    import pandas as pd
 
     from ..tabular_io import read_table, statistical_format
 
-    if statistical_format(upload_filename or "") is None:
-        return pd.read_csv(io.BytesIO(upload_bytes), nrows=0)
-    with tempfile.TemporaryDirectory(prefix="workbench-header-") as directory:
-        path = Path(directory) / f"upload{Path(upload_filename).suffix.lower()}"
-        path.write_bytes(upload_bytes)
-        return read_table(path, nrows=0)
+    suffix = Path(upload_filename).suffix.lower() if statistical_format(upload_filename or "") else ".csv"
+    return read_table(io.BytesIO(source) if isinstance(source, bytes) else source, suffix=suffix, nrows=0)
 
 
-def _statistical_file_labels(upload_bytes: bytes, upload_filename: str) -> dict[str, object]:
-    """Read an SPSS/Stata upload's metadata as run labels; {} for other files."""
-
-    import tempfile
+def _statistical_file_labels(source: bytes | Path, upload_filename: str) -> dict[str, object]:
+    """Read the metadata from the same registered file or incoming buffer as the model."""
+    import io
 
     from ..tabular_io import read_statistical_labels, statistical_format
 
     fmt = statistical_format(upload_filename or "")
     if fmt is None:
         return {}
-    suffix = Path(upload_filename).suffix.lower()
-    with tempfile.TemporaryDirectory(prefix="workbench-labels-") as directory:
-        path = Path(directory) / f"upload{suffix}"
-        path.write_bytes(upload_bytes)
-        return read_statistical_labels(path, fmt)
+    return read_statistical_labels(io.BytesIO(source) if isinstance(source, bytes) else source, fmt)
 
 
 def merge_labels(base: object, patch: object) -> dict[str, object]:
@@ -552,7 +539,7 @@ def _declared_levels(overrides: Mapping[str, object]) -> dict[str, object]:
 def reject_invalid_rerun_declarations(
     source_form: Mapping[str, Any],
     overrides: Mapping[str, object],
-    upload_bytes: bytes,
+    upload_bytes: bytes | Path,
     upload_filename: str = "",
     *,
     metadata_edit: bool = False,
@@ -569,10 +556,6 @@ def reject_invalid_rerun_declarations(
       adds a column to the model. Running it produced a child identical to its
       parent under a proposal that said the column had been added.
     """
-
-    import io
-
-    import pandas as pd
 
     from ..cleaning import normalize_column_name
 
@@ -644,7 +627,9 @@ def _submit_run(
     root: Path,
     *,
     form: dict[str, Any],
-    upload_bytes: bytes,
+    upload_bytes: bytes | None = None,
+    upload_file: Path | None = None,
+    registered_upload: Path | None = None,
     upload_filename: str,
     started_at: str,
     rerun_of: str | None = None,
@@ -683,13 +668,18 @@ def _submit_run(
         if bound_model_options.binding is not None
         else None
     )
+    if sum(v is not None for v in (upload_bytes, upload_file, registered_upload)) != 1:
+        raise ValueError("Provide exactly one input buffer, file or verified upload")
+    if registered_upload is not None and resolve_upload(root, registered_upload.name) != registered_upload:
+        raise ValueError("Registered upload must belong to this project")
+    source = upload_bytes if upload_bytes is not None else upload_file or registered_upload
     declared_labels = form.get("labels", {})
     if rerun_of is None:
         # An SPSS/Stata upload brings its own variable metadata. It becomes the
         # run's declared labels, under anything the user declared explicitly.
         # Reruns inherit the merged labels from their parent instead, so a
         # label the user removed is not read back from the file.
-        file_labels = _statistical_file_labels(upload_bytes, upload_filename)
+        file_labels = _statistical_file_labels(source, upload_filename)
         if file_labels:
             if isinstance(declared_labels, str) and declared_labels:
                 declared_labels = parse_model_options(declared_labels)
@@ -765,7 +755,12 @@ def _submit_run(
     elif form.get("focal_x"):
         form_for_persist = {**form, "focal_x": ""}
 
-    sha = store_upload_bytes(root, upload_bytes, filename=upload_filename)
+    if registered_upload is not None:
+        sha = registered_upload.name
+    elif upload_file is not None:
+        sha = store_upload_file(root, upload_file)
+    else:
+        sha = store_upload_bytes(root, upload_bytes, filename=upload_filename)
     run = create_run(root, mode=form.get("mode", "auto"))
     # Gate 1: a run in a migrated project carries its family membership from
     # birth. A child inherits; a root run adopts a new family. Nothing here
@@ -843,7 +838,7 @@ def _submit_run(
     uploads_dir = run.root / "_uploads"
     uploads_dir.mkdir(parents=True, exist_ok=True)
     saved_path = uploads_dir / Path(upload_filename or "upload.csv").name
-    saved_path.write_bytes(upload_bytes)
+    copy_upload(resolve_upload(root, sha), saved_path)
 
     _write_manifest(
         run.root, run.run_id, form.get("mode", "auto"), "running",
@@ -909,6 +904,7 @@ def _submit_run(
         by_group_request,
         form.get("survey_df", ""),
         form.get("estimation_engine", ""),
+        sha,
     )
     return {"run_id": run.run_id, "status": "running"}
 
@@ -972,6 +968,7 @@ def _bg_run(
     by_group: dict | None = None,
     survey_df: str = "",
     estimation_engine: str = "",
+    expected_upload_sha: str | None = None,
 ) -> None:
     events = get_event_manager()
     config = load_config(_resolve_project_root(run_root) / "config.yml")
@@ -1008,6 +1005,7 @@ def _bg_run(
             run_root, run_id, [saved_path],
             mode, y, x_columns, config, started_at,
             on_step=_on_step,
+            expected_upload_sha=expected_upload_sha,
             model_type=model_type,
             sheet_name=sheet_name,
             transpose=transpose,

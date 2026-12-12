@@ -1030,7 +1030,7 @@ def start_model_from_data_node_route(
                 "y": body.y,
                 "x": ",".join(body.x),
             },
-            upload_bytes=source_path.read_bytes(),
+            upload_file=source_path,
             upload_filename=Path(source["artifact"].get("path") or "data.csv").name,
             started_at=started_at,
             rerun_of=body.source_run_id,

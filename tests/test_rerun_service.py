@@ -143,7 +143,7 @@ def _workbench_context(project_root: Path, run_id: str, node_id: str) -> dict:
 
 
 def test_rerun_service_submits_child_with_wire_format_and_workbench_context(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch,
 ) -> None:
     project = create_project(tmp_path, "demo")
     parent_run_id = _create_terminal_run(project.root)
@@ -154,6 +154,14 @@ def test_rerun_service_submits_child_with_wire_format_and_workbench_context(
         if getattr(node.stage, "value", node.stage) == "model"
     )
     context = _workbench_context(project.root, parent_run_id, model_node_id)
+    uploads = project.root / "data" / "uploads"
+    original_read = Path.read_bytes
+
+    def read_small_artifact(path):
+        assert path.parent != uploads, "Pass the verified upload file through dispatch without reading it whole"
+        return original_read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_small_artifact)
 
     result = RerunService(project.root).submit(
         RerunSubmissionRequest(
@@ -179,6 +187,13 @@ def test_rerun_service_submits_child_with_wire_format_and_workbench_context(
     assert child_inputs["rerun_from"]["op_node_id"] == model_node_id
     assert child_inputs["workbench_context"] == context
     assert _wait_terminal(project.root, result.run_id) == "completed"
+    run = project.root / "runs" / result.run_id
+    filename = child_inputs["upload"]["filename"]
+    blob = uploads / child_inputs["upload"]["sha256"]
+    submitted = run / "_uploads" / filename
+    raw = run / "raw_snapshot" / filename
+    assert len({path.stat().st_ino for path in (submitted, raw, blob)}) == 3
+    assert original_read(submitted) == original_read(raw) == original_read(blob)
 
 
 def test_rerun_service_accepts_cluster_variable_for_ols_clustered_covariance(

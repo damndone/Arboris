@@ -74,7 +74,7 @@ def submit_run(
     try:
         try:
             result = _submit_run(
-                root, form=form, upload_bytes=data.read_bytes(), upload_filename=data.name,
+                root, form=form, upload_file=data, upload_filename=data.name,
                 started_at=datetime.now(timezone.utc).isoformat(), rerun_reason="initial",
             )
         except ModelOptionsError as exc:

@@ -247,7 +247,7 @@ def execute_genesis_draft(
         sha = nodes["source_1"]["upload"]["sha256"]
         filename = nodes["source_1"]["upload"].get("filename") or "upload.csv"
         try:
-            upload_bytes = verify_upload(root, sha).read_bytes()
+            upload_path = verify_upload(root, sha)
         except (OSError, ValueError) as exc:
             raise HTTPException(
                 status_code=422, detail=f"GENESIS_UPLOAD_UNUSABLE: {exc}"
@@ -361,7 +361,7 @@ def execute_genesis_draft(
             result = _submit_run(
                 root,
                 form=merged_form,
-                upload_bytes=upload_bytes,
+                registered_upload=upload_path,
                 upload_filename=filename,
                 started_at=datetime.now(timezone.utc).isoformat(),
                 rerun_reason="workflow_dataset_model" if dataset_source else "initial",
@@ -475,7 +475,7 @@ def execute_rerun_child_draft(
         if not parent_sha:
             raise HTTPException(status_code=422, detail="SOURCE_INPUT_FINGERPRINT_UNAVAILABLE")
         try:
-            upload_bytes = verify_upload(root, parent_sha).read_bytes()
+            upload_path = verify_upload(root, parent_sha)
         except (OSError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=f"Parent upload unusable: {exc}") from exc
 
@@ -544,7 +544,7 @@ def execute_rerun_child_draft(
             result = _submit_run(
                 root,
                 form=merged_form,
-                upload_bytes=upload_bytes,
+                registered_upload=upload_path,
                 upload_filename=inputs["upload"].get("filename") or "upload.csv",
                 started_at=datetime.now(timezone.utc).isoformat(),
                 rerun_of=source["source_run_id"],

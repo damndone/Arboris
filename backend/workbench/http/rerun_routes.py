@@ -185,7 +185,7 @@ def _submit_rerun(run_id: str, project_root: str, body: RerunRequest) -> dict[st
         raise HTTPException(status_code=422, detail="Parent run_inputs.json has no upload sha256.")
     # Guardrails #2 + #5: reuse parent upload by sha256 only; re-verify content hash.
     try:
-        upload_bytes = verify_upload(root, parent_sha).read_bytes()
+        upload_path = verify_upload(root, parent_sha)
     except (OSError, ValueError) as exc:  # UploadBlobMissing / UploadHashMismatch
         raise HTTPException(
             status_code=422, detail=f"Parent upload unusable: {exc}"
@@ -195,7 +195,7 @@ def _submit_rerun(run_id: str, project_root: str, body: RerunRequest) -> dict[st
         reject_invalid_rerun_declarations(
             inputs["form"],
             body.op_overrides,
-            upload_bytes,
+            upload_path,
             str((inputs.get("upload") or {}).get("filename") or ""),
         )
     except RerunDeclarationError as exc:
@@ -277,7 +277,7 @@ def _submit_rerun(run_id: str, project_root: str, body: RerunRequest) -> dict[st
                 )
 
         result = _submit_run(
-            root, form=merged_form, upload_bytes=upload_bytes,
+            root, form=merged_form, registered_upload=upload_path,
             upload_filename=inputs["upload"].get("filename") or "upload.csv",
             started_at=started_at, rerun_of=effective_run_id, from_node=effective_from_node,
             rerun_reason=body.rerun_reason, op_overrides=effective_op_overrides,
