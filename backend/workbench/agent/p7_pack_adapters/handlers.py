@@ -66,6 +66,7 @@ def _bound_handler(
         execute=execute_handler,
         validate_result=result_handler,
         validate_frame_request=frame_handler,
+        has_frame_preflight=validate_frame_request is not validate_frame_request_passthrough,
     )
 
 
