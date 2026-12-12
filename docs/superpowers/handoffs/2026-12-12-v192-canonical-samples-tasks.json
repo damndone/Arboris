@@ -100,20 +100,34 @@
  ],
  "progress": {
   "Y1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "2feb3548"
+   ]
   },
   "Y2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "ef94ea9a"
+   ]
   },
   "Y3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "6dcfe6bf"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_v192_eval_compaction.py",
+     "reason": "Exercise closed replay transcript selection and make the distinct-mode fixture actually distinct under umask 077. Preserve all clone, metadata and identity assertions."
+    }
+   ]
   },
   "Y4": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "a7a423d9"
+   ]
   }
  },
  "baseline": "764927a8c644c9ed726e125e6de56349789fb441"
