@@ -147,28 +147,69 @@
  ],
  "progress": {
   "E1": {
-   "status": "in_progress",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "37a07c0c"
+   ]
   },
   "E2": {
-   "status": "in_progress",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "13903c2b",
+    "b32024cd",
+    "026658ec",
+    "81153675"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_agent_completion_sensitivity.py",
+     "reason": "Exercise the single live influence comparison including its generated option and repeated primary diagnostics instead of calling a redundant helper."
+    }
+   ]
   },
   "E3": {
-   "status": "in_progress",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "582f82e0",
+    "6670c5bf"
+   ]
   },
   "E4": {
-   "status": "in_progress",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "ef7e2c99"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_v192_agent_completion_report_source_options.py",
+     "reason": "Use an explicit legacy fixture to keep decoding, projection and invalid option coverage without regenerating a retired field."
+    },
+    {
+     "path": "tests/test_v192_agent_completion_workflow_report.py",
+     "reason": "Retain report and producer coverage with explicit receipt fixtures in place of the callerless generator."
+    },
+    {
+     "path": "tests/test_v192_agent_prefetch_named_methods.py",
+     "reason": "Retain scoped chain prefetch coverage and remove direct tests of an unreachable project-level prefetch implementation."
+    },
+    {
+     "path": "tests/test_v192_report_source_editor.py",
+     "reason": "Retain tests of the active editor and retire the frontend-independent duplicate helper assertions."
+    }
+   ]
   },
   "E5": {
-   "status": "in_progress",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "1aae9bc0",
+    "4b8871b0"
+   ]
   },
   "E6": {
-   "status": "in_progress",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "134bf861"
+   ]
   }
  },
  "baseline": "280636b06ca8deb114285fd66a73263d9a9200fc"
