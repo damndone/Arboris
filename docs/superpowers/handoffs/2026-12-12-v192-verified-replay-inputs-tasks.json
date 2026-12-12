@@ -80,16 +80,22 @@
  ],
  "progress": {
   "Q1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "2ba515ea"
+   ]
   },
   "Q2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "fa63c497"
+   ]
   },
   "Q3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "1b12ac07"
+   ]
   }
  },
  "baseline": "4a98eeed18174f90825f86a3a796ff642e1d1326"
