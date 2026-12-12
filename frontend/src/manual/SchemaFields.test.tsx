@@ -4,6 +4,37 @@ import { afterEach, expect, it } from 'vitest';
 import { SchemaField } from './SchemaFields';
 import { initialValue, validateValue, type JsonSchema } from './schemaModel';
 afterEach(cleanup);
+it("preserves common model fields when one of several roles is required", () => {
+  const column = { type: "string", minLength: 1 };
+  const schema: JsonSchema = {
+    type: "object", required: ["outcome"], additionalProperties: false,
+    properties: { outcome: column, entity: column, time: column },
+    anyOf: [{ required: ["entity"] }, { required: ["time"] }],
+  };
+  expect(validateValue(schema, { entity: "id" }, schema)).not.toEqual([]);
+  expect(validateValue(schema, { outcome: "y" }, schema)).not.toEqual([]);
+  expect(validateValue(schema, { outcome: "y", time: "year" }, schema)).toEqual([]);
+});
+it("keeps shared fields and initializes the selected column variant without choosing a design", () => {
+  const text = { type: "string", minLength: 1 };
+  const schema: JsonSchema = {
+    type: "object", required: ["mode", "outcome"], additionalProperties: false,
+    properties: { outcome: text, mode: text, date: text, flag: text },
+    oneOf: [
+      { properties: { mode: { const: "by_date" } }, required: ["date"] },
+      { properties: { mode: { const: "by_flag" } }, required: ["flag"] },
+    ],
+  };
+  render(<Form schema={schema} />);
+  expect(screen.queryByLabelText("Parameters.outcome")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Parameters value type"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("Parameters.outcome"), { target: { value: "y" } });
+  fireEvent.change(screen.getByLabelText("Parameters.flag"), { target: { value: "active" } });
+  const fields = JSON.parse(screen.getByTestId("value").textContent!);
+  expect(fields).toEqual({ mode: "by_flag", outcome: "y", flag: "active" });
+  expect(validateValue(schema, fields)).toEqual([]);
+  expect(validateValue(schema, { ...fields, mode: "by_date" })).not.toEqual([]);
+});
 function Form({schema,initial}:{schema:JsonSchema;initial?:unknown}) {
   const [value,setValue]=useState(initial ?? initialValue(schema));
   return <><SchemaField schema={schema} label="Parameters" value={value} onChange={setValue} required/><output data-testid="value">{JSON.stringify(value)}</output></>;

@@ -10,6 +10,13 @@ export type Goal = {
   inputs: string[];
 };
 
+function numberedModels({ method, bindings }: Goal): [string, number][] {
+  const roles = method.requirements?.model_roles;
+  if (!Array.isArray(roles) || !bindings || typeof bindings !== "object") return [];
+  return Object.entries(bindings).filter((pair): pair is [string, number] =>
+    roles.includes(pair[0]) && Number.isInteger(pair[1]));
+}
+
 export function composeIntent(goals: Goal[]) {
   const issues = goals.flatMap(({ method, bindings }, i) =>
     validateValue(method.schema, bindings, method.schema, `Goal ${i + 1}`));
@@ -30,8 +37,16 @@ export function GoalFields({ goals, columns, onChange }: {
   onChange: (next: Goal[]) => void;
 }) {
   return goals.map((goal, i) => {
+    const requirements = goal.method.requirements;
     const update = (patch: Partial<Goal>) => onChange(goals.map((g) => g === goal ? { ...g, ...patch } : g));
-    const consumer = goals.findIndex((g) => g.inputs.includes(goal.key));
+    const consumer = goals.findIndex((g) => g.inputs.includes(goal.key)
+      || numberedModels(g).some(([, n]) => n === i + 1));
+    const remove = () => onChange(goals.filter((g) => g !== goal).map((g) => {
+      const shifted = numberedModels(g).filter(([, n]) => n > i + 1);
+      if (!shifted.length) return g;
+      const bindings = Object.assign({}, g.bindings, Object.fromEntries(shifted.map(([k, n]) => [k, n - 1])));
+      return { ...g, bindings };
+    }));
     return (
       <article className="op-step research-goal" key={goal.key}>
         <header className="op-step__head">
@@ -39,10 +54,23 @@ export function GoalFields({ goals, columns, onChange }: {
           <div className="op-step__what">
             <h3>{goal.method.title}</h3>
             {goal.method.summary && <p>{goal.method.summary}</p>}
+            {Array.isArray(requirements?.model_families) && (
+              <p>Compatible models · {requirements.model_families.join(", ")}</p>
+            )}
+            {Array.isArray(requirements?.model_covariances) && (
+              <p>Required covariance · {requirements.model_covariances.join(", ")}</p>
+            )}
+            {requirements?.input_check === "deferred" && <p>Data checks run at execution.</p>}
+            {requirements?.input_check === "native_size_limit" && <p>Preview checks the input size.</p>}
+            {typeof requirements?.required_module === "string" && <p>Required module · {requirements.required_module}</p>}
+            {typeof requirements?.max_rows === "number" && typeof requirements.max_source_columns === "number" && (
+              <p>Source limit · {requirements.max_rows} rows and {requirements.max_source_columns} columns
+                {requirements.numeric_bindings === true && " · Numeric inputs required"}</p>
+            )}
             {consumer >= 0 && <small>Used by goal {consumer + 1}</small>}
           </div>
           <button type="button" disabled={consumer >= 0} aria-label={`Remove goal ${i + 1}`}
-            onClick={() => onChange(goals.filter((g) => g !== goal))}>Remove</button>
+            onClick={remove}>Remove</button>
         </header>
         <SchemaField label={`Goal ${i + 1}`} schema={goal.method.schema} value={goal.bindings}
           columns={columns} flat onChange={(bindings) => update({ bindings })} />
@@ -88,7 +116,7 @@ export function MethodPicker({ projectRoot, onAdd }: { projectRoot: string; onAd
           throw new Error(item?.reason ?? "The selected method is unavailable. Choose another method.");
         }
         const method = { ...item, schema: item.schema };
-        onAdd({ key: crypto.randomUUID(), method, bindings: initialValue(method.schema) ?? {}, inputs: [] });
+        onAdd({ key: crypto.randomUUID(), method, bindings: initialValue(method.schema), inputs: [] });
       } catch (reason) {
         if (live) setError(reason instanceof Error ? reason.message : String(reason));
       }

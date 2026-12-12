@@ -19,14 +19,7 @@ async function request<T>(root: string, path: string, body?: unknown, query?: Re
 export const catalog = (root: string, target?: Target) => request<Schema<"OperationCatalog">>(root, "/operations", undefined, target ? { target: JSON.stringify(target) } : undefined);
 export const execute = (root: string, body: RequestOf<"/operations/run", "post">) => request<Outcome>(root, "/operations/run", body);
 export const researchIntents = (root: string) => request<Schema<"ResearchCatalog">>(root, "/research/intents");
-export type ResearchMethod = {
-    id: string;
-    title: string;
-    route: "workflow" | "model" | "dedicated" | "proposal" | "container";
-    reason?: string;
-    summary?: string;
-    schema?: JsonSchema;
-};
+export type ResearchMethod = Omit<Schema<"ResearchCapability">, "schema"> & { schema?: JsonSchema };
 export const researchCapabilities = (root: string, params: { query: string; offset: number } | { capability: string }) =>
     request<{ items: ResearchMethod[]; total: number }>(root, "/research/capabilities", undefined,
         "capability" in params ? params : { query: params.query, offset: String(params.offset) });

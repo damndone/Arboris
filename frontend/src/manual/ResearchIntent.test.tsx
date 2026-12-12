@@ -1,10 +1,25 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { OperationsPanel } from "./OperationsPanel";
+import { GoalFields, type Goal } from "./ResearchGoals";
 import * as api from "./manualApi";
 
 const target = { kind: "dataset_node", run_id: "source", node_id: "table", artifact_id: "input.csv" };
 const intent = { design: "example", measure: "x", terms: ["y", "z"] };
+it("preserves numbered model roles when removing an earlier unrelated goal", () => {
+  const goals: Goal[] = ["x", "y", "z", "compare"].map((id) => ({
+    key: id, inputs: [], bindings: {},
+    method: { id, title: id, route: "workflow", schema: { type: "object" } },
+  }));
+  goals[3].method.requirements = { model_roles: ["full", "restricted"] };
+  goals[3].bindings = { full: 2, restricted: 3, level: 95 };
+  const edit = vi.fn();
+  render(<GoalFields goals={goals} columns={[]} onChange={edit} />);
+  expect(screen.getByLabelText("Remove goal 2")).toBeDisabled();
+  expect(screen.getByLabelText("Remove goal 3")).toBeDisabled();
+  fireEvent.click(screen.getByLabelText("Remove goal 1"));
+  expect(edit.mock.calls[0][0][2].bindings).toEqual({ full: 1, restricted: 2, level: 95 });
+});
 const preview = {
   target: { run_id: target.run_id, node_ref: target.node_id, artifact_id: target.artifact_id },
   request_id: "external", preview_id: "reviewed", fingerprint: "signed", status: "awaiting_confirmation",
