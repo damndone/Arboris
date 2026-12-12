@@ -22,6 +22,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from .data_v2 import numeric_crosstab
 from .statistical_test_values import StatisticalTestContractError, _safe_float
 
 ROLE_PARAMETERS = ("group_column", "outcome_column", "events_column", "trials_column", "non_events_column")
@@ -61,13 +62,21 @@ def _counts(frame: pd.DataFrame, options: dict[str, Any]) -> tuple[dict[Any, tup
     outcome = options.get("outcome_column")
     events = options.get("events_column")
     totals = options.get("trials_column") or options.get("non_events_column")
-    used = proportion_columns(options)
-    rows = frame.loc[:, used].dropna()
-    dropped = int(len(frame) - len(rows))
+    event_value = options.get("event_value")
+    table = None
+    if (outcome and isinstance(outcome, str) and isinstance(group, str)
+            and group in frame and outcome in frame and frame.columns.is_unique and frame.columns.nlevels == 1
+            and (event_value is None or type(event_value) in (int, float))):
+        table = numeric_crosstab(frame[group], frame[outcome], max_levels=2)
+    if table is None:
+        rows = frame.loc[:, proportion_columns(options)].dropna()
+        dropped = len(frame) - len(rows)
+    else:
+        dropped = len(frame) - int(table.to_numpy().sum())
     if outcome:
-        values = rows[outcome].unique().tolist()
+        observations = rows[outcome] if table is None else pd.Series(table.columns, copy=False)
+        values = observations.unique().tolist()
         shown = sorted(map(str, values))[:6]
-        event_value = options.get("event_value")
         if event_value is None:
             if not set(values) <= {0, 1}:
                 raise StatisticalTestContractError(
@@ -80,7 +89,11 @@ def _counts(frame: pd.DataFrame, options: dict[str, Any]) -> tuple[dict[Any, tup
                 f"proportions outcome_column {outcome} must be binary with event_value {event_value!r} among its "
                 f"values; it has {shown}"
             )
-        hits = (rows[outcome] == event_value) | (rows[outcome].astype(str) == str(event_value))
+        hits = (observations == event_value) | (observations.astype(str) == str(event_value))
+        if table is not None:
+            successes = table.iloc[:, hits.to_numpy()].sum(axis=1)
+            trials = table.sum(axis=1)
+            return {key: (float(x), float(n)) for key, x, n in zip(table.index, successes, trials, strict=True)}, dropped
         grouped = pd.DataFrame({"group": rows[group], "x": hits.astype(float)}).groupby("group", sort=True)["x"]
         return {key: (float(value.sum()), float(len(value))) for key, value in grouped}, dropped
     for name in (events, totals):

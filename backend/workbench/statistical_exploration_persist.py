@@ -8,10 +8,10 @@ from pathlib import Path
 from typing import Any, Mapping
 import pandas as pd
 from .artifacts import read_json, register_artifact, sha256_file, write_json, write_text_durable
+from .data_v2 import threshold_flags
 from .graph_model import Edge, Graph, Node, NodeKind, Stage, Trust
 from .statistical_exploration_compute import (
     _apply_filters,
-    _derived_boolean_series,
     _scatter_columns,
 )
 from .statistical_exploration_spec import (
@@ -428,17 +428,15 @@ def _persist_derived_boolean(
     )
     from .graph_model import BranchRef
 
-    filtered = _apply_filters(source_frame, spec.filters)
-    _filtered_derived, definition = _derived_boolean_series(filtered, spec)
+    definition = result["derived"]
     source_column = definition["source_column"]
     output_name = definition["output_name"]
-    output = pd.Series(pd.NA, index=source_frame.index, dtype="boolean")
-    source = source_frame[source_column]
-    if definition["comparison"] == "lte":
-        output.loc[source.notna()] = source.loc[source.notna()] <= definition["threshold"]
-    else:
-        output.loc[source.notna()] = source.loc[source.notna()] >= definition["threshold"]
-    output_frame = source_frame.copy()
+    output, _ = threshold_flags(
+        source_frame[source_column],
+        definition["threshold"],
+        at_least=definition["comparison"] == "gte",
+    )
+    output_frame = source_frame.copy(deep=False)
     output_frame[output_name] = output
 
     relative_dir = Path("derived") / "statistical_exploration" / fingerprint

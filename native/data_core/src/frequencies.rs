@@ -74,3 +74,62 @@ pub unsafe extern "C" fn arboris_data_weighted_frequencies(
     }
     0
 }
+
+/// # Safety
+/// Both inputs address rows aligned 64-bit entries. The disjoint aligned output
+/// is a square i64 matrix of side length side. First row and column store
+/// one-based source positions for the corresponding labels.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_crosstab(
+    left: *const u64,
+    right: *const u64,
+    rows: usize,
+    left_float: u8,
+    right_float: u8,
+    output: *mut i64,
+    side: usize,
+) -> i32 {
+    if left.is_null()
+        || !left.is_aligned()
+        || right.is_null()
+        || !right.is_aligned()
+        || rows > isize::MAX as usize / 8
+        || left_float > 1
+        || right_float > 1
+        || output.is_null()
+        || !output.is_aligned()
+        || side == 0
+        || side > isize::MAX as usize / 8 / side
+    {
+        return -1;
+    }
+    let left = slice::from_raw_parts(left, rows);
+    let right = slice::from_raw_parts(right, rows);
+    let table = slice::from_raw_parts_mut(output, side * side);
+    table.fill(0);
+    let mut row_labels = HashMap::new();
+    let mut column_labels = HashMap::new();
+    for (source, (&x, &y)) in left.iter().zip(right).enumerate() {
+        let (Some(a), Some(b)) = (
+            numeric_key(x, left_float == 1),
+            numeric_key(y, right_float == 1),
+        ) else {
+            continue;
+        };
+        let next_row = row_labels.len() + 1;
+        let next_col = column_labels.len() + 1;
+        let row = *row_labels.entry(a).or_insert(next_row);
+        let col = *column_labels.entry(b).or_insert(next_col);
+        if row >= side || col >= side {
+            return 1;
+        }
+        if row == next_row {
+            table[row * side] = source as i64 + 1;
+        }
+        if col == next_col {
+            table[col] = source as i64 + 1;
+        }
+        table[row * side + col] += 1;
+    }
+    0
+}

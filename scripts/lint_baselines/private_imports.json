@@ -739,7 +739,6 @@
     "workbench.data_operations._write_frame_artifact": 1,
     "workbench.data_operations.casts._resolve_data_column_cast_source": 1,
     "workbench.statistical_exploration_compute._apply_filters": 1,
-    "workbench.statistical_exploration_compute._derived_boolean_series": 1,
     "workbench.statistical_exploration_compute._scatter_columns": 1
   },
   "backend/workbench/statistical_test_evidence.py": {

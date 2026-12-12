@@ -455,16 +455,58 @@ pub unsafe extern "C" fn arboris_data_group_positions(
         codes.push(rank);
         offsets[rank as usize + 1] += 1;
     }
+    scatter_codes(&codes, slice::from_raw_parts_mut(positions, rows), offsets);
+    0
+}
+
+fn scatter_codes<T: Copy + Into<usize>>(
+    codes: &[T],
+    positions: &mut [usize],
+    offsets: &mut [usize],
+) {
     for i in 1..offsets.len() {
         offsets[i] += offsets[i - 1];
     }
-    let positions = slice::from_raw_parts_mut(positions, rows);
-    let mut next = offsets[..=groups].to_vec();
-    for (position, rank) in codes.into_iter().enumerate() {
-        let slot = &mut next[rank as usize];
+    let mut next = offsets[..offsets.len() - 1].to_vec();
+    for (position, &rank) in codes.iter().enumerate() {
+        let slot = &mut next[rank.into()];
         positions[*slot] = position;
         *slot += 1;
     }
+}
+
+/// # Safety
+/// Codes and positions address rows aligned usize entries. Offsets holds groups + 1.
+/// Outputs must be disjoint from one another and from the input.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_group_codes(
+    codes: *const usize,
+    rows: usize,
+    groups: usize,
+    positions: *mut usize,
+    offsets: *mut usize,
+) -> i32 {
+    if codes.is_null()
+        || !codes.is_aligned()
+        || positions.is_null()
+        || !positions.is_aligned()
+        || offsets.is_null()
+        || !offsets.is_aligned()
+        || groups > rows
+        || rows >= isize::MAX as usize / std::mem::size_of::<usize>()
+    {
+        return -1;
+    }
+    let codes = slice::from_raw_parts(codes, rows);
+    let offsets = slice::from_raw_parts_mut(offsets, groups + 1);
+    offsets.fill(0);
+    for &code in codes {
+        if code >= groups {
+            return -1;
+        }
+        offsets[code + 1] += 1;
+    }
+    scatter_codes(codes, slice::from_raw_parts_mut(positions, rows), offsets);
     0
 }
 

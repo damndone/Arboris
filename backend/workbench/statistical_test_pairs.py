@@ -9,7 +9,7 @@ from scipy import stats
 from statsmodels.stats.multitest import multipletests
 
 from . import native_kendall, native_math
-from .data_v2 import bounded_distinct_count, missing_count
+from .data_v2 import bounded_distinct_count, missing_count, numeric_crosstab
 from .statistical_test_values import CATEGORY_MAX_UNIQUE, _safe_float
 from .statistical_test_kernels import _welch_t_statistics
 
@@ -370,6 +370,10 @@ def _kruskal_wallis(
 
 
 def _prepare_contingency_table(frame: pd.DataFrame, left: str, right: str) -> pd.DataFrame | None:
+    if frame.columns.is_unique and frame.columns.nlevels == 1 and left in frame and right in frame:
+        table = numeric_crosstab(frame[left], frame[right], max_levels=CATEGORY_MAX_UNIQUE)
+        if table is not None:
+            return table if table.to_numpy().sum() >= 2 else None
     pair = _pairwise(frame, [left, right])
     if len(pair) < 2:
         return None

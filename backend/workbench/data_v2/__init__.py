@@ -429,3 +429,48 @@ def complete_case_count(columns: Sequence[pd.Series]) -> int:
     for column in nullable:
         valid &= column.notna().to_numpy(dtype=bool)
     return int(np.count_nonzero(valid))
+
+
+def numeric_crosstab(left: pd.Series, right: pd.Series, *, max_levels: int) -> pd.DataFrame | None:
+    """Count complete numeric pairs in sorted label order. Other layouts retain pandas validation."""
+    if left.name == right.name or not left.index.equals(right.index):
+        return None
+    x = _borrowed_column(left, "fiu")
+    y = _borrowed_column(right, "fiu")
+    if x is None or y is None or not left.index.is_unique or (lib := bitmaps.library()) is None:
+        return None
+    side = min(len(x), max_levels) + 1
+    table = np.empty((side, side), dtype=np.int64)
+    status = lib.arboris_data_crosstab(x.ctypes.data, y.ctypes.data, len(x), x.dtype.kind == "f",
+                                        y.dtype.kind == "f", table.ctypes.data, side)
+    if status == 1:
+        return None
+    if status != 0:
+        raise RuntimeError("invalid contingency table buffers")
+
+    def ordered_axis(values, positions, name):
+        slots = np.flatnonzero(positions)
+        labels = values[positions[slots] - 1]
+        order = np.argsort(labels)
+        return pd.Index(labels[order], name=name), slots[order]
+
+    index, rows = ordered_axis(x, table[:, 0], left.name)
+    columns, cols = ordered_axis(y, table[0], right.name)
+    return pd.DataFrame(table[np.ix_(rows, cols)], index=index, columns=columns, copy=False)
+
+
+def stable_groups(keys: np.ndarray):
+    """Yield first-seen keys and stable row positions. Missing labels retain equality selection."""
+    lib = bitmaps.library()
+    if lib is not None:
+        codes, levels = pd.factorize(keys, sort=False, use_na_sentinel=False)
+        if not pd.isna(levels).any():
+            codes = np.ascontiguousarray(codes, dtype=np.intp)
+            positions = np.empty_like(codes)
+            offsets = np.empty(len(levels) + 1, dtype=np.intp)
+            status = lib.arboris_data_group_codes(codes.ctypes.data, len(codes), len(levels),
+                                                   positions.ctypes.data, offsets.ctypes.data)
+            if status != 0:
+                raise RuntimeError("invalid group code buffers")
+            return ((key, positions[offsets[i]:offsets[i + 1]]) for i, key in enumerate(levels))
+    return ((key, np.flatnonzero(keys == key)) for key in pd.unique(keys))
