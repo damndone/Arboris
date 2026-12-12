@@ -87,6 +87,35 @@
    ]
   }
  ],
- "progress": {},
+ "progress": {
+  "X1": {
+   "status": "done",
+   "commits": [
+    "d36071a1"
+   ]
+  },
+  "X2": {
+   "status": "done",
+   "commits": [
+    "94d3bd33"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_actions.py",
+     "reason": "Check the returned template against the registered compiler and denial rules."
+    },
+    {
+     "path": "tests/test_research_preparation.py",
+     "reason": "Cover single and multiple goals, unrelated questions, batched reads and lost permissions."
+    }
+   ]
+  },
+  "X3": {
+   "status": "done",
+   "commits": [
+    "fefdb856"
+   ]
+  }
+ },
  "baseline": "03158d6b59cef2f9d94cb935c64c6ea0801c6863"
 }
