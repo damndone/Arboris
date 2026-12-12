@@ -88,16 +88,28 @@
  ],
  "progress": {
   "U1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "c69f4284"
+   ]
   },
   "U2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "f89de5ca"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_did_spec.py",
+     "reason": "Verify one period conversion and the original event times for string years and never-treated units."
+    }
+   ]
   },
   "U3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "fe5aef48"
+   ]
   }
  },
  "baseline": "6590f87e5166ee5be4718f53c7b9960a9dd65cf3"
