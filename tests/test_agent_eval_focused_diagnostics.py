@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from agent_eval.focused_diagnostics import launch, select_tasks
+from agent_eval.focused_diagnostics import launch, previously_explored, select_tasks
 from agent_eval.recorder import _Tape
 from agent_eval.retest_panels import QR55
 
@@ -35,10 +35,20 @@ def test_only_registered_entrypoints_receive_the_limited_selection(tmp_path, mon
             assert "--nvidia-shared-serial-ledger" in command
             assert float(env["WORKBENCH_EVAL_MIN_START_INTERVAL_S"]) >= 18
             assert env["WORKBENCH_EVAL_ACCEPT_UNKNOWN_USAGE"] == "0"
+            assert env["WORKBENCH_DOMAIN_MEMORY_ROOT"] == str(tmp_path / "domain-memory")
         else:
             assert command[1].endswith("replay_round.py") and command[command.index("--workers") + 1] == "1"
     with pytest.raises(ValueError, match="nonempty"):
         launch(dict(selected, selected=[]), tmp_path, live=True, reason="No dispatch.", estimate_gb=1)
+
+
+def test_small_probes_exclude_untouched_tasks_before_ranking():
+    selection = {"selected": ["quick", "unseen", "slow"],
+                 "timings": {name: {"adjusted_s": time} for name, time in (("unseen", 60), ("slow", 20), ("quick", 5))}}
+    limited = previously_explored(selection, {"quick", "slow", "other"}, 1)
+    assert limited["selected"] == ["slow"] and limited["candidates"] == selection["selected"]
+    with pytest.raises(ValueError, match="No prior"):
+        previously_explored(selection, set(), 1)
 
 
 def test_replay_profiles_count_utf8_bytes_without_storing_tool_or_message_text(tmp_path):

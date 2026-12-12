@@ -11,7 +11,7 @@ import sys
 
 from .dispatch_timing import summarize_dispatch
 from .prefix_stability import _tapes
-from .retest_panels import QR55
+from .retest_panels import QR55, tuned_tasks
 from .round_registry import MIN_REASON
 from .tape_rows import rows
 
@@ -32,6 +32,17 @@ def select_tasks(results, slowest=5):
     raw = sorted(results, key=lambda name: (-results[name]["wall_s"], name))[:slowest]
     return {"wrong": wrong, "slow_adjusted": adjusted, "slow_wall": raw,
             "selected": sorted(set(wrong) | set(adjusted)), "exploratory": True}
+
+
+def previously_explored(selection, explored, limit):
+    """Bound live probes without exposing previously unexplored questions."""
+    if limit is not None and limit < 1:
+        raise ValueError("Choose at least one task.")
+    eligible = set(selection["selected"]).intersection(explored)
+    ranked = sorted(eligible, key=lambda name: (-selection["timings"][name]["adjusted_s"], name))
+    if not ranked:
+        raise ValueError("No prior exploratory task matches the diagnostic selection.")
+    return dict(selection, candidates=selection["selected"], selected=ranked[:limit], explored_only=True)
 
 
 def from_panel(panel, slowest=5):
@@ -64,6 +75,7 @@ def from_panel(panel, slowest=5):
 
 def launch(selection, out, *, live, reason, estimate_gb):
     from .budget import NVIDIA_MODEL
+    from agent_eval_v192_state import worker_state_dirs
 
     names = selection["selected"]
     if not names or len(set(names)) != len(names) or not set(names) <= set(QR55):
@@ -76,7 +88,7 @@ def launch(selection, out, *, live, reason, estimate_gb):
     if not live:
         return [sys.executable, "scripts/agent_eval/replay_round.py", selection["source"], str(out),
                 "--workers", "1", *common], env
-    env.update(WORKBENCH_EVAL_SHARED_PACE=str(out / "pace"), WORKBENCH_EVAL_ACCEPT_UNKNOWN_USAGE="0",
+    env.update(worker_state_dirs(out), WORKBENCH_EVAL_SHARED_PACE=str(out / "pace"), WORKBENCH_EVAL_ACCEPT_UNKNOWN_USAGE="0",
                WORKBENCH_EVAL_MIN_START_INTERVAL_S=str(max(INTERVAL_S, float(env.get("WORKBENCH_EVAL_MIN_START_INTERVAL_S", 0)))))
     return [sys.executable, "scripts/agent_eval_run.py", "--out", str(out), "--label", out.name,
             "--suite", "external", "--mode", "ask", "--transport", "headless", "--repeat", "1",
@@ -92,11 +104,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("panel", type=Path, help="Completed qr55 directory containing qrdata40/ask and serial ledgers")
     parser.add_argument("--slowest", type=int, default=5)
+    parser.add_argument("--explored-registry", type=Path, action="append", default=[],
+                        help="Restrict to prior exploratory tasks in these registries")
+    parser.add_argument("--limit", type=int, help="Take the most expensive eligible tasks from --explored-registry")
     parser.add_argument("--run", choices=("replay", "nvidia"))
     parser.add_argument("--label")
     parser.add_argument("--reason", default="")
     add_round_estimate(parser)
     args = parser.parse_args()
+    if args.limit is not None and not args.explored_registry:
+        parser.error("Use --explored-registry to limit diagnostic probes.")
     if args.run:
         if not args.label or args.label in {".", ".."} or Path(args.label).name != args.label:
             parser.error("Use a new round name under local/agent-eval.")
@@ -104,6 +121,10 @@ def main():
             parser.error("Describe the change and the diagnostic it can affect.")
         require_round(parser, ROOT, args.estimate_gb)
     selection = from_panel(args.panel.resolve(), args.slowest)
+    if args.explored_registry:
+        explored = {name for registry in args.explored_registry for name in tuned_tasks(registry)}
+        selection = previously_explored(selection, explored, args.limit)
+        selection["registries"] = [str(path.resolve()) for path in args.explored_registry]
     print(json.dumps(selection, indent=2), flush=True)
     if not args.run:
         return 0
