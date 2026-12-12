@@ -311,6 +311,33 @@ def _fit(registry, source, record, states, request, design):
     return evidence
 
 
+def single_capability_result(root, record, step):
+    """Return a registered result only for the specified one-step research workflow."""
+    from .completion import _Products
+    from .plan_preflight import registered_workflow_source
+
+    source = {**record.target, "sha256": record.preconditions["source_artifact_fingerprint"]}
+    workflow = record.outputs["workflow_state"]
+    key = step["step_id"]
+    state = workflow["steps"][key]
+    if (record.changes["steps"] != [step] or list(workflow["steps"]) != [key]
+            or state["status"] != "completed" or state["result_fingerprint"] != state["fingerprint"]
+            or workflow["workflow_id"] != record.outputs["workflow_id"]
+            or registered_workflow_source(root, record.target).view() != source):
+        raise ValueError("unverified workflow step")
+    artifact_id, = state["artifact_ids"]
+    ref = {"run_id": source["run_id"], "artifact_id": artifact_id}
+    artifact = _Registered(_Products(root)).small_json(ref, "workflow_capability_result")
+    operation = step["operation_id"]
+    expected = dict(source, workflow_id=workflow["workflow_id"], workflow_step_id=key,
+                    workflow_step_fingerprint=state["fingerprint"], operation_id=operation)
+    if (not artifact or artifact.payload["source"] != expected
+            or artifact.payload["request"] != dict(step["spec"], operation_id=operation)
+            or artifact.payload["result"]["operation_id"] != operation):
+        raise ValueError("unverified capability result")
+    return artifact.payload["result"], f"{source['run_id']}:{artifact_id}"
+
+
 def two_period_results(root, record, design):
     """Publish statistics from the confirmed step receipts and their registered artifacts."""
     from .completion import _Products

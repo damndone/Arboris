@@ -111,6 +111,11 @@ def test_research_mean_comparison_and_binary_specs(tmp_path, monkeypatch, client
         done = _confirm(client, case.project_root, draft).json()
         assert done["status"] == "completed", done["error"]
         assert all(step["artifact_refs"] for step in done["steps"])
+        if intent["design"] == "compare_means":
+            rows = done["research"]["results"]
+            assert all(row["refs"] for row in rows)
+            assert rows[2]["value"] == -1.5 and rows[3]["value"] > 0
+            assert "this comparison only" in str(draft["research"]["assumptions"])
 
 
 def test_first_stage_uses_the_selected_project_model(tmp_path, client):

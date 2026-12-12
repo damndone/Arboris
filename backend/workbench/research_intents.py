@@ -53,16 +53,23 @@ def _difference(intent, target, frame):
 
 
 def _means(intent, target, frame):
-    import pandas as pd
+    from .statistical_tests import check_welch_columns
 
     outcome, group = intent["outcome"], intent["group"]
-    if not pd.api.types.is_numeric_dtype(frame[outcome]) or pd.api.types.is_bool_dtype(frame[outcome]):
-        raise OperationValidationError("Select a numeric outcome for the mean comparison.")
-    if bounded_distinct_count(frame[group][frame[outcome].notna()], limit=3) != 2:
-        raise OperationValidationError("Select a group with two observed levels.")
-    return [{"step_id": "comparison", "operation_id": "test.t_tests", "spec": {
-        "input_mode": "frame", "column_bindings": {"columns": [outcome, group]}, "options": {}}}], [
-        "Independent groups. A difference in means alone does not establish causality."]
+    try:
+        check_welch_columns(frame, outcome, group)
+    except ValueError as exc:
+        raise OperationValidationError(str(exc)) from exc
+    return [_comparison_step(outcome, group)], [
+        "Independent groups. A difference in means alone does not establish causality.",
+        "One two-sided Welch test using rows with observed outcome and group. "
+        "Benjamini-Hochberg correction covers this comparison only."]
+
+
+def _comparison_step(outcome, group):
+    return {"step_id": "comparison", "operation_id": "test.t_tests", "spec": {
+        "input_mode": "frame", "column_bindings": {"columns": [outcome, group]},
+        "options": {"group_column": group}}}
 
 
 def _first_stage(intent, target, frame):
@@ -89,13 +96,45 @@ def _did_results(root, record, intent):
     return two_period_results(root, record, _design(intent))
 
 
+def _mean_results(root, record, intent):
+    from .agent.completion_fit_receipt import single_capability_result
+
+    outcome, group = intent["outcome"], intent["group"]
+    result, ref = single_capability_result(root, record, _comparison_step(outcome, group))
+    row, = result["result"]["results"]
+    first, second = row["groups"]
+    counts = row["group_sizes"]
+    if (set(record.preconditions["design_column_types"]) != {outcome, group}
+            or result["source_columns"] != [outcome, group] or result["correction_scope"] != "named:t_tests"
+            or row["test_type"] != "welch_t_test" or row["outcome"] != outcome or row["group"] != group
+            or not all(isinstance(v, str) for v in (first, second)) or first == second
+            or len(counts) != 2 or any(type(n) is not int or n < 2 for n in counts) or sum(counts) != row["nobs"]):
+        raise ValueError("unverified group comparison")
+    effect = row["effect"]
+    values = [(f"Mean for {first} (n={counts[0]})", effect[f"mean_{first}"]),
+              (f"Mean for {second} (n={counts[1]})", effect[f"mean_{second}"]),
+              ("Mean difference (second minus first)", effect["difference"])]
+    if row["statistic"] is not None and row["p_value"] is not None:
+        values.extend([("Welch t (first minus second)", row["statistic"]), ("Two-sided p", row["p_value"])])
+    elif row["statistic"] is not None or row["p_value"] is not None or not row["warnings"]:
+        raise ValueError("missing test result")
+    if any(type(v) not in (int, float) or not math.isfinite(v) for _, v in values):
+        raise ValueError("non-finite result")
+    if row["statistic"] is None:
+        values.append(("Welch t and p", "Unavailable"))
+    if row["warnings"]:
+        values.append(("Welch warning", ", ".join(row["warnings"])))
+    return [{"label": label, "value": value, "refs": [ref]} for label, value in values], min(counts), False
+
+
 _DESIGNS = {
     "difference_in_differences": Design("Difference in differences", {
         "outcome": _column("Outcome"), "group": _column("Group"), "time": _column("Time"),
         "treated_group": _level("Treated group"), "post_period": _level("Post period"),
         "control_group": _level("Control group"), "pre_period": _level("Pre period")},
         _difference, ("control_group", "pre_period"), _did_results),
-    "compare_means": Design("Compare group means", {"outcome": _column("Outcome"), "group": _column("Group")}, _means),
+    "compare_means": Design("Compare group means", {"outcome": _column("Outcome"), "group": _column("Group")},
+                            _means, results=_mean_results),
     "iv_first_stage": Design("Inspect IV first stage", {
         "model_ref": {"type": "string", "pattern": "^model:[^/\\\\]+$", "title": "IV model", "x-model": True}}, _first_stage),
     "compare_binary_specs": Design("Compare binary response models", {
