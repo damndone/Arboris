@@ -48,8 +48,8 @@ from .statistical_test_pairs import (
     _summary_row,
 )
 from .statistical_test_proportions import check_groups, check_roles, proportion_columns, two_proportions
-from .statistical_test_causal_direction import (CAUSAL_DIRECTION_PARAMETERS, causal_directions, check_frame,
-                                                left_out_candidates)
+from .statistical_test_causal_direction import (CAUSAL_DIRECTION_PARAMETERS, CAUSAL_DIRECTION_SUMMARY,
+                                                causal_directions, check_frame, left_out_candidates)
 from .statistical_test_evidence import (
     _statistics_evidence_payload,
     _build_advanced_evidence_results,
@@ -143,7 +143,7 @@ TEST_FAMILIES: dict[str, TestFamilyContract] = {
     ),
     "causal_direction": TestFamilyContract(
         "causal_direction.json",
-        "DirectLiNGAM: direct edge and causal relation of each pair.",
+        CAUSAL_DIRECTION_SUMMARY,
         CAUSAL_DIRECTION_PARAMETERS,
         automatic=False,
         preflight=check_frame,

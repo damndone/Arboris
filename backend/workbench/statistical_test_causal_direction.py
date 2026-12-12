@@ -51,6 +51,7 @@ import pandas as pd
 from scipy import stats
 
 from .contracts.common.field_semantics import CONFIDENCE, level_schema
+from .data_v2 import bounded_distinct_count
 from .statistical_test_requests import TestParameter
 from .statistical_test_values import StatisticalTestContractError, finite_or_none
 
@@ -60,6 +61,11 @@ MAX_COLUMNS = 20
 DEFAULT_REPLICATIONS = 100
 DEFAULT_SEED = 20130101
 MAX_RESAMPLE_ROWS = 5_000
+
+CAUSAL_DIRECTION_SUMMARY = (
+    f"DirectLiNGAM direct edges and paths. Requires 2 to {MAX_COLUMNS} continuous numeric columns "
+    f"with at least three distinct values each and {MIN_ROWS} complete rows."
+)
 
 CAUSAL_DIRECTION_PARAMETERS = {
     "focus": TestParameter(
@@ -212,24 +218,21 @@ def _edge_sentence(shares: dict[str, float], supported: str, level: float, condi
 
 
 def check_columns(frame: pd.DataFrame, columns: list[str]) -> None:
-    """Refuse first for what no column choice repairs (a variable that is not continuous), then for the count.
-
-    Panel 80dc0464, qrdata 116 and 171: sixty binary diagnosis columns were refused for their count twice before
-    the binary refusal that settles the question arrived.
-    """
+    """Report incompatible variables before the graph width, counting each column only once."""
     not_numeric = [column for column in columns if not pd.api.types.is_numeric_dtype(frame[column])
                    or pd.api.types.is_bool_dtype(frame[column])]
     if not_numeric:
         raise StatisticalTestContractError(
             "causal_direction orients continuous variables; not numeric: " + ", ".join(not_numeric))
-    constant = [column for column in columns if frame[column].nunique(dropna=True) <= 1]
+    counts = {column: bounded_distinct_count(frame[column]) for column in columns}
+    constant = [column for column in columns if counts[column] <= 1]
     if constant:
         raise StatisticalTestContractError(
             "causal_direction needs variables that vary; constant (one value in every row): "
             + ", ".join(constant[:8]) + (f" and {len(constant) - 8} more" if len(constant) > 8 else "")
             + ". These data hold no variation in it, so they cannot show it causing or being caused by any variable; "
             "say so, and do not take a direction from the mechanism as if the data had shown one")
-    binary = [column for column in columns if frame[column].nunique(dropna=True) <= 2]
+    binary = [column for column in columns if counts[column] <= 2]
     if binary:
         raise StatisticalTestContractError(
             "causal_direction needs continuous variables (LiNGAM's linear model with continuous disturbances); "
@@ -252,7 +255,7 @@ def left_out_candidates(source: pd.DataFrame, columns: list[str]) -> dict[str, A
     """
     left_out = [str(column) for column in source.columns if column not in columns
                 and pd.api.types.is_numeric_dtype(source[column]) and not pd.api.types.is_bool_dtype(source[column])
-                and source[column].nunique(dropna=True) > 2]
+                and bounded_distinct_count(source[column]) > 2]
     shown = left_out[:MAX_COLUMNS]
     return {"left_out_columns": shown, "left_out_count": len(left_out),
             "graph_room": MAX_COLUMNS - len(columns)}
