@@ -17,7 +17,7 @@ from workbench.llm import client
 from workbench.llm.config import LLMConfig
 
 
-def setup(project, monkeypatch, session="chain", *, respond=None, first_plan=False):
+def setup(project, monkeypatch, session="chain", *, respond=None, first_plan=False, max_steps=3):
     repo = JsonlSessionRepository(project / "workbench")
     repo.create_session(session, chain_id=session, role="chain")
     ops = OperationRegistry()
@@ -56,7 +56,7 @@ def setup(project, monkeypatch, session="chain", *, respond=None, first_plan=Fal
                     or last.get("role") == "tool" and last.get("name") != "inspect_request_details"):
                 repo.append(session, "message", {"role": "assistant", "content": "Read."})
         with egress_project(project):
-            asyncio.run(core.prompt(text, budget={"max_steps": 3, "timeout_s": 300}))
+            asyncio.run(core.prompt(text, budget={"max_steps": max_steps, "timeout_s": 300}))
         return bodies[-1]
     return repo, registry, ask
 

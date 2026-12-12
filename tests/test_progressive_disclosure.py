@@ -36,7 +36,7 @@ def exchange(root, monkeypatch, *batches, initial=False):
         ]}, "tool_calls"
 
     monkeypatch.setenv(SWITCH, "1")
-    repo, registry, ask = setup(root, monkeypatch, respond=respond, first_plan=initial)
+    repo, registry, ask = setup(root, monkeypatch, respond=respond, first_plan=initial, max_steps=max(3, len(batches) + 1))
     ask("查看数据和方法限制。")
     return sent, registry, ask, repo
 
@@ -61,7 +61,14 @@ def test_continuation_needs_a_local_successful_receipt_and_keeps_reader_contract
         state = ContextBuilder(repo).build(session, chronological_state=True)
         request = ModelRequest(messages=state.messages, tools=registry.descriptors())
         scoped, limited = discovery_request(request, 0, completed_result=state.continuing_completed_result)
-        assert not limited and scoped.tools == request.tools and scoped.messages[1:] == request.messages[1:]
+        assert scoped.messages[1:] == request.messages[1:]
+        if state.continuing_completed_result:
+            names = {t["tool_id"] for t in scoped.tools}
+            assert limited and {"inspect_operation_artifact", "inspect_completed_operations"} <= names
+            assert names < {t["tool_id"] for t in request.tools} and "export_dataset" not in names
+            assert "inspect_completed_operations" in str(scoped.tools) and "Notebook" in str(scoped.tools)
+        else:
+            assert not limited and scoped.tools == request.tools
         return scoped.messages[0]["content"]
 
     full = chain_agent_protocol(OperationRegistry())
@@ -88,22 +95,24 @@ def test_progressive_start_keeps_all_designs_and_a_stable_prefix_then_restores_e
         "Defer workflow details through inspect_request_details and keep the research discovery request bounded")
     tools = offered(first)
     assert len(tools) <= 12, "Defer extra tool declarations through inspect_request_details"
-    assert {SCHEMA, CONTRACT, DETAIL, "run_operation"} <= set(tools) < set(offered(expanded))
+    assert {SCHEMA, CONTRACT, DETAIL, "run_operation"} <= set(tools) == set(offered(expanded))
     narrow = tools["run_operation"]["parameters"]
     assert set(narrow["properties"]) == {"source", "intent"}
     assert narrow["properties"]["intent"] == agent_intent_schema()
     assert not Draft202012Validator(narrow).is_valid({"request_ref": "f"*64})
     assert {"run_operation", CONTRACT, DETAIL} <= set(replies(second)[0]["output"]["next_actions"])
-    assert set(offered(expanded)) == {t["tool_id"] for t in registry.descriptors()}
+    assert set(offered(expanded)) < {t["tool_id"] for t in registry.descriptors()}
+    assert first["messages"][0] == expanded["messages"][0]
+    assert first["tools"][:-1] == expanded["tools"][:-1]
     focused = expanded["messages"][0]["content"]
     assert step_vocabulary_lines() not in focused
     assert all(name in focused for name in workflow_step_operations())
-    assert "model_options by model_family" in focused
+    assert "model_options by model_family" in offered(expanded)["run_operation"]["description"]
     output = replies(expanded)[-1]["output"]
     assert set(output["contract"]["step_vocabulary"]["step_operations"]) == set(STEPS)
     assert output["inspected_address"] == replies(second)[0]["output"]["inspected_address"]
     followup = ask("继续查看结果。")
-    assert offered(followup) == offered(expanded)
+    assert set(offered(followup)) == {t["tool_id"] for t in registry.descriptors()}
     assert followup["messages"][0]["content"] == complete
 
 
@@ -112,15 +121,20 @@ def test_joint_step_receipt_removes_only_the_repeated_index_and_keeps_full_propo
     sent, _, _, _ = exchange(root, monkeypatch, [(CONTRACT, dict(request(args), include_data_schema=True))],
                              [(DETAIL, {"protocol": True})])
     _, focused, restored = sent
-    assert len(json.dumps(focused, ensure_ascii=False, separators=(",", ":")).encode()) <= 103208, (
+    assert len(json.dumps(focused, ensure_ascii=False, separators=(",", ":")).encode()) <= 78000, (
         "Use the inspected contract instead of resending the full method catalog")
-    assert focused["tools"] == restored["tools"]
+    assert set(offered(focused)) < set(offered(restored))
+    schema = offered(focused)["run_operation"]["parameters"]
+    assert {b["properties"]["operation_id"]["const"] for b in schema["oneOf"]
+            if "operation_id" in b["properties"]} == {"operation.multi_step"}
+    assert {"intent", "source", "plan_step_id", "request_ref"} <= schema["properties"].keys()
     assert restored["messages"][0]["content"] == chain_agent_protocol(OperationRegistry())
     output = replies(focused)[0]["output"]
     steps = output["contract"]["step_vocabulary"]
     assert set(steps["step_operations"]) == set(STEPS)
-    assert steps["ordering"] in focused["messages"][0]["content"]
-    assert steps["source"]["semantics"] in focused["messages"][0]["content"]
+    description = offered(focused)["run_operation"]["description"]
+    assert steps["ordering"] in description
+    assert steps["source"]["semantics"] in description
     assert output["data_schema"]["available"] and output["inspected_address"]
 
 
@@ -129,7 +143,7 @@ def test_explicit_catalog_request_is_honored_once_then_a_new_contract_can_focus(
     _, expanded, focused = exchange(root, monkeypatch, [(DETAIL, {"protocol": True})],
                                    [(CONTRACT, dict(request(args), include_data_schema=True))])[0]
     assert expanded["messages"][0]["content"] == chain_agent_protocol(OperationRegistry())
-    assert expanded["tools"] == focused["tools"]
+    assert set(offered(focused)) < set(offered(expanded))
     assert step_vocabulary_lines() not in focused["messages"][0]["content"]
     assert set(replies(focused)[-1]["output"]["contract"]["step_vocabulary"]["step_operations"]) == set(STEPS)
 
@@ -200,6 +214,39 @@ def test_discovery_cannot_authorize_an_unoffered_call_in_the_same_batch(tmp_path
     read, rejected = replies(sent[1])
     assert read["ok"] and rejected["error"] == "tool_not_offered"
     assert "save_report_version" in offered(sent[1])
+
+
+def test_long_read_chain_keeps_the_starter_and_scopes_parallel_contracts(tmp_path, monkeypatch):
+    root, args, _ = selected(tmp_path)
+    read = (SCHEMA, args)
+    child = (CONTRACT, dict(args, operation_id=STEPS[0]))
+    scoped = [(DETAIL, {"tools": ["inspect_diagnostics"]})]
+    node = ("inspect_node_context", args)
+    sent, _, _, _ = exchange(root, monkeypatch, [("list_project_datasets", {})], [node], [read, child], [node], scoped)
+    first, second, third, focus, again, extra = sent
+    assert first["tools"] == second["tools"] == third["tools"]
+    assert first["messages"][0] == second["messages"][0] == third["messages"][0] == focus["messages"][0]
+    assert first["tools"][:-1] == focus["tools"][:-1]
+    assert "changes" in offered(focus)["run_operation"]["parameters"]["properties"]
+    assert focus["tools"] == again["tools"] == extra["tools"][:-1]
+    assert set(offered(extra)) - set(offered(first)) == {"inspect_diagnostics"}
+
+
+def test_workflow_form_does_not_authorize_other_mutations(tmp_path, monkeypatch):
+    root, args, _ = selected(tmp_path)
+    sent, _, _, _ = exchange(root, monkeypatch, [(CONTRACT, request(args))],
+                             [("run_operation", {"operation_id": "graph.fork"})])
+    assert replies(sent[-1])[-1]["error"] == "tool_not_offered"
+    assert sent[1]["tools"] == sent[2]["tools"]
+
+
+def test_requesting_only_proposals_restores_no_unrelated_tools(tmp_path, monkeypatch):
+    root, _, _ = selected(tmp_path)
+    first, expanded = exchange(root, monkeypatch, [(DETAIL, {"tools": ["run_operation"]})])[0]
+    assert first["messages"][0] == expanded["messages"][0]
+    assert first["tools"][:-1] == expanded["tools"][:-1] and len(expanded["tools"]) == len(first["tools"])
+    run = offered(expanded)["run_operation"]
+    assert "graph.fork creates" in run["description"] and "fit_ref" in run["parameters"]["properties"]
 
 
 def test_requesting_the_protocol_recovers_all_tools_without_an_extra_lookup(tmp_path, monkeypatch):
