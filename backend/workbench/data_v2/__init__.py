@@ -581,6 +581,25 @@ def numeric_group_sizes(
     return tuple(map(int, sizes))
 
 
+def finite_labels(values: np.ndarray, *, replacement: float):
+    """Copy float64 labels, replacing nonfinite rows without counting the replacement."""
+    if values.ndim != 1 or values.dtype != np.float64:
+        raise ValueError("expected one-dimensional float64 labels")
+    filled = values.copy()
+    if (lib := bitmaps.library()) is None:
+        valid = np.isfinite(filled)
+        observed = filled[valid]
+        filled[~valid] = replacement
+        _, first, counts = np.unique(observed, return_index=True, return_counts=True)
+        return filled, {observed[i]: int(n) for i, n in zip(first, counts)}
+    counts = np.empty(len(filled), dtype=np.intp)
+    status = lib.arboris_data_finite_labels(filled.ctypes.data, len(filled), replacement, counts.ctypes.data)
+    if status:
+        raise RuntimeError("invalid finite label buffers")
+    first = np.flatnonzero(counts)
+    return filled, {filled[i]: int(counts[i]) for i in first[np.argsort(filled[first])]}
+
+
 def weighted_frequencies(series: pd.Series, weights: pd.Series, limit: int) -> tuple[pd.Series, int, int]:
     """Rank positive sums of validated integer weights, breaking ties by first row even at zero weight."""
     if limit < 0 or not series.index.equals(weights.index):

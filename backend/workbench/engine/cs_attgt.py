@@ -6,6 +6,8 @@ import numpy as np
 import pandas as pd
 import statsmodels.api as sm
 
+from ..data_v2 import finite_labels
+
 
 class CSSpecError(ValueError):
     """CS_*-prefixed failure → structured MODEL_FIT_FAILED (v1.5.5.1 convention)."""
@@ -194,7 +196,7 @@ def cell_influence_function(cell: dict, *, est_method: str) -> np.ndarray:
 
 
 def att_gt_cell(*, frame, entity, time, y, g, t, base_t, control_group,
-                anticipation, covariates, est_method):
+                anticipation, covariates, est_method, _cohort=None):
     """Sant'Anna-Zhao panel ATT for one (g,t) cell on sub-sample S(g,t).
     frame must carry the canonical `_did_cohort` column (float, NaN/inf = never-treated).
     Returns att + cell counts + the intermediates the influence-function task needs.
@@ -216,12 +218,12 @@ def att_gt_cell(*, frame, entity, time, y, g, t, base_t, control_group,
         invalid early returns (empty cell, fully-trimmed side) set valid=False and
         OMIT all seven arrays.
     """
-    cohort = frame.groupby(entity)["_did_cohort"].first()
-    treated = set(cohort.index[cohort == g])
-    comp = set(cohort.index[comparison_mask(cohort, g=g, t=t, base_t=base_t,
-                                            control_group=control_group, anticipation=anticipation)])
-    keep = treated | comp
-    sub = frame[frame[entity].isin(keep) & frame[time].isin([t, base_t])]
+    cohort = frame.groupby(entity)["_did_cohort"].first() if _cohort is None else _cohort
+    treated = cohort == g
+    comp = comparison_mask(cohort, g=g, t=t, base_t=base_t,
+                           control_group=control_group, anticipation=anticipation)
+    keep = cohort.index[treated | comp]
+    sub = frame.loc[frame[entity].isin(keep) & frame[time].isin([t, base_t]), [entity, time, y]]
     wide = sub.pivot_table(index=entity, columns=time, values=y)
     # v1.5.6 hardening — Fix #3: if neither required period survived the
     # complete-case pivot (e.g. an all-NaN outcome empties the cell), the
@@ -234,7 +236,7 @@ def att_gt_cell(*, frame, entity, time, y, g, t, base_t, control_group,
     ok = wide[[t, base_t]].notna().all(axis=1)        # cell-level complete-case
     units = wide.index[ok].to_numpy()
     dY = (wide.loc[units, t] - wide.loc[units, base_t]).to_numpy()
-    D = np.array([u in treated for u in units], dtype=float)
+    D = treated.reindex(units, fill_value=False).to_numpy(dtype=float)
     if D.sum() == 0 or (1.0 - D).sum() == 0:
         return {"att": float("nan"), "n_treated": int(D.sum()),
                 "n_control": int((1 - D).sum()), "valid": False, "warning": "CS_EMPTY_CELL"}
@@ -316,6 +318,30 @@ def att_gt_cell(*, frame, entity, time, y, g, t, base_t, control_group,
 CS_MAX_GK = 50_000_000   # G*K guard threshold
 
 
+def entity_positions(index, units):
+    """Resolve a complete subset, refusing to scatter unmatched rows into the last slot."""
+    if index.hasnans:
+        positions = {key: i for i, key in enumerate(index.to_numpy())}
+        return np.fromiter((positions[unit] for unit in units), dtype=np.intp, count=len(units))
+    indices = index.get_indexer(units)
+    if (indices < 0).any():
+        raise KeyError(units[indices < 0])
+    return indices
+
+
+def cohort_rows(cohort, units, *, float_keys=False):
+    """Return IF-aligned cohort rows and sorted counts excluding never-treated entities."""
+    values = cohort.to_numpy()
+    if values.dtype == np.float64:
+        rows, counts = finite_labels(values, replacement=0.0)
+        if not cohort.index.equals(pd.Index(units)):
+            rows = rows[entity_positions(cohort.index, units)]
+        return rows, {float(g): n for g, n in counts.items()} if float_keys else counts
+    rows = np.array([float(cohort.loc[u]) if np.isfinite(cohort.loc[u]) else 0.0 for u in units])
+    labels = sorted({float(g) if float_keys else g for g in values if np.isfinite(g)})
+    return rows, {g: int((cohort == g).sum()) for g in labels}
+
+
 def estimate_att_gt(norm, *, control_group, est_method, base_period,
                     anticipation, covariates, cluster_var) -> EffectEstimateBundle:
     """Assemble per-(g,t) ATT + influence functions into an EffectEstimateBundle.
@@ -350,7 +376,8 @@ def estimate_att_gt(norm, *, control_group, est_method, base_period,
     else:
         # cluster_var falsy OR cluster_var == entity -> default entity clustering (identity)
         row_cluster = np.asarray(units_all)
-    cohorts = sorted({c for c in cohort.to_numpy() if np.isfinite(c)})
+    row_cohort, n_by_g = cohort_rows(cohort, units_all)
+    cohorts = list(n_by_g)
     periods = sorted(pd.to_numeric(frame[time]).unique())
 
     # enumerate cells (g,t): all treated cohorts x all periods with a valid base != t
@@ -367,7 +394,7 @@ def estimate_att_gt(norm, *, control_group, est_method, base_period,
         raise CSSpecError(f"CS_PROBLEM_TOO_LARGE: G*K={G*K} exceeds {CS_MAX_GK}; "
                           "out-of-core IF is deferred (see spec).")
 
-    pos = {u: i for i, u in enumerate(units_all)}
+    pos = pd.Index(units_all)
     estimates = np.full(K, np.nan)
     obs_if = np.zeros((G, K))                 # observation/unit-level IF (cluster=entity default)
     meta = []
@@ -376,7 +403,7 @@ def estimate_att_gt(norm, *, control_group, est_method, base_period,
         cell = att_gt_cell(frame=frame, entity=entity, time=time, y=y, g=g, t=t,
                            base_t=base_t, control_group=control_group,
                            anticipation=anticipation, covariates=covariates,
-                           est_method=est_method)
+                           est_method=est_method, _cohort=cohort)
         rec = {"g": g, "t": t, "event_time": t - g, "estimand_type": "att_gt",
                "control_group_rule": control_group,
                "reference_period": reference_period(g=g, anticipation=anticipation),
@@ -393,8 +420,7 @@ def estimate_att_gt(norm, *, control_group, est_method, base_period,
             # m$inffunc to ~1e-8). Scaling preserves the mean-zero property.
             n_cell = cell["n_treated"] + cell["n_control"]
             scale = G / n_cell
-            for u, val in zip(cell["_units"], inf):
-                obs_if[pos[u], k] = val * scale
+            obs_if[entity_positions(pos, cell["_units"]), k] = inf * scale
             ps_mins.append(float(np.min(cell["_ps"])))
             ps_maxs.append(float(np.max(cell["_ps"])))
         else:
@@ -411,7 +437,6 @@ def estimate_att_gt(norm, *, control_group, est_method, base_period,
     cif = obs_if
     cluster_ids = np.unique(row_cluster)
 
-    n_by_g = {g: int((cohort == g).sum()) for g in cohorts}
     total_treated = sum(n_by_g.values())
     weights = {"n_g": n_by_g,
                "p_g": {g: n_by_g[g] / total_treated for g in cohorts} if total_treated else {}}
@@ -433,8 +458,6 @@ def estimate_att_gt(norm, *, control_group, est_method, base_period,
                    "omitted_cells": omitted, "sample_spec": sample_spec}
     # Entity-aligned cohort vector (0 = never-treated) for the aggregation `wif`,
     # plus the cluster assignment of each entity row and the sampling-unit count N.
-    row_cohort = np.array([float(cohort.loc[u]) if np.isfinite(cohort.loc[u]) else 0.0
-                           for u in units_all], dtype=float)
     aux = {"n_total": int(G), "row_cohort": row_cohort, "row_cluster": row_cluster}
     return EffectEstimateBundle(estimates=estimates, influence_func=cif, aux=aux,
         cluster_ids=cluster_ids, cell_metadata=meta, weights=weights,

@@ -23,7 +23,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from .cs_attgt import EffectEstimateBundle
+from .cs_attgt import EffectEstimateBundle, cohort_rows, entity_positions
 from .sa_spec import SASpecError, select_reference_cohort, validate_sa_input
 
 # fixest collin.tol default — relative squared shrinkage below which a column is
@@ -120,14 +120,13 @@ def estimate_sa_saturated(
     # Build candidate (g,e) list and their column masks; a column enters the design
     # only if it has >=1 observation. Zero-support candidates -> dropped_cells.
     candidate_keys = []
-    col_masks = []
+    support = pd.DataFrame({"g": coh_t, "e": rel_t}, copy=False).groupby(["g", "e"], sort=False).indices
     dropped_cells = []
-    for e in np.sort(rel_present):
-        for g in np.sort(interact_cohorts):
-            mask = (coh_t == g) & (rel_t == e)
-            if mask.any():
-                candidate_keys.append((float(g), float(e)))
-                col_masks.append(mask)
+    for e in rel_present:
+        for g in interact_cohorts:
+            key = (float(g), float(e))
+            if key in support:
+                candidate_keys.append(key)
             else:
                 dropped_cells.append({"g": float(g), "e": float(e)})
 
@@ -142,8 +141,9 @@ def estimate_sa_saturated(
 
     # dense indicator columns (one per candidate (g,e); sparse deferred per spec §2.2)
     D = np.zeros((ent_t.size, n_cols), dtype=np.float64)
-    for j, mask in enumerate(col_masks):
-        D[mask, j] = 1.0
+    for j, key in enumerate(candidate_keys):
+        D[support[key], j] = 1.0
+    del support
 
     # --- 2. Two-way FE absorption of y and all interaction columns. ---
     y_abs = _absorb_two_way(y_t, ent_codes, yr_codes, n_id, n_yr).ravel()
@@ -246,15 +246,14 @@ def sa_influence(res) -> np.ndarray:
     phi_treated = N_all * (ent_sum @ XtX_inv.T)     # (n_treated, K), N_all-scaled
 
     # scatter into (N_all, K): never-treated rows stay 0
-    pos = {eid: i for i, eid in enumerate(I["all_entity_ids"])}
-    phi_full = np.zeros((N_all, K))
-    for r, eid in enumerate(I["treated_entity_ids"]):
-        phi_full[pos[eid], :] = phi_treated[r, :]
+    rows = entity_positions(pd.Index(I["all_entity_ids"]), I["treated_entity_ids"])
+    phi_full = np.zeros((N_all, K), order="F")
 
     # reorder columns from kept_keys (solve order) to sorted res["g"]/res["e"]
     key_to_col = {k: c for c, k in enumerate(I["kept_keys"])}
     out_cols = [key_to_col[(float(g), float(e))] for g, e in zip(res["g"], res["e"])]
-    return phi_full[:, out_cols]
+    phi_full[np.ix_(rows, np.argsort(out_cols))] = phi_treated
+    return phi_full
 
 
 def estimate_sa(norm, *, cluster_var=None) -> EffectEstimateBundle:
@@ -307,15 +306,12 @@ def estimate_sa(norm, *, cluster_var=None) -> EffectEstimateBundle:
         row_cluster = np.asarray(units_all)
 
     # Entity-aligned cohort vector (0 = never-treated) for the aggregation `wif`.
-    row_cohort = np.array([float(cohort.loc[u]) if np.isfinite(cohort.loc[u]) else 0.0
-                           for u in units_all], dtype=float)
+    row_cohort, n_by_g = cohort_rows(cohort, units_all, float_keys=True)
 
     # Cohort entity counts (treated cohorts only).
-    finite_cohorts = sorted({float(g) for g in cohort.to_numpy() if np.isfinite(g)})
-    n_by_g = {g: int((cohort == g).sum()) for g in finite_cohorts}
     total_treated = sum(n_by_g.values())
     weights = {"n_g": n_by_g,
-               "p_g": {g: n_by_g[g] / total_treated for g in finite_cohorts} if total_treated else {}}
+               "p_g": {g: n_by_g[g] / total_treated for g in n_by_g} if total_treated else {}}
 
     # cell_metadata — only identified cells enter (estimator already valid-filtered).
     meta = [{"g": float(g), "t": float(g + e), "event_time": float(e), "valid": True,

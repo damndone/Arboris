@@ -4,6 +4,40 @@ use std::collections::{hash_map::Entry, BinaryHeap, HashMap};
 use std::slice;
 
 /// # Safety
+/// Both arrays provide rows writable aligned elements and are disjoint.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_finite_labels(
+    values: *mut f64,
+    rows: usize,
+    replacement: f64,
+    counts: *mut usize,
+) -> i32 {
+    if values.is_null()
+        || !values.is_aligned()
+        || counts.is_null()
+        || !counts.is_aligned()
+        || rows > isize::MAX as usize / 8
+    {
+        return -1;
+    }
+    let counts = slice::from_raw_parts_mut(counts, rows);
+    counts.fill(0);
+    let mut first = HashMap::new();
+    for (i, value) in slice::from_raw_parts_mut(values, rows)
+        .iter_mut()
+        .enumerate()
+    {
+        if value.is_finite() {
+            let key = if *value == 0.0 { 0 } else { value.to_bits() };
+            counts[*first.entry(key).or_insert(i)] += 1;
+        } else {
+            *value = replacement;
+        }
+    }
+    0
+}
+
+/// # Safety
 /// Values and weights address rows aligned 64-bit entries. The disjoint output
 /// has limit + 1 aligned pairs: (distinct, valid weight), then (first row, weight).
 #[no_mangle]
