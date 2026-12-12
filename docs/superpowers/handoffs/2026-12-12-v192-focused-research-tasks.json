@@ -134,6 +134,54 @@
    ]
   }
  ],
- "progress": {},
+ "progress": {
+  "F1": {
+   "status": "done",
+   "commits": [
+    "8219936f",
+    "b73ecc92",
+    "a3f51a5b",
+    "59e7584a"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_progressive_disclosure.py",
+     "reason": "Replace forced full restoration with scoped workflows, readers and explicit fallback. Tighten the wire cap and check revision, mixed delivery, permissions and confirmation paths."
+    },
+    {
+     "path": "tests/test_v192_agent_request_projection.py",
+     "reason": "Allow the scripted fixture to exercise longer read sequences while retaining the same default step limit."
+    }
+   ]
+  },
+  "F2": {
+   "status": "done",
+   "commits": [
+    "2c861c34",
+    "b710119e"
+   ]
+  },
+  "F3": {
+   "status": "done",
+   "commits": [
+    "8baf9a7d",
+    "a3fc27e7",
+    "224071c3",
+    "446ac347"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_agent_eval_focused_diagnostics.py",
+     "reason": "Extend imports for explored-only selection and raw interrupted charge reporting, with focused tests for both."
+    }
+   ]
+  },
+  "F4": {
+   "status": "done",
+   "commits": [
+    "c67d8006"
+   ]
+  }
+ },
  "baseline": "bd2c3fadd6169f5dd85259e88120247bce01124b"
 }
