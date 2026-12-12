@@ -6,6 +6,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from tests.test_pipeline_drafts_store import _make_draft
 from workbench.api import app
 from workbench.lineage.pipeline_drafts import PipelineDraftStore
 from workbench.lineage.node_write_validation import (
@@ -461,33 +462,6 @@ def test_execute_writes_snapshot_and_returns_deduped_on_retry(tmp_path: Path) ->
     assert second.status_code == 200
     assert second.json()["run_id"] == body["run_id"]
     assert second.json()["deduped"] is True
-
-
-def _make_draft(draft_id: str, status: str = "draft", model_type: str = "ols") -> dict:
-    return {
-        "draft_id": draft_id,
-        "schema_version": "pipeline_draft.v1",
-        "created_at": "2026-07-02T00:00:00Z",
-        "updated_at": "2026-07-02T00:00:00Z",
-        "status": status,
-        "created_from": {
-            "source_type": "run",
-            "source_run_id": "run_a",
-            "source_model_node_id": "model#0",
-            "source_op_node_id": "model#0",
-            "source_node_hash": "hash_a",
-            "source_context_fingerprint": "ctx_a",
-            "source_input_fingerprint": "in_a",
-        },
-        "graph": {
-            "nodes": [
-                {"node_type": "model", "node_id": "model#0", "model_type": model_type,
-                 "editable_schema": []},
-            ],
-            "edges": [],
-        },
-        "default_execution_mode": "rerun_child",
-    }
 
 
 def test_list_pipeline_drafts_endpoint(tmp_path: Path):
