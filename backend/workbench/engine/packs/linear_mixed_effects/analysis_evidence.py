@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from workbench.canonical import sha256_canonical
+from workbench.native_io import canonical_array_sha256
 from workbench.contracts.common.envelope import PacketEnvelope
 from workbench.services.completion_products import source_binding, read_analysis_frame, array_fingerprint, sample_metadata
 
@@ -25,17 +26,18 @@ def point_estimation_fingerprint(prepared, *, version=2):
     """Hash actual modeled values/partitions, excluding unused data and labels."""
     controls = list(prepared.fixed_effects[4:])
     frame = prepared.frame
+    specification = {'fixed': prepared.formula, 'random': prepared.random_effects, 'method': prepared.input.fit_method}
+    columns = [prepared.outcome, prepared.input.time, *controls]
     if version == 1:
         # Historical, explicit artifact reads only. New/default writes never
         # expand observation arrays to the legacy canonical-JSON representation.
-        return sha256_canonical({
-            'fixed': prepared.formula, 'random': prepared.random_effects, 'method': prepared.input.fit_method,
-            'numeric_values': np.asarray(frame[[prepared.outcome, prepared.input.time, *controls]], dtype=float).tolist(),
-            'subject_partition': pd.factorize(frame[prepared.input.subject_id], sort=False)[0].tolist(),
-            'comparison_group': (frame[prepared.input.group] == prepared.comparison_group_value).tolist()})
+        return canonical_array_sha256({**specification,
+            'numeric_values': np.asarray(frame[columns], dtype=float),
+            'subject_partition': pd.factorize(frame[prepared.input.subject_id], sort=False)[0],
+            'comparison_group': (frame[prepared.input.group] == prepared.comparison_group_value).to_numpy(dtype=bool)})
     return sha256_canonical({
-        'fixed': prepared.formula, 'random': prepared.random_effects, 'method': prepared.input.fit_method,
-        'numeric_values': array_fingerprint(np.asarray(frame[[prepared.outcome, prepared.input.time, *controls]], dtype=float)),
+        **specification,
+        'numeric_values': array_fingerprint(np.asarray(frame[columns], dtype=float)),
         'subject_partition': array_fingerprint(pd.factorize(frame[prepared.input.subject_id], sort=False)[0]),
         'comparison_group': array_fingerprint((frame[prepared.input.group] == prepared.comparison_group_value).to_numpy())})
 

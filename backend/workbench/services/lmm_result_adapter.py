@@ -964,19 +964,16 @@ __all__ = [
 
 def _legacy_positions_match(rows, expected, source_count, fingerprint):
     """Check historical canonical integer lists in order without a second full list of positions."""
+    import numpy as np
+    from workbench.native_io import canonical_array_sha256
+
     if len(rows) != len(expected):
         return False
-    digest = hashlib.sha256(b"[")
-    for start in range(0, len(rows), 4096):
-        positions = [row["source_row_position"] for row in rows[start:start + 4096]]
-        if any(type(position) is not int or not 0 <= position < source_count
-               or position != expected[start + offset] for offset, position in enumerate(positions)):
+    for row, retained in zip(rows, expected, strict=True):
+        position = row["source_row_position"]
+        if type(position) is not int or not 0 <= position < source_count or position != retained:
             return False
-        if start:
-            digest.update(b",")
-        digest.update(canonical_json_v1(positions)[1:-1].encode("ascii"))
-    digest.update(b"]")
-    return digest.hexdigest() == fingerprint
+    return canonical_array_sha256(np.asarray(expected)) == fingerprint
 
 
 def read_lmm_completion_product(run_root: Path, artifact_id: str) -> dict[str, Any] | None:
