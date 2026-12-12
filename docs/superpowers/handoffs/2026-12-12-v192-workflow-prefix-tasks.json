@@ -62,6 +62,25 @@
    ]
   }
  ],
- "progress": {},
+ "progress": {
+  "W1": {
+   "status": "done",
+   "commits": [
+    "0b79aead"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_progressive_disclosure.py",
+     "reason": "Add paired checks followed by tools and ordinary follow-ups. Preserve all prior assertions."
+    }
+   ]
+  },
+  "W2": {
+   "status": "done",
+   "commits": [
+    "0d8fd8b3"
+   ]
+  }
+ },
  "baseline": "2832eb5b7d6ff305f15873383ca314276029430b"
 }
