@@ -8,6 +8,9 @@ from __future__ import annotations
 from typing import Any
 
 
+DATA_SCHEMA_BUDGET = 8192
+
+
 def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[str, Any]]:
     """Static fields of each chain-scope tool, by tool id, in list order."""
     return {
@@ -118,7 +121,7 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
             },
             side_effect="none",
             scope_requirements=("project", "chain"),
-            max_output_budget=8192,
+            max_output_budget=DATA_SCHEMA_BUDGET,
         ),
         "inspect_completed_operations": dict(
             tool_id="inspect_completed_operations",

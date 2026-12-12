@@ -634,7 +634,15 @@ def summarize_guarded(message, reference, *, tool_id=None, workflow_steps=None):
                 names = [item.get("name") for item in columns if isinstance(item, dict)]
                 if (len(names) == len(columns) and all(isinstance(name, str) and name for name in names)
                         and len(_json(names).encode()) <= 3072):
-                    preview["column_names"] = names
+                    groups = {}
+                    for item in columns:
+                        count = item.get("distinct_non_null")
+                        key = str(count) if type(count) is int and 0 <= count <= 2 else "unspecified"
+                        groups.setdefault(key, []).append(item["name"])
+                    if groups.keys() != {"unspecified"} and len(_json(groups).encode()) <= 3072:
+                        preview["column_names_by_distinct_non_null"] = groups
+                    else:
+                        preview["column_names"] = names
         check = output.get("delivery_check")
         if (tool_id == "run_operation" and output.get("executed") is True
                 and isinstance(check, dict) and "report_source_options" in check):

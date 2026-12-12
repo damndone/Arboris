@@ -163,8 +163,8 @@ def read_registered_columns(pinned, artifact_id: str, names: Sequence[str], *, l
     return _from_frame(record, frame, names, labels, physical)
 
 
-def bounded_distinct_count(series: pd.Series, *, limit: int = 3) -> int:
-    """Cap nonmissing cardinality, stopping early for small limits on native 64-bit columns."""
+def bounded_distinct_count(series: pd.Series, *, limit: int = 3, max_fallback_rows: int | None = None) -> int | None:
+    """Stop at the cap. Optional hints can decline an unbounded pandas hash scan."""
     if type(limit) is not int or limit < 1:
         raise ValueError("expected a positive distinct count limit")
     if limit <= 32 and (native := _native_numbers(series)) is not None:
@@ -174,6 +174,8 @@ def bounded_distinct_count(series: pd.Series, *, limit: int = 3) -> int:
         if not 0 <= count <= min(limit, len(values)):
             raise ValueError("invalid native distinct count")
         return count
+    if max_fallback_rows is not None and len(series) > max_fallback_rows:
+        return None
     return min(series.nunique(dropna=True), limit)
 
 

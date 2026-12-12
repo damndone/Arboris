@@ -4,16 +4,20 @@ from __future__ import annotations
 from pathlib import Path
 from collections.abc import Mapping
 from typing import Any
-from ...artifacts import sha256_file
+from ...data_operations.casts import _resolve_data_column_cast_source
+from ...data_operations.frames import _read_frame, _schema_sidecar_path
+from ...data_operations.source_cache import load_verified_frame
+from ...data_operations.specs import DataColumnCastValidationError
+from ...data_v2 import bounded_distinct_count, missing_count, observed_distinct_counts
+from .tool_specs import DATA_SCHEMA_BUDGET
 from ..context_compiler import (
     CONTEXT_DATA_PROFILE_REF,
     read_context_artifact_index,
     read_context_data_profile,
 )
 from ...graph_store import GraphStore
-from ...data_operations import _read_frame
 from ...graph_model import NodeKind
-from ..tools import ToolVisibleError
+from ..tools import ToolVisibleError, _json_size
 from ..bounds import _public_positive_int, _public_stat_number, head
 from .coefficients import (
     _MAX_VALUE_LABELS_PER_COLUMN,
@@ -101,16 +105,21 @@ class DatasetsMixin:
                         {"run_id": run_id, "node_id": node.id, "reason": reason or "unavailable"}
                     )
                     continue
-                relative = artifact["path"]
-                path = (run_root / relative).resolve()
+                path = artifact["path"]
                 try:
-                    frame = _read_frame(path)
+                    _, frame = load_verified_frame(
+                        path, _schema_sidecar_path(path), artifact["sha256"],
+                        lambda stream: _read_frame(path, stream=stream), cached=False,
+                    )
                 except Exception as exc:  # noqa: BLE001 - expose unusable materialized evidence
                     unavailable.append(
                         {
                             "run_id": run_id,
                             "node_id": node.id,
-                            "reason": f"dataset_read_failed: {exc}",
+                            "reason": ("dataset_artifact_hash_mismatch"
+                                       if isinstance(exc, DataColumnCastValidationError)
+                                       and str(exc).startswith("source artifact fingerprint changed")
+                                       else f"dataset_read_failed: {exc}"),
                         }
                     )
                     continue
@@ -119,12 +128,20 @@ class DatasetsMixin:
                 columns_omitted = max(0, len(columns) - len(public_columns))
                 if columns_omitted:
                     omitted_sections.append(f"{run_id}:{node.id}:columns")
-                no_missing = [
-                    column for column in columns if not bool(frame[column].isna().any())
-                ]
-                public_no_missing = no_missing[:64]
-                if len(no_missing) > len(public_no_missing):
-                    omitted_sections.append(f"{run_id}:{node.id}:columns_without_missing")
+                details = (run_id, node.id) in detail_keys
+                no_missing, column_details = [], []
+                for position, name in enumerate(columns):
+                    if details and position < len(public_columns):
+                        detail = self._dataset_column_detail(frame, name)
+                        column_details.append(detail)
+                        complete = "missing_rate" not in detail
+                    else:
+                        complete = not missing_count(frame[name])
+                    if complete:
+                        no_missing.append(name)
+                        if len(no_missing) > 64:
+                            omitted_sections.append(f"{run_id}:{node.id}:columns_without_missing")
+                            break
                 entry: dict[str, Any] = {
                     "run_id": run_id,
                     "node_id": node.id,
@@ -133,7 +150,7 @@ class DatasetsMixin:
                     "column_count": int(len(columns)),
                     "columns": public_columns,
                     "columns_omitted": columns_omitted,
-                    "columns_without_missing": public_no_missing,
+                    "columns_without_missing": no_missing[:64],
                 }
                 if columns_omitted:
                     entry["columns_not_listed"] = (
@@ -142,12 +159,10 @@ class DatasetsMixin:
                 declared_metadata = _bounded_declared_metadata(_run_declared_labels(run_root))
                 if declared_metadata is not None:
                     entry["declared_metadata"] = declared_metadata
-                if (run_id, node.id) in detail_keys:
-                    entry["column_details"] = [
-                        self._dataset_column_detail(frame, column)
-                        for column in public_columns
-                    ]
+                if details:
+                    entry["column_details"] = column_details
                 datasets.append(entry)
+                del frame
 
         missing_details = detail_keys - {
             (entry["run_id"], entry["node_id"])
@@ -213,19 +228,18 @@ class DatasetsMixin:
         expected_sha = candidate.get("sha256")
         if not isinstance(expected_sha, str) or not expected_sha:
             return None, "dataset_artifact_has_no_hash"
-        if sha256_file(path) != expected_sha:
-            return None, "dataset_artifact_hash_mismatch"
-        return {"artifact_id": artifact_id, "path": relative}, None
+        return {"artifact_id": artifact_id, "path": path, "sha256": expected_sha}, None
 
     @staticmethod
     def _dataset_column_detail(frame: Any, column: str) -> dict[str, Any]:
         series = frame[column]
+        observed, distinct = observed_distinct_counts(series)
         detail: dict[str, Any] = {
             "name": column,
             "dtype": str(series.dtype),
-            "unique_count": int(series.nunique(dropna=True)),
+            "unique_count": distinct,
         }
-        missing_rate = float(series.isna().mean()) if len(series) else 0.0
+        missing_rate = (len(series) - observed) / len(series) if len(series) else 0.0
         if missing_rate > 0:
             detail["missing_rate"] = missing_rate
         return detail
@@ -364,11 +378,6 @@ class DatasetsMixin:
         an operation at an artifact it named itself.
         """
 
-        from ...data_operations import (
-            DataColumnCastValidationError,
-            resolve_data_column_cast_context,
-        )
-
         canonical, node, _manifest = self._read_node_snapshot(
             request_id=request.request_id,
             owner_run_id=request.owner_run_id,
@@ -377,7 +386,7 @@ class DatasetsMixin:
         )
         dataset_node_id = _dataset_feeding(self.project_root, request.owner_run_id, request.op_node_id)
         try:
-            context = resolve_data_column_cast_context(
+            context, frame = _resolve_data_column_cast_source(
                 self.project_root,
                 source_run_id=request.owner_run_id,
                 source_node_id=dataset_node_id,
@@ -388,7 +397,7 @@ class DatasetsMixin:
                 "node": _bounded_node(node),
                 "data_schema": {"available": False, "reason": str(exc)},
             }
-        return {
+        result = {
             **canonical,
             "node": _bounded_node(node),
             "data_schema": {
@@ -410,6 +419,20 @@ class DatasetsMixin:
             },
             "omitted_sections": ["source_artifact_id", "raw_rows"],
         }
+        from .registration import inspected_address
+
+        columns = context["columns"]
+        if len(columns) <= 128:
+            for column, (_, series) in zip(columns, frame.items(), strict=True):
+                if series.dtype.kind in "iufb":
+                    count = bounded_distinct_count(series, max_fallback_rows=4096)
+                    if count is not None and count < 3:
+                        column["distinct_non_null"] = count
+            if (any("distinct_non_null" in c for c in columns)
+                    and _json_size({**result, "inspected_address": inspected_address(result)}) > DATA_SCHEMA_BUDGET):
+                for column in columns:
+                    column.pop("distinct_non_null", None)
+        return result
 
 
 
