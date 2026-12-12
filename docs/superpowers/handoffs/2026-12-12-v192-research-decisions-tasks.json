@@ -138,20 +138,54 @@
  ],
  "progress": {
   "D1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "54c08494",
+    "3bd9eb1c"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_actions.py",
+     "reason": "Verify matching discovery restrictions and current permissions on all surfaces."
+    }
+   ]
   },
   "D2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "541b8747",
+    "3fc76975",
+    "513003af"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_progressive_disclosure.py",
+     "reason": "Tighten the opening budget to 46000 bytes and require unabridged safety, scope, recovery and reader access after confirmation."
+    },
+    {
+     "path": "tests/test_v192_agent_prefetch_model_read.py",
+     "reason": "Check the staged summary address under active grants."
+    }
+   ]
   },
   "D3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "3fc76975",
+    "513003af"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_v192_agent_request_confirmed_refit.py",
+     "reason": "Confirm one real fit and verify a scoped named term, continuation, tampering and sharing controls."
+    }
+   ]
   },
   "D4": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "f4720c60"
+   ]
   }
  },
  "baseline": "51a1ddad4656ed61cef974fe673789e7d85360eb"
