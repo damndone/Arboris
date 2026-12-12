@@ -51,8 +51,13 @@ def test_continuation_needs_a_local_successful_receipt_and_keeps_reader_contract
     from workbench.agent.progressive import discovery_request
     from workbench.agent.protocol import CONTINUATION_NOTE
 
-    def resume(session, **extra):
+    def resume(session, *, previous=None, **extra):
         repo, registry, _ = setup(tmp_path, monkeypatch, session=session)
+        if previous:
+            repo.append(session, "message", {"role": "assistant", "content": "", "tool_calls": [
+                {"tool_id": "run_operation", "arguments": previous, "tool_call_id": "prepared"}]})
+            repo.append(session, "message", {"role": "tool", "name": "run_operation",
+                        "tool_call_id": "prepared", "content": '{"ok":true}'})
         metadata = {"status": "completed", "results": [{"status": "completed", "artifacts": ["table"]}], **extra}
         repo.append(session, "custom_message", {"message_type": "agent_operation_result",
                     "name": "workbench_operation_result", "content": "Receipt", "metadata": metadata})
@@ -67,15 +72,31 @@ def test_continuation_needs_a_local_successful_receipt_and_keeps_reader_contract
             assert limited and {"inspect_operation_artifact", "inspect_completed_operations"} <= names
             assert names < {t["tool_id"] for t in request.tools} and "export_dataset" not in names
             assert "inspect_completed_operations" in str(scoped.tools) and "Notebook" in str(scoped.tools)
+            assert (limited == "workflow") == bool(previous and previous.get("operation_id")), (
+                "Preserve the previous workflow form alongside readers after a confirmed result")
         else:
             assert not limited and scoped.tools == request.tools
         return scoped.messages[0]["content"]
 
     full = chain_agent_protocol(OperationRegistry())
     assert step_vocabulary_lines() not in resume("ready")
+    assert step_vocabulary_lines() not in resume("continuing", previous={"operation_id": "operation.multi_step"})
+    assert step_vocabulary_lines() not in resume("intent", previous={"source": {}, "intent": {}})
     assert resume("partial", delivery={"status": "partial", "missing": ["report"]}) == full
     assert resume("error", status="failed") == full
     assert resume("unfinished", results=[{"status": "running"}]) == full
+
+
+def test_refused_design_offers_a_workflow_for_revision_only_after_a_matched_result():
+    from workbench.agent.progressive import _batch_mode
+
+    previous = {"role": "assistant", "discovery": True, "tool_calls": [
+        {"tool_id": "run_operation", "tool_call_id": "bind", "arguments": {"source": {}, "intent": {}}}]}
+    receipt = {"role": "tool", "name": "run_operation", "tool_call_id": "bind",
+               "content": '{"ok":false,"error":"OperationValidationError"}'}
+    assert _batch_mode([previous, receipt]) == "workflow", "Offer a typed correction after a design fails validation"
+    assert _batch_mode([previous, dict(receipt, tool_call_id="other")]) is False
+    assert _batch_mode([previous, dict(receipt, content='{"ok":false,"error":"permission_denied"}')]) is True
 
 
 def test_progressive_start_keeps_all_designs_and_a_stable_prefix_then_restores_exact_contracts(tmp_path, monkeypatch):

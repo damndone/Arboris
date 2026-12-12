@@ -30,7 +30,9 @@ _EXPLANATION = (
     "Use only supplied tools and forms. Prefer run_operation(source=inspected_address.target,intent=...) "
     "for an exact match. Bind distinct columns. A step ID is a capability, never a design. "
     "For one or more goals use intent={design:'compose',goals:[{capability:ID,bindings:{...}}]}. "
-    "Optional from lists earlier goal numbers starting at 1. Inspect operation.multi_step with "
+    "Keep transforms and consumers together. Bind a derived table with from:[producer number] (1-based). "
+    "depends_on alone does not select data across requests. Verify unit codes and time windows from the data. "
+    "Inspect operation.multi_step with "
     "research_capability=ID and include_data_schema=true for missing bindings and source together. "
     "For direct workflows inspect step_operation_ids together. next_actions grants no approval. "
     "Request missing tools via inspect_request_details(tools=[...]) or protocol=true for the full catalog. "
@@ -131,9 +133,31 @@ def _batch_mode(history):
             if not form:
                 return False
             forms.add(form)
+        elif (call["tool_id"] == "run_operation" and previous.get("discovery")
+              and isinstance(call.get("arguments"), dict) and call["arguments"].keys() == _INTENT_FIELDS
+              and not reply.get(REQUEST_RESULT_REF)):
+            try:
+                result = json.loads(reply["content"])
+            except (KeyError, TypeError, ValueError):
+                return False
+            if isinstance(result, dict) and result.get("ok") is False and result.get("error") == "OperationValidationError":
+                forms.add("steps")
     if forms:
         return "workflow" if "steps" in forms else True
     return previous.get("discovery", False)
+
+
+def _continued_workflow(history):
+    """Keep the workflow form when the last proposal used it and the server confirmed the result."""
+    for message in reversed(history[:-1]):
+        if message.get("role") == "user":
+            break
+        if message.get("role") == "assistant" and message.get("tool_calls"):
+            return any(call.get("tool_id") == "run_operation" and isinstance(call.get("arguments"), dict)
+                       and (call["arguments"].get("operation_id") == _WORKFLOW
+                            or call["arguments"].keys() in ({"plan_step_id"}, {"request_ref"}))
+                       for call in message["tool_calls"] if isinstance(call, dict))
+    return False
 
 
 def discovery_request(request, step, *, verified_followup=False, completed_result=False):
@@ -148,6 +172,8 @@ def discovery_request(request, step, *, verified_followup=False, completed_resul
               and request.messages[-1].get("content") == CONTINUATION_NOTE
               and request.messages[-2].get("name") == STATE_NAME and not request.messages[-2].get(REQUEST_RESULT_REF))
     mode = _batch_mode(history) if step else (resume or followup or len(history) == 1 and history[0].get("role") == "user")
+    if resume and _continued_workflow(history):
+        mode = "workflow"
     if not mode and not request.expanded_tool_schemas:
         return full
     protocols = []
