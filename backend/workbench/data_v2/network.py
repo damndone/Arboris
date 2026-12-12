@@ -27,3 +27,21 @@ def network_paths(matrix: np.ndarray, *, unreachable_limit: int):
     if not 1 <= components <= n:
         raise RuntimeError("invalid network path buffers")
     return summary[:, 0], summary[:, 1].astype(float), scores, summary[:, 2:], components
+
+
+def weight_graph(matrix: np.ndarray, *, symmetry_atol: float | None):
+    """Directed edge and weak component counts, or None for full weight validation."""
+    if (matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1] or not matrix.size
+            or matrix.dtype != np.float64 or not matrix.flags.forc or not matrix.flags.aligned):
+        return None
+    lib = bitmaps.library()
+    if lib is None:
+        return None
+    summary = np.empty(2, dtype=np.uintp)
+    tolerance = np.inf if symmetry_atol is None else symmetry_atol
+    status = lib.arboris_data_weight_graph(matrix.ctypes.data, len(matrix), tolerance, summary.ctypes.data)
+    if status == 1:
+        return None
+    if status != 0:
+        raise RuntimeError("invalid weighted graph buffers")
+    return int(summary[0]), int(summary[1])

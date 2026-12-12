@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 from workbench.contracts.model.multivariate import MULTIVARIATE_MISSING_POLICIES
-from workbench.data_v2 import all_finite, complete_case_mask, factorized_labels
+from workbench.data_v2 import all_finite, complete_case_mask, factorized_labels, result_array
 
 
 class MultivariatePackError(ValueError):
@@ -156,7 +156,7 @@ def json_native(value: Any) -> Any:
     """Convert finite NumPy/pandas scalars and arrays to JSON-shaped values."""
 
     if isinstance(value, np.ndarray):
-        return [json_native(item) for item in value.tolist()]
+        return result_array(value, json_native)
     if isinstance(value, (np.integer,)):
         return int(value)
     if isinstance(value, (np.floating,)):

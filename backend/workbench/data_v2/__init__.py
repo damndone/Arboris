@@ -255,6 +255,15 @@ def all_finite(values: np.ndarray) -> bool:
     return _all_values(values, "arboris_data_all_finite", np.isfinite)
 
 
+def result_array(values: np.ndarray, convert) -> list:
+    """Materialize a declared result once when its elements already satisfy scalar validation."""
+    if type(values) is np.ndarray and values.ndim:
+        dtype = values.dtype
+        if dtype.kind in "biu" or (dtype.kind == "f" and dtype.itemsize <= 8 and all_finite(values)):
+            return values.tolist()
+    return [convert(item) for item in values.tolist()]
+
+
 def threshold_flags(source: pd.Series, threshold: float, *, at_least: bool) -> tuple[pd.Series, dict[str, int]]:
     """Inclusive threshold with a nullable flag and exact true, false and missing counts."""
     values = source.to_numpy(copy=False) if source.dtype == np.dtype(float) else None

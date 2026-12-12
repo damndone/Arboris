@@ -6,6 +6,8 @@ from typing import Any
 
 import numpy as np
 
+from workbench.data_v2 import result_array
+
 from .errors import TimeSeriesPackError
 
 
@@ -13,7 +15,7 @@ def json_native(value: Any) -> Any:
     """Convert finite NumPy/pandas-compatible values to JSON-shaped values."""
 
     if isinstance(value, np.ndarray):
-        return [json_native(item) for item in value.tolist()]
+        return result_array(value, json_native)
     if isinstance(value, np.integer):
         return int(value)
     if isinstance(value, np.floating):

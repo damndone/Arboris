@@ -38,6 +38,8 @@ def _open(path):
     library.arboris_jackknife.argtypes = [_DOUBLE, _SIZE, ctypes.c_int32, _DOUBLE]
     library.arboris_exact_permutation.argtypes = [_DOUBLE, _SIZE, _SIZE, _SIZE, ctypes.c_int32, _DOUBLE]
     library.arboris_permutation.argtypes = [_DOUBLE, _SIZE, _SIZE, _U64, _SIZE, ctypes.c_int32, _DOUBLE]
+    library.arboris_omission_variances.argtypes = [_DOUBLE, _SIZE, _SIZE, _DOUBLE]
+    library.arboris_weighted_pairs.argtypes = [_DOUBLE, _DOUBLE, _SIZE, ctypes.c_uint8, _DOUBLE]
     library.arboris_silhouette.argtypes = [_DOUBLE, _SIZE, _U64, _U64, _SIZE, _DOUBLE]
     library.arboris_min_distances.argtypes = [_DOUBLE, _SIZE, _SIZE, _DOUBLE, _SIZE, _DOUBLE]
     library.arboris_lloyd_step.argtypes = [_DOUBLE, _SIZE, _SIZE, _DOUBLE, _SIZE, _I64, _DOUBLE]
@@ -46,7 +48,8 @@ def _open(path):
     library.arboris_python_sum.argtypes = [_DOUBLE, _SIZE, _DOUBLE]
     for function in (library.arboris_bootstrap, library.arboris_permutation, library.arboris_min_distances,
                      library.arboris_lloyd_step, library.arboris_ph_sweep, library.arboris_python_sum,
-                     library.arboris_silhouette, library.arboris_jackknife, library.arboris_exact_permutation):
+                     library.arboris_silhouette, library.arboris_jackknife, library.arboris_exact_permutation,
+                     library.arboris_omission_variances, library.arboris_weighted_pairs):
         function.restype = ctypes.c_int32
     return library
 
@@ -91,6 +94,19 @@ def _library_lloyd(library, values, centers):
     _checked(library.arboris_lloyd_step(_doubles(values), len(values), values.shape[1], _doubles(centers),
                                         len(centers), labels.ctypes.data_as(_I64), _doubles(updated)))
     return labels, updated
+
+
+def _library_omission_variances(library, values):
+    out = np.empty(values.shape[1])
+    _checked(library.arboris_omission_variances(_doubles(values), *values.shape, _doubles(out)))
+    return out
+
+
+def _library_weighted_pairs(library, values, weights, squared):
+    out = np.empty(1)
+    _checked(library.arboris_weighted_pairs(_doubles(values), _doubles(weights), len(values),
+                                           squared, _doubles(out)))
+    return float(out[0])
 
 
 def _library_silhouette(library, distances, positions, offsets):
@@ -153,6 +169,17 @@ def _agrees_with_reference(library) -> bool:
                 return False
     exact = _library_exact_permutation(library, np.array([2., 5., 8., 9.]), 2, 6, 'difference_in_means')
     if not _same(exact, [-5., -2., -1., 1., 2., 5.]):
+        return False
+    items = np.asfortranarray(np.random.default_rng(12).normal(size=(131, 10)))
+    expected = [np.var(np.delete(items, i, axis=1).sum(axis=1), ddof=1) for i in range(items.shape[1])]
+    if not _same(_library_omission_variances(library, items), expected):
+        return False
+    vector = items[:97, 0]
+    matrix = np.random.default_rng(42).uniform(size=(97, 97))
+    if (not _same(_library_weighted_pairs(library, vector, matrix, False),
+                  (matrix * vector[:, None] * vector[None, :]).sum())
+            or not _same(_library_weighted_pairs(library, vector, matrix, True),
+                         ((vector[:, None] - vector[None, :]) ** 2 * matrix).sum())):
         return False
     distances = np.abs(np.subtract.outer([0., 2., 3.], [0., 2., 3.]))
     scores = _library_silhouette(library, distances, np.array([0, 2, 1], dtype=np.uint64),
@@ -288,6 +315,33 @@ def python_sum(values):
             or values.ndim != 1 or values.size == 0):
         return None
     return _library_python_sum(library, np.ascontiguousarray(values))
+
+
+def omission_variances(values):
+    """Sample variances of row sums with each column removed in turn, or None for NumPy."""
+    if (type(values) is not np.ndarray or values.dtype != np.float64 or values.ndim != 2
+            or not values.flags.f_contiguous or not values.flags.aligned or values.shape[0] < 2
+            or values.shape[1] < 3 or np.geterr()['under'] != 'ignore'):
+        return None
+    library = _library()
+    if library is None:
+        return None
+    variances = _library_omission_variances(library, values)
+    return variances if np.isfinite(variances).all() else None
+
+
+def weighted_pair_sum(values, weights, *, squared_difference):
+    """Sum weighted ordered pairs in contiguous NumPy reduction order."""
+    if (values.ndim != 1 or not values.size or weights.shape != (values.size, values.size)
+            or any(type(a) is not np.ndarray or a.dtype != np.float64
+                   or not a.flags.c_contiguous or not a.flags.aligned for a in (values, weights))
+            or np.geterr()['under'] != 'ignore'):
+        return None
+    library = _library()
+    if library is None:
+        return None
+    total = _library_weighted_pairs(library, values, weights, squared_difference)
+    return total if np.isfinite(total) else None
 
 
 def silhouette_scores(distances, codes, groups):

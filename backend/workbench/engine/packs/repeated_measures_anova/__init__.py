@@ -12,7 +12,7 @@ import pandas as pd
 from scipy.stats import chi2, f as f_distribution
 from statsmodels.stats.anova import AnovaRM
 
-from workbench.data_v2 import all_finite, duplicate_count, group_slices
+from workbench.data_v2 import all_finite, duplicate_count, group_slices, result_array
 from workbench.contracts.common.envelope import ContractError
 from workbench.contracts.model.repeated_measures_anova import (
     MIXED_DESIGN_OPERATION_ID,
@@ -437,7 +437,7 @@ def _is_effectively_zero(value: float, scale: float) -> bool:
 
 def _json_native(value: Any) -> Any:
     if isinstance(value, np.ndarray):
-        return [_json_native(item) for item in value.tolist()]
+        return result_array(value, _json_native)
     if isinstance(value, (np.integer,)):
         return int(value)
     if isinstance(value, (np.floating,)):

@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 
 from workbench.canonical import sha256_canonical
+from workbench.data_v2.network import weight_graph
 from workbench.contracts.model.spatial_statistics import make_spatial_statistics_result
 from workbench.engine.packs.p7_common import make_p7_scope
 
@@ -104,14 +105,17 @@ def prepare_weights(values: np.ndarray, weights: Any, policy: Mapping[str, Any])
         if policy[field] not in choices:
             fail("SPATIAL_INVALID_POLICY", f"{field} is not declared")
     matrix = _matrix_from_weights(weights, len(values))
-    if not np.isfinite(matrix).all():
-        fail("SPATIAL_NONFINITE_WEIGHT", "weights must be finite")
-    if np.any(matrix < 0.0):
-        fail("SPATIAL_NEGATIVE_WEIGHT", "negative weights are not supported in this pack")
-    if np.any(np.diag(matrix) != 0.0):
-        fail("SPATIAL_NONZERO_DIAGONAL", "diagonal weights must be zero")
-    if policy["symmetry_policy"] == "require_symmetric" and not np.allclose(matrix, matrix.T, rtol=0.0, atol=1e-12):
-        fail("SPATIAL_ASYMMETRIC_WEIGHTS", "the declared policy requires a symmetric graph")
+    symmetry_atol = 1e-12 if policy["symmetry_policy"] == "require_symmetric" else None
+    graph = weight_graph(matrix, symmetry_atol=symmetry_atol)
+    if graph is None:
+        if not np.isfinite(matrix).all():
+            fail("SPATIAL_NONFINITE_WEIGHT", "weights must be finite")
+        if np.any(matrix < 0.0):
+            fail("SPATIAL_NEGATIVE_WEIGHT", "negative weights are not supported in this pack")
+        if np.any(np.diag(matrix) != 0.0):
+            fail("SPATIAL_NONZERO_DIAGONAL", "diagonal weights must be zero")
+        if symmetry_atol is not None and not np.allclose(matrix, matrix.T, rtol=0.0, atol=symmetry_atol):
+            fail("SPATIAL_ASYMMETRIC_WEIGHTS", "the declared policy requires a symmetric graph")
     row_sums = matrix.sum(axis=1)
     islands = np.flatnonzero(row_sums == 0.0)
     if islands.size and policy["islands_policy"] == "reject":
@@ -120,15 +124,15 @@ def prepare_weights(values: np.ndarray, weights: Any, policy: Mapping[str, Any])
         fail("SPATIAL_ZERO_ROW_SUM", "every row must have positive weight")
     normalized = matrix
     if policy["normalization"] == "row_standardize":
-        normalized = matrix.copy()
-        nonisland = row_sums > 0.0
-        normalized[nonisland] /= row_sums[nonisland, None]
-    nonzero = normalized != 0.0
-    component_edges = (matrix + matrix.T) != 0.0
-    components = _component_count(component_edges)
+        if graph is None:
+            normalized = matrix.copy()
+        np.divide(matrix, row_sums[:, None], out=normalized, where=(row_sums > 0.0)[:, None])
+    if graph is None:
+        graph = int(np.count_nonzero(matrix)), _component_count((matrix + matrix.T) != 0.0)
+    edges, components = graph
     summary = {
         "n_nodes": int(len(values)),
-        "n_edges": int(np.count_nonzero(matrix)),
+        "n_edges": edges,
         "normalization": policy["normalization"],
         "n_islands": int(islands.size),
         "n_components": int(components),

@@ -157,6 +157,61 @@ pub unsafe extern "C" fn arboris_permutation(pooled: *const f64, n: usize, left:
     }))
 }
 
+/// Sample variances of row totals after omitting each column. A column-major
+/// matrix reduces across its rows by sequential additions in column order.
+///
+/// # Safety
+/// Values holds rows * columns doubles in Fortran order. Out holds columns
+/// writable doubles disjoint from values.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_omission_variances(values: *const f64, rows: usize, columns: usize,
+                                                    out: *mut f64) -> i32 {
+    if rows < 2 || columns < 3 { return 1; }
+    let values = slice::from_raw_parts(values, rows * columns);
+    let out = slice::from_raw_parts_mut(out, columns);
+    guarded(std::panic::AssertUnwindSafe(|| {
+        let mut prefix = vec![0.0; rows];
+        let mut totals = vec![0.0; rows];
+        for (i, omitted) in values.chunks_exact(rows).enumerate() {
+            totals.copy_from_slice(&prefix);
+            for column in values[(i + 1) * rows..].chunks_exact(rows) {
+                for (sum, value) in totals.iter_mut().zip(column) {
+                    *sum += value;
+                }
+            }
+            let mean = numpy_sum::mean(&totals);
+            for sum in &mut totals {
+                *sum -= mean;
+                *sum *= *sum;
+            }
+            out[i] = numpy_sum::reduce(&totals) / (rows - 1) as f64;
+            for (sum, value) in prefix.iter_mut().zip(omitted) {
+                *sum += value;
+            }
+        }
+    }))
+}
+
+/// Sum weighted products or squared differences of ordered observation pairs.
+///
+/// # Safety
+/// Values holds n doubles, weights holds n * n row-major doubles, and out
+/// addresses one writable double disjoint from both inputs.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_weighted_pairs(values: *const f64, weights: *const f64, n: usize,
+                                                squared: u8, out: *mut f64) -> i32 {
+    if n == 0 || squared > 1 || n > isize::MAX as usize / 8 / n { return 1; }
+    let values = slice::from_raw_parts(values, n);
+    let weights = slice::from_raw_parts(weights, n * n);
+    guarded(|| {
+        *out = 0.0 + if squared == 1 {
+            numpy_sum::weighted_pairs::<true>(values, weights, 0)
+        } else {
+            numpy_sum::weighted_pairs::<false>(values, weights, 0)
+        };
+    })
+}
+
 /// Silhouette scores over a stable partition. Status 2 requests NumPy handling
 /// for nonfinite group means, including distances to zero-norm observations.
 ///

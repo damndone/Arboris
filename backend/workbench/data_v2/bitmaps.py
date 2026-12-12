@@ -23,6 +23,8 @@ def library():
     ptr, size = ctypes.c_void_p, ctypes.c_size_t
     lib.arboris_data_network_paths.argtypes = [ptr, size, ctypes.c_uint8, size, ptr, ptr]
     lib.arboris_data_network_paths.restype = ctypes.c_int32
+    lib.arboris_data_weight_graph.argtypes = [ptr, size, ctypes.c_double, ptr]
+    lib.arboris_data_weight_graph.restype = ctypes.c_int32
     lib.arboris_data_pack.argtypes = [ptr, size, ptr, size]
     lib.arboris_data_pack.restype = ctypes.c_int32
     lib.arboris_data_positions.argtypes = [ptr, size, size, ptr, size]

@@ -104,3 +104,32 @@ pub fn jackknife_medians(values: &[f64], out: &mut [f64]) {
         };
     }
 }
+
+/// Apply the same pairwise tree to generated row-major matrix entries without
+/// building the full product or squared-distance matrix.
+pub fn weighted_pairs<const SQUARED: bool>(values: &[f64], weights: &[f64], offset: usize) -> f64 {
+    let len = weights.len();
+    if len > 128 {
+        let half = len / 2 / 8 * 8;
+        return weighted_pairs::<SQUARED>(values, &weights[..half], offset)
+            + weighted_pairs::<SQUARED>(values, &weights[half..], offset + half);
+    }
+    let n = values.len();
+    let mut row = offset / n;
+    let mut col = offset % n;
+    let mut products = [0.0; 128];
+    for (slot, &weight) in products.iter_mut().zip(weights) {
+        *slot = if SQUARED {
+            let delta = values[row] - values[col];
+            delta * delta * weight
+        } else {
+            weight * values[row] * values[col]
+        };
+        col += 1;
+        if col == n {
+            row += 1;
+            col = 0;
+        }
+    }
+    pairwise(&products[..len])
+}

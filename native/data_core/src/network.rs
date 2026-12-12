@@ -117,3 +117,63 @@ pub unsafe extern "C" fn arboris_data_network_paths(
         slice::from_raw_parts_mut(scores, n),
     )
 }
+
+fn representative(parents: &mut [usize], mut node: usize) -> usize {
+    while node != parents[node] {
+        parents[node] = parents[parents[node]];
+        node = parents[node];
+    }
+    node
+}
+
+/// Summarize finite, nonnegative, loop-free weighted graphs. Status 1 requests
+/// reference validation for unsupported values, asymmetry or overflow risk.
+/// # Safety
+/// Matrix addresses n squared aligned doubles. Summary has two disjoint usize slots.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_weight_graph(
+    matrix: *const f64,
+    n: usize,
+    symmetry_atol: f64,
+    summary: *mut usize,
+) -> i32 {
+    if matrix.is_null()
+        || !matrix.is_aligned()
+        || n == 0
+        || n > isize::MAX as usize / 8 / n
+        || summary.is_null()
+        || !summary.is_aligned()
+        || !(symmetry_atol >= 0.0)
+    {
+        return -1;
+    }
+    let matrix = slice::from_raw_parts(matrix, n * n);
+    let mut parents: Vec<_> = (0..n).collect();
+    let mut edges = 0;
+    let mut components = n;
+    for (i, row) in matrix.chunks_exact(n).enumerate() {
+        for (j, &weight) in row.iter().enumerate() {
+            if weight == 0.0 {
+                continue;
+            }
+            if i == j
+                || !(0.0..=f64::MAX / 2.0).contains(&weight)
+                || (symmetry_atol.is_finite() && (weight - matrix[j * n + i]).abs() > symmetry_atol)
+            {
+                return 1;
+            }
+            edges += 1;
+            if components > 1 {
+                let left = representative(&mut parents, i);
+                let right = representative(&mut parents, j);
+                if left != right {
+                    parents[right] = left;
+                    components -= 1;
+                }
+            }
+        }
+    }
+    *summary = edges;
+    *summary.add(1) = components;
+    0
+}

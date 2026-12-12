@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 import numpy as np
 import pandas as pd
 
+from workbench.native_kernels import omission_variances
 from workbench.contracts.model.multivariate import make_result_envelope
 
 from .common import MultivariatePackError, json_native, prepare_numeric_frame
@@ -77,15 +78,11 @@ def _safe_correlation(left: np.ndarray, right: np.ndarray) -> float | None:
     return value if np.isfinite(value) else None
 
 
-def _alpha_for_values(values: np.ndarray) -> float | None:
-    if values.shape[1] < 2:
+def _alpha(total_variance: float, variances: np.ndarray) -> float | None:
+    count = len(variances)
+    if count < 2 or total_variance <= 0.0 or not np.isfinite(total_variance):
         return None
-    total = values.sum(axis=1)
-    total_variance = float(np.var(total, ddof=1))
-    if total_variance <= 0.0 or not np.isfinite(total_variance):
-        return None
-    item_variance_sum = float(np.var(values, axis=0, ddof=1).sum())
-    return float(values.shape[1] / (values.shape[1] - 1) * (1.0 - item_variance_sum / total_variance))
+    return float(count / (count - 1) * (1.0 - float(variances.sum()) / total_variance))
 
 
 def cronbach_alpha(
@@ -138,24 +135,31 @@ def cronbach_alpha(
             "MULTIVARIATE_INSUFFICIENT_VARIANCE",
             "total score variance must be positive for Cronbach alpha",
         )
-    alpha = _alpha_for_values(values)
+    item_variances = np.var(values, axis=0, ddof=1)
+    alpha = _alpha(total_variance, item_variances)
     if alpha is None:
         raise MultivariatePackError(
             "MULTIVARIATE_INSUFFICIENT_VARIANCE",
             "Cronbach alpha is undefined for this item set",
         )
 
+    omitted = omission_variances(values)
     diagnostics: list[dict[str, object]] = []
     for index, item in enumerate(normalized_items):
-        rest = total - values[:, index]
-        deleted = np.delete(values, index, axis=1)
+        correlation = _safe_correlation(values[:, index], total - values[:, index])
+        alpha_if_deleted = None
+        if omitted is not None:
+            alpha_if_deleted = _alpha(float(omitted[index]), np.delete(item_variances, index))
+        elif len(normalized_items) > 2:
+            deleted = np.delete(values, index, axis=1)
+            remaining_variance = float(np.var(deleted.sum(axis=1), ddof=1))
+            if remaining_variance > 0.0 and np.isfinite(remaining_variance):
+                alpha_if_deleted = _alpha(remaining_variance, np.var(deleted, axis=0, ddof=1))
         diagnostics.append(
             {
                 "item": item,
-                "corrected_item_total_correlation": _safe_correlation(
-                    values[:, index], rest
-                ),
-                "alpha_if_deleted": _alpha_for_values(deleted),
+                "corrected_item_total_correlation": correlation,
+                "alpha_if_deleted": alpha_if_deleted,
             }
         )
 
