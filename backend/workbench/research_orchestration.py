@@ -153,6 +153,10 @@ def compose_roles(names):
         schema = _binding_schema(name)
         required = schema["required"]
         roles[name] = {"required": required, "optional": sorted(schema["properties"].keys() - set(required))}
+        if STEPS[name].produces_dataset:
+            roles[name]["produces_dataset"] = STEPS[name].produced_dataset_kind
+        if STEPS[name].consumes_input_frame:
+            roles[name]["consumes_frame"] = True
     return roles
 
 

@@ -121,6 +121,8 @@ def test_parallel_schema_and_steps_offer_the_composer_from_the_binding_contract(
         item, = capability_page(capability=name)["items"]
         assert roles["required"] == item["schema"]["required"]
         assert set(roles["required"] + roles["optional"]) == set(item["schema"]["properties"])
+        assert bool(roles.get("consumes_frame")) == item["requirements"]["consumes_frame"]
+        assert roles.get("produces_dataset") == item["requirements"].get("produces_dataset")
     scope = {"request_tool_names": ["run_operation", SCHEMA, CONTRACT], "allowed_operations": []}
     assert "compose" not in inspection_actions(CONTRACT, contract, scope)
     assert first["messages"][0] == second["messages"][0]

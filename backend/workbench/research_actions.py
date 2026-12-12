@@ -41,7 +41,8 @@ def _compose_hint(view, policies):
     if roles:
         return {"design": "compose", "goal_bindings": roles,
                 "use": "Each goal uses capability and bindings. Use these binding keys directly, retain nested options. "
-                       "Use from for earlier goal numbers. Inspect research_capability for missing types."}
+                       "For a derived input put from:[producer number] beside bindings (1-based). "
+                       "Inspect research_capability for missing types."}
 
 
 def inspection_actions(tool, view, metadata):
@@ -120,8 +121,8 @@ def project_binding_facts(content, payload):
             facts[key] = names
     if not facts:
         return content
-    facts["scope"] = ("Source only. Use distinct role columns. Check levels again on complete cases. "
-                      "Unlisted counts unknown. Two levels do not establish 0/1 coding.")
+    facts["scope"] = ("Use distinct role columns. Recheck complete cases. For a specified pair among more groups "
+                      "compose an explicit subset first. Other counts in schema. Two levels need not be 0/1.")
     if len(json.dumps({"binding_facts": facts}, ensure_ascii=False).encode()) > BINDING_FACTS_BUDGET:
         return content
     wire = json.loads(content)
