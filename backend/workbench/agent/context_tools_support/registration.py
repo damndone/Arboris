@@ -86,7 +86,18 @@ def with_inspected_address(definition: ToolDefinition) -> ToolDefinition:
     def addressed(arguments: dict[str, Any], context: ToolContext) -> Any:
         output = handler(arguments, context)
         address = inspected_address(output)
-        return output if address is None else {**output, "inspected_address": address}
+        if address is None:
+            return output
+        view = {**output, "inspected_address": address}
+        if (context.metadata.get("discovery_tools") and definition.tool_id in
+                {"inspect_data_schema", "inspect_operation_contract"}):
+            from ...research_actions import inspection_actions
+            from ..tools import _json_size
+
+            actions = inspection_actions(definition.tool_id, view, context.metadata["request_tool_names"])
+            if actions and _json_size({**view, "next_actions": actions}) <= definition.max_output_budget:
+                view["next_actions"] = actions
+        return view
 
     return dataclasses.replace(definition, handler=addressed)
 

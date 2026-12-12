@@ -72,6 +72,18 @@ async def _invoke(core, call, tool_context):
         from .request_details import DETAIL_TOOL
         scoped = tool_id in {DETAIL_TOOL, "run_operation", "inspect_operation_contract"}
         request_scope = {"request_tool_names": [t.get("tool_id") for t in core.tools]} if scoped else {}
+        discovery = (tool_context or {}).get("discovery_tools")
+        if discovery is not None:
+            from .progressive import STARTER, offered_call
+
+            current = {tool["tool_id"] for tool in core.tools}
+            offered = STARTER.intersection(discovery, current)
+            if not offered_call(call, offered):
+                return ToolResult(tool_call_id=call_id, tool_id=tool_id, ok=False, error="tool_not_offered",
+                                  error_details=[{"message": "Nothing ran. Use the full forms on the next request."}])
+            request_scope = {"request_tool_names": sorted(offered)}
+            if tool_id == DETAIL_TOOL:
+                request_scope["discoverable_tool_names"] = sorted(current)
         return await core.tool_runtime.execute(call, session_id=core.session_id, metadata={
             **(tool_context or {}), **request_scope, 'command_id':core._active_command_id, 'provider_step':core._steps_used,
             'address_snapshot':lambda: _latest_address(core),

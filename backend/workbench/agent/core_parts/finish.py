@@ -248,6 +248,9 @@ class FinishMixin:
                 error = "tool_runtime_unavailable"
             else:
                 from ..tool_batches import partition, run_reads, run_single
+                batch_context = tool_context
+                if self.progressive and payload.get("discovery_tools", []) is not None:
+                    batch_context = {**(tool_context or {}), "discovery_tools": payload.get("discovery_tools", [])}
                 confirmation_ready = False
                 recovery_stopped = False
                 prepared = {}
@@ -257,7 +260,7 @@ class FinishMixin:
                     tool_id = str(tool_call.get("tool_id", ""))
                     batch = groups.get(id(tool_call))
                     if batch is not None and not recovery_stopped:
-                        task = asyncio.create_task(run_reads(self, batch, tool_context=tool_context))
+                        task = asyncio.create_task(run_reads(self, batch, tool_context=batch_context))
                         self._active_tool_task = task
                         try:
                             prepared.update(await task)
@@ -265,7 +268,7 @@ class FinishMixin:
                             if self._active_tool_task is task:
                                 self._active_tool_task = None
                     result, recovery = (prepared.pop(tool_call["tool_call_id"]) if tool_call["tool_call_id"] in prepared else
-                        await run_single(self, tool_call, tool_context=tool_context, skip=recovery_stopped))
+                        await run_single(self, tool_call, tool_context=batch_context, skip=recovery_stopped))
                     recovery_stopped = recovery_stopped or bool(recovery and recovery["exhausted"])
                     if not result.ok and result.error in {
                         "agent_aborted",

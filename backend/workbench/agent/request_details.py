@@ -95,7 +95,8 @@ def request_details_tool(project, session_id, scope):
         tools = arguments.get("tools", [])
         references = arguments.get("references", [])
         protocol = arguments.get("protocol", False)
-        if not (tools or references or protocol) or not set(tools) <= offered:
+        discoverable = context.metadata.get("discoverable_tool_names", offered)
+        if not (tools or references or protocol) or not set(tools) <= set(discoverable):
             raise ToolVisibleError("Select a tool offered in this request or a result_ref from this conversation.")
         if references:
             repository = JsonlSessionRepository(project / "workbench", create=False)

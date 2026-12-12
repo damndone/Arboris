@@ -37,7 +37,14 @@ def invocation_id(session_id, command_id, step, call_id):
 
 
 def _runtime_contract(core):
+    discovery = {}
+    if getattr(core, "progressive", False):
+        from .progressive import PROFILE
+
+        discovery["discovery"] = PROFILE
+
     return json.loads(json.dumps({"model": core.model_name, "model_config": core.model_config_identity,
+        **discovery,
         "tools": core.tools, "compaction": core.compaction_policy.to_dict() if core.compaction_policy else None},
         ensure_ascii=False, allow_nan=False))
 

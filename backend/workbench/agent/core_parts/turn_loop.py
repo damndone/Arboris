@@ -228,10 +228,21 @@ class TurnLoopMixin:
                 })
         normal_tools = ([] if getattr(self, "_proposals_closed", False) else
                         ([initial_plan_tool] if initial_plan_tool is not None else self.tools))
+        discovery = False
+
         async def prepare(snapshot):
-            return await self._ordinary_request(snapshot, normal_tools, detail_view=detail_view,
+            nonlocal discovery
+            current, ordinary = await self._ordinary_request(snapshot, normal_tools, detail_view=detail_view,
                 can_read_prefetch=can_read_prefetch, fit_contract=fit_contract, command_id=command_id,
                 continuation=continuation)
+            if (self.progressive and detail_view and normal_tools and self.research_review_mode() == "ask"
+                    and self.initial_plan_context is None):
+                from ..progressive import discovery_request
+
+                scoped = discovery_request(ordinary, self._steps_used)
+                discovery = scoped is not ordinary
+                return current, scoped
+            return current, ordinary
 
         if phase_request is None:
             snapshot = context
@@ -521,6 +532,8 @@ class TurnLoopMixin:
             payload["numeric_check"] = {"error": "the numeric check could not run"}
         if tool_calls:
             payload["tool_calls"] = list(tool_calls.values())
+            if self.progressive:
+                payload["discovery_tools"] = [tool["tool_id"] for tool in request.tools] if discovery else None
         if reasoning is not None and reasoning.delta and finish_reason != "aborted":
             payload["reasoning_content"] = reasoning.delta
             payload["reasoning_source"] = dict(reasoning.reasoning_source or {})

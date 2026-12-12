@@ -1,0 +1,201 @@
+"""Exercise the real Agent request, egress and dispatcher with a scripted HTTP transport."""
+
+import asyncio
+import json
+
+from jsonschema import Draft202012Validator
+import pytest
+
+from tests.test_agent_core_restart import Adapter, ProcessLost, Runtime, setup as restart
+from tests.test_research_intents import DID, data, design_fixture
+from tests.test_research_preparation import CONTRACT, SCHEMA, STEPS, request, selected
+from tests.test_v192_agent_request_projection import offered, setup
+from workbench.agent.model import ModelStreamEvent
+from workbench.agent.operations import OperationRegistry
+from workbench.agent.protocol import chain_agent_protocol, step_vocabulary_lines
+from workbench.agent.turn_journal import TurnRecoveryRequired
+from workbench.agent.workflow_contracts import workflow_step_operations
+from workbench.research_intents import agent_intent_schema
+
+
+SWITCH = "WORKBENCH_AGENT_PROGRESSIVE"
+DETAIL = "inspect_request_details"
+
+
+def exchange(root, monkeypatch, *batches, initial=False):
+    sent = []
+
+    def respond(bodies):
+        sent.append(bodies[-1])
+        if len(sent) > len(batches):
+            return {"content": "Checked."}, "stop"
+        return {"tool_calls": [
+            {"index": i, "id": f"read-{len(sent)}-{i}", "type": "function",
+             "function": {"name": name, "arguments": json.dumps(args)}}
+            for i, (name, args) in enumerate(batches[len(sent)-1])
+        ]}, "tool_calls"
+
+    monkeypatch.setenv(SWITCH, "1")
+    repo, registry, ask = setup(root, monkeypatch, respond=respond, first_plan=initial)
+    ask("查看数据和方法限制。")
+    return sent, registry, ask, repo
+
+
+def replies(body):
+    return [json.loads(m["content"]) for m in body["messages"] if m["role"] == "tool"]
+
+
+def test_progressive_start_keeps_all_designs_and_a_stable_prefix_then_restores_exact_contracts(tmp_path, monkeypatch):
+    root, args, _ = selected(tmp_path)
+    sent, registry, ask, _ = exchange(root, monkeypatch, [(SCHEMA, args)], [(CONTRACT, request(args))])
+    first, second, expanded = sent
+    assert first["tools"] == second["tools"] and first["messages"][0] == second["messages"][0]
+    complete = chain_agent_protocol(OperationRegistry())
+    assert step_vocabulary_lines() not in first["messages"][0]["content"]
+    assert all(name in first["messages"][0]["content"] for name in workflow_step_operations())
+    assert len(json.dumps(first, ensure_ascii=False, separators=(",", ":")).encode()) <= 50000, (
+        "Defer workflow details through inspect_request_details and keep the research discovery request bounded")
+    tools = offered(first)
+    assert {SCHEMA, CONTRACT, DETAIL, "run_operation"} <= set(tools) < set(offered(expanded))
+    narrow = tools["run_operation"]["parameters"]
+    assert set(narrow["properties"]) == {"source", "intent"}
+    assert narrow["properties"]["intent"] == agent_intent_schema()
+    assert not Draft202012Validator(narrow).is_valid({"request_ref": "f"*64})
+    assert {"run_operation", CONTRACT, DETAIL} <= set(replies(second)[0]["output"]["next_actions"])
+    assert set(offered(expanded)) == {t["tool_id"] for t in registry.descriptors()}
+    assert expanded["messages"][0]["content"] == complete
+    output = replies(expanded)[-1]["output"]
+    assert set(output["contract"]["step_vocabulary"]["step_operations"]) == set(STEPS)
+    assert output["inspected_address"] == replies(second)[0]["output"]["inspected_address"]
+    assert offered(ask("继续查看结果。")) == offered(expanded)
+
+
+@pytest.mark.parametrize("hidden,arguments", [
+    ("save_report_version", {}), ("run_operation", {"plan_step_id": "not_activated"}),
+])
+def test_discovery_cannot_authorize_an_unoffered_call_in_the_same_batch(tmp_path, monkeypatch, hidden, arguments):
+    root, _, _ = selected(tmp_path)
+    sent, _, _, _ = exchange(root, monkeypatch, [(DETAIL, {"tools": ["save_report_version"]}), (hidden, arguments)])
+    assert "save_report_version" not in offered(sent[0])
+    read, rejected = replies(sent[1])
+    assert read["ok"] and rejected["error"] == "tool_not_offered"
+    assert "save_report_version" in offered(sent[1])
+
+
+def test_requesting_the_protocol_recovers_all_tools_without_an_extra_lookup(tmp_path, monkeypatch):
+    root, _, _ = selected(tmp_path)
+    sent, registry, _, _ = exchange(root, monkeypatch, [(DETAIL, {"protocol": True})])
+    assert len(sent) == 2 and replies(sent[1])[0]["ok"]
+    assert len(sent[0]["tools"]) < len(sent[1]["tools"]) == len(registry.descriptors())
+    assert sent[1]["messages"][0]["content"] == chain_agent_protocol(OperationRegistry())
+
+
+def test_discovery_cannot_replace_a_mandatory_plan(tmp_path, monkeypatch):
+    sent, _, _, _ = exchange(tmp_path, monkeypatch, initial=True)
+    assert set(offered(sent[0])) == {"update_plan"}
+
+
+def test_parallel_reads_do_not_activate_deferred_tools(tmp_path, monkeypatch):
+    root, args, _ = selected(tmp_path)
+    sent, registry, _, _ = exchange(root, monkeypatch, [(SCHEMA, args), ("inspect_diagnostics", args)])
+    assert all(registry.is_read_only(tool) for tool in (SCHEMA, "inspect_diagnostics"))
+    allowed, deferred = replies(sent[1])
+    assert allowed["ok"] and deferred["error"] == "tool_not_offered"
+
+
+class Script(Adapter):
+    def __init__(self, calls):
+        super().__init__()
+        self.calls = calls
+
+    async def stream(self, request):
+        self.requests.append(request)
+        name, args = self.calls[len(self.requests) - 1]
+        call = {"tool_call_id": f"call-{len(self.requests)}", "tool_id": name, "arguments": args}
+        yield ModelStreamEvent.tool_call_delta(request.request_id, call)
+        yield ModelStreamEvent.done(request.request_id, "tool_calls")
+
+
+def attach_protocol(repo, session):
+    repo.append(session, "custom_message", {"name": "workbench_agent_protocol", "audience": "model",
+                                             "content": chain_agent_protocol(OperationRegistry())})
+
+
+def test_scope_rechecks_joint_read_permission_after_the_request(tmp_path, monkeypatch):
+    from workbench.agent.permissions import PermissionClass, Rule, Rules
+
+    monkeypatch.setenv(SWITCH, "1")
+    case = design_fixture(tmp_path, monkeypatch, data())
+    session, core = case.orchestrator._chain("chain-a")
+    attach_protocol(case.repository, session)
+
+    class Revoke(Adapter):
+        async def stream(self, request_body):
+            if self.requests:
+                async for event in super().stream(request_body):
+                    yield event
+                return
+            self.requests.append(request_body)
+            case.orchestrator.permission_rules = Rules(deny=(Rule(PermissionClass.READ, SCHEMA),))
+            args = request(dict(run_id=case.run_id, node_id="stage:source", active_head_run_id=case.run_id))
+            call = {"tool_call_id": "read", "tool_id": CONTRACT, "arguments": dict(args, include_data_schema=True)}
+            yield ModelStreamEvent.tool_call_delta(request_body.request_id, call)
+            yield ModelStreamEvent.done(request_body.request_id, "tool_calls")
+
+    core.adapter = Revoke()
+    asyncio.run(core.prompt("查看数据和方法限制。", budget={"max_steps": 3, "timeout_s": 30}))
+    first, expanded = core.adapter.requests
+    assert len(first.tools) < len(expanded.tools)
+    receipt = json.loads(expanded.messages[-1]["content"])
+    assert not receipt["ok"] and SCHEMA in str(receipt) and "deposits" not in str(receipt)
+
+
+def test_discovery_survives_restart_and_cannot_expand_during_recovery(tmp_path, monkeypatch):
+    root, _, _ = selected(tmp_path / "read")
+    _, registry, _ = setup(root, monkeypatch)
+    monkeypatch.setenv(SWITCH, "1")
+
+    def open_core(adapter, create=False):
+        core, store, repo = restart(tmp_path, adapter, runtime=Runtime(tmp_path), create=create)
+        core.tools = registry.descriptors()
+        if create:
+            attach_protocol(repo, "session-a")
+        return core, store
+
+    async def crash(*args, **kwargs):
+        raise ProcessLost()
+
+    async def scenario():
+        core, store = open_core(Script([("save_report_version", {})]), True)
+        monkeypatch.setattr(core, "_finish_assistant", crash)
+        with pytest.raises(ProcessLost):
+            await core.prompt("查看数据。", budget={"max_steps": 3, "timeout_s": 30})
+        [interrupted] = store.list_active()
+        monkeypatch.delenv(SWITCH)
+        with pytest.raises(TurnRecoveryRequired, match="runtime contract"):
+            await open_core(Adapter())[0].resume(interrupted.turn_id)
+        monkeypatch.setenv(SWITCH, "1")
+        adapter = Adapter()
+        await open_core(adapter)[0].resume(interrupted.turn_id)
+        assert not (tmp_path / "effects.txt").exists()
+        assert json.loads(adapter.requests[0].messages[-1]["content"])["error"] == "tool_not_offered"
+
+    asyncio.run(scenario())
+
+
+def test_discovery_submits_a_bound_research_design_without_expanding_or_skipping_review(tmp_path, monkeypatch):
+    monkeypatch.setenv(SWITCH, "1")
+    case = design_fixture(tmp_path, monkeypatch, data())
+    session, core = case.orchestrator._chain("chain-a")
+    attach_protocol(case.repository, session)
+    source = {"run_id": case.run_id, "node_ref": "stage:source"}
+    core.adapter = Script([(SCHEMA, dict(run_id=case.run_id, node_id="stage:source", active_head_run_id=case.run_id)),
+                           ("run_operation", {"source": source, "intent": DID})])
+    asyncio.run(core.prompt("比较两组在两个时期的变化。", budget={"max_steps": 3, "timeout_s": 30}))
+    first, proposal = core.adapter.requests
+    assert first.tools == proposal.tools and len(first.tools) < len(core.tools)
+    outputs = [json.loads(e.payload["content"]) for e in case.repository.get_branch(session)
+               if e.payload.get("role") == "tool"]
+    assert outputs[0]["ok"] and outputs[1]["ok"], outputs[-1].get("error")
+    assert outputs[1]["output"]["requires_confirmation"]
+    assert outputs[1]["output"]["proposal"]["preconditions"]["research"]["intent"]["design"] == DID["design"]

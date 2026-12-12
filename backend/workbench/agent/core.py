@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections import deque
 from collections.abc import Iterable, Mapping
 from typing import Any
@@ -46,6 +47,7 @@ class AgentCore(PhaseDriverMixin, CommandMixin, TurnLoopMixin, FinishMixin, Life
         turn_journal=None,
     ) -> None:
         self.repository = repository
+        self.progressive = os.environ.get("WORKBENCH_AGENT_PROGRESSIVE") == "1"
         self.events = events
         self.adapter = adapter
         self.session_id = session_id
