@@ -10,7 +10,7 @@ import hashlib
 import re
 
 from workbench.agent.protocol import (CHAIN_AGENT_PROTOCOL, INLINE_REFERENCE_STEP_IDS, INLINE_SIGNATURE_STEP_IDS,
-                                      MAIN_AGENT_PROTOCOL, step_vocabulary_lines)
+                                      MAIN_AGENT_PROTOCOL, REFERENCE_STEP_IDS, step_vocabulary_lines)
 from workbench.agent.workflow_contracts import workflow_step_vocabulary
 
 STEP_LINE = re.compile(r"^  - ([a-z_]+(?:\.[a-z_0-9]+)+) -> ")
@@ -77,7 +77,12 @@ def test_index_required_shorthand_follows_changed_declarations_and_empty_excepti
     for entry in common:
         entry["required"] = ["future_required_field"]
     common[0]["required"] = []
-    monkeypatch.setattr(workflow_contracts, "workflow_step_vocabulary", lambda: vocabulary)
+
+    def changed_vocabulary(*, detailed_steps):
+        assert set(detailed_steps) == INLINE_SIGNATURE_STEP_IDS.union(REFERENCE_STEP_IDS)
+        return vocabulary
+
+    monkeypatch.setattr(workflow_contracts, "workflow_step_vocabulary", changed_vocabulary)
 
     assert _index_required(step_vocabulary_lines()) == {
         operation_id: entry["required"] for operation_id, entry in entries.items()

@@ -184,8 +184,7 @@ def confirmed_fit_preview(facts):
 def first_unseen_result(messages):
     """Results after the model's last reply have not been read by it yet, so they go in full; only results it
     has already answered are shortened to a reference it can open again."""
-    replies = [index for index, message in enumerate(messages) if message.get("role") == "assistant"]
-    return replies[-1] + 1 if replies else 0
+    return next((i for i in range(len(messages), 0, -1) if messages[i - 1].get("role") == "assistant"), 0)
 
 
 def request_messages(snapshot, repository, session_id, offered, requested):

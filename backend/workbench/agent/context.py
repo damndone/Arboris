@@ -161,7 +161,6 @@ def project_published_contracts(snapshot: ContextSnapshot, tools: list[dict[str,
     This is a model view, not an execution reference or a mutation of the WAL.
     Scientific evidence, errors, approval records and other tool results stay full.
     """
-    from copy import deepcopy
     from .protocol import _reference_step_spec, step_reference
 
     calls = set()
@@ -227,19 +226,19 @@ def project_published_contracts(snapshot: ContextSnapshot, tools: list[dict[str,
             if name in references and (name not in published or not isinstance(spec, dict)
                                       or _reference_step_spec(spec) != published[name]):
                 return message
-        projected = deepcopy(result)
-        compact = projected["output"]["contract"]
-        compact["editable_schema"] = {"published_in": f"run_operation.{operation_id}.changes",
-                                       "schema_sha256": digest(editable)}
-        for name, spec in compact["step_vocabulary"]["step_operations"].items():
+        contract["editable_schema"] = {
+            "published_in": f"run_operation.{operation_id}.changes",
+            "schema_sha256": digest(editable),
+        }
+        for name, spec in specs.items():
             if name not in published:
                 continue
             equal = [key for key, value in spec.items() if key in published[name] and published[name][key] == value]
             retained = {key: value for key, value in spec.items() if key not in equal}
             retained["same_as_published"] = {"name": "workbench_agent_protocol:" + name,
                                             "schema_sha256": digest(published[name]), "unchanged_fields": equal}
-            compact["step_vocabulary"]["step_operations"][name] = retained
-        content = json.dumps(projected, ensure_ascii=False, sort_keys=True, allow_nan=False)
+            specs[name] = retained
+        content = json.dumps(result, ensure_ascii=False, sort_keys=True, allow_nan=False)
         return {**message, "content": content} if len(content.encode()) < len(message["content"].encode()) else message
 
     candidate_ids = {id(message) for message in candidates}
