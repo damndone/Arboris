@@ -8,6 +8,7 @@ from dataclasses import dataclass, field, replace
 from itertools import islice
 from typing import Any
 
+from ..egress import SUMMARY_SCOPE
 from .compaction import (
     SUMMARY_NAME, UNVERIFIED_SUMMARY_NAME, is_standing, latest_compaction, live_start, model_custom_content,
     model_history_message,
@@ -228,6 +229,7 @@ class ContextBuilder:
                             "them again by id.\n" + summary
                         ),
                         "name": SUMMARY_NAME if verified else UNVERIFIED_SUMMARY_NAME,
+                        SUMMARY_SCOPE: payload.get(SUMMARY_SCOPE),
                     })
                     source_entry_ids.append(entry.entry_id)
 

@@ -223,6 +223,10 @@ class RecordingAdapter:
         self._active = None
 
     @property
+    def config(self):
+        return getattr(self.adapter, "config", None)
+
+    @property
     def request_wait_s(self):
         return getattr(self.adapter, "request_wait_s", 0.0)
 

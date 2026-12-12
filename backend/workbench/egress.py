@@ -349,17 +349,17 @@ def _delegated_evidence_denial(tool_id, payload, policy, provider_id, locality, 
     return None
 
 
-def _tool_names_by_call_id(messages: Sequence[Mapping[str, Any]]) -> dict[str, str]:
-    names: dict[str, str] = {}
-    for message in messages:
-        for call in message.get("tool_calls") or ():
-            if not isinstance(call, Mapping):
-                continue
-            function = call.get("function")
-            name = function.get("name") if isinstance(function, Mapping) else call.get("tool_id")
-            call_id = call.get("id") or call.get("tool_call_id")
-            if call_id and name:
-                names[str(call_id)] = str(name)
+def _tool_names_by_call_id(message: Mapping[str, Any]) -> dict[str, str | None]:
+    names: dict[str, str | None] = {}
+    for call in message.get("tool_calls") or ():
+        if not isinstance(call, Mapping):
+            continue
+        function = call.get("function")
+        name = function.get("name") if isinstance(function, Mapping) else call.get("tool_id")
+        call_id = call.get("id") or call.get("tool_call_id")
+        if call_id:
+            key = str(call_id)
+            names[key] = str(name) if name and key not in names else None
     return names
 
 
@@ -602,6 +602,7 @@ _AUDIT_LOCK = threading.Lock()
 CONTEXT_PACKET_KEY = "context_packet"
 REQUEST_RESULT_REF = "_workbench_request_result_ref"
 REQUEST_TOOL_OUT_OF_SCOPE = "_workbench_tool_out_of_scope"
+SUMMARY_SCOPE = "_workbench_summary_scope"
 _MODEL_ESTIMATES_LINE = "\nmodel_estimates: "
 RESEARCH_RESULTS_LINE = "Verified research results with run:artifact references. Use the stated limits. "
 _WORKFLOW_RESULTS_LINE = ("\nResults (the same public view inspect_operation_artifact serves; answer from these, "
@@ -674,6 +675,19 @@ def project_evidence_content(content: str, packet: Mapping[str, Any], *, policy:
     return projected
 
 
+def _summary_scope(policy, base_url, provider_id, locality):
+    return sha256_canonical({"policy": policy.to_dict(), "base_url": base_url,
+                             "provider_id": provider_id, "locality": locality})
+
+
+def project_summary_history(messages, config):
+    """Apply the same reader checks before the summarizer loses message boundaries."""
+    policy = load_policy(current_project())
+    scope = _summary_scope(policy, config.base_url, config.provider_id, config.data_location)
+    filtered, _ = _project_messages(messages, policy, config.base_url, config.provider_id, config.data_location)
+    return filtered, scope
+
+
 def guard_outgoing_messages(
     messages: Sequence[Mapping[str, Any]],
     *,
@@ -686,9 +700,14 @@ def guard_outgoing_messages(
 
     project = current_project()
     policy = load_policy(project)
-    locality = data_location
+    guarded, decisions = _project_messages(messages, policy, base_url, provider_id, data_location)
+    _audit(project, policy, data_location, provider_id, base_url, model, guarded, decisions)
+    return guarded
+
+
+def _project_messages(messages, policy, base_url, provider_id, locality):
     allowed = policy.allowed_classes(provider_id=provider_id, locality=locality)
-    tool_names = _tool_names_by_call_id(messages)
+    tool_names: dict[str, str | None] = {}
     parsed = [_expanded(message[CONTEXT_PACKET_KEY]) if message.get(CONTEXT_PACKET_KEY) is not None
               else _expanded(_parse_json(message.get("content"))) for message in messages]
     protected = _protected_columns(policy, locality, parsed)
@@ -705,8 +724,21 @@ def guard_outgoing_messages(
         content = message.get("content")
         payload = parsed[index]
         tool_id: str | None = None
+        if role == "assistant":
+            tool_names = _tool_names_by_call_id(message)
+        elif role == "user":
+            tool_names.clear()
+        if SUMMARY_SCOPE in outgoing:
+            if outgoing.pop(SUMMARY_SCOPE) != _summary_scope(policy, base_url, provider_id, locality):
+                if role != "system":
+                    raise EgressPolicyError("Sharing settings changed during compaction. Prepare a new summary.")
+                outgoing["content"] = _withheld_note("conversation_summary", "sharing_policy", None,
+                    reason="Read original evidence again under the current sharing settings.")
+                decisions.append(_Decision(index, role, "sharing_policy", "withheld"))
+                guarded.append(outgoing)
+                continue
         if role == "tool":
-            tool_id = tool_names.get(str(message.get("tool_call_id", "")))
+            tool_id = tool_names.pop(str(message.get("tool_call_id", "")), None)
             content_class = tool_content_class(tool_id)
             if isinstance(payload, Mapping) and payload.get("ok") is False and payload.get("output") is None:
                 # A failed call returned no content, only its error. Withholding
@@ -826,8 +858,7 @@ def guard_outgoing_messages(
         decision = "withheld_in_part" if protocols else "redacted" if columns else "sent"
         decisions.append(_Decision(index, role, content_class, decision, tool_id, columns, protocols))
         guarded.append(outgoing)
-    _audit(project, policy, locality, provider_id, base_url, model, guarded, decisions)
-    return guarded
+    return guarded, decisions
 
 
 def _parse_json(content: Any) -> Any:
@@ -892,6 +923,9 @@ def _withhold_evidence(value: Any, allowed: frozenset[str], withheld: set[str], 
     if value is _INVALID_COLUMN_TABLE:
         withheld.add("invalid_column_table")
         return value
+    if value.get("role") == "summary" and "entry_id" in value and ("snippet" in value or "content" in value):
+        withheld.add("unbound_summary")
+        return {"entry_id": value["entry_id"], "role": "summary", "egress_withheld": True}
     if "aggregate" not in allowed and "distinct_non_null" in value and _column_entry_name(value):
         withheld.add("aggregate")
         value = {k: v for k, v in value.items() if k != "distinct_non_null"}

@@ -20,9 +20,10 @@ from __future__ import annotations
 import json
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Mapping, Sequence
 
+from ..egress import EgressPolicyError, SUMMARY_SCOPE, current_project, egress_project, project_summary_history
 from . import numeric_grounding
 from .model import ModelAdapter, ModelRequest
 from .session import JsonlSessionRepository, SessionTreeEntry
@@ -201,11 +202,20 @@ class CutPlan:
     first_kept: SessionTreeEntry | None
     previous_summary: str | None
     previous_verified: bool
+    previous_scope: str | None = None
 
 
 def model_history_message(payload: Mapping[str, Any]) -> dict[str, Any]:
     """Keep locally rendered answers in the journal while projecting the conversation."""
     check = payload.get("completion_check")
+    warning = payload.get("numeric_check")
+    if (payload.get("role") == "assistant" and isinstance(warning, Mapping)
+            and isinstance(warning.get("unverified"), list)
+            and any(isinstance(item, Mapping) and item.get("closest") for item in warning["unverified"])):
+        return {"role": "assistant", "content": (
+            "Workbench flagged unsupported numbers in this answer locally. "
+            "Recheck the original evidence under the current sharing permissions."
+        )}
     if payload.get("role") == "assistant" and isinstance(check, Mapping) and check.get("approved_result_answer"):
         message = {"role": "assistant", "content": (
             "Workbench showed the user the result locally. If details are needed, "
@@ -282,6 +292,7 @@ def plan_cut(branch: Sequence[SessionTreeEntry], keep_recent_tokens: int) -> Cut
         first_kept=live[cut],
         previous_summary=str(previous_summary) if isinstance(previous_summary, str) else None,
         previous_verified=previous_verified,
+        previous_scope=found[1].payload.get(SUMMARY_SCOPE) if found else None,
     )
 
 
@@ -347,7 +358,29 @@ def serialize_for_summary(entries: Sequence[SessionTreeEntry]) -> str:
     return "\n".join(lines)
 
 
-def summary_request(plan: CutPlan, *, focus: str | None = None) -> list[dict[str, Any]]:
+def _summary_inputs(plan, standing, recipient):
+    if recipient is None:
+        return plan, standing, None
+    entries = []
+    messages = list(standing)
+    for entry in plan.summarize:
+        message = _entry_message(entry)
+        if message is None or message.get("name") in PREFETCH_NAMES:
+            continue
+        entries.append(entry)
+        messages.append(message)
+    if plan.previous_summary:
+        messages.append({"role": "system", "name": SUMMARY_NAME, "content": plan.previous_summary,
+                         SUMMARY_SCOPE: plan.previous_scope})
+    projected, scope = project_summary_history(messages, recipient)
+    previous = projected.pop()["content"] if plan.previous_summary else None
+    values = iter(projected)
+    instructions = [next(values) for _ in standing]
+    history = tuple(replace(entry, payload=message) for entry, message in zip(entries, values, strict=True))
+    return replace(plan, summarize=history, previous_summary=previous), instructions, scope
+
+
+def summary_request(plan: CutPlan, *, focus: str | None = None, scope: str | None = None) -> list[dict[str, Any]]:
     parts: list[str] = []
     if plan.previous_summary:
         parts.append(
@@ -359,7 +392,8 @@ def summary_request(plan: CutPlan, *, focus: str | None = None) -> list[dict[str
     if focus:
         parts.append(f"The person asked the summary to keep in particular: {focus}")
     parts.append("Write the checkpoint summary now.")
-    return [{"role": "system", "content": SUMMARY_SYSTEM}, {"role": "user", "content": "\n\n".join(parts)}]
+    return [{"role": "system", "content": SUMMARY_SYSTEM},
+            {"role": "user", "content": "\n\n".join(parts), SUMMARY_SCOPE: scope}]
 
 
 def evidence_for(plan: CutPlan, standing: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -379,6 +413,7 @@ class CompactionResult:
     verified: bool
     unverified_numbers: list[str] = field(default_factory=list)
     attempts: int = 1
+    sharing_scope: str | None = None
 
 
 async def _complete(adapter: ModelAdapter, messages: list[dict[str, Any]], model_config: Mapping[str, Any],
@@ -425,12 +460,13 @@ async def write_summary(
     """Ask the model for the summary and check its numbers; one rewrite."""
 
     config = summary_model_config(adapter)
-    messages = summary_request(plan, focus=focus)
+    plan, standing, scope = _summary_inputs(plan, standing, getattr(adapter, "config", None))
+    messages = summary_request(plan, focus=focus, scope=scope)
     evidence = evidence_for(plan, standing)
     summary = await _complete(adapter, messages, config, check_request_budget)
     findings = _unsupported(summary, evidence)
     if not findings:
-        return CompactionResult(summary, True)
+        return CompactionResult(summary, True, sharing_scope=scope)
     retry = messages + [
         {"role": "assistant", "content": summary},
         {
@@ -444,7 +480,7 @@ async def write_summary(
     ]
     summary = await _complete(adapter, retry, config, check_request_budget)
     findings = _unsupported(summary, evidence)
-    return CompactionResult(summary, not findings, findings, attempts=2)
+    return CompactionResult(summary, not findings, findings, attempts=2, sharing_scope=scope)
 
 
 def _unsupported(summary: str, evidence: Sequence[Mapping[str, Any]]) -> list[str]:
@@ -481,13 +517,22 @@ async def compact(
     plan = plan_cut(branch, policy.keep_recent)
     if plan is None or not plan.summarize or plan.first_kept is None:
         return None
-    result = await write_summary(adapter, plan, standing=standing_messages(branch), focus=focus,
-                                 check_request_budget=check_request_budget)
+    project = repository.root.parent.resolve()
+    active = current_project()
+    if active is not None and active.resolve() != project:
+        raise CompactionError("The conversation belongs to a different project.")
+    with egress_project(project):
+        try:
+            result = await write_summary(adapter, plan, standing=standing_messages(branch), focus=focus,
+                                         check_request_budget=check_request_budget)
+        except EgressPolicyError as exc:
+            raise CompactionError("Check the project's data-sharing policy before summarizing.") from exc
     entry = repository.append(
         session_id,
         "compaction",
         {
             "summary": result.summary,
+            SUMMARY_SCOPE: result.sharing_scope,
             "first_kept_entry_id": plan.first_kept.entry_id,
             "summarized_entry_ids": [item.entry_id for item in plan.summarize],
             "tokens_before": tokens_before,

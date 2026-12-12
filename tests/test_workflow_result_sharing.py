@@ -109,3 +109,126 @@ def test_execution_journal_only_supplies_status_to_model_history(tmp_path, lengt
             sent = guard_outgoing_messages(messages, base_url="https://model.invalid/v1")
         assert json.dumps(sent).count("489.3592") == expected, "Only publish evidence through its permitted reader"
     assert repo.get_branch("s")[0].payload["operation_result"] == packet
+
+
+def test_project_before_summary_and_recheck_recipient_before_reuse(tmp_path):
+    import asyncio
+    from tests.test_agent_compaction import Scripted, session
+    from tests.test_v192_agent_request_projection import append_result
+    from workbench.agent.compaction import CompactionPolicy, compact
+    from workbench.agent.context import ContextBuilder
+    from workbench.egress import EgressPolicyError
+    from workbench.llm.config import LLMConfig
+
+    repo = session(tmp_path)
+    adapter = Scripted(["Average 587.926", "Read again."])
+    endpoint = "https://model.invalid/v1"
+    adapter.config = LLMConfig(endpoint, "offline", "mock", provider_id="reader")
+    facts = {"status": "completed", "operation_id": "operation.multi_step",
+             "results": [{"artifacts": [{"result": {"estimate": 587.926}}]}]}
+
+    def exchange():
+        repo.append("s", "custom_message", {"name": "workbench_operation_result", "content": outcome_text(facts)})
+        append_result(repo, "s", "show_dataset_rows", "rows", {"rows": ["private-value"]})
+        repo.append("s", "message", {"role": "user", "content": "Please continue."})
+        asyncio.run(compact(repo, "s", adapter, CompactionPolicy(None), trigger="manual", tokens_before=520))
+        return adapter.requests[-1].messages
+
+    def wire(messages, provider="reader"):
+        return json.dumps(guard_outgoing_messages(messages, base_url=endpoint, provider_id=provider))
+
+    with egress_project(tmp_path):
+        repo.append("s", "message", {"role": "user", "content": "Report the result."})
+        save_policy(tmp_path, TABLES)
+        initial = exchange()
+        assert "587.926" in wire(initial) and "private-value" not in wire(initial), (
+            "Apply the tool policy while the summary history still contains its reader identities")
+        stored = ContextBuilder(repo).build("s").messages
+        assert "587.926" in wire(stored) and "587.926" not in wire(stored, "other")
+        save_policy(tmp_path, STATE)
+        assert "587.926" not in wire(stored), "Do not reuse a summary after access changes"
+        with pytest.raises(EgressPolicyError):
+            wire(initial)
+        later = wire(exchange())
+        assert "587.926" not in later and "private-value" not in later
+        assert "Please continue." in later and len(adapter.requests) == 2
+
+
+def test_reused_call_ids_use_their_own_preceding_tool_request(tmp_path):
+    messages = []
+    for tool, value in [("show_dataset_rows", "row-private"), ("inspect_data_schema", "allowed-metadata")]:
+        messages.extend([{"role": "assistant", "tool_calls": [{"tool_call_id": "same", "tool_id": tool}]},
+                         {"role": "tool", "tool_call_id": "same", "content": json.dumps({"output": value})}])
+    save_policy(tmp_path, TABLES)
+    with egress_project(tmp_path):
+        sent = guard_outgoing_messages(messages, base_url="https://model.invalid/v1")
+    assert "row-private" not in sent[1]["content"] and "allowed-metadata" in sent[3]["content"], (
+        "A later use of the same provider identifier cannot reclassify an earlier result")
+
+
+@pytest.mark.parametrize(("tool", "collection"), [
+    ("search_project_conversations", "hits"), ("read_project_conversation", "messages")
+])
+def test_recalled_unbound_summaries_are_not_workbench_state(tmp_path, tool, collection):
+    output = {collection: [{"role": "user", "content": "question"},
+                           {"role": "summary", "entry_id": "entry", "snippet": "197.223", "content": "197.223"}]}
+    messages = [{"role": "assistant", "tool_calls": [{"tool_call_id": "call", "tool_id": tool}]},
+                {"role": "tool", "tool_call_id": "call", "content": json.dumps({"ok": True, "output": output})}]
+    save_policy(tmp_path, STATE)
+    with egress_project(tmp_path):
+        sent = guard_outgoing_messages(messages, base_url="https://model.invalid/v1")[-1]["content"]
+    assert "197.223" not in sent and "entry" in sent and "question" in sent
+
+
+def test_manual_compaction_uses_the_session_project_policy(tmp_path, monkeypatch):
+    import httpx
+    from fastapi.testclient import TestClient
+    from tests.test_agent_compaction import session
+    from tests.test_agent_routes import _config
+    from workbench.agent.model import OpenAICompatibleModelAdapter
+    from workbench.agent.runtime_adapter import headless_runtime_scope
+    from workbench.app import app
+    from workbench.egress import read_audit
+    from workbench.llm import client
+
+    monkeypatch.setenv("WORKBENCH_EGRESS_AUDIT_DIR", str(tmp_path / "other"))
+    seen = []
+
+    def respond(request):
+        seen.append(json.loads(request.content))
+        delta = {"choices": [{"delta": {"content": "Read the original."}, "finish_reason": "stop"}]}
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              text="data: " + json.dumps(delta) + "\n\ndata: [DONE]\n\n")
+
+    monkeypatch.setattr(client, "_async_client_factory", lambda config: httpx.AsyncClient(
+        transport=httpx.MockTransport(respond), event_hooks={"request": [client._agent_request_hook]}))
+    repo = session(tmp_path)
+    repo.append("s", "message", {"role": "user", "content": "Check the average."})
+    facts = {"status": "completed", "operation_id": "operation.multi_step",
+             "results": [{"artifacts": [{"result": {"average": 648.127}}]}]}
+    repo.append("s", "custom_message", {"name": "workbench_operation_result", "content": outcome_text(facts)})
+    repo.append("s", "message", {"role": "user", "content": "What next?"})
+    save_policy(tmp_path, STATE)
+    with headless_runtime_scope(adapter_factory=OpenAICompatibleModelAdapter, config=_config()):
+        with TestClient(app, base_url="http://127.0.0.1") as http:
+            response = http.post("/agent/sessions/s/compact", params={"project_root": str(tmp_path)}, json={})
+    assert response.status_code == 200, response.text
+    body, = seen
+    assert "648.127" not in str(body) and "_workbench_summary_scope" not in str(body)
+    assert len(read_audit(tmp_path)) == 1, "Audit the actual summary request once against the session project"
+
+
+def test_local_near_matches_are_not_repeated_as_assistant_history(tmp_path):
+    from tests.test_agent_compaction import session
+    from workbench.agent.compaction import serialize_for_summary
+    from workbench.agent.context import ContextBuilder
+    from workbench.agent.numeric_grounding import Finding, unverified_note
+
+    repo = session(tmp_path)
+    finding = Finding("128.758", ("128.759",))
+    original = repo.append("s", "message", {"role": "assistant",
+        "content": "Estimated 128.758.\n\n" + unverified_note([finding], "en"),
+        "numeric_check": {"unverified": [finding.to_dict()]}})
+    assert "128.759" in original.payload["content"]
+    assert "128.759" not in json.dumps(ContextBuilder(repo).build("s").messages)
+    assert "128.759" not in serialize_for_summary([original])
