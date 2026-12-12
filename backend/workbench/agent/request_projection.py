@@ -264,6 +264,44 @@ def _json(obj):
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
+def project_verified_research(content, payload):
+    """Keep one readable result and its original artifact address in a guarded tool reply."""
+    if not isinstance(payload, dict) or payload.get("ok") is not True or not isinstance(content, str):
+        return content
+    output = payload.get("output")
+    if not isinstance(output, dict) or output.get("executed") is not True or not output.get("results"):
+        return content
+    try:
+        step, = output["results"]
+        if step["status"] != "completed" or not step.get("research"):
+            return content
+        artifact, = step["artifacts"]
+        ref = artifact["evidence_ref"]
+        value = artifact["result"]
+        receipt = step["research"]
+        address = step["read_with"]
+        expected = [address["owner_run_id"] + ":" + artifact["artifact_id"]]
+        if (output["operation"]["status"] != "completed" or ref["artifact_id"] != artifact["artifact_id"]
+                or ref["operation_record_id"] != output["operation"]["record_id"]
+                or ref["operation_record_id"] != address["operation_record_id"]
+                or not re.fullmatch("[a-f0-9]{64}", ref["sha256"])
+                or value["operation_id"] != step["operation_id"] or value.get("_omitted_item_count")
+                or not isinstance(value["results"], list) or len(value["results"]) != 1
+                or set(value["source_columns"]) != set(receipt["columns"])
+                or not receipt["results"] or any(r["refs"] != expected for r in receipt["results"])):
+            return content
+        original = json.loads(content)
+        if original != payload:
+            return content
+        result = original["output"]["results"][0]["artifacts"][0]["result"]
+        del result["results"]
+        result["results_omitted"] = 1
+        result["read_with"] = "See research.results or inspect_operation_artifact with artifact_id."
+        return _json(original)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return content
+
+
 _IDENTITIES = ("status", "executed", "requires_confirmation", "confirmation_reason", "decision", "permission", "operation_id", "operation_record_id", "record_id", "artifact_id", "evidence_ref",
                "run_id", "model_id", "active_head_run_id", "owner_run_id", "op_node_id", "context_fingerprint",
                "proposal_id", "revision", "fingerprint", "plan_id", "version", "request_ref", "term", "estimate",

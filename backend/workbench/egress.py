@@ -459,7 +459,7 @@ def _observed_columns(value: Any, into: set[str]) -> None:
         if name is not None:
             into.add(name)
         for key, item in value.items():
-            if key == "columns" and isinstance(item, list):
+            if key in {"columns", "source_columns"} and isinstance(item, list):
                 into.update(entry for entry in item if isinstance(entry, str))
             _observed_columns(item, into)
 
@@ -774,6 +774,9 @@ def guard_outgoing_messages(
         if request_ref and not protocols and not columns:
             from .agent.request_projection import summarize_guarded
             outgoing = summarize_guarded(outgoing, request_ref, tool_id=tool_id, workflow_steps=workflow_steps)
+        elif tool_id == "run_operation" and not protocols and not columns:
+            from .agent.request_projection import project_verified_research
+            outgoing["content"] = project_verified_research(outgoing.get("content"), payload)
         decision = "withheld_in_part" if protocols else "redacted" if columns else "sent"
         decisions.append(_Decision(index, role, content_class, decision, tool_id, columns, protocols))
         guarded.append(outgoing)
@@ -825,6 +828,11 @@ def _research_summary(value):
     return isinstance(value, Mapping) and {"intent", "assumptions", "results"} <= value.keys()
 
 
+def _statistical_attachment(value):
+    operation = value.get("operation_id")
+    return "results" in value and isinstance(operation, str) and operation.startswith("test.")
+
+
 def _withhold_evidence(value: Any, allowed: frozenset[str], withheld: set[str], redactor: _Redactor) -> Any:
     if isinstance(value, list):
         return [_withhold_evidence(item, allowed, withheld, redactor) for item in value]
@@ -833,19 +841,31 @@ def _withhold_evidence(value: Any, allowed: frozenset[str], withheld: set[str], 
     if value is _INVALID_COLUMN_TABLE:
         withheld.add("invalid_column_table")
         return value
-    if _research_summary(value):
+    research = _research_summary(value)
+    if research or _statistical_attachment(value):
         required = {"aggregate", "schema", "metadata"}
-        if value.get("includes_model") is not False:
-            required.add("model_result")
-        minimum = value.get("minimum_cell_size")
-        if type(minimum) is not int or minimum < 2:
-            required.add("rows")
-        columns = value.get("columns")
-        bound = isinstance(columns, list) and columns and all(isinstance(col, str) and col for col in columns)
+        if research:
+            if value.get("includes_model") is not False:
+                required.add("model_result")
+            minimum = value.get("minimum_cell_size")
+            if type(minimum) is not int or minimum < 2:
+                required.add("rows")
+            columns = value.get("columns")
+        else:
+            columns = value.get("source_columns")
+            rows = value.get("results")
+            for row in rows if isinstance(rows, list) else ():
+                if isinstance(row, Mapping) and "group_sizes" in row:
+                    sizes = row["group_sizes"]
+                    if not isinstance(sizes, list) or not sizes or any(type(n) is not int or n < 2 for n in sizes):
+                        required.add("rows")
+        incomplete = value.get("source_columns_incomplete", not research and value.get("_omitted_item_count"))
+        bound = (isinstance(columns, list) and columns and not incomplete
+                 and all(isinstance(col, str) and col and not col.startswith("[omitted:") for col in columns))
         private = redactor.protected.intersection(columns) if bound else set()
         if not bound or private or not required.issubset(allowed):
             redactor.redacted.update(private)
-            withheld.add("research_summary")
+            withheld.add("research_summary" if research else "statistical_attachment")
             return {"egress_withheld": True}
     if _grouped_summary(value):
         required = {"aggregate", "schema", "metadata"}

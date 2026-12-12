@@ -14,6 +14,26 @@ def _receipt():
             "columns": ["city", "period", "balance"], "minimum_cell_size": 2, "includes_model": True}
 
 
+def test_statistical_artifact_reads_check_group_sizes_and_complete_column_bindings(tmp_path):
+    from workbench.agent.context_tools_support.summaries_public import _public_operation_artifact_result
+
+    def read(columns, sizes):
+        payload = {"result": {"operation_id": "test.t_tests", "source_columns": columns,
+                              "result": {"test_type": "t_tests", "results": [
+                                  {"group_sizes": sizes, "statistic": 123.57}]}}}
+        item, _ = _public_operation_artifact_result("workflow_capability_result", payload)
+        messages = [{"role": "assistant", "tool_calls": [{"id": "a", "type": "function", "function": {
+            "name": "inspect_operation_artifact", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "a", "content": json.dumps({"ok": True, "output": {"result": item}})}]
+        with egress_project(tmp_path):
+            return guard_outgoing_messages(messages, base_url="https://remote.example/v1")[-1]["content"]
+
+    assert "123.57" in read(["income", "arm"], [2, 3])
+    assert "123.57" not in read(["income", "arm"], [1, 3])
+    assert "123.57" not in read(["ssn", "arm"], [2, 3])
+    assert "123.57" not in read([f"x{i}" for i in range(16)] + ["ssn"], [2, 3])
+
+
 def _guard(tmp_path, receipt, policy, form):
     save_policy(tmp_path, policy)
     facts = {"status": "completed", "operation_id": "operation.multi_step", "results": [{"research": receipt}]}

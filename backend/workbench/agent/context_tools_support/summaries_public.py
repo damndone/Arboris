@@ -211,6 +211,8 @@ def _public_operation_artifact_result(
             result = {**result, "groups": [_lift_group_variables(group) for group in groups]}
         budget, max_depth = _PublicResultBudget(remaining_items=320), 5
     public = _bounded_public_result_value(result, budget=budget, max_depth=max_depth)
+    if "source_columns" in result and public.get("_omitted_item_count"):
+        public["source_columns_incomplete"] = public.get("source_columns") != result["source_columns"]
     public.update(source)
     return public, ["raw_artifact_payloads", "raw_rows"]
 
