@@ -311,6 +311,7 @@ def workflow_capability_step_contracts() -> dict[str, Any]:
                 "options": operation.request_schema["properties"]["options"],
             },
             semantic_validator_key="workflow_capability",
+            capability_adapter=operation.adapter_key,
             column_extractor_key="workflow_capability",
             output_schema_ref=operation.output_schema_ref,
             dispatcher_key=WORKFLOW_CAPABILITY_DISPATCHER,

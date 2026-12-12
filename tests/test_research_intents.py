@@ -146,7 +146,11 @@ def test_wire_schema_covers_accepted_roles_and_binary_requires_both_levels():
     from workbench.research_intents import agent_intent_schema, compile_intent
 
     before = catalog()
-    for design, wire in zip(before, agent_intent_schema()["oneOf"], strict=True):
+    from workbench.research_orchestration import COMPOSE_SCHEMA
+
+    *presets, compose = agent_intent_schema()["oneOf"]
+    assert compose == COMPOSE_SCHEMA
+    for design, wire in zip(before, presets, strict=True):
         schema = design["schema"]
         assert wire["required"] == schema["required"]
         assert wire["properties"].keys() == schema["properties"].keys()

@@ -105,9 +105,16 @@ class ResearchResult(TypedDict):
     refs: list[str]
 
 
+class ResearchInputCheck(TypedDict):
+    step_id: str
+    status: Literal["passed", "deferred"]
+    code: str
+
+
 class ResearchSummary(TypedDict):
     intent: dict[str, Any]
     assumptions: list[str]
+    input_checks: NotRequired[list[ResearchInputCheck]]
     results: NotRequired[list[ResearchResult]]
 
 

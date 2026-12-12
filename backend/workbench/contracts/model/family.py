@@ -35,7 +35,13 @@ from .result_shapes import (
 # (schema projection, validation, and Agent vocabulary) must derive from these
 # tuples instead of maintaining another list of accepted strings.
 WORKFLOW_SPLIT_KINDS = ("iid", "grouped", "temporal", "panel")
-DID_MODE_VALUES = ("cohort", "two_by_two", "status")
+_IV_COLUMN_LISTS = ("iv_endog", "iv_instruments")
+_DID_MODE_COLUMNS = {
+    "cohort": ("did_cohort_col",),
+    "two_by_two": ("did_treat_col", "did_post_col"),
+    "status": ("did_status_col",),
+}
+DID_MODE_VALUES = tuple(_DID_MODE_COLUMNS)
 
 
 ModelParameterBuilder = Callable[[Mapping[str, Any], Mapping[str, Any], list[str], str], dict[str, Any]]
@@ -85,6 +91,8 @@ class ModelFamilyContract:
     requires_branch_figures: bool = False
     context_spec_fields: tuple[str, ...] = ()
     column_spec_fields: tuple[str, ...] = ()
+    required_column_lists: tuple[str, ...] = ()
+    column_variants: tuple[str, tuple[tuple[str, tuple[str, ...]], ...]] | None = None
     builds_native_params: bool = False
     validate_spec: ModelFamilySpecValidator | None = None
     validate_branch_frame: ModelFamilyDataValidator | None = None
@@ -481,8 +489,7 @@ def _require_column_list(spec: Mapping[str, Any], field_name: str, family: str) 
 def _validate_iv_2sls_spec(spec: Mapping[str, Any]) -> None:
     from ...engine.iv_spec import IVSpecError, validate_iv_spec
 
-    endog = _require_column_list(spec, "iv_endog", "iv_2sls")
-    instruments = _require_column_list(spec, "iv_instruments", "iv_2sls")
+    endog, instruments = (_require_column_list(spec, field, "iv_2sls") for field in _IV_COLUMN_LISTS)
     for branch in spec["branches"]:
         try:
             validate_iv_spec(
@@ -508,13 +515,8 @@ def _validate_did_spec(spec: Mapping[str, Any]) -> None:
         raise OperationValidationError(
             "model.genesis did requires did_mode: " + ", ".join(DID_MODE_VALUES)
         )
-    if mode == "cohort":
-        _require_column(spec, "did_cohort_col", "did")
-    elif mode == "two_by_two":
-        _require_column(spec, "did_treat_col", "did")
-        _require_column(spec, "did_post_col", "did")
-    else:
-        _require_column(spec, "did_status_col", "did")
+    for field in _DID_MODE_COLUMNS[mode]:
+        _require_column(spec, field, "did")
 
 def _build_cs_did_model_params(
     spec: Mapping[str, Any], branch: Mapping[str, Any], predictors: list[str], covariance: str
@@ -560,7 +562,7 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
         required_spec_fields=(),
         required_spec_field_mode="all",
         forbidden_spec_fields=("entity_col", "time_col"),
-        build_model_params=lambda spec: {},
+        build_model_params=_build_model_params_with_options("anova"),
         expected_artifacts=("anova_1",),
         result_shape="anova_table",
         allows_covariance=False,
@@ -733,8 +735,9 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
         result_shape="coefficient_intervals",
         forbidden_spec_fields_message="model.genesis iv_2sls does not accept panel entity_col or time_col",
         requires_nonempty_predictors=False,
-        context_spec_fields=("iv_endog", "iv_instruments"),
-        column_spec_fields=("iv_endog", "iv_instruments"),
+        context_spec_fields=_IV_COLUMN_LISTS,
+        column_spec_fields=_IV_COLUMN_LISTS,
+        required_column_lists=_IV_COLUMN_LISTS,
         builds_native_params=True,
         validate_spec=_validate_iv_2sls_spec,
     ),
@@ -773,6 +776,7 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
             "did_status_col",
         ),
         builds_native_params=True,
+        column_variants=("did_mode", tuple(_DID_MODE_COLUMNS.items())),
         validate_spec=_validate_did_spec,
     ),
     "cs_did": ModelFamilyContract(

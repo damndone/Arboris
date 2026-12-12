@@ -51,6 +51,25 @@ class WorkflowCapabilityAdapter:
     validate_request: Callable[[str, Mapping[str, Any]], dict[str, Any]]
     execute: Callable[[pd.DataFrame, Mapping[str, Any]], WorkflowCapabilityExecution]
     validate_result: Callable[[str, Mapping[str, Any]], None]
+    preflight: Callable[[pd.DataFrame, Mapping[str, Any]], None] | None = None
+    required_module: str | None = None
+
+    def input_limits(self) -> dict[str, Any]:
+        limits = {"required_module": self.required_module} if self.required_module else {}
+        if self.preflight is not None:
+            limits.update(max_rows=MAX_WORKFLOW_ROWS, max_source_columns=MAX_WORKFLOW_COLUMNS)
+        if self.preflight is _check_numeric_inputs:
+            limits["numeric_bindings"] = True
+        return limits
+
+
+def validated_step_request(operation_id: str, spec: Mapping[str, Any], adapter_key: str) -> dict[str, Any]:
+    """Normalize through the exact adapter that published this workflow step."""
+    adapter = get_workflow_capability_adapter(adapter_key)
+    return adapter.validate_request(operation_id, {
+        "operation_id": operation_id, "input_mode": spec.get("input_mode"),
+        "column_bindings": spec.get("column_bindings"), "options": spec.get("options"),
+    })
 
 
 def _json_safe(value: Any, *, path: str = "result") -> Any:
@@ -140,13 +159,13 @@ def _validate_common_request(
     }
 
 
-def _frame_for_columns(
+def _check_frame_columns(
     frame: pd.DataFrame,
     columns: list[str],
     *,
     operation_id: str,
     numeric: bool = False,
-) -> pd.DataFrame:
+) -> None:
     if not isinstance(frame, pd.DataFrame):
         raise WorkflowCapabilityAdapterError(f"{operation_id} input must be a dataframe")
     if len(frame) > MAX_WORKFLOW_ROWS:
@@ -170,17 +189,31 @@ def _frame_for_columns(
         raise WorkflowCapabilityAdapterError(
             f"{operation_id} source column(s) are absent: {', '.join(missing)}"
         )
-    selected = frame.loc[:, columns].copy()
     if numeric:
         non_numeric = [
             column for column in columns
-            if not pd.api.types.is_numeric_dtype(selected[column])
+            if not pd.api.types.is_numeric_dtype(frame[column])
         ]
         if non_numeric:
             raise WorkflowCapabilityAdapterError(
                 f"{operation_id} requires numeric source column(s): {', '.join(non_numeric)}"
             )
-    return selected
+
+
+def _frame_for_columns(frame: pd.DataFrame, columns: list[str], *, operation_id: str, numeric: bool = False) -> pd.DataFrame:
+    _check_frame_columns(frame, columns, operation_id=operation_id, numeric=numeric)
+    return frame.loc[:, columns].copy()
+
+
+def _check_numeric_inputs(frame: pd.DataFrame, request: Mapping[str, Any]) -> None:
+    bindings = request["column_bindings"]
+    columns = list(bindings["columns"]) if "columns" in bindings else [bindings["outcome"], *bindings["features"]]
+    _check_frame_columns(frame, columns, operation_id=request["operation_id"], numeric=True)
+
+
+def _check_series_inputs(frame: pd.DataFrame, request: Mapping[str, Any]) -> None:
+    bindings = request["column_bindings"]
+    _check_frame_columns(frame, [bindings["time"], bindings["value"]], operation_id=request["operation_id"])
 
 
 def _binding_columns(
@@ -288,16 +321,15 @@ def preflight_statistical(frame: pd.DataFrame, request: Mapping[str, Any]) -> No
         raise WorkflowCapabilityAdapterError(f"{operation_id}: {exc}") from exc
 
 
-def _execute_statistical(frame: pd.DataFrame, request: Mapping[str, Any]) -> WorkflowCapabilityExecution:
-    operation_id = str(request["operation_id"])
+def _check_statistical_inputs(frame: pd.DataFrame, request: Mapping[str, Any]) -> None:
+    operation_id, options = request["operation_id"], request["options"]
     columns = list(request["column_bindings"]["columns"])
-    selected_frame = _frame_for_columns(frame, columns, operation_id=operation_id)
-    options = request["options"]
+    _check_frame_columns(frame, columns, operation_id=operation_id)
     _validate_statistical_option_shapes(operation_id, columns, options)
     numeric_targets = {
         column
         for column in columns
-        if pd.api.types.is_numeric_dtype(selected_frame[column])
+        if pd.api.types.is_numeric_dtype(frame[column])
     }
     reference_means = options.get("reference_means") or {}
     non_numeric_reference_means = sorted(set(reference_means) - numeric_targets)
@@ -320,7 +352,15 @@ def _execute_statistical(frame: pd.DataFrame, request: Mapping[str, Any]) -> Wor
             f"{operation_id} paired_columns requires numeric source column(s): "
             + ", ".join(non_numeric_pairs)
         )
+
+
+def _execute_statistical(frame: pd.DataFrame, request: Mapping[str, Any]) -> WorkflowCapabilityExecution:
     from ..statistical_tests import TEST_FAMILIES, run_named_statistical_test, run_statistical_tests
+
+    _check_statistical_inputs(frame, request)
+    operation_id, options = request["operation_id"], request["options"]
+    columns = list(request["column_bindings"]["columns"])
+    selected_frame = frame.loc[:, columns].copy()
 
     family = operation_id.removeprefix("test.")
     contract = TEST_FAMILIES[family]
@@ -438,7 +478,7 @@ def _execute_prediction(frame: pd.DataFrame, request: Mapping[str, Any]) -> Work
     if structure_kind == "grouped" and (type(group_column) is not str or not group_column):
         raise WorkflowCapabilityAdapterError(f"{operation_id} grouped data requires group_column")
     if structure_kind == "grouped":
-        _frame_for_columns(frame, [group_column], operation_id=operation_id)
+        _check_frame_columns(frame, [group_column], operation_id=operation_id)
         if frame[group_column].isna().any():
             raise WorkflowCapabilityAdapterError(
                 f"{operation_id} group column contains missing values; grouped prediction "
@@ -812,7 +852,7 @@ def _execute_ets(frame: pd.DataFrame, request: Mapping[str, Any]) -> WorkflowCap
     operation_id = str(request["operation_id"])
     time_column = str(request["column_bindings"]["time"])
     value_column = str(request["column_bindings"]["value"])
-    _frame_for_columns(frame, [time_column, value_column], operation_id=operation_id)
+    _check_series_inputs(frame, request)
     options = {
         "time_column": time_column,
         "value_column": value_column,
@@ -842,7 +882,7 @@ def _execute_arma_garch(frame: pd.DataFrame, request: Mapping[str, Any]) -> Work
     operation_id = str(request["operation_id"])
     time_column = str(request["column_bindings"]["time"])
     value_column = str(request["column_bindings"]["value"])
-    _frame_for_columns(frame, [time_column, value_column], operation_id=operation_id)
+    _check_series_inputs(frame, request)
     options = {
         "pack_id": operation_id.removeprefix("model."),
         "dataset_ref": "workflow_input",
@@ -996,25 +1036,26 @@ def _execute_native_research(frame: pd.DataFrame, request: Mapping[str, Any]) ->
 
 _ADAPTERS: dict[str, WorkflowCapabilityAdapter] = {
     "statistical_test": WorkflowCapabilityAdapter(
-        "statistical_test", _validate_statistical_request, _execute_statistical, _validate_result
+        "statistical_test", _validate_statistical_request, _execute_statistical, _validate_result, _check_statistical_inputs
     ),
     "prediction_model": WorkflowCapabilityAdapter(
-        "prediction_model", _validate_prediction_request, _execute_prediction, _validate_result
+        "prediction_model", _validate_prediction_request, _execute_prediction, _validate_result, _check_numeric_inputs
     ),
     "resampling": WorkflowCapabilityAdapter(
-        "resampling", _validate_resample_request, _execute_resample, _validate_result
+        "resampling", _validate_resample_request, _execute_resample, _validate_result, _check_numeric_inputs,
+        required_module="imblearn",
     ),
     "imputation": WorkflowCapabilityAdapter(
-        "imputation", _validate_imputation_request, _execute_imputation, _validate_result
+        "imputation", _validate_imputation_request, _execute_imputation, _validate_result, _check_numeric_inputs
     ),
     "auto_model": WorkflowCapabilityAdapter(
-        "auto_model", _validate_model_request, _execute_auto_model, _validate_result
+        "auto_model", _validate_model_request, _execute_auto_model, _validate_result, _check_numeric_inputs
     ),
     "ets": WorkflowCapabilityAdapter(
-        "ets", _validate_time_series_request, _execute_ets, _validate_result
+        "ets", _validate_time_series_request, _execute_ets, _validate_result, _check_series_inputs
     ),
     "arma_garch": WorkflowCapabilityAdapter(
-        "arma_garch", _validate_time_series_request, _execute_arma_garch, _validate_result
+        "arma_garch", _validate_time_series_request, _execute_arma_garch, _validate_result, _check_series_inputs
     ),
     "network": WorkflowCapabilityAdapter(
         "network", _validate_network_request, _execute_network, _validate_result

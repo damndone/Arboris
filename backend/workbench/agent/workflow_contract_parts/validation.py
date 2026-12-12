@@ -406,18 +406,10 @@ def _validate_step_spec(operation_id: str, spec: Mapping[str, Any]) -> None:
             ) from exc
         return
     if validator_key == "workflow_capability":
-        from ..workflow_capability_registry import workflow_capability_registry
+        from ..workflow_capability_adapters import validated_step_request
 
         try:
-            operation = workflow_capability_registry().require(operation_id)
-            operation.validate(
-                {
-                    "operation_id": operation_id,
-                    "input_mode": spec.get("input_mode"),
-                    "column_bindings": spec.get("column_bindings"),
-                    "options": spec.get("options"),
-                }
-            )
+            validated_step_request(operation_id, spec, contract.capability_adapter)
         except Exception as exc:
             raise OperationValidationError(
                 f"invalid workflow capability {operation_id} spec: {exc}"

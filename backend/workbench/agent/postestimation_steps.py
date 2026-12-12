@@ -125,6 +125,7 @@ def postestimation_step_contracts() -> dict[str, Any]:
             # The step reads the model's kernel, not the workflow's input table.
             consumes_input_frame=False,
             model_reference_fields=tuple(name for name in fields if name.endswith("model_ref")),
+            accepted_model_families=tuple(families),
             proposal_notes=_LR_PROPOSAL_NOTES if operation == "lr" else {},
         )
     return contracts

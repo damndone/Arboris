@@ -39,6 +39,7 @@ class StepSpecContract:
     required: tuple[str, ...] = ()
     field_types: Mapping[str, str] = field(default_factory=dict)
     semantic_validator_key: str | None = None
+    capability_adapter: str | None = None
     reference_resolver_key: str | None = None
     column_extractor_key: str | None = None
     risk_class: str = "low"
@@ -63,6 +64,11 @@ class StepSpecContract:
     produces_model_branches: bool = False
     #: Fields whose model references may bind to a producer in this same plan.
     model_reference_fields: tuple[str, ...] = ()
+    accepted_model_families: tuple[str, ...] = ()
+    accepted_model_covariances: tuple[str, ...] = ()
+    required_polynomial_degree: int | None = None
+    percentile_inputs: str | None = None
+    percentile_output: str | None = None
     #: Method requirements and alternatives retained in server-written replies.
     proposal_notes: Mapping[str, str] = field(default_factory=dict)
     #: Server-owned semantic role published by a dataset producer.
