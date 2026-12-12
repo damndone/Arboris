@@ -341,14 +341,25 @@ def check_workflow_inputs(steps, frame, checks, *, project_root=None) -> set[str
     from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
 
     original_columns = set()
+    recipe_columns: dict[str, set[str]] = {}
+    source_preserving_recipes: set[str] = set()
     for item in steps:
         op, spec = item.operation_id, item.spec
+        declaration = WORKFLOW_STEP_SPEC_CONTRACTS[op]
         fields = [f"{field}.{name}" if name else field
                   for field, value in spec.items() if field not in {"source", "source_artifact_fingerprint"}
                   for name in (value if isinstance(value, dict) and value else [""])]
         bound = _spec_columns(op, spec)
-        if "source" not in spec:
-            original_columns.update(bound)
+        replayed = set().union(*(recipe_columns[key] for key in item.depends_on))
+        uses_recipe = not bound.isdisjoint(replayed)
+        source = spec.get("source")
+        if source is None or source["from_step"] in source_preserving_recipes:
+            original_columns.update(bound - replayed)
+            if declaration.replayable_by_recipe:
+                source_preserving_recipes.add(item.step_id)
+        if declaration.replayable_by_recipe:
+            replayed.update(recipe["output_name"] for recipe in spec["recipes"])
+        recipe_columns[item.step_id] = replayed
         columns, columns_omitted = head(sorted(bound), 32)
         parameter_fields, fields_omitted = head(sorted(fields), 32)
         details = {"operation_id": op, "workflow_step_id": item.step_id,
@@ -356,7 +367,6 @@ def check_workflow_inputs(steps, frame, checks, *, project_root=None) -> set[str
                    **({"columns_omitted": columns_omitted} if columns_omitted else {}),
                    "parameter_fields": [str(field)[:160] for field in parameter_fields],
                    **({"parameter_fields_omitted": fields_omitted} if fields_omitted else {})}
-        declaration = WORKFLOW_STEP_SPEC_CONTRACTS[op]
         adapter = get_workflow_capability_adapter(declaration.capability_adapter) if declaration.capability_adapter else None
         if adapter and adapter.required_module and find_spec(adapter.required_module) is None:
             checks.append(_check("L1", "blocked", "OPTIONAL_DEPENDENCY_MISSING",
@@ -365,7 +375,7 @@ def check_workflow_inputs(steps, frame, checks, *, project_root=None) -> set[str
             continue
         requires_evidence = declaration.percentile_inputs or declaration.reference_resolver_key in {
             "workflow.model_branch", "workflow.step_artifacts"}
-        if ("source" in spec or (requires_evidence and item.depends_on)
+        if (source is not None or uses_recipe or (requires_evidence and item.depends_on)
                 or any(model_step_reference(spec.get(field)) is not None for field in declaration.model_reference_fields)):
             checks.append(_check("L1", "deferred", "UPSTREAM_SOURCE_PENDING",
                                  "The declared input will be produced by an earlier workflow step.", **details))

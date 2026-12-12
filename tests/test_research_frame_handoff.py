@@ -7,6 +7,37 @@ from tests.test_agent_plan_preflight import _arguments, _execute_tool
 from tests.test_v192_agent_chain_two_period import confirm, design_fixture
 
 
+def test_recipe_inputs_wait_for_materialization_without_losing_source_types(tmp_path, monkeypatch):
+    from tests.test_research_orchestration import compose, goal
+    from workbench.contracts.common.errors import OperationValidationError
+    from workbench.research_intents import compile_intent
+
+    frame = pd.DataFrame({"amount": range(1, 41), "height": [45, 55, 65, 63, 62] * 8, "other": range(40)})
+    derive = goal("statistical.derive_numeric", recipes=[
+        {"operator": "natural_log", "input_columns": ["amount"], "output_name": "logged"}])
+    explore = {**goal("statistical.explore", operation="summarize_detail", selected_columns=["logged"]), "from": [1]}
+    model = goal("model.ols", outcome="height", predictors=["logged"])
+    intent = compose(derive, explore, {**model, "from": [2]})
+    _, research, types = compile_intent(intent, {}, frame)
+    assert research["input_checks"][-1] == {
+        "step_id": "goal3", "status": "deferred", "code": "UPSTREAM_SOURCE_PENDING"}
+    assert types == {name: str(frame[name].dtype) for name in ("height", "amount")}
+    assert compile_intent(compose(derive, {**model, "from": [1]}), {}, frame)[2] == types
+    for bad in (compose(derive, model), compose(derive, explore, {
+            **goal("model.ols", outcome="height", predictors=["misspelled"]), "from": [2]})):
+        with pytest.raises(OperationValidationError, match="missing column"):
+            compile_intent(bad, {}, frame)
+    case = design_fixture(tmp_path, monkeypatch, frame)
+    proposal = _execute_tool(case, "run_operation", {
+        "intent": intent, "source": {"run_id": case.run_id, "node_ref": "stage:source"}})
+    assert proposal.ok and proposal.output["requires_confirmation"], proposal
+    done = confirm(case, proposal)
+    assert done.status == "completed", done.error
+    fitted = case.orchestrator.context_provider.executed_workflow_results(done)[-1]
+    result, = fitted["model_estimates"]["models"]
+    assert result["nobs"] == len(frame) and any(row["term"] == "logged" for row in result["coefficients"])
+
+
 def test_explicit_source_repair_fits_only_the_confirmed_rows(tmp_path, monkeypatch):
     sample = pd.DataFrame({"active": [1] * 40 + [0] * 20, "arm": [0, 1] * 30,
                            "score": [1, 5, 3, 7] * 10 + [50, 2] * 10})
