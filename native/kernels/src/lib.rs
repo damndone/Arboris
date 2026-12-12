@@ -71,6 +71,69 @@ pub unsafe extern "C" fn arboris_bootstrap(values: *const f64, n: usize, seeds: 
     }))
 }
 
+/// One mean or median per omitted position in input order.
+///
+/// # Safety
+/// Values and out are disjoint arrays of n doubles. The input is finite and
+/// the median path excludes negative zero.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_jackknife(values: *const f64, n: usize, statistic_id: i32, out: *mut f64) -> i32 {
+    if n < 3 || !matches!(statistic_id, 0 | 1) { return 1; }
+    let values = slice::from_raw_parts(values, n);
+    let out = slice::from_raw_parts_mut(out, n);
+    guarded(std::panic::AssertUnwindSafe(|| {
+        if statistic_id == 0 {
+            numpy_sum::jackknife_means(values, out);
+        } else {
+            numpy_sum::jackknife_medians(values, out);
+        }
+    }))
+}
+
+fn difference(id: i32, sample: &mut [f64], left: usize) -> f64 {
+    let (first, second) = sample.split_at_mut(left);
+    statistic(id, first) - statistic(id, second)
+}
+
+/// Lexicographic combinations, with both samples gathered in source order.
+///
+/// # Safety
+/// Pooled holds n finite doubles, out holds count doubles disjoint from pooled.
+/// The median path excludes negative zero.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_exact_permutation(pooled: *const f64, n: usize, left: usize,
+                                                   count: usize, statistic_id: i32, out: *mut f64) -> i32 {
+    if left == 0 || left >= n || count == 0 || !matches!(statistic_id, 0 | 1) { return 1; }
+    let pooled = slice::from_raw_parts(pooled, n);
+    let out = slice::from_raw_parts_mut(out, count);
+    let mut complete = false;
+    let status = guarded(std::panic::AssertUnwindSafe(|| {
+        let mut chosen: Vec<_> = (0..left).collect();
+        let mut sample = vec![0.0; n];
+        for (state, slot) in out.iter_mut().enumerate() {
+            let mut next = 0;
+            for (i, &value) in pooled.iter().enumerate() {
+                if next < left && chosen[next] == i {
+                    sample[next] = value;
+                    next += 1;
+                } else {
+                    sample[left + i - next] = value;
+                }
+            }
+            *slot = difference(statistic_id, &mut sample, left);
+            let Some(pivot) = (0..left).rfind(|&i| chosen[i] < n - left + i) else {
+                complete = state + 1 == count;
+                break;
+            };
+            chosen[pivot] += 1;
+            for i in pivot + 1..left {
+                chosen[i] = chosen[i - 1] + 1;
+            }
+        }
+    }));
+    if complete { status } else { 1 }
+}
+
 /// One two-sample statistic per seed: `rng.permutation(pooled)`, then the difference of the
 /// means (0) or medians (1) of the first `left` values and the rest.
 ///
@@ -89,8 +152,7 @@ pub unsafe extern "C" fn arboris_permutation(pooled: *const f64, n: usize, left:
             for i in (1..n).rev() {
                 buffer.swap(i, rng.interval(i as u32) as usize);
             }
-            let (first, second) = buffer.split_at_mut(left);
-            statistic(statistic_id, first) - statistic(statistic_id, second)
+            difference(statistic_id, buffer, left)
         });
     }))
 }

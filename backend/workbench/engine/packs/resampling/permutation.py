@@ -60,11 +60,6 @@ class _PermutationStrategy(ReplicateStrategy):
         self._statistic_id = statistic_id
         self._exact = exact
         self._batch = _UNSET
-        self._exact_assignments = (
-            tuple(combinations(range(len(self._pooled)), self._left_size))
-            if exact
-            else None
-        )
 
     def generate(
         self,
@@ -73,20 +68,25 @@ class _PermutationStrategy(ReplicateStrategy):
         replicate_index: int,
         seed: int,
     ) -> ReplicateEvidence:
+        if self._batch is _UNSET:
+            if self._exact:
+                self._batch = native_kernels.exact_permutation_statistics(
+                    self._pooled, self._left_size, plan.requested_replicates, self._statistic_id)
+                if self._batch is None:
+                    self._exact_assignments = tuple(combinations(range(len(self._pooled)), self._left_size))
+            else:
+                seeds = [derive_seed(plan.seed, index) for index in range(plan.requested_replicates)]
+                self._batch = native_kernels.permutation_statistics(
+                    self._pooled, self._left_size, seeds, self._statistic_id)
+        if self._batch is not None and math.isfinite(self._batch[replicate_index]):
+            return ReplicateEvidence(scalars={"statistic": float(self._batch[replicate_index])})
         if self._exact:
-            assert self._exact_assignments is not None
             left_positions = self._exact_assignments[replicate_index]
             left_mask = np.zeros(len(self._pooled), dtype=bool)
             left_mask[list(left_positions)] = True
             left = self._pooled[left_mask]
             right = self._pooled[~left_mask]
         else:
-            if self._batch is _UNSET:
-                seeds = [derive_seed(plan.seed, index) for index in range(plan.requested_replicates)]
-                self._batch = native_kernels.permutation_statistics(
-                    self._pooled, self._left_size, seeds, self._statistic_id)
-            if self._batch is not None and math.isfinite(self._batch[replicate_index]):
-                return ReplicateEvidence(scalars={"statistic": float(self._batch[replicate_index])})
             generator = np.random.default_rng(seed)
             shuffled = generator.permutation(self._pooled)
             left = shuffled[: self._left_size]

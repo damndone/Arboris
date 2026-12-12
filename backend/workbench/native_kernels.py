@@ -35,6 +35,8 @@ def _open(path):
     if library.arboris_kernels_abi() != 2:
         raise RuntimeError('native kernels ABI mismatch; rebuild with native/kernels/build.py')
     library.arboris_bootstrap.argtypes = [_DOUBLE, _SIZE, _U64, _SIZE, ctypes.c_int32, _DOUBLE]
+    library.arboris_jackknife.argtypes = [_DOUBLE, _SIZE, ctypes.c_int32, _DOUBLE]
+    library.arboris_exact_permutation.argtypes = [_DOUBLE, _SIZE, _SIZE, _SIZE, ctypes.c_int32, _DOUBLE]
     library.arboris_permutation.argtypes = [_DOUBLE, _SIZE, _SIZE, _U64, _SIZE, ctypes.c_int32, _DOUBLE]
     library.arboris_silhouette.argtypes = [_DOUBLE, _SIZE, _U64, _U64, _SIZE, _DOUBLE]
     library.arboris_min_distances.argtypes = [_DOUBLE, _SIZE, _SIZE, _DOUBLE, _SIZE, _DOUBLE]
@@ -44,7 +46,7 @@ def _open(path):
     library.arboris_python_sum.argtypes = [_DOUBLE, _SIZE, _DOUBLE]
     for function in (library.arboris_bootstrap, library.arboris_permutation, library.arboris_min_distances,
                      library.arboris_lloyd_step, library.arboris_ph_sweep, library.arboris_python_sum,
-                     library.arboris_silhouette):
+                     library.arboris_silhouette, library.arboris_jackknife, library.arboris_exact_permutation):
         function.restype = ctypes.c_int32
     return library
 
@@ -59,6 +61,19 @@ def _library_bootstrap(library, values, seeds, statistic):
     out = np.empty(len(keys))
     _checked(library.arboris_bootstrap(_doubles(values), len(values), keys.ctypes.data_as(_U64),
                                        len(keys), _STATISTICS[statistic], _doubles(out)))
+    return out
+
+
+def _library_jackknife(library, values, statistic):
+    out = np.empty(len(values))
+    _checked(library.arboris_jackknife(_doubles(values), len(values), _STATISTICS[statistic], _doubles(out)))
+    return out
+
+
+def _library_exact_permutation(library, values, left, count, statistic):
+    out = np.empty(count)
+    _checked(library.arboris_exact_permutation(_doubles(values), len(values), left, count,
+                                               _STATISTICS[statistic], _doubles(out)))
     return out
 
 
@@ -126,11 +141,19 @@ def _agrees_with_reference(library) -> bool:
             expected = [reduce(values[np.random.default_rng(seed).integers(0, size, size=size)]) for seed in seeds]
             if not _same(_library_bootstrap(library, values, seeds, name), expected):
                 return False
+            if size in (9, 130):
+                indices = [0, size // 2, size - 1]
+                expected = [reduce(np.delete(values, index)) for index in indices]
+                if not _same(_library_jackknife(library, values, name)[indices], expected):
+                    return False
             left = max(1, size // 3)
             shuffled = [np.random.default_rng(seed).permutation(values) for seed in seeds]
             expected = [reduce(item[:left]) - reduce(item[left:]) for item in shuffled]
             if not _same(_library_permutation(library, values, left, seeds, name), expected):
                 return False
+    exact = _library_exact_permutation(library, np.array([2., 5., 8., 9.]), 2, 6, 'difference_in_means')
+    if not _same(exact, [-5., -2., -1., 1., 2., 5.]):
+        return False
     distances = np.abs(np.subtract.outer([0., 2., 3.], [0., 2., 3.]))
     scores = _library_silhouette(library, distances, np.array([0, 2, 1], dtype=np.uint64),
                                   np.array([0, 2, 3], dtype=np.uint64))
@@ -209,6 +232,31 @@ def bootstrap_statistics(values, seeds, statistic):
     if library is None or (statistic == 'median' and _has_negative_zero(values)):
         return None
     return _library_bootstrap(library, np.ascontiguousarray(values, dtype=float), seeds, statistic)
+
+
+def jackknife_statistics(values, statistic):
+    """All leave-one-out estimates for a finite sample, or None for the NumPy path."""
+    library = _library()
+    if (library is None or statistic not in ('mean', 'median') or values.ndim != 1 or len(values) < 3
+            or np.geterr()['under'] != 'ignore' or (statistic == 'median' and _has_negative_zero(values))):
+        return None
+    values = np.require(values, dtype=float, requirements=['C', 'A'])
+    if not np.isfinite(values).all():
+        return None
+    out = _library_jackknife(library, values, statistic)
+    return out if np.isfinite(out).all() else None
+
+
+def exact_permutation_statistics(pooled, left, count, statistic):
+    """Ordered two-sample differences for a previously bounded exact plan."""
+    library = _library()
+    if (library is None or pooled.ndim != 1 or not 0 < left < len(pooled)
+            or np.geterr()['under'] != 'ignore' or not np.isfinite(pooled).all()
+            or (statistic == 'difference_in_medians' and _has_negative_zero(pooled))):
+        return None
+    values = np.require(pooled, dtype=float, requirements=['C', 'A'])
+    out = _library_exact_permutation(library, values, left, count, statistic)
+    return out if np.isfinite(out).all() else None
 
 
 def permutation_statistics(pooled, left, seeds, statistic):
