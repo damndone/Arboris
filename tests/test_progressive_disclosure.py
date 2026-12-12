@@ -64,11 +64,99 @@ def test_progressive_start_keeps_all_designs_and_a_stable_prefix_then_restores_e
     assert not Draft202012Validator(narrow).is_valid({"request_ref": "f"*64})
     assert {"run_operation", CONTRACT, DETAIL} <= set(replies(second)[0]["output"]["next_actions"])
     assert set(offered(expanded)) == {t["tool_id"] for t in registry.descriptors()}
-    assert expanded["messages"][0]["content"] == complete
+    focused = expanded["messages"][0]["content"]
+    assert step_vocabulary_lines() not in focused
+    assert all(name in focused for name in workflow_step_operations())
+    assert "model_options by model_family" in focused
     output = replies(expanded)[-1]["output"]
     assert set(output["contract"]["step_vocabulary"]["step_operations"]) == set(STEPS)
     assert output["inspected_address"] == replies(second)[0]["output"]["inspected_address"]
-    assert offered(ask("继续查看结果。")) == offered(expanded)
+    followup = ask("继续查看结果。")
+    assert offered(followup) == offered(expanded)
+    assert followup["messages"][0]["content"] == complete
+
+
+def test_joint_step_receipt_removes_only_the_repeated_index_and_keeps_full_proposal(tmp_path, monkeypatch):
+    root, args, _ = selected(tmp_path)
+    sent, _, _, _ = exchange(root, monkeypatch, [(CONTRACT, dict(request(args), include_data_schema=True))],
+                             [(DETAIL, {"protocol": True})])
+    _, focused, restored = sent
+    assert len(json.dumps(focused, ensure_ascii=False, separators=(",", ":")).encode()) <= 103208, (
+        "Use the inspected contract instead of resending the full method catalog")
+    assert focused["tools"] == restored["tools"]
+    assert restored["messages"][0]["content"] == chain_agent_protocol(OperationRegistry())
+    output = replies(focused)[0]["output"]
+    steps = output["contract"]["step_vocabulary"]
+    assert set(steps["step_operations"]) == set(STEPS)
+    assert steps["ordering"] in focused["messages"][0]["content"]
+    assert steps["source"]["semantics"] in focused["messages"][0]["content"]
+    assert output["data_schema"]["available"] and output["inspected_address"]
+
+
+def test_explicit_catalog_request_is_honored_once_then_a_new_contract_can_focus(tmp_path, monkeypatch):
+    root, args, _ = selected(tmp_path)
+    _, expanded, focused = exchange(root, monkeypatch, [(DETAIL, {"protocol": True})],
+                                   [(CONTRACT, dict(request(args), include_data_schema=True))])[0]
+    assert expanded["messages"][0]["content"] == chain_agent_protocol(OperationRegistry())
+    assert expanded["tools"] == focused["tools"]
+    assert step_vocabulary_lines() not in focused["messages"][0]["content"]
+    assert set(replies(focused)[-1]["output"]["contract"]["step_vocabulary"]["step_operations"]) == set(STEPS)
+
+
+@pytest.mark.parametrize("steps", [[], ["unregistered_step"]])
+def test_incomplete_contract_restores_full_publication(tmp_path, monkeypatch, steps):
+    root, args, _ = selected(tmp_path)
+    params = request(args)
+    params.pop("step_operation_ids")
+    if steps:
+        params["step_operation_ids"] = steps
+    sent, _, _, _ = exchange(root, monkeypatch, [(CONTRACT, params)])
+    assert sent[1]["messages"][0]["content"] == chain_agent_protocol(OperationRegistry())
+
+
+def test_publication_cache_tracks_live_step_replacement_and_old_protocol(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from workbench.agent.model import ModelRequest
+    from workbench.agent.progressive import discovery_request
+    from workbench.agent.workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS as steps
+
+    _, registry, _ = setup(tmp_path, monkeypatch)
+
+    def project(protocol):
+        messages = [{"role": "system", "name": "workbench_agent_protocol", "content": protocol},
+                    {"role": "user", "content": "查看方法。"}]
+        req = ModelRequest(messages=messages, tools=registry.descriptors())
+        return discovery_request(req, 0)[0]
+
+    original = chain_agent_protocol(OperationRegistry())
+    assert len(project(original).tools) == 12
+    name = next(key for key in steps if key not in STEPS)
+    monkeypatch.setitem(steps, name, replace(steps[name], summary="Changed step declaration"))
+    revised = chain_agent_protocol(OperationRegistry())
+    assert revised != original
+    assert len(project(original).tools) == len(registry.descriptors()), "Keep an unmatched recorded protocol intact"
+    assert len(project(revised).tools) == 12, "Refresh the discovery projection after a same-name replacement"
+    monkeypatch.setitem(steps, "custom.fresh", steps[name])
+    assert "custom.fresh" in project(chain_agent_protocol(OperationRegistry())).messages[0]["content"]
+
+
+def test_bound_workflow_can_be_prepared_after_focused_lookup_without_another_expansion(tmp_path, monkeypatch):
+    from tests.test_agent_plan_preflight import _arguments
+
+    monkeypatch.setenv(SWITCH, "1")
+    case = design_fixture(tmp_path, monkeypatch, data())
+    session, core = case.orchestrator._chain("chain-a")
+    attach_protocol(case.repository, session)
+    step = {"step_id": "summary", "operation_id": "statistical.explore",
+            "spec": {"operation": "summarize", "selected_columns": ["deposits"], "options": {}}}
+    args = request(dict(run_id=case.run_id, node_id="stage:source", active_head_run_id=case.run_id))
+    proposal = dict(_arguments(case, [step]), prepare_only=True)
+    core.adapter = Script([(CONTRACT, dict(args, include_data_schema=True)), ("run_operation", proposal)])
+    asyncio.run(core.prompt("预检分组分析。", budget={"max_steps": 2, "timeout_s": 30}))
+    responses = [json.loads(e.payload["content"]) for e in case.repository.get_branch(session)
+                 if e.payload.get("role") == "tool"]
+    assert len(responses) == 2 and responses[0]["ok"] and responses[1]["ok"], responses[-1].get("error")
+    assert responses[1]["output"]["proposal_ref"]
 
 
 @pytest.mark.parametrize("hidden,arguments", [

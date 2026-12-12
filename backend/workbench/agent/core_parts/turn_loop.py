@@ -239,8 +239,7 @@ class TurnLoopMixin:
                     and self.initial_plan_context is None):
                 from ..progressive import discovery_request
 
-                scoped = discovery_request(ordinary, self._steps_used)
-                discovery = scoped is not ordinary
+                scoped, discovery = discovery_request(ordinary, self._steps_used)
                 return current, scoped
             return current, ordinary
 

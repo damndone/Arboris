@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from functools import lru_cache
+from typing import NamedTuple
 
 from .analysis_integrity import ANALYSIS_INTEGRITY_RULES
 from .operations import OperationRegistry
@@ -78,7 +80,31 @@ MAIN_AGENT_PROTOCOL = """Arboris Agent workflow protocol (agent/v1, project scop
 MAIN_AGENT_PROTOCOL += ANALYSIS_INTEGRITY_RULES
 
 
+class StepPublication(NamedTuple):
+    vocabulary: str
+    names: str
+    constraints: str
+
+
+def step_publication() -> StepPublication:
+    """Share one bounded, project-independent rendering across the full and staged requests."""
+    from ..contracts.model.family import MODEL_FAMILY_CONTRACTS
+    from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS, workflow_step_vocabulary
+
+    options = [f"{name}: {', '.join(contract.model_options_fields)}"
+               + (f" (required: {', '.join(contract.model_options_required_fields)})"
+                  if contract.model_options_required_fields else "")
+               for name, contract in MODEL_FAMILY_CONTRACTS.items() if contract.model_options_fields]
+    return _render_steps(workflow_step_vocabulary, WORKFLOW_STEP_SPEC_CONTRACTS.revision,
+                         tuple(WORKFLOW_STEP_SPEC_CONTRACTS), "; ".join(options))
+
+
 def step_vocabulary_lines() -> str:
+    return step_publication().vocabulary
+
+
+@lru_cache(maxsize=1)
+def _render_steps(workflow_step_vocabulary, revision, names, options) -> StepPublication:
     """Render the composable-step vocabulary from its single source.
 
     The protocol used to restate these field names by hand, so every new step
@@ -87,8 +113,6 @@ def step_vocabulary_lines() -> str:
     """
 
     from collections import Counter
-
-    from .workflow_contracts import workflow_step_vocabulary
 
     vocabulary = workflow_step_vocabulary(detailed_steps=tuple(INLINE_SIGNATURE_STEP_IDS) + REFERENCE_STEP_IDS)
     required_counts = Counter(tuple(entry["required"]) for entry in vocabulary["step_operations"].values())
@@ -122,6 +146,8 @@ def step_vocabulary_lines() -> str:
         "inspect_operation_contract(step_operation_ids=[...]) for missing contracts in one call; "
         "never guess optional fields, types, allowed values or limits."
     )
+    index = "\n".join(lines)
+    lines = []
     grid = ", ".join(str(item) for item in vocabulary["reported_percentiles"])
     lines.append(
         f"  - Reported percentile grid: {grid}. First quartile is 25, never 0.25."
@@ -155,13 +181,9 @@ def step_vocabulary_lines() -> str:
     for operation_id in INLINE_REFERENCE_STEP_IDS:
         lines.append(f"      {operation_id}: " + json.dumps(reference[operation_id], ensure_ascii=False, separators=(",", ":")))
     # survival_cox without event_column was the largest single refusal in the NVIDIA rounds (18 of 206).
-    from ..contracts.model.family import MODEL_FAMILY_CONTRACTS
-    options = [f"{name}: {', '.join(contract.model_options_fields)}"
-               + (f" (required: {', '.join(contract.model_options_required_fields)})"
-                  if contract.model_options_required_fields else "")
-               for name, contract in MODEL_FAMILY_CONTRACTS.items() if contract.model_options_fields]
-    lines.append("  - model.genesis model_options by model_family: " + "; ".join(options) + ".")
-    return "\n".join(lines)
+    lines.append("  - model.genesis model_options by model_family: " + options + ".")
+    constraints = "\n".join(lines)
+    return StepPublication(index + "\n" + constraints, ", ".join(names), constraints)
 
 
 #: The steps whose field signature rides in every request, chosen by measurement: in the 843

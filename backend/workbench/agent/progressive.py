@@ -1,14 +1,14 @@
-"""Bounded discovery for the opening decisions of an opt-in Ask chain."""
+"""Bounded discovery and focused workflow instructions for an opt-in Ask chain."""
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
-from functools import lru_cache
 
+from ..egress import REQUEST_RESULT_REF, REQUEST_TOOL_OUT_OF_SCOPE
 from .compaction import SUMMARY_NAME, UNVERIFIED_SUMMARY_NAME
-from .protocol import CHAIN_AGENT_PROTOCOL, step_vocabulary_lines
+from .protocol import CHAIN_AGENT_PROTOCOL, step_publication
 from .request_details import DETAIL_TOOL
-from .workflow_contracts import workflow_step_operations
 
 
 PROFILE = "research-discovery/v2"
@@ -22,17 +22,38 @@ _INTENT_FIELDS = frozenset({"source", "intent"})
 _EXPLANATION = (
     "Discovery stage. Only the supplied tool forms are active. Use run_operation with only source and intent "
     "for a matching design and inspected bindings. A next_actions list offers options, not approval or evidence. "
-    "For other methods request inspect_operation_contract with known steps and include_data_schema if needed. "
-    "To discover any other method or tool use inspect_request_details(protocol=true). Both lookups restore the "
-    "full registered workflow and tools on the next request. Never guess or call a deferred form in the same batch."
+    "For known steps use inspect_operation_contract with step_operation_ids and include_data_schema=true if needed. "
+    "This also restores all tools next turn. For the full catalog use inspect_request_details(protocol=true). "
+    "Never guess or call a deferred form in the same batch."
 )
 
 
-@lru_cache(maxsize=1)
-def _registered_workflow():
-    """Cache only the process-wide static declaration. A different recorded protocol stays verbatim."""
-    return (CHAIN_AGENT_PROTOCOL.replace("{step_vocabulary}", step_vocabulary_lines()),
-            ", ".join(workflow_step_operations()))
+def _has_step_contract(assistant, reply):
+    """Only replace the index beside the complete reply to this exact inspection."""
+    if reply.get(REQUEST_TOOL_OUT_OF_SCOPE) or reply.get(REQUEST_RESULT_REF):
+        return False
+    try:
+        call, = assistant["tool_calls"]
+        if (call["tool_id"] != "inspect_operation_contract" or call["tool_id"] != reply["name"]
+                or not call["tool_call_id"] or call["tool_call_id"] != reply["tool_call_id"]):
+            return False
+        args = call["arguments"]
+        requested = args["step_operation_ids"]
+        result = json.loads(reply["content"])
+        output = result["output"]
+        contract = output["contract"]
+        vocabulary = contract["step_vocabulary"]
+        specs = vocabulary["step_operations"]
+        return (result["ok"] is True and output["inspected_address"]
+                and contract["contract_owner"] == "operation_registry"
+                and contract["op_type"] == args["operation_id"] == output["operation"]["operation_id"]
+                and not output.get("truncated_sections") and not output.get("omitted_sections")
+                and not vocabulary.get("unknown_step_operation_ids")
+                and isinstance(requested, list) and bool(requested) and set(requested) == specs.keys()
+                and all("fields" in spec and "required" in spec for spec in specs.values())
+                and (not args.get("include_data_schema") or output["data_schema"]["available"] is True))
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
 
 
 def _intent_tool(tool):
@@ -47,36 +68,48 @@ def _intent_tool(tool):
 
 
 def discovery_request(request, step):
-    """Expand after a contract, explicit discovery, a proposal, a batch, or any previous conversation."""
-    if step > 1 or request.expanded_tool_schemas or request.full_workflow_protocol:
-        return request
+    """Return the request and whether dispatch is restricted to the starter forms."""
+    full = request, False
+    if step > 2 or request.expanded_tool_schemas or request.full_workflow_protocol:
+        return full
     history = [m for m in request.messages if m.get("role") != "system"]
     roles = [m.get("role") for m in history]
-    if step == 0:
-        if roles != ["user"]:
-            return request
-    elif roles != ["user", "assistant", "tool"] or history[-1].get("name") not in _FOLLOW_UP:
-        return request
+    if roles != ["user"] + ["assistant", "tool"] * step:
+        return full
+    if step == 2 and history[2].get("name") not in _FOLLOW_UP | {DETAIL_TOOL}:
+        return full
+    focused = step > 0 and _has_step_contract(history[-2], history[-1])
+    if not focused and (step > 1 or step and history[-1].get("name") not in _FOLLOW_UP):
+        return full
     protocols = []
     for i, message in enumerate(request.messages):
         if message.get("role") != "system":
             continue
         if message.get("name") in {SUMMARY_NAME, UNVERIFIED_SUMMARY_NAME, "workbench_fit_contract",
                                   "workbench_operation_result", "workbench_research_steps", "workbench_initial_plan"}:
-            return request
+            return full
         if message.get("name") == "workbench_agent_protocol":
             protocols.append(i)
     if len(protocols) != 1:
-        return request
+        return full
     index = protocols[0]
     original = request.messages[index]
     text = original.get("content", "")
-    workflow, step_ids = _registered_workflow()
+    publication = step_publication()
+    workflow = CHAIN_AGENT_PROTOCOL.replace("{step_vocabulary}", publication.vocabulary)
     if not isinstance(text, str) or not text.startswith(workflow):
-        return request
+        return full
     names = {t["tool_id"] for t in request.tools}
     if not _REQUIRED <= names:
-        return request
+        return full
+    if focused:
+        instructions = (
+            "All supplied tools and proposal forms are active. Use only visible, verified step specifications. "
+            "For missing steps use inspect_operation_contract(step_operation_ids=[...]). "
+            "For the complete catalog use inspect_request_details(protocol=true). Step IDs: "
+            + publication.names + ".\n" + publication.constraints
+        )
+        return _replace_instructions(request, index, workflow, instructions, request.tools), False
     tools = []
     for tool in request.tools:
         if tool["tool_id"] not in STARTER:
@@ -84,15 +117,20 @@ def discovery_request(request, step):
         if tool["tool_id"] == "run_operation":
             tool = _intent_tool(tool)
             if tool is None:
-                return request
+                return full
         tools.append(tool)
     deferred = ", ".join(sorted(names - STARTER))
-    intro = _EXPLANATION + " Step IDs for step_operation_ids: " + step_ids + "."
+    intro = _EXPLANATION + " Step IDs for step_operation_ids: " + publication.names + "."
     if deferred:
         intro += " Deferred tools: " + deferred + "."
+    return _replace_instructions(request, index, workflow, intro, tools), True
+
+
+def _replace_instructions(request, index, workflow, intro, tools):
     messages = list(request.messages)
+    original = messages[index]
     messages[index] = {**original, "content": CHAIN_AGENT_PROTOCOL.replace("{step_vocabulary}", intro)
-                       + text[len(workflow):]}
+                       + original["content"][len(workflow):]}
     return replace(request, messages=messages, tools=tools)
 
 

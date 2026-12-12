@@ -29,6 +29,8 @@ def _validate_workflow_step_entry(
 class WorkflowStepContractRegistry(dict[str, StepSpecContract]):
     """Live workflow declarations with synchronized derived projections."""
 
+    revision = 0
+
     def __init__(
         self,
         initial: Mapping[str, StepSpecContract] | None = None,
@@ -68,6 +70,7 @@ def _refresh_workflow_contract_views() -> None:
     global STEP_REPLAYABLE_BY_RECIPE
     global WORKFLOW_STEP_OPERATIONS
 
+    WORKFLOW_STEP_SPEC_CONTRACTS.revision += 1
     WORKFLOW_STEP_OPERATIONS = tuple(WORKFLOW_STEP_SPEC_CONTRACTS)
     _ALLOWED_SPEC_FIELDS = {
         operation_id: contract.allowed
