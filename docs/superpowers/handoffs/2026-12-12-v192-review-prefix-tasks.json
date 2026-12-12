@@ -67,6 +67,25 @@
    ]
   }
  ],
- "progress": {},
+ "progress": {
+  "N1": {
+   "status": "done",
+   "commits": [
+    "6786c9a8"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_progressive_disclosure.py",
+     "reason": "Exercise the same reviewed workflow before and after sharing is revoked, a different command, a mismatched finding and a user echo. Preserve the other cases."
+    }
+   ]
+  },
+  "N2": {
+   "status": "done",
+   "commits": [
+    "2ff5d9de"
+   ]
+  }
+ },
  "baseline": "2886deed82388f5109e0e8a60b3f32759388e38b"
 }
