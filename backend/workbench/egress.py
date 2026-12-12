@@ -622,8 +622,7 @@ def _fit_section(content):
         return intro + marker, body, newline + tail, dict
     intro, marker, rest = content.partition(_WORKFLOW_RESULTS_LINE)
     line, newline, tail = rest.partition("\n")
-    if not marker or ('"model_estimates":' not in line and '"statistical-exploration.v1"' not in line
-                      and TREATMENT_EFFECTS_CONTRACT not in line):
+    if not marker:
         return None
     scope = ", all read_with "
     offset = 0
@@ -637,6 +636,27 @@ def _fit_section(content):
         return intro, "", "", list
     offset += 2
     return intro + marker + line[:offset], line[offset:], newline + tail, list
+
+
+def _workflow_result_class(steps, allowed):
+    """Require the same sharing permissions as the readers of embedded results."""
+    level = "workbench_state"
+    for step in steps:
+        if not isinstance(step, Mapping):
+            return "unclassified"
+        if step.get("model_estimates") is not None:
+            level = tool_content_class("inspect_project_model_coefficients")
+            if level not in allowed:
+                return level
+        artifacts = step.get("artifacts")
+        if isinstance(artifacts, list) and any(
+                isinstance(item, Mapping) and item.get("result") is not None for item in artifacts):
+            reader = tool_content_class("inspect_operation_artifact")
+            if reader not in allowed:
+                return reader
+            if level == "workbench_state":
+                level = reader
+    return level
 
 
 def _protected_columns(policy, locality, payloads):
@@ -723,19 +743,20 @@ def guard_outgoing_messages(
         workflow_steps = None
         if role == "system" and message.get("name") == "workbench_operation_result":
             fit_section = _fit_section(content)
+            published = _parse_json(fit_section[1]) if fit_section else None
             if "workbench_state" not in allowed:
                 content_class = "workbench_state"
+            elif fit_section and isinstance(published, list) and fit_section[3] is list:
+                content_class = _workflow_result_class(published, allowed)
             elif fit_section and fit_section[0].endswith(RESEARCH_RESULTS_LINE):
-                receipt = _parse_json(fit_section[1])
-                if not _research_summary(receipt):
+                if not _research_summary(published):
                     outgoing["content"] = _withheld_note("workbench_operation_result", "unclassified", None)
                     decisions.append(_Decision(index, role, "unclassified", "withheld"))
                     guarded.append(outgoing)
                     continue
-                content_class = "aggregate" if receipt.get("includes_model") is False else "model_result"
+                content_class = "aggregate" if published.get("includes_model") is False else "model_result"
             elif fit_section is not None:
-                content_class = ("aggregate" if fit_section[3] is list and '"model_estimates":' not in fit_section[1]
-                                 else "model_result")
+                content_class = "model_result"
             if content_class not in allowed:
                 outgoing["content"] = _withheld_note("workbench_operation_result", content_class, None)
                 decisions.append(_Decision(index, role, content_class, "withheld"))
@@ -750,7 +771,6 @@ def guard_outgoing_messages(
             columns = tuple(sorted({*prose_columns, *columns}))
         elif fit_section is not None:
             intro, text, tail, expected = fit_section
-            published = _parse_json(text)
             estimates = _expanded(published)
             if not isinstance(estimates, expected):
                 outgoing["content"] = _withheld_note("workbench_operation_result", content_class, None)
@@ -854,6 +874,11 @@ def _statistical_attachment(value):
     return "results" in value and isinstance(operation, str) and operation.startswith("test.")
 
 
+def _incomplete_field(value, field):
+    return any(isinstance(value.get(key), (list, Mapping)) and field in value[key]
+               for key in ("_truncated_keys", "_omitted_keys"))
+
+
 def _withhold_evidence(value: Any, allowed: frozenset[str], withheld: set[str], redactor: _Redactor) -> Any:
     if isinstance(value, list):
         return [_withhold_evidence(item, allowed, withheld, redactor) for item in value]
@@ -862,6 +887,11 @@ def _withhold_evidence(value: Any, allowed: frozenset[str], withheld: set[str], 
     if value is _INVALID_COLUMN_TABLE:
         withheld.add("invalid_column_table")
         return value
+    if "model_estimates" in value or "artifacts" in value:
+        level = _workflow_result_class((value,), allowed)
+        if level != "workbench_state" and level not in allowed:
+            withheld.add(level)
+            return {"egress_withheld": True, "content_class": level}
     research = _research_summary(value)
     treatment = value.get("contract") == TREATMENT_EFFECTS_CONTRACT
     if research or treatment or _statistical_attachment(value):
@@ -884,7 +914,11 @@ def _withhold_evidence(value: Any, allowed: frozenset[str], withheld: set[str], 
             columns = value.get("source_columns")
             rows = value.get("results")
             for row in rows if isinstance(rows, list) else ():
-                if isinstance(row, Mapping) and "group_sizes" in row:
+                if not isinstance(row, Mapping):
+                    continue
+                if row.get("group_sizes_incomplete") or _incomplete_field(row, "group_sizes"):
+                    required.add("rows")
+                elif "group_sizes" in row:
                     sizes = row["group_sizes"]
                     if not isinstance(sizes, list) or not sizes or any(type(n) is not int or n < 2 for n in sizes):
                         required.add("rows")
@@ -894,6 +928,7 @@ def _withhold_evidence(value: Any, allowed: frozenset[str], withheld: set[str], 
         else:
             incomplete = value.get("source_columns_incomplete", not research and value.get("_omitted_item_count"))
         bound = (isinstance(columns, list) and columns and not incomplete
+                 and not _incomplete_field(value, "columns" if research else "source_columns")
                  and all(isinstance(col, str) and col and not col.startswith("[omitted:") for col in columns))
         private = redactor.protected.intersection(columns) if bound else set()
         if not bound or private or not required.issubset(allowed):
@@ -950,6 +985,9 @@ def _filter(
     redacted = redactor.redacted
     if not withheld and not redacted:
         return content, (), ()
+    output = filtered.get("output") if isinstance(filtered, Mapping) else None
+    if isinstance(output, Mapping) and "artifact_evidence" in output and "selection" in output:
+        filtered = {**filtered, "output": {k: v for k, v in output.items() if k != "selection"}}
     return (
         json.dumps(filtered, ensure_ascii=False, sort_keys=True),
         tuple(sorted(redacted)),
