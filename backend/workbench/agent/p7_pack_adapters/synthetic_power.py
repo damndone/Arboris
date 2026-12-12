@@ -152,15 +152,30 @@ def synthetic_assignment(source: pd.DataFrame, outcomes: Sequence[str], options:
             "post_periods": list(flags.index[flags])}
 
 
-def _check_assignment(source, bindings, options):
+def _check_assignment(source, operation_id, bindings, options):
     if "treated_indicator_column" not in options and "post_indicator_column" not in options:
         return
     expected = synthetic_assignment(source, _binding_columns(bindings, "outcomes"), options)
+    conflicts = []
     if _unit_label(_option(options, "treated_unit")) != expected["treated_unit"]:
-        raise P7PackAdapterError("The treated unit conflicts with the bound unit indicator.")
-    for key in ("pre_periods", "post_periods"):
+        conflicts.append("treated_unit conflicts with the bound unit indicator.")
+    periods = ("pre_periods", "post_periods")
+    for key in periods:
         if not set(options[key]).issubset(expected[key]):
-            raise P7PackAdapterError(f"The {key} labels conflict with the bound post indicator.")
+            conflicts.append(f"The {key} labels conflict with the bound post indicator.")
+    if not conflicts:
+        return
+    conflicts.append("Check the indicator roles and keep any explicit unit, window and donor restrictions.")
+    extra = options.keys() - expected.keys() - {
+        "unit_column", "time_column", "treated_indicator_column", "post_indicator_column"}
+    if not extra and set().union(*(options[k] for k in periods)) == set().union(*(expected[k] for k in periods)):
+        from workbench.research_intents import DESIGNS
+
+        designs = [key for key, design in DESIGNS.items() if design.required_operations == (operation_id,)]
+        if len(designs) == 1:
+            conflicts.append("If the flags define the full panel with all other units as donors, "
+                             f"inspect research_capability={designs[0]} to bind the flags without guessing labels.")
+    raise P7PackAdapterError(" ".join(conflicts))
 
 
 def validate_synthetic_frame_request(
@@ -171,7 +186,7 @@ def validate_synthetic_frame_request(
 
     source = _frame(frame)
     _operation_id, bindings, options = _request_parts(request)
-    _check_assignment(source, bindings, options)
+    _check_assignment(source, _operation_id, bindings, options)
     if options.get("unit_column") is not None:
         outcomes = _binding_columns(bindings, "outcomes")
         unit, time = _long_source_keys(source, outcomes, options)
@@ -280,7 +295,7 @@ def _unit_label(value: object) -> str:
 def execute_synthetic(frame: pd.DataFrame | None, request: Request) -> Result:
     source = _frame(frame)
     operation_id, bindings, options = _request_parts(request)
-    _check_assignment(source, bindings, options)
+    _check_assignment(source, operation_id, bindings, options)
     outcome_columns = _binding_columns(bindings, "outcomes")
     if options.get("unit_column") is not None:
         source, outcome_columns, options = _wide_from_long(source, outcome_columns, options)
