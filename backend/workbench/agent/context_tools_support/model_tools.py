@@ -45,10 +45,16 @@ from .summaries import (
 
 
 
-def _read_requested_models(run_root: Path, terms: tuple[str, ...]) -> list[dict[str, Any]]:
+def _coefficient_models(run_root: Path):
+    return [*read_model_results(run_root), *_lmm_published_results(run_root)]
+
+
+def _read_requested_models(run_root: Path, terms: tuple[str, ...], *, results=None) -> list[dict[str, Any]]:
     models = []
     labeler = _run_term_labeler(run_root)
-    for result in [*read_model_results(run_root), *_lmm_published_results(run_root)]:
+    if results is None:
+        results = _coefficient_models(run_root)
+    for result in results:
         public_model = _public_requested_model_coefficients(
             run_id=run_root.name,
             result=result,
@@ -67,6 +73,21 @@ def _read_requested_models(run_root: Path, terms: tuple[str, ...]) -> list[dict[
 
 
 class ModelToolsMixin:
+    def _verified_model_root(self, run_id: str) -> Path:
+        root = self._project_run_root(run_id)
+        if root.name != run_id:
+            raise ToolVisibleError("PROJECT_RUN_ID_INVALID: a requested run resolves to another run.")
+        return root
+
+    def _fitted_branch_coefficients(self, run_id: str, limit: int):
+        root = self._verified_model_root(run_id)
+        results = _coefficient_models(root)
+        terms = list(dict.fromkeys(
+            term for result in results
+            if isinstance(result, dict) and isinstance(result.get("coefficients"), dict)
+            for term in result["coefficients"]))
+        return root, _read_requested_models(root, tuple(terms[:limit]), results=results), terms[limit:]
+
     def inspect_project_model_coefficients(
         self,
         request: InspectProjectModelCoefficientsRequest,
@@ -79,9 +100,7 @@ class ModelToolsMixin:
         question.  Missing terms remain visible rather than being inferred.
         """
 
-        roots = [self._project_run_root(run_id) for run_id in request.run_ids]
-        if any(root.name != run_id for root, run_id in zip(roots, request.run_ids)):
-            raise ToolVisibleError("PROJECT_RUN_ID_INVALID: a requested run resolves to another run.")
+        roots = [self._verified_model_root(run_id) for run_id in request.run_ids]
         if len(roots) <= 1:
             models = _read_requested_models(roots[0], request.terms) if roots else []
         else:

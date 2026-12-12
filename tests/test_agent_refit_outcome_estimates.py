@@ -35,6 +35,26 @@ def test_the_refit_message_carries_the_coefficients_the_inspect_tool_returns(tmp
     assert "only to compare with another run" in text
 
 
+def test_read_each_fitted_source_once_and_reject_aliases_before_reading(tmp_path, monkeypatch):
+    from workbench.agent.context_tools_support import model_tools
+
+    root = tmp_path / "project"
+    _write_project_run(root)
+    provider = _load_provider_type()(root)
+    calls = []
+    for name in ("read_model_results", "_lmm_published_results"):
+        def observe(path, reader=getattr(model_tools, name), source=name):
+            calls.append((source, path))
+            return reader(path)
+        monkeypatch.setattr(model_tools, name, observe)
+    run_root = root / "runs" / "run-a"
+    assert provider._branch_estimates([{"run_id": "run-a"}])["models"]
+    monkeypatch.setattr(type(provider), "_project_run_root", lambda self, run_id: run_root)
+    refused = provider._branch_estimates([{"run_id": "alias"}])
+    assert refused["runs_not_shown"] == ["alias"] and refused["models"] == []
+    assert calls == [("read_model_results", run_root), ("_lmm_published_results", run_root)]
+
+
 def test_estimates_too_large_for_the_message_are_left_to_the_tool(tmp_path, monkeypatch):
     root = tmp_path / "project"
     _write_project_run(root)

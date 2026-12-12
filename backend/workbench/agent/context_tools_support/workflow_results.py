@@ -13,15 +13,12 @@ from ..operations import OperationRecord, OperationRecordStore
 from ..operation_outcome import produced_run
 from .result_selection import MAX_VALUES, item_fields, omitted, select_items
 from ...jsonl_store import read_jsonl
-from ...services.results_service import read_model_results
 from ..bounds import Cut, head
 from ..tools import ToolVisibleError
-from .coefficients import _lmm_published_results
 from .requests import (
     InspectCompletedOperationsRequest,
     InspectNotebookWorkflowResultsRequest,
     InspectOperationArtifactRequest,
-    InspectProjectModelCoefficientsRequest,
     InspectProjectNotebookWorkflowResultsRequest,
     SHOW_ROWS_MAX_LIMIT,
     _PROJECT_RUN_ID_RE,
@@ -540,18 +537,12 @@ class WorkflowResultsMixin:
         for branch in estimated:
             run_id = branch["run_id"]
             try:
-                run_root = self._project_run_root(run_id)
-                terms = list(dict.fromkeys(
-                    term for result in [*read_model_results(run_root), *_lmm_published_results(run_root)]
-                    if isinstance(result, dict) and isinstance(result.get("coefficients"), dict)
-                    for term in result["coefficients"]))
-                view = self.inspect_project_model_coefficients(InspectProjectModelCoefficientsRequest(
-                    run_ids=(run_id,), terms=tuple(terms[:ESTIMATED_TERMS])))
+                run_root, fitted, not_shown = self._fitted_branch_coefficients(run_id, ESTIMATED_TERMS)
             except (ToolVisibleError, OSError, ValueError, TypeError, KeyError):
                 continue  # the branch stays readable with inspect_project_model_coefficients
-            for model in view.get("models") or ():
-                if len(terms) > ESTIMATED_TERMS:
-                    model = {**model, "terms_not_shown": terms[ESTIMATED_TERMS:]}
+            for model in fitted:
+                if not_shown:
+                    model = {**model, "terms_not_shown": not_shown}
                 attention = fit_attention(run_root, model)
                 if attention is not None:
                     model = {**model, ATTENTION_FIELD: attention}
