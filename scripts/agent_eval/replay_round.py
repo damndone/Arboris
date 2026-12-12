@@ -25,7 +25,11 @@ from concurrent.futures import ThreadPoolExecutor
 from itertools import zip_longest
 from pathlib import Path
 
-import compact_rounds
+if __package__:
+    from . import compact_rounds, replay_retention
+else:
+    import compact_rounds
+    import replay_retention
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -36,8 +40,10 @@ def _recorded_tasks(round_folder: Path) -> list[str]:
 
 
 def _replay_one(task: str, round_folder: Path, out: Path, registration: list[str],
-                estimate_gb: float = 0.05) -> tuple[str, int]:
+                estimate_gb: float = 0.05, inputs: replay_retention.ReplayInputs | None = None) -> tuple[str, int]:
     folder = out / "qrdata40" / "ask" / task
+    if not task or Path(task).name != task or folder.resolve() != folder:
+        raise ValueError(f"unsafe replay task folder: {folder}")
     folder.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "PYTHONPATH": str(ROOT / "backend"), "LC_ALL": "en_US.UTF-8", "LANG": "en_US.UTF-8",
            "WORKBENCH_AGENT_MODEL": "nvidia/nemotron-3-ultra-550b-a55b", "WORKBENCH_REASONING_EFFORT": "high",
@@ -48,6 +54,7 @@ def _replay_one(task: str, round_folder: Path, out: Path, registration: list[str
                "--replay-round", str(round_folder), *registration]
     with open(folder / "run.log", "w") as log:
         code = subprocess.run(command, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT).returncode
+    replay_retention.share_closed_inputs(folder, inputs or replay_retention.ReplayInputs(out))
     compact_rounds.compact(folder, set())
     return task, code
 
@@ -165,17 +172,21 @@ def main() -> int:
     args = parser.parse_args()
     round_folder, out = args.round_folder.resolve(), args.out.resolve()
     tasks = [task for task in args.tasks.split(",") if task] or _recorded_tasks(round_folder)
+    if len(set(tasks)) != len(tasks):
+        parser.error("a replay task can only have one writer")
     out.mkdir(parents=True, exist_ok=True)
     failed = []
+    inputs = replay_retention.ReplayInputs(out)
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         for task, code in pool.map(
-                lambda task: _replay_one(task, round_folder, out, registration_arguments(args), args.estimate_gb),
+                lambda task: _replay_one(task, round_folder, out, registration_arguments(args), args.estimate_gb, inputs),
                 tasks):
             print(f"{task} exit {code}", flush=True)
             if code:
                 failed.append(task)
     report = compare(round_folder, out)
     report["tasks_failed"] = failed
+    report["input_sharing"] = inputs.totals
     (out / "replay_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1))
     print(f"recorded refusals {report['recorded_refusals']}, replayed {report['replayed_refusals']}, "
           f"tasks diverged {report['tasks_diverged']} of {len(report['tasks'])}")

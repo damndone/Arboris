@@ -1,5 +1,6 @@
 """Lossless compaction for finished rounds. Usage: compact_rounds.py ROOT [ACTIVE_ROUND ...]."""
 import collections
+from contextlib import contextmanager
 import ctypes
 import fcntl
 import gzip
@@ -129,13 +130,19 @@ def compact_tape(root, journal, path, before):
     return before.st_size - original.st_size
 
 
-def replace_verified(root, journal, kind, path, before, stage, sha, **details):
-    if digest(stage) != sha:
+def replace_verified(root, journal, kind, path, before, stage, sha, *, source=None, **details):
+    staged = snapshot(stage)
+    if staged is None or digest(stage) != sha:
         raise ValueError(f"staging verification failed: {path}")
+    unchanged(stage, staged)
     prepare(stage, before)
+    prepared = snapshot(stage)
     unchanged(path, before)
     note(journal, kind=kind, path=str(path.relative_to(root)), status="verified_before_replace",
          sha256=sha, size=before.st_size, **details)
+    if source is not None:
+        unchanged(*source)
+    unchanged(stage, prepared)
     unchanged(path, before)
     os.replace(stage, path)
     sync_directory(path.parent)
@@ -168,7 +175,8 @@ def preserve_clone_birthtime(path, stage):
             and read(stage) == timestamp)
 
 
-def clone_csv(root, journal, master, path, before, sha):
+def clone_file(root, journal, master, path, before, sha, *, kind="csv", source_root=None):
+    original = snapshot(master)
     source_info = apfs_clone_info(master)
     path_info = apfs_clone_info(path)
     if (source_info is None or path_info is None or path_info[1] & (0x01 | 0x40)
@@ -179,7 +187,8 @@ def clone_csv(root, journal, master, path, before, sha):
         return 0
     require_staging_space(path, before.st_size)
     with tempfile.TemporaryDirectory(dir=path.parent, prefix=".compact-") as folder:
-        stage = Path(folder) / "clone.csv"
+        stage = Path(folder) / "clone"
+        unchanged(master, original)
         subprocess.run(["cp", "-c", "-p", str(master), str(stage)], check=True)
         staged_info = apfs_clone_info(stage)
         master_info = apfs_clone_info(master)
@@ -187,7 +196,8 @@ def clone_csv(root, journal, master, path, before, sha):
             return 0
         if clone_metadata(stage) != metadata or not preserve_clone_birthtime(path, stage):
             return 0
-        replace_verified(root, journal, "csv", path, before, stage, sha, clone_of=str(master.relative_to(root)))
+        replace_verified(root, journal, kind, path, before, stage, sha, source=(master, original),
+                         clone_of=str(master.relative_to(source_root or root)))
     return before.st_size
 
 
@@ -212,14 +222,20 @@ def compress_json(root, journal, path, before):
     return (before.st_blocks - after.st_blocks) * 512
 
 
-def compact(root, skip):
-    root = Path(root)
+@contextmanager
+def locked_root(root):
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        return compact_locked(root, skip)
+        yield
     finally:
         os.close(fd)
+
+
+def compact(root, skip):
+    root = Path(root)
+    with locked_root(root):
+        return compact_locked(root, skip)
 
 
 def compact_locked(root, skip):
@@ -258,7 +274,9 @@ def compact_files(root, skip, journal):
                 if not (path.parent == root and name.startswith("compaction-")):
                     records.append((path, before))
     for paths in groups.values():
-        if len(paths) < 2:
+        if len(paths) < 2 or all(
+            (info := apfs_clone_info(path)) is None or info[1] & (0x01 | 0x40) for path, _ in paths
+        ):
             continue
         masters = {}
         for path, before in paths:
@@ -267,7 +285,7 @@ def compact_files(root, skip, journal):
             if sha in masters:
                 master, original = masters[sha]
                 unchanged(master, original)
-                cloned += clone_csv(root, journal, master, path, before, sha)
+                cloned += clone_file(root, journal, master, path, before, sha)
             else:
                 masters[sha] = (path, before)
     for path, before in records:
