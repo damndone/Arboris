@@ -126,24 +126,46 @@
  ],
  "progress": {
   "O1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "60d93c5b"
+   ]
   },
   "O2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "77f91233"
+   ]
   },
   "O3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "7fd16cfd"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_workflow_capability_adapters.py",
+     "reason": "Verify an explicit group runs only one named comparison, scoped correction and input errors."
+    }
+   ]
   },
   "O4": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "a9109e7d"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_intents.py",
+     "reason": "Check registered references and signed independent means in confirmed manual results."
+    }
+   ]
   },
   "O5": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "a5d25044"
+   ]
   }
  },
  "baseline": "9dcf77369df6e5aa744498b2e413dfb29b90df27"
