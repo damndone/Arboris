@@ -36,13 +36,15 @@ def _open(path):
         raise RuntimeError('native kernels ABI mismatch; rebuild with native/kernels/build.py')
     library.arboris_bootstrap.argtypes = [_DOUBLE, _SIZE, _U64, _SIZE, ctypes.c_int32, _DOUBLE]
     library.arboris_permutation.argtypes = [_DOUBLE, _SIZE, _SIZE, _U64, _SIZE, ctypes.c_int32, _DOUBLE]
+    library.arboris_silhouette.argtypes = [_DOUBLE, _SIZE, _U64, _U64, _SIZE, _DOUBLE]
     library.arboris_min_distances.argtypes = [_DOUBLE, _SIZE, _SIZE, _DOUBLE, _SIZE, _DOUBLE]
     library.arboris_lloyd_step.argtypes = [_DOUBLE, _SIZE, _SIZE, _DOUBLE, _SIZE, _I64, _DOUBLE]
     library.arboris_ph_sweep.argtypes = [_DOUBLE, _SIZE, _SIZE, _DOUBLE, _DOUBLE, _I64,
                                          ctypes.POINTER(ctypes.c_uint8), _DOUBLE, _DOUBLE]
     library.arboris_python_sum.argtypes = [_DOUBLE, _SIZE, _DOUBLE]
     for function in (library.arboris_bootstrap, library.arboris_permutation, library.arboris_min_distances,
-                     library.arboris_lloyd_step, library.arboris_ph_sweep, library.arboris_python_sum):
+                     library.arboris_lloyd_step, library.arboris_ph_sweep, library.arboris_python_sum,
+                     library.arboris_silhouette):
         function.restype = ctypes.c_int32
     return library
 
@@ -74,6 +76,18 @@ def _library_lloyd(library, values, centers):
     _checked(library.arboris_lloyd_step(_doubles(values), len(values), values.shape[1], _doubles(centers),
                                         len(centers), labels.ctypes.data_as(_I64), _doubles(updated)))
     return labels, updated
+
+
+def _library_silhouette(library, distances, positions, offsets):
+    scores = np.empty(len(positions))
+    status = library.arboris_silhouette(
+        _doubles(distances), len(positions), positions.ctypes.data_as(_U64),
+        offsets.ctypes.data_as(_U64), len(offsets) - 1, _doubles(scores),
+    )
+    if status == 2:
+        return None
+    _checked(status)
+    return scores
 
 
 def _library_min(library, values, centers):
@@ -117,6 +131,11 @@ def _agrees_with_reference(library) -> bool:
             expected = [reduce(item[:left]) - reduce(item[left:]) for item in shuffled]
             if not _same(_library_permutation(library, values, left, seeds, name), expected):
                 return False
+    distances = np.abs(np.subtract.outer([0., 2., 3.], [0., 2., 3.]))
+    scores = _library_silhouette(library, distances, np.array([0, 2, 1], dtype=np.uint64),
+                                  np.array([0, 2, 3], dtype=np.uint64))
+    if scores is None or not _same(scores, [-1 / 3, 1., -2 / 3]):
+        return False
     for rows, width, clusters in ((60, 1, 3), (200, 3, 4), (300, 9, 5), (150, 20, 2)):
         values = rng.normal(size=(rows, width))
         centers = values[:clusters].copy()
@@ -221,6 +240,22 @@ def python_sum(values):
             or values.ndim != 1 or values.size == 0):
         return None
     return _library_python_sum(library, np.ascontiguousarray(values))
+
+
+def silhouette_scores(distances, codes, groups):
+    """Compute ordered scores for nonempty cluster codes in a square distance matrix."""
+    from .data_v2 import group_slices
+
+    if distances.shape != (len(codes), len(codes)) or not 2 <= groups <= len(codes):
+        raise ValueError("invalid silhouette dimensions")
+    library = _library()
+    if library is None or len(codes) > np.getbufsize():
+        return None
+    positions, offsets = group_slices(codes, groups)
+    if np.any(offsets[1:] == offsets[:-1]):
+        raise ValueError("empty silhouette cluster")
+    return _library_silhouette(library, np.require(distances, dtype=float, requirements=["C", "A"]),
+                               positions.astype(np.uint64, copy=False), offsets.astype(np.uint64, copy=False))
 
 
 def min_distances(values, centers):

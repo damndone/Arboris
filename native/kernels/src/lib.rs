@@ -95,6 +95,51 @@ pub unsafe extern "C" fn arboris_permutation(pooled: *const f64, n: usize, left:
     }))
 }
 
+/// Silhouette scores over a stable partition. Status 2 requests NumPy handling
+/// for nonfinite group means, including distances to zero-norm observations.
+///
+/// # Safety
+/// Distances holds n*n doubles, positions a permutation of n indices, offsets
+/// groups+1 boundaries, and out n writable doubles disjoint from all inputs.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_silhouette(distances: *const f64, n: usize, positions: *const u64,
+                                            offsets: *const u64, groups: usize, out: *mut f64) -> i32 {
+    let distances = slice::from_raw_parts(distances, n * n);
+    let positions = slice::from_raw_parts(positions, n);
+    let offsets = slice::from_raw_parts(offsets, groups + 1);
+    let out = slice::from_raw_parts_mut(out, n);
+    let mut supported = true;
+    let status = guarded(std::panic::AssertUnwindSafe(|| {
+        let mut sample = Vec::with_capacity(n);
+        for (i, row) in distances.chunks_exact(n).enumerate() {
+            let mut own = 0.0;
+            let mut nearest = f64::INFINITY;
+            for pair in offsets.windows(2) {
+                let members = &positions[pair[0] as usize..pair[1] as usize];
+                sample.clear();
+                for &position in members {
+                    if position as usize != i {
+                        sample.push(row[position as usize]);
+                    }
+                }
+                let mean = if sample.is_empty() { 0.0 } else { numpy_sum::mean(&sample) };
+                if !mean.is_finite() {
+                    supported = false;
+                    return;
+                }
+                if sample.len() < members.len() {
+                    own = mean;
+                } else {
+                    nearest = nearest.min(mean);
+                }
+            }
+            let scale = own.max(nearest);
+            out[i] = if scale > 0.0 { (nearest - own) / scale } else { 0.0 };
+        }
+    }));
+    if status == 0 && !supported { 2 } else { status }
+}
+
 /// For each row: the squared distance to its nearest center and that center's first index.
 fn nearest(row: &[f64], centers: &[f64], d: usize, squares: &mut [f64]) -> (f64, usize) {
     let mut best = (f64::INFINITY, 0);
