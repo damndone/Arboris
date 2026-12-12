@@ -212,16 +212,7 @@ def check_workflow_group_limits(frame, steps):
 
 
 def _workflow_checks(root, proposal, checks, cache, *, completion=None):
-    from ..native_research import NATIVE_RESEARCH_OPERATIONS, validate_native_research_size
-    from ..statistical_tests import TEST_FAMILIES
-    from .p7_pack_adapters.base import validate_frame_request_passthrough
-    from .p7_pack_registry import p7_pack_registry
-    from .plan_model_inputs import check_model_inputs
-    from .postestimation_steps import model_step_reference
-    from .workflow_capability_adapters import preflight_statistical
     from .workflow import compile_workflow
-    from .workflow_contract_parts.graph import _spec_columns
-    from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
 
     source = registered_workflow_source(root, proposal.target)
     if source.artifact_id != proposal.target["artifact_id"]:
@@ -261,8 +252,23 @@ def _workflow_checks(root, proposal, checks, cache, *, completion=None):
             checks.append(_check("L0", "blocked", "PLAN_REPORT_RESULT_REFS_REQUIRED", str(exc)[:600],
                                  operation_id="report.compose"))
             return source, draft
+    check_workflow_inputs(draft.steps, frame, checks)
+    return source, draft
+
+
+def check_workflow_inputs(steps, frame, checks) -> None:
+    """Append data checks for normalized steps using the already resolved source frame."""
+    from ..native_research import NATIVE_RESEARCH_OPERATIONS, validate_native_research_size
+    from ..statistical_tests import TEST_FAMILIES
+    from .p7_pack_registry import p7_pack_registry
+    from .plan_model_inputs import check_model_inputs
+    from .postestimation_steps import model_step_reference
+    from .workflow_capability_adapters import preflight_statistical
+    from .workflow_contract_parts.graph import _spec_columns
+    from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
+
     pack_ops = set(p7_pack_registry.operation_ids())
-    for item in draft.steps:
+    for item in steps:
         op, spec = item.operation_id, item.spec
         fields = [f"{field}.{name}" if name else field
                   for field, value in spec.items() if field not in {"source", "source_artifact_fingerprint"}
@@ -293,8 +299,8 @@ def _workflow_checks(root, proposal, checks, cache, *, completion=None):
             if column is not None and column in frame:
                 _check_automatic_exploration_groups(frame, column)
                 message = "Automatic grouping is within the registered group limit."
-            elif pack is not None and pack.validate_frame_request is not validate_frame_request_passthrough:
-                pack.preflight(frame if pack.input_mode == "frame" else None, request)
+            elif pack is not None and pack.has_frame_preflight:
+                pack.preflight(frame, request)
                 message = "The operation's input validator accepted the bound parameters."
             elif test is not None and test.preflight is not None and not spec.get("by_group"):
                 preflight_statistical(frame, request)
@@ -312,7 +318,6 @@ def _workflow_checks(root, proposal, checks, cache, *, completion=None):
         else:
             checks.append(_check("L1", "deferred", "OWNER_CHECK_UNAVAILABLE",
                                  "This operation has no supported pre-execution data check here.", **details))
-    return source, draft
 
 
 def _project_deny_checks(registry, rules, step: PlanStep, proposal: ProposalRevision | None = None):

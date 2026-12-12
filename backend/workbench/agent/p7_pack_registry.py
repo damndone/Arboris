@@ -350,6 +350,7 @@ class P7PackOperation:
     request_schema: P7RequestSchema = field(
         default_factory=lambda: P7RequestSchema((), {})
     )
+    has_frame_preflight: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.operation_id, str) or not self.operation_id:
@@ -650,6 +651,9 @@ def _build_initial_operations() -> tuple[P7PackOperation, ...]:
                 validate_result=adapter.validate_result,
                 validate_frame_request=adapter.validate_frame_request,
                 request_schema=p7_request_schema(operation_id),
+                has_frame_preflight=(
+                    declaration.consumes_input_frame and adapter.handlers[operation_id].has_frame_preflight
+                ),
             )
             for operation_id in declaration.operation_ids
         )

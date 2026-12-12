@@ -178,3 +178,4 @@ class P7OperationHandler:
     execute: Executor
     validate_result: ResultValidator
     validate_frame_request: FrameRequestValidator = validate_frame_request_passthrough
+    has_frame_preflight: bool = False
