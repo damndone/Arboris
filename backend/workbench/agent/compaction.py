@@ -23,7 +23,7 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Mapping, Sequence
 
-from ..egress import EgressPolicyError, SUMMARY_SCOPE, current_project, egress_project, project_summary_history
+from ..egress import EgressPolicyError, SUMMARY_SCOPE, current_project, egress_project, project_history
 from . import numeric_grounding
 from .model import ModelAdapter, ModelRequest
 from .session import JsonlSessionRepository, SessionTreeEntry
@@ -372,7 +372,7 @@ def _summary_inputs(plan, standing, recipient):
     if plan.previous_summary:
         messages.append({"role": "system", "name": SUMMARY_NAME, "content": plan.previous_summary,
                          SUMMARY_SCOPE: plan.previous_scope})
-    projected, scope = project_summary_history(messages, recipient)
+    projected, scope, _ = project_history(messages, project=current_project(), config=recipient)
     previous = projected.pop()["content"] if plan.previous_summary else None
     values = iter(projected)
     instructions = [next(values) for _ in standing]

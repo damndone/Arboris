@@ -147,6 +147,9 @@ def test_project_before_summary_and_recheck_recipient_before_reuse(tmp_path):
         assert "587.926" in wire(stored) and "587.926" not in wire(stored, "other")
         save_policy(tmp_path, STATE)
         assert "587.926" not in wire(stored), "Do not reuse a summary after access changes"
+        from workbench.agent.prefetch_design import correction_evidence
+        evidence = correction_evidence(stored, project=tmp_path, config=adapter.config, can_read=True)
+        assert "587.926" not in str(evidence), "Use only permitted values when suggesting the closest result"
         with pytest.raises(EgressPolicyError):
             wire(initial)
         later = wire(exchange())

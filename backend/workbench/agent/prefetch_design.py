@@ -53,19 +53,17 @@ def profile_level_scope(message, address):
 
 
 def correction_evidence(messages, *, project, config, can_read):
-    """A repair may quote the closest number. Keep private profile values out of that comparison."""
-    from ..egress import EgressPolicyError, load_policy, project_evidence_content
+    """A repair may quote the closest number. Exclude withheld evidence from that comparison."""
+    from ..egress import EgressPolicyError, SUMMARY_SCOPE, policy_path, project_history
 
-    if not any(m.get("name") in PREFETCH_NAMES for m in messages):
+    has_recipient = config is not None or policy_path(project).is_file()
+    if not any((has_recipient and m.get("role") == "tool") or m.get("name") in PREFETCH_NAMES
+               or m.get("name") == "workbench_operation_result" or SUMMARY_SCOPE in m for m in messages):
         return messages
-    locality = getattr(config, "data_location", "remote")
     try:
-        policy = load_policy(project)
-        allowed = policy.allowed_classes(provider_id=getattr(config, "provider_id", ""), locality=locality)
-        if config is None:
-            allowed = allowed.intersection(*policy.providers.values())
+        messages, _, allowed = project_history(messages, project=project, config=config)
     except EgressPolicyError:
-        can_read = False
+        return [m for m in messages if m.get("role") == "user" and not m.get("name")]
     result = []
     for message in messages:
         if message.get("role") != "system" or message.get("name") not in PREFETCH_NAMES:
@@ -77,9 +75,7 @@ def correction_evidence(messages, *, project, config, can_read):
                     continue
             except (KeyError, TypeError, ValueError):
                 continue
-            content = project_evidence_content(message["content"], packet, policy=policy,
-                                               locality=locality, allowed=allowed)
-            result.append({**message, "content": content})
+            result.append(message)
     return result
 
 

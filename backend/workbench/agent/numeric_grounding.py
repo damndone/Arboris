@@ -35,6 +35,7 @@ from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Literal
 
 from .bounds import head
+from .result_payloads import payloads
 
 CHECK_MESSAGE_NAME = "numeric_check"
 # Written by agent/compaction.py for a summary whose numbers were not all supported.
@@ -338,6 +339,43 @@ def report_sample_size_literal(text: str) -> str | None:
 _POINT_UNIT = re.compile(r"^\s*(?:个百分点|percentage[ -]points?\b)", re.I)
 
 
+def _published_effects(message):
+    """Use the same artifact identity for a confirmed workflow and its automatic execution receipt."""
+    route = message.get("role"), message.get("name")
+    if route not in {("system", "workbench_operation_result"), ("tool", "run_operation")}:
+        return
+    for packet in payloads([message]):
+        record = None
+        steps = packet
+        if route[0] == "tool":
+            output = packet.get("output") if isinstance(packet, dict) and packet.get("ok") is True else None
+            if not isinstance(output, dict) or output.get("executed") is not True:
+                continue
+            operation = output.get("operation")
+            if not isinstance(operation, dict) or operation.get("status") != "completed":
+                continue
+            record, steps = operation.get("record_id"), output.get("results")
+            if not isinstance(record, str) or not record:
+                continue
+        if not isinstance(steps, list):
+            continue
+        for step in steps:
+            if (not isinstance(step, dict) or step.get("operation_id") != "postestimation.discrete_change"
+                    or step.get("status") != "completed" or not isinstance(step.get("artifacts"), list)):
+                continue
+            for artifact in step["artifacts"]:
+                if not isinstance(artifact, dict) or artifact.get("artifact_type") != "post_estimation":
+                    continue
+                ref, key = artifact.get("evidence_ref"), artifact.get("artifact_id")
+                if not isinstance(ref, dict) or not isinstance(key, str) or not key or key != ref.get("artifact_id"):
+                    continue
+                owner = ref.get("operation_record_id")
+                if (not isinstance(owner, str) or not owner or (record is not None and record != owner)
+                        or step.get("operation_record_id", owner) != owner):
+                    continue
+                yield (owner, key), artifact.get("result")
+
+
 def _probability_claim(reply, messages):
     """Directional wording applies only to the one recorded effect of this question."""
     if not re.search(r"个百分点|percentage[ -]points?", reply, re.I):
@@ -346,6 +384,10 @@ def _probability_claim(reply, messages):
     for message in reversed(messages):
         if message.get("role") == "user" and not message.get("name"):
             break
+        for identity, result in _published_effects(message):
+            if identity in effects and effects[identity] != result:
+                return None
+            effects[identity] = result
         if message.get("role") != "system" or message.get("name") != "workbench":
             continue
         content = message.get("content")

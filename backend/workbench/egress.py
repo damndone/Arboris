@@ -680,12 +680,19 @@ def _summary_scope(policy, base_url, provider_id, locality):
                              "provider_id": provider_id, "locality": locality})
 
 
-def project_summary_history(messages, config):
-    """Apply the same reader checks before the summarizer loses message boundaries."""
-    policy = load_policy(current_project())
-    scope = _summary_scope(policy, config.base_url, config.provider_id, config.data_location)
-    filtered, _ = _project_messages(messages, policy, config.base_url, config.provider_id, config.data_location)
-    return filtered, scope
+def project_history(messages, *, project, config):
+    """Constrain summaries and correction hints to evidence available to the same recipient."""
+    policy = load_policy(project)
+    base_url = getattr(config, "base_url", "")
+    provider_id = getattr(config, "provider_id", "")
+    locality = getattr(config, "data_location", "remote")
+    allowed = policy.allowed_classes(provider_id=provider_id, locality=locality)
+    if config is None:
+        allowed = allowed.intersection(*policy.providers.values())
+        policy = EgressPolicy(providers={locality: allowed}, columns=policy.columns)
+    scope = _summary_scope(policy, base_url, provider_id, locality)
+    filtered, _ = _project_messages(messages, policy, base_url, provider_id, locality)
+    return filtered, scope, allowed
 
 
 def guard_outgoing_messages(
