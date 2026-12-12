@@ -7,10 +7,7 @@ from typing import Any
 
 import pandas as pd
 
-from ..network_analysis import NetworkInputError, adjacency_labels, network_centrality
-from .bounds import listed
-
-INPUT_FORMS = ("adjacency_matrix", "edge_list")
+from ..network_analysis import INPUT_FORMS, MATRIX_FORMS, NetworkInputError, check_network_input, network_centrality
 
 _STRING = {"type": "string", "minLength": 1}
 
@@ -34,7 +31,10 @@ REQUEST_SCHEMA: dict[str, Any] = {
         "options": {
             "type": "object",
             "properties": {
-                "input_form": {"type": "string", "enum": list(INPUT_FORMS)},
+                "input_form": {"type": "string", "enum": list(INPUT_FORMS),
+                               "description": "For a labeled_matrix, bind label_column and matrix_columns in any "
+                                              "order. Rows match one-to-one ignoring case and outer spaces. "
+                                              "Use exact column names for nodes."},
                 "directed": {"type": "boolean"},
                 "nodes": {"type": "array", "items": _STRING, "minItems": 1},
             },
@@ -46,11 +46,10 @@ REQUEST_SCHEMA: dict[str, Any] = {
 }
 
 SUMMARY = (
-    "Node centrality of one unweighted network: degree, closeness (1 / sum of shortest-path lengths, "
-    "plus normalized forms), betweenness and, undirected, eigenvector. Input is an adjacency matrix "
-    "(column_bindings.matrix_columns in row order, optional label_column naming each row's node) or an "
-    "edge list (source_column, target_column); options.input_form says which, options.nodes limits the "
-    "reported nodes."
+    "Unweighted degree, closeness, betweenness and undirected eigenvector. options.input_form: "
+    "labeled_matrix matches label_column to matrix_columns in any order (options.nodes uses exact column names), "
+    "adjacency_matrix needs matrix_columns in row order with optional label_column, "
+    "edge_list needs source_column and target_column."
 )
 
 
@@ -62,19 +61,23 @@ def validate_network_request(operation_id: str, request: Mapping[str, Any], comm
     if unknown:
         raise error(f"{operation_id} has unsupported field(s): {', '.join(unknown)}")
     form = options.get("input_form")
-    if form == "adjacency_matrix":
+    if form in MATRIX_FORMS:
         columns = bindings.get("matrix_columns")
         if not isinstance(columns, list) or len(columns) < 2 or any(type(item) is not str or not item for item in columns):
-            raise error(f"{operation_id} adjacency_matrix needs column_bindings.matrix_columns: every matrix column, in row order")
+            raise error(f"{operation_id} {form} needs column_bindings.matrix_columns listing every matrix column")
         if len(set(columns)) != len(columns):
             raise error(f"{operation_id} matrix_columns lists a column twice")
+        if form == "labeled_matrix" and not bindings.get("label_column"):
+            raise error(f"{operation_id} labeled_matrix needs column_bindings.label_column")
+        if bindings.get("label_column") in columns:
+            raise error(f"{operation_id} keep label_column separate from matrix_columns")
         if {"source_column", "target_column"} & set(bindings):
             raise error(f"{operation_id} source_column and target_column belong to input_form edge_list")
     elif form == "edge_list":
         if any(type(bindings.get(key)) is not str or not bindings.get(key) for key in ("source_column", "target_column")):
             raise error(f"{operation_id} edge_list needs column_bindings.source_column and target_column")
         if {"matrix_columns", "label_column"} & set(bindings):
-            raise error(f"{operation_id} matrix_columns and label_column belong to input_form adjacency_matrix")
+            raise error(f"{operation_id} matrix_columns and label_column require a matrix input_form")
     else:
         raise error(f"{operation_id} options.input_form must be one of: {', '.join(INPUT_FORMS)}")
     if "directed" in options and type(options["directed"]) is not bool:
@@ -85,50 +88,40 @@ def validate_network_request(operation_id: str, request: Mapping[str, Any], comm
     return normalized
 
 
-def _columns(request: Mapping[str, Any]) -> list[str]:
+def _bound_network(frame: pd.DataFrame, request: Mapping[str, Any]) -> dict[str, Any]:
     bindings = request["column_bindings"]
-    if request["options"]["input_form"] == "adjacency_matrix":
-        return [*bindings["matrix_columns"], *([bindings["label_column"]] if bindings.get("label_column") else [])]
-    return [bindings["source_column"], bindings["target_column"]]
+    if request["options"]["input_form"] in MATRIX_FORMS:
+        columns = [*bindings["matrix_columns"], *([bindings["label_column"]] if bindings.get("label_column") else [])]
+    else:
+        columns = [bindings["source_column"], bindings["target_column"]]
+    missing = [column for column in columns if column not in frame.columns]
+    if missing:
+        raise NetworkInputError(f"references missing column(s): {', '.join(missing)}")
+    return {**request["options"], **bindings}
 
 
-def check_matrix_bindings(frame, spec):
-    """Check only requested identities without exposing the other nodes in a validation error."""
-    options = spec["options"]
-    if options["input_form"] != "adjacency_matrix":
-        return None
-    bindings = spec["column_bindings"]
-    labels = adjacency_labels(frame, bindings["matrix_columns"], bindings.get("label_column"))
-    if options.get("nodes") and set(options["nodes"]).difference(labels):
-        raise NetworkInputError("Use exact node names, including case, from the bound labels or matrix columns.")
-    return "Matrix dimensions, label order and requested nodes agree. Edges are checked at execution."
+def check_network_bindings(frame, spec):
+    check_network_input(frame, _bound_network(frame, spec))
+    return "Network identities, requested nodes and unweighted ties passed the input checks."
 
 
 def execute_network_request(frame: pd.DataFrame, request: Mapping[str, Any], error: type[Exception]) -> dict[str, Any]:
     operation_id = str(request["operation_id"])
-    bindings, options = request["column_bindings"], request["options"]
-    missing = [column for column in _columns(request) if column not in frame.columns]
-    if missing:
-        raise error(f"{operation_id} references missing column(s): {', '.join(missing)}")
+    options = request["options"]
     try:
-        result = network_centrality(frame.loc[:, _columns(request)], {**options, **bindings})
+        result = network_centrality(frame, _bound_network(frame, request))
     except NetworkInputError as exc:
         raise error(f"{operation_id}: {exc}") from exc
-    wanted = options.get("nodes")
+    wanted = set(options.get("nodes") or ())
     if wanted:
-        names = [row["node"] for row in result["nodes"]]
-        unknown = [name for name in wanted if name not in names]
-        if unknown:
-            close = {name: [other for other in names if other.casefold() == name.casefold()] for name in unknown}
-            hints = "; ".join(f"{name!r} is {close[name][0]!r}" for name in unknown if close[name])
-            raise error(f"{operation_id} options.nodes names no node: {', '.join(map(repr, unknown))}."
-                        + (f" Node names are exact: {hints}." if hints else f" Nodes include: {listed(names, 20)}."))
         result["nodes"] = [row for row in result["nodes"] if row["node"] in wanted]
     return {
         "operation_id": operation_id,
         "status": "completed",
         "result": result,
         "assumptions": [
+            *(["Rows match columns one-to-one after trimming and ignoring case. Nodes use exact matrix column names."]
+              if options["input_form"] == "labeled_matrix" else []),
             "Ties are unweighted: an entry is 1 for a tie and 0 for none.",
             "Shortest paths count ties; a node another cannot reach is left out of closeness, closeness_normalized and "
             "closeness_wasserman_faust, and counted at distance n by closeness_unreachable_at_n.",

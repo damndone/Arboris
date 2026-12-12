@@ -203,13 +203,13 @@ def _subset_values(frame, spec):
     return check_subset_filters(frame, spec)
 
 
-def _matrix_roles(frame, spec):
-    from .network_capability import check_matrix_bindings
+def _network_roles(frame, spec):
+    from .network_capability import check_network_bindings
 
-    return check_matrix_bindings(frame, spec)
+    return check_network_bindings(frame, spec)
 
 
-_SOURCE_CHECKS = {"data.subset": _subset_values, "network.centrality": _matrix_roles}
+_SOURCE_CHECKS = {"data.subset": _subset_values, "network.centrality": _network_roles}
 
 
 def check_test_bindings(frame, operation, spec):

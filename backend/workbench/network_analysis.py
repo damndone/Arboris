@@ -1,8 +1,9 @@
 """Node centrality of one unweighted network (degree, closeness, betweenness, eigenvector).
 
-The network comes from the frame in one of two forms:
+The network comes from the frame in one of three forms:
 - an adjacency matrix: the declared columns are the matrix, row i is node i and column i is the
   same node, so the matrix is square; ``label_column`` optionally names each row's node;
+- a labeled matrix: each row key uniquely selects the matching matrix column, whose exact name identifies the node;
 - an edge list: each row is one tie between ``source_column`` and ``target_column``.
 
 Ties are present or absent (entries 0 or 1; a weighted network is refused rather than read as
@@ -47,44 +48,76 @@ class NetworkInputError(ValueError):
     """The frame does not describe a network this operation can read."""
 
 
-def adjacency_labels(frame: pd.DataFrame, columns: Sequence[str], label_column: str | None) -> list[str]:
+MATRIX_FORMS = ("adjacency_matrix", "labeled_matrix")
+INPUT_FORMS = (*MATRIX_FORMS, "edge_list")
+
+
+def adjacency_labels(frame: pd.DataFrame, columns: Sequence[str], label_column: str | None, *,
+                     by_label: bool = False) -> list[str]:
     """Validate the identities without constructing or traversing the network."""
     if len(frame) != len(columns):
         raise NetworkInputError(
             f"an adjacency matrix is square: {len(columns)} matrix columns but {len(frame)} rows. "
             "List every matrix column, in the same order as the rows, and nothing else")
     _check_node_limit(len(columns))
+    if len(set(columns)) != len(columns) or label_column in columns:
+        raise NetworkInputError("Use distinct matrix columns and a separate label_column.")
     if label_column is None:
+        if by_label:
+            raise NetworkInputError("labeled_matrix requires a label_column to match rows to columns.")
         return [str(column) for column in columns]
-    labels = [str(value) for value in frame[label_column]]
+    keys = frame[label_column]
+    if not isinstance(keys, pd.Series) or missing_count(keys):
+        raise NetworkInputError("Use a single label_column with a nonmissing key for every row.")
+    labels = [str(value) for value in keys]
     if len(set(labels)) != len(labels):
         raise NetworkInputError(f"{label_column} names a node twice")
     folded = [label.strip().casefold() for label in labels]
     names = [str(column).strip().casefold() for column in columns]
+    if by_label:
+        lookup = dict(zip(names, columns, strict=True))
+        if "" in lookup or len(lookup) != len(columns) or set(folded) != lookup.keys():
+            raise NetworkInputError(
+                "labeled_matrix requires a one-to-one match between row labels and column names after trimming "
+                "and ignoring case. Check for blank, missing or ambiguous keys.")
+        return [lookup[key] for key in folded]
     if folded != names:
         if sorted(folded) == sorted(names):
             raise NetworkInputError(
                 f"the matrix columns are not in the order of the rows named by {label_column}; "
-                "list the columns in row order")
+                "list the columns in row order or choose options.input_form=labeled_matrix with a unique "
+                "label_column and exact matrix column names for options.nodes")
         raise NetworkInputError(
             f"the matrix column names do not match the node names in {label_column} (ignoring case); "
-            "omit label_column to name the nodes by the matrix columns")
+            "verify the row keys and the selected matrix columns")
+    if len(set(names)) != len(names):
+        ambiguous = pd.Index(names).duplicated(keep=False)
+        if any(duplicate and column != label for duplicate, column, label in zip(ambiguous, columns, labels)):
+            raise NetworkInputError("Ambiguous row labels after ignoring case. Use exact matching names in row order.")
     return labels
 
 
-def _adjacency(frame: pd.DataFrame, columns: Sequence[str], label_column: str | None) -> tuple[list[str], np.ndarray]:
-    labels = adjacency_labels(frame, columns, label_column)
+def _adjacency(frame: pd.DataFrame, columns: Sequence[str], directed: bool) -> np.ndarray:
+    numeric = frame.loc[:, list(columns)]
+    if numeric.shape[1] != len(columns) or any(dtype.kind == "c" for dtype in numeric.dtypes):
+        raise NetworkInputError("Use unambiguous matrix columns with real entries 0 or 1.")
     try:
-        matrix = frame.loc[:, list(columns)].apply(pd.to_numeric, errors="raise").to_numpy(dtype=float)
+        if any(dtype.kind not in "biuf" for dtype in numeric.dtypes):
+            numeric = numeric.apply(pd.to_numeric, errors="raise")
+        matrix = numeric.to_numpy(dtype=float, na_value=np.nan)
     except (TypeError, ValueError) as exc:
         raise NetworkInputError("adjacency matrix entries must be numbers 0 or 1") from exc
     if not all_zero_one(matrix):
         if np.isnan(matrix).any():
             raise NetworkInputError("the adjacency matrix has missing entries; a tie is 1 and no tie is 0")
-        shown = sorted({float(value) for value in np.unique(matrix) if value not in (0.0, 1.0)})[:5]
         raise NetworkInputError(
-            f"adjacency entries must be 0 or 1; found {shown}. Weighted networks are not supported")
-    return labels, matrix
+            "adjacency entries must be 0 or 1. Weighted networks are not supported")
+    if np.diag(matrix).any():
+        raise NetworkInputError("the adjacency matrix has ties from a node to itself (non-zero diagonal); "
+                                "self-ties are not supported")
+    if not directed and not np.array_equal(matrix, matrix.T):
+        raise NetworkInputError("the adjacency matrix is not symmetric; set directed true for a directed network")
+    return matrix
 
 
 def _edge_labels(series: pd.Series):
@@ -100,10 +133,30 @@ def _check_node_limit(n: int) -> None:
         raise NetworkInputError(f"the network has {n} nodes, above the limit of {MAX_NODES}")
 
 
-def _edge_list(frame: pd.DataFrame, source: str, target: str, directed: bool) -> tuple[list[str], np.ndarray]:
+def _check_nodes(names, wanted, *, preflight, matrix=False):
+    if not wanted:
+        return
+    unknown = set(wanted).difference(names)
+    if not unknown:
+        return
+    message = "Use exact node names, including case."
+    if matrix:
+        message += " For options.input_form=labeled_matrix, use exact matrix column names in options.nodes."
+    if not preflight and len(unknown) == 1:
+        name, = unknown
+        matches = [node for node in names if node.casefold() == name.casefold()]
+        if len(matches) == 1:
+            message += f" {name!r} is {matches[0]!r}."
+    raise NetworkInputError(message)
+
+
+def _edge_list(frame: pd.DataFrame, source: str, target: str, directed: bool, *,
+               wanted=None, preflight=False) -> tuple[list[str], np.ndarray | None]:
     source_values, target_values = frame[source], frame[target]
     if not isinstance(source_values, pd.Series) or not isinstance(target_values, pd.Series):
         raise NetworkInputError("the edge list needs unambiguous source and target columns")
+    if not len(frame):
+        raise NetworkInputError("the edge list needs at least one tie")
     if missing_count(source_values) or missing_count(target_values):
         raise NetworkInputError("the edge list has rows with a missing source or target")
     sources, left = _edge_labels(source_values)
@@ -115,6 +168,9 @@ def _edge_list(frame: pd.DataFrame, source: str, target: str, directed: bool) ->
     if (sources == targets).any():
         raise NetworkInputError("the edge list has a tie from a node to itself; self-ties are not supported")
     _check_node_limit(len(names))
+    _check_nodes(names, wanted, preflight=preflight)
+    if preflight:
+        return names, None
     matrix = np.zeros((len(names), len(names)))
     matrix[sources, targets] = 1.0
     if not directed:
@@ -156,23 +212,31 @@ def _number(value: float) -> float | None:
     return float(value) if np.isfinite(value) else None
 
 
-def network_centrality(frame: pd.DataFrame, options: Mapping[str, Any]) -> dict[str, Any]:
+def _network_input(frame: pd.DataFrame, options: Mapping[str, Any], *, preflight: bool):
     directed = bool(options.get("directed", False))
     form = options.get("input_form")
-    if form == "adjacency_matrix":
+    if form in MATRIX_FORMS:
         columns = list(options.get("matrix_columns") or [])
         if len(columns) < 2:
             raise NetworkInputError("an adjacency matrix needs at least two matrix columns")
-        names, matrix = _adjacency(frame, columns, options.get("label_column"))
-        if np.diag(matrix).any():
-            raise NetworkInputError("the adjacency matrix has ties from a node to itself (non-zero diagonal); "
-                                    "self-ties are not supported")
-        if not directed and not np.array_equal(matrix, matrix.T):
-            raise NetworkInputError("the adjacency matrix is not symmetric; set directed true for a directed network")
-    elif form == "edge_list":
-        names, matrix = _edge_list(frame, str(options.get("source_column")), str(options.get("target_column")), directed)
-    else:
-        raise NetworkInputError("input_form must be adjacency_matrix or edge_list")
+        by_label = form == "labeled_matrix"
+        names = adjacency_labels(frame, columns, options.get("label_column"), by_label=by_label)
+        _check_nodes(names, options.get("nodes"), preflight=preflight, matrix=True)
+        return names, _adjacency(frame, names if by_label else columns, directed)
+    if form == "edge_list":
+        return _edge_list(frame, str(options.get("source_column")), str(options.get("target_column")), directed,
+                          wanted=options.get("nodes"), preflight=preflight)
+    raise NetworkInputError("input_form must be one of " + ", ".join(INPUT_FORMS))
+
+
+def check_network_input(frame: pd.DataFrame, options: Mapping[str, Any]) -> None:
+    """Validate bounded, direct inputs without computing paths or building a dense edge-list matrix."""
+    _network_input(frame, options, preflight=True)
+
+
+def network_centrality(frame: pd.DataFrame, options: Mapping[str, Any]) -> dict[str, Any]:
+    directed = bool(options.get("directed", False))
+    names, matrix = _network_input(frame, options, preflight=False)
     n = len(names)
     paths = network_paths(matrix, unreachable_limit=UNREACHABLE_NAMES_SHOWN)
     if paths is None:

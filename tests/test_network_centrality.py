@@ -95,6 +95,29 @@ def test_matrix_columns_out_of_row_order_are_refused():
         network_centrality(_matrix_frame(), _matrix_options(matrix_columns=[columns[1], columns[0], *columns[2:]]))
 
 
+@pytest.mark.parametrize("directed", [False, True])
+def test_labeled_matrix_uses_an_explicit_bijection_without_mutating_the_frame(directed):
+    frame = pd.DataFrame({"row_key": [" EAST ", "West", "south"], "west": [1, 0, int(not directed)],
+                          "south": [0, 1, 0], "east": [0, int(not directed), 0]})
+    original = frame.copy()
+    reference = network_centrality(frame, dict(input_form="adjacency_matrix", directed=directed,
+                                                matrix_columns=["east", "west", "south"]))
+    actual = network_centrality(frame, dict(input_form="labeled_matrix", directed=directed,
+                                           label_column="row_key", matrix_columns=["west", "south", "east"]))
+    assert actual == reference
+    pd.testing.assert_frame_equal(frame, original)
+
+
+@pytest.mark.parametrize("labels,columns", [
+    (["a", "A"], ["a", "b"]), (["x", "b"], ["a", "b"]), (["a", "b"], ["b", "B"]),
+    (["", "b"], [" ", "b"]), ([None, "b"], ["None", "b"]),
+])
+def test_labeled_matrix_rejects_ambiguous_or_missing_keys(labels, columns):
+    frame = pd.DataFrame({"key": labels, columns[0]: [0, 1], columns[1]: [1, 0]})
+    with pytest.raises(NetworkInputError, match="label|one-to-one"):
+        network_centrality(frame, dict(input_form="labeled_matrix", matrix_columns=columns, label_column="key"))
+
+
 def test_the_workflow_capability_reports_only_the_named_nodes_and_names_exact_spelling():
     from workbench.agent.workflow_capability_adapters import WorkflowCapabilityAdapterError
     from workbench.agent.workflow_capability_registry import workflow_capability_registry

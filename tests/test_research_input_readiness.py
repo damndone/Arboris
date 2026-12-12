@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 
 from tests.test_agent_plan_preflight import _arguments, _execute_tool
+from tests.test_manual_operations import _confirm, client
 from tests.test_v192_agent_chain_two_period import design_fixture
 from workbench.agent.plan_preflight import check_workflow_inputs
 from workbench.contracts.common.errors import OperationValidationError
@@ -64,3 +65,72 @@ def test_derived_steps_keep_their_own_source():
     checks = []
     check_workflow_inputs([SimpleNamespace(**later, depends_on=["upstream"])], frame, checks)
     assert checks[0]["code"] == "UPSTREAM_SOURCE_PENDING", "Never test a derived role against the original frame"
+
+
+def test_labeled_network_is_discoverable_and_bound_identically_in_preview_and_agent(client, tmp_path, monkeypatch):
+    import json
+    from tests.test_research_intents import target
+    from workbench.mcp_client import connect
+    from workbench.research_orchestration import capability_page
+
+    entry, = capability_page(capability="network.centrality")["items"]
+    assert "labeled_matrix" in entry["schema"]["properties"]["options"]["properties"]["input_form"]["enum"]
+    frame = pd.DataFrame({"station": ["South", "North"], "north": [1, 0], "south": [0, 1]})
+    case = design_fixture(tmp_path, monkeypatch, frame)
+    case.orchestrator.execution_policy = "proposal_only"
+    root = str(case.project_root)
+    bindings = {"matrix_columns": ["north", "south"], "label_column": "station",
+                "options": {"input_form": "labeled_matrix", "nodes": ["north"]}}
+    intent = {"design": "compose", "goals": [{"capability": "network.centrality", "bindings": bindings}]}
+    body = {"request_id": "network", "target": target(case), "intent": intent}
+    preview = client.post("/research/preview", params={"project_root": root}, json=body).json()
+    assert preview["confirmation_required"] and not preview["operation_record_id"], preview
+    with connect(root, case.run_id, "stage:source", case.artifact_id) as remote:
+        detail, = remote.capabilities(capability="network.centrality")["items"]
+        assert detail["schema"] == entry["schema"]
+        review = remote.call_tool("arboris_preview_compose", intent)
+        assert not review["isError"] and review["structuredContent"]["status"] == "awaiting_confirmation"
+        assert "South" not in json.dumps(review)
+    agent = _execute_tool(case, "run_operation", {"source": {"run_id": case.run_id, "node_ref": "stage:source"},
+                                                 "intent": intent})
+    assert agent.ok and agent.output["requires_confirmation"], agent
+    assert agent.output["proposal"]["changes"]["steps"][0]["spec"] == preview["steps"][0]["spec"]
+    result = _confirm(client, root, preview).json()
+    assert result["status"] == "completed" and result["steps"][0]["artifact_refs"], result
+
+
+def test_matrix_preflight_preserves_strict_form_and_checks_ties_before_approval():
+    frame = pd.DataFrame({"label": ["South", "North"], "north": [1, 0], "south": [0, 1]})
+    spec = network(["north", "south"], ["north"])["spec"]
+    goal = {"capability": "network.centrality", "bindings": {**spec["column_bindings"], "options": spec["options"]}}
+    intent = {"design": "compose", "goals": [goal]}
+    with pytest.raises(OperationValidationError, match="row order.*labeled_matrix"):
+        compile_intent(intent, {}, frame)
+    spec["options"]["input_form"] = "labeled_matrix"
+    for change, reason in [([1, 1], "self-ties"), ([0, 0], "not symmetric"), ([2, 0], "0 or 1")]:
+        with pytest.raises(OperationValidationError, match=reason):
+            compile_intent(intent, {}, frame.assign(north=change))
+
+
+@pytest.mark.parametrize("options,reason", [
+    ({"nodes": ["unknown"]}, "exact"), ({}, "self-ties"),
+])
+def test_edge_list_rejects_bad_identities_before_approval_and_dense_allocation(monkeypatch, options, reason):
+    from workbench import network_analysis as network
+
+    frame = pd.DataFrame({"origin": ["private_name", "b"], "destination": ["b", "c" if options else "b"]})
+    bindings = {"source_column": "origin", "target_column": "destination",
+                "options": {"input_form": "edge_list", **options}}
+    intent = {"design": "compose", "goals": [{"capability": "network.centrality", "bindings": bindings}]}
+    original = network.np.zeros
+
+    def bounded(shape, *args, **kwargs):
+        assert shape != (3, 3), "Reject unknown nodes before allocating the dense adjacency matrix"
+        return original(shape, *args, **kwargs)
+
+    monkeypatch.setattr(network.np, "zeros", bounded)
+    with pytest.raises(OperationValidationError, match=reason) as caught:
+        compile_intent(intent, {}, frame)
+    assert "private_name" not in str(caught.value)
+    with pytest.raises(network.NetworkInputError, match=reason):
+        network.network_centrality(frame, {**bindings, **bindings["options"]})
