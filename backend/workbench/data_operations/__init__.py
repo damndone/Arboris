@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from .specs import (  # noqa: F401
+    StaleDataPreview,
+    BlockedDataPreview,
+    WorkflowInput,
     DataCastTarget,
     ALLOWED_CAST_TARGETS,
     DataCastOutputFormat,
@@ -68,10 +71,12 @@ from .graph import (  # noqa: F401
     _commit_data_transform_graph_child,
 )
 from .recipes import (  # noqa: F401
+    confirm_feature_recipe,
     preview_feature_recipe,
     apply_feature_recipe_operation,
 )
 from .casts import (  # noqa: F401
+    confirm_cast,
     preview_data_column_cast,
     resolve_data_column_cast_context,
     _resolve_data_column_cast_source as resolve_data_column_cast_source,
@@ -94,6 +99,7 @@ from .transforms import (  # noqa: F401
     _execute_lag,
     _execute_row_index,
     _execute_data_transform,
+    confirm_data_transform,
     preview_data_transform,
     apply_data_transform,
 )

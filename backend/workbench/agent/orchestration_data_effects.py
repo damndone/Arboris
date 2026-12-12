@@ -2,8 +2,8 @@
 from __future__ import annotations
 from pathlib import Path
 from ..code_execution import CodeExecuteSpecV1, CodeExecuteValidationError, NondeterministicCodeError, apply_code_execute, preview_code_execute
-from ..data_operations import DataCastItem, DataColumnCastSpecV1, DataColumnsCastSpecV1, apply_data_column_cast, apply_data_columns_cast, preview_data_column_cast, preview_data_columns_cast
-from .execution import OperationEffect, execution_key
+from ..data_operations import DataCastItem, DataColumnCastSpecV1, DataColumnsCastSpecV1, StaleDataPreview, confirm_cast
+from .execution import OperationEffect
 from .operations import OperationRecord
 from .proposals import ProposalStaleError
 
@@ -11,8 +11,6 @@ class OrchestrationDataEffects:
     @staticmethod
     def _data_column_cast_spec(record: OperationRecord) -> DataColumnCastSpecV1:
         target = record.target
-        changes = record.outputs.get("typed_changes") or {}
-        proposal_changes = changes or {}
         # The typed target is authoritative; changes are retained in the
         # proposal for audit and must match it through the registry validator.
         return DataColumnCastSpecV1(
@@ -33,10 +31,12 @@ class OrchestrationDataEffects:
         materialize: bool,
     ) -> OperationEffect:
         spec = self._data_column_cast_spec(record)
-        preview = preview_data_column_cast(project_root, spec)
-        expected_fingerprint = record.preconditions.get("context_fingerprint")
-        if preview.fingerprint != expected_fingerprint:
-            raise ProposalStaleError("data column cast preview is stale")
+        try:
+            preview, effect = confirm_cast(
+                project_root, spec, record.preconditions.get("context_fingerprint"),
+                execution_key_value=execution_key, materialize=materialize)
+        except StaleDataPreview as exc:
+            raise ProposalStaleError("data column cast preview is stale") from exc
         execution = {
             **record.execution,
             "source_run_id": spec.source_run_id,
@@ -49,12 +49,6 @@ class OrchestrationDataEffects:
         }
         if not materialize:
             return OperationEffect(execution=execution, status="submitted")
-        effect = apply_data_column_cast(
-            project_root,
-            spec,
-            preview,
-            execution_key_value=execution_key,
-        )
         return OperationEffect(
             outputs={
                 "status": "completed",
@@ -122,10 +116,12 @@ class OrchestrationDataEffects:
         materialize: bool,
     ) -> OperationEffect:
         spec = self._data_columns_cast_spec(record)
-        preview = preview_data_columns_cast(project_root, spec)
-        expected_fingerprint = record.preconditions.get("context_fingerprint")
-        if preview.fingerprint != expected_fingerprint:
-            raise ProposalStaleError("data columns cast preview is stale")
+        try:
+            preview, effect = confirm_cast(
+                project_root, spec, record.preconditions.get("context_fingerprint"),
+                execution_key_value=execution_key, materialize=materialize)
+        except StaleDataPreview as exc:
+            raise ProposalStaleError("data columns cast preview is stale") from exc
         execution = {
             **record.execution,
             "source_run_id": spec.source_run_id,
@@ -137,12 +133,6 @@ class OrchestrationDataEffects:
         }
         if not materialize:
             return OperationEffect(execution=execution, status="submitted")
-        effect = apply_data_columns_cast(
-            project_root,
-            spec,
-            preview,
-            execution_key_value=execution_key,
-        )
         return OperationEffect(
             outputs={
                 "status": "completed",

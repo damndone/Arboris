@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import pandas as pd
 from fastapi.testclient import TestClient
@@ -68,7 +69,9 @@ def test_column_cast_routes_preview_confirm_and_reload_readback(tmp_path: Path) 
         assert readback.json()["operation"]["record_id"] == operation["record_id"]
 
 
-def test_feature_recipe_routes_preview_confirm_and_expose_typed_child(tmp_path: Path) -> None:
+def test_feature_recipe_routes_preview_confirm_and_expose_typed_child(tmp_path: Path, monkeypatch) -> None:
+    from workbench.data_operations import recipes
+
     project, run_id, artifact_id = _source_project(
         tmp_path,
         pd.DataFrame({"x": [2.0, 3.0], "z": [4.0, 5.0]}),
@@ -93,17 +96,22 @@ def test_feature_recipe_routes_preview_confirm_and_expose_typed_child(tmp_path: 
         preview = preview_response.json()["preview"]
         assert preview["status"] == "ready"
         assert "xz" in preview["output_columns"]
+        execute = Mock(wraps=recipes.apply_feature_recipe)
+        monkeypatch.setattr(recipes, "apply_feature_recipe", execute)
         confirm_response = client.post(
             "/data-operations/feature-recipe/confirm",
             params={"project_root": str(project)},
             json={**request, "preview_fingerprint": preview["fingerprint"]},
         )
     assert confirm_response.status_code == 200
+    assert execute.call_count == 1, "Use the checked output during HTTP confirmation"
     effect = confirm_response.json()["effect"]
     assert effect["child_node_id"].startswith("feature-recipe:")
 
 
-def test_data_transform_routes_preview_confirm_subset(tmp_path: Path) -> None:
+def test_data_transform_routes_preview_confirm_subset(tmp_path: Path, monkeypatch) -> None:
+    from workbench.data_operations import transforms
+
     project, run_id, artifact_id = _source_project(
         tmp_path,
         pd.DataFrame({"id": [1, 2], "value": [10, 20], "drop": [0, 1]}),
@@ -124,12 +132,15 @@ def test_data_transform_routes_preview_confirm_subset(tmp_path: Path) -> None:
         assert preview_response.status_code == 200
         preview = preview_response.json()["preview"]
         assert preview["row_count_after"] == 1
+        execute = Mock(wraps=transforms._execute_data_transform)
+        monkeypatch.setattr(transforms, "_execute_data_transform", execute)
         confirm_response = client.post(
             "/data-operations/transform/confirm",
             params={"project_root": str(project)},
             json={**request, "preview_fingerprint": preview["fingerprint"]},
         )
     assert confirm_response.status_code == 200
+    assert execute.call_count == 1, "Use the checked output during HTTP confirmation"
     assert confirm_response.json()["effect"]["child_node_id"].startswith("data-subset:")
 
 

@@ -43,6 +43,37 @@ class DataColumnCastValidationError(ValueError):
     """Raised when a typed cast cannot be resolved or safely previewed."""
 
 
+class StaleDataPreview(DataColumnCastValidationError):
+    def __init__(self, fresh):
+        super().__init__("data operation preview is stale")
+        self.fingerprint = fresh.fingerprint
+
+
+class BlockedDataPreview(DataColumnCastValidationError):
+    def __init__(self, fresh):
+        super().__init__("data operation preview is blocked")
+        self.preview = fresh
+
+
+@dataclass(frozen=True)
+class WorkflowInput:
+    """A workflow step has a pinned input digest and an execution key instead of a UI preview."""
+
+    sha256: str
+    execution_key: str
+
+
+def require_data_preview(fresh, expected: str | WorkflowInput) -> str | None:
+    if isinstance(expected, WorkflowInput):
+        if not expected.execution_key or fresh.source_sha256 != expected.sha256:
+            raise DataColumnCastValidationError("workflow source artifact fingerprint changed")
+    elif fresh.fingerprint != expected:
+        raise StaleDataPreview(fresh)
+    if getattr(fresh, "status", "ready") != "ready":
+        raise BlockedDataPreview(fresh)
+    return expected.execution_key if isinstance(expected, WorkflowInput) else None
+
+
 @dataclass(frozen=True)
 class FeatureRecipeOperationSpecV1:
     source_run_id: str

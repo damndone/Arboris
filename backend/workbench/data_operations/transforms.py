@@ -9,7 +9,7 @@ import pandas as pd
 from ..artifacts import read_json, sha256_file, write_json
 from ..data_v2 import duplicate_count
 from ..graph_model import NodeKind
-from .specs import AGGREGATE_FUNCTIONS, DataColumnCastValidationError, DataTransformPreview, DataTransformSpecV1, FILL_MISSING_STRATEGIES, FeatureRecipeEffect, TSSET_FREQUENCIES
+from .specs import WorkflowInput, require_data_preview, AGGREGATE_FUNCTIONS, DataColumnCastValidationError, DataTransformPreview, DataTransformSpecV1, FILL_MISSING_STRATEGIES, FeatureRecipeEffect, TSSET_FREQUENCIES
 from .frames import _read_frame, _schema_fingerprint, _write_frame_artifact
 from .common import _enforce_growth_policy, _growth_policy, _reject_unknown_parameters, _require_columns_exist, _require_nested_keys, _require_non_empty_string, _require_string_list, _schema_signature, _subset_filter_mask
 from .graph import _commit_data_transform_graph_child, _ensure_node_index_entry, _ensure_registered_artifact, _graph_store_for, preview_fingerprint, read_operation_source
@@ -654,14 +654,18 @@ def apply_data_transform(
 ) -> FeatureRecipeEffect:
     if preview.spec != spec:
         raise DataColumnCastValidationError("preview spec does not match data operation spec")
+    _, effect = confirm_data_transform(project_root, spec, preview.fingerprint, execution_key_value=execution_key_value)
+    return effect
+
+
+def confirm_data_transform(project_root, spec, expected: str | WorkflowInput, *, execution_key_value=None):
     fresh, output, source, secondary = _prepare_data_transform(project_root, spec)
-    if fresh.fingerprint != preview.fingerprint:
-        raise DataColumnCastValidationError("data operation preview is stale")
+    workflow_key = require_data_preview(fresh, expected)
     left_root, _, _, _ = source.current()
     secondary_graph = secondary_node = None
     if secondary:
         _, secondary_graph, secondary_node, _ = secondary.current()
-    execution = execution_key_value or f"exec_{fresh.fingerprint[:32]}"
+    execution = workflow_key or execution_key_value or f"exec_{fresh.fingerprint[:32]}"
     suffix = execution.removeprefix("exec_")
     artifact_id = f"{spec.operation}_{suffix}"
     recipe_artifact_id = f"{spec.operation}_recipe_{suffix}"
@@ -712,4 +716,4 @@ def apply_data_transform(
         producing_stage=f"data.{spec.operation}",
         create_if_missing=True,
     )
-    return FeatureRecipeEffect(execution, artifact_id, artifact_rel, recipe_artifact_id, recipe_rel, child_node_id)
+    return fresh, FeatureRecipeEffect(execution, artifact_id, artifact_rel, recipe_artifact_id, recipe_rel, child_node_id)

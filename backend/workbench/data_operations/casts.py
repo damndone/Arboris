@@ -11,7 +11,7 @@ from ..artifacts import read_json, sha256_file, write_json
 from ..data_v2 import missing_count
 from ..data_v2.bitmaps import mask_summary
 from ..graph_model import NodeKind
-from .specs import DataCastTarget, DataColumnCastEffect, DataColumnCastItemResult, DataColumnCastPreview, DataColumnCastSpecV1, DataColumnCastValidationError, DataColumnsCastEffect, DataColumnsCastPreview, DataColumnsCastSpecV1
+from .specs import StaleDataPreview, BlockedDataPreview, DataCastTarget, DataColumnCastEffect, DataColumnCastItemResult, DataColumnCastPreview, DataColumnCastSpecV1, DataColumnCastValidationError, DataColumnsCastEffect, DataColumnsCastPreview, DataColumnsCastSpecV1
 from .frames import _convert_strict, _read_frame, _schema_fingerprint, _schema_sidecar_path, _write_frame_artifact
 from .source_cache import load_verified_frame
 from .graph import _commit_batch_graph_child, _commit_graph_child, _ensure_node_index_entry, _ensure_registered_artifact, _graph_store_for, locate_source, node_artifact, preview_fingerprint, read_operation_source
@@ -207,6 +207,19 @@ def data_column_cast_execution_key(
     return f"exec_{digest[:32]}"
 
 
+def confirm_cast(project_root, spec, expected_fingerprint: str, *, execution_key_value=None, materialize=True):
+    """Validate a single or batch conversion against its approved preview before publishing."""
+    fresh, output, source = _prepare_cast(project_root, spec, materialize=materialize)
+    if fresh.fingerprint != expected_fingerprint:
+        raise StaleDataPreview(fresh)
+    if not materialize:
+        return fresh, None
+    if fresh.status != "ready":
+        raise BlockedDataPreview(fresh)
+    persist = _persist_columns_cast if isinstance(spec, DataColumnsCastSpecV1) else _persist_column_cast
+    return fresh, persist(fresh, output, source, execution_key_value)
+
+
 def apply_data_column_cast(
     project_root: Path | str,
     spec: DataColumnCastSpecV1,
@@ -222,12 +235,12 @@ def apply_data_column_cast(
 
     if preview.spec != spec:
         raise DataColumnCastValidationError("preview spec does not match operation spec")
-    fresh, output_frame, source = _prepare_cast(project_root, spec, materialize=True)
-    if fresh.fingerprint != preview.fingerprint:
-        raise DataColumnCastValidationError("cast preview is stale")
-    if fresh.status != "ready":
-        raise DataColumnCastValidationError("cast preview is blocked")
+    _, effect = confirm_cast(project_root, spec, preview.fingerprint, execution_key_value=execution_key_value)
+    return effect
 
+
+def _persist_column_cast(fresh, output_frame, source, execution_key_value):
+    spec = fresh.spec
     run_root, _, _, source_artifact = source.current()
     execution = execution_key_value or data_column_cast_execution_key(spec, fresh)
     artifact_id = f"data_cast_{execution.removeprefix('exec_')}"
@@ -352,12 +365,12 @@ def apply_data_columns_cast(
 
     if preview.spec != spec:
         raise DataColumnCastValidationError("preview spec does not match operation spec")
-    fresh, output_frame, source = _prepare_cast(project_root, spec, materialize=True)
-    if fresh.fingerprint != preview.fingerprint:
-        raise DataColumnCastValidationError("cast preview is stale")
-    if fresh.status != "ready":
-        raise DataColumnCastValidationError("cast preview is blocked")
+    _, effect = confirm_cast(project_root, spec, preview.fingerprint, execution_key_value=execution_key_value)
+    return effect
 
+
+def _persist_columns_cast(fresh, output_frame, source, execution_key_value):
+    spec = fresh.spec
     run_root, _, _, source_artifact = source.current()
     execution = execution_key_value or data_columns_cast_execution_key(spec, fresh)
     key = execution.removeprefix("exec_")

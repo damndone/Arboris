@@ -7,7 +7,7 @@ from ..artifacts import read_json, sha256_file, write_json
 from ..data_v2 import missing_count
 from ..graph_model import NodeKind
 from ..predictive_research.feature_recipe import apply_feature_recipe
-from .specs import DataColumnCastValidationError, FeatureRecipeEffect, FeatureRecipeOperationSpecV1, FeatureRecipePreview
+from .specs import WorkflowInput, require_data_preview, DataColumnCastValidationError, FeatureRecipeEffect, FeatureRecipeOperationSpecV1, FeatureRecipePreview
 from .frames import _read_frame, _schema_fingerprint, _write_frame_artifact
 from .graph import _commit_feature_recipe_graph_child, _ensure_node_index_entry, _ensure_registered_artifact, _graph_store_for, preview_fingerprint, read_operation_source
 
@@ -74,13 +74,15 @@ def apply_feature_recipe_operation(
 
     if preview.spec != spec:
         raise DataColumnCastValidationError("preview spec does not match operation spec")
+    _, effect = confirm_feature_recipe(project_root, spec, preview.fingerprint, execution_key_value=execution_key_value)
+    return effect
+
+
+def confirm_feature_recipe(project_root, spec, expected: str | WorkflowInput, *, execution_key_value=None):
     fresh, output, source = _prepare_feature_recipe(project_root, spec)
-    if fresh.fingerprint != preview.fingerprint:
-        raise DataColumnCastValidationError("feature recipe preview is stale")
-    if fresh.status != "ready":
-        raise DataColumnCastValidationError("feature recipe preview is blocked")
+    workflow_key = require_data_preview(fresh, expected)
     run_root, _, _, _ = source.current()
-    execution = execution_key_value or f"exec_{fresh.fingerprint[:32]}"
+    execution = workflow_key or execution_key_value or f"exec_{fresh.fingerprint[:32]}"
     suffix = execution.removeprefix("exec_")
     artifact_id = f"feature_recipe_{suffix}"
     recipe_artifact_id = f"feature_recipe_recipe_{suffix}"
@@ -138,7 +140,7 @@ def apply_feature_recipe_operation(
         producing_stage=spec.recipe.operation_id,
         create_if_missing=True,
     )
-    return FeatureRecipeEffect(
+    return fresh, FeatureRecipeEffect(
         execution_key=execution,
         artifact_id=artifact_id,
         artifact_path=artifact_rel,

@@ -8,10 +8,9 @@ from ...artifacts import read_json, sha256_file, write_json
 from ...data_operations import (
     DataTransformSpecV1,
     FeatureRecipeOperationSpecV1,
-    apply_data_transform,
-    apply_feature_recipe_operation,
-    preview_data_transform,
-    preview_feature_recipe,
+    WorkflowInput,
+    confirm_data_transform,
+    confirm_feature_recipe,
 )
 from ...predictive_research.contracts import FeatureRecipeV1
 from ..context_compiler import read_workflow_artifact_index
@@ -75,7 +74,7 @@ def _persist_data_management_step(
     source_node_id = str(lineage["node_ref"])
     source_artifact_id = str(lineage["artifact_id"])
     run_root = root / "runs" / source_run_id
-    execution_key = f"exec_{step.fingerprint}"
+    expected = WorkflowInput(str(lineage["sha256"]), f"exec_{step.fingerprint}")
     if operation == "feature_recipe":
         recipe = FeatureRecipeV1(
             recipe_id=str(step.spec["recipe_id"]),
@@ -97,10 +96,7 @@ def _persist_data_management_step(
             source_artifact_id=source_artifact_id,
             recipe=recipe,
         )
-        preview = preview_feature_recipe(root, typed_spec)
-        effect = apply_feature_recipe_operation(
-            root, typed_spec, preview, execution_key_value=execution_key
-        )
+        preview, effect = confirm_feature_recipe(root, typed_spec, expected)
         output_columns = list(preview.output_columns)
         row_count_before = preview.row_count
         row_count_after = preview.row_count
@@ -128,10 +124,7 @@ def _persist_data_management_step(
             secondary_node_id=step.spec.get("secondary_node_id"),
             secondary_artifact_id=step.spec.get("secondary_artifact_id"),
         )
-        preview = preview_data_transform(root, typed_spec)
-        effect = apply_data_transform(
-            root, typed_spec, preview, execution_key_value=execution_key
-        )
+        preview, effect = confirm_data_transform(root, typed_spec, expected)
         output_columns = list(preview.output_columns)
         row_count_before = preview.row_count_before
         row_count_after = preview.row_count_after

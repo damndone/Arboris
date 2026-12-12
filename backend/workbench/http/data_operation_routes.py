@@ -22,7 +22,6 @@ from ..agent.operations import (
     OperationRecordTransitionError,
     OperationRegistry,
 )
-from ..contracts.common.errors import OperationValidationError
 from ..agent.orchestrator import WorkbenchOrchestrator
 from ..agent.proposals import ProposalConfirmationError, ProposalStaleError, ProposalStore
 from ..agent.risk import (
@@ -42,8 +41,10 @@ from ..data_operations import (
     DataColumnsCastSpecV1,
     FeatureRecipeOperationSpecV1,
     DataTransformSpecV1,
-    apply_data_transform,
-    apply_feature_recipe_operation,
+    StaleDataPreview,
+    BlockedDataPreview,
+    confirm_data_transform,
+    confirm_feature_recipe,
     preview_data_column_cast,
     preview_data_columns_cast,
     preview_feature_recipe,
@@ -310,20 +311,41 @@ def _feature_recipe_spec(body: FeatureRecipeRequest) -> FeatureRecipeOperationSp
         ) from exc
 
 
-def _feature_recipe_preview_or_error(root, spec: FeatureRecipeOperationSpecV1, *, confirm: bool):
+def _data_preview_or_error(root, spec, preview, operation_id, name):
     try:
-        return preview_feature_recipe(root, spec)
-    except (DataColumnCastValidationError, FileNotFoundError, KeyError, ValueError) as exc:
+        return preview(root, spec)
+    except (FileNotFoundError, KeyError, ValueError) as exc:
         raise WorkbenchAPIError(
-            status_code=409 if confirm else 422,
-            code="DATA_OPERATION_STALE" if confirm else "DATA_OPERATION_INVALID",
-            # The reason is the validation text the user can act on.
-            message=(
-                f"The FeatureRecipe source changed before confirmation: {exc}"
-                if confirm
-                else f"The typed FeatureRecipe cannot be previewed: {exc}"
-            ),
-            details={"operation_id": "data.feature_recipe", "reason": str(exc)},
+            status_code=422,
+            code="DATA_OPERATION_INVALID",
+            message=f"The typed {name} cannot be previewed: {exc}",
+            details={"operation_id": operation_id, "reason": str(exc)},
+        ) from exc
+
+
+def _confirm_data_or_error(root, spec, fingerprint, confirm, operation_id, name):
+    try:
+        return confirm(root, spec, fingerprint)
+    except StaleDataPreview as exc:
+        raise WorkbenchAPIError(
+            status_code=409,
+            code="DATA_OPERATION_STALE",
+            message=f"The {name} preview fingerprint no longer matches the source data.",
+            details={"expected": exc.fingerprint, "received": fingerprint},
+        ) from exc
+    except BlockedDataPreview as exc:
+        raise WorkbenchAPIError(
+            status_code=422,
+            code="DATA_OPERATION_BLOCKED",
+            message=f"The {name} preview has blocking validation failures.",
+            details={"reason": exc.preview.reason, "next_step": exc.preview.next_step},
+        ) from exc
+    except (FileNotFoundError, KeyError, ValueError) as exc:
+        raise WorkbenchAPIError(
+            status_code=409,
+            code="DATA_OPERATION_STALE",
+            message=f"The {name} source changed before confirmation: {exc}",
+            details={"operation_id": operation_id, "reason": str(exc)},
         ) from exc
 
 
@@ -345,23 +367,6 @@ def _data_transform_spec(body: DataTransformRequest) -> DataTransformSpecV1:
             code="DATA_OPERATION_INVALID",
             message=f"The typed data transform specification is invalid: {exc}",
             details={"operation_id": f"data.{body.operation}", "reason": str(exc)},
-        ) from exc
-
-
-def _data_transform_preview_or_error(root, spec: DataTransformSpecV1, *, confirm: bool):
-    try:
-        return preview_data_transform(root, spec)
-    except (DataColumnCastValidationError, FileNotFoundError, KeyError, ValueError) as exc:
-        raise WorkbenchAPIError(
-            status_code=409 if confirm else 422,
-            code="DATA_OPERATION_STALE" if confirm else "DATA_OPERATION_INVALID",
-            # The reason is the validation text the user can act on.
-            message=(
-                f"The data transform source changed before confirmation: {exc}"
-                if confirm
-                else f"The typed data transform cannot be previewed: {exc}"
-            ),
-            details={"operation_id": f"data.{spec.operation}", "reason": str(exc)},
         ) from exc
 
 
@@ -943,7 +948,7 @@ async def confirm_columns_cast(
 def preview_feature_recipe_route(project_root: str, body: FeatureRecipeRequest) -> FeatureRecipePreviewed:
     root = _root(project_root)
     spec = _feature_recipe_spec(body)
-    preview = _feature_recipe_preview_or_error(root, spec, confirm=False)
+    preview = _data_preview_or_error(root, spec, preview_feature_recipe, "data.feature_recipe", "FeatureRecipe")
     return {"spec": spec.to_dict(), "preview": preview.to_dict()}
 
 
@@ -954,30 +959,8 @@ def confirm_feature_recipe_route(
 ) -> FeatureRecipeApplied:
     root = _root(project_root)
     spec = _feature_recipe_spec(body)
-    preview = _feature_recipe_preview_or_error(root, spec, confirm=True)
-    if preview.fingerprint != body.preview_fingerprint:
-        raise WorkbenchAPIError(
-            status_code=409,
-            code="DATA_OPERATION_STALE",
-            message="The FeatureRecipe preview fingerprint no longer matches the source data.",
-            details={"expected": preview.fingerprint, "received": body.preview_fingerprint},
-        )
-    if preview.status != "ready":
-        raise WorkbenchAPIError(
-            status_code=422,
-            code="DATA_OPERATION_BLOCKED",
-            message="The FeatureRecipe preview has blocking validation failures.",
-            details={"reason": preview.reason, "next_step": preview.next_step},
-        )
-    try:
-        effect = apply_feature_recipe_operation(root, spec, preview)
-    except (DataColumnCastValidationError, FileNotFoundError, KeyError, ValueError) as exc:
-        raise WorkbenchAPIError(
-            status_code=409,
-            code="DATA_OPERATION_STALE",
-            message="The FeatureRecipe could not be applied because its source changed.",
-            details={"operation_id": "data.feature_recipe", "reason": str(exc)},
-        ) from exc
+    preview, effect = _confirm_data_or_error(
+        root, spec, body.preview_fingerprint, confirm_feature_recipe, "data.feature_recipe", "FeatureRecipe")
     record_ui_action(
         root, source="POST /data-operations/feature-recipe/confirm", steps=["data.feature_recipe"],
         run_id=spec.source_run_id, node_id=spec.source_node_id,
@@ -989,7 +972,7 @@ def confirm_feature_recipe_route(
 def preview_data_transform_route(project_root: str, body: DataTransformRequest) -> DataTransformPreviewed:
     root = _root(project_root)
     spec = _data_transform_spec(body)
-    preview = _data_transform_preview_or_error(root, spec, confirm=False)
+    preview = _data_preview_or_error(root, spec, preview_data_transform, f"data.{spec.operation}", "data transform")
     return {"spec": spec.to_dict(), "preview": preview.to_dict()}
 
 
@@ -1000,23 +983,8 @@ def confirm_data_transform_route(
 ) -> DataTransformApplied:
     root = _root(project_root)
     spec = _data_transform_spec(body)
-    preview = _data_transform_preview_or_error(root, spec, confirm=True)
-    if preview.fingerprint != body.preview_fingerprint:
-        raise WorkbenchAPIError(
-            status_code=409,
-            code="DATA_OPERATION_STALE",
-            message="The data transform preview fingerprint no longer matches the source data.",
-            details={"expected": preview.fingerprint, "received": body.preview_fingerprint},
-        )
-    try:
-        effect = apply_data_transform(root, spec, preview)
-    except (DataColumnCastValidationError, FileNotFoundError, KeyError, ValueError) as exc:
-        raise WorkbenchAPIError(
-            status_code=409,
-            code="DATA_OPERATION_STALE",
-            message="The data transform could not be applied because its source changed.",
-            details={"operation_id": f"data.{spec.operation}", "reason": str(exc)},
-        ) from exc
+    preview, effect = _confirm_data_or_error(
+        root, spec, body.preview_fingerprint, confirm_data_transform, f"data.{spec.operation}", "data transform")
     record_ui_action(
         root, source="POST /data-operations/transform/confirm", steps=[f"data.{spec.operation}"],
         run_id=spec.source_run_id, node_id=spec.source_node_id,

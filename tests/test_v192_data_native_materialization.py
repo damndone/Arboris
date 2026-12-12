@@ -165,3 +165,24 @@ def test_blocked_cast_discards_the_output_but_reports_every_column(tmp_path, mon
     preview, output, _ = casts._prepare_cast(project, spec, materialize=True)
     assert output is None and seen == [True, False, False]
     assert [item.failure_count for item in preview.items] == [1, 0, 1]
+
+
+def test_workflow_transform_evaluates_once_and_checks_lineage_before_publishing(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from workbench.agent.workflow_runtime_parts.operations import _persist_data_management_step
+    from workbench.data_operations import transforms
+
+    project, run, artifact = _source_project(tmp_path, pd.DataFrame({"x": [2, 4]}))
+    root = project / "runs" / run
+    arguments = dict(root=project, draft=SimpleNamespace(target={"run_id": run}),
+                     step=SimpleNamespace(operation_id="data.subset", spec={"columns": ["x"]}, fingerprint="a" * 64))
+    lineage = {"node_ref": "stage:source", "artifact_id": artifact, "sha256": "0" * 64}
+    with pytest.raises(casts.DataColumnCastValidationError, match="fingerprint changed"):
+        _persist_data_management_step(**arguments, lineage=lineage)
+    assert not (root / "derived").exists()
+    lineage["sha256"] = sha256_file(root / "data.csv")
+    execute = Mock(wraps=transforms._execute_data_transform)
+    monkeypatch.setattr(transforms, "_execute_data_transform", execute)
+    result = _persist_data_management_step(**arguments, lineage=lineage)
+    assert execute.call_count == 1
+    assert result.row_counts == {"source": 2, "output": 2}
