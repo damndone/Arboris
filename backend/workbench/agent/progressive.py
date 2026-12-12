@@ -111,14 +111,15 @@ def _proposal_tool(tool, mode, constraints):
             "description": "Only source + intent until the system enables workflow forms. Normal approval applies."}
 
 
-def _answer_correction(messages):
-    if (len(messages) < 3 or messages[-1].get("role") != "user"
-            or messages[-2].get("role") != "assistant" or messages[-2].get("tool_calls")):
+def _answer_correction(messages, index=None):
+    index = len(messages) - 1 if index is None else index
+    if (index < 2 or messages[index].get("role") != "user"
+            or messages[index - 1].get("role") != "assistant" or messages[index - 1].get("tool_calls")):
         return False
     from .core_parts.finish import ANSWER_CHECKS
 
-    check = messages[-1].get("name")
-    return check in ANSWER_CHECKS and isinstance(messages[-2].get(check), dict)
+    check = messages[index].get("name")
+    return check in ANSWER_CHECKS and isinstance(messages[index - 1].get(check), dict)
 
 
 def publish_workflow_forms(messages, tools):
@@ -131,10 +132,13 @@ def publish_workflow_forms(messages, tools):
         note = {"role": "system", "name": "workbench_workflow_forms",
                 "content": "Workflow forms enabled. Use inspected_address and verified specifications. "
                            "Use plan_step_id or request_ref alone only for prepared work.\n" + constraints}
-        index = len(messages) - 2 if _answer_correction(messages) else len(messages)
+        index = len(messages)
         for i in range(index - 1, -1, -1):
             message = messages[i]
             if message.get("role") == "user":
+                if _answer_correction(messages, i):
+                    index = i - 1
+                    continue
                 index = i
                 if message.get("content") != CONTINUATION_NOTE:
                     break

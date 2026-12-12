@@ -143,6 +143,38 @@ def test_answer_correction_keeps_the_preceding_profile_only_for_a_paired_check()
     assert _batch_mode([*messages, {"role": "user", "name": ANSWER_CHECKS[1]}]) is False
 
 
+def test_tool_after_a_correction_keeps_the_workflow_prefix_but_respects_new_requests():
+    from workbench.agent.core_parts.finish import ANSWER_CHECKS
+    from workbench.agent.model import ModelRequest, provider_request_parts
+
+    forms = [{"tool_id": DETAIL}, {"tool_id": "run_operation", "publication_schema": {},
+                                   "workflow_context": "Check the source."}]
+
+    def wire(history):
+        return provider_request_parts(ModelRequest(messages=history, tools=forms), reasoning_source=None)
+
+    def batch(ref):
+        return [{"role": "assistant", "discovery": "workflow", "tool_calls": [
+                    {"tool_id": "calculate", "tool_call_id": ref}]},
+                {"role": "tool", "name": "calculate", "tool_call_id": ref, "content": "{}"}]
+
+    history = [{"role": "user", "content": "Compare both periods."}, *batch("initial")]
+    first, tools = wire(history)
+    assert first[0]["name"] == "workbench_workflow_forms"
+    for check in ANSWER_CHECKS[:2]:
+        history.extend([{"role": "assistant", "content": "Draft", check: {"finding": {}}},
+                        {"role": "user", "name": check, "content": "Verify."}])
+        before, _ = wire(history)
+        history.extend(batch(check))
+        after, offered_tools = wire(history)
+        assert after[:-2] == before and after[:len(first)] == first, "Anchor the instruction before the paired draft"
+        assert offered_tools == tools
+    for followup in ({"role": "user", "content": "New sample."},
+                     {"role": "user", "name": ANSWER_CHECKS[0], "content": "Unpaired."}):
+        later, _ = wire([*history, followup, *batch("later")])
+        assert later[-4]["name"] == "workbench_workflow_forms" and later[-3] == followup
+
+
 def test_review_of_a_local_result_reuses_the_scoped_request_and_rechecks_permissions(tmp_path, monkeypatch):
     from dataclasses import replace
     from tests.test_v192_agent_request_grouped_summary import receipt
