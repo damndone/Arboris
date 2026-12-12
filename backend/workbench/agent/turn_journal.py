@@ -224,7 +224,7 @@ class TurnJournal:
             # A compact append intent without a logged message can only be
             # completed from the exact prior input checkpoint. Other unknown
             # content still fails the repository's stage/digest checks.
-            branch = self.repository.get_branch(self.session_id)
+            branch = self.repository.get_branch(self.session_id, payload_entry_types=frozenset({"turn_state"}))
             inputs = [entry for entry in branch if entry.entry_type == "turn_state"
                       and entry.payload.get("command_id") == self.record.command_id]
             if not inputs or inputs[-1].payload.get("stage") != "input":
@@ -239,11 +239,12 @@ class TurnJournal:
             self.record = self.store.interrupt_orphaned(turn_id, expected_version=self.record.version, guard=guard)
         elif self.record.lease_owner is not None:
             self.record = self.store.release_orphaned_claim(turn_id, expected_version=self.record.version, guard=guard)
-        states = [e for e in self.repository.get_branch(self.session_id)
+        states = [e for e in self.repository.get_branch(self.session_id, payload_entry_types=frozenset({"turn_state"}))
                   if e.entry_type == "turn_state" and e.payload.get("command_id") == self.record.command_id]
         if not states:
             entry = self.repository.get_entry(EntryRef(self.session_id, self.record.input_entry_id))
-            if (entry not in self.repository.get_branch(self.session_id) or entry.entry_type != "turn_input"
+            if (entry.entry_type != "turn_input"
+                    or entry not in self.repository.get_branch(self.session_id, payload_entry_types=frozenset({"turn_input"}))
                     or entry.idempotency != {"key": self.record.command_id, "stage": "turn_input",
                                              "payload_sha256": _payload_digest(entry.entry_type, entry.payload)}
                     or self.record.steps_used or self.record.tool_calls):
@@ -295,7 +296,8 @@ class TurnJournal:
                 continue
             intent = self.repository.get_entry(EntryRef(self.session_id, call["checkpoint"]["intent_entry_id"]))
             identity = intent.payload
-            if intent not in self.repository.get_branch(self.session_id) or identity["invocation_id"] != call_key:
+            if (identity["invocation_id"] != call_key or intent.entry_type != "tool_intent"
+                    or intent not in self.repository.get_branch(self.session_id, payload_entry_types=frozenset({"tool_intent"}))):
                 raise TurnRecoveryRequired("tool intent is not on the active branch")
             receipt = tool_receipts.read(self.repository, **identity)
             if receipt is None:

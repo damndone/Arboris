@@ -51,21 +51,24 @@ def _identity_from(value: Any) -> dict[str, str]:
     return _append_identity(value["key"], value["stage"], value["payload_sha256"])
 
 
+def _validate_json(value: Any, owner: str) -> None:
+    """Check shapes without encoding a subtree at each level. The encoder rejects nonfinite floats."""
+    if type(value) is dict:
+        for key, item in value.items():
+            if type(key) is not str:
+                raise ValueError(f"{owner} requires string JSON keys")
+            _validate_json(item, owner)
+    elif type(value) is list:
+        for item in value:
+            _validate_json(item, owner)
+    elif value is not None and type(value) not in {str, int, float, bool}:
+        raise ValueError(f"{owner} must contain JSON values")
+
+
 def _payload_digest(entry_type: str, payload: dict[str, Any]) -> str:
-    def validate(value: Any) -> None:
-        if type(value) is dict:
-            if any(type(key) is not str for key in value):
-                raise ValueError("append-once payload requires string JSON keys")
-            for item in value.values():
-                validate(item)
-        elif type(value) is list:
-            for item in value:
-                validate(item)
-        elif value is not None and type(value) not in {str, int, float, bool}:
-            raise ValueError("append-once payload must contain JSON values")
     if not isinstance(entry_type, str) or not entry_type or type(payload) is not dict:
         raise ValueError("append-once requires an entry type and JSON payload object")
-    validate(payload)
+    _validate_json(payload, "append-once payload")
     encoded = json.dumps({"entry_type": entry_type, "payload": payload}, ensure_ascii=False,
                          sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -438,16 +441,16 @@ class JsonlSessionRepository:
                     raise SessionAppendPendingError("pending append belongs to a different key, stage or payload")
                 return self._finish_append_intent(session_id, intent, payload=payload)
             index = _log_index(self._session_path(session_id))
-            matches = [_entry_at(index, position) for position in index.by_key.get((key, stage), ())]
+            matches = index.by_key.get((key, stage), ())
             if matches:
                 if len(matches) != 1:
                     raise SessionAppendConflict("append-once identity conflict: duplicate recorded entries")
-                existing = matches[0]
+                existing = _entry_at(index, matches[0])
                 if (existing.idempotency != identity
                         or _payload_digest(existing.entry_type, existing.payload) != identity["payload_sha256"]):
                     raise SessionAppendConflict("append-once payload conflict")
                 if not any(entry.session_id == session_id and entry.entry_id == existing.entry_id
-                           for entry in self.get_branch(session_id)):
+                           for entry in self.get_branch(session_id, payload_entry_types=frozenset())):
                     raise SessionAppendConflict("append-once key is on an off-branch historical entry")
                 return existing
             metadata = self.get_metadata(session_id)

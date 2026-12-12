@@ -49,3 +49,45 @@ def test_an_unknown_invocation_reads_as_missing(tmp_path):
     other = {**arguments, "invocation_id": "never-written"}
     assert tool_receipts.read(repository, **other) is None
     assert json.loads(repository._session_path("session").read_text().splitlines()[-1])["entry_type"] == "tool_receipt"
+
+
+def test_nested_receipt_encoding_serializes_one_tree_and_keeps_exact_bytes(monkeypatch):
+    payload = {"ok": True, "output": [{"label": "分组", "values": [None, 7, -0.0, 1.0, False]}] * 80}
+    dumps = json.dumps
+    expected = dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    encoded = []
+
+    def observe(value, **kwargs):
+        encoded.append(value)
+        return dumps(value, **kwargs)
+
+    monkeypatch.setattr(tool_receipts.json, "dumps", observe)
+    assert tool_receipts._canonical(payload) == expected
+    assert encoded == [payload], "Validate child types without encoding individual subtrees"
+
+
+@pytest.mark.parametrize("invalid", [{1: "numeric key"}, ("not", "json"), float("inf")])
+def test_nested_invalid_types_never_enter_durable_receipts(tmp_path, invalid):
+    repo, identity, result = _case(tmp_path)
+    result["output"]["nested"] = [invalid]
+    with pytest.raises(tool_receipts.ToolReceiptError):
+        tool_receipts.persist(repo, payload=result, **identity)
+    assert tool_receipts.read(repo, **identity) is None
+
+
+def test_append_once_reuses_indexed_headers_for_unrelated_payloads(tmp_path, monkeypatch):
+    from workbench.agent import session
+
+    repo, _, _ = _case(tmp_path)
+    entry = repo.append_once("session", "message", {"content": "fixed"}, key="item", stage="result")
+    repo.append("session", "message", {"content": "unrelated" * 1000})
+    materialized = []
+    read = session._entry_at
+
+    def observe(index, position):
+        materialized.append(position)
+        return read(index, position)
+
+    monkeypatch.setattr(session, "_entry_at", observe)
+    assert repo.append_once("session", "message", entry.payload, key="item", stage="result") == entry
+    assert materialized == [0], "Only decode the candidate when checking the active branch"

@@ -10,7 +10,7 @@ import json
 from typing import Any
 
 from ..jsonl_store import _exclusive_jsonl_lock
-from .session import JsonlSessionRepository, SessionTreeEntry, _log_index, _payload_digest
+from .session import JsonlSessionRepository, SessionTreeEntry, _log_index, _payload_digest, _validate_json
 
 SCHEMA = "agent.tool_receipt.v1"
 RECEIPT_STAGE = "original_tool_receipt"
@@ -22,17 +22,8 @@ class ToolReceiptError(ValueError):
 
 
 def _canonical(value: Any) -> str:
-    if type(value) is dict:
-        if any(type(key) is not str for key in value):
-            raise ToolReceiptError("tool receipt requires string JSON keys")
-        for item in value.values():
-            _canonical(item)
-    elif type(value) is list:
-        for item in value:
-            _canonical(item)
-    elif value is not None and type(value) not in {str, int, float, bool}:
-        raise ToolReceiptError("tool receipt requires JSON values")
     try:
+        _validate_json(value, "tool receipt")
         return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
     except (ValueError, TypeError) as exc:
         raise ToolReceiptError("invalid tool receipt JSON") from exc
@@ -60,12 +51,11 @@ def _identity(*, session_id: str, command_id: str, provider_step: int,
             "tool_call_sha256": digest, "tool_id": tool_call["tool_id"]}
 
 
-def _validate_result(payload: Any) -> None:
+def _validate_result_shape(payload: Any) -> None:
     if (type(payload) is not dict or not {"ok", "output", "error"} <= set(payload)
             or type(payload["ok"]) is not bool
             or (payload["error"] is not None and type(payload["error"]) is not str)):
         raise ToolReceiptError("invalid original ToolResult payload")
-    _canonical(payload)
 
 
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -123,7 +113,7 @@ def read(
                 or _canonical({key: envelope[key] for key in identity}) != _canonical(identity)
                 or _canonical(row) != _canonical(entry.to_dict())):
             raise ToolReceiptError("original tool receipt identity or call digest conflict")
-        _validate_result(envelope["tool_result"])
+        _validate_result_shape(envelope["tool_result"])
         if entry.idempotency != {"key": invocation_id, "stage": RECEIPT_STAGE,
                                  "payload_sha256": _payload_digest("tool_receipt", envelope)}:
             raise ToolReceiptError("original tool receipt payload digest conflict")
@@ -159,7 +149,7 @@ def persist(
     """Persist the caller's complete final payload once, without annotating it."""
     identity = _identity(session_id=session_id, command_id=command_id, provider_step=provider_step,
                          tool_call_id=tool_call_id, invocation_id=invocation_id, tool_call=tool_call)
-    _validate_result(payload)
+    _validate_result_shape(payload)
     envelope = json.loads(_canonical({**identity, "tool_result": payload}))
     repository.append_once(session_id, "tool_receipt", envelope, key=invocation_id, stage=RECEIPT_STAGE)
     entry = read(repository, session_id=session_id, command_id=command_id, provider_step=provider_step,
