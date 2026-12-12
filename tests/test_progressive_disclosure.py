@@ -57,7 +57,13 @@ def test_plan_forms_follow_prepared_steps_on_the_wire(tmp_path, monkeypatch):
 
     def send(version, item):
         store.save("chain", replace(plan, version=version, steps=(item,)))
-        return offered(ask("继续分析"))["run_operation"]["parameters"]
+        body = ask("继续分析")
+        tools = offered(body)
+        if version == 2:
+            assert {"inspect_operation_artifact", DETAIL} <= tools.keys() < {
+                t["tool_id"] for t in registry.descriptors()}, "Keep readers and catalog access on an open plan"
+            assert step_vocabulary_lines() not in body["messages"][0]["content"]
+        return tools["run_operation"]["parameters"]
 
     first = send(1, step)
     assert set(first["properties"]) == {"source", "intent"}, "Show only usable intent fields before binding"

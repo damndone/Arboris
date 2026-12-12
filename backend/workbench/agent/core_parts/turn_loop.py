@@ -256,7 +256,7 @@ class TurnLoopMixin:
                     restored = await asyncio.to_thread(lookup, ordinary.messages)
                     if restored:
                         ordinary = replace(ordinary, messages=restored)
-                scoped, discovery = discovery_request(ordinary, self._steps_used, verified_followup=bool(restored),
+                scoped, discovery = discovery_request(ordinary, self._steps_used, plan=plan, verified_followup=bool(restored),
                                                        completed_result=snapshot.continuing_completed_result,
                                                        inline_results=snapshot.inline_results)
                 return current, plan_forms(scoped, plan)

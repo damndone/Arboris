@@ -242,7 +242,7 @@ def _continued_workflow(history):
     return False
 
 
-def discovery_request(request, step, *, verified_followup=False, completed_result=False, inline_results=False):
+def discovery_request(request, step, *, plan=None, verified_followup=False, completed_result=False, inline_results=False):
     """Offer a stable base and only the forms needed for the current decision."""
     full = request, False
     if request.full_workflow_protocol:
@@ -261,7 +261,11 @@ def discovery_request(request, step, *, verified_followup=False, completed_resul
         mode = "workflow" if _continued_workflow(history[:-2] if reviewing else history) else True
     else:
         mode = _batch_mode(history) if step else (followup or len(history) == 1 and history[0].get("role") == "user")
-    if not mode and not request.expanded_tool_schemas:
+    plan_review = (plan and plan.status in {"draft", "approved"} and not request.expanded_tool_schemas
+                   and (mode == "expanded" or not step and not mode and len(history) > 1
+                        and history[-1].get("role") == "user" and history[-1].get("content") != CONTINUATION_NOTE)
+                   and any(s.status in {"pending", "awaiting"} for s in plan.steps))
+    if not mode and not request.expanded_tool_schemas and not plan_review:
         return full
     protocols = []
     for i, message in enumerate(request.messages):
@@ -269,7 +273,7 @@ def discovery_request(request, step, *, verified_followup=False, completed_resul
             continue
         if (message.get("name") in {SUMMARY_NAME, UNVERIFIED_SUMMARY_NAME, "workbench_fit_contract",
                                     "workbench_research_steps", "workbench_initial_plan"}
-                or message.get("name") == STATE_NAME and not (followup or resume or step and mode)):
+                or message.get("name") == STATE_NAME and not (followup or resume or plan_review or step and mode)):
             return full
         if message.get("name") == "workbench_agent_protocol":
             protocols.append(i)
@@ -286,7 +290,7 @@ def discovery_request(request, step, *, verified_followup=False, completed_resul
     names = available.keys()
     if not _REQUIRED <= names or not request.expanded_tool_schemas <= names:
         return full
-    if "run_operation" in request.expanded_tool_schemas:
+    if plan_review or "run_operation" in request.expanded_tool_schemas:
         mode = "expanded"
     elif mode == "expanded" or not mode:
         mode = True
@@ -308,7 +312,7 @@ def discovery_request(request, step, *, verified_followup=False, completed_resul
             break
     common = DISCOVERY_PROTOCOL.replace("{step_vocabulary}", intro) + text[len(workflow):]
     selected = request.expanded_tool_schemas - STARTER
-    if not inline_results and (resume or step and any(m.get("name") == STATE_NAME for m in request.messages)):
+    if plan_review or not inline_results and (resume or step and any(m.get("name") == STATE_NAME for m in request.messages)):
         selected |= names & _READERS
     tools = [t for name, t in available.items() if name in STARTER and name != "run_operation"]
     tools.append(proposal)
