@@ -298,6 +298,30 @@ def test_named_contract_reaches_the_model_in_the_small_profile(tmp_path, monkeyp
     assert len(second["tools"]) == len(first["tools"]), "Keep the small profile after an exact compose lookup"
 
 
+def test_every_named_design_has_a_single_inspection_with_its_actual_intent_schema(tmp_path, monkeypatch):
+    from tests.test_progressive_disclosure import exchange, replies
+    from tests.test_research_preparation import CONTRACT, selected
+    from workbench.research_intents import catalog
+
+    root, args, _ = selected(tmp_path)
+    designs = catalog()
+    calls = [(CONTRACT, dict(args, operation_id="operation.multi_step", research_capability=item["id"],
+                             include_data_schema=True)) for item in designs]
+    sent, _, _, _ = exchange(root, monkeypatch, *[[call] for call in calls])
+    assert len(sent) == len(designs) + 1
+    for item, body in zip(designs, sent[1:]):
+        reply = replies(body)[-1]
+        assert reply["ok"], "Accept each declared design name as well as the individual workflow capabilities"
+        output = reply["output"]
+        assert output["data_schema"]["available"] and output["inspected_address"]["target"]
+        assert output["research_capability"]["schema"] == item["schema"]
+        assert output["intent_template"] == {"design": item["id"]}
+        assert "compose" not in output and "step_vocabulary" not in output["contract"]
+        assert "run_operation" in output["next_actions"]
+        assert body["tools"] == sent[0]["tools"] and body["messages"][0] == sent[0]["messages"][0]
+        assert not any(m.get("name") == "workbench_workflow_forms" for m in body["messages"])
+
+
 def test_policy_revocation_blocks_method_discovery_and_proposal(tmp_path, monkeypatch):
     import asyncio
     from tests.test_agent_plan_preflight import _execute_tool
@@ -313,7 +337,10 @@ def test_policy_revocation_blocks_method_discovery_and_proposal(tmp_path, monkey
         "operation_id": "operation.multi_step", "research_capability": "model.ols"}}
     scope = {"request_tool_names": [CONTRACT, "run_operation"]}
     inspection = asyncio.run(core.tool_runtime.execute(call, session_id=session, metadata=scope))
+    restricted = {**call, "tool_call_id": "restricted", "arguments": {
+        **call["arguments"], "research_capability": "compare_binary_specs"}}
+    design = asyncio.run(core.tool_runtime.execute(restricted, session_id=session, metadata=scope))
     args = {"source": {"run_id": case.run_id, "node_ref": "stage:source"},
             "intent": compose(goal("model.ols", outcome="deposits", predictors=["period"]))}
-    for result in (inspection, _execute_tool(case, "run_operation", args)):
+    for result in (inspection, design, _execute_tool(case, "run_operation", args)):
         assert not result.ok and "permission" in str(result).lower() and not result.output

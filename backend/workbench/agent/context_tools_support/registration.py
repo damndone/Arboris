@@ -159,12 +159,14 @@ class RegistrationMixin:
             if selected:
                 from ...contracts.common.errors import OperationValidationError
                 from ...research_actions import workflow_allowed
+                from ...research_intents import DESIGNS, design_contract
                 from ...research_orchestration import capability_page, operation_for
 
                 if arguments["operation_id"] != "operation.multi_step" or step_ids:
-                    raise ToolVisibleError("Select operation.multi_step and omit step_operation_ids for compose.")
+                    raise ToolVisibleError("Select operation.multi_step and omit step_operation_ids for research_capability.")
+                design = DESIGNS.get(selected)
                 try:
-                    step_ids = (operation_for(selected),)
+                    step_ids = design.required_operations if design else (operation_for(selected),)
                 except OperationValidationError as exc:
                     raise ToolVisibleError(str(exc)) from exc
                 scope = context.metadata
@@ -191,7 +193,12 @@ class RegistrationMixin:
             if selected:
                 contract = result["contract"]
                 result["contract"] = {k: contract[k] for k in ("op_type", "schema_id", "contract_owner")}
-                result["research_capability"], = capability_page(capability=selected)["items"]
+                if design:
+                    result["research_capability"] = design_contract(selected)
+                    result["intent_template"] = {"design": selected}
+                    result["use"] = "Fill intent fields from research_capability.schema. Submit only source and intent."
+                else:
+                    result["research_capability"], = capability_page(capability=selected)["items"]
             return result
 
         def inspect_project_model_coefficients(

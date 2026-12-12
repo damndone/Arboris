@@ -245,9 +245,13 @@ DESIGNS = MappingProxyType({
 })
 
 
+def design_contract(name):
+    spec = DESIGNS[name]
+    return {"id": name, "title": spec.title, "schema": dict(deepcopy(spec.schema(name)), description=spec.checks)}
+
+
 def catalog():
-    return [{"id": name, "title": spec.title, "schema": dict(deepcopy(spec.schema(name)), description=spec.checks)}
-            for name, spec in DESIGNS.items()]
+    return [design_contract(name) for name in DESIGNS]
 
 
 def agent_intent_schema():

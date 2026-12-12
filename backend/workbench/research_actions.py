@@ -80,7 +80,12 @@ def inspection_actions(tool, view, metadata):
     can_propose = "run_operation" in offered and ("allowed_operations" not in metadata
                     or "operation.multi_step" in (metadata["allowed_operations"] or ()))
     if can_propose and contract and (schema is None or schema.get("available") is True):
-        if hint := _compose_hint(view, policies):
+        name = view.get("research_capability", {}).get("id")
+        if name in DESIGNS:
+            design = DESIGNS[name]
+            if workflow_allowed(design.required_operations, policies):
+                options["design_checks"] = {name: design.checks}
+        elif hint := _compose_hint(view, policies):
             options["compose"] = hint
     if not view.get("research_capability") and schema and schema.get("available") is True:
         if "update_plan" in offered:

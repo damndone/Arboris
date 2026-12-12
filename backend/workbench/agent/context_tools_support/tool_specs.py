@@ -293,7 +293,7 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                     },
                     "research_capability": {
                         "type": "string", "minLength": 1,
-                        "description": "operation.multi_step only. One step ID or model.<family> for compose bindings. Omit step_operation_ids.",
+                        "description": "operation.multi_step only. One intent design, step ID or model.<family>. Omit step_operation_ids.",
                     },
                     "step_operation_ids": {
                         "type": "array",
