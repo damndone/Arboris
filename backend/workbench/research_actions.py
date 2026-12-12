@@ -133,10 +133,26 @@ def project_binding_facts(content, payload):
             facts[key] = names
     if not facts:
         return content
-    facts["scope"] = ("Use distinct role columns. Recheck complete cases. For a specified pair among more groups "
-                      "compose an explicit subset first. Other counts in schema. Two levels need not be 0/1.")
-    if len(json.dumps({"binding_facts": facts}, ensure_ascii=False).encode()) > BINDING_FACTS_BUDGET:
-        return content
+    two = len(facts.get("two_observed_levels", ()))
+    fixed = len(facts.get("at_most_one_level", ()))
+    unknown = len(columns) - two - fixed
+    facts["scope"] = ("Use distinct role columns. Recheck complete cases. Two levels need not be 0/1. "
+                      + ("For a specified pair among more groups compose an explicit subset first. "
+                         "Unspecified counts do not establish continuity." if unknown else
+                         "No column has three distinct observed values. Skip methods requiring at least "
+                         "three. This does not establish causal direction or absence."))
+
+    def fits():
+        return len(json.dumps({"binding_facts": facts}, ensure_ascii=False).encode()) <= BINDING_FACTS_BUDGET
+
+    if not fits():
+        if not (two or fixed):
+            return content
+        facts.pop("two_observed_levels", None)
+        facts.pop("at_most_one_level", None)
+        facts["level_counts"] = {"at_most_one": fixed, "two": two, "unspecified": unknown}
+        if not fits():
+            return content
     wire = json.loads(content)
     if not isinstance(wire.get("output"), dict) or not wire["output"].get("design_checks"):
         return content

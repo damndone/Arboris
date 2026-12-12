@@ -154,3 +154,34 @@ def test_parallel_schema_and_steps_offer_the_composer_from_the_binding_contract(
     scope = {"request_tool_names": ["run_operation", SCHEMA, CONTRACT], "allowed_operations": []}
     assert "compose" not in inspection_actions(CONTRACT, contract, scope)
     assert first["messages"][0] == second["messages"][0]
+
+
+def test_wide_schema_keeps_visible_limits_without_promoting_unknown_counts(tmp_path, monkeypatch):
+    import json
+    import pandas as pd
+
+    from tests.test_progressive_disclosure import exchange, replies
+    from tests.test_research_preparation import SCHEMA, source
+    from workbench.egress import EgressPolicy, save_policy
+    from workbench.research_actions import BINDING_FACTS_BUDGET
+
+    for kind in ("complete", "mixed", "restricted"):
+        frame = pd.DataFrame({f"observation_flag_{i}": [0, 0, 1] for i in range(48)})
+        frame["fixed"] = [7] * 3
+        if kind == "mixed":
+            frame["unclassified"] = [2, 3, 4]
+        root, run, _ = source(tmp_path / kind, frame)
+        if kind == "restricted":
+            save_policy(root, EgressPolicy(columns={"fixed": "restricted"}))
+        args = dict(run_id=run, node_id="stage:source", active_head_run_id=run)
+        first, second = exchange(root, monkeypatch, [(SCHEMA, args)])[0]
+        result = replies(second)[0]["output"]
+        if kind == "restricted":
+            assert "binding_facts" not in result, "Recheck current egress before summarizing any counts"
+            continue
+        facts = result.get("binding_facts")
+        assert facts, "Summarize level counts instead of dropping the entire wide-table decision"
+        assert len(json.dumps({"binding_facts": facts}).encode()) <= BINDING_FACTS_BUDGET
+        assert facts["level_counts"] == {"at_most_one": 1, "two": 48, "unspecified": int(kind == "mixed")}
+        assert ("No column" in facts["scope"]) == (kind == "complete")
+        assert first["tools"] == second["tools"] and "binding_facts" not in str(first["tools"])
