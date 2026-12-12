@@ -1,5 +1,8 @@
 """The next permitted step comes from the local receipt without exposing evidence to MCP."""
 
+import pytest
+
+from tests.test_agent_initial_plan_facts import panel_seed
 from tests.test_manual_operations import _confirm, client
 from tests.test_research_intents import DID, data, design_fixture, target
 from workbench.agent.operation_outcome import outcome_text
@@ -185,3 +188,63 @@ def test_wide_schema_keeps_visible_limits_without_promoting_unknown_counts(tmp_p
         assert facts["level_counts"] == {"at_most_one": 1, "two": 48, "unspecified": int(kind == "mixed")}
         assert ("No column" in facts["scope"]) == (kind == "complete")
         assert first["tools"] == second["tools"] and "binding_facts" not in str(first["tools"])
+
+
+def test_schema_counts_follow_current_aggregate_permission_on_every_send(tmp_path, monkeypatch):
+    import json
+    from tests.test_progressive_disclosure import exchange, replies
+    from tests.test_research_preparation import CONTRACT, SCHEMA, request, selected
+    from workbench.egress import EgressPolicy, REMOTE_DEFAULT_ALLOW, save_policy
+
+    root, args, _ = selected(tmp_path)
+    calls = [(SCHEMA, args), (CONTRACT, dict(request(args), include_data_schema=True))]
+    sent, _, ask, _ = exchange(root, monkeypatch, calls)
+    assert all("distinct_non_null" in str(reply) for reply in replies(sent[1]))
+    save_policy(root, EgressPolicy(providers={"nvidia": REMOTE_DEFAULT_ALLOW - {"aggregate"}}))
+    ask("Review the columns again.")
+    historical = replies(sent[-1])
+    assert len(historical) == 2
+    for reply in historical:
+        assert "distinct_non_null" not in json.dumps(reply), "Remove level counts before compacting earlier reads"
+        assert "binding_facts" not in str(reply) and "arm" in str(reply)
+
+
+@pytest.mark.parametrize("case", ["many", "binary", "unknown", "protected", "no_aggregates"])
+def test_first_request_distinguishes_source_levels_from_complete_pairs(panel_seed, monkeypatch, case):
+    import json
+    from tests.test_v192_agent_prefetch import chain, initial_packets
+    from workbench.artifacts import sha256_file, write_json
+    from workbench.egress import EgressPolicy, REMOTE_DEFAULT_ALLOW, save_policy
+
+    provider, run = panel_seed
+    index = run / "node_index.json"
+    write_json(index, {**json.loads(index.read_text()), "stage:cleaned": {"node_hash": "c" * 64}})
+    profile = run / "staged" / "data_profile.json"
+    doc = json.loads(profile.read_bytes())
+    for item in doc["columns"].values():
+        if case != "unknown":
+            item["unique_count"] = 2 if case == "binary" else 7
+    write_json(profile, doc)
+    artifacts = run / "artifacts_index.json"
+    inventory = json.loads(artifacts.read_bytes())
+    entry, = [item for item in inventory["artifacts"] if item["artifact_id"] == "data_profile"]
+    entry["sha256"] = sha256_file(profile)
+    write_json(artifacts, inventory)
+    if case == "protected":
+        save_policy(provider.project_root, EgressPolicy(columns={"site": "restricted"}))
+    elif case == "no_aggregates":
+        save_policy(provider.project_root, EgressPolicy(providers={"remote": REMOTE_DEFAULT_ALLOW - {"aggregate"}}))
+    monkeypatch.setenv("WORKBENCH_AGENT_PROGRESSIVE", "1")
+    _, _, send = chain(panel_seed, monkeypatch)
+    body = send("Calculate the difference in means between the selected groups.")
+    assert initial_packets(body)
+    if case in {"unknown", "protected", "no_aggregates"}:
+        assert "level_scope" not in str(body), "Never infer a group restriction from incomplete or withheld metadata"
+        return
+    address, = [json.loads(m["content"]) for m in body["messages"] if m.get("name") == "workbench_source_address"]
+    hint = address.get("level_scope", "")
+    if case == "binary":
+        assert "three" in hint and "causal direction" in hint
+    else:
+        assert "two" in hint and "complete" in hint and "subset" in hint, "Explain the binding before the first proposal"
+    assert "level_scope" not in str(body["tools"]) and len(hint.encode()) < 256

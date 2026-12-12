@@ -28,6 +28,30 @@ def profile_signature(facts):
     return sha256_canonical([facts["source"], dataset["row_count"], [(c["name"], c["dtype"]) for c in columns]])
 
 
+def profile_level_scope(message, address):
+    """Use only a complete visible profile bound to this exact source address."""
+    try:
+        context = json.loads(message["content"])["context"]
+        facts = context["observations"]
+        dataset = facts["dataset"]
+        signature = address["observations"]["profile_signature"]
+        if (message.get("role") != "system" or context["protocol_version"] != "initial-plan-facts/v1"
+                or not signature or signature != profile_signature(facts)):
+            return None
+        counts = [c["unique_count"] for c in dataset["columns"] if not c.get("values_withheld")]
+        if (len(counts) != dataset["column_count"] or
+                not all(type(n) is int and 0 <= n <= dataset["row_count"] for n in counts)):
+            return None
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+    if max(counts) <= 2:
+        return ("No profiled column has three observed levels. Skip methods requiring more variation. "
+                "This does not determine causal direction or absence.")
+    if 2 not in counts:
+        return ("No profiled column has exactly two observed levels. Check complete cases before a two-group "
+                "comparison. For an explicitly requested pair among more groups, compose a subset first.")
+
+
 def correction_evidence(messages, *, project, config, can_read):
     """A repair may quote the closest number. Keep private profile values out of that comparison."""
     from ..egress import EgressPolicyError, load_policy, project_evidence_content

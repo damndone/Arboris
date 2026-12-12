@@ -811,12 +811,17 @@ def guard_outgoing_messages(
             from .research_actions import project_binding_facts
             outgoing["content"] = project_binding_facts(outgoing.get("content"), payload)
         if (role == "system" and message.get("name") == "workbench_source_address"
-                and not columns and not protocols and "workbench_state" in allowed
-                and tool_content_class("show_dataset_rows") not in allowed):
+                and not columns and not protocols and "workbench_state" in allowed):
             address = _parse_json(outgoing.get("content"))
             if isinstance(address, dict) and address.get("protocol_version") == "fit-operation-contract/v1":
-                address["row_access"] = ("show_dataset_rows displays rows only to the user. "
-                                         "Bind from the visible schema or permitted summaries.")
+                if tool_content_class("show_dataset_rows") not in allowed:
+                    address["row_access"] = ("show_dataset_rows displays rows only to the user. "
+                                             "Bind from the visible schema or permitted summaries.")
+                if (index + 1 == len(messages) and guarded and guarded[-1].get("name") == "workbench_data_prefetch"
+                        and {"metadata", "schema", "aggregate"} <= allowed):
+                    from .agent.prefetch_design import profile_level_scope
+                    if scope := profile_level_scope(guarded[-1], address):
+                        address["level_scope"] = scope
                 outgoing["content"] = json.dumps(address, ensure_ascii=False, separators=(",", ":"))
         decision = "withheld_in_part" if protocols else "redacted" if columns else "sent"
         decisions.append(_Decision(index, role, content_class, decision, tool_id, columns, protocols))
@@ -887,6 +892,9 @@ def _withhold_evidence(value: Any, allowed: frozenset[str], withheld: set[str], 
     if value is _INVALID_COLUMN_TABLE:
         withheld.add("invalid_column_table")
         return value
+    if "aggregate" not in allowed and "distinct_non_null" in value and _column_entry_name(value):
+        withheld.add("aggregate")
+        value = {k: v for k, v in value.items() if k != "distinct_non_null"}
     if "model_estimates" in value or "artifacts" in value:
         level = _workflow_result_class((value,), allowed)
         if level != "workbench_state" and level not in allowed:
