@@ -174,6 +174,38 @@ def test_model_terms_reference_ownership_and_sample_are_not_reinterpreted():
     assert steps[2]["spec"]["restricted_model_ref"] == "step:goal2:fit2"
 
 
+def test_composed_model_uses_one_explicit_lineage_in_any_reference_order(tmp_path, monkeypatch):
+    import pandas as pd
+    from tests.test_agent_plan_preflight import _execute_tool
+    from tests.test_v192_agent_chain_two_period import confirm
+
+    frame = pd.DataFrame({"active": [1] * 40 + [0] * 10, "volume": range(1, 51),
+                          "height": [45, 55, 65, 63, 62] * 10})
+    selected = goal("data.subset", filters=[{"column": "active", "op": "eq", "value": 1}])
+    derived = goal("statistical.derive_numeric", recipes=[
+        {"operator": "natural_log", "input_columns": ["volume"], "output_name": "logvolume"}])
+    fit = goal("model.ols", outcome="height", predictors=["logvolume"])
+    test = {**goal("model.white_test"), "from": [3]}
+    for refs in ([1, 2], [2, 1]):
+        model = {**fit, "from": refs}
+        with pytest.raises(OperationValidationError, match="single upstream dataset"):
+            compile_intent(compose(selected, derived, model), {}, frame)
+        intent = compose(selected, {**derived, "from": [1]}, model, test)
+        steps, _, _ = compile_intent(intent, {}, frame)
+        assert set(steps[2]["depends_on"]) == {"goal1", "goal2"}
+        assert steps[2]["spec"]["source"] == steps[3]["spec"]["source"] == {
+            "from_step": "goal2", "output": "produced_dataset"}
+    case = design_fixture(tmp_path, monkeypatch, frame)
+    proposed = _execute_tool(case, "run_operation", {
+        "intent": intent, "source": {"run_id": case.run_id, "node_ref": "stage:source"}})
+    assert proposed.ok and proposed.output["requires_confirmation"], proposed
+    done = confirm(case, proposed)
+    assert done.status == "completed", done.error
+    _, _, fitted, _ = case.orchestrator.context_provider.executed_workflow_results(done)
+    model, = fitted["model_estimates"]["models"]
+    assert model["nobs"] == 40, "Bind the most recent producer in the explicit chain, never a sibling or the raw file"
+
+
 def test_native_size_checks_and_bindings_reuse_the_workflow_examples():
     import pandas as pd
     from tests.test_native_research_workflow import CASES

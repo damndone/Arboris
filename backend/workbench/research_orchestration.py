@@ -394,6 +394,24 @@ def _bind_percentiles(previous, upstream, contract, spec, dependencies):
         dependencies.append(source["step_id"])
 
 
+def _dataset_source(previous, datasets):
+    """Follow only explicit frame edges, even if the goals also have ordering dependencies."""
+    if len(datasets) == 1:
+        return datasets[0]["step_id"]
+    pending = {item["step_id"] for item in datasets}
+    terminal = current = next(item["step_id"] for item in reversed(previous) if item["step_id"] in pending)
+    for item in reversed(previous):
+        if item["step_id"] == current:
+            pending.discard(current)
+            if not pending:
+                return terminal
+            current = item["spec"].get("source", {}).get("from_step")
+    raise OperationValidationError(
+        "Select a single upstream dataset for this goal. If the transforms are sequential, "
+        "bind each transform to its input goal with from."
+    )
+
+
 def _bind_inputs(previous, goal, contract, spec):
     selected = goal.get("from", [])
     if any(type(n) is not int or n > len(previous) for n in selected):
@@ -402,9 +420,7 @@ def _bind_inputs(previous, goal, contract, spec):
     dependencies = [item["step_id"] for item in upstream]
     datasets = [item for item in upstream if STEPS[item["operation_id"]].produces_dataset]
     if datasets and contract.consumes_input_frame:
-        if len(datasets) != 1:
-            raise OperationValidationError("Select a single upstream dataset for this goal.")
-        spec["source"] = {"from_step": datasets[0]["step_id"], "output": "produced_dataset"}
+        spec["source"] = {"from_step": _dataset_source(previous, datasets), "output": "produced_dataset"}
     if contract.reference_resolver_key == "workflow.model_branch":
         _bind_model(previous, upstream, contract, spec, "branch_id", dependencies)
     for field in contract.model_reference_fields:
