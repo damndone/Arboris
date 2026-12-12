@@ -380,6 +380,9 @@ class DatasetsMixin:
             op_node_id=request.op_node_id,
             active_head_run_id=request.active_head_run_id,
         )
+        return self._schema_at_snapshot(request, canonical, node, tabular=tabular)
+
+    def _schema_at_snapshot(self, request, canonical, node, *, tabular):
         dataset_node_id = _dataset_feeding(self.project_root, request.owner_run_id, request.op_node_id)
         try:
             context, frame = resolve_data_column_cast_source(

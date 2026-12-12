@@ -1,0 +1,140 @@
+"""Exercise the registered reads, live turn loop and real policy at the HTTP transport boundary."""
+import asyncio
+import json
+
+import pandas as pd
+import pytest
+
+from tests.test_v192_agent_column_variation import source
+from tests.test_agent_initial_plan_facts import panel_seed
+from tests.test_v192_agent_prefetch import chain
+from tests.test_v192_agent_request_projection import offered, setup
+from workbench.agent.bounds import expand_column_table
+from workbench.agent.context_tools_support import datasets
+from workbench.egress import EgressPolicy, save_policy
+
+
+CONTRACT = "inspect_operation_contract"
+SCHEMA = "inspect_data_schema"
+STEPS = ["test.t_tests", "statistical.explore"]
+
+
+def selected(tmp_path):
+    frame = pd.DataFrame({"arm": [0, 0, 1, 1], "balance": [2.3, 3.7, 4.0, 5.9],
+                          "fixed": [4] * 4, "stratum": ["hidden value"] * 4})
+    root, run, provider = source(tmp_path, frame)
+    return root, dict(run_id=run, node_id="stage:source", active_head_run_id=run), provider
+
+
+def request(args):
+    return dict(args, operation_id="operation.multi_step", step_operation_ids=STEPS)
+
+
+def read(registry, tool, args, *, scope=(CONTRACT, SCHEMA)):
+    call = {"tool_call_id": "read", "tool_id": tool, "arguments": args}
+    return asyncio.run(registry.execute(call, session_id="chain", metadata={"request_tool_names": scope}))
+
+
+def test_one_preparation_preserves_both_registered_views_and_only_opens_one_snapshot(tmp_path, monkeypatch):
+    root, args, provider = selected(tmp_path)
+    _, registry, _ = setup(root, monkeypatch)
+    schema = read(registry, SCHEMA, args).output
+    contract = read(registry, CONTRACT, request(args)).output
+    reads = []
+    original = type(provider)._read_node_snapshot
+
+    def count(self, **kwargs):
+        reads.append(kwargs["op_node_id"])
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(type(provider), "_read_node_snapshot", count)
+    result = read(registry, CONTRACT, dict(request(args), include_data_schema=True))
+    assert result.ok, "Serve both registered views from one scoped node snapshot"
+    assert reads == [args["node_id"]]
+    assert result.output["data_schema"] == schema["data_schema"]
+    assert result.output["inspected_address"] == schema["inspected_address"] == contract["inspected_address"]
+    assert result.output["contract"] == contract["contract"] and "data_schema" not in contract
+    assert "hidden value" not in str(result.output)
+
+
+def test_missing_scope_or_invalid_operation_never_opens_data(tmp_path, monkeypatch):
+    root, args, _ = selected(tmp_path)
+    _, registry, _ = setup(root, monkeypatch)
+    reads = []
+    monkeypatch.setattr(datasets, "resolve_data_column_cast_source", lambda *a, **kw: reads.append(1))
+    grab = dict(request(args), include_data_schema=True)
+    denied = read(registry, CONTRACT, grab, scope=[CONTRACT])
+    assert not denied.ok and SCHEMA in str(denied.error_details)
+    assert not read(registry, CONTRACT, dict(grab, operation_id="unregistered")).ok
+    assert not read(registry, CONTRACT, dict(grab, run_id="unrelated")).ok
+    assert not reads
+
+
+def test_registered_chain_checks_current_project_rules_before_joint_read(panel_seed, monkeypatch):
+    from workbench.agent.permissions import PermissionClass, Rule, Rules
+
+    _, run = panel_seed
+    orch, core, _ = chain(panel_seed, monkeypatch)
+    orch.permission_rules = Rules(deny=(Rule(PermissionClass.READ, SCHEMA),))
+    args = request(dict(run_id=run.name, node_id="stage:cleaned", active_head_run_id=run.name))
+    denied = asyncio.run(core.tool_runtime.execute({
+        "tool_id": CONTRACT, "tool_call_id": "read", "arguments": dict(args, include_data_schema=True)},
+        session_id="session", metadata={"request_tool_names": [CONTRACT, SCHEMA]}))
+    assert not denied.ok and SCHEMA in str(denied.error_details)
+
+
+def test_joint_read_respects_original_schema_budget(tmp_path, monkeypatch):
+    from workbench.agent.context_tools_support import tool_specs
+
+    root, args, _ = selected(tmp_path)
+    monkeypatch.setattr(tool_specs, "DATA_SCHEMA_BUDGET", 64)
+    _, registry, _ = setup(root, monkeypatch)
+    result = read(registry, CONTRACT, dict(request(args), include_data_schema=True))
+    assert result.ok and result.output["data_schema"]["available"] is False
+    assert "balance" not in str(result.output["data_schema"])
+    assert set(result.output["contract"]["step_vocabulary"]["step_operations"]) == set(STEPS)
+
+
+def preparation(root, args, monkeypatch):
+    requests = []
+
+    def respond(bodies):
+        requests.append(bodies[-1])
+        if len(bodies) == 1:
+            return {"tool_calls": [{"index": 0, "id": "joint", "type": "function", "function": {
+                "name": CONTRACT, "arguments": json.dumps(dict(request(args), include_data_schema=True))}}]}, "tool_calls"
+        return {"content": "Checked."}, "stop"
+
+    repo, _, ask = setup(root, monkeypatch, respond=respond)
+    ask("查看所选数据结构和这两种操作的适用条件。")
+    return repo, ask, requests
+
+
+def receipt(body):
+    msg, = [m for m in body["messages"] if m.get("tool_call_id") == "joint"]
+    return json.loads(msg["content"])
+
+
+def test_one_wire_read_returns_fields_and_contract_then_obeys_policy_changes(tmp_path, monkeypatch):
+    root, args, _ = selected(tmp_path)
+    _, ask, bodies = preparation(root, args, monkeypatch)
+    assert len(bodies) == 2
+    assert "include_data_schema" in offered(bodies[0])[CONTRACT]["parameters"]["properties"]
+    packet = receipt(bodies[1])["output"]
+    assert set(packet["contract"]["step_vocabulary"]["step_operations"]) == set(STEPS)
+    assert [c["name"] for c in expand_column_table(packet["data_schema"])["columns"]] == [
+        "arm", "balance", "fixed", "stratum"]
+    assert "hidden value" not in str(bodies)
+    save_policy(root, EgressPolicy(providers={"nvidia": frozenset({"workbench_state"})}))
+    withheld = receipt(ask("Resume."))
+    assert withheld["egress_withheld"] and "balance" not in str(withheld)
+
+
+@pytest.mark.parametrize("sensitive", ["sensitive", "restricted"])
+def test_joint_metadata_goes_through_the_column_redactor(tmp_path, monkeypatch, sensitive):
+    root, args, _ = selected(tmp_path)
+    save_policy(root, EgressPolicy(columns={"arm": sensitive}))
+    _, _, bodies = preparation(root, args, monkeypatch)
+    columns = expand_column_table(receipt(bodies[1])["output"]["data_schema"])["columns"]
+    arm = next(c for c in columns if c["name"] == "arm")
+    assert arm.get("distinct_non_null") != 2, "Do not restore a protected count in a joint contract"

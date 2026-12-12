@@ -287,6 +287,10 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                         "enum": top_level_operation_ids,
                     },
                     "operation_version": {"type": "string"},
+                    "include_data_schema": {
+                        "type": "boolean",
+                        "description": "Also read inspect_data_schema for this target if column facts are missing.",
+                    },
                     "step_operation_ids": {
                         "type": "array",
                         "items": {"type": "string"},

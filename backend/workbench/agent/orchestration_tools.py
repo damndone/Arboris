@@ -415,10 +415,17 @@ class OrchestrationTools:
         context_tools = ()
 
         if self.context_provider is not None:
+            from .context_tools import NodeOperationContextProvider
+            from .initial_plan_facts import _profile_reads_allowed
+
+            options = {}
+            if isinstance(self.context_provider, NodeOperationContextProvider):
+                options["joint_read_allowed"] = lambda: _profile_reads_allowed(self)
             context_tools = self.context_provider.tool_definitions(
                 chain_id=chain_id,
                 session_id=session_id,
                 operation_registry=self.operation_registry,
+                **options,
             )
 
         if self.repository.get_metadata(session_id)["role"] == "main":

@@ -690,6 +690,10 @@ def guard_outgoing_messages(
                 # the error would let the model believe the call succeeded.
                 content_class = "workbench_state"
             denied = _delegated_evidence_denial(tool_id, payload, policy, provider_id, locality, allowed)
+            if (tool_id == "inspect_operation_contract" and isinstance(payload, Mapping)
+                    and isinstance(payload.get("output"), Mapping) and "data_schema" in payload["output"]
+                    and tool_content_class("inspect_data_schema") not in allowed):
+                denied = tool_content_class("inspect_data_schema")
             if denied or content_class not in allowed:
                 scope_changed = denied == "sharing_policy"
                 if denied and not scope_changed:

@@ -258,6 +258,7 @@ class NodeToolsMixin:
         request: InspectOperationContractRequest,
         *,
         operation_registry: OperationRegistry,
+        include_data_schema: bool = False,
     ) -> dict[str, Any]:
         """Return the registry identity plus the lineage-owned node contract."""
 
@@ -371,7 +372,7 @@ class NodeToolsMixin:
                     f"{request.op_node_id} ({node.get('stage')}).{where}"
                 )
 
-        return {
+        result = {
             **canonical,
             "target_type": node.get("stage"),
             "operation": {
@@ -383,6 +384,20 @@ class NodeToolsMixin:
             "contract": contract_payload,
             "node": _bounded_node(node),
         }
+        if include_data_schema:
+            from .registration import inspected_address
+            from .tool_specs import DATA_SCHEMA_BUDGET
+            from ..tools import _json_size
+
+            view = self._schema_at_snapshot(request, canonical, node, tabular=True)
+            if _json_size({**view, "inspected_address": inspected_address(view)}) <= DATA_SCHEMA_BUDGET:
+                result["data_schema"] = view["data_schema"]
+                if view.get("omitted_sections"):
+                    result["schema_omitted_sections"] = view["omitted_sections"]
+            else:
+                result["data_schema"] = {"available": False, "reason": "Schema exceeds the read budget. "
+                                           "Use inspect_data_schema for a bounded view."}
+        return result
 
     def precheck_model_options_patch(
         self,

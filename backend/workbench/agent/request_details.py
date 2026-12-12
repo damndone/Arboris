@@ -31,6 +31,13 @@ def result_reference(project_scope, session_id, entry_id, source_name, content):
 def source_name(message, offered):
     name = message.get("name")
     if message.get("role") == "tool" and name in offered and name != DETAIL_TOOL:
+        if name == "inspect_operation_contract" and "inspect_data_schema" not in offered:
+            try:
+                output = json.loads(message["content"]).get("output")
+            except (AttributeError, KeyError, TypeError, ValueError):
+                return None
+            if isinstance(output, dict) and "data_schema" in output:
+                return None
         return name
     if message.get("role") == "system" and name == STATE_NAME:
         return name
@@ -199,7 +206,8 @@ def request_messages(snapshot, repository, session_id, offered, requested):
         if role == "assistant" and message.get("tool_calls"):
             producers = {c.get("tool_call_id"): c.get("tool_id") for c in message["tool_calls"] if isinstance(c, dict)}
         name = source_name(message, offered)
-        if role == "tool" and (message.get("name") not in offered
+        if role == "tool" and ((name is None and message.get("name") != DETAIL_TOOL)
+                               or message.get("name") not in offered
                                or producers.get(message.get("tool_call_id")) != message.get("name")):
             messages.append({**message, REQUEST_TOOL_OUT_OF_SCOPE: True})
             continue

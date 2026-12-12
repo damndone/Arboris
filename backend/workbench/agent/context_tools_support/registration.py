@@ -4,6 +4,7 @@ from __future__ import annotations
 import dataclasses
 import inspect
 import json
+from collections.abc import Callable
 from typing import Any
 from ...analysis_loop.recovery import RECOVERY_ACTIONS
 from ..operations import OperationRegistry
@@ -96,6 +97,7 @@ class RegistrationMixin:
         chain_id: str,
         session_id: str,
         operation_registry: OperationRegistry | None = None,
+        joint_read_allowed: Callable[[], bool] | None = None,
     ) -> list[ToolDefinition]:
         """Expose the provider's read-only tools without coupling the registry."""
 
@@ -135,6 +137,12 @@ class RegistrationMixin:
         ) -> dict[str, Any]:
             if context.session_id != session_id:
                 raise ValueError("tool session is outside the registered chain scope")
+            include = arguments.get("include_data_schema") is True
+            if include and (not {"inspect_data_schema", "inspect_operation_contract"} <= set(
+                    context.metadata.get("request_tool_names", ()))
+                    or joint_read_allowed is not None and not joint_read_allowed()):
+                raise ToolVisibleError("Both inspect_data_schema and inspect_operation_contract must be available. "
+                                       "Omit include_data_schema for a contract-only read.")
             return self.inspect_operation_contract(
                 InspectOperationContractRequest(
                     request_id=str(
@@ -148,6 +156,7 @@ class RegistrationMixin:
                     step_operation_ids=tuple(str(item) for item in arguments.get("step_operation_ids") or ()),
                 ),
                 operation_registry=registry,
+                include_data_schema=include,
             )
 
         def inspect_project_model_coefficients(
