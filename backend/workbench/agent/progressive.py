@@ -276,6 +276,31 @@ def discovery_request(request, step, *, verified_followup=False, completed_resul
     return replace(request, messages=messages, tools=tools), mode
 
 
+def workflow_form_conflict(arguments, tools, scope):
+    """Explain a mixture of two enabled forms without dispatching or choosing one."""
+    if (not isinstance(arguments, dict) or arguments.get("operation_id") != _WORKFLOW
+            or "changes" not in arguments or not (conflicts := arguments.keys() & _INTENT_FIELDS)
+            or "allowed_operations" in scope and _WORKFLOW not in (scope["allowed_operations"] or ())):
+        return None
+    tool = next((t for t in tools if t["tool_id"] == "run_operation"), None)
+    if not tool or not (proposal := _proposal_tool(tool, "workflow", "")):
+        return None
+    for branch in proposal["input_schema"]["oneOf"]:
+        fields = branch.get("properties", {})
+        if (fields.get("operation_id", {}).get("const") == _WORKFLOW
+                and arguments.keys() - conflicts <= fields.keys()
+                and ("operation_version" not in arguments
+                     or arguments["operation_version"] == fields.get("operation_version", {}).get("const"))):
+            return {
+                "path": "<root>", "constraint": "oneOf",
+                "message": "Nothing ran. Submit source and intent alone, or remove both for a direct workflow. "
+                           "For the workflow copy target and preconditions from the same inspected_address.",
+                "unexpected_fields": sorted(conflicts),
+                "missing_fields": [key for key in branch["required"] if key not in arguments],
+            }
+    return None
+
+
 def offered_call(call, offered, *, discovery):
     name = call.get("tool_id")
     if name not in offered:

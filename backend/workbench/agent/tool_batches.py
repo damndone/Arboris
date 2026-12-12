@@ -74,7 +74,7 @@ async def _invoke(core, call, tool_context):
         request_scope = {"request_tool_names": [t.get("tool_id") for t in core.tools]} if scoped else {}
         original = (tool_context or {}).get("offered_tools")
         if original is not None:
-            from .progressive import offered_call
+            from .progressive import offered_call, workflow_form_conflict
 
             discovery = tool_context["discovery"]
             current = {tool["tool_id"] for tool in core.tools}
@@ -82,6 +82,10 @@ async def _invoke(core, call, tool_context):
             if not offered_call(call, offered, discovery=discovery):
                 guidance = "Nothing ran. Use only tools and forms in the next request."
                 if tool_id == "run_operation" and tool_id in offered and discovery:
+                    if discovery == "workflow" and (detail := workflow_form_conflict(
+                            call.get("arguments"), core.tools, tool_context)):
+                        return ToolResult(tool_call_id=call_id, tool_id=tool_id, ok=False,
+                                          error="invalid_tool_arguments", error_details=[detail])
                     guidance = ("Nothing ran. Pair source only with intent. For a direct workflow, inspect "
                                 "operation.multi_step with step_operation_ids, then use target with changes.")
                 return ToolResult(tool_call_id=call_id, tool_id=tool_id, ok=False, error="tool_not_offered",

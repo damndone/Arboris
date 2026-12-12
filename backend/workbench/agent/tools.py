@@ -964,7 +964,8 @@ def _input_fault_detail(message: str, *, operation_arguments=None, workflow_read
     detail: dict[str, Any] = {"message": _with_help(message)}
     if (hint := retry_hint_for(message)) is not None:
         detail["retry_hint"] = hint
-    elif workflow_reader_available and (step := re.match(r"^(\S+) spec contains unsupported field\(s\): ", message)):
+    elif workflow_reader_available and (step := re.match(
+            r"^(\S+) spec (?:contains unsupported|is missing required) field\(s\): ", message)):
         if workflow_step_hint(step.group(1)) is not None:
             detail["rejected_step_operation_id"] = step.group(1)
     return detail
@@ -1620,7 +1621,17 @@ class ToolRegistry:
             # budget is gone. That exact loop was observed on a live turn.
             input_fault = _is_agent_input_fault(exc)
             error_id = None
-            if not input_fault:
+            details = None
+            if input_fault:
+                detail = _input_fault_detail(str(exc), operation_arguments=submitted if tool_id == "run_operation" else None,
+                                             workflow_reader_available=reader_schema is not None)
+                details = [detail]
+                if ("rejected_step_operation_id" in detail and isinstance(submitted, dict)
+                        and submitted.get("operation_id") == "operation.multi_step"):
+                    from .refusal_workflow import explain_workflow_envelope
+
+                    explain_workflow_envelope(arguments, details, reader_schema)
+            else:
                 # Replaying a recorded call must reproduce its model-visible
                 # payload. Correlate identity only, never raw inputs/errors.
                 error_id = hashlib.sha256(json.dumps([
@@ -1641,10 +1652,6 @@ class ToolRegistry:
                 tool_id=tool_id,
                 ok=False,
                 error=type(exc).__name__,
-                error_details=(
-                    [_input_fault_detail(str(exc), operation_arguments=submitted
-                                         if tool_id == "run_operation" else None,
-                                         workflow_reader_available=reader_schema is not None)] if input_fault else None
-                ),
+                error_details=details,
                 error_id=error_id,
             )

@@ -9,8 +9,9 @@ from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
 
 
 def explain_workflow_envelope(arguments, details, reader_schema):
+    rejected = details[0].get("rejected_step_operation_id") if details else None
     if (not isinstance(arguments, dict) or arguments.get("operation_id") != "operation.multi_step"
-            or not any(d["path"] in {"preconditions", "target"} for d in details)):
+            or not rejected and not any(d.get("path") in {"preconditions", "target"} for d in details)):
         return
     changes = arguments.get("changes")
     steps = changes.get("steps") if isinstance(changes, dict) else None
@@ -29,22 +30,24 @@ def explain_workflow_envelope(arguments, details, reader_schema):
         "message": "Inspect the selected source using run_id, node_id and active_head_run_id. "
                    "Use its inspected_address and step vocabulary. Clarify an ambiguous source before resubmitting.",
     }
-    if len(json.dumps({**details[0], "retry_hint": hint})) <= MAX_VALIDATION_DETAIL_CHARS:
+    if not rejected and len(json.dumps({**details[0], "retry_hint": hint})) <= MAX_VALIDATION_DETAIL_CHARS:
         details[0]["retry_hint"] = hint
     for index, (step, op) in enumerate(zip(steps, named)):
         if len(details) >= MAX_VALIDATION_ERRORS:
             break
         spec = step.get("spec")
-        if not isinstance(spec, dict):
+        if not isinstance(spec, dict) or rejected and op != rejected:
             continue
         contract = WORKFLOW_STEP_SPEC_CONTRACTS[op]
         missing = [key for key in contract.required if spec.get(key) is None
                    and (key in spec or len(contract.field_enums.get(key, ())) != 1)]
-        unknown = sorted(set(spec) - contract.allowed - {"source", "source_artifact_fingerprint"})
+        unknown = [] if rejected else sorted(set(spec) - contract.allowed - {"source", "source_artifact_fingerprint"})
         if missing or unknown:
             issue = {"path": f"changes.steps.{index}.spec", "constraint": "workflow_step_fields",
                      "message": f"Use the registered {op} step specification.",
-                     "missing_fields": missing, "unexpected_fields": unknown}
+                     "missing_fields": missing}
+            if not rejected:
+                issue["unexpected_fields"] = unknown
             if len(json.dumps(issue)) < MAX_VALIDATION_DETAIL_CHARS:
                 details.append(issue)
 
