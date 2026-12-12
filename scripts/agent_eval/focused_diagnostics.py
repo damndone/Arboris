@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -10,7 +11,7 @@ import subprocess
 import sys
 
 from .dispatch_timing import summarize_dispatch
-from .prefix_stability import _tapes
+from .prefix_stability import _tapes, provider_usage
 from .retest_panels import QR55, tuned_tasks
 from .round_registry import MIN_REASON
 from .tape_rows import rows
@@ -98,6 +99,38 @@ def launch(selection, out, *, live, reason, estimate_gb):
             "--nvidia-shared-serial-ledger", str(out / "shared-serial.json"), *common], env
 
 
+def live_receipts(out):
+    """Count stopped attempts and unsaved plans separately from the frozen answer grade."""
+    from .replay_round import _tool_results
+
+    receipts = Counter()
+    for path in out.glob("tasks/*/record.json"):
+        record = json.loads(path.read_bytes())
+        receipts["records"] += 1
+        seen = set()
+        for result in _tool_results(record):
+            name = result["tool"]
+            if name not in {"run_operation", "update_plan"}:
+                continue
+            output = result.get("output")
+            saved = output.get("saved") if name == "update_plan" and isinstance(output, dict) else None
+            receipts[name] += 1
+            if saved is False:
+                receipts["plans_not_saved"] += 1
+            if name not in seen:
+                receipts["first_" + name] += 1
+                accepted = result.get("ok") is True and (name != "update_plan" or saved is True)
+                receipts["first_" + name + "_ok"] += int(accepted)
+                seen.add(name)
+    usage = provider_usage(out)["all"]
+    budget = out / "guard.json"
+    guard = json.loads(budget.read_bytes()) if budget.exists() else {}
+    return {"exploratory": True, "tape": usage, "receipts": receipts,
+            "registered_attempts": guard.get("requests"), "known_prompt_tokens": guard.get("prompt_tokens"),
+            "known_completion_tokens": guard.get("completion_tokens"), "stopped": guard.get("stopped"),
+            "unresolved_reservations": len(guard.get("reservations", {})) if guard else None}
+
+
 def main():
     from storage_guard import add_round_estimate, require_round
 
@@ -145,6 +178,10 @@ def main():
 
             compact(out, set())
         code = code or grade.returncode
+    if live:
+        receipts = live_receipts(out)
+        (out / "diagnostic.json").write_text(json.dumps(receipts, indent=2))
+        print(json.dumps(receipts), flush=True)
     return code
 
 

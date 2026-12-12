@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from agent_eval.focused_diagnostics import launch, previously_explored, select_tasks
+from agent_eval.focused_diagnostics import launch, live_receipts, previously_explored, select_tasks
 from agent_eval.recorder import _Tape
 from agent_eval.retest_panels import QR55
 
@@ -59,3 +59,18 @@ def test_replay_profiles_count_utf8_bytes_without_storing_tool_or_message_text(t
     raw = log.read_text()
     assert "private" not in raw and "数据" not in raw
     assert json.loads(raw)["request_bytes"] == len(body) and json.loads(raw)["tool_count"] == 1
+
+
+def test_stopped_probe_keeps_the_charge_and_distinguishes_a_plan_that_was_not_saved(tmp_path):
+    task = tmp_path / "tasks" / "stopped"
+    task.mkdir(parents=True)
+    entries = [{"entry_type": "message", "payload": {"role": "tool", "name": "update_plan",
+                "content": json.dumps({"ok": True, "output": {"saved": saved}})}} for saved in (False, True)]
+    (task / "record.json").write_text(json.dumps({"conversation": {"entries": entries}}))
+    (task / "provider_tape.jsonl").write_text('{"status":429}\n')
+    (tmp_path / "guard.json").write_text(json.dumps({"requests": 3, "stopped": True,
+        "prompt_tokens": 123, "reservations": {"pending": {}}}))
+    report = live_receipts(tmp_path)
+    assert report["stopped"] and report["registered_attempts"] == 3 and report["known_prompt_tokens"] == 123
+    assert report["tape"]["throttled"] == report["unresolved_reservations"] == 1
+    assert report["receipts"]["plans_not_saved"] == 1 and report["receipts"]["first_update_plan_ok"] == 0
