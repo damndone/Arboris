@@ -253,6 +253,18 @@ def compact_locked(root, skip):
     return result
 
 
+def _replay_transcript(path):
+    """Identify overlapping transcript files within an offline task that has a final record."""
+    if path.name in {"record.json", "conversation-progress.json"}:
+        task = path.parent
+    elif path.match("project/workbench/agent-sessions/agent_chain_*.jsonl"):
+        task = path.parents[3]
+    else:
+        return False
+    return (task.parent.name == "tasks" and snapshot(task / "replayed_requests.jsonl") is not None
+            and snapshot(task / "record.json") is not None)
+
+
 def compact_files(root, skip, journal):
     groups = collections.defaultdict(list)
     records = []
@@ -270,8 +282,10 @@ def compact_files(root, skip, journal):
                     tape_saved += compact_tape(root, journal, path, before)
             elif path.suffix == ".csv" and before.st_size >= 1 << 18:
                 groups[before.st_size].append((path, before))
-            elif path.suffix in {".json", ".jsonl"} and before.st_size >= 1 << 20:
-                if not (path.parent == root and name.startswith("compaction-")):
+            elif path.suffix in {".json", ".jsonl"} and before.st_size >= 1 << 16:
+                if path.parent == root and name.startswith("compaction-"):
+                    continue
+                if before.st_size >= 1 << 20 or _replay_transcript(path):
                     records.append((path, before))
     for paths in groups.values():
         if len(paths) < 2 or all(

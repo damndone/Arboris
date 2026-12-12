@@ -32,6 +32,27 @@ def read_records(root):
     return [json.loads(line) for line in next(root.glob("compaction-*.jsonl")).read_text().splitlines()]
 
 
+def test_small_transcripts_only_compact_in_closed_replays(tmp_path, monkeypatch):
+    names = ("record.json", "conversation-progress.json", "project/workbench/agent-sessions/agent_chain_x.jsonl")
+    for state in ("closed", "running", "interrupted", "live"):
+        task = tmp_path / state / "tasks" / "example"
+        for name in (*names, "unrelated.json"):
+            if state == "interrupted" and name == "record.json":
+                continue
+            path = task / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b" " * 70_000)
+        if state != "live":
+            (task / "replayed_requests.jsonl").touch()
+    selected = set()
+    def collect(root, journal, path, before):
+        selected.add(path)
+        return 0
+    monkeypatch.setattr(compact, "compress_json", collect)
+    compact.compact(tmp_path, {"running"})
+    assert selected == {tmp_path / "closed" / "tasks" / "example" / name for name in names}
+
+
 def test_linked_tapes_and_skip_remain_intact(tmp_path):
     data = tmp_path / "data"
     data.write_bytes(b"a" * 70_000)
@@ -153,7 +174,8 @@ def test_other_clone_group_and_distinct_metadata_are_preserved(tmp_path):
     subprocess.run(["xattr", "-w", "test.owner", "attached to c", distinct], check=True)
     modes = tmp_path / "d.csv"
     modes.write_bytes(content)
-    modes.chmod(0o600)
+    modes.chmod(0o400)
+    assert stat.S_IMODE(modes.stat().st_mode) != stat.S_IMODE(master.stat().st_mode)
     previous = {p: p.stat().st_ino for p in (target, distinct, modes)}
     assert compact.compact(tmp_path, set())["csv_bytes_cloned"] == 0
     assert previous == {p: p.stat().st_ino for p in previous}
