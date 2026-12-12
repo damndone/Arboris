@@ -101,6 +101,20 @@ def test_agent_uses_the_same_declared_operation(tmp_path, monkeypatch):
     assert len(message) < len(results_text([{k: v for k, v in step.items() if k != "research"} for step in results]))
 
 
+def test_role_errors_locate_conflicts_and_unavailable_columns_without_echoing_values(tmp_path, monkeypatch, client):
+    case = design_fixture(tmp_path, monkeypatch, data())
+    intent = {"design": "compare_binary_specs", "outcome": "city", "predictors": ["private_typo", "city"]}
+    body = {"request_id": "roles", "target": target(case), "intent": intent}
+    manual = client.post("/research/preview", params={"project_root": str(case.project_root)}, json=body)
+    agent = _execute_tool(case, "run_operation", {"source": {"run_id": case.run_id, "node_ref": "stage:source"},
+                                              "intent": intent})
+    assert manual.status_code == 422 and not agent.ok
+    for error in (manual.text, str(agent.error_details)):
+        assert all(key in error for key in ("predictors[0]", "predictors[1]", "outcome")), (
+            "Identify every affected role without asking for one repair per turn")
+        assert "private_typo" not in error and "city" not in error
+
+
 def test_research_mean_comparison_and_binary_specs(tmp_path, monkeypatch, client):
     frame = data(20)
     frame["choice"] = [int((i * 7) % 13 < 6) for i in range(len(frame))]

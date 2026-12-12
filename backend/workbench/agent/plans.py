@@ -231,6 +231,11 @@ def merge(previous: Plan | None, *, question: str, criteria: list[str], steps: t
         if completion_evidence is None:
             completion_evidence = previous.completion_evidence
     from .plan_criteria import validate_definitions
+    from .completion_targets import contract_targets
+    for index, target in enumerate(contract_targets(completion)):
+        if target["outcome"] == target["treatment"]:
+            where = f"completion.targets[{index}]" if "targets" in completion else "completion.target"
+            raise PlanError(f"{where}: bind outcome and treatment to distinct columns before saving.")
     try:
         validate_definitions(completion, criteria, steps)
     except ValueError as exc:

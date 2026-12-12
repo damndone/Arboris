@@ -282,15 +282,24 @@ def compile_intent(intent, target, frame, *, project_root=None):
     from .research_orchestration import validate_bindings
 
     validate_bindings(spec.schema(name), intent)
-    columns = []
+    columns = {}
+    issues = []
     for key, field in spec.fields.items():
         value = intent.get(key)
         if field.get("x-column"):
-            columns.extend(value if isinstance(value, list) else [value])
+            for index, column in enumerate(value if isinstance(value, list) else [value]):
+                role = f"{key}[{index}]" if isinstance(value, list) else key
+                if column in columns:
+                    issues.append(f"{role} duplicates {columns[column]}")
+                elif column not in frame:
+                    issues.append(f"{role} is absent from the selected source")
+                columns.setdefault(column, role)
         if isinstance(value, float) and not math.isfinite(value):
             raise OperationValidationError(f"Select a finite level for {key}.")
-    if len(set(columns)) != len(columns) or any(col not in frame for col in columns):
-        raise OperationValidationError("Bind each role to a distinct existing column.")
+    if issues:
+        from .agent.bounds import listed
+
+        raise OperationValidationError("Bind each role to a distinct existing column. " + listed(issues, 4, separator=". ") + ".")
     resolved = deepcopy(intent)
     steps, limits = spec.build(resolved, target, frame)
     return steps, {"intent": resolved, "assumptions": limits}, {col: str(frame[col].dtype) for col in columns}

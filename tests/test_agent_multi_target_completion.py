@@ -125,6 +125,16 @@ def test_a_plan_can_bind_the_two_outcomes_for_the_same_estimand(tmp_path):
     assert output.get("saved") is not False and "error" not in output
 
 
+@pytest.mark.parametrize("multiple", [False, True])
+def test_unsatisfiable_target_is_located_before_it_can_be_saved(tmp_path, multiple):
+    invalid = dict(ATT, outcome=ATT["treatment"])
+    fields = {"targets": [ATE, invalid]} if multiple else {"target": invalid}
+    result = _plan(tmp_path, fields, "Estimate ATT and ATE." if multiple else "Estimate ATT.")
+    assert result.get("saved") is False, "A target cannot use one column as both outcome and treatment"
+    path = "completion.targets[1]" if multiple else "completion.target"
+    assert path in result["error"] and "distinct" in result["error"] and "group" not in result["error"]
+
+
 def test_missing_outcome_cannot_be_completed_by_a_result_for_the_same_estimand(tmp_path):
     rng = np.random.default_rng(7)
     x = rng.normal(size=80)

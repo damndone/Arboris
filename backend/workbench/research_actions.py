@@ -89,10 +89,10 @@ def inspection_actions(tool, view, metadata):
                 options["design_checks"] = {name: design.checks}
         elif hint := _compose_hint(view, policies):
             options["compose"] = hint
-    if not view.get("research_capability") and schema and schema.get("available") is True:
+    if schema and schema.get("available") is True:
         if "update_plan" in offered:
             choices.insert(0, "update_plan")
-        if can_propose:
+        if can_propose and not view.get("research_capability"):
             checks = {}
             for name, design in DESIGNS.items():
                 if workflow_allowed(design.required_operations, policies):

@@ -130,7 +130,7 @@ def test_only_one_visible_read_in_the_latest_batch_carries_plan_roles():
     batch = {"role": "assistant", "tool_calls": [{"id": name, "function": {"name": name}}
                                                  for name in (SCHEMA, CONTRACT)]}
     view = {"data_schema": {"available": True, "columns": [{"name": "health"}]},
-            "inspected_address": {"target": {}}, "next_actions": ["update_plan"]}
+            "inspected_address": {"target": {"run_id": "cohort", "node_ref": "stage:sample"}}, "next_actions": ["update_plan"]}
     reply = {"role": "tool", "tool_call_id": SCHEMA, "content": json.dumps({"ok": True, "output": view})}
     other = dict(reply, tool_call_id=CONTRACT, content='{"egress_withheld":true}')
     offered = {SCHEMA, CONTRACT, "update_plan"}
@@ -138,12 +138,57 @@ def test_only_one_visible_read_in_the_latest_batch_carries_plan_roles():
     projected = project_inspected_plan(history, offered)
     assert projected[-1] == other
     assert json.loads(projected[-2]["content"])["output"]["update_plan"]["bind_in"] == "completion.targets"
+    assert "completion.source" not in projected[-2]["content"], "Do not choose a source across competing reads"
     assert project_inspected_plan(history, offered - {"update_plan"}) == history
     assert project_inspected_plan(history, offered - {SCHEMA}) == history
     prior = {"role": "assistant", "tool_calls": [{"id": "save", "function": {"name": "update_plan"}}]}
     for boundary in (prior, dict(user, name="check"), dict(user, content="Describe the sample.")):
         separated = [user, boundary, *history[1:]]
         assert project_inspected_plan(separated, offered) == separated
+
+
+@pytest.mark.parametrize("capability", ["treatment_effect", "treatment_effects.estimate"])
+def test_selected_capability_keeps_the_inspected_plan_address(tmp_path, monkeypatch, capability):
+    from tests.test_agent_plan_preflight import _execute_tool
+    from tests.test_progressive_disclosure import replies
+    from tests.test_v192_agent_chain_two_period import design_fixture
+    from workbench.research_actions import inspection_actions
+
+    frame = pd.DataFrame({"arm": [0, 1, 1, 0], "balance": [7., 3., 8., 5.], "age": [30, 35, 37, 32]})
+    case = design_fixture(tmp_path, monkeypatch, frame)
+    args = dict(run_id=case.run_id, node_id="stage:source", active_head_run_id=case.run_id)
+    query = dict(args, operation_id="operation.multi_step", research_capability=capability, include_data_schema=True)
+    sent = []
+
+    def respond(bodies):
+        sent.append(bodies[-1])
+        if len(sent) == 1:
+            return {"tool_calls": [{"index": 0, "id": "inspect", "type": "function",
+                    "function": {"name": CONTRACT, "arguments": json.dumps(query)}}]}, "tool_calls"
+        return {"content": "Checked."}, "stop"
+
+    monkeypatch.setenv("WORKBENCH_AGENT_PROGRESSIVE", "1")
+    repo, _, ask = setup(case.project_root, monkeypatch, respond=respond)
+    question = "请先检查能否估计 ATT。"
+    ask(question)
+    first, inspected = sent
+    output = replies(inspected)[-1]["output"]
+    assert "update_plan" in output["next_actions"], "Preserve the plan path after selecting a specific capability"
+    hint = output["update_plan"]
+    assert hint["bind_in"] == "completion.target" and hint["requested_estimands"] == ["ATT"]
+    assert hint["completion.source"] == {"run_id": args["run_id"], "artifact_id": args["node_id"]}
+    assert "arm" not in str(hint) and len(json.dumps(hint)) <= 512
+    assert first["tools"] == inspected["tools"]
+    assert "update_plan" not in inspection_actions(CONTRACT, output, {"request_tool_names": [CONTRACT]})["next_actions"]
+    receipt, = [e.payload for e in repo.get_branch("chain") if e.payload.get("role") == "tool"]
+    assert "update_plan" not in json.loads(receipt["content"])["output"]
+    case.repository.append("chain-session", "message", {"role": "user", "content": question})
+    completion = {"scope": "question", "playbooks": [], "source": hint["completion.source"],
+                  "target": {"estimand": hint["requested_estimands"][0], "treatment": "arm", "outcome": "balance"}}
+    plan = _execute_tool(case, "update_plan", {"question": question, "completion": completion, "steps": [
+        {"step_id": "study", "title": "Estimate", "operation_ids": ["treatment_effects.estimate"]}]})
+    assert plan.ok and plan.output["saved"], plan
+    assert plan.output["plan"]["completion"]["source"]["artifact_id"] == case.artifact_id
 
 
 @pytest.mark.parametrize("share_rows", [False, True])

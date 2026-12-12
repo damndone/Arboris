@@ -194,6 +194,19 @@ def _requested_roles(question):
     return plan_target_roles(targets, requested_outcomes(question)) if targets else None
 
 
+def _plan_source(address):
+    """Only a visible dataset stage can serve as a source alias. Saving resolves it against the registry."""
+    target = address.get("target") if isinstance(address, dict) else None
+    if isinstance(target, dict):
+        run, node = target.get("run_id"), target.get("node_ref")
+        if (isinstance(run, str) and 0 < len(run) <= 200 and isinstance(node, str)
+                and node.startswith("stage:") and 6 < len(node) <= 200):
+            source = {"run_id": run, "artifact_id": node}
+            if len(json.dumps(source)) <= 192:
+                return {"completion.source": source}
+    return {}
+
+
 def project_inspected_plan(messages, offered):
     """Show requested roles once on the latest visible read, never on stored evidence."""
     readers = offered & {"inspect_data_schema", "inspect_operation_contract"}
@@ -239,7 +252,9 @@ def project_inspected_plan(messages, offered):
                 continue
         except (KeyError, TypeError, ValueError, AttributeError):
             continue
-        output["update_plan"] = {**roles, "guidance": "Bind all requested outcomes before saving. Clarify uncertain roles."}
+        source = _plan_source(output["inspected_address"]) if len(inspections) == 1 else {}
+        output["update_plan"] = {**roles, **source, "guidance": "If planning on this source, bind distinct outcome and "
+                                                              "treatment columns per target. Clarify uncertainty. Check saved."}
         revised = {**reply, "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}
         return [*messages[:index], revised, *messages[index + 1:]]
     return messages
@@ -271,11 +286,12 @@ def bind_visible_contract(messages, offered):
                 if (len(messages) >= 3 and messages[-3].get("role") == "user"
                         and (roles := _requested_roles(messages[-3].get("content")))):
                     packet["update_plan"] = {
-                        **roles, "guidance": "Bind each requested outcome before estimates. Clarify ambiguous roles. "
-                                            "Check saved before continuing. The estimand does not select the estimator. "
-                                            "Preserve the requested method and sample. For unadjusted regression compose "
-                                            "model.<family> with outcome and predictors=[treatment]. Link any prior "
-                                            "sample goal using from. Keep identification separate.",
+                        **roles, **_plan_source(inspected),
+                        "guidance": "Bind each requested outcome before estimates. Clarify ambiguous roles. "
+                                    "Check saved before continuing. The estimand does not select the estimator. "
+                                    "Preserve the requested method and sample. For unadjusted regression compose "
+                                    "model.<family> with outcome and predictors=[treatment]. Link any prior "
+                                    "sample goal using from. Keep identification separate.",
                     }
                 return [*messages[:-1], {**last, "content": json.dumps(packet, separators=(",", ":"), sort_keys=True)}]
         except (KeyError, ValueError, TypeError, AttributeError):
