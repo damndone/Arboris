@@ -18,6 +18,25 @@ from ..native_research import NATIVE_RESEARCH_OPERATIONS
 from .operation_presentation import present
 
 
+DEDICATED_ROUTES = (
+    ("model.custom", "notebook_routes", "/notebooks/{notebook_id}/options/{option_id}/confirm-and-execute", None,
+     ("notebook_option", "admitted_capability_binding", "trusted_execution_gateway"), "notebook"),
+    ("graph.fork", "agent_fork_routes", "/agent/fork-proposals", "/agent/sessions/{session_id}/proposals/{proposal_id}/confirm", ("graph_node",), "agent"),
+    ("operation.multi_step", "operation_routes", "/operations/run", "/operations/run", ("dataset_or_model_or_upload",), "analyze"),
+    ("data.column.cast", "data_operation_routes", "/data-operations/column-cast/preview", "/data-operations/column-cast/confirm", ("dataset_node",), "graph"),
+    ("data.columns.cast", "data_operation_routes", "/data-operations/columns-cast/preview", "/data-operations/columns-cast/confirm", ("dataset_node",), "graph"),
+    ("code.execute", "data_operation_routes", "/data-operations/code-execute/preview", "/data-operations/code-execute/confirm", ("dataset_node", "risk_authorization"), "graph"),
+    ("model.rerun", "rerun_routes", "/runs/{run_id}/rerun", None, ("run", "editable_node",), "graph"),
+    ("metadata.edit", "rerun_routes", "/runs/{run_id}/rerun", None, ("run", "editable_node",), "data"),
+    ("data.import", "projects_routes", "/uploads", None, ("project",), "new_analysis"),
+    ("model.draft", "drafts_routes", "/pipeline-drafts/genesis", None, ("verified_upload",), "new_analysis"),
+    ("model.compare", "graph_routes", "/compare-nodes", None, ("model_nodes",), "graph"),
+    ("table.export", "runs_routes", "/runs/{run_id}/report/result-table-export", None, ("run",), "table"),
+    ("data.export", "runs_routes", "/runs/{run_id}/datasets/export/preview", "/runs/{run_id}/datasets/export", ("dataset_node",), "data"),
+    ("script.export", "script_export_routes", "/runs/{run_id}/script-export", None, ("run",), "graph"),
+)
+
+
 def _field_hints(schema: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     hints = {}
     required = schema.get("required", [])

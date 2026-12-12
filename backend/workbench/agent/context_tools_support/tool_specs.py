@@ -291,6 +291,10 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                         "type": "boolean",
                         "description": "Also read inspect_data_schema for this target if column facts are missing.",
                     },
+                    "research_capability": {
+                        "type": "string", "minLength": 1,
+                        "description": "operation.multi_step only. One step ID or model.<family> for compose bindings. Omit step_operation_ids.",
+                    },
                     "step_operation_ids": {
                         "type": "array",
                         "items": {"type": "string"},

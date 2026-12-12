@@ -242,11 +242,16 @@ def agent_intent_schema():
             if "items" in field:
                 field["items"].pop("title", None)
         branches.append(schema)
-    return {"oneOf": branches}
+    from .research_orchestration import COMPOSE_SCHEMA
+    return {"oneOf": [*branches, deepcopy(COMPOSE_SCHEMA)]}
 
 
-def compile_intent(intent, target, frame):
+def compile_intent(intent, target, frame, *, project_root=None):
     name = intent.get("design") if isinstance(intent, dict) else None
+    if name == "compose":
+        from .research_orchestration import compile_goals
+
+        return compile_goals(intent, frame, project_root=project_root)
     if not isinstance(name, str) or name not in DESIGNS:
         raise OperationValidationError("Choose a declared research design.")
     spec = DESIGNS[name]
@@ -268,8 +273,12 @@ def compile_intent(intent, target, frame):
 
 
 def summary(root, research, record, *, for_agent=False):
+    if for_agent and research["intent"]["design"] == "compose":
+        return {"intent": {"design": "compose"}, "assumptions": list(research["assumptions"]),
+                "input_checks": deepcopy(research["input_checks"])}
     result = deepcopy(research)
-    project = DESIGNS[result["intent"]["design"]].results
+    design = result["intent"]["design"]
+    project = None if design == "compose" else DESIGNS[design].results
     if project and record and record.status == "completed":
         try:
             rows, minimum, fitted = project(root, record, result["intent"])
@@ -311,8 +320,9 @@ def bind_workflow(arguments, intent, root):
                                                 source_artifact_id=target["artifact_id"])
     if context["source_sha256"] != arguments["preconditions"]["source_artifact_fingerprint"]:
         raise OperationValidationError("The selected dataset changed. Inspect the current source.")
-    steps, research, types = compile_intent(intent, target, frame)
-    validate_workflow_steps(steps, available_columns=list(frame.columns))
+    steps, research, types = compile_intent(intent, target, frame, project_root=root)
+    if intent.get("design") != "compose":
+        validate_workflow_steps(steps, available_columns=list(frame.columns))
     return {**arguments, "changes": {"steps": steps},
             "preconditions": {**arguments["preconditions"], "research": research, "design_column_types": types},
             "expected_effect": arguments.get("expected_effect") or [WORKFLOW_STEP_SPEC_CONTRACTS[step["operation_id"]].summary for step in steps],

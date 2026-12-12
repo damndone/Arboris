@@ -20,7 +20,7 @@ from ..api_errors import WorkbenchAPIError
 from ..artifacts import read_json
 from ..canonical import sha256_canonical
 from ..contracts.common.errors import OperationValidationError
-from ..native_research import NATIVE_RESEARCH_OPERATIONS, validate_native_research_size
+from ..native_research import NATIVE_RESEARCH_OPERATIONS
 from ..statistical_exploration import resolve_statistical_source
 
 
@@ -73,7 +73,7 @@ def _compile(root: Path, request: Mapping[str, Any], token: str):
     if "intent" in request:
         from ..research_intents import compile_intent
 
-        steps, research, types = compile_intent(request["intent"], target, frame)
+        steps, research, types = compile_intent(request["intent"], target, frame, project_root=root)
     else:
         steps = deepcopy(request["steps"])
     if request["target"]["kind"] == "model_node":
@@ -104,13 +104,12 @@ def _compile(root: Path, request: Mapping[str, Any], token: str):
         }:
             raise _error("AUTHORIZED_GATEWAY_REQUIRED", "The declared authorization policy requires a dedicated confirmation gateway.")
         # A compiled source reference uses a producer's future output, not the selected frame.
-        if step.operation_id in NATIVE_RESEARCH_OPERATIONS and "source" not in step.spec:
-            try:
-                validate_native_research_size(step.operation_id, step.spec, len(frame))
-                if step.operation_id == "prediction.native_forest_apply":
-                    from .native_prediction_apply import preview_saved_forest
+        if (step.operation_id in NATIVE_RESEARCH_OPERATIONS and "source" not in step.spec
+                and not (research and research["intent"]["design"] == "compose")):
+            from ..agent.plan_preflight import check_native_input
 
-                    preview_saved_forest(root, frame, step.spec["options"])
+            try:
+                check_native_input(step.operation_id, step.spec, frame, root)
             except ValueError as exc:
                 raise OperationValidationError(f"{step.operation_id}: {exc}") from exc
     # Upload materialization is itself a mutation even for a read-only step.

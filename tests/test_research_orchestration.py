@@ -1,0 +1,284 @@
+"""Research goals share the registered operation contracts across surfaces."""
+import json
+
+from jsonschema import Draft202012Validator
+import pytest
+
+from tests.test_manual_operations import _confirm, client
+from tests.test_native_prediction_apply_workflow import project as forest_project
+from tests.test_research_intents import data, design_fixture, target
+from workbench.agent.capability_contract import capability_inventory
+from workbench.agent.operations import OperationRegistry
+from workbench.agent.workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
+from workbench.contracts.common.errors import OperationValidationError
+from workbench.http.operation_routes import _DEDICATED
+from workbench.research_intents import compile_intent
+
+
+def goal(name, **fields):
+    return {"capability": name, "bindings": fields}
+
+
+def compose(*goals):
+    return {"design": "compose", "goals": list(goals)}
+
+
+def test_every_active_capability_has_one_route_and_fetches_only_its_own_schema(client):
+    expected = ({c.capability_id for c in capability_inventory()} | set(OperationRegistry().operation_ids())
+                | {r[0] for r in _DEDICATED} | set(WORKFLOW_STEP_SPEC_CONTRACTS))
+    received = {}
+    for offset in range(0, len(expected), 20):
+        page = client.get("/research/capabilities", params={"offset": offset}).json()
+        assert page["total"] == len(expected) and 0 < len(page["items"]) <= 20
+        assert not any("schema" in i for i in page["items"])
+        received.update({i["id"]: i["route"] for i in page["items"]})
+    assert set(received) == expected
+    from workbench.research_orchestration import capability_page
+    for name, route in received.items():
+        entry, = capability_page(capability=name)["items"]
+        assert entry["id"] == name
+        if route in {"model", "workflow"}:
+            Draft202012Validator.check_schema(entry["schema"])
+            assert {"input_check", "permission", "confirmation", "consumes_frame"} <= entry["requirements"].keys()
+        else:
+            assert entry["reason"] and "schema" not in entry
+    assert received["model.custom"] == received["code.execute"] == received["external.query"] == "dedicated"
+    assert received["model.ols"] == "model" and received["test.proportions"] == "workflow"
+
+
+def test_explicit_model_roles_bind_a_declared_consumer_without_a_handwritten_dag():
+    import pandas as pd
+    frame = pd.DataFrame({"value": list(range(30)), "size": list(range(30))})
+    model = goal("model.ols", outcome="value", predictors=["size"])
+    diagnostic = goal("model.white_test")
+    steps, report, types = compile_intent(compose(model, diagnostic), {}, frame)
+    assert list(s["operation_id"] for s in steps) == ["model.genesis", "model.white_test"]
+    assert steps[1]["depends_on"] == [steps[0]["step_id"]]
+    assert steps[1]["spec"]["branch_id"] == steps[0]["spec"]["branches"][0]["branch_id"]
+    assert set(types) == {"value", "size"} and "deferred" in str(report["assumptions"]).lower()
+    for invalid in (compose(diagnostic), compose(model, model, diagnostic), compose(dict(model, **{"from": [1]})),
+                    compose(goal("code.execute")), compose(goal("unknown.operation")),
+                    compose(goal("model.ols", outcome="absent", predictors=["size"]))):
+        with pytest.raises(OperationValidationError):
+            compile_intent(invalid, {}, frame)
+
+
+def test_all_pack_examples_compile_through_the_same_named_roles():
+    import pandas as pd
+    from tests.test_p7_adoption_calls import _cases
+    from workbench.agent.p7_pack_registry import p7_pack_registry
+
+    examples = _cases()
+    for name in p7_pack_registry.operation_ids():
+        frame, request = examples[name]
+        options = {k: v for k, v in request["options"].items() if v is not None}
+        fields = dict(request["column_bindings"], options=options)
+        if len(WORKFLOW_STEP_SPEC_CONTRACTS[name].field_enums.get("input_mode", ())) != 1:
+            fields["input_mode"] = request["input_mode"]
+        steps, summary, _ = compile_intent(compose(goal(name, **fields)), {},
+                                           frame if frame is not None else pd.DataFrame())
+        assert steps[0]["operation_id"] == name
+        assert steps[0]["spec"]["column_bindings"] == request["column_bindings"]
+        assert len(summary["assumptions"]) == 1
+
+
+def test_data_operation_examples_and_column_roles_come_from_their_declarations():
+    from workbench.data_operation_registry import data_operation_declarations
+    from workbench.research_orchestration import capability_page
+
+    for entry in data_operation_declarations():
+        request = compose(goal(entry.workflow_operation_id, **entry.example))
+        steps, _, _ = compile_intent(request, {}, entry.example_frame())
+        assert steps[0]["operation_id"] == entry.workflow_operation_id
+    iv, = capability_page(capability="model.iv_2sls")["items"]
+    for field in ("iv_endog", "iv_instruments"):
+        assert field in iv["schema"]["required"] and iv["schema"]["properties"][field]["items"]["x-column"]
+    did, = capability_page(capability="model.did")["items"]
+    validator = Draft202012Validator(did["schema"])
+    base = dict(outcome="measure", predictors=[], entity_col="unit", time_col="period", did_mode="two_by_two")
+    assert not validator.is_valid(dict(base, did_cohort_col="start"))
+    assert validator.is_valid(dict(base, did_treat_col="arm", did_post_col="after"))
+
+
+def test_adapter_limits_and_data_types_precede_approval_without_rebuilding_the_registry(monkeypatch):
+    import pandas as pd
+    from workbench.agent import workflow_capability_registry
+    from workbench.research_orchestration import capability_page
+
+    frame = pd.DataFrame({"x": range(8), "y": range(8), "name": list("abcdefgh")})
+    adapter = "prediction.prediction_ridge"
+    declared, = capability_page(capability=adapter)["items"]
+    limits = declared["requirements"]
+    assert limits["numeric_bindings"] is True
+    monkeypatch.setattr(workflow_capability_registry, "_build_registry",
+                        lambda: pytest.fail("Resolve each step from its published adapter instead of rebuilding every method"))
+    request = compose(goal(adapter, outcome="y", features=["x"]))
+    _, preview, _ = compile_intent(request, {}, frame)
+    assert preview["input_checks"][0]["status"] == "passed"
+    wide = frame.reindex(columns=[*frame, *map(str, range(limits["max_source_columns"]))])
+    with pytest.raises(OperationValidationError, match="more than .* columns"):
+        compile_intent(request, {}, wide)
+    for invalid in (goal(adapter, outcome="y", features=["name"]),
+                    goal("test.evidence", columns=["y", "name"], options={"paired_columns": [["y", "name"]]})):
+        with pytest.raises(OperationValidationError, match="numeric source column.*name"):
+            compile_intent(compose(invalid), {}, frame)
+
+
+def test_unavailable_optional_engine_is_not_counted_as_a_successful_check(monkeypatch):
+    from importlib import util
+    from workbench.research_orchestration import capability_page
+
+    method = "resample.oversample"
+    details, = capability_page(capability=method)["items"]
+    module = details["requirements"]["required_module"]
+    find = util.find_spec
+    monkeypatch.setattr(util, "find_spec", lambda name, *a: None if name == module else find(name, *a))
+    with pytest.raises(OperationValidationError, match=f"blocked.*{module}"):
+        compile_intent(compose(goal(method, outcome="deposits", features=["period"])), {}, data())
+
+
+def test_model_terms_reference_ownership_and_sample_are_not_reinterpreted():
+    import pandas as pd
+    from workbench.research_orchestration import verify_single_source
+
+    frame = pd.DataFrame({"value": [0, 1, 0, 1, 1, 0] * 5, "size": range(30), "arm": ["A", "B"] * 15})
+    subset = goal("data.subset", columns=list(frame), filters=[{"column": "arm", "op": "eq", "value": "A"}])
+    plain = goal("model.ols", outcome="value", predictors=["size"])
+    binary = goal("model.logit", **plain["bindings"])
+    terms = goal("model.ols", **plain["bindings"], polynomials=[{"column": "size", "degree": 2}], categorical=["arm"])
+    point = goal("model.quadratic_stationary_point", column="size")
+    white = goal("model.white_test")
+    steps, _, types = compile_intent(compose(terms, point), {}, frame)
+    branch = steps[0]["spec"]["branches"][0]
+    assert set(types) == set(frame) and branch["polynomials"] == terms["bindings"]["polynomials"]
+    assert branch["categorical"] == ["arm"] and "categorical" not in steps[0]["spec"]
+    selected = dict(plain, **{"from": [1]})
+    steps, _, _ = compile_intent(compose(subset, selected, white), {}, frame)
+    assert steps[1]["spec"]["source"] == steps[2]["spec"]["source"]
+    for invalid in (compose(plain, point), compose(binary, white), compose(plain, goal("iv.first_stage")),
+                    compose(plain, subset, dict(white, **{"from": [1, 2]})),
+                    compose(terms, plain, dict(goal("postestimation.lr", model_ref=1, restricted_model_ref=2),
+                                               **{"from": [2]})),
+                    compose(goal("postestimation.lr", model_ref="step:goal2:fit2", restricted_model_ref=1), plain),
+                    compose(goal("model.ols", **plain["bindings"], categorical=["missing"])),
+                    compose(goal("postestimation.discrete_change", model_ref="step:malformed", variable="size", delta=1))):
+        with pytest.raises(OperationValidationError):
+            compile_intent(invalid, {}, frame)
+    comparison = compose(terms, plain, goal("postestimation.lr", model_ref=1, restricted_model_ref=2))
+    verify_single_source(comparison)
+    steps, _, _ = compile_intent(comparison, {}, frame)
+    assert steps[2]["depends_on"] == ["goal1", "goal2"]
+    assert steps[2]["spec"]["restricted_model_ref"] == "step:goal2:fit2"
+
+
+def test_native_size_checks_and_bindings_reuse_the_workflow_examples():
+    import pandas as pd
+    from tests.test_native_research_workflow import CASES
+    from workbench.native_research import NATIVE_RESEARCH_OPERATIONS
+
+    assert set(CASES) | {"prediction.native_forest_apply"} == set(NATIVE_RESEARCH_OPERATIONS)
+    for operation, (bindings, options) in CASES.items():
+        columns = {k for v in bindings.values() for k in (v if isinstance(v, list) else [v]) if isinstance(k, str)}
+        source = pd.DataFrame({k: range(320) for k in columns})
+        intent = compose(goal(operation, **bindings, options=options))
+        steps, info, _ = compile_intent(intent, {}, source)
+        assert steps[0]["spec"]["column_bindings"] == bindings
+        assert "size policy" in info["assumptions"][0], operation
+
+
+def test_native_model_is_checked_before_preview_and_used_only_after_confirmation(forest_project):
+    api, root, run, options, _, _ = forest_project
+    address = {"kind": "dataset_node", "run_id": run, "node_id": "stage:source", "artifact_id": "source_data"}
+    def preview(request, saved):
+        intent = compose(goal("prediction.native_forest_apply", options=saved))
+        return api.post("/research/preview", params={"project_root": str(root)},
+                        json={"request_id": request, "target": address, "intent": intent})
+    assert preview("altered", dict(options, model_sha256="0"*64)).status_code == 422
+    draft = preview("predict", options).json()
+    assert draft["confirmation_required"] and not draft["operation_record_id"]
+    result = _confirm(api, root, draft).json()
+    assert result["status"] == "completed" and result["steps"][0]["artifact_refs"], result
+
+
+def test_percentile_evidence_must_be_available_and_unambiguous():
+    summary = goal("statistical.explore", operation="summarize_detail", selected_columns=["deposits"])
+    recipe = {"source_column": "deposits", "percentile": 50, "comparison": "lte", "output_name": "lower"}
+    derive = goal("statistical.derive_boolean", recipes=[recipe])
+    grouped = goal("statistical.derived_group_summarize", groups=[recipe], summarize_columns=["deposits"])
+    steps, _, _ = compile_intent(compose(summary, derive, dict(grouped, **{"from": [2]})), {}, data())
+    assert steps[1]["depends_on"] == ["goal1"] and steps[2]["depends_on"] == ["goal2"]
+    for goals in ((derive,), (grouped,), (summary, summary, derive),
+                  (summary, goal("statistical.derive_boolean", recipes=[recipe], threshold_source="unknown"))):
+        with pytest.raises(OperationValidationError, match="percentile|summary"):
+            compile_intent(compose(*goals), {}, data())
+
+
+def test_source_bound_test_and_approval_are_shared_by_manual_and_ask(tmp_path, monkeypatch, client):
+    import pandas as pd
+    from tests.test_agent_plan_preflight import _execute_tool
+
+    frame = pd.DataFrame({"arm": ["A", "B"], "count": [5, 8], "size": [40, 50]})
+    intent = compose(goal("test.proportions", columns=list(frame), options={
+        "group_column": "arm", "events_column": "count", "trials_column": "size"}))
+    with pytest.raises(OperationValidationError, match="goal1.*blocked"):
+        compile_intent(intent, {}, pd.concat([frame, pd.DataFrame({"arm": ["C"], "count": [3], "size": [10]})]))
+    case = design_fixture(tmp_path, monkeypatch, frame)
+    case.orchestrator.execution_policy = "proposal_only"
+    root = str(case.project_root)
+    body = {"request_id": "measure", "target": target(case), "intent": intent}
+    draft = client.post("/research/preview", params={"project_root": root}, json=body).json()
+    assert draft["confirmation_required"] and not draft["operation_record_id"], draft
+    assert "passed" in draft["research"]["assumptions"][0]
+    assert draft["research"]["input_checks"] == [
+        {"step_id": "goal1", "status": "passed", "code": "OWNER_CHECK_PASSED"}]
+    args = {"source": {"run_id": case.run_id, "node_ref": "stage:source"}, "intent": intent}
+    result = _execute_tool(case, "run_operation", args)
+    assert result.ok and result.output["requires_confirmation"], result
+    proposal = result.output["proposal"]
+    assert proposal["preconditions"]["research"] == draft["research"]
+    assert proposal["changes"]["steps"][0]["spec"] == draft["steps"][0]["spec"]
+    from workbench.research_intents import summary
+    receipt = summary(case.project_root, draft["research"], None, for_agent=True)
+    assert "bindings" not in json.dumps(receipt) and receipt["assumptions"] == draft["research"]["assumptions"]
+    done = _confirm(client, root, draft).json()
+    assert done["status"] == "completed" and done["operation_record_id"], done
+
+
+def test_named_contract_reaches_the_model_in_the_small_profile(tmp_path, monkeypatch):
+    from tests.test_progressive_disclosure import exchange, replies
+    from tests.test_research_preparation import CONTRACT, selected
+
+    root, args, _ = selected(tmp_path)
+    operation = "model.ols"
+    call = dict(args, operation_id="operation.multi_step", research_capability=operation, include_data_schema=True)
+    sent = exchange(root, monkeypatch, [(CONTRACT, call)])[0]
+    first, second = sent
+    assert "research_capability" in json.dumps(first["tools"])
+    output = replies(second)[0]["output"]
+    assert output["data_schema"]["available"] and output["inspected_address"]
+    info = output["research_capability"]
+    assert {"run_operation", CONTRACT} <= set(output["next_actions"])
+    assert info["id"] == operation and "predictors" in info["schema"]["required"]
+    assert "branches" not in info["schema"]["properties"] and "step_vocabulary" not in output["contract"]
+    assert len(second["tools"]) == len(first["tools"]), "Keep the small profile after an exact compose lookup"
+
+
+def test_policy_revocation_blocks_method_discovery_and_proposal(tmp_path, monkeypatch):
+    import asyncio
+    from tests.test_agent_plan_preflight import _execute_tool
+    from tests.test_research_preparation import CONTRACT
+    from workbench.agent.permission_config import MISSING_PERMISSIONS_REVISION, save_project_permission_settings
+
+    case = design_fixture(tmp_path, monkeypatch, data())
+    session, core = case.orchestrator._chain("chain-a")
+    save_project_permission_settings(case.project_root, expected_revision=MISSING_PERMISSIONS_REVISION,
+        payload={"deny": [{"class": "high", "operation_id": "model.genesis"}]})
+    call = {"tool_call_id": "inspect", "tool_id": CONTRACT, "arguments": {
+        "run_id": case.run_id, "node_id": "stage:source", "active_head_run_id": case.run_id,
+        "operation_id": "operation.multi_step", "research_capability": "model.ols"}}
+    scope = {"request_tool_names": [CONTRACT, "run_operation"]}
+    inspection = asyncio.run(core.tool_runtime.execute(call, session_id=session, metadata=scope))
+    args = {"source": {"run_id": case.run_id, "node_ref": "stage:source"},
+            "intent": compose(goal("model.ols", outcome="deposits", predictors=["period"]))}
+    for result in (inspection, _execute_tool(case, "run_operation", args)):
+        assert not result.ok and "permission" in str(result).lower() and not result.output

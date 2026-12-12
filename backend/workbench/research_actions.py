@@ -16,10 +16,19 @@ def next_actions(status: str) -> list[str]:
     return []
 
 
+def workflow_allowed(operations, policies):
+    from .agent.permissions import Mode, Outcome, decide, request_for_operation
+
+    if not any(policy.deny for policy in policies):
+        return True
+    steps = [{"operation_id": op} for op in operations]
+    request = request_for_operation("operation.multi_step", {"steps": steps})
+    return all(decide(Mode.ASK, request, policy).outcome != Outcome.DENY for policy in policies)
+
+
 def inspection_actions(tool, view, metadata):
     """Offer only current reads and designs whose mandatory steps are in scope."""
     from .agent.permission_config import permitted_reads
-    from .agent.permissions import Mode, Outcome, decide, request_for_operation
     from .research_intents import DESIGNS
 
     offered = metadata["request_tool_names"]
@@ -30,24 +39,23 @@ def inspection_actions(tool, view, metadata):
     options = {}
     if schema is not None and schema.get("available") is not True:
         reads.append("list_project_datasets")
-    elif not contract:
+    elif not contract or view.get("research_capability"):
         reads.append("inspect_operation_contract")
     reads.append("inspect_request_details")
     allowed = permitted_reads(policies, set(offered).intersection(reads))
     choices = [name for name in reads if name in allowed]
-    if schema and schema.get("available") is True:
+    if contract and view.get("research_capability") and (schema is None or schema.get("available") is True):
+        if "run_operation" in offered:
+            choices.insert(0, "run_operation")
+    elif schema and schema.get("available") is True:
         if "update_plan" in offered:
             choices.insert(0, "update_plan")
         if ("run_operation" in offered and ("allowed_operations" not in metadata
                 or "operation.multi_step" in (metadata["allowed_operations"] or ()))):
             checks = {}
             for name, design in DESIGNS.items():
-                if any(policy.deny for policy in policies):
-                    steps = [{"operation_id": op} for op in design.required_operations]
-                    request = request_for_operation("operation.multi_step", {"steps": steps})
-                    if any(decide(Mode.ASK, request, policy).outcome == Outcome.DENY for policy in policies):
-                        continue
-                checks[name] = design.checks
+                if workflow_allowed(design.required_operations, policies):
+                    checks[name] = design.checks
             if checks:
                 choices.insert(0, "run_operation")
                 options["design_checks"] = checks

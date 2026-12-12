@@ -1,0 +1,388 @@
+"""Compile ordered research goals using the live Workbench declarations."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from types import SimpleNamespace
+from typing import Any, Literal, NotRequired
+
+from jsonschema import Draft202012Validator
+from typing_extensions import TypedDict
+
+from .agent.branch_spec import FROZEN_BRANCH_FIELDS, FROZEN_STEP_FIELDS, branch_covariance
+from .agent.plans import MAX_STEPS
+from .agent.workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS as STEPS, validate_workflow_steps
+from .contracts.common.errors import OperationValidationError
+from .contracts.model.family import MODEL_FAMILY_CONTRACTS
+from .services.operation_catalog import DEDICATED_ROUTES
+from .services.operation_presentation import present
+
+
+class ResearchCapability(TypedDict):
+    id: str
+    title: str
+    route: Literal["workflow", "model", "dedicated", "proposal", "container"]
+    reason: NotRequired[str]
+    summary: NotRequired[str]
+    schema: NotRequired[dict[str, Any]]
+    requirements: NotRequired[dict[str, Any]]
+
+
+class CapabilityPage(TypedDict):
+    items: list[ResearchCapability]
+    total: int
+
+
+COMPOSE_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["design", "goals"],
+    "properties": {"design": {"const": "compose"}, "goals": {
+        "type": "array", "minItems": 1, "maxItems": MAX_STEPS, "items": {
+            "type": "object", "additionalProperties": False, "required": ["capability", "bindings"],
+            "properties": {"capability": {"type": "string", "minLength": 1}, "bindings": {"type": "object"},
+                           "from": {"type": "array", "minItems": 1, "uniqueItems": True,
+                                    "items": {"type": "integer", "minimum": 1}}}}}},
+}
+_ROUTES = {row[0]: row[-1] for row in DEDICATED_ROUTES}
+_TARGETS = {row[0]: row[-2] for row in DEDICATED_ROUTES}
+_MODEL_CONTEXT = frozenset(key for family in MODEL_FAMILY_CONTRACTS.values() for key in family.context_spec_fields)
+_BRANCH_ONLY = FROZEN_BRANCH_FIELDS - FROZEN_STEP_FIELDS
+
+
+def _route(name):
+    contract = STEPS.get(name)
+    if contract:
+        if contract.risk_level == "high" and (name in _ROUTES or not contract.produces_model_branches):
+            return "dedicated", "Use the authorized " + _ROUTES.get(name, "extension") + " gateway."
+        return "workflow", None
+    if name.startswith("model.") and name[6:] in MODEL_FAMILY_CONTRACTS:
+        return "model", None
+    if name == "operation.multi_step":
+        return "container", "Compose goals here. A workflow cannot be nested inside another."
+    if name in _ROUTES:
+        return "dedicated", "Use the existing " + _ROUTES[name] + " interface and its permissions."
+    return "proposal", "Use the standalone proposal and its confirmation flow."
+
+
+def operation_for(name):
+    route, reason = _route(name)
+    if route == "proposal":
+        from .agent.operations import OperationRegistry
+
+        if name not in OperationRegistry().operation_ids():
+            raise OperationValidationError(f"Unknown capability {name}. Select a registered method.")
+    if reason:
+        raise OperationValidationError(f"{name}: {reason}")
+    return "model.genesis" if route == "model" else name
+
+
+def _binding_schema(name):
+    operation = operation_for(name)
+    contract = STEPS[operation]
+    schema = contract.to_schema()
+    props = schema["properties"]
+    required = set(schema["required"])
+    if name == operation and contract.produces_model_branches:
+        for key in _BRANCH_ONLY:
+            props.pop(key, None)
+    if name != operation:
+        family = MODEL_FAMILY_CONTRACTS[name[6:]]
+        excluded = _MODEL_CONTEXT.difference(family.context_spec_fields)
+        for key in ("branches", "model_family", *family.forbidden_spec_fields, *excluded):
+            props.pop(key, None)
+            required.discard(key)
+        for key, supported in (("categorical", family.allows_categorical_terms),
+                               ("polynomials", family.allows_polynomial_terms),
+                               ("model_options", family.model_options_fields),
+                               ("covariance", family.allows_covariance)):
+            if not supported:
+                props.pop(key, None)
+        column = {"type": "string", "minLength": 1, "x-column": True}
+        for key in family.column_spec_fields:
+            if key in family.required_column_lists:
+                props[key].update(type="array", minItems=1, items=column, uniqueItems=True)
+                required.add(key)
+            else:
+                props[key].update(column)
+        if family.column_variants:
+            field, variants = family.column_variants
+            required.add(field)
+            schema["oneOf"] = [{"properties": {field: {"const": value}}, "required": list(keys)}
+                               for value, keys in variants]
+        if family.model_options_fields:
+            options = props["model_options"]
+            options["properties"] = {k: column if k in family.model_options_column_fields else {}
+                                     for k in family.model_options_fields}
+            options["additionalProperties"] = False
+            if family.model_options_required_fields:
+                options["required"] = list(family.model_options_required_fields)
+                required.add("model_options")
+        props.update(outcome=column, predictors={"type": "array", "items": column,
+                     "uniqueItems": True, "minItems": int(family.requires_nonempty_predictors)})
+        required.update(("outcome", "predictors"))
+        if family.required_spec_field_mode == "all":
+            required.update(family.required_spec_fields)
+        elif family.required_spec_fields:
+            schema["anyOf"] = [{"required": [key]} for key in family.required_spec_fields]
+    if len(contract.field_enums.get("input_mode", ())) == 1:
+        props.pop("input_mode")
+        required.discard("input_mode")
+    roles = props.get("column_bindings", {}).get("properties")
+    if roles is not None and not props.keys() & roles.keys():
+        fields = props.pop("column_bindings")
+        required.discard("column_bindings")
+        required.update(fields.get("required", []))
+        props.update(roles)
+    for field in contract.model_reference_fields:
+        props[field] = {"oneOf": [props[field], {"type": "integer", "minimum": 1, "title": "Earlier goal number"}]}
+        if len(contract.model_reference_fields) == 1:
+            required.discard(field)
+            props[field]["description"] = "Existing model or earlier goal number. Omit only for a unique earlier model."
+    if contract.reference_resolver_key == "workflow.model_branch":
+        required.discard("branch_id")
+        props["branch_id"]["description"] = "Required only when the selected producer has multiple branches."
+    schema["required"] = sorted(required)
+    return schema
+
+
+def _requirements(operation, step):
+    from .agent.permissions import request_for_operation
+    from .agent.plan_preflight import input_check_kind
+
+    request = request_for_operation(operation, {}, risk_level=step.risk_level)
+    data = {"permission": request.permission_class.value, "confirmation": step.confirmation_policy,
+            "input_check": input_check_kind(operation), "consumes_frame": step.consumes_input_frame}
+    if step.capability_adapter:
+        from .agent.workflow_capability_adapters import get_workflow_capability_adapter
+
+        data.update(get_workflow_capability_adapter(step.capability_adapter).input_limits())
+    if step.produced_dataset_kind:
+        data["produces_dataset"] = step.produced_dataset_kind
+    if step.accepted_dataset_kinds:
+        data["accepted_datasets"] = list(step.accepted_dataset_kinds)
+    if step.produces_model_branches:
+        data["produces_models"] = True
+    if step.model_reference_fields:
+        data["model_roles"] = list(step.model_reference_fields)
+    if step.accepted_model_families:
+        data["model_families"] = list(step.accepted_model_families)
+    if step.accepted_model_covariances:
+        data["model_covariances"] = list(step.accepted_model_covariances)
+    if step.required_polynomial_degree:
+        data["linear_and_polynomial_degree"] = step.required_polynomial_degree
+    if step.percentile_inputs:
+        data["requires_percentiles_for"] = step.percentile_inputs
+    if step.proposal_notes:
+        data["constraints"] = dict(step.proposal_notes)
+    return data
+
+
+def capability_page(*, query="", offset=0, capability=None) -> CapabilityPage:
+    """Return lightweight navigation or one selected binding contract, never project values."""
+    from .agent.operations import OperationRegistry
+
+    if type(offset) is not int or offset < 0:
+        raise ValueError("Use a nonnegative offset.")
+    if capability is None:
+        names = set(STEPS) | {f"model.{name}" for name in MODEL_FAMILY_CONTRACTS} | _ROUTES.keys()
+        names.update(OperationRegistry().operation_ids())
+    elif _route(capability)[0] != "proposal" or capability in OperationRegistry().operation_ids():
+        names = {capability}
+    else:
+        names = set()
+    rows = []
+    needle = query.strip().casefold()
+    for name in sorted(names):
+        route, reason = _route(name)
+        step = STEPS.get("model.genesis" if route == "model" else name)
+        summary = step.summary.partition("Example spec:")[0].strip() if step else reason
+        title = present(name, summary)["name"]
+        if needle and needle not in f"{name} {title} {summary}".casefold():
+            continue
+        row = {"id": name, "title": title, "route": route}
+        if reason:
+            row["reason"] = reason
+        if capability is not None:
+            row["summary"] = summary
+            if name in _ROUTES:
+                row["requirements"] = {"surface": _ROUTES[name], "targets": list(_TARGETS[name])}
+            elif not reason:
+                row["schema"] = _binding_schema(name)
+                row["requirements"] = _requirements(operation_for(name), step)
+        rows.append(row)
+    return {"items": rows[offset:offset + 20], "total": len(rows)}
+
+
+def _validate(schema, obj):
+    error = next(Draft202012Validator(schema).iter_errors(obj), None)
+    if error:
+        raise OperationValidationError(f"{error.json_path}: {error.message}")
+
+
+def _spec(goal, number):
+    name = goal["capability"]
+    operation = operation_for(name)
+    contract = STEPS[operation]
+    fields = deepcopy(goal["bindings"])
+    _validate(_binding_schema(name), fields)
+    if name != operation:
+        branch = {"branch_id": f"fit{number}", **{k: fields.pop(k) for k in sorted(_BRANCH_ONLY) if k in fields}}
+        fields.update(model_family=name[6:], branches=[branch])
+    modes = contract.field_enums.get("input_mode", ())
+    if len(modes) == 1:
+        fields["input_mode"] = modes[0]
+    roles = contract.field_schemas.get("column_bindings", {}).get("properties")
+    if roles is not None and not contract.fields.keys() & roles.keys():
+        fields["column_bindings"] = {key: fields.pop(key) for key in roles if key in fields}
+    return operation, fields
+
+
+def verify_single_source(intent):
+    """MCP may propose only operations bound to its selected dataset and plan-local inputs."""
+    _validate(COMPOSE_SCHEMA, intent)
+    for i, goal in enumerate(intent["goals"], 1):
+        operation, spec = _spec(goal, i)
+        if STEPS[operation].reference_resolver_key == "workflow.step_artifacts":
+            raise OperationValidationError("Review report sources in Workbench.")
+        stack = [spec]
+        while stack:
+            obj = stack.pop()
+            if isinstance(obj, list):
+                stack.extend(obj)
+            elif isinstance(obj, dict):
+                for key, value in obj.items():
+                    if obj is spec and key in STEPS[operation].model_reference_fields and type(value) is int:
+                        continue
+                    if key in {"run_id", "artifact_id", "node_id", "ref", "path", "source", "project_root"} or (
+                            key.endswith(("_run_id", "_artifact_id", "_node_id", "_ref", "_refs", "_path"))):
+                        raise OperationValidationError("Use only the selected dataset and local dependencies.")
+                    stack.append(value)
+
+
+def _bind_model(previous, upstream, contract, spec, role, dependencies):
+    from .agent.postestimation_steps import model_step_reference
+
+    ref = spec.get(role)
+    available = upstream or previous
+    branch_id = spec.get("branch_id")
+    if type(ref) is int:
+        if not 1 <= ref <= len(previous):
+            raise OperationValidationError("Use an earlier model goal number.")
+        available = [previous[ref - 1]]
+    elif role != "branch_id" and ref is not None:
+        binding = model_step_reference(ref)
+        if binding is None:
+            return
+        producer_id, branch_id = binding
+        available = [item for item in previous if item["step_id"] == producer_id]
+    candidates = [(item, branch) for item in available if STEPS[item["operation_id"]].produces_model_branches
+                  for branch in item["spec"]["branches"] if branch_id is None or branch.get("branch_id") == branch_id]
+    if len(candidates) != 1:
+        raise OperationValidationError("Select one earlier model with from or bind each model role explicitly.")
+    producer, branch = candidates[0]
+    if upstream and producer not in upstream:
+        raise OperationValidationError("The referenced model must be among the goals selected with from.")
+    model = producer["spec"]
+    family = model["model_family"]
+    if contract.accepted_model_families and family not in contract.accepted_model_families:
+        raise OperationValidationError(f"{family} is incompatible. Supported models: {', '.join(contract.accepted_model_families)}.")
+    if contract.accepted_model_covariances:
+        covariance = branch_covariance(model, branch, MODEL_FAMILY_CONTRACTS[family])
+        if covariance not in contract.accepted_model_covariances:
+            raise OperationValidationError(f"{covariance} is incompatible. Required covariance: "
+                                           + ", ".join(contract.accepted_model_covariances))
+    if degree := contract.required_polynomial_degree:
+        column = spec["column"]
+        if column not in branch["predictors"] or not any(
+                item["column"] == column and item["degree"] == degree for item in branch.get("polynomials", ())):
+            raise OperationValidationError(f"The model needs a linear term and a degree-{degree} polynomial for {column}.")
+    if contract.consumes_input_frame:
+        if "source" in spec and spec["source"] != model.get("source"):
+            raise OperationValidationError("Use the same dataset as the producing model.")
+        if "source" in model:
+            spec["source"] = dict(model["source"])
+    producer_id = producer["step_id"]
+    if producer_id not in dependencies:
+        dependencies.append(producer_id)
+    spec[role] = branch["branch_id"] if role == "branch_id" else f"step:{producer_id}:{branch['branch_id']}"
+
+
+def _bind_percentiles(previous, upstream, contract, spec, dependencies):
+    sources = {item["step_id"]: item for item in previous}
+    requested = {r["source_column"] for r in spec[contract.percentile_inputs]}
+    pending = list(upstream or previous)
+    seen = set()
+    eligible = []
+    while pending:
+        item = pending.pop()
+        if item["step_id"] in seen:
+            continue
+        seen.add(item["step_id"])
+        candidate = item["spec"]
+        output = STEPS[item["operation_id"]].percentile_output
+        if output and candidate.get("operation") == output:
+            eligible.append(item)
+        pending.extend(sources[key] for key in item["depends_on"])
+    if len(eligible) != 1:
+        raise OperationValidationError("Select one detailed summary with percentile evidence using from.")
+    source, = eligible
+    selected = source["spec"].get("selected_columns")
+    if "source" in source["spec"] and "source" not in spec:
+        spec["source"] = dict(source["spec"]["source"])
+    if (selected and not requested.issubset(selected) or spec.get("threshold_source", source["step_id"]) != source["step_id"]
+            or source["spec"].get("source") != spec.get("source")):
+        raise OperationValidationError("Bind the requested percentiles to a matching summary and dataset.")
+    if not dependencies:
+        dependencies.append(source["step_id"])
+
+
+def _bind_inputs(previous, goal, contract, spec):
+    selected = goal.get("from", [])
+    if any(type(n) is not int or n > len(previous) for n in selected):
+        raise OperationValidationError("Use one-based references to earlier goals only.")
+    upstream = [previous[n - 1] for n in selected]
+    dependencies = [item["step_id"] for item in upstream]
+    datasets = [item for item in upstream if STEPS[item["operation_id"]].produces_dataset]
+    if datasets and contract.consumes_input_frame:
+        if len(datasets) != 1:
+            raise OperationValidationError("Select a single upstream dataset for this goal.")
+        spec["source"] = {"from_step": datasets[0]["step_id"], "output": "produced_dataset"}
+    if contract.reference_resolver_key == "workflow.model_branch":
+        _bind_model(previous, upstream, contract, spec, "branch_id", dependencies)
+    for field in contract.model_reference_fields:
+        _bind_model(previous, upstream, contract, spec, field, dependencies)
+    if contract.percentile_inputs:
+        _bind_percentiles(previous, upstream, contract, spec, dependencies)
+    if contract.reference_resolver_key == "workflow.step_artifacts" and dependencies:
+        if "required_steps" in spec and spec["required_steps"] != dependencies:
+            raise OperationValidationError("Report inputs must agree with the selected goals.")
+        spec["required_steps"] = list(dependencies)
+    return dependencies
+
+
+def compile_goals(intent, frame, *, project_root=None):
+    """Bind a DAG to the original frame. Never select an estimator or an ambiguous producer."""
+    from .agent.plan_preflight import check_workflow_inputs
+    from .agent.workflow import WorkflowExecutionError
+
+    _validate(COMPOSE_SCHEMA, intent)
+    planned = []
+    for index, goal in enumerate(intent["goals"], 1):
+        try:
+            op, spec = _spec(goal, index)
+            dependencies = _bind_inputs(planned, goal, STEPS[op], spec)
+        except (OperationValidationError, WorkflowExecutionError, KeyError, TypeError, AttributeError) as exc:
+            raise OperationValidationError(f"Goal {index} ({goal['capability']}): {exc}") from exc
+        planned.append({"operation_id": op, "step_id": f"goal{index}", "spec": spec, "depends_on": dependencies})
+    steps = validate_workflow_steps(planned, available_columns=list(frame.columns))
+    checks = []
+    columns = check_workflow_inputs([SimpleNamespace(**s) for s in steps], frame, checks, project_root=project_root)
+    limits = []
+    for item in checks:
+        message = f"{item['workflow_step_id']} ({item['operation_id']}) {item['status']}: {item['message']}"
+        if item["status"] == "blocked":
+            raise OperationValidationError(message)
+        limits.append(message)
+    research = {"intent": deepcopy(intent), "assumptions": limits,
+                "input_checks": [{"step_id": c["workflow_step_id"], "status": c["status"], "code": c["code"]}
+                                 for c in checks]}
+    return steps, research, {key: str(frame[key].dtype) for key in sorted(columns) if key in frame}

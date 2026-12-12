@@ -268,6 +268,8 @@ def build_chain_tool_registry(
         side_effect="proposal", scope_requirements=("chain",), handler=run_operation, normalize=normalize_operation,
         description=(
             "For a matching design send only fit_ref and playbook if supplied, else only source and intent. "
+            "For other steps inspect operation.multi_step with research_capability, then use design=compose. "
+            "Each goal binds one capability. Optional from lists earlier goal numbers starting at 1. "
             "Bind inspected columns. source = {run_id: owner_run_id, node_ref: dataset_node_id or dataset op_node_id}. "
             "Clarify ambiguous roles. "
             "In Ask submit one proposal directly for compatible steps. Split at dependent decisions. "

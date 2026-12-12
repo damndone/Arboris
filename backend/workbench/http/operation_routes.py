@@ -10,7 +10,8 @@ from fastapi import APIRouter, HTTPException
 from fastapi.openapi.utils import get_openapi
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 
-from ..services.operation_catalog import operation_catalog
+from ..services.operation_catalog import DEDICATED_ROUTES, operation_catalog
+from ..research_orchestration import CapabilityPage, capability_page
 from .responses.operations import ManualOperationResponse, OperationCatalog, ResearchCatalog
 from .typed_routes import TypedAPIRoute
 
@@ -64,23 +65,7 @@ class ManualOperationRequest(BaseModel):
 # "graph" (the step's own detail), "data", "table", "notebook",
 # "new_analysis" (the new-analysis wizard), "analyze" (the manual operation
 # builder) or "agent" (a proposal confirmed in the Agent).
-_DEDICATED = (
-    ("model.custom", "notebook_routes", "/notebooks/{notebook_id}/options/{option_id}/confirm-and-execute", None,
-     ("notebook_option", "admitted_capability_binding", "trusted_execution_gateway"), "notebook"),
-    ("graph.fork", "agent_fork_routes", "/agent/fork-proposals", "/agent/sessions/{session_id}/proposals/{proposal_id}/confirm", ("graph_node",), "agent"),
-    ("operation.multi_step", "operation_routes", "/operations/run", "/operations/run", ("dataset_or_model_or_upload",), "analyze"),
-    ("data.column.cast", "data_operation_routes", "/data-operations/column-cast/preview", "/data-operations/column-cast/confirm", ("dataset_node",), "graph"),
-    ("data.columns.cast", "data_operation_routes", "/data-operations/columns-cast/preview", "/data-operations/columns-cast/confirm", ("dataset_node",), "graph"),
-    ("code.execute", "data_operation_routes", "/data-operations/code-execute/preview", "/data-operations/code-execute/confirm", ("dataset_node", "risk_authorization"), "graph"),
-    ("model.rerun", "rerun_routes", "/runs/{run_id}/rerun", None, ("run", "editable_node",), "graph"),
-    ("metadata.edit", "rerun_routes", "/runs/{run_id}/rerun", None, ("run", "editable_node",), "data"),
-    ("data.import", "projects_routes", "/uploads", None, ("project",), "new_analysis"),
-    ("model.draft", "drafts_routes", "/pipeline-drafts/genesis", None, ("verified_upload",), "new_analysis"),
-    ("model.compare", "graph_routes", "/compare-nodes", None, ("model_nodes",), "graph"),
-    ("table.export", "runs_routes", "/runs/{run_id}/report/result-table-export", None, ("run",), "table"),
-    ("data.export", "runs_routes", "/runs/{run_id}/datasets/export/preview", "/runs/{run_id}/datasets/export", ("dataset_node",), "data"),
-    ("script.export", "script_export_routes", "/runs/{run_id}/script-export", None, ("run",), "graph"),
-)
+_DEDICATED = DEDICATED_ROUTES
 
 
 def _local_refs(value: Any) -> Any:
@@ -164,6 +149,13 @@ def research_catalog() -> ResearchCatalog:
     from ..research_intents import catalog
 
     return {"intents": catalog()}
+
+
+@router.get("/research/capabilities")
+def research_capabilities(query: str = "", offset: int = 0, capability: str | None = None) -> CapabilityPage:
+    if offset < 0:
+        raise HTTPException(status_code=422, detail="Use a nonnegative offset.")
+    return capability_page(query=query, offset=offset, capability=capability)
 
 
 @router.post("/research/preview")

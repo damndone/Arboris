@@ -154,7 +154,25 @@ class RegistrationMixin:
                     context.metadata.get("request_tool_names", ())):
                 raise ToolVisibleError("Both inspect_data_schema and inspect_operation_contract must be available. "
                                        "Omit include_data_schema for a contract-only read.")
-            return self.inspect_operation_contract(
+            selected = arguments.get("research_capability")
+            step_ids = tuple(str(item) for item in arguments.get("step_operation_ids") or ())
+            if selected:
+                from ...contracts.common.errors import OperationValidationError
+                from ...research_actions import workflow_allowed
+                from ...research_orchestration import capability_page, operation_for
+
+                if arguments["operation_id"] != "operation.multi_step" or step_ids:
+                    raise ToolVisibleError("Select operation.multi_step and omit step_operation_ids for compose.")
+                try:
+                    step_ids = (operation_for(selected),)
+                except OperationValidationError as exc:
+                    raise ToolVisibleError(str(exc)) from exc
+                scope = context.metadata
+                if ("run_operation" not in scope.get("request_tool_names", ())
+                        or "allowed_operations" in scope and "operation.multi_step" not in (scope["allowed_operations"] or ())
+                        or not workflow_allowed(step_ids, scope.get("read_policies", ()))):
+                    raise ToolVisibleError("Project permission required to compose this operation.")
+            result = self.inspect_operation_contract(
                 InspectOperationContractRequest(
                     request_id=str(
                         arguments.get("request_id") or "inspect-operation-contract"
@@ -164,11 +182,16 @@ class RegistrationMixin:
                     active_head_run_id=self._tool_read_head(chain_id, session_id, arguments),
                     operation_id=str(arguments["operation_id"]),
                     operation_version=str(arguments.get("operation_version") or "v1"),
-                    step_operation_ids=tuple(str(item) for item in arguments.get("step_operation_ids") or ()),
+                    step_operation_ids=step_ids,
                 ),
                 operation_registry=registry,
                 include_data_schema=include,
             )
+            if selected:
+                contract = result["contract"]
+                result["contract"] = {k: contract[k] for k in ("op_type", "schema_id", "contract_owner")}
+                result["research_capability"], = capability_page(capability=selected)["items"]
+            return result
 
         def inspect_project_model_coefficients(
             arguments: dict[str, Any],

@@ -104,7 +104,7 @@ class OrchestrationProposals:
             raise ToolVisibleError("The selected dataset changed. Inspect its current artifact.")
         return frame
 
-    def _preflight_pack_steps(self, arguments: dict[str, Any], *, frame=None, existing_only=False) -> str | None:
+    def _preflight_pack_steps(self, arguments: dict[str, Any], *, frame=None, existing_only=False, checked=()) -> str | None:
         """Check direct inputs once. A missing-column diagnostic may also explain incompatible known columns."""
         from ..contracts.common.errors import OperationValidationError
         from .p7_pack_registry import p7_pack_registry
@@ -117,7 +117,8 @@ class OrchestrationProposals:
             return None
         pack = set(p7_pack_registry.operation_ids())
         for step in steps:
-            if not isinstance(step, dict) or not isinstance(step.get("spec"), dict) or "source" in step["spec"]:
+            if (not isinstance(step, dict) or not isinstance(step.get("spec"), dict)
+                    or "source" in step["spec"] or step.get("step_id") in checked):
                 continue
             operation = step.get("operation_id")
             if operation not in pack and not str(operation).startswith("test."):

@@ -22,14 +22,16 @@ _INTENT_FIELDS = frozenset({"source", "intent"})
 _EXPLANATION = (
     "Discovery stage. Only the supplied tool forms are active. Use run_operation with only source and intent "
     "for a matching design and inspected bindings. A next_actions list offers options, not approval or evidence. "
+    "For other goals inspect operation.multi_step with research_capability for design=compose. "
+    "Use its schema for bindings. Optional from lists earlier goal numbers starting at 1. "
     "For known steps use inspect_operation_contract with step_operation_ids and include_data_schema=true if needed. "
     "This also restores all tools next turn. For the full catalog use inspect_request_details(protocol=true). "
     "Never guess or call a deferred form in the same batch."
 )
 
 
-def _has_step_contract(assistant, reply):
-    """Only replace the index beside the complete reply to this exact inspection."""
+def _inspected_form(assistant, reply):
+    """Only project a shorter form beside the complete reply to this exact inspection."""
     if reply.get(REQUEST_TOOL_OUT_OF_SCOPE) or reply.get(REQUEST_RESULT_REF):
         return False
     try:
@@ -38,20 +40,28 @@ def _has_step_contract(assistant, reply):
                 or not call["tool_call_id"] or call["tool_call_id"] != reply["tool_call_id"]):
             return False
         args = call["arguments"]
-        requested = args["step_operation_ids"]
         result = json.loads(reply["content"])
         output = result["output"]
         contract = output["contract"]
-        vocabulary = contract["step_vocabulary"]
-        specs = vocabulary["step_operations"]
-        return (result["ok"] is True and output["inspected_address"]
+        if not (result["ok"] is True and output["inspected_address"]
                 and contract["contract_owner"] == "operation_registry"
                 and contract["op_type"] == args["operation_id"] == output["operation"]["operation_id"]
                 and not output.get("truncated_sections") and not output.get("omitted_sections")
-                and not vocabulary.get("unknown_step_operation_ids")
-                and isinstance(requested, list) and bool(requested) and set(requested) == specs.keys()
-                and all("fields" in spec and "required" in spec for spec in specs.values())
-                and (not args.get("include_data_schema") or output["data_schema"]["available"] is True))
+                and (not args.get("include_data_schema") or output["data_schema"]["available"] is True)):
+            return False
+        if "research_capability" in args:
+            info = output["research_capability"]
+            if (args["operation_id"] == "operation.multi_step" and args["research_capability"] == info["id"]
+                    and "properties" in info["schema"] and "required" in info["schema"]):
+                return "compose"
+            return False
+        requested = args["step_operation_ids"]
+        vocabulary = contract["step_vocabulary"]
+        specs = vocabulary["step_operations"]
+        if (not vocabulary.get("unknown_step_operation_ids") and isinstance(requested, list)
+                and requested and set(requested) == specs.keys()
+                and all("fields" in spec and "required" in spec for spec in specs.values())):
+            return "steps"
     except (KeyError, TypeError, ValueError, AttributeError):
         return False
 
@@ -81,10 +91,12 @@ def discovery_request(request, step, *, verified_followup=False, completed_resul
               and request.messages[-2].get("name") == STATE_NAME and not request.messages[-2].get(REQUEST_RESULT_REF))
     if not (followup or resume) and roles != ["user"] + ["assistant", "tool"] * step:
         return full
-    if step == 2 and history[2].get("name") not in _FOLLOW_UP | {DETAIL_TOOL}:
+    if (step == 2 and history[2].get("name") not in _FOLLOW_UP | {DETAIL_TOOL}
+            and _inspected_form(history[1], history[2]) != "compose"):
         return full
-    focused = resume or step > 0 and _has_step_contract(history[-2], history[-1])
-    if not focused and (step > 1 or step and history[-1].get("name") not in _FOLLOW_UP):
+    inspected = _inspected_form(history[-2], history[-1]) if step > 0 else None
+    focused = resume or inspected == "steps"
+    if not focused and inspected != "compose" and (step > 1 or step and history[-1].get("name") not in _FOLLOW_UP):
         return full
     protocols = []
     for i, message in enumerate(request.messages):
@@ -126,7 +138,10 @@ def discovery_request(request, step, *, verified_followup=False, completed_resul
                 return full
         tools.append(tool)
     deferred = ", ".join(sorted(names - STARTER))
-    intro = _EXPLANATION + " Step IDs for step_operation_ids: " + publication.names + "."
+    from ..contracts.model.family import MODEL_FAMILY_CONTRACTS
+
+    intro = (_EXPLANATION + " model.<family> choices: " + ", ".join(sorted(MODEL_FAMILY_CONTRACTS))
+             + ". Step IDs for step_operation_ids: " + publication.names + ".")
     if deferred:
         intro += " Deferred tools: " + deferred + "."
     return _replace_instructions(request, index, workflow, DISCOVERY_PROTOCOL, intro, tools), True

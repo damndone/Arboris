@@ -137,17 +137,9 @@ def _spec_columns(operation_id: str, spec: Mapping[str, Any]) -> set[str]:
             )
         )
     elif extractor_key == "workflow_capability":
-        from ..workflow_capability_registry import workflow_capability_registry
+        from ..workflow_capability_adapters import validated_step_request
 
-        operation = workflow_capability_registry().require(operation_id)
-        request = operation.validate(
-            {
-                "operation_id": operation_id,
-                "input_mode": spec.get("input_mode"),
-                "column_bindings": spec.get("column_bindings"),
-                "options": spec.get("options"),
-            }
-        )
+        request = validated_step_request(operation_id, spec, WORKFLOW_STEP_SPEC_CONTRACTS[operation_id].capability_adapter)
         for value in request["column_bindings"].values():
             if isinstance(value, str) and value:
                 columns.add(value)

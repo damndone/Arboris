@@ -2285,6 +2285,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/research/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Research Capabilities */
+        get: operations["research_capabilities_research_capabilities_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/research/intents": {
         parameters: {
             query?: never;
@@ -5113,6 +5130,13 @@ export interface components {
             dependency_gate_configured: boolean;
             /** Execution Gateway Configured */
             execution_gateway_configured: boolean;
+        };
+        /** CapabilityPage */
+        CapabilityPage: {
+            /** Items */
+            items: components["schemas"]["ResearchCapability"][];
+            /** Total */
+            total: number;
         };
         /**
          * CasRef
@@ -10693,6 +10717,30 @@ export interface components {
             /** Run Id */
             run_id: string;
         };
+        /** ResearchCapability */
+        ResearchCapability: {
+            /** Id */
+            id: string;
+            /** Reason */
+            reason?: string;
+            /** Requirements */
+            requirements?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Route
+             * @enum {string}
+             */
+            route: "workflow" | "model" | "dedicated" | "proposal" | "container";
+            /** Schema */
+            schema?: {
+                [key: string]: unknown;
+            };
+            /** Summary */
+            summary?: string;
+            /** Title */
+            title: string;
+        };
         /** ResearchCatalog */
         ResearchCatalog: {
             /** Intents */
@@ -10708,6 +10756,18 @@ export interface components {
             };
             /** Title */
             title: string;
+        };
+        /** ResearchInputCheck */
+        ResearchInputCheck: {
+            /** Code */
+            code: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "passed" | "deferred";
+            /** Step Id */
+            step_id: string;
         };
         /** ResearchPreviewRequest */
         ResearchPreviewRequest: {
@@ -10767,6 +10827,8 @@ export interface components {
         ResearchSummary: {
             /** Assumptions */
             assumptions: string[];
+            /** Input Checks */
+            input_checks?: components["schemas"]["ResearchInputCheck"][];
             /** Intent */
             intent: {
                 [key: string]: unknown;
@@ -16436,6 +16498,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DisclosureSettings-Output"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    research_capabilities_research_capabilities_get: {
+        parameters: {
+            query?: {
+                capability?: string | null;
+                offset?: number;
+                query?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CapabilityPage"];
                 };
             };
             /** @description Validation Error */

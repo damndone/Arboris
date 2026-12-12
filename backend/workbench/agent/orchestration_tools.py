@@ -429,7 +429,7 @@ class OrchestrationTools:
                 raise ToolVisibleError("Project permission required before reading " + ", ".join(sorted(missing)) + ".")
             if recall:
                 context.metadata["request_tool_names"] = sorted(references & allowed)
-            if context.metadata.get("discovery"):
+            if context.metadata.get("discovery") or arguments.get("research_capability"):
                 context.metadata["read_policies"] = policies
 
         if self.context_provider is not None:
@@ -499,6 +499,14 @@ class OrchestrationTools:
                 arguments = bound_proposal.to_dict()
             intent = arguments.get("intent")
             if intent is not None:
+                if intent.get("design") == "compose":
+                    from ..research_actions import workflow_allowed
+                    from ..research_orchestration import operation_for
+                    from .permission_config import read_policies
+
+                    operations = [operation_for(goal["capability"]) for goal in intent["goals"]]
+                    if not workflow_allowed(operations, read_policies(self.repository.root.parent, self.permission_rules)):
+                        raise ToolVisibleError("Project permission required to compose the requested operations.")
                 arguments = {"operation_id": "operation.multi_step", "target": arguments["source"], "preconditions": {},
                              "changes": {}, "evidence_refs": [], "expected_effect": [], "risks": []}
             fit_ref = arguments.get("fit_ref")
@@ -657,7 +665,9 @@ class OrchestrationTools:
                         raise ToolVisibleError("The selected contrast source changed.")
                 if source_sha is not None:
                     preconditions["source_artifact_fingerprint"] = source_sha
-                self._preflight_pack_steps(arguments, frame=frame)
+                checked = {check["step_id"] for check in preconditions["research"]["input_checks"]
+                           if check["status"] == "passed"} if intent and intent.get("design") == "compose" else ()
+                self._preflight_pack_steps(arguments, frame=frame, checked=checked)
                 self._preflight_claimed_exclusions(arguments, self._latest_user_text(session_id), frame=frame)
                 del frame
             request = OperationRequest.from_arguments(

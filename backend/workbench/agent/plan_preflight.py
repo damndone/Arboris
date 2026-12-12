@@ -28,6 +28,7 @@ class PlanBindingError(ValueError):
 
 
 _SOURCE_BYTES = 1_000_000
+SOURCE_CHECK_CELLS = 500_000
 _SOURCE_READS = 4
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _CONTEXT_FIELDS = ("context_version", "context_fingerprint", "active_head_run_id", "owner_resolution")
@@ -156,7 +157,7 @@ def _bounded_frame(root, source, cache):
 
         metadata = ParquetFile(source.path).metadata
         uncompressed = sum(metadata.row_group(index).total_byte_size for index in range(metadata.num_row_groups))
-        if uncompressed > 2 * _SOURCE_BYTES or metadata.num_rows * metadata.num_columns > 500_000:
+        if uncompressed > 2 * _SOURCE_BYTES or metadata.num_rows * metadata.num_columns > SOURCE_CHECK_CELLS:
             return None
     elif source.path.suffix.lower() != ".csv":
         return None
@@ -256,41 +257,85 @@ def _workflow_checks(root, proposal, checks, cache, *, completion=None):
     return source, draft
 
 
-def check_workflow_inputs(steps, frame, checks) -> None:
-    """Append data checks for normalized steps using the already resolved source frame."""
-    from ..native_research import NATIVE_RESEARCH_OPERATIONS, validate_native_research_size
+def input_check_kind(op):
+    """Declare the additional check available on a bounded, direct input; only a receipt can say it passed."""
+    from ..native_research import NATIVE_RESEARCH_OPERATIONS
     from ..statistical_tests import TEST_FAMILIES
+    from .p7_pack_registry import P7_REQUEST_SCHEMAS, p7_pack_registry
+    from .workflow_capability_adapters import get_workflow_capability_adapter
+    from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
+
+    if op in P7_REQUEST_SCHEMAS and p7_pack_registry.get(op).has_input_preflight:
+        return "pack_validator"
+    test = TEST_FAMILIES.get(op.removeprefix("test.")) if op.startswith("test.") else None
+    if test is not None and test.preflight is not None:
+        return "test_validator"
+    if op in NATIVE_RESEARCH_OPERATIONS:
+        return "native_size_limit"
+    key = WORKFLOW_STEP_SPEC_CONTRACTS[op].capability_adapter
+    if key and get_workflow_capability_adapter(key).preflight is not None:
+        return "adapter_columns"
+    if op == "model.genesis":
+        return "family_dependent"
+    if op == "statistical.explore":
+        return "group_limit_if_applicable"
+    return "deferred"
+
+
+def check_native_input(operation_id, spec, frame, project_root):
+    from ..native_research import validate_native_research_size
+
+    validate_native_research_size(operation_id, spec, len(frame))
+    if operation_id == "prediction.native_forest_apply" and project_root is not None:
+        from ..services.native_prediction_apply import preview_saved_forest
+
+        preview_saved_forest(project_root, frame, spec["options"])
+
+
+def check_workflow_inputs(steps, frame, checks, *, project_root=None) -> set[str]:
+    """Check normalized steps once, returning only roles bound to the original source."""
+    from importlib.util import find_spec
+
     from .p7_pack_registry import p7_pack_registry
     from .plan_model_inputs import check_model_inputs
     from .postestimation_steps import model_step_reference
-    from .workflow_capability_adapters import preflight_statistical
+    from .workflow_capability_adapters import get_workflow_capability_adapter, preflight_statistical
     from .workflow_contract_parts.graph import _spec_columns
     from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
 
-    pack_ops = set(p7_pack_registry.operation_ids())
+    original_columns = set()
     for item in steps:
         op, spec = item.operation_id, item.spec
         fields = [f"{field}.{name}" if name else field
                   for field, value in spec.items() if field not in {"source", "source_artifact_fingerprint"}
                   for name in (value if isinstance(value, dict) and value else [""])]
-        columns, columns_omitted = head(sorted(_spec_columns(op, spec)), 32)
+        bound = _spec_columns(op, spec)
+        if "source" not in spec:
+            original_columns.update(bound)
+        columns, columns_omitted = head(sorted(bound), 32)
         parameter_fields, fields_omitted = head(sorted(fields), 32)
         details = {"operation_id": op, "workflow_step_id": item.step_id,
                    "columns": [str(column)[:160] for column in columns],
                    **({"columns_omitted": columns_omitted} if columns_omitted else {}),
                    "parameter_fields": [str(field)[:160] for field in parameter_fields],
                    **({"parameter_fields_omitted": fields_omitted} if fields_omitted else {})}
+        declaration = WORKFLOW_STEP_SPEC_CONTRACTS[op]
+        adapter = get_workflow_capability_adapter(declaration.capability_adapter) if declaration.capability_adapter else None
+        if adapter and adapter.required_module and find_spec(adapter.required_module) is None:
+            checks.append(_check("L1", "blocked", "OPTIONAL_DEPENDENCY_MISSING",
+                                 f"{op} needs the {adapter.required_module} module. Use an environment with it available.",
+                                 **details))
+            continue
         if "source" in spec or any(model_step_reference(spec.get(field)) is not None
-                                  for field in WORKFLOW_STEP_SPEC_CONTRACTS[op].model_reference_fields):
+                                  for field in declaration.model_reference_fields):
             checks.append(_check("L1", "deferred", "UPSTREAM_SOURCE_PENDING",
                                  "The declared input will be produced by an earlier workflow step.", **details))
             continue
-        if frame is None:
+        kind = input_check_kind(op)
+        if frame is None or (kind not in {"native_size_limit", "adapter_columns"} and frame.size > SOURCE_CHECK_CELLS):
             checks.append(_check("L1", "deferred", "SOURCE_CHECK_DEFERRED",
                                  "This dataset is outside the bounded source scope of plan preflight.", **details))
             continue
-        pack = p7_pack_registry.get(op) if op in pack_ops else None
-        test = TEST_FAMILIES.get(op.removeprefix("test.")) if op.startswith("test.") else None
         request = {"operation_id": op, "input_mode": spec.get("input_mode"),
                    "column_bindings": spec.get("column_bindings"), "options": spec.get("options")}
         message = None
@@ -299,16 +344,20 @@ def check_workflow_inputs(steps, frame, checks) -> None:
             if column is not None and column in frame:
                 _check_automatic_exploration_groups(frame, column)
                 message = "Automatic grouping is within the registered group limit."
-            elif pack is not None and pack.has_frame_preflight:
-                pack.preflight(frame, request)
-                message = "The operation's input validator accepted the bound parameters."
-            elif test is not None and test.preflight is not None and not spec.get("by_group"):
-                preflight_statistical(frame, request)
-                message = "The test family's data validator accepted the bound parameters and source values."
-            elif op in NATIVE_RESEARCH_OPERATIONS:
-                validate_native_research_size(op, spec, len(frame))
+            elif kind == "pack_validator":
+                p7_pack_registry.get(op).preflight_inputs(frame, request)
+                message = "The pack's declared input checks passed. Additional checks may run during execution."
+            elif (kind in {"test_validator", "adapter_columns"} and not spec.get("by_group")
+                  and all(column in frame for column in bound)):
+                adapter.preflight(frame, adapter.validate_request(op, request))
+                message = "The adapter accepted the input dimensions and column roles. Estimability is checked at execution."
+                if kind == "test_validator":
+                    preflight_statistical(frame, request)
+                    message = "The test family's data validator accepted the bound parameters and source values."
+            elif kind == "native_size_limit":
+                check_native_input(op, spec, frame, project_root)
                 message = "The native operation's size policy accepted the bound parameters and row count."
-            elif op == "model.genesis":
+            elif kind == "family_dependent":
                 message = check_model_inputs(frame, spec)
         except (ValueError, OperationValidationError) as exc:
             checks.append(_check("L1", "blocked", "OWNER_CHECK_FAILED", str(exc)[:600], **details))
@@ -318,6 +367,7 @@ def check_workflow_inputs(steps, frame, checks) -> None:
         else:
             checks.append(_check("L1", "deferred", "OWNER_CHECK_UNAVAILABLE",
                                  "This operation has no supported pre-execution data check here.", **details))
+    return original_columns
 
 
 def _project_deny_checks(registry, rules, step: PlanStep, proposal: ProposalRevision | None = None):
