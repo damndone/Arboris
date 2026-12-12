@@ -109,9 +109,11 @@ def _ols_cluster_help() -> str:
     if any(fields <= set(branch.get("properties", {}))
            and "preconditions.analysis_loop" in branch.get("description", "") for branch in branches):
         return (
-            " If clustered OLS standard errors are required, inspect model.rerun on the fitted OLS model. "
-            "Its covariance/entity_col compatibility patch requires an existing server-bound Analysis Loop "
-            "(preconditions.analysis_loop); do not invent that binding or submit it as an ordinary rerun patch."
+            ' For an eligible unadjusted fit use model.rerun. If hidden, inspect_request_details(tools=["run_operation"]). '
+            "Supply the source run/node, active head, changes.covariance=clustered and changes.entity_col "
+            "set to the cluster column. Preserve target.result_id or select the requested coefficient by exact "
+            "ID if no primary exists. For this server-bound Analysis Loop the server creates "
+            "preconditions.analysis_loop before approval. Do not invent the binding."
         )
     return ""
 
@@ -142,11 +144,14 @@ def help_for(message: str) -> str:
     if not options:
         options = (f" {family} model_options accepts: {', '.join(contract.model_options_fields) or 'no fields'}"
                    + (f" (required: {', '.join(contract.model_options_required_fields)})" if contract.model_options_required_fields else "") + ".")
-    cluster = _ols_cluster_help() if family == "ols" and (
+    cluster = _ols_cluster_help() if contract.allows_covariance and "clustered" not in contract.genesis_covariances and (
         "does not accept panel entity_col or time_col" in first_line
+        or "cannot bind clustered covariance" in first_line
         or ("model_options does not accept" in first_line and "cluster" in first_line)
     ) else ""
-    return (options + " " + " ".join(parts) + cluster
+    if cluster:
+        return options + cluster
+    return (options + " " + " ".join(parts)
             + ' Read inspect_operation_contract with operation_id=operation.multi_step and step_operation_ids=["model.genesis"] for nested spec schemas; retain required source identity.')
 
 

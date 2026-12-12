@@ -230,6 +230,10 @@ def test_ols_cluster_guidance_retains_the_bound_analysis_loop_route():
     assert "Analysis Loop" in message and "server-bound" in message
     assert "preconditions.analysis_loop" in message
     assert "do not invent" in message.lower()
+    assert "changes.covariance" in message and "changes.entity_col" in message
+    assert "target.result_id" in message
+    assert "server creates" in message
+    assert "changes.entity_col" in help_for("model.genesis ols cannot bind clustered covariance in branch main.")
 
 
 def test_long_family_refusal_keeps_usable_help_within_the_existing_bound():

@@ -100,6 +100,51 @@ def test_ols_clustered_covariance_uses_entity_col(tmp_path):
     assert dp["source"] == "user_explicit"
 
 
+def test_clustered_rerun_replaces_verified_parent_options_without_changing_the_fit(tmp_path):
+    from tests.test_rerun_service import _model_node, _wait_terminal, _workbench_context, client
+    from workbench.analysis_loop.preflight import validate_clustered_intent
+    from workbench.analysis_loop.resolver import resolve_analysis_loop_inputs
+    from workbench.services.rerun_service import RerunService, RerunSubmissionRequest
+
+    source, frame = _noisy_csv(tmp_path)
+    root = create_project(tmp_path, "bound_parent").root
+    response = client.post("/runs", data={
+        "project_root": str(root), "mode": "explicit", "model_type": "ols", "y": "y", "x": "x1",
+        "covariance": "unadjusted", "model_options": json.dumps({"covariance": "unadjusted"}),
+    }, files={"file": ("observations.csv", source.read_bytes(), "text/csv")})
+    response.raise_for_status()
+    parent = response.json()["run_id"]
+    assert _wait_terminal(root, parent) == "completed"
+    node = _model_node(root, parent)
+    original = root / "runs" / parent
+    payload = (original / "run_inputs.json").read_bytes()
+    assert json.loads(payload)["form"]["model_options_binding"]
+    parent_term = _primary(original)["coefficients"]["x1"]
+    resolved = resolve_analysis_loop_inputs(root, run_id=parent, cluster_variable="firm")
+    intent = validate_clustered_intent(
+        resolved.source, action_id="ols.use_clustered_covariance_v1",
+        patch={"covariance": "clustered", "cluster_variable": "firm"},
+        requested_result_id=parent_term["result_id"], cluster_values=resolved.cluster_values,
+        model_row_ids=resolved.model_row_ids)
+    assert intent.valid, intent.code
+    rerun = RerunService(root).submit(RerunSubmissionRequest(
+        source_run_id=parent, from_node=node, op_overrides=dict(intent.wire_patch),
+        rerun_reason="agent_confirmed", rerun_from={"owner_run_id": parent, "op_node_id": node},
+        workbench_context=_workbench_context(root, parent, node)))
+    assert _wait_terminal(root, rerun.run_id) == "completed"
+    child = root / "runs" / rerun.run_id
+    inputs = read_json(child / "run_inputs.json")
+    assert inputs["form"]["model_options"]["covariance"] == "clustered"
+    assert inputs["confirmed_payload"] == inputs["executed_payload"]
+    assert (original / "run_inputs.json").read_bytes() == payload
+    result = _primary(child)
+    assert result["covariance"] == "clustered" and result["entity_col"] == "firm"
+    assert result["covariance_evidence"]["cluster_count"] == frame["firm"].nunique()
+    assert result["coefficients"]["x1"]["estimate"] == parent_term["estimate"]
+    oracle = _oracle(frame).get_robustcov_results(cov_type="cluster", groups=frame["firm"])
+    assert abs(result["coefficients"]["x1"]["std_error"] - oracle.bse[1]) < 1e-10
+
+
 def test_ols_clustered_without_entity_field_fails_closed(tmp_path):
     run_root, _ = _run_ols(tmp_path, "noentity", covariance="clustered")
     manifest = read_json(run_root / "run_manifest.json")

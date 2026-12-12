@@ -448,6 +448,15 @@ def merge_form_overrides(
                     source_form.get("model_options", {}), source_binding
                 )
                 assert source_bound.binding is not None
+                if "covariance" in overrides and "covariance" in source_bound.payload:
+                    if "covariance" in patch_options and patch_options["covariance"] != overrides["covariance"]:
+                        raise ModelOptionsError(
+                            "MODEL_OPTIONS_COVARIANCE_CONFLICT",
+                            "Specify the same covariance in the rerun and its model options.",
+                        )
+                    patch_options = {**patch_options, "covariance": overrides["covariance"]}
+                elif "covariance" in patch_options and "covariance" in source_bound.payload:
+                    merged["covariance"] = patch_options["covariance"]
                 next_options = merge_model_options(source_bound.payload, patch_options)
         else:
             source_options_raw = source_form.get("model_options", {})
