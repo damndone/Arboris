@@ -147,16 +147,20 @@ def _positive_variance(value: Any) -> float:
     return variance
 
 
+def validate_study_count(count: int) -> None:
+    if count < 2:
+        _reject("META_TOO_FEW_STUDIES", "at least two stable study IDs are required")
+    if count > MAX_STUDIES:
+        _reject("META_STUDY_COUNT_EXCEEDED", f"study count is bounded at {MAX_STUDIES}")
+
+
 def _rows(value: Any, field_name: str = "studies") -> list[Mapping[str, Any]]:
     if isinstance(value, Mapping) or isinstance(value, (str, bytes)):
         _reject("META_INVALID_STUDIES", f"{field_name} must be an array of study objects")
     if not isinstance(value, Sequence):
         _reject("META_INVALID_STUDIES", f"{field_name} must be an array of study objects")
     rows = list(value)
-    if len(rows) < 2:
-        _reject("META_TOO_FEW_STUDIES", "at least two stable study IDs are required")
-    if len(rows) > MAX_STUDIES:
-        _reject("META_STUDY_COUNT_EXCEEDED", f"study count is bounded at {MAX_STUDIES}")
+    validate_study_count(len(rows))
     if any(not isinstance(row, Mapping) for row in rows):
         _reject("META_INVALID_STUDIES", "every study must be an object")
     return rows

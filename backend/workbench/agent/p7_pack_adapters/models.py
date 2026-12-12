@@ -313,20 +313,26 @@ def validate_meta_request(request: Request) -> Request:
 
 
 def _meta_studies(frame: pd.DataFrame, bindings: Mapping[str, object]) -> list[dict[str, object]]:
+    from workbench.engine.packs.meta_analysis.rows import validate_study_count
+    from workbench.native_io import column_records
+
     _require_columns(frame, bindings)
+    validate_study_count(len(frame))
     study = _binding(bindings, "study_id")
     effect = _binding(bindings, "effect")
     variance = _binding(bindings, "variance")
-    rows: list[dict[str, object]] = []
-    for index, row in frame.iterrows():
-        rows.append(
-            {
-                "study_id": str(row[study]),
-                "yi": float(row[effect]),
-                "vi": float(row[variance]),
-            }
-        )
-    return rows
+
+    def numeric(column):
+        values = frame[column]
+        if values.dtype.kind in "fiu":
+            return values.to_numpy(dtype=float)
+        return np.fromiter(map(float, values), dtype=float, count=len(values))
+
+    return column_records({
+        "study_id": frame[study].map(str, na_action="ignore").to_numpy(dtype=object),
+        "yi": numeric(effect),
+        "vi": numeric(variance),
+    })
 
 
 def execute_meta(frame: pd.DataFrame | None, request: Request) -> Result:

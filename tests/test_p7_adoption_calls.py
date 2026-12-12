@@ -578,6 +578,27 @@ def test_every_registered_p7_operation_completes_through_its_adapter() -> None:
     assert not failures, "P7 adapter calls failed:\n" + "\n".join(failures)
 
 
+def test_bound_studies_keep_integer_identity_across_floating_effects_and_check_size_first():
+    from workbench.agent.p7_pack_registry import p7_pack_registry
+    from workbench.engine.packs.meta_analysis import MAX_STUDIES, MetaAnalysisPackError
+
+    ids = [2**53, 2**53 + 1]
+    frame = pd.DataFrame({"study": ids, "effect": [0.2, 0.8], "variance": [0.04, 0.09]}, index=[4, 4])
+    request = _request("meta.combine", "typed", {"study_id": "study", "effect": "effect", "variance": "variance"},
+                       {"effect_measure": "direct", "method": "fixed_effect", "alpha": 0.05})
+    operation = p7_pack_registry.get("meta.combine")
+    result = operation.execute(frame, request)
+    operation.validate_result(result)
+    assert [row["study_id"] for row in result["result"]["studies"]] == list(map(str, ids))
+    with pytest.raises(MetaAnalysisPackError, match="META_DUPLICATE_STUDY_ID"):
+        operation.execute(frame.assign(study=ids[0]), request)
+    with pytest.raises(MetaAnalysisPackError, match="META_INVALID_STUDY_ID"):
+        operation.execute(frame.assign(study=["id", None]), request)
+    oversized = pd.DataFrame({"study": range(MAX_STUDIES + 1), "effect": "unused", "variance": 1})
+    with pytest.raises(MetaAnalysisPackError, match="META_STUDY_COUNT_EXCEEDED"):
+        operation.execute(oversized, request)
+
+
 def test_vif_completes_from_a_design_frame_without_a_fake_model_payload() -> None:
     """The design-only VIF path must not require a fabricated response model."""
 
