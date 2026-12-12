@@ -102,20 +102,40 @@
  ],
  "progress": {
   "Z1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "af743b77"
+   ]
   },
   "Z2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "2530a244"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_p7_adoption_calls.py",
+     "reason": "Verify exact adjacent integer identifiers, real duplicates, missing IDs and the existing study bound through the registered operation."
+    }
+   ]
   },
   "Z3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "fc3ea59c"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_v192_data_native_column_records.py",
+     "reason": "Check probability column sharing and order, nulls and signed zeros without changing any existing reference check."
+    }
+   ]
   },
   "Z4": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "7c7a852a"
+   ]
   }
  },
  "baseline": "f8ba6b61a0b40856ef40535558ce2a2ec32ee4fa"
