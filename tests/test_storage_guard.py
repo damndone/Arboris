@@ -226,6 +226,27 @@ def test_small_replay_uploads_are_counted_by_allocation_and_verified(tmp_path, c
     assert code == 1 and "FAIL [replay-inputs]" in output
 
 
+def test_compressed_clones_need_full_sharing_and_matching_content(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    left, right = tmp_path / "left.csv", tmp_path / "right.csv"
+    left.write_bytes(b"same")
+    right.write_bytes(b"same")
+    st = SimpleNamespace(st_dev=10, st_size=4, st_blocks=8, st_flags=guard.stat.UF_COMPRESSED, st_nlink=1)
+    monkeypatch.setattr(guard, "first_block", lambda _: None)
+    for info in (None, (0, 0x40), (8, 0x01)):
+        monkeypatch.setattr(guard, "apfs_clone_info", lambda _: info)
+        assert guard.allocation_key(left, st) is None
+    monkeypatch.setattr(guard, "apfs_clone_info", lambda _: (8, 0x41))
+    shared = guard.allocation_key(left, st)
+    assert shared is not None and shared == guard.allocation_key(right, st)
+    right.write_bytes(b"edit")
+    assert shared != guard.allocation_key(right, st)
+    right.write_bytes(b"same")
+    monkeypatch.setattr(guard, "apfs_clone_info", lambda _: (9, 0x41))
+    assert shared != guard.allocation_key(right, st)
+
+
 def test_inventory_counts_shared_blocks_once_and_cannot_launch(tmp_path, monkeypatch, capsys):
     roots = [tmp_path / "first", tmp_path / "second"]
     for root in roots:

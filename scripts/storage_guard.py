@@ -49,6 +49,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from agent_eval.compact_rounds import apfs_clone_info  # noqa: E402
 from perf_host import require_idle  # noqa: E402
 from rules_sync import behind_main  # noqa: E402
 
@@ -69,7 +70,8 @@ def first_block(path: Path) -> int | None:
     try:
         with open(path, "rb") as f:
             out = fcntl.fcntl(f.fileno(), F_LOG2PHYS_EXT, struct.pack("=Iqq", 0, 1, 0))
-        return struct.unpack("=Iqq", out)[2] or None
+        offset = struct.unpack("=Iqq", out)[2]
+        return offset if offset > 0 else None
     except OSError:
         return None
 
@@ -185,11 +187,17 @@ def clone_replace(src: Path, dst: Path, digest: str, journal: Path) -> None:
         os.fsync(out.fileno())
 
 
-def allocation_key(path, st):
+def allocation_key(path, st, *, cache=None):
+    """Compressed clones can have no device offset. Only coalesce verified, fully shared extents."""
     if st.st_size >= 1 << 16 or path.parent.name in {"uploads", "_uploads", "raw_snapshot"} or path.suffix == ".csv":
         block = first_block(path)
         if block is not None:
             return st.st_dev, "block", block
+        if getattr(st, "st_flags", 0) & stat.UF_COMPRESSED:
+            info = apfs_clone_info(path)
+            if info and info[0] and info[1] & 0x40:
+                digest = cache.get(path, st, lambda: sha_file(path)) if cache is not None else sha_file(path)
+                return st.st_dev, "compressed-clone", info[0], st.st_size, st.st_blocks, digest
     if st.st_nlink > 1:
         return st.st_dev, "inode", st.st_ino
     return None
@@ -268,7 +276,7 @@ def run(checkout: Path, estimate_gb: float, fix_clones: bool) -> int:
         compressed = bool(getattr(st, "st_flags", 0) & stat.UF_COMPRESSED)
         if st.st_size >= DUP_MIN and not compressed:  # compressed copies are already small
             by_size[st.st_size].append((p, st))
-        block = allocation_key(p, st)
+        block = allocation_key(p, st, cache=cache)
         if (rel.parts[0] == "agent-eval" and rel.parts[-4:-1] == ("project", "data", "uploads")
                 and re.fullmatch("[0-9a-f]{64}", p.name) and "tasks" in rel.parts):
             folder = local / rel.parts[0] / rel.parts[1]
