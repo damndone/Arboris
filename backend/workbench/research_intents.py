@@ -127,6 +127,70 @@ def _mean_results(root, record, intent):
     return [{"label": label, "value": value, "refs": [ref]} for label, value in values], min(counts), False
 
 
+def _treatment_fields():
+    from .agent.p7_pack_registry import p7_request_schema
+
+    contract = p7_request_schema("treatment_effects.estimate").field_schemas()
+    bindings = contract["column_bindings"]["properties"]
+    options = contract["options"]["properties"]
+    return {**{key: {**bindings[key], "title": title, "x-column": True} for key, title in (
+        ("treatment", "Treatment (0 or 1)"), ("outcome", "Outcome"), ("covariates", "Adjustment variables"))},
+        "estimand": {**options["estimand"], "title": "Target population"},
+        "method": {**options["method"], "title": "Estimator"}}
+
+
+def _treatment_step(intent):
+    return {"step_id": "effect", "operation_id": "treatment_effects.estimate", "spec": {
+        "input_mode": "frame", "column_bindings": {k: intent[k] for k in ("treatment", "outcome", "covariates")},
+        "options": {k: intent[k] for k in ("estimand", "method")}}}
+
+
+def _treatment(intent, target, frame):
+    from .engine.packs.treatment_effects import TreatmentEffectsError, treatment_sample
+
+    try:
+        treatment_sample(frame, treatment_column=intent["treatment"], outcome_column=intent["outcome"],
+                         covariate_columns=intent["covariates"])
+    except TreatmentEffectsError as exc:
+        if exc.reason_code == "TREATMENT_EFFECTS_TREATMENT":
+            raise OperationValidationError("Treatment must contain both 0 and 1 on complete cases.") from exc
+        raise OperationValidationError(str(exc)) from exc
+    return [_treatment_step(intent)], [
+        "One independent unit per complete row. Treatment 1 versus 0. Numeric controls enter linearly.",
+        "Overlap, no unmeasured confounding and no interference require subject-matter justification.",
+        ("Regression adjustment uses bootstrap standard errors with 500 draws requested."
+         if intent["method"] == "ra" else
+         "Propensities are clipped at 0.01 and 0.99. Standard errors use the influence function.")]
+
+
+def _treatment_results(root, record, intent):
+    from .agent.completion_fit_receipt import single_capability_result
+    from .contracts.treatment_effects import inference_label, validate_treatment_effects_result
+
+    packet, ref = single_capability_result(root, record, _treatment_step(intent), pack_family="treatment_effects")
+    validate_treatment_effects_result(packet)
+    row, inference = packet["result"], inference_label(packet)
+    counts = (row["treated_rows"], row["control_rows"])
+    if (not inference or any(row[k] != intent[k] for k in ("method", "estimand"))
+            or any(row[k + "_column"] != intent[k] for k in ("treatment", "outcome"))
+            or row["covariate_columns"] != intent["covariates"]
+            or set(record.preconditions["design_column_types"]) != {
+                intent["treatment"], intent["outcome"], *intent["covariates"]}
+            or any(type(n) is not int or n < 1 for n in counts) or sum(counts) != packet["n_observations"]):
+        raise ValueError("unverified treatment effect")
+    values = [(intent["estimand"], row["estimate"]), ("Standard error", row["std_error"]),
+              ("Interval lower", row["ci_lower"]), ("Interval upper", row["ci_upper"]),
+              ("Observations used", sum(counts)), ("Treated", counts[0]), ("Controls", counts[1])]
+    if row.get("missing_rows"):
+        values.append(("Incomplete rows excluded", row["missing_rows"]["rows_total"] - sum(counts)))
+    if row.get("overlap"):
+        values.append(("At propensity bounds", row["overlap"]["rows_at_trim_bound"]))
+    if not all(type(v) in (int, float) and math.isfinite(v) for _, v in values):
+        raise ValueError("non-finite treatment effect")
+    values.append(("Inference", inference))
+    return [{"label": k, "value": v, "refs": [ref]} for k, v in values], min(counts), True
+
+
 _DESIGNS = {
     "difference_in_differences": Design("Difference in differences", {
         "outcome": _column("Outcome"), "group": _column("Group"), "time": _column("Time"),
@@ -140,6 +204,8 @@ _DESIGNS = {
     "compare_binary_specs": Design("Compare binary response models", {
         "outcome": _column("Outcome"), "predictors": {"type": "array", "items": _column("Predictor"),
         "title": "Predictors", "minItems": 1, "uniqueItems": True, "x-column": True}}, _binary),
+    "treatment_effect": Design("Estimate a treatment effect", _treatment_fields(), _treatment,
+                               results=_treatment_results),
 }
 
 

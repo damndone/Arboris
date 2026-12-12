@@ -311,7 +311,7 @@ def _fit(registry, source, record, states, request, design):
     return evidence
 
 
-def single_capability_result(root, record, step):
+def single_capability_result(root, record, step, *, pack_family=None):
     """Return a registered result only for the specified one-step research workflow."""
     from .completion import _Products
     from .plan_preflight import registered_workflow_source
@@ -327,14 +327,21 @@ def single_capability_result(root, record, step):
         raise ValueError("unverified workflow step")
     artifact_id, = state["artifact_ids"]
     ref = {"run_id": source["run_id"], "artifact_id": artifact_id}
-    artifact = _Registered(_Products(root)).small_json(ref, "workflow_capability_result")
+    kind = "p7_analysis" if pack_family else "workflow_capability_result"
+    artifact = _Registered(_Products(root)).small_json(ref, kind)
     operation = step["operation_id"]
     expected = dict(source, workflow_id=workflow["workflow_id"], workflow_step_id=key,
                     workflow_step_fingerprint=state["fingerprint"], operation_id=operation)
+    if pack_family:
+        expected["pack_family"] = pack_family
     if (not artifact or artifact.payload["source"] != expected
-            or artifact.payload["request"] != dict(step["spec"], operation_id=operation)
             or artifact.payload["result"]["operation_id"] != operation):
         raise ValueError("unverified capability result")
+    if pack_family:
+        if artifact.payload.get("schema_version") != "workbench.workflow.p7-pack/v1":
+            raise ValueError("unverified pack schema")
+    elif artifact.payload["request"] != dict(step["spec"], operation_id=operation):
+        raise ValueError("unverified capability request")
     return artifact.payload["result"], f"{source['run_id']}:{artifact_id}"
 
 

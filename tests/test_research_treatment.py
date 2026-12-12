@@ -1,0 +1,90 @@
+"""One declaration from manual review and stdio to the verified estimator receipt."""
+import json
+
+import pytest
+
+from tests.test_agent_plan_preflight import _execute_tool
+from tests.test_manual_operations import _confirm, client
+from tests.test_research_intents import target
+from tests.test_treatment_effects_pack import _frame
+from tests.test_v192_agent_chain_two_period import confirm, design_fixture
+from workbench.contracts.common.errors import OperationValidationError
+from workbench.research_intents import catalog, compile_intent, summary
+
+
+INTENT = {"design": "treatment_effect", "treatment": "arm", "outcome": "score",
+          "covariates": ["age"], "estimand": "ATT", "method": "aipw"}
+
+
+def sample():
+    frame = _frame(90, 47)[0].rename(columns={"t": "arm", "y": "score", "x": "age"})
+    frame.loc[0, "age"] = None
+    return frame
+
+
+def test_same_intent_via_local_mcp_review_and_agent_execution(tmp_path, monkeypatch, client):
+    from workbench.mcp_client import connect
+
+    case = design_fixture(tmp_path, monkeypatch, sample())
+    root = str(case.project_root)
+    http = client.get("/research/intents").json()["intents"]
+    design = next(item for item in http if item["id"] == INTENT["design"])
+    with connect(root, case.run_id, "stage:source", case.artifact_id) as remote:
+        name = "arboris_preview_treatment_effect"
+        schema = next(t for t in remote.list_tools() if t["name"] == name)["inputSchema"]
+        assert schema == design["schema"]
+        assert remote.call_tool(name, dict(INTENT, method="guess"))["isError"]
+        response = remote.call_tool(name, INTENT)
+        assert not response["isError"], response
+        request = response["structuredContent"]["request_id"]
+        draft = client.get("/research/preview", params={"project_root": root, "request_id": request}).json()
+        assert draft["confirmation_required"] and not draft["operation_record_id"]
+        assert "results" not in draft["research"]
+        done = _confirm(client, root, draft).json()
+        assert done["status"] == "completed", done.get("error")
+        status = remote.call_tool("arboris_status", {"request_id": request})["structuredContent"]
+        assert status["status"] == "completed"
+        assert set(status) == {"request_id", "status", "steps"}
+    args = {"source": {"run_id": case.run_id, "node_ref": "stage:source"}, "intent": INTENT}
+    proposed = _execute_tool(case, "run_operation", args)
+    assert proposed.ok and proposed.output["requires_confirmation"], proposed
+    proposal = proposed.output["proposal"]
+    assert proposal["changes"]["steps"][0]["spec"] == draft["steps"][0]["spec"]
+    record = confirm(case, proposed)
+    assert record.status == "completed", record.error
+    results = case.orchestrator.context_provider.executed_workflow_results(record)
+    receipt = results[0]["research"]
+    assert receipt["includes_model"] and set(receipt["columns"]) == {"score", "arm", "age"}
+    assert receipt["minimum_cell_size"] > 1
+    manual = {r["label"]: r["value"] for r in done["research"]["results"]}
+    actual = {r["label"]: r["value"] for r in receipt["results"] if r["refs"]}
+    assert manual == actual and actual["Observations used"] == 89
+    assert actual["Inference"] == "Influence function (no bootstrap)"
+    assert actual["ATT"] == results[0]["artifacts"][0]["result"]["result"]["estimate"]
+    changed = {"intent": dict(INTENT, method="ipw"), "assumptions": []}
+    assert "results" not in summary(case.project_root, changed, record)
+    assert "bootstrap_replications" not in json.dumps(proposal["changes"])
+
+
+def test_treatment_preflight_uses_bound_complete_cases_and_explicit_estimator():
+    frame = sample()
+    design = next(item for item in catalog() if item["id"] == INTENT["design"])
+    assert set(design["schema"]["required"]) == set(INTENT)
+    for field in ("estimand", "method"):
+        with pytest.raises(OperationValidationError, match=field):
+            compile_intent({k: v for k, v in INTENT.items() if k != field}, {}, frame)
+    for change in ({"outcome": "age"}, {"covariates": ["age", "age"]}, {"seed": 33},
+                   {"method": "auto"}, {"bootstrap_replications": 99}):
+        with pytest.raises(OperationValidationError):
+            compile_intent(dict(INTENT, **change), {}, frame)
+    for method in ("ipw", "aipw", "ra"):
+        steps, research, _ = compile_intent(dict(INTENT, method=method, estimand="ATC"), {}, frame)
+        assert steps[0]["spec"]["options"] == {"method": method, "estimand": "ATC"}
+        assert ("bootstrap" in str(research["assumptions"]).lower()) == (method == "ra")
+    frame.loc[frame.arm == 1, "age"] = None
+    with pytest.raises(OperationValidationError, match="0 and 1"):
+        compile_intent(INTENT, {}, frame)
+    for index in (0, 1):
+        frame.loc[frame.index[frame.arm == 1][index], "age"] = index
+    with pytest.raises(OperationValidationError, match="TREATMENT_EFFECTS_TOO_FEW_ROWS"):
+        compile_intent(INTENT, {}, frame)
