@@ -88,16 +88,22 @@
  ],
  "progress": {
   "V1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "43f354e4"
+   ]
   },
   "V2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "2d66b903"
+   ]
   },
   "V3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "9249f9ce"
+   ]
   }
  },
  "baseline": "2d2f005a49970d67daf5e4ee4eb2bef7af88cb34"
