@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from ..data_v2 import binary_paths, bounded_distinct_count, duplicate_count, group_variation
+from ..data_v2 import all_finite, all_zero_one, binary_paths, bounded_distinct_count, duplicate_count, group_variation
 
 # Sentinel values that mark a never-treated unit in a user-supplied cohort column.
 _NEVER_SENTINELS = {0, "0", "", "never", "Never", "NA", "NaN", "inf"}
@@ -126,6 +126,59 @@ def _validated_panel(frame, mode, entity, time, y, cohort, treat, post, status):
     return cohort_by_entity, t_numeric, dates, never
 
 
+def _indicator(column: pd.Series) -> np.ndarray:
+    numeric = pd.to_numeric(column, errors="coerce")
+    if pd.api.types.is_complex_dtype(numeric):
+        raise DIDSpecError(f"DID_INVALID_INDICATOR: '{column.name}' requires real 0 or 1 values.")
+    values = numeric.to_numpy(dtype=float, na_value=np.nan)
+    if not all_zero_one(values):
+        row = int(np.argmax((values != 0) & (values != 1))) + 1
+        raise DIDSpecError(
+            f"DID_INVALID_INDICATOR: '{column.name}' requires 0 or 1 in every row. Check input row {row}."
+        )
+    return values
+
+
+def _common_adoption(entities: pd.Series, periods: pd.Series, group: pd.Series, post: pd.Series) -> dict:
+    if (entities.hasnans or pd.api.types.is_complex_dtype(periods)
+            or not all_finite(periods.to_numpy(dtype=float, na_value=np.nan))):
+        raise DIDSpecError(
+            f"DID_INVALID_PANEL: check missing '{entities.name}' or non-finite '{periods.name}' before assigning exposure."
+        )
+    after = _indicator(post) == 1
+    if not after.any():
+        raise DIDSpecError(f"DID_NO_POST_PERIOD: '{post.name}' needs at least one post-treatment period.")
+    if after.all():
+        raise DIDSpecError(f"DID_NO_PRE_PERIOD: '{post.name}' needs at least one pre-treatment period.")
+    first_post = float(periods[after].min())
+    conflict = (periods >= first_post).to_numpy() != after
+    if conflict.any():
+        raise DIDSpecError(
+            f"DID_INCONSISTENT_POST: '{post.name}' conflicts at input row {conflict.argmax() + 1}. "
+            "All units must switch from 0 to 1 at the same date. Check the period binding or specify staggered adoption."
+        )
+    treated = pd.Series(_indicator(group), index=entities.index, copy=False)
+    profile = group_variation(entities, treated, sort=True)
+    if profile is None:
+        bounds = treated.groupby(entities, observed=True).agg(["min", "max"])
+        assignment = bounds["min"]
+        changed = (assignment != bounds["max"]).to_numpy()
+    else:
+        levels, positions, _, variation = profile
+        assignment = pd.Series(treated.to_numpy()[positions], index=levels, copy=False)
+        changed = variation[0]
+    if changed.any():
+        unit = assignment.index[changed.argmax()]
+        start = entities.eq(unit).argmax() + 1
+        raise DIDSpecError(
+            f"DID_INCONSISTENT_GROUP: '{group.name}' varies for the unit first seen at input row {start}. "
+            "Bind a fixed group indicator or use status mode for time-varying absorbing treatment."
+        )
+    if assignment.all():
+        raise DIDSpecError(f"DID_NO_COMPARISON_GROUP: '{group.name}' needs a control unit for common adoption.")
+    return pd.Series(np.where(assignment, first_post, np.nan), index=assignment.index).to_dict()
+
+
 def _cohort_series(frame, *, mode, entity, time, cohort, treat, post, status, t_numeric=None) -> dict:
     """Return {entity_value: cohort_period or NaN}. Pure helper shared by
     validate + normalize."""
@@ -152,10 +205,7 @@ def _cohort_series(frame, *, mode, entity, time, cohort, treat, post, status, t_
     if t_numeric is None:
         t_numeric = pd.to_numeric(frame[time], errors="coerce")
     if mode == "two_by_two":
-        treated_periods = t_numeric[frame[post].astype(float) == 1]
-        first_post = treated_periods.min() if treated_periods.notna().any() else np.nan
-        treated = (frame[treat].astype(float) == 1).groupby(entities).any()
-        return {ent: float(first_post) if is_treated else np.nan for ent, is_treated in treated.items()}
+        return _common_adoption(entities, t_numeric, frame[treat], frame[post])
     if mode == "status":
         states = frame[status].astype(float)
         paths = binary_paths(entities, frame[time], states)
