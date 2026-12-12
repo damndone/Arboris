@@ -16,7 +16,8 @@ from collections.abc import Iterable
 from typing import Any, NamedTuple
 
 
-_SCHEMA_FIELDS = ["name", "dtype", "distinct_non_null"]
+_COLUMN_IDENTITY = ["name", "dtype"]
+_SCHEMA_FIELDS = [*_COLUMN_IDENTITY, "distinct_non_null"]
 
 
 def column_table(schema):
@@ -25,7 +26,7 @@ def column_table(schema):
     if (not isinstance(columns, list) or not 4 <= len(columns) <= 128
             or not all(isinstance(column, dict) for column in columns)):
         return schema
-    fields = _SCHEMA_FIELDS if any("distinct_non_null" in c for c in columns) else _SCHEMA_FIELDS[:2]
+    fields = _SCHEMA_FIELDS if any("distinct_non_null" in c for c in columns) else _COLUMN_IDENTITY
     allowed = set(fields)
     if any(not {"name", "dtype"} <= c.keys() <= allowed or not isinstance(c["dtype"], str)
            or not isinstance(c["name"], str) or c["name"].lstrip().startswith(("[", "{")) for c in columns):
@@ -39,7 +40,7 @@ def expand_column_table(schema):
         return schema
     fields = schema["column_fields"]
     rows = schema.get("columns")
-    if fields not in (_SCHEMA_FIELDS, _SCHEMA_FIELDS[:2]) or not isinstance(rows, list) or len(rows) > 128:
+    if fields not in (_SCHEMA_FIELDS, _COLUMN_IDENTITY) or not isinstance(rows, list) or len(rows) > 128:
         return {"available": False, "reason": "Invalid column metadata header"}
     columns = []
     for row in rows:
