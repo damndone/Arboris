@@ -11,6 +11,49 @@ from typing import Any
 DATA_SCHEMA_BUDGET = 8192
 
 
+def _node_reader(tool_id: str, *, max_output_budget: int = 8192, description: str | None = None):
+    schema = {
+        "type": "object",
+        "required": ["run_id", "node_id"],
+        "properties": {key: {"type": "string"} for key in
+                       ("request_id", "run_id", "node_id", "active_head_run_id")},
+        "additionalProperties": False,
+    }
+    spec = dict(tool_id=tool_id, version="v1", input_schema=schema, side_effect="none",
+                scope_requirements=("project", "chain"), max_output_budget=max_output_budget)
+    if description is not None:
+        spec["description"] = description
+    return spec
+
+
+def _names(limit: int, width: int):
+    return {"type": "array", "minItems": 1, "maxItems": limit, "uniqueItems": True,
+            "items": {"type": "string", "minLength": 1, "maxLength": width}}
+
+
+def _coefficient_reader(scope: tuple[str, ...], *, terms_limit: int):
+    return dict(
+        tool_id="inspect_project_model_coefficients",
+        description="Read named terms for one or multiple saved runs together, with source IDs, sample sizes, "
+                    "coefficients, intervals and model-bound IV diagnostics.",
+        version="v1",
+        input_schema={"type": "object", "required": ["run_ids", "terms"],
+                      "properties": {"run_ids": _names(4, 200), "terms": _names(terms_limit, 300)},
+                      "additionalProperties": False},
+        side_effect="none", scope_requirements=scope, max_output_budget=8192,
+    )
+
+
+def _project_runs_reader(tool_id: str, *, description: str | None = None):
+    schema = {"type": "object", "required": ["run_ids"],
+              "properties": {"run_ids": _names(16, 200)}, "additionalProperties": False}
+    spec = dict(tool_id=tool_id, version="v1", input_schema=schema, side_effect="none",
+                scope_requirements=("project",), max_output_budget=8192)
+    if description is not None:
+        spec["description"] = description
+    return spec
+
+
 def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[str, Any]]:
     """Static fields of each chain-scope tool, by tool id, in list order."""
     return {
@@ -102,69 +145,12 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                 "Use detail_for for at most eight datasets when dtype, unique-count, "
                 "and nonzero missing-rate facts are needed.",
         ),
-        "inspect_data_schema": dict(
-            tool_id="inspect_data_schema",
-            version="v1",
-            input_schema={
-                "type": "object",
-                "required": [
-                    "run_id",
-                    "node_id",
-                ],
-                "properties": {
-                    "request_id": {"type": "string"},
-                    "run_id": {"type": "string"},
-                    "node_id": {"type": "string"},
-                    "active_head_run_id": {"type": "string"},
-                },
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            scope_requirements=("project", "chain"),
+        "inspect_data_schema": _node_reader(
+            "inspect_data_schema",
             max_output_budget=DATA_SCHEMA_BUDGET,
         ),
-        "inspect_completed_operations": dict(
-            tool_id="inspect_completed_operations",
-            version="v1",
-                        input_schema={
-                "type": "object",
-                "required": [
-                    "run_id",
-                    "node_id",
-                ],
-                "properties": {
-                    "request_id": {"type": "string"},
-                    "run_id": {"type": "string"},
-                    "node_id": {"type": "string"},
-                    "active_head_run_id": {"type": "string"},
-                },
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            scope_requirements=("project", "chain"),
-            max_output_budget=8192,
-        ),
-        "inspect_notebook_workflow_results": dict(
-            tool_id="inspect_notebook_workflow_results",
-            version="v1",
-            input_schema={
-                "type": "object",
-                "required": [
-                    "run_id",
-                    "node_id",
-                ],
-                "properties": {
-                    "request_id": {"type": "string"},
-                    "run_id": {"type": "string"},
-                    "node_id": {"type": "string"},
-                    "active_head_run_id": {"type": "string"},
-                },
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            scope_requirements=("project", "chain"),
-            max_output_budget=8192,
-        ),
+        "inspect_completed_operations": _node_reader("inspect_completed_operations"),
+        "inspect_notebook_workflow_results": _node_reader("inspect_notebook_workflow_results"),
         "inspect_operation_artifact": dict(
             tool_id="inspect_operation_artifact",
             version="v1",
@@ -243,27 +229,7 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
             scope_requirements=("project", "chain"),
             max_output_budget=8192,
         ),
-        "inspect_node_context": dict(
-            tool_id="inspect_node_context",
-            version="v1",
-            input_schema={
-                "type": "object",
-                "required": [
-                    "run_id",
-                    "node_id",
-                ],
-                "properties": {
-                    "request_id": {"type": "string"},
-                    "run_id": {"type": "string"},
-                    "node_id": {"type": "string"},
-                    "active_head_run_id": {"type": "string"},
-                },
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            scope_requirements=("project", "chain"),
-            max_output_budget=8192,
-        ),
+        "inspect_node_context": _node_reader("inspect_node_context"),
         "inspect_operation_contract": dict(
             tool_id="inspect_operation_contract",
             version="v1",
@@ -321,47 +287,9 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
             # the specifications of the steps asked for (v1.9.1).
             max_output_budget=65536,
         ),
-        "inspect_diagnostics": dict(
-            tool_id="inspect_diagnostics",
-            version="v1",
-            input_schema={
-                "type": "object",
-                "required": [
-                    "run_id",
-                    "node_id",
-                ],
-                "properties": {
-                    "request_id": {"type": "string"},
-                    "run_id": {"type": "string"},
-                    "node_id": {"type": "string"},
-                    "active_head_run_id": {"type": "string"},
-                },
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            scope_requirements=("project", "chain"),
-            max_output_budget=8192,
-        ),
-        "inspect_design_advisories": dict(
-            tool_id="inspect_design_advisories",
-            version="v1",
-            input_schema={
-                "type": "object",
-                "required": [
-                    "run_id",
-                    "node_id",
-                ],
-                "properties": {
-                    "request_id": {"type": "string"},
-                    "run_id": {"type": "string"},
-                    "node_id": {"type": "string"},
-                    "active_head_run_id": {"type": "string"},
-                },
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            scope_requirements=("project", "chain"),
-            max_output_budget=8192,
+        "inspect_diagnostics": _node_reader("inspect_diagnostics"),
+        "inspect_design_advisories": _node_reader(
+            "inspect_design_advisories",
             description="Read what this run assumed and could not verify: measurement "
                 "levels that were never declared (an integer rating analysed as "
                 "a count) -- split into `measurement_advisories`, which the "
@@ -374,26 +302,8 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                 "them as observations and questions, never as a verdict on the "
                 "user's conclusions.",
         ),
-        "inspect_statistical_evidence": dict(
-            tool_id="inspect_statistical_evidence",
-            version="v1",
-            input_schema={
-                "type": "object",
-                "required": [
-                    "run_id",
-                    "node_id",
-                ],
-                "properties": {
-                    "request_id": {"type": "string"},
-                    "run_id": {"type": "string"},
-                    "node_id": {"type": "string"},
-                    "active_head_run_id": {"type": "string"},
-                },
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            scope_requirements=("project", "chain"),
-            max_output_budget=8192,
+        "inspect_statistical_evidence": _node_reader(
+            "inspect_statistical_evidence",
             description="Read the run's statistical evidence packet: ANOVA post-hoc "
                 "comparisons with their correction method (Tukey, Bonferroni), "
                 "Cohen's d, eta squared, omega squared, and the Levene, Bartlett "
@@ -401,26 +311,8 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                 "about statistical tests, effect sizes, post-hoc multiple "
                 "comparisons or assumption checks on a completed run.",
         ),
-        "inspect_result_summary": dict(
-            tool_id="inspect_result_summary",
-            version="v1",
-            input_schema={
-                "type": "object",
-                "required": [
-                    "run_id",
-                    "node_id",
-                ],
-                "properties": {
-                    "request_id": {"type": "string"},
-                    "run_id": {"type": "string"},
-                    "node_id": {"type": "string"},
-                    "active_head_run_id": {"type": "string"},
-                },
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            scope_requirements=("project", "chain"),
-            max_output_budget=8192,
+        "inspect_result_summary": _node_reader(
+            "inspect_result_summary",
             description="Read the persisted result summary for one model node: model "
                 "identity, fit metrics, coefficient rows, the regression table, "
                 "model-family evidence, and the run's statistical evidence packet "
@@ -429,50 +321,9 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                 "Use this whenever the question is about statistical tests, effect "
                 "sizes, post-hoc comparisons or assumption checks for a completed run.",
         ),
-        "inspect_project_model_coefficients": dict(
-            tool_id="inspect_project_model_coefficients",
-            description="Read named terms for one or multiple saved runs together, with source IDs, sample sizes, coefficients, intervals and model-bound IV diagnostics.",
-            version="v1",
-            input_schema={
-                "type": "object",
-                "required": ["run_ids", "terms"],
-                "properties": {
-                    "run_ids": {
-                        "type": "array", "minItems": 1, "maxItems": 4,
-                        "uniqueItems": True,
-                        "items": {"type": "string", "minLength": 1, "maxLength": 200},
-                    },
-                    "terms": {
-                        "type": "array", "minItems": 1, "maxItems": 4,
-                        "uniqueItems": True,
-                        "items": {"type": "string", "minLength": 1, "maxLength": 300},
-                    },
-                },
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            scope_requirements=("project", "chain"),
-            max_output_budget=8192,
-        ),
-        "inspect_time_series_summary": dict(
-            tool_id="inspect_time_series_summary",
-            version="v1",
-            input_schema={
-                "type": "object",
-                "required": [
-                    "run_id",
-                    "node_id",
-                ],
-                "properties": {
-                    "request_id": {"type": "string"},
-                    "run_id": {"type": "string"},
-                    "node_id": {"type": "string"},
-                    "active_head_run_id": {"type": "string"},
-                },
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            scope_requirements=("project", "chain"),
+        "inspect_project_model_coefficients": _coefficient_reader(("project", "chain"), terms_limit=4),
+        "inspect_time_series_summary": _node_reader(
+            "inspect_time_series_summary",
             # Raised with inspect_operation_contract, and for the same
             # reason: what remains after removing the ~25,000 characters of
             # provenance row ids is all conclusions -- candidate tables
@@ -482,83 +333,15 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
             # for, and truncating them made a live turn thrash and die.
             max_output_budget=12288,
         ),
-        "inspect_repeated_measures_recipe": dict(
-            tool_id="inspect_repeated_measures_recipe",
-            version="v1",
-            input_schema={
-                "type": "object",
-                "required": [
-                    "run_id",
-                    "node_id",
-                ],
-                "properties": {
-                    "request_id": {"type": "string"},
-                    "run_id": {"type": "string"},
-                    "node_id": {"type": "string"},
-                    "active_head_run_id": {"type": "string"},
-                },
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            scope_requirements=("project", "chain"),
-            max_output_budget=8192,
-        ),
-        "inspect_artifact_preview": dict(
-            tool_id="inspect_artifact_preview",
-            version="v1",
-            input_schema={
-                "type": "object",
-                "required": [
-                    "run_id",
-                    "node_id",
-                ],
-                "properties": {
-                    "request_id": {"type": "string"},
-                    "run_id": {"type": "string"},
-                    "node_id": {"type": "string"},
-                    "active_head_run_id": {"type": "string"},
-                },
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            scope_requirements=("project", "chain"),
-            max_output_budget=8192,
-        ),
+        "inspect_repeated_measures_recipe": _node_reader("inspect_repeated_measures_recipe"),
+        "inspect_artifact_preview": _node_reader("inspect_artifact_preview"),
     }
 
 
 def global_tool_specs() -> dict[str, dict[str, Any]]:
     """Static fields of each global tool, by tool id, in list order."""
     return {
-        "inspect_project_model_coefficients": dict(
-            tool_id="inspect_project_model_coefficients",
-            description="Read named terms for one or multiple saved runs together, with source IDs, sample sizes, coefficients, intervals and model-bound IV diagnostics.",
-            version="v1",
-            input_schema={
-                "type": "object",
-                "required": ["run_ids", "terms"],
-                "properties": {
-                    "run_ids": {
-                        "type": "array",
-                        "minItems": 1,
-                        "maxItems": 4,
-                        "uniqueItems": True,
-                        "items": {"type": "string", "minLength": 1, "maxLength": 200},
-                    },
-                    "terms": {
-                        "type": "array",
-                        "minItems": 1,
-                        "maxItems": 16,
-                        "uniqueItems": True,
-                        "items": {"type": "string", "minLength": 1, "maxLength": 300},
-                    },
-                },
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            scope_requirements=("project",),
-            max_output_budget=8192,
-        ),
+        "inspect_project_model_coefficients": _coefficient_reader(("project",), terms_limit=16),
         "inspect_project_dataset_schema": dict(
             tool_id="inspect_project_dataset_schema",
             version="v1",
@@ -695,47 +478,9 @@ def global_tool_specs() -> dict[str, dict[str, Any]]:
             scope_requirements=("project",),
             max_output_budget=8192,
         ),
-        "inspect_project_notebook_workflow_results": dict(
-            tool_id="inspect_project_notebook_workflow_results",
-            version="v1",
-            input_schema={
-                "type": "object",
-                "required": ["run_ids"],
-                "properties": {
-                    "run_ids": {
-                        "type": "array",
-                        "minItems": 1,
-                        "maxItems": 16,
-                        "uniqueItems": True,
-                        "items": {"type": "string", "minLength": 1, "maxLength": 200},
-                    },
-                },
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            scope_requirements=("project",),
-            max_output_budget=8192,
-        ),
-        "inspect_project_statistical_evidence": dict(
-            tool_id="inspect_project_statistical_evidence",
-            version="v1",
-            input_schema={
-                "type": "object",
-                "required": ["run_ids"],
-                "properties": {
-                    "run_ids": {
-                        "type": "array",
-                        "minItems": 1,
-                        "maxItems": 16,
-                        "uniqueItems": True,
-                        "items": {"type": "string", "minLength": 1, "maxLength": 200},
-                    },
-                },
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            scope_requirements=("project",),
-            max_output_budget=8192,
+        "inspect_project_notebook_workflow_results": _project_runs_reader("inspect_project_notebook_workflow_results"),
+        "inspect_project_statistical_evidence": _project_runs_reader(
+            "inspect_project_statistical_evidence",
             description="Read the persisted statistical evidence packet for the named runs: "
                 "ANOVA post-hoc multiple comparisons with their correction method "
                 "(Tukey, Bonferroni), Cohen's d, eta squared, omega squared, and the "
