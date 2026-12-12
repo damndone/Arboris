@@ -7,10 +7,12 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from ..artifacts import read_json
 from ..lineage.run_inputs import read_run_inputs
+from ..native_canonical import analysis_row_positions
 from ..services.results_service import read_model_results, validate_result_contract
 from .contracts import SourceRunContract
 from .preflight import validate_source_contract
@@ -336,25 +338,19 @@ def resolve_analysis_loop_source(
             "source run does not satisfy the OLS golden-flow contract",
             code=validation.code,
         )
-    positions: list[int] = []
-    by_id = {str(index): position for position, index in enumerate(frame.index)}
-    for row_id in source.analysis_row_ids:
-        if row_id in by_id:
-            positions.append(by_id[row_id])
-            continue
-        if row_id.startswith("position:"):
-            try:
-                position = int(row_id.removeprefix("position:"))
-            except ValueError:
-                position = -1
-            if 0 <= position < len(frame):
-                positions.append(position)
-                continue
+    positions = analysis_row_positions(
+        frame.index, source.analysis_row_ids, len(source.analysis_row_ids), allow_positional=True,
+    )
+    if positions is None:
         raise AnalysisLoopSourceResolutionError(
             "source analysis row IDs cannot be aligned to the model input artifact",
             code="SOURCE_ANALYSIS_ROWS_UNRESOLVED",
         )
-    values = tuple(frame.iloc[positions][cluster_variable].tolist())
+    clusters = frame[cluster_variable].iloc[positions]
+    if isinstance(clusters.dtype, (np.dtype, pd.StringDtype)):
+        values = tuple(clusters)
+    else:
+        values = tuple(clusters.tolist())
     if len(values) != len(source.analysis_row_ids):
         raise AnalysisLoopSourceResolutionError(
             "cluster vector is not aligned to the source analysis rows",

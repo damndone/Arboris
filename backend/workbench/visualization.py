@@ -15,6 +15,7 @@ import pandas as pd
 from scipy import stats
 
 from .artifacts import register_artifact, write_json
+from .native_canonical import analysis_row_positions
 from .data_v2 import bounded_distinct_count, first_group_positions
 
 # Cap how many panels a grid figure shows, so a wide dataset can't produce a
@@ -552,12 +553,13 @@ def _plot_predictor_diagnostics(
     n = min(len(residuals), len(fitted), len(frame))
     if n == 0:
         return
-    aligned = _align_model_preview_frame(frame, model_result, n)
+    predictors = [key for key in dict.fromkeys(regressors) if key in frame.columns]
+    if not predictors:
+        return
+    aligned = _align_model_preview_frame(frame.loc[:, predictors], model_result, n)
     residual_values = residuals[:n]
     fitted_values = fitted[:n]
-    for predictor in dict.fromkeys(regressors):
-        if predictor not in aligned.columns:
-            continue
+    for predictor in predictors:
         values = pd.to_numeric(aligned[predictor], errors="coerce")
         plot_frame = pd.DataFrame(
             {
@@ -600,22 +602,10 @@ def _align_model_preview_frame(
     sample = model_result.get("analysis_sample")
     row_order = sample.get("row_order") if isinstance(sample, dict) else None
     if isinstance(row_order, list) and len(row_order) >= n:
-        if type(frame.index) is pd.RangeIndex:
-            selected = []
-            for value in row_order[:n]:
-                key = str(value)
-                try:
-                    label = int(key)
-                    # Match the original string keys, including rejection of "01".
-                    position = frame.index.get_loc(label) if str(label) == key else None
-                except (ValueError, KeyError):
-                    position = None
-                selected.append(position)
-        else:
-            positions = {str(value): position for position, value in enumerate(frame.index)}
-            selected = [positions.get(str(value)) for value in row_order[:n]]
-        if all(position is not None for position in selected):
-            return frame.iloc[[int(position) for position in selected]]
+        # Match the original string keys, including rejection of "01".
+        selected = analysis_row_positions(frame.index, row_order, n)
+        if selected is not None:
+            return frame.iloc[selected]
     return frame.iloc[:n]
 
 
@@ -695,15 +685,22 @@ def _plot_pred_prob_by_class(frame, outcome, model_results, figures_dir, run_roo
     fitted = _model_numeric_list(model_result, "fitted_values_preview", "fitted_values")
     if not fitted:
         return
-    actual = pd.to_numeric(frame[outcome], errors="coerce").iloc[:len(fitted)]
-    n = len(actual)
-    if n == 0:
+    n = min(len(frame), len(fitted))
+    if not n:
         return
+    sample = model_result.get("analysis_sample")
+    order = sample.get("row_order") if isinstance(sample, dict) else None
+    rows = slice(n) if order is None else (
+        analysis_row_positions(frame.index, order, n) if isinstance(order, list) else None
+    )
+    if rows is None:
+        import warnings
+        warnings.warn("Cannot align class labels to the fitted sample. Refit before plotting probabilities.",
+                      RuntimeWarning, stacklevel=2)
+        return
+    actual = pd.to_numeric(frame[outcome].iloc[rows], errors="coerce")
     probs = np.asarray(fitted if n == len(fitted) else fitted[:n], dtype=float)
-    if isinstance(actual.dtype, np.dtype) and actual.dtype.kind in "iufb":
-        labels = actual.to_numpy(dtype=float, copy=False)
-    else:
-        labels = np.asarray(actual.to_numpy(dtype=object), dtype=float)
+    labels = actual.to_numpy(dtype=float, copy=False, na_value=np.nan)
     pos = probs[labels == 1.0]
     neg = probs[labels == 0.0]
     if len(pos) == 0 and len(neg) == 0:

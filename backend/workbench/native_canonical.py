@@ -98,3 +98,64 @@ def encode_analysis_sample_v1(row_set, row_order) -> bytes | None:
     if result is not None and type(result) is not bytes:
         raise RuntimeError('native canonical sample returned an invalid byte result')
     return result
+
+
+@lru_cache(maxsize=1)
+def _range_decoder(directory: Path):
+    from .native_build import verify_build
+
+    identity = None
+    if (directory / ("_canonical_numbers" + EXT_SUFFIX)).is_file():
+        identity = verify_build(Path(__file__).resolve().parents[2] / "native/canonical_numbers", directory)
+    module, _, _ = _load()
+    if identity is None and module is None:
+        return None
+    if (identity is None or not callable(getattr(module, "range_positions", None))
+            or getattr(module, "ANALYSIS_SAMPLE_SOURCE_SHA256", None) !=
+            identity["sources"]["native/canonical_numbers/canonical_numbers.cpp"]):
+        raise RuntimeError("Loaded row decoder differs from its verified build. Rebuild and restart the worker.")
+    return module.range_positions
+
+
+def analysis_row_positions(index, row_order, count, *, allow_positional=False):
+    """Align a prefix of persisted row keys, preserving last occurrence on collisions."""
+    import numpy as np
+    import pandas as pd
+
+    if count < 0 or len(row_order) < count:
+        return None
+    by_id = None
+    if type(index) is pd.RangeIndex:
+        if index.start == 0 and index.step == 1:
+            decode = _range_decoder(_extension_directory())
+            if decode is not None:
+                payload = decode(row_order, count, len(index))
+                if payload is not None:
+                    return np.frombuffer(payload, dtype=np.intp)
+    else:
+        keys = {str(value) for value in row_order[:count]} if count < len(index) else None
+        by_id = {}
+        for position, value in enumerate(index):
+            key = str(value)
+            if keys is None or key in keys:
+                by_id[key] = position
+    selected = []
+    for value in row_order[:count]:
+        key = str(value)
+        if by_id is None:
+            try:
+                label = int(key)
+                position = index.get_loc(label) if str(label) == key else None
+            except (ValueError, KeyError):
+                position = None
+        else:
+            position = by_id.get(key)
+        if allow_positional and position is None and key.startswith("position:"):
+            try:
+                offset = int(key.removeprefix("position:"))
+            except ValueError:
+                offset = -1
+            if 0 <= offset < len(index):
+                position = offset
+        selected.append(position)
+    return None if None in selected else selected
