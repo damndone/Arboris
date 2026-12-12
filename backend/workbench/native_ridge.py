@@ -15,6 +15,7 @@ import pandas as pd
 from pandas.api import types as pandas_types
 
 from .checks.ar_cancellation import current_check
+from .data_v2 import gather_numeric_column
 from .native_build import NativeBuildError, artifact_names, default_output, manifest_path, verify_build
 
 ABI_VERSION = 1
@@ -195,20 +196,33 @@ def _split(frame: pd.DataFrame, time_col: str | None, fraction: float, *, time_o
     }
 
 
-def _numeric(series: pd.Series) -> np.ndarray:
+def _numeric(series: pd.Series, *, target=None, positions=None) -> np.ndarray:
     error = f"RIDGE_INVALID_DATA: column {series.name!r} must contain only finite numeric values"
     if not pandas_types.is_numeric_dtype(series.dtype) or pandas_types.is_complex_dtype(series.dtype):
         raise ValueError(error)
+    range_error = f"RIDGE_INVALID_DATA: column {series.name!r} has integers outside the exact binary64 range"
+    if target is not None and isinstance(series.dtype, np.dtype):
+        try:
+            if gather_numeric_column(series.to_numpy(copy=False), target, positions,
+                                     finite=True, integer_limit=_MAX_EXACT_INTEGER):
+                return target
+        except OverflowError as exc:
+            raise ValueError(range_error) from exc
+        except ValueError as exc:
+            raise ValueError(error) from exc
     if pandas_types.is_integer_dtype(series.dtype) \
             and ((series > _MAX_EXACT_INTEGER).any() or (series < -_MAX_EXACT_INTEGER).any()):
-        raise ValueError(f"RIDGE_INVALID_DATA: column {series.name!r} has integers outside the exact binary64 range")
+        raise ValueError(range_error)
     try:
         values = series.to_numpy(dtype=np.float64, na_value=np.nan)
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(error) from exc
     if not np.isfinite(values).all():
         raise ValueError(error)
-    return values
+    if target is None:
+        return values
+    target[:] = values if positions is None else values[positions]
+    return target
 
 
 def _sample_values(frame, names, outcome, positions, checkpoint) -> np.ndarray:
@@ -216,8 +230,7 @@ def _sample_values(frame, names, outcome, positions, checkpoint) -> np.ndarray:
     for i, name in enumerate([*names, outcome]):
         if checkpoint is not None:
             checkpoint()
-        column = _numeric(frame[name])
-        values[:, i] = column if positions is None else column[positions]
+        _numeric(frame[name], target=values[:, i], positions=positions)
     return values
 
 

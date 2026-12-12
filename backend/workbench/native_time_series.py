@@ -16,6 +16,7 @@ import numpy as np
 import pandas as pd
 
 from .checks.ar_cancellation import check_cancellation, current_check
+from .data_v2 import all_finite, gather_numeric_column, regular_grid
 from .engine.packs.time_series.errors import TimeSeriesPackError
 from .native_build import NativeBuildError, artifact_names, default_output, manifest_path, verify_build
 from .native_time_series_abi import CHECKPOINT as _CHECKPOINT, DOUBLE as _DOUBLE, SIZE as _SIZE, bind_time_series_symbols
@@ -132,7 +133,7 @@ def _option_periods(value: int, name: str, minimum: int, maximum: int) -> None:
 
 def _numeric_time_grid(time: pd.Series, horizon: int):
     raw = time.to_numpy(na_value=np.nan)
-    if not np.isfinite(raw).all():
+    if raw.dtype.kind not in "iu" and not all_finite(raw):
         raise TimeSeriesPackError('TIME_SERIES_NON_FINITE_TIME', 'numeric time values must be finite')
     if np.any(raw[1:] <= raw[:-1]):
         raise TimeSeriesPackError('TIME_SERIES_ORDER_INVALID', 'time must already be strictly increasing and unique')
@@ -140,9 +141,8 @@ def _numeric_time_grid(time: pd.Series, horizon: int):
         if int(raw[0]) < -_MAX_SAFE_INTEGER or int(raw[-1]) > _MAX_SAFE_INTEGER:
             raise TimeSeriesPackError('TIME_SERIES_INVALID_TIME', 'integer time is outside the exact JSON integer range')
         values = raw.astype(np.int64, copy=False)
-        differences = np.diff(values)
-        step = int(differences[0])
-        if not np.all(differences == step):
+        step = int(values[1]) - int(values[0])
+        if not regular_grid(values):
             raise TimeSeriesPackError('TIME_SERIES_IRREGULAR_TIME', 'integer time steps must be equal')
         future = [int(values[-1]) + step * index for index in range(1, horizon + 1)]
         if future and future[-1] > _MAX_SAFE_INTEGER:
@@ -151,17 +151,16 @@ def _numeric_time_grid(time: pd.Series, horizon: int):
 
     with np.errstate(over='ignore', invalid='ignore'):
         values = raw.astype(np.float64, copy=False)
-        differences = np.diff(values)
         span = float(values[-1]) - float(values[0])
         step = span / (len(values) - 1)
-    if not math.isfinite(step) or step <= 0 or not np.isfinite(differences).all() or np.any(differences <= 0):
-        raise TimeSeriesPackError('TIME_SERIES_INVALID_TIME', 'numeric time steps must be representable in float64')
     # Roundoff tolerance uses the source precision, capped at 1% of one step.
     magnitude = max(abs(float(values[0])), abs(float(values[-1])))
     roundoff = (4 * float(np.finfo(raw.dtype).eps)) * magnitude
     tolerance = min(step * 0.01, max(step * 1e-10, roundoff))
-    expected = float(values[0]) + step * np.arange(len(values), dtype=np.float64)
-    if not np.all(np.abs(values - expected) <= tolerance):
+    regular = regular_grid(values, step=step, tolerance=tolerance) if math.isfinite(step) and step > 0 else None
+    if regular is None:
+        raise TimeSeriesPackError('TIME_SERIES_INVALID_TIME', 'numeric time steps must be representable in float64')
+    if not regular:
         raise TimeSeriesPackError('TIME_SERIES_IRREGULAR_TIME', 'numeric time steps must be equal within roundoff')
     future = [float(values[-1]) + step * index for index in range(1, horizon + 1)]
     if future and (not all(map(math.isfinite, future)) or any(
@@ -400,14 +399,26 @@ def _native_checkpoint():
     check_cancellation()
 
 
-def _numeric_buffer(observations: pd.Series, *, private: bool = True) -> np.ndarray:
+def _numeric_buffer(observations: pd.Series, *, target=None) -> np.ndarray:
     if pd.api.types.is_integer_dtype(observations.dtype):
+        message = 'integer outcomes must be within the exact binary64 integer range'
+        if isinstance(observations.dtype, np.dtype) and observations.dtype.itemsize == 8:
+            output = np.empty(len(observations)) if target is None else target
+            try:
+                if gather_numeric_column(observations.to_numpy(copy=False), output, integer_limit=_MAX_SAFE_INTEGER):
+                    return output
+            except OverflowError as exc:
+                raise TimeSeriesPackError('TIME_SERIES_OUTCOME_PRECISION', message) from exc
+            del output
         minimum, maximum = observations.min(), observations.max()
         if not pd.isna(minimum) and (int(minimum) < -_MAX_SAFE_INTEGER or int(maximum) > _MAX_SAFE_INTEGER):
-            raise TimeSeriesPackError('TIME_SERIES_OUTCOME_PRECISION', 'integer outcomes must be within the exact binary64 integer range')
+            raise TimeSeriesPackError('TIME_SERIES_OUTCOME_PRECISION', message)
     with np.errstate(over='ignore', invalid='ignore'):
-        values = observations.to_numpy(dtype=np.float64, copy=private, na_value=np.nan)
-    return np.require(values, requirements=['C', 'A']) if private else values
+        values = observations.to_numpy(dtype=np.float64, copy=target is None, na_value=np.nan)
+    if target is None:
+        return np.require(values, requirements=['C', 'A'])
+    target[:] = values
+    return target
 
 
 def _numeric_design(frame: pd.DataFrame, names, *, excluded: tuple[str, ...]) -> np.ndarray:
@@ -420,7 +431,7 @@ def _numeric_design(frame: pd.DataFrame, names, *, excluded: tuple[str, ...]) ->
         column = frame[name]
         if not isinstance(column, pd.Series) or not _real_numeric(column.dtype):
             raise TimeSeriesPackError('TIME_SERIES_NON_NUMERIC_VALUE', f'series column {name!r} must be unique and real numeric')
-        design[:, index] = _numeric_buffer(column, private=False)
+        _numeric_buffer(column, target=design[:, index])
     return design
 
 

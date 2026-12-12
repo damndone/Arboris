@@ -68,6 +68,12 @@ def library():
     lib.arboris_data_complete_count.restype = ctypes.c_int64
     lib.arboris_data_complete_rows.argtypes = [ptr, size, size, ptr]
     lib.arboris_data_complete_rows.restype = ctypes.c_int64
+    lib.arboris_data_regular_grid.argtypes = [ptr, size, ctypes.c_uint8, ctypes.c_double, ctypes.c_double]
+    lib.arboris_data_regular_grid.restype = ctypes.c_int32
+    lib.arboris_data_gather_numeric.argtypes = [
+        ptr, size, ctypes.c_ssize_t, ctypes.c_uint8, ptr, size, ptr, ctypes.c_ssize_t, ctypes.c_uint8, ctypes.c_uint64,
+    ]
+    lib.arboris_data_gather_numeric.restype = ctypes.c_int32
     lib.arboris_data_complete_strided.argtypes = [ptr, ptr, size, size, ptr]
     lib.arboris_data_complete_strided.restype = ctypes.c_int64
     lib.arboris_data_crosstab.argtypes = [ptr, ptr, size, ctypes.c_uint8, ctypes.c_uint8, ptr, size]

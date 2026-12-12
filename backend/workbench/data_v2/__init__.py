@@ -638,6 +638,63 @@ def borrow_design_columns(frame: pd.DataFrame, names: Sequence[str]) -> pd.DataF
     return pd.DataFrame({name: frame[name] for name in names}, index=frame.index, copy=False)
 
 
+def regular_grid(values: np.ndarray, *, step=None, tolerance=0.) -> bool | None:
+    """Check equal integer increments or a floating grid. None means an invalid floating increment."""
+    if values.ndim != 1 or len(values) < 2:
+        raise ValueError("a regular grid requires at least two coordinates")
+    floating = step is not None
+    if (values.dtype == (np.float64 if floating else np.int64)
+            and values.flags.c_contiguous and values.flags.aligned and (lib := bitmaps.library()) is not None):
+        status = lib.arboris_data_regular_grid(
+            values.ctypes.data, len(values), floating, step if floating else 0., tolerance,
+        )
+        if status not in (0, 1, 2):
+            raise RuntimeError("invalid regular grid buffers")
+        return None if status == 2 else bool(status)
+    with np.errstate(over="ignore", invalid="ignore"):
+        differences = np.diff(values)
+    if not floating:
+        delta = int(values[1]) - int(values[0])
+        span = int(values[-1]) - int(values[0])
+        return span == delta * len(differences) and bool(np.all(differences == differences[0]))
+    if not np.isfinite(differences).all() or np.any(differences <= 0):
+        return None
+    expected = float(values[0]) + step * np.arange(len(values), dtype=np.float64)
+    return bool(np.all(np.abs(values - expected) <= tolerance))
+
+
+def gather_numeric_column(source: np.ndarray, target: np.ndarray, positions=None, *,
+                          finite=False, integer_limit=2**64 - 1) -> bool:
+    """Write selected rows to a fresh float64 column subject to the requested range checks."""
+    if not 0 <= integer_limit < 2**64:
+        raise ValueError("invalid integer magnitude limit")
+    if (source.ndim != 1 or not source.dtype.isnative or source.dtype.itemsize != 8
+            or source.dtype.kind not in "iuf" or not source.flags.aligned
+            or target.ndim != 1 or target.dtype != np.float64 or not target.flags.aligned
+            or not target.flags.writeable or (len(target) > 1 and not target.strides[0])
+            or np.may_share_memory(source, target)):
+        return False
+    if positions is not None and (
+        positions.dtype != np.intp or positions.shape != target.shape or not positions.flags.c_contiguous
+        or not positions.flags.aligned or np.may_share_memory(positions, target)
+    ):
+        return False
+    if (lib := bitmaps.library()) is None:
+        return False
+    status = lib.arboris_data_gather_numeric(
+        source.ctypes.data, len(source), source.strides[0], ord(source.dtype.kind),
+        None if positions is None else positions.ctypes.data, len(target),
+        target.ctypes.data, target.strides[0], finite, integer_limit,
+    )
+    if status == 1:
+        raise ValueError("nonfinite numeric value")
+    if status == 2:
+        raise OverflowError("integer outside the requested range")
+    if status:
+        raise RuntimeError("invalid numeric gather buffers")
+    return True
+
+
 def complete_numeric_design(frame: pd.DataFrame, *, weighted=False):
     """Pack [outcome, intercept, terms, optional final weight] in native row-major buffers."""
     columns = [column for _, column in frame.items()]
@@ -660,11 +717,13 @@ def complete_numeric_design(frame: pd.DataFrame, *, weighted=False):
             valid &= weights > 0
     positions = np.arange(len(frame), dtype=np.intp) if valid is None else np.flatnonzero(valid)
     result = np.empty((len(columns) + 1, len(positions)), dtype=np.float64)
-    take = slice(None) if len(positions) == len(frame) else positions
-    result[0] = arrays[0][take]
     result[1] = 1.
-    for target, column in zip(result[2:], arrays[1:], strict=True):
-        target[:] = column[take]
+    for i, column in enumerate(arrays):
+        target = result[i + 1 if i else 0]
+        if len(positions) == len(frame):
+            target[:] = column
+        elif not gather_numeric_column(column, target, positions):
+            target[:] = column[positions]
     return positions, result
 
 

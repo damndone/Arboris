@@ -967,6 +967,12 @@ pub unsafe extern "C" fn arboris_data_complete_rows(
     })
 }
 
+fn valid_numeric_stride(len: usize, stride: isize) -> bool {
+    len <= isize::MAX as usize / 8
+        && stride % 8 == 0
+        && stride.unsigned_abs() <= isize::MAX as usize / len.saturating_sub(1).max(1)
+}
+
 /// # Safety
 /// Columns and byte strides each address width entries. Every indexed element
 /// must refer to a live aligned f64 in the allocation holding its column.
@@ -992,10 +998,7 @@ pub unsafe extern "C" fn arboris_data_complete_strided(
     let strides = slice::from_raw_parts(strides, width);
     let inputs = columns.iter().zip(strides);
     if inputs.clone().any(|(&column, &stride)| {
-        column.is_null()
-            || !column.is_aligned()
-            || stride % 8 != 0
-            || stride.unsigned_abs() > isize::MAX as usize / rows.saturating_sub(1).max(1)
+        column.is_null() || !column.is_aligned() || !valid_numeric_stride(rows, stride)
     }) {
         return -1;
     }
@@ -1019,4 +1022,101 @@ unsafe fn observation_mask(rows: usize, output: *mut u8, observed: impl Fn(usize
         count += i64::from(*slot);
     }
     count
+}
+
+/// # Safety
+/// The strided source and destination address rows and count live elements.
+/// A non-null selection addresses count indices. Output is disjoint from both.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_gather_numeric(
+    source: *const u64,
+    rows: usize,
+    stride: isize,
+    kind: u8,
+    positions: *const usize,
+    count: usize,
+    target: *mut f64,
+    step: isize,
+    finite: u8,
+    integer_limit: u64,
+) -> i32 {
+    if source.is_null()
+        || !source.is_aligned()
+        || !valid_numeric_stride(rows, stride)
+        || target.is_null()
+        || !target.is_aligned()
+        || !valid_numeric_stride(count, step)
+        || !positions.is_aligned()
+        || (positions.is_null() && count != rows)
+        || !matches!(kind, b'i' | b'u' | b'f')
+    {
+        return -1;
+    }
+    for i in 0..count {
+        let row = if positions.is_null() {
+            i
+        } else {
+            *positions.add(i)
+        };
+        if row >= rows {
+            return -1;
+        }
+        let bits = *source.byte_offset(row as isize * stride);
+        let value = match kind {
+            b'f' => {
+                let value = f64::from_bits(bits);
+                if finite != 0 && !value.is_finite() {
+                    return 1;
+                }
+                value
+            }
+            b'i' => {
+                let value = bits as i64;
+                if value.unsigned_abs() > integer_limit {
+                    return 2;
+                }
+                value as f64
+            }
+            _ => {
+                if bits > integer_limit {
+                    return 2;
+                }
+                bits as f64
+            }
+        };
+        *target.byte_offset(i as isize * step) = value;
+    }
+    0
+}
+
+/// # Safety
+/// Values address rows aligned int64 or float64 coordinates.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_regular_grid(
+    values: *const u64,
+    rows: usize,
+    floating: u8,
+    step: f64,
+    tolerance: f64,
+) -> i32 {
+    if values.is_null() || !values.is_aligned() || rows < 2 || rows > isize::MAX as usize / 8 {
+        return -1;
+    }
+    if floating == 0 {
+        let values = slice::from_raw_parts(values.cast::<i64>(), rows);
+        let delta = |pair: &[i64]| i128::from(pair[1]) - i128::from(pair[0]);
+        let first = delta(values);
+        return i32::from(values.windows(2).all(|pair| delta(pair) == first));
+    }
+    let values = slice::from_raw_parts(values.cast::<f64>(), rows);
+    let mut regular = true;
+    for (index, pair) in values.windows(2).enumerate() {
+        let delta = pair[1] - pair[0];
+        if delta <= 0.0 || !delta.is_finite() {
+            return 2;
+        }
+        let expected = values[0] + step * (index + 1) as f64;
+        regular &= (pair[1] - expected).abs() <= tolerance;
+    }
+    i32::from(regular)
 }
