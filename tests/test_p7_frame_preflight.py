@@ -57,3 +57,71 @@ def test_typed_pack_checks_the_resolved_frame_when_available(rows, status, code)
         assert check["columns"] == sorted(frame)
         assert "options.periods" in check["parameter_fields"]
     assert p7_pack_registry.get(operation_id).has_frame_preflight is True
+
+
+@pytest.fixture
+def long_panel():
+    frame, options = _synthetic_control_case()
+    panel = frame.assign(period=options.pop("periods")).melt(
+        id_vars="period", var_name="unit", value_name="value"
+    )
+    return panel, {**options, "unit_column": "unit", "time_column": "period"}
+
+
+@pytest.mark.parametrize("available", [False, True])
+def test_long_panel_pins_all_three_columns_without_pivoting(long_panel, available, monkeypatch):
+    frame, options = long_panel
+    monkeypatch.setattr(type(frame), "pivot", lambda *args, **kwargs: pytest.fail(
+        "Preflight must inspect the panel keys without materializing a second wide table."
+    ))
+    check = _preflight(frame if available else None, "synthetic_control.fit", {"outcomes": ["value"]}, options)
+    assert check["columns"] == ["period", "unit", "value"], "Include column-valued options in source bindings."
+    assert check["status"] == ("passed" if available else "deferred")
+
+
+@pytest.mark.parametrize("key", ["unit_column", "time_column"])
+def test_long_panel_requires_both_declared_source_keys(long_panel, key):
+    from workbench.contracts.common.errors import OperationValidationError
+
+    frame, options = long_panel
+    del options[key]
+    with pytest.raises(OperationValidationError, match="SYNTHETIC_CONTROL_LONG_SHAPE"):
+        _preflight(frame, "synthetic_control.fit", {"outcomes": ["value"]}, options)
+    options[key] = "missing_key"
+    with pytest.raises(OperationValidationError, match="missing column.*missing_key"):
+        _preflight(frame, "synthetic_control.fit", {"outcomes": ["value"]}, options)
+
+
+def test_long_panel_validator_refuses_unusable_key_pairs_and_period_labels(long_panel):
+    frame, options = long_panel
+    duplicate = frame.copy()
+    duplicate.loc[1, "period"] = duplicate.loc[0, "period"]
+    for bad_frame, changes, reason in (
+        (duplicate, {}, "do not identify one row each"),
+        (frame.iloc[1:], {}, "not balanced"),
+        (frame, {"post_periods": [30]}, "SYNTHETIC_CONTROL_INVALID_PERIODS"),
+        (frame, {"treated_unit": "absent"}, "treated_unit absent"),
+    ):
+        check = _preflight(bad_frame, "synthetic_control.fit", {"outcomes": ["value"]}, {**options, **changes})
+        assert check["status"] == "blocked" and reason in check["message"], (
+            "Check the resolved long-panel keys and periods before reporting a data check as passed.", check
+        )
+
+
+def test_long_panel_preserves_gap_checks_for_categorical_time(long_panel):
+    frame, options = long_panel
+    frame["period"] = frame["period"].astype("category")
+    check = _preflight(frame, "synthetic_control.fit", {"outcomes": ["value"]},
+                       {**options, "pre_periods": [0, 2], "post_periods": [3, 5]})
+    assert check["status"] == "blocked" and "SYNTHETIC_CONTROL_PERIOD_GAPS" in check["message"], (
+        "Check observed period labels even when their categorical codes are unordered."
+    )
+
+
+def test_long_panel_names_the_unit_with_an_incomplete_outcome(long_panel):
+    frame, options = long_panel
+    frame.loc[0, "value"] = None
+    check = _preflight(frame, "synthetic_control.fit", {"outcomes": ["value"]}, options)
+    assert check["status"] == "blocked" and "treated" in check["message"], (
+        "Keep affected unit labels in the long-panel refusal without building the full matrix."
+    )

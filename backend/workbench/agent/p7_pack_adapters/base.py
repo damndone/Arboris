@@ -253,14 +253,18 @@ def _bool_option(options: Mapping[str, object], name: str, default: bool = False
     return value
 
 
-def _columns_for_request(request: Request) -> tuple[str, ...]:
-    _operation_id, bindings, _options = _request_parts(request)
+def _columns_for_request(request: Request, *, option_column_fields: tuple[str, ...] = ()) -> tuple[str, ...]:
+    _operation_id, bindings, options = _request_parts(request)
     columns: list[str] = []
     for value in bindings.values():
         if isinstance(value, str):
             columns.append(value)
         elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
             columns.extend(str(item) for item in value)
+    for key in option_column_fields:
+        column = options.get(key)
+        if isinstance(column, str) and column:
+            columns.append(column)
     return tuple(dict.fromkeys(columns))
 
 
@@ -336,5 +340,4 @@ def _no_columns(_request: Request) -> tuple[str, ...]:
     return ()
 
 
-def _generic_columns(request: Request) -> tuple[str, ...]:
-    return _columns_for_request(request)
+_generic_columns = _columns_for_request
