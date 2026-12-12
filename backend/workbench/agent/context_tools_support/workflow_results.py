@@ -518,8 +518,10 @@ class WorkflowResultsMixin:
             from ...research_actions import next_actions
             from ...research_intents import summary
 
-            results[-1]["research"] = summary(self.project_root, research, record, for_agent=True)
-            results[-1]["next_actions"] = next_actions(record.status)
+            receipt = summary(self.project_root, research, record, for_agent=True)
+            results[-1]["research"] = receipt
+            visible = receipt if receipt.get("results") else results[-1]
+            visible["next_actions"] = next_actions(record.status)
         return results
 
     def produced_model_estimates(self, run_id: str) -> dict[str, Any]:
