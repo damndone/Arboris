@@ -240,6 +240,10 @@ not copy these rules into user-level or system-level instruction files.
 - Do not serialize observation rows to JSON, convert large arrays to Python
   lists, or re-read or copy a whole source for validation. Use registered import
   digests, versioned array-byte fingerprints and compact summaries.
+- Reuse validated frames and diagnostics within a check. Compare complete
+  samples with native buffers or bounded batches, without per-row Python
+  containers [lint `sample-buffer-retention`]. Report process peak RSS
+  separately from host compression, swap and disk allocation.
 
 ## 10. Storage and evidence
 
@@ -272,6 +276,12 @@ failure blocks the gate and any run until it is fixed.
   Copying a compressed file without `cp -c` stores it uncompressed again. Keep
   one root per round; stop finished previews, viewers and observers and keep
   their logs inside the round root.
+- After a replay worker exits, share verified inputs across closed projects,
+  including small digest-named uploads, before compacting the task. Keep
+  independent writes, identity checks, failure evidence and a recovery index
+  [lint `replay-input-retention`, storage guard `replay-inputs`]. Audit
+  aggregate physical allocation with `scripts/storage_guard.py --inventory`.
+  Retiring expanded outputs requires approval and verified restoration.
 - Measure physical bytes (each APFS clone counted once), not `du`, and report a
   round's growth with its results. When disk drops suddenly, check
   `sysctl vm.swapusage` and the VM volume before blaming files.

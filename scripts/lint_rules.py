@@ -361,6 +361,47 @@ def performance_projects_use_retention_owner(root: Path) -> Iterator[Violation]:
             )
 
 
+def replay_input_retention(root: Path) -> Iterator[Violation]:
+    path = root / "scripts/agent_eval/replay_round.py"
+    if not path.exists():
+        return
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    worker = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_replay_one"), None)
+    calls = []
+    for statement in worker.body if worker else ():
+        if isinstance(statement, (ast.Return, ast.Raise)):
+            break
+        statements = statement.body if isinstance(statement, ast.With) else [statement]
+        for line in statements:
+            value = getattr(line, "value", None)
+            if isinstance(value, ast.Attribute) and value.attr == "returncode":
+                value = value.value
+            if isinstance(value, ast.Call):
+                name = _dotted_name(value.func)
+                if name == "subprocess.run" or (value.args and _dotted_name(value.args[0]) == "folder"):
+                    calls.append(name)
+    for expected in ("subprocess.run", "replay_retention.share_closed_inputs", "compact_rounds.compact"):
+        if expected not in calls:
+            yield Violation("replay-input-retention", _relative(path, root), worker.lineno if worker else 1,
+                            "After subprocess.run call replay_retention.share_closed_inputs(folder, inputs) "
+                            "before compact_rounds.compact(folder, ...). Keep both outside success-only branches.")
+            return
+        calls = calls[calls.index(expected) + 1:]
+
+
+def sample_buffer_retention(root: Path) -> Iterator[Violation]:
+    for path in (root / "backend/workbench/agent").glob("completion*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            if node.func.attr == "tolist" and any(isinstance(part, ast.Attribute) and part.attr == "to_numpy"
+                                                  for part in ast.walk(node.func.value)):
+                yield Violation("sample-buffer-retention", _relative(path, root), node.lineno,
+                                "Pass the numeric sample buffer to a native comparison instead of materializing "
+                                "Python row lists during completion checks.")
+
+
 def _monkeypatch_stubs(scope, inherited_imports, inherited_stubs):
     nodes = list(_scope_nodes(scope))
     imports = inherited_imports | _absolute_imports(nodes)
@@ -712,7 +753,7 @@ def product_code_names_no_evaluation_task(root: Path) -> Iterator[Violation]:
                 yield Violation("no-evaluation-task-literals", _relative(path, root), number, message)
 
 
-_AGENTS_MD_SHA256 = "1bfe6702463be6caa57a50b27eb0571888ddcfb4a2b11ccf3f141b7d3b7564a7"
+_AGENTS_MD_SHA256 = "d6a30c6df35bed63e859f6ab821f65a9df1c7524cb83a88d225b1ccf00cbbe53"
 
 
 def agents_md_is_pinned(root: Path) -> Iterator[Violation]:
@@ -947,6 +988,10 @@ RULES: tuple[Rule, ...] = (
     Rule("private-cross-package-imports",
          "2026-11-17 structure audit: http imported repository.run_repository._read_manifest across packages",
          private_cross_package_imports_stay_in_baseline),
+    Rule("replay-input-retention", "2026-12-11: closed replay tasks retained duplicate uploads below 5 MiB",
+         replay_input_retention),
+    Rule("sample-buffer-retention", "2026-12-11: influence checks made Python objects for every sample cell",
+         sample_buffer_retention),
     Rule("perf-project-retention-owner",
          "v1.9.1 storage review: interactive million-row budgets kept a full timestamped project per invocation, "
          "and offline Agent A/B replay retained a separate full project per observation",

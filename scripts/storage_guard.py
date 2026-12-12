@@ -22,6 +22,8 @@ Checks, on `<checkout>/local`:
                bytes equal a registered input (local/perf-inputs)
   dup          no two files >= 5 MiB with equal bytes that do not share blocks
                (`--fix-clones` replaces them with verified APFS clones)
+  replay-inputs verify small digest-named uploads in completed replays, report independent copies
+  --inventory  read-only totals across registered worktrees, independent of run admission
   compact      (warning) finished-round tapes or JSON >= 1 MiB left uncompressed
 """
 from __future__ import annotations
@@ -34,6 +36,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import stat
 import struct
@@ -81,7 +84,7 @@ class Cache:
             self.data = {}
 
     def key(self, p: Path, st: os.stat_result) -> str:
-        return f"{p}|{st.st_size}|{st.st_mtime_ns}"
+        return f"{p}|{st.st_ino}|{st.st_size}|{st.st_mtime_ns}|{st.st_ctime_ns}"
 
     def get(self, p: Path, st: os.stat_result, compute):
         k = self.key(p, st)
@@ -174,6 +177,48 @@ def clone_replace(src: Path, dst: Path, digest: str, journal: Path) -> None:
         os.fsync(out.fileno())
 
 
+def allocation_key(path, st):
+    if st.st_size >= 1 << 16 or path.parent.name in {"uploads", "_uploads", "raw_snapshot"} or path.suffix == ".csv":
+        block = first_block(path)
+        if block is not None:
+            return st.st_dev, "block", block
+    if st.st_nlink > 1:
+        return st.st_dev, "inode", st.st_ino
+    return None
+
+
+def inventory(checkout):
+    """Inventory regular files once, even when a linked checkout lives inside another local tree."""
+    listing = subprocess.check_output(["git", "-C", str(checkout), "worktree", "list", "--porcelain", "-z"])
+    roots = {Path(os.fsdecode(field[9:])) for field in listing.split(b"\0") if field.startswith(b"worktree ")}
+    shared = set()
+    total = 0
+    for root in sorted(roots):
+        local = root / "local"
+        if local.is_symlink() or not local.is_dir():
+            continue
+        nested = tuple(other for other in roots if local in other.parents)
+        size = unique = 0
+        seen = set()
+        for path, st in walk_files(local):
+            if any(path.is_relative_to(child) for child in nested):
+                continue
+            key = allocation_key(path, st)
+            if key is not None and key in seen:
+                continue
+            amount = st.st_blocks * 512
+            size += amount
+            if key is None or key not in shared:
+                unique += amount
+            if key is not None:
+                seen.add(key)
+                shared.add(key)
+        total += unique
+        print(f"{root} local={size} first_owner={unique}")
+    print(f"INVENTORY worktrees={len(roots)} physical_estimate={total} bytes")
+    return 0
+
+
 def run(checkout: Path, estimate_gb: float, fix_clones: bool) -> int:
     local = checkout / "local"
     failures: list[str] = []
@@ -200,7 +245,10 @@ def run(checkout: Path, estimate_gb: float, fix_clones: bool) -> int:
             print(f"FAIL [budget-file] Invalid {budget_file}. Ask the user to correct the approved budget.")
             return 1
     cache = Cache(local / ".storage-guard-cache.json")
-    seen_blocks: set[int] = set()
+    seen_blocks = set()
+    uploads = {}
+    repeated_inputs = bad_inputs = 0
+    reports = {}
     physical = 0
     archives: dict[str, list[Path]] = collections.defaultdict(list)
     by_size: dict[int, list[tuple[Path, os.stat_result]]] = collections.defaultdict(list)
@@ -212,7 +260,21 @@ def run(checkout: Path, estimate_gb: float, fix_clones: bool) -> int:
         compressed = bool(getattr(st, "st_flags", 0) & stat.UF_COMPRESSED)
         if st.st_size >= DUP_MIN and not compressed:  # compressed copies are already small
             by_size[st.st_size].append((p, st))
-        block = first_block(p) if st.st_size >= 1 << 16 else None
+        block = allocation_key(p, st)
+        if (rel.parts[0] == "agent-eval" and rel.parts[-4:-1] == ("project", "data", "uploads")
+                and re.fullmatch("[0-9a-f]{64}", p.name) and "tasks" in rel.parts):
+            folder = local / rel.parts[0] / rel.parts[1]
+            if folder not in reports:
+                reports[folder] = (folder / "replay_report.json").is_file()
+            if reports[folder]:
+                if cache.get(p, st, lambda: sha_file(p)) != p.name:
+                    bad_inputs += 1
+                else:
+                    identity = block or (st.st_dev, "inode", st.st_ino)
+                    copies = uploads.setdefault(p.name, set())
+                    if copies and identity not in copies:
+                        repeated_inputs += st.st_blocks * 512
+                    copies.add(identity)
         counted = block is None or block not in seen_blocks
         if counted:
             physical += st.st_blocks * 512
@@ -223,6 +285,12 @@ def run(checkout: Path, estimate_gb: float, fix_clones: bool) -> int:
         if counted and not compressed and ((p.name == "provider_tape.jsonl" and st.st_size >= 1 << 16) or (
                 p.suffix in (".json", ".jsonl") and st.st_size >= 1 << 20)):
             uncompressed += st.st_size
+    if bad_inputs:
+        failures.append(f"[replay-inputs] {bad_inputs} replay uploads differ from their registered digest. "
+                        "Keep the evidence and recover from the registered input before replaying.")
+    if repeated_inputs:
+        warnings.append(f"[replay-inputs] {repeated_inputs} extra allocated bytes across closed replay uploads. "
+                        "Use replay_retention.share_closed_inputs on closed tasks. Preserve unshareable originals.")
     if physical + estimate > budget_gb * GB:
         failures.append(f"[budget] local/ is {physical / GB:.1f} GB physical (+{estimate_gb:.1f} GB estimate), over "
                         f"the {budget_gb:.0f} GB budget. Fix: compact finished rounds "
@@ -329,12 +397,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--estimate-gb", type=estimate_value, default=0.0,
                         help="estimated size of the round or measurement about to start")
     parser.add_argument("--fix-clones", action="store_true")
+    parser.add_argument("--inventory", action="store_true", help="read-only aggregate local storage report")
     parser.add_argument("--run", nargs=argparse.REMAINDER,
                         help="run a command in the checkout only if storage passes (requires a positive estimate)")
     args = parser.parse_args(argv)
     checkout = args.checkout.resolve()
     if not checkout.is_dir():
         parser.error("--checkout must point to an existing directory")
+    if args.inventory:
+        if args.run is not None or args.fix_clones:
+            parser.error("--inventory is read-only and cannot launch a run or replace files")
+        return inventory(checkout)
     if args.run is not None:
         if not args.run or args.estimate_gb <= 0 or args.fix_clones:
             parser.error("--run needs a command and a positive --estimate-gb, without --fix-clones")

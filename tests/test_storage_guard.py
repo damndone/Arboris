@@ -202,3 +202,39 @@ def test_concurrent_guards_save_the_cache_without_colliding(tmp_path):
         list(pool.map(lambda cache: [cache.save() for _ in range(50)], caches))
     assert json.loads(path.read_text())["lane"] in range(8)
     assert sorted(p.name for p in tmp_path.iterdir()) == [path.name]
+
+
+def test_small_replay_uploads_are_counted_by_allocation_and_verified(tmp_path, capsys, monkeypatch):
+    data = b"same small registered input"
+    name = hashlib.sha256(data).hexdigest()
+    paths = []
+    for task in ("first", "second"):
+        root = tmp_path / "local/agent-eval" / task
+        path = root / "tasks/item/project/data/uploads" / name
+        path.parent.mkdir(parents=True)
+        path.write_bytes(data)
+        (root / "replay_report.json").write_text("{}")
+        paths.append(path)
+    monkeypatch.setattr(guard, "first_block", lambda p: paths.index(p) + 1)
+    code, output = run(tmp_path, capsys)
+    assert code == 0 and "WARNING [replay-inputs]" in output
+    monkeypatch.setattr(guard, "first_block", lambda p: 42)
+    assert "[replay-inputs]" not in run(tmp_path, capsys)[1]
+    paths[0].write_bytes(b"corrupt")
+    code, output = run(tmp_path, capsys)
+    assert code == 1 and "FAIL [replay-inputs]" in output
+
+
+def test_inventory_counts_shared_blocks_once_and_cannot_launch(tmp_path, monkeypatch, capsys):
+    roots = [tmp_path / "first", tmp_path / "second"]
+    for root in roots:
+        (root / "local").mkdir(parents=True)
+        (root / "local/sample.csv").write_bytes(b"sample")
+    listing = b"".join(b"worktree " + os.fsencode(root) + b"\0\0" for root in roots)
+    monkeypatch.setattr(guard.subprocess, "check_output", lambda cmd: listing)
+    monkeypatch.setattr(guard, "first_block", lambda path: 123)
+    assert guard.inventory(tmp_path) == 0
+    size = (roots[0] / "local/sample.csv").stat().st_blocks * 512
+    assert f"physical_estimate={size} bytes" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        guard.main(["--inventory", "--run", "false"])

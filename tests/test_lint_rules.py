@@ -478,3 +478,27 @@ def test_a_call_of_an_import_the_function_rebinds_is_found():
     assert list(_calls_of_rebound_imports(rebound)) == [(4, "head")]
     assert list(_calls_of_rebound_imports(renamed)) == []
     assert list(_calls_of_rebound_imports(argument)) == [(3, "inspect")]
+
+
+def test_replay_retention_runs_after_exit_even_if_the_worker_failed(tmp_path):
+    path = tmp_path / "scripts/agent_eval/replay_round.py"
+    path.parent.mkdir(parents=True)
+    worker = "def _replay_one(folder):\n    with log():\n        exit_code = subprocess.run(cmd).returncode\n"
+    share = "replay_retention.share_closed_inputs(folder, inputs)"
+    compact = "    compact_rounds.compact(folder, set())\n"
+    for body in (compact, compact + "    " + share, f"    if not exit_code: {share}\n" + compact):
+        path.write_text(worker + body)
+        [error] = lint_rules.replay_input_retention(tmp_path)
+        assert "share_closed_inputs" in error.message
+    path.write_text(worker + "    " + share + "\n" + compact)
+    assert not list(lint_rules.replay_input_retention(tmp_path))
+
+
+def test_completion_does_not_expand_numeric_samples_into_lists(tmp_path):
+    path = tmp_path / "backend/workbench/agent/completion_rows.py"
+    path.parent.mkdir(parents=True)
+    path.write_text("rows = frame.dropna().to_numpy(dtype=float).tolist()\n")
+    [error] = lint_rules.sample_buffer_retention(tmp_path)
+    assert "native comparison" in error.message
+    path.write_text("rows = frame.dropna().to_numpy(dtype=float)\n")
+    assert not list(lint_rules.sample_buffer_retention(tmp_path))
