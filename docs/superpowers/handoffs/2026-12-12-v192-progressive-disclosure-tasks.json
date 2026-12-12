@@ -126,20 +126,51 @@
  ],
  "progress": {
   "P1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "3dc125de",
+    "5c86f79d"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_actions.py",
+     "reason": "Prove scoped lightweight status, local approval and next actions at guarded confirmation."
+    }
+   ]
   },
   "P2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "f9c93aa5"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_progressive_disclosure.py",
+     "reason": "Check staged HTTP declarations, role bindings, permission changes, restoration and original dispatch scope across restarts."
+    }
+   ]
   },
   "P3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "cb2e3245"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_lint_rules.py",
+     "reason": "Reject unconditional growth of the opening capability set."
+    },
+    {
+     "path": "tests/test_progressive_disclosure.py",
+     "reason": "Verify actual offered tool count, independently of static starter declarations."
+    }
+   ]
   },
   "P4": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "28ab1fa2"
+   ]
   }
  },
  "baseline": "38dd289887fdfdec81afd317dbdc9ffa143c9348"
