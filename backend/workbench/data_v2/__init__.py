@@ -474,3 +474,29 @@ def stable_groups(keys: np.ndarray):
                 raise RuntimeError("invalid group code buffers")
             return ((key, positions[offsets[i]:offsets[i + 1]]) for i, key in enumerate(levels))
     return ((key, np.flatnonzero(keys == key)) for key in pd.unique(keys))
+
+
+def sylvester_weights(base: np.ndarray, pairs, order: int):
+    """Stream default balanced half-samples when each row belongs to exactly one sampling unit."""
+    if (base.ndim != 1 or base.dtype != np.float64 or not base.flags.c_contiguous or not base.flags.aligned
+            or (lib := bitmaps.library()) is None):
+        return None
+    codes = np.zeros(len(base), dtype=np.intp)
+    assigned = 0
+    for index, (first, second) in enumerate(pairs, 1):
+        assigned += first.size + second.size
+        codes[first] = index
+        codes[second] = -index
+    if assigned != len(base) or np.count_nonzero(codes) != len(base):
+        return None
+
+    def columns():
+        for replicate in range(order):
+            weights = np.empty_like(base)
+            status = lib.arboris_data_sylvester_weights(base.ctypes.data, codes.ctypes.data, len(base),
+                                                        replicate, weights.ctypes.data)
+            if status:
+                raise RuntimeError("invalid balanced replicate buffers")
+            yield weights
+
+    return columns()

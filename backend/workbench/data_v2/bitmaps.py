@@ -60,6 +60,8 @@ def library():
     lib.arboris_data_crosstab.restype = ctypes.c_int32
     lib.arboris_data_group_codes.argtypes = [ptr, size, size, ptr, ptr]
     lib.arboris_data_group_codes.restype = ctypes.c_int32
+    lib.arboris_data_sylvester_weights.argtypes = [ptr, ptr, size, size, ptr]
+    lib.arboris_data_sylvester_weights.restype = ctypes.c_int32
     return lib
 
 

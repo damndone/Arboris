@@ -1,6 +1,7 @@
 //! Registered-column validity bitmaps, little-endian within each byte.
 mod duplicates;
 mod frequencies;
+mod replicates;
 
 use std::slice;
 

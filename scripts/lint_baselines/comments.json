@@ -470,7 +470,7 @@
  "backend/workbench/survey/engine.py": 6,
  "backend/workbench/survey/estimator.py": 3,
  "backend/workbench/survey/fields.py": 4,
- "backend/workbench/survey/replicates.py": 12,
+ "backend/workbench/survey/replicates.py": 10,
  "backend/workbench/tabular_io.py": 12,
  "backend/workbench/term_labels.py": 1,
  "backend/workbench/term_parser.py": 4,

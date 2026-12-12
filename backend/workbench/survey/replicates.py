@@ -17,9 +17,8 @@ from collections.abc import Iterable
 
 import numpy as np
 import pandas as pd
-from scipy.linalg import hadamard
 
-from ..data_v2 import stable_groups
+from ..data_v2 import stable_groups, sylvester_weights
 from .design import SurveyDesign
 from .errors import SurveyEngineError
 
@@ -134,8 +133,10 @@ def _brr(design: SurveyDesign) -> ReplicateColumns:
             strata=sorted(bad),
         )
 
-    stratum_names = sorted(groups)
-    n_strata = len(stratum_names)
+    pairs = [groups[key][1] for key in sorted(groups)]
+    n_strata = len(pairs)
+    base = design.weights
+    matrix = None
 
     # BRR is NOT uniquely defined: the estimate depends on which balanced set of
     # half-samples is used.  Measured on the committed fixture, R returns
@@ -153,23 +154,18 @@ def _brr(design: SurveyDesign) -> ReplicateColumns:
                 f"a {matrix.shape} matrix cannot balance {n_strata} strata",
             )
         order = matrix.shape[0]
-        # R emits 0/1; convert to the +/-1 half-sample selector, dropping the
-        # leading all-ones column.
-        selector = np.where(matrix[:, 1 : n_strata + 1] > 0, 1, -1)
     else:
-        order = 1
-        while order < n_strata + 1:
-            order *= 2
-        selector = hadamard(order)[:, 1 : n_strata + 1]
-
-    base = design.weights
+        order = 1 << n_strata.bit_length()
+        streamed = sylvester_weights(base, pairs, order)
+        if streamed is not None:
+            return streamed, [1.0 / order] * order
 
     def columns():
-        for row in selector:
+        for row in range(order):
             w = base.copy()
-            for sign, stratum in zip(row, stratum_names, strict=True):
-                first, second = groups[stratum][1]
-                keep, drop = (first, second) if sign > 0 else (second, first)
+            for col, (first, second) in enumerate(pairs, 1):
+                positive = matrix[row, col] > 0 if matrix is not None else (row & col).bit_count() % 2 == 0
+                keep, drop = (first, second) if positive else (second, first)
                 w[keep] *= 2.0
                 w[drop] = 0.0
             yield w
