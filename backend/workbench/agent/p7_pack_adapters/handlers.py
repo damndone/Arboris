@@ -9,9 +9,9 @@ from types import MappingProxyType
 
 import pandas as pd
 
-from .base import ColumnExtractor, Executor, FrameRequestValidator, P7PackAdapterError, Request, RequestValidator, Result, ResultValidator, _generic_columns, _no_columns, validate_frame_request_passthrough
-from .models import execute_treatment_effects, validate_treatment_effects_request, execute_categorical, execute_glm, execute_iv, execute_matching, execute_meta, validate_categorical_request, validate_glm_request, validate_iv_request, validate_matching_request, validate_meta_request
-from .diagnostics import execute_diagnostics, execute_missing, validate_diagnostics_request, validate_missing_request
+from .base import ColumnExtractor, Executor, FrameRequestValidator, P7PackAdapterError, Request, RequestValidator, Result, ResultValidator, _generic_columns, _no_columns, validate_finite_roles, validate_frame_request_passthrough
+from .models import execute_treatment_effects, validate_treatment_effects_request, execute_categorical, execute_glm, execute_iv, execute_matching, execute_meta, validate_categorical_request, validate_glm_request, validate_iv_request, validate_matching_request, validate_meta_inputs, validate_meta_request
+from .diagnostics import execute_diagnostics, execute_missing, validate_diagnostics_inputs, validate_diagnostics_request, validate_missing_request
 from .comparisons import execute_multiple_comparisons, execute_nonparametric, execute_repeated_measures, execute_resampling, execute_roc, validate_multiple_comparisons_request, validate_nonparametric_request, validate_repeated_measures_request, validate_resampling_request, validate_roc_request
 from .multivariate import execute_multivariate, validate_multivariate_request
 from .spatial_survival import execute_spatial, execute_survival, validate_spatial_request, validate_survival_request
@@ -157,12 +157,23 @@ def build_p7_family_handler_maps() -> Mapping[str, Mapping[str, P7OperationHandl
 P7_FAMILY_HANDLER_MAPS = build_p7_family_handler_maps()
 
 
+_BOUNDED_INPUT_VALIDATORS: Mapping[str, FrameRequestValidator] = MappingProxyType({
+    "iv_gmm": partial(validate_finite_roles, roles=("outcome",)),
+    "meta_analysis": validate_meta_inputs,
+    "model_diagnostics": validate_diagnostics_inputs,
+    "resampling": validate_finite_roles,
+    "roc_diagnostics": partial(validate_finite_roles, roles=("scores",)),
+    "spatial_statistics": partial(validate_finite_roles, roles=("values",)),
+})
+
+
 @dataclass(frozen=True)
 class P7FamilyAdapter:
     """Resolve operation-specific hooks through one family-local map."""
 
     handlers: Mapping[str, P7OperationHandler]
     extract_columns: ColumnExtractor
+    validate_bounded_input: FrameRequestValidator | None = None
 
     def _handler(self, operation_id: object) -> P7OperationHandler:
         if type(operation_id) is not str:
@@ -195,6 +206,7 @@ def _build_family_adapters() -> Mapping[str, P7FamilyAdapter]:
             P7_FAMILY_HANDLER_MAPS[family.pack_family],
             partial(_generic_columns, option_column_fields=family.option_column_fields)
             if family.consumes_input_frame else _no_columns,
+            _BOUNDED_INPUT_VALIDATORS.get(family.pack_family) if family.consumes_input_frame else None,
         )
         for family in P7_FAMILY_DECLARATIONS
     }

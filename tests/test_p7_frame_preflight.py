@@ -125,3 +125,102 @@ def test_long_panel_names_the_unit_with_an_incomplete_outcome(long_panel):
     assert check["status"] == "blocked" and "treated" in check["message"], (
         "Keep affected unit labels in the long-panel refusal without building the full matrix."
     )
+
+
+def _pack_input(operation_id, bindings, options):
+    operation = p7_pack_registry.get(operation_id)
+    return operation, {"operation_id": operation_id, "input_mode": operation.input_mode,
+                       "column_bindings": bindings, "options": options}
+
+
+@pytest.mark.parametrize(("operation_id", "roles", "options"), [
+    ("iv.gmm", {"outcome": "values", "exog": ["w0"], "endog": ["w1"], "instruments": ["w2"]}, {}),
+    ("iv.weak_instruments", {"outcome": "values", "exog": ["w0"], "endog": ["w1"], "instruments": ["w2"]}, {}),
+    ("roc.curve", {"truth": "label", "scores": "values"}, {"positive_label": "yes"}),
+    ("roc.calibration", {"truth": "label", "scores": "values"},
+     {"positive_label": "yes", "score_semantics": "probability", "calibration_method": "equal_width", "n_bins": 2}),
+    ("resampling.bootstrap", {"values": "values"},
+     {"statistic_id": "mean", "n_resamples": 199, "seed": 17, "confidence_level": 0.95, "interval_method": "percentile"}),
+    ("resampling.permutation", {"left": "w0", "right": "values"},
+     {"statistic_id": "difference_in_means", "n_resamples": 199, "seed": 17, "alternative": "two-sided"}),
+    *((operation_id, {"values": "values", "weights": ["w0", "w1", "w2", "w3"]}, None)
+      for operation_id in ("spatial.moran_i", "spatial.geary_c", "spatial.getis_ord_g")),
+])
+def test_finite_roles_match_the_executor_without_coercing_labels(operation_id, roles, options):
+    from tests.test_p7_adoption_calls import _spatial_frame
+
+    frame, spatial_options = _spatial_frame()
+    frame = frame.assign(values=["0.1", "0.2", "0.4", "0.8"], label=["no", "no", "yes", "yes"])
+    operation, request = _pack_input(operation_id, roles, spatial_options if options is None else options)
+    operation.preflight_inputs(frame, request)
+    invalid = frame.assign(values=float("inf"))
+    operation.preflight(invalid, request)
+    for validate in (operation.preflight_inputs, operation.execute):
+        with pytest.raises(ValueError, match="non-finite values: values"):
+            validate(invalid, request)
+
+
+def test_finite_roles_report_only_the_bound_column_for_conversion_errors():
+    frame, _ = _synthetic_control_case()
+    operation, request = _pack_input("roc.curve", {"truth": "d1", "scores": "treated"}, {"positive_label": 1})
+    with pytest.raises(ValueError, match="treated") as refusal:
+        operation.preflight_inputs(frame.assign(treated="confidential"), request)
+    assert "confidential" not in str(refusal.value), "Do not expose observed values in preflight receipts."
+
+
+@pytest.mark.parametrize("operation_id", ["meta.combine", "meta.effect_size"])
+def test_study_count_matches_the_existing_kernel_limit(operation_id):
+    frame, _ = _synthetic_control_case()
+    options = {"effect_measure": "direct"}
+    if operation_id == "meta.combine":
+        options["method"] = "fixed_effect"
+    operation, request = _pack_input(operation_id, {"study_id": "d1", "effect": "d2", "variance": "d3"}, options)
+    operation.preflight_inputs(frame, request)
+    for validate in (operation.preflight_inputs, operation.execute):
+        with pytest.raises(ValueError, match="META_TOO_FEW_STUDIES"):
+            validate(frame.head(1), request)
+
+
+@pytest.mark.parametrize(("operation_id", "options", "preserve_order"), [
+    ("diagnostics.vif", {}, False),
+    ("diagnostics.breusch_pagan", {}, False),
+    ("diagnostics.white", {}, False),
+    ("diagnostics.reset", {"reset_powers": [2, 3]}, False),
+    ("diagnostics.breusch_godfrey", {"lag": 1, "time_order": "declared_order"}, True),
+    ("diagnostics.influence", {}, True),
+])
+def test_diagnostic_rows_match_execution_without_fitting(operation_id, options, preserve_order, monkeypatch):
+    from workbench.agent.p7_pack_adapters import diagnostics
+
+    monkeypatch.setattr(diagnostics, "_diagnostic_design", lambda *args: pytest.fail(
+        "Preflight must stop before building or fitting the diagnostic design."
+    ))
+    frame, _ = _synthetic_control_case()
+    bindings = {"design": ["d1", "d2"]}
+    if operation_id != "diagnostics.vif":
+        bindings["response"] = "treated"
+    operation, request = _pack_input(operation_id, bindings, options)
+    operation.preflight_inputs(frame, request)
+    frame.loc[frame.index[0], "d1"] = float("nan")
+    operation.preflight(frame, request)
+    if preserve_order:
+        reason = "depends on row positions"
+    else:
+        operation.preflight_inputs(frame, request)
+        frame.loc[frame.index[1:4], "d2"] = float("nan")
+        reason = "2 of 6 rows are complete"
+    for validate in (operation.preflight_inputs, operation.execute):
+        with pytest.raises(ValueError, match=reason):
+            validate(frame, request)
+
+
+def test_bounded_input_checks_reuse_existing_checks_and_exclude_passthrough():
+    frame, options = _synthetic_control_case()
+    real, request = _pack_input("synthetic_control.fit", {"outcomes": list(frame)}, options)
+    assert real.has_input_preflight, "Retain existing source checks on the bounded path."
+    with pytest.raises(ValueError, match="SYNTHETIC_CONTROL_PERIOD_COUNT_MISMATCH"):
+        real.preflight_inputs(frame.head(5), request)
+    deferred, request = _pack_input("missingness.profile", {}, {})
+    assert not deferred.has_input_preflight, "Do not promote parameter-only handlers to source validators."
+    with pytest.raises(ValueError, match="No input check is declared"):
+        deferred.preflight_inputs(frame, request)

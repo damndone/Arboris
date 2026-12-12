@@ -312,12 +312,21 @@ def validate_meta_request(request: Request) -> Request:
     return _validate_declared_bindings(request)
 
 
-def _meta_studies(frame: pd.DataFrame, bindings: Mapping[str, object]) -> list[dict[str, object]]:
+def _validate_meta_source(frame: pd.DataFrame, bindings: Mapping[str, object]) -> None:
     from workbench.engine.packs.meta_analysis.rows import validate_study_count
-    from workbench.native_io import column_records
 
     _require_columns(frame, bindings)
     validate_study_count(len(frame))
+
+
+def validate_meta_inputs(frame: pd.DataFrame | None, request: Request) -> None:
+    _validate_meta_source(_frame(frame), _request_parts(request)[1])
+
+
+def _meta_studies(frame: pd.DataFrame, bindings: Mapping[str, object]) -> list[dict[str, object]]:
+    from workbench.native_io import column_records
+
+    _validate_meta_source(frame, bindings)
     study = _binding(bindings, "study_id")
     effect = _binding(bindings, "effect")
     variance = _binding(bindings, "variance")
