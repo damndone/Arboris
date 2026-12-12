@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from ...canonical import sha256_canonical
 from ...model_options import ModelOptionsContract
 
 
@@ -39,6 +40,21 @@ _PANEL_MODEL_OPTIONS_FIELDS = frozenset({"covariance", "cluster"})
 #: sign of a mistyped value; Stata accepts any lag below the sample size.
 MAX_HAC_LAGS = 1000
 HAC_DEFAULT_LAG_RULE = "floor(4 * (T / 100) ** (2 / 9)) (Newey and West 1994)"
+
+
+def coefficient_result_id(model_id: str, term: str) -> str:
+    return "coef:" + sha256_canonical({"model": OLS_MODEL_TYPE, "model_id": model_id, "term": term})
+
+
+def verified_coefficient_id(contract, model_id, term):
+    if contract.get("contract_version") != "ols_result_contract_v1" or contract.get("model") != OLS_MODEL_TYPE:
+        return None
+    result_id = coefficient_result_id(model_id, term)
+    for key in ("stable_result_ids", "candidate_result_ids"):
+        ids = contract.get(key)
+        if not isinstance(ids, list) or ids.count(result_id) != 1:
+            return None
+    return result_id
 
 
 def hac_default_lags(nobs: int) -> int:

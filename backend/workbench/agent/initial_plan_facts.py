@@ -10,7 +10,7 @@ from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ..canonical import sha256_canonical
+from ..contracts.model.ols import verified_coefficient_id
 from ..graph_model import Graph, NodeKind
 from ..lineage.node_index import NODE_INDEX_FILENAME
 from .context_compiler import CONTEXT_DATA_PROFILE_REF, bounded_context_index_ready
@@ -174,16 +174,11 @@ def _structure(router: dict, columns: dict, panel: dict) -> dict:
 
 
 def _ols_selectors(contract: dict, model_id: str, predictors: list[str]) -> list[dict[str, str]]:
-    stable, candidates = contract.get("stable_result_ids"), contract.get("candidate_result_ids")
-    if (contract.get("contract_version") != "ols_result_contract_v1" or contract.get("model") != "ols"
-            or not isinstance(stable, list) or not isinstance(candidates, list)):
-        return []
     selectors = []
     for term in predictors:
         # OLS result contract v1 hashes the model and exact term. Membership proves
         # this term survived the actual fit and was published as a selectable result.
-        result_id = "coef:" + sha256_canonical({"model": "ols", "model_id": model_id, "term": term})
-        if stable.count(result_id) == candidates.count(result_id) == 1:
+        if result_id := verified_coefficient_id(contract, model_id, term):
             selectors.append({"term": term, "result_id": result_id})
     return selectors
 

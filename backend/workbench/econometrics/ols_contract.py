@@ -10,6 +10,7 @@ import pandas as pd
 import statsmodels
 
 from ..canonical import sha256_canonical
+from ..contracts.model.ols import coefficient_result_id
 from ..analysis_loop.fingerprints import (
     analysis_sample_fingerprint,
     coefficient_schema_fingerprint,
@@ -523,12 +524,7 @@ def _attach_ols_result_contract(
     result_id_by_source_id: dict[str, str] = {}
     schema: list[dict[str, Any]] = []
     for position, (term, coefficient) in enumerate(coefficients.items()):
-        identity = {
-            "model": "ols",
-            "model_id": model_id,
-            "term": term,
-        }
-        stable_id = "coef:" + sha256_canonical(identity)
+        stable_id = coefficient_result_id(model_id, term)
         coefficient["result_id"] = stable_id
         coefficient["candidate_result_id"] = stable_id
         coefficient["coefficient_id"] = stable_id

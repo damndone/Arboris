@@ -12,6 +12,7 @@ def test_small_requested_coefficient_table_survives_compaction_and_policy_change
     model = {"run_id": "seed", "model_id": "fit", "model_type": "ols", "outcome": "health",
              "covariance": "robust", "confidence_interval": {"level": 0.95, "method": "t"},
              "coefficients": [row], "missing_terms": ["baseline"],
+             "coefficient_selectors": [{"term": "dose", "result_id": "coef:" + "a" * 64}],
              "evidence_ref": {"artifact_id": "fit", "run_id": "seed", "registered_sha256": "a" * 64}}
     append_result(repo, "chain", "inspect_project_model_coefficients", "lookup", {
         "models": [model], "omitted_sections": ["unused section " * 400]})
@@ -24,7 +25,18 @@ def test_small_requested_coefficient_table_survives_compaction_and_policy_change
     assert item["result_ref"]
     assert item["output"]["models"] == [model]
     save_policy(tmp_path, EgressPolicy(providers={"nvidia": frozenset({"metadata"})}))
-    assert "0.125" not in json.dumps(receipt())
+    redacted = json.dumps(receipt())
+    assert "0.125" not in redacted and "coef:" not in redacted
+
+
+def test_optional_selectors_do_not_displace_a_bounded_coefficient_table():
+    from workbench.agent.request_projection import _requested_coefficient_models
+
+    rows = [{"term": str(i) * 250, "estimate": i} for i in range(4)]
+    model = {"coefficients": rows, "coefficient_selectors": [
+        {"term": row["term"], "result_id": "coef:" + "b" * 64} for row in rows]}
+    assert _requested_coefficient_models({"models": [model]}) == [{"coefficients": rows}]
+    assert model["coefficient_selectors"], "Keep the original receipt expandable"
 
 
 def test_oversize_requested_table_stays_behind_one_expandable_reference(tmp_path, monkeypatch):

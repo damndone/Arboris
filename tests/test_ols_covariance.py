@@ -102,6 +102,7 @@ def test_ols_clustered_covariance_uses_entity_col(tmp_path):
 
 def test_clustered_rerun_replaces_verified_parent_options_without_changing_the_fit(tmp_path):
     from tests.test_rerun_service import _model_node, _wait_terminal, _workbench_context, client
+    from workbench.agent.context_tools_support.model_tools import _read_requested_models
     from workbench.analysis_loop.preflight import validate_clustered_intent
     from workbench.analysis_loop.resolver import resolve_analysis_loop_inputs
     from workbench.services.rerun_service import RerunService, RerunSubmissionRequest
@@ -120,11 +121,17 @@ def test_clustered_rerun_replaces_verified_parent_options_without_changing_the_f
     payload = (original / "run_inputs.json").read_bytes()
     assert json.loads(payload)["form"]["model_options_binding"]
     parent_term = _primary(original)["coefficients"]["x1"]
+    receipt, = _read_requested_models(original, ("x1", "absent"))
+    selected, = receipt["coefficient_selectors"]
+    assert selected == {"term": "x1", "result_id": parent_term["result_id"]}
+    swapped = _primary(original)
+    swapped["coefficients"]["x1"]["result_id"] = swapped["coefficients"]["Intercept"]["result_id"]
+    assert "coefficient_selectors" not in _read_requested_models(original, ("x1",), results=[swapped])[0]
     resolved = resolve_analysis_loop_inputs(root, run_id=parent, cluster_variable="firm")
     intent = validate_clustered_intent(
         resolved.source, action_id="ols.use_clustered_covariance_v1",
         patch={"covariance": "clustered", "cluster_variable": "firm"},
-        requested_result_id=parent_term["result_id"], cluster_values=resolved.cluster_values,
+        requested_result_id=selected["result_id"], cluster_values=resolved.cluster_values,
         model_row_ids=resolved.model_row_ids)
     assert intent.valid, intent.code
     rerun = RerunService(root).submit(RerunSubmissionRequest(
@@ -139,6 +146,7 @@ def test_clustered_rerun_replaces_verified_parent_options_without_changing_the_f
     assert (original / "run_inputs.json").read_bytes() == payload
     result = _primary(child)
     assert result["covariance"] == "clustered" and result["entity_col"] == "firm"
+    assert "coefficient_selectors" not in _read_requested_models(child, ("x1",))[0]
     assert result["covariance_evidence"]["cluster_count"] == frame["firm"].nunique()
     assert result["coefficients"]["x1"]["estimate"] == parent_term["estimate"]
     oracle = _oracle(frame).get_robustcov_results(cov_type="cluster", groups=frame["firm"])

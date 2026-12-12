@@ -392,18 +392,30 @@ def _inspection_preview(output):
     return preview
 
 
+def _fits_coefficient_budget(payload, models, limit):
+    """Drop optional target IDs from projection copies before deferring numeric evidence."""
+    if len(_json(payload).encode()) <= limit:
+        return True
+    removed = False
+    for model in models:
+        if "coefficient_selectors" in model:
+            del model["coefficient_selectors"]
+            removed = True
+    return removed and len(_json(payload).encode()) <= limit
+
+
 def _requested_coefficient_models(output):
     models = output.get("models")
     if not isinstance(models, list) or not models or len(models) > 8:
         return None
     keys = ("run_id", "model_id", "model_type", "nobs", "outcome", "by_group", "covariance",
             "confidence_interval", "inference", "multiple_imputation", "coefficients",
-            "missing_terms", "omitted_terms", "evidence_ref")
+            "missing_terms", "omitted_terms", "evidence_ref", "coefficient_selectors")
     if not all(isinstance(model, dict) and isinstance(model.get("coefficients"), list)
                for model in models):
         return None
     rows = [_selected(model, keys) for model in models]
-    if len(_json(rows).encode()) > 2048:
+    if not _fits_coefficient_budget(rows, rows, 2048):
         return None
     for row, model in zip(rows, models):
         for key in ("iv_diagnostics", "coefficient_inference"):
@@ -562,7 +574,8 @@ def _bounded_workflow_fits(steps):
                      "model_estimates": {**estimates, "models": models}})
     if not fits:
         return None
-    return fits if len(_json(fits).encode()) <= 3072 else None
+    models = (model for fit in fits for model in fit["model_estimates"]["models"])
+    return fits if _fits_coefficient_budget(fits, models, 3072) else None
 
 
 def _summary_cells(result):

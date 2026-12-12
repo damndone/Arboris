@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 from ...artifacts import read_json
+from ...contracts.model.ols import verified_coefficient_id
 from ..bounds import _public_positive_int, _public_stat_number, head
 from ..context_compiler import model_evidence_ref
 from .requests import (
@@ -40,12 +41,17 @@ def _public_requested_model_coefficients(
     rounded_iv = (result.get("schema_version") == 1 and result.get("engine") == "linearmodels"
                   and result.get("model_type") == "iv_2sls" and not result.get("multiple_imputation"))
     public_coefficients: list[dict[str, Any]] = []
+    selectors = []
+    needs_target = result.get("source_eligible") is True and result.get("primary_estimand") is None
     missing_terms: list[str] = []
     for term in requested_terms:
         coefficient = coefficients.get(term)
         if not isinstance(coefficient, dict):
             missing_terms.append(term)
             continue
+        if needs_target and (result_id := verified_coefficient_id(result, model_id, term)):
+            if coefficient.get("result_id") == result_id:
+                selectors.append({"term": term, "result_id": result_id})
         label = labeler.label(term) if labeler is not None else term
         p_value = _public_stat_number(coefficient.get("p_value"))
         public_coefficients.append(
@@ -90,6 +96,7 @@ def _public_requested_model_coefficients(
     return {
         "run_id": run_id,
         "model_id": model_id,
+        **({"coefficient_selectors": selectors} if selectors else {}),
         "model_type": result.get("model_type") if isinstance(result.get("model_type"), str) else None,
         "nobs": _public_positive_int(result.get("nobs")),
         **_fit_statistics(result),
