@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
-import { beforeEach, describe, expect, test } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import { WorkspaceShell, type LayoutControls } from "./WorkspaceShell";
 import type { ViewMode } from "../workbench/state/urlSchema";
 
@@ -22,6 +22,9 @@ function Topbar({ controls }: { controls: LayoutControls }) {
       <button type="button" aria-pressed={controls.layout === "lineage"} onClick={() => controls.setLayout("lineage")}>
         Lineage first
       </button>
+      {controls.mapFoldable && <button type="button" onClick={controls.toggleMap}>
+        {controls.mapHidden ? "Show the map" : "Hide the map"}
+      </button>}
     </div>
   );
 }
@@ -129,6 +132,40 @@ describe("WorkspaceShell", () => {
     fireEvent.doubleClick(screen.getByRole("separator", { name: "Agent width" }));
     expect(screen.getByRole("separator", { name: "Agent width" })).toHaveAttribute("aria-valuenow", "440");
   });
+  test("reserve the stage on narrow screens without resetting the conversation or desktop preferences", () => {
+    const previous = window.innerWidth;
+    const observer = globalThis.ResizeObserver;
+    vi.stubGlobal("ResizeObserver", undefined);
+    const resize = (width: number) => {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+      fireEvent(window, new Event("resize"));
+    };
+    try {
+      localStorage.setItem("workbench:agent-mode", "docked");
+      resize(1280);
+      renderShell();
+      fireEvent.click(screen.getByTestId("agent-state"));
+      resize(390);
+      expect(shell().style.getPropertyValue("--ws-agent")).toBe("0px");
+      expect(shell().style.getPropertyValue("--ws-map")).toBe("0px");
+      expect(screen.queryByRole("separator", { name: /map width/i })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Show the map" }));
+      expect(screen.getByRole("navigation", { name: "Map" })).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: "Show the Agent" }));
+      expect(screen.getByTestId("agent-state")).toHaveTextContent("1");
+      expect(screen.queryByRole("button", { name: "Dock the Agent" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Fold the Agent" }));
+      resize(1280);
+      expect(shell().style.getPropertyValue("--ws-agent")).toBe("440px");
+      expect(shell().style.getPropertyValue("--ws-map")).toBe("240px");
+      expect(screen.getByTestId("agent-state")).toHaveTextContent("1");
+      expect(localStorage.getItem("workbench:agent-mode")).toBe("docked");
+    } finally {
+      resize(previous);
+      vi.stubGlobal("ResizeObserver", observer);
+    }
+  });
+
   test("docked resizing reserves space for the map and results", () => {
     const previous = window.innerWidth;
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 900 });

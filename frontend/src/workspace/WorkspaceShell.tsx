@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MutableRefObject, type PointerEvent, type ReactNode } from "react";
 import type { ViewMode } from "../workbench/state/urlSchema";
 import {
+  MIN_AGENT_WIDTH,
   WIDE_VIEWS,
   columnSpec,
   effectiveLayout,
@@ -96,17 +97,26 @@ function releaseVelocity(samples: DragState["samples"]): number {
 export function WorkspaceShell({ projectRoot, view, topbar, stageOpen, map, stage, agent, bottom, agentHandle }: WorkspaceShellProps) {
   const shellRef = useRef<HTMLDivElement>(null);
   const shellWidth = useShellWidth(shellRef);
+  const baseSpec = columnSpec(shellWidth);
+  const narrow = shellWidth < baseSpec.map + baseSpec.inspector + MIN_AGENT_WIDTH;
   const [layout, setLayoutState] = useState<Layout>(() => readLayout(projectRoot));
-  const [agentMode, setAgentMode] = useState<AgentMode>(readAgentMode);
+  const [preferredMode, setAgentMode] = useState<AgentMode>(readAgentMode);
+  const [floatingOpen, setFloatingOpen] = useState(false);
+  const [narrowMapOpen, setNarrowMapOpen] = useState(false);
+  const agentMode = narrow ? (floatingOpen ? "floating" : "bubble") : preferredMode;
   const [agentSize, setAgentSizeState] = useState(readAgentWidth);
   // ⌘. and the bubble reopen the Agent the way it was last open.
-  const lastOpenMode = useRef<AgentMode>(agentMode === "bubble" ? "floating" : agentMode);
+  const lastOpenMode = useRef<AgentMode>(preferredMode === "bubble" ? "floating" : preferredMode);
   const agentOpen = agentMode !== "bubble";
   const setMode = useCallback((mode: AgentMode) => {
+    if (narrow) {
+      setFloatingOpen(mode !== "bubble");
+      return;
+    }
     if (mode !== "bubble") lastOpenMode.current = mode;
     setAgentMode(mode);
     writeAgentMode(mode);
-  }, []);
+  }, [narrow]);
   const setAgentSize = useCallback((width: number) => {
     setAgentSizeState(width);
     writeAgentWidth(width);
@@ -149,16 +159,19 @@ export function WorkspaceShell({ projectRoot, view, topbar, stageOpen, map, stag
 
   const effective = effectiveLayout(layout, view);
   const wideView = WIDE_VIEWS.has(view);
-  const mapHidden = wideView ? wideMapHidden : analysisMapHidden;
-  const baseSpec = columnSpec(shellWidth);
+  const mapHidden = narrow ? stageOpen && !narrowMapOpen : wideView ? wideMapHidden : analysisMapHidden;
   const dockMax = Math.max(180, Math.min(720, shellWidth - (mapHidden ? 0 : baseSpec.map) - (stageOpen ? 240 : 0)));
   const spec = { ...baseSpec, agent: Math.min(agentSize, dockMax), rail: 0 };
-  const toggleMap = () => (wideView ? setWideMapHidden(!wideMapHidden) : setAnalysisMapHidden(!analysisMapHidden));
+  const toggleMap = () => {
+    if (narrow) setNarrowMapOpen(!narrowMapOpen);
+    else if (wideView) setWideMapHidden(!wideMapHidden);
+    else setAnalysisMapHidden(!analysisMapHidden);
+  };
   const regions = { layout: effective, stageOpen, mapHidden, agentOpen: agentMode === "docked" };
   const lineageWidth = mapWidthFor({ ...regions, layout: "lineage", stageOpen: true }, shellWidth, spec);
   const targetMap = mapWidthFor(regions, shellWidth, spec);
-  const presentation = mapPresentation(regions);
-  const mapFoldable = wideView || (stageOpen && effective === "results");
+  const presentation = narrow && mapHidden ? "none" : mapPresentation(regions);
+  const mapFoldable = wideView || (stageOpen && (narrow || effective === "results"));
   const controls: LayoutControls = { layout, effective, setLayout, toggleLayout, agentOpen, toggleAgent, mapFoldable, mapHidden, toggleMap };
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
@@ -182,7 +195,7 @@ export function WorkspaceShell({ projectRoot, view, topbar, stageOpen, map, stag
   };
 
   const style = {
-    "--ws-map": `${dragWidth ?? targetMap}px`,
+    "--ws-map": `${narrow ? 0 : dragWidth ?? targetMap}px`,
     "--ws-agent": `${agentMode === "docked" ? spec.agent : 0}px`,
   } as CSSProperties;
 
@@ -190,6 +203,7 @@ export function WorkspaceShell({ projectRoot, view, topbar, stageOpen, map, stag
     <div
       ref={shellRef}
       data-testid="workspace-shell"
+      data-narrow={narrow}
       data-layout={effective}
       data-agent={agentOpen ? "open" : "folded"}
       data-stage={stageOpen ? "open" : "closed"}
@@ -201,7 +215,7 @@ export function WorkspaceShell({ projectRoot, view, topbar, stageOpen, map, stag
       <nav className="ws-map" aria-label="Map" hidden={presentation === "none" && dragWidth === null}>
         {map(dragWidth !== null || presentation !== "tree" ? "graph" : "tree")}
       </nav>
-      {stageOpen && !wideView && (
+      {stageOpen && !wideView && !narrow && (
         <div
           className="ws-divider"
           role="separator"
@@ -228,7 +242,8 @@ export function WorkspaceShell({ projectRoot, view, topbar, stageOpen, map, stag
       <main className="ws-stage" aria-label="Stage" hidden={!stageOpen}>
         <div className="ws-stage__surface">{stage}</div>
       </main>
-      <AgentWindow mode={agentMode} setMode={setMode} width={agentMode === "docked" ? spec.agent : agentSize} maxWidth={agentMode === "docked" ? dockMax : 720} setWidth={setAgentSize} shellRef={shellRef}>{agent}</AgentWindow>
+      <AgentWindow mode={agentMode} setMode={setMode} canDock={!narrow} width={agentMode === "docked" ? spec.agent : agentSize}
+        maxWidth={agentMode === "docked" ? dockMax : 720} setWidth={setAgentSize} shellRef={shellRef}>{agent}</AgentWindow>
       <section className="ws-bottom" aria-label="Bottom panel">{bottom}</section>
     </div>
   );

@@ -109,6 +109,7 @@ function useShellBounds(shellRef: RefObject<HTMLDivElement>): Bounds {
 export function AgentWindow({
   mode,
   setMode,
+  canDock = true,
   width,
   maxWidth,
   setWidth,
@@ -117,6 +118,7 @@ export function AgentWindow({
 }: {
   mode: AgentMode;
   setMode: (mode: AgentMode) => void;
+  canDock?: boolean;
   width: number;
   maxWidth: number;
   setWidth: (width: number) => void;
@@ -311,7 +313,7 @@ export function AgentWindow({
               <ChevronIcon direction={compact ? "down" : "up"} />
             </button>
           )}
-          <button
+          {canDock && <button
             ref={docked ? focusRef : undefined}
             type="button"
             className="ws-icon-button"
@@ -320,7 +322,7 @@ export function AgentWindow({
             onClick={() => changeMode(docked ? "floating" : "docked")}
           >
             {docked ? <FloatIcon /> : <DockIcon />}
-          </button>
+          </button>}
           <button type="button" className="ws-icon-button" aria-label="Fold the Agent" title="Fold to a bubble (⌘.)" onClick={() => changeMode("bubble")}>
             <MinimizeIcon />
           </button>

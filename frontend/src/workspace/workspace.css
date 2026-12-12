@@ -180,6 +180,30 @@
   min-width: 0;
 }
 
+.ws-shell[data-narrow="true"] {
+  grid-template-columns: 0 minmax(0, 1fr) 0;
+}
+
+.ws-shell[data-narrow="true"] .ws-map {
+  grid-column: 2;
+}
+
+.ws-shell[data-narrow="true"][data-stage="open"]:not([data-map="none"]) {
+  grid-template-rows: auto minmax(0, 1fr) minmax(0, 2fr) auto;
+}
+
+.ws-shell[data-narrow="true"][data-stage="open"]:not([data-map="none"]) .ws-stage {
+  grid-row: 3;
+}
+
+.ws-shell[data-narrow="true"] .ws-bottom {
+  grid-row: -2;
+}
+
+.ws-shell[data-narrow="true"] .ws-stage {
+  padding-inline: var(--space-2);
+}
+
 /* Shared chrome controls */
 
 .ws-icon-button {
