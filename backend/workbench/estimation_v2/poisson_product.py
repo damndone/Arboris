@@ -1,7 +1,5 @@
 """Product adapter for explicitly pinned independent-count Poisson."""
 import ctypes
-import hashlib
-import json
 from dataclasses import dataclass
 
 import numpy as np
@@ -14,6 +12,7 @@ from ..contracts.model.inference_kernel import (
 from ..econometrics.normalize import normalize_statsmodels_result
 from ..engine.inference_kernels import record_inference_kernel
 from ..postestimation.margins import marginal_effects
+from ..postestimation.parquet_sample import sample_fingerprint as _sample_fingerprint
 from ._native import library
 from .linear import _prepare_frame
 from .poisson import _fit_arrays
@@ -82,18 +81,6 @@ class NativePoissonFit:
 
     def predict(self):
         return self.fittedvalues
-
-
-def _sample_fingerprint(index, rows):
-    digest = hashlib.sha256(b"[")
-    for start in range(0, len(rows), 1024):
-        if start:
-            digest.update(b",")
-        labels = [str(label) for label in index.take(rows[start:start + 1024])]
-        encoded = json.dumps(labels, ensure_ascii=False, separators=(",", ":"))
-        digest.update(encoded[1:-1].encode("utf-8"))
-    digest.update(b"]")
-    return "rows-sha256:" + digest.hexdigest()
 
 
 def fit_poisson(ctx, env):

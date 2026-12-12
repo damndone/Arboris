@@ -161,6 +161,8 @@ def _first_disagreement(loaded) -> str | None:
     values = np.array([0.1, -0.0, float("nan"), 1e16, float("inf"), 2.5e-7, 3.0])
     texts = ["x", "a,b", 'q"q', "line\nbreak", "cr\r", None, "é"]
     integers = np.array([0, -5, 2**62, 7, -(2**63), 1, 2], dtype=np.int64)
+    if loaded.integer_labels(integers) != json.dumps(list(map(str, integers)), separators=(",", ":"))[1:-1].encode():
+        return "integer_labels"
     flags = np.array([True, False, True, True, False, False, True])
     expected = _csv_reference([
         ["" if math.isnan(number) else repr(number), text, int(whole), bool(flag), 1.5, None]
@@ -184,6 +186,21 @@ def _first_disagreement(loaded) -> str | None:
 
 
 # --------------------------------------------------------------- encoders
+
+def row_label_bytes(labels) -> bytes:
+    """Encode one index batch as compact UTF-8 JSON string elements without brackets."""
+    import numpy as np
+    import pandas as pd
+
+    numeric = type(labels) is pd.Index and labels.dtype == np.dtype("int64")
+    unit_range = type(labels) is pd.RangeIndex and labels.step == 1 and -(2**63) <= labels.start <= labels.stop <= 2**63
+    if (numeric or unit_range) and (loaded := module()) is not None:
+        values = labels.to_numpy(copy=False)
+        if values.flags.c_contiguous and values.flags.aligned:
+            return loaded.integer_labels(values)
+    encoded = json.dumps([str(label) for label in labels], ensure_ascii=False, separators=(",", ":"))
+    return encoded[1:-1].encode("utf-8")
+
 
 def json_bytes(value: Any, *, indent: int | None = None, sort_keys: bool = False, ensure_ascii: bool = True,
                allow_nan: bool = True, separators: tuple[str, str] | None = None) -> bytes | None:

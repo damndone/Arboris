@@ -914,7 +914,34 @@ PyObject* dta_rows(PyObject*, PyObject* args) {
     }
 }
 
+PyObject* integer_labels(PyObject*, PyObject* values) {
+    Py_buffer data{};
+    if (PyObject_GetBuffer(values, &data, PyBUF_C_CONTIGUOUS | PyBUF_FORMAT) < 0) return nullptr;
+    std::unique_ptr<Py_buffer, decltype(&PyBuffer_Release)> release(&data, PyBuffer_Release);
+    if (data.ndim != 1 || data.itemsize != 8 || data.len % 8 ||
+        (std::strcmp(data.format, "l") && std::strcmp(data.format, "q"))) {
+        PyErr_SetString(PyExc_ValueError, "expected a contiguous native int64 label vector");
+        return nullptr;
+    }
+    try {
+        std::string out;
+        out.reserve(static_cast<size_t>(data.len));
+        for (Py_ssize_t pos = 0; pos < data.len; pos += 8) {
+            int64_t label;
+            std::memcpy(&label, static_cast<const char*>(data.buf) + pos, sizeof label);
+            if (pos) out += ',';
+            out += '"';
+            append_int64(label, out);
+            out += '"';
+        }
+        return bytes_of(out);
+    } catch (const std::bad_alloc&) {
+        return PyErr_NoMemory();
+    }
+}
+
 PyMethodDef methods[] = {
+    {"integer_labels", integer_labels, METH_O, "Compact JSON strings for an int64 vector, without outer brackets."},
     {"encode_json", encode_json, METH_VARARGS, "UTF-8 bytes of json.dumps, or None for a shape it must handle."},
     {"json_safe", json_safe, METH_VARARGS, "The model-family _json_safe over exact builtins."},
     {"canonical_list_kind", canonical_list_kind, METH_O, "1 plain strings, 2 finite numbers, 0 reference path."},

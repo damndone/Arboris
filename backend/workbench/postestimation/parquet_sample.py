@@ -5,16 +5,61 @@ import hashlib
 import io
 import json
 import os
+from itertools import islice
 from pathlib import Path
 
 import pandas as pd
 import pyarrow.parquet as pq
 
+from ..data_v2 import complete_cases
+from ..native_io import row_label_bytes
 from .core import PostestimationRefusal
 
 
 _MAX_GROUP_BYTES = 128 * 2**20
 _MAX_FOOTER_BYTES = 16 * 2**20
+
+
+def _label_batches(index, rows, size=1024):
+    if rows is not None:
+        for start in range(0, len(rows), size):
+            yield index.take(rows[start:start + size])
+    elif type(index) is pd.RangeIndex or type(index) is pd.Index and index.dtype == "int64":
+        for start in range(0, len(index), size):
+            yield index[start:start + size]
+    else:
+        values = iter(index)
+        while batch := tuple(islice(values, size)):
+            yield batch
+
+
+def sample_fingerprint(index, rows=None):
+    """Hash the same ordered JSON labels as the kernel while bounding temporary batches."""
+    digest = hashlib.sha256(b"[")
+    for position, labels in enumerate(_label_batches(index, rows)):
+        if position:
+            digest.update(b",")
+        digest.update(row_label_bytes(labels))
+    digest.update(b"]")
+    return "rows-sha256:" + digest.hexdigest()
+
+
+def projected_sample(raw, choose_columns):
+    """Read selected model inputs from a previously authenticated snapshot."""
+    source = io.BytesIO(raw)
+    schema = pq.read_schema(source)
+    metadata = schema.pandas_metadata or {}
+    column_index = metadata.get("column_indexes", [])
+    if (any(isinstance(item, str) for item in metadata.get("index_columns", []))
+            or len(column_index) > 1 or any(item.get("pandas_type") != "unicode" for item in column_index)
+            or any(item.get("name") != item.get("field_name") for item in metadata.get("columns", []))
+            or any(field.type.num_fields for field in schema) or len(set(schema.names)) != len(schema)):
+        frame = pd.read_parquet(source)
+        columns = choose_columns(frame.columns)
+    else:
+        columns = choose_columns(pd.Index(schema.names))
+        frame = pd.read_parquet(source, columns=list(dict.fromkeys(columns)))
+    return complete_cases(frame, columns)
 
 
 class _ForwardDigestReader:
@@ -113,12 +158,12 @@ def visit_parquet_sample(path: Path, digest, columns, kernel, consume):
             frame = batch.to_pandas()
             frame.index = pd.RangeIndex(offset, offset + len(frame))
             offset += len(frame)
-            observed = frame[columns].dropna()
+            observed = complete_cases(frame, columns)
             if observed.empty:
                 continue
             if nobs:
                 row_hash.update(b",")
-            row_hash.update(",".join(f'"{i}"' for i in observed.index).encode("ascii"))
+            row_hash.update(row_label_bytes(observed.index))
             nobs += len(observed)
             consume(observed)
         row_hash.update(b"]")

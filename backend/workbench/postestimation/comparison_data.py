@@ -6,16 +6,14 @@ alone cannot certify the response and common regressors in two completed runs.
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 
 from ..artifacts import read_json
-from ..contracts.model.inference_kernel import estimation_rows_fingerprint, kernel_relative_path
+from ..contracts.model.inference_kernel import kernel_relative_path
 from ..contracts.model.result_envelope_registry import declaration_for
 from .core import MODEL_BASED_COVARIANCES, PostestimationRefusal
 from .estimation_data import _dataset_path
@@ -95,12 +93,17 @@ def visit_completed_model_sample(root: Path, kernel: Mapping, consume):
 
 
 def completed_model_sample(root: Path, kernel: Mapping):
+    from .parquet_sample import projected_sample, sample_fingerprint
+
     outcome, columns, packet = _sample_columns(root, kernel)
-    frame = pd.read_parquet(io.BytesIO(_bound_bytes(root, _dataset_path(root))))
-    if any(column not in frame.columns for column in columns):
-        raise PostestimationRefusal('ESTIMATION_DATA_UNAVAILABLE', 'the executed response or inputs are unavailable for LR')
-    sample = frame[columns].dropna()
-    if len(sample) != kernel['nobs'] or estimation_rows_fingerprint(list(sample.index)) != kernel.get('estimation_sample_fingerprint'):
+
+    def inputs(available):
+        if any(column not in available for column in columns):
+            raise PostestimationRefusal('ESTIMATION_DATA_UNAVAILABLE', 'the executed response or inputs are unavailable for LR')
+        return columns
+
+    sample = projected_sample(_bound_bytes(root, _dataset_path(root)), inputs)
+    if len(sample) != kernel['nobs'] or sample_fingerprint(sample.index) != kernel.get('estimation_sample_fingerprint'):
         raise PostestimationRefusal('SAMPLE_UNVERIFIED', 'the actual estimation sample cannot be verified for LR')
     return outcome, sample, packet
 

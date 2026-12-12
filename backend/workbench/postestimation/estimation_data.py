@@ -10,7 +10,6 @@ answered on different data.
 from __future__ import annotations
 
 from collections.abc import Mapping
-import io
 import json
 from pathlib import Path
 from typing import Any
@@ -19,7 +18,6 @@ import numpy as np
 import pandas as pd
 
 from ..artifacts import read_json
-from ..contracts.model.inference_kernel import estimation_rows_fingerprint
 from .core import PostestimationRefusal
 
 #: How the families name their constant term.
@@ -71,20 +69,26 @@ def estimation_design(run_root: Path, kernel: Mapping[str, Any]) -> dict[str, np
     if declaration is not None and declaration.estimation_design_loader is not None:
         return declaration.estimation_design_loader(run_root, kernel)
     from .comparison_data import _bound_bytes
+    from .parquet_sample import projected_sample, sample_fingerprint
 
-    frame = pd.read_parquet(io.BytesIO(_bound_bytes(run_root, _dataset_path(run_root))))
     names = list(kernel["param_names"])
     regressors = [name for name in names if name not in INTERCEPT_NAMES]
-    not_columns = [name for name in regressors if name not in frame.columns]
-    if not_columns:
-        raise PostestimationRefusal(
-            "TRANSFORMED_TERM",
-            f"{', '.join(not_columns)} enter the model as transformed, categorical or interaction "
-            "terms; marginal effects are offered only for regressors that enter as a single column",
-        )
-    outcome = _outcome(run_root)
-    sample = frame.dropna(subset=[outcome, *regressors])
-    if estimation_rows_fingerprint(list(sample.index)) != fingerprint:
+
+    def inputs(available):
+        not_columns = [name for name in regressors if name not in available]
+        if not_columns:
+            raise PostestimationRefusal(
+                "TRANSFORMED_TERM",
+                f"{', '.join(not_columns)} enter the model as transformed, categorical or interaction "
+                "terms; marginal effects are offered only for regressors that enter as a single column",
+            )
+        outcome = _outcome(run_root)
+        if outcome not in available:
+            raise KeyError([outcome])
+        return list(dict.fromkeys([outcome, *regressors]))
+
+    sample = projected_sample(_bound_bytes(run_root, _dataset_path(run_root)), inputs)
+    if sample_fingerprint(sample.index) != fingerprint:
         raise PostestimationRefusal(
             "DIFFERENT_SAMPLES",
             "the rows available now are not the rows the model was estimated on, so marginal "
