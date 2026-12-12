@@ -23,6 +23,7 @@ import pandas as pd
 import statsmodels.formula.api as smf
 from statsmodels.stats.anova import anova_lm
 
+from ....data_v2 import stable_groups
 from ....formula_terms import quote_column
 
 SUPPORTED_SUMS_OF_SQUARES = (1, 2, 3)
@@ -173,12 +174,12 @@ def _posthoc(frame: pd.DataFrame, *, y: str, categorical: list[str], correction:
 
     comparisons: list[dict[str, Any]] = []
     for factor in categorical:
-        groups = {
-            str(level): pd.to_numeric(frame.loc[frame[factor] == level, y], errors="coerce")
-            .dropna()
-            .tolist()
-            for level in sorted(frame[factor].dropna().unique(), key=str)
-        }
+        observed = np.flatnonzero(frame[factor].notna())
+        levels = frame[factor].array.take(observed)
+        groups = {}
+        for level, rows in sorted(stable_groups(levels), key=lambda item: str(item[0])):
+            sample = pd.to_numeric(frame[y].iloc[observed[rows]], errors="coerce").dropna()
+            groups[str(level)] = sample.to_numpy(dtype=object if sample.dtype.kind == "c" else None)
         groups = {k: v for k, v in groups.items() if len(v) >= 2}
         if len(groups) < 2:
             continue
