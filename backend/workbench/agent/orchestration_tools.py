@@ -662,14 +662,16 @@ class OrchestrationTools:
                     if current_plan is None or current_plan.status in {"draft", "needs_approval"}:
                         return dict(_AUTO_WORKFLOW_PLAN_REQUIRED)
                 source_sha = contrast_digest
+                checked = set()
                 if not bound_design:
-                    source_sha, frame = self._preflight_workflow_columns(arguments)
+                    source_sha, frame, checked = self._preflight_workflow_columns(arguments)
                     if contrast_digest and source_sha != contrast_digest:
                         raise ToolVisibleError("The selected contrast source changed.")
+                elif intent and intent.get("design") == "compose":
+                    checked = {c["step_id"] for c in preconditions["research"]["input_checks"]
+                               if c["status"] == "passed" or c["code"] == "UPSTREAM_SOURCE_PENDING"}
                 if source_sha is not None:
                     preconditions["source_artifact_fingerprint"] = source_sha
-                checked = {check["step_id"] for check in preconditions["research"]["input_checks"]
-                           if check["status"] == "passed"} if intent and intent.get("design") == "compose" else ()
                 self._preflight_pack_steps(arguments, frame=frame, checked=checked)
                 self._preflight_claimed_exclusions(arguments, self._latest_user_text(session_id), frame=frame)
                 del frame

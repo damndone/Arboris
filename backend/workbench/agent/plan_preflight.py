@@ -231,18 +231,32 @@ def _input_request(operation, spec):
             "column_bindings": spec.get("column_bindings"), "options": spec.get("options")}
 
 
+def _recipe_inputs(outputs, step_id, dependencies, declaration, spec):
+    """Track only columns that the runtime can recreate in topological order."""
+    inherited = set().union(*(outputs.get(key, ()) for key in dependencies))
+    outputs[step_id] = (inherited | {r["output_name"] for r in spec["recipes"]}
+                        if declaration.replayable_by_recipe else inherited)
+    return inherited
+
+
 def check_direct_inputs(frame, steps):
     """Use the normalized frame bindings before approval, leaving derived inputs to their owners."""
     from .p7_pack_registry import P7_REQUEST_SCHEMAS, p7_pack_registry
     from .workflow_contract_parts.graph import _spec_columns
+    from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
 
     checked = set()
+    pending = set()
+    recipes = {}
     bounded = frame.size <= SOURCE_CHECK_CELLS
     for step in steps:
         spec = step["spec"]
-        if "source" in spec:
-            continue
         operation = step["operation_id"]
+        replayed = _recipe_inputs(recipes, step["step_id"], step.get("depends_on", ()),
+                                  WORKFLOW_STEP_SPEC_CONTRACTS[operation], spec)
+        if "source" in spec or replayed and not replayed.isdisjoint(_spec_columns(operation, spec)):
+            pending.add(step["step_id"])
+            continue
         try:
             check_test_bindings(frame, operation, spec)
             if bounded and not spec.get("by_group"):
@@ -250,7 +264,7 @@ def check_direct_inputs(frame, steps):
                     _SOURCE_CHECKS[operation](frame, spec)
                 elif operation in P7_REQUEST_SCHEMAS:
                     validate = p7_pack_registry.get(operation).validate_bounded_input
-                    if validate and all(name in frame for name in _spec_columns(operation, spec)):
+                    if validate:
                         validate(frame, _input_request(operation, spec))
             column = _automatic_exploration_group(operation, spec)
             if column is not None and column in frame and column not in checked:
@@ -258,6 +272,7 @@ def check_direct_inputs(frame, steps):
                 checked.add(column)
         except (ValueError, OperationValidationError) as exc:
             raise OperationValidationError(f"workflow step {step['step_id']}: {exc}") from exc
+    return pending
 
 
 def _workflow_checks(root, proposal, checks, cache, *, completion=None):
@@ -363,16 +378,13 @@ def check_workflow_inputs(steps, frame, checks, *, project_root=None) -> set[str
                   for field, value in spec.items() if field not in {"source", "source_artifact_fingerprint"}
                   for name in (value if isinstance(value, dict) and value else [""])]
         bound = _spec_columns(op, spec)
-        replayed = set().union(*(recipe_columns.get(key, ()) for key in item.depends_on))
+        replayed = _recipe_inputs(recipe_columns, item.step_id, item.depends_on, declaration, spec)
         uses_recipe = not bound.isdisjoint(replayed)
         source = spec.get("source")
         if source is None or source["from_step"] in source_preserving_recipes:
             original_columns.update(bound - replayed)
             if declaration.replayable_by_recipe:
                 source_preserving_recipes.add(item.step_id)
-        if declaration.replayable_by_recipe:
-            replayed.update(recipe["output_name"] for recipe in spec["recipes"])
-        recipe_columns[item.step_id] = replayed
         columns, columns_omitted = head(sorted(bound), 32)
         parameter_fields, fields_omitted = head(sorted(fields), 32)
         details = {"operation_id": op, "workflow_step_id": item.step_id,

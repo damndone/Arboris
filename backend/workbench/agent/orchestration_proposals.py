@@ -55,7 +55,7 @@ class OrchestrationProposals:
             return requested_active_head_run_id
 
 
-    def _preflight_workflow_columns(self, arguments: dict[str, Any]) -> tuple[str | None, Any]:
+    def _preflight_workflow_columns(self, arguments: dict[str, Any]) -> tuple[str | None, Any, set[str]]:
         """Check workflow columns and automatic group counts before admission.
 
         Confirmation compiles against the same columns; in QRData 40 all 12 stuck operations
@@ -65,7 +65,7 @@ class OrchestrationProposals:
         steps = (arguments.get("changes") or {}).get("steps")
         target = arguments.get("target") or {}
         if not isinstance(steps, list) or not target.get("run_id") or not target.get("node_ref"):
-            return None, None
+            return None, None, set()
         from ..statistical_exploration import resolve_statistical_source
         from .plan_preflight import check_direct_inputs
         from .workflow_contracts import validate_workflow_steps
@@ -76,7 +76,7 @@ class OrchestrationProposals:
                 project_root, source_run_id=str(target["run_id"]), source_node_id=str(target["node_ref"]),
                 source_artifact_id=str(target["artifact_id"]))
         except (OSError, ValueError, KeyError):
-            return None, None  # Confirmation resolves the source for itself and reports any failure there.
+            return None, None, set()  # Confirmation resolves the source for itself and reports any failure there.
         from ..contracts.common.errors import OperationValidationError
 
         try:
@@ -87,8 +87,7 @@ class OrchestrationProposals:
             if decisive is None:
                 raise
             raise OperationValidationError(f"{missing} Also, with the columns that exist, {decisive}") from missing
-        check_direct_inputs(frame, normalized)
-        return source["source_sha256"], frame
+        return source["source_sha256"], frame, check_direct_inputs(frame, normalized)
 
     def _proposal_source_frame(self, target: dict[str, Any]) -> Any:
         """Resolve the source and its verified frame from the same descriptor."""

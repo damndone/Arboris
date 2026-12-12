@@ -38,6 +38,32 @@ def test_recipe_inputs_wait_for_materialization_without_losing_source_types(tmp_
     assert result["nobs"] == len(frame) and any(row["term"] == "logged" for row in result["coefficients"])
 
 
+def test_pack_proposal_validates_the_materialized_recipe_on_both_routes(tmp_path, monkeypatch):
+    from tests.test_p7_adoption_calls import _synthetic_control_case
+    from tests.test_research_orchestration import compose, goal
+    from workbench.research_intents import compile_intent
+
+    wide, options = _synthetic_control_case()
+    frame = wide.assign(period=options.pop("periods")).melt(id_vars="period", var_name="unit", value_name="value")
+    frame["volume"] = frame["value"].abs() + 1
+    options.update(unit_column="unit", time_column="period")
+    derive = goal("statistical.derive_numeric", recipes=[
+        {"operator": "natural_log", "input_columns": ["volume"], "output_name": "logged"}])
+    explore = {**goal("statistical.explore", operation="summarize_detail", selected_columns=["logged"]), "from": [1]}
+    estimate = {**goal("synthetic_control.fit", outcomes=["logged"], options=options), "from": [2]}
+    intent = compose(derive, explore, estimate)
+    steps, research, _ = compile_intent(intent, {}, frame)
+    assert research["input_checks"][-1]["code"] == "UPSTREAM_SOURCE_PENDING"
+    case = design_fixture(tmp_path, monkeypatch, frame)
+    for args in (_arguments(case, steps), {"intent": intent, "source": {
+            "run_id": case.run_id, "node_ref": "stage:source"}}):
+        proposal = _execute_tool(case, "run_operation", args)
+        assert proposal.ok and proposal.output["requires_confirmation"], (
+            "Defer checks on a declared recipe until the pack receives the computed column", proposal)
+    done = confirm(case, proposal)
+    assert done.status == "completed", done.error
+
+
 def test_explicit_source_repair_fits_only_the_confirmed_rows(tmp_path, monkeypatch):
     sample = pd.DataFrame({"active": [1] * 40 + [0] * 20, "arm": [0, 1] * 30,
                            "score": [1, 5, 3, 7] * 10 + [50, 2] * 10})
