@@ -79,6 +79,8 @@ def test_first_address_carries_only_requested_plan_roles(panel_seed, monkeypatch
         return
     hint = address["update_plan"]
     assert hint["requested_estimands"] == targets and hint["bind_in"] == field
+    assert "completion.source" not in hint and "artifact_id" in hint["guidance"], (
+        "Reference the registered source already in the profile instead of publishing its stage as another artifact")
     assert hint["required_per_target"] == TARGET_SCHEMA["required"], "Publish the plan owner's actual binding keys"
     assert not {"outcome", "treatment"} & hint.keys(), "Leave the research bindings under user control"
     assert "estimand does not select the estimator" in hint["guidance"]
@@ -139,6 +141,16 @@ def test_only_one_visible_read_in_the_latest_batch_carries_plan_roles():
     assert projected[-1] == other
     assert json.loads(projected[-2]["content"])["output"]["update_plan"]["bind_in"] == "completion.targets"
     assert "completion.source" not in projected[-2]["content"], "Do not choose a source across competing reads"
+    single = dict(batch, tool_calls=[batch["tool_calls"][0]])
+    for run in ("cohort", "other"):
+        source = {"run_id": run, "node_ref": "stage:sample", "artifact_id": "panel"}
+        prefetch = {"role": "system", "name": "workbench_data_prefetch", "content": json.dumps({
+            "context": {"protocol_version": "initial-plan-facts/v1", "observations": {"source": source}}})}
+        visible = project_inspected_plan([user, prefetch, single, reply], offered)
+        hint = json.loads(visible[-1]["content"])["output"]["update_plan"]
+        assert ("completion.source" in hint) == (run != "cohort"), "Only reuse a profile for the exact inspected stage"
+        assert ("copy_source_from" in hint) == (run == "cohort")
+        assert "panel" not in str(hint)
     assert project_inspected_plan(history, offered - {"update_plan"}) == history
     assert project_inspected_plan(history, offered - {SCHEMA}) == history
     prior = {"role": "assistant", "tool_calls": [{"id": "save", "function": {"name": "update_plan"}}]}

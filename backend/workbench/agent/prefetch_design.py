@@ -194,17 +194,26 @@ def _requested_roles(question):
     return plan_target_roles(targets, requested_outcomes(question)) if targets else None
 
 
-def _plan_source(address):
-    """Only a visible dataset stage can serve as a source alias. Saving resolves it against the registry."""
+def _plan_source(address, profile):
+    """Refer to the visible artifact when possible. Saving always resolves the source in the registry."""
     target = address.get("target") if isinstance(address, dict) else None
-    if isinstance(target, dict):
-        run, node = target.get("run_id"), target.get("node_ref")
-        if (isinstance(run, str) and 0 < len(run) <= 200 and isinstance(node, str)
-                and node.startswith("stage:") and 6 < len(node) <= 200):
-            source = {"run_id": run, "artifact_id": node}
-            if len(json.dumps(source)) <= 192:
-                return {"completion.source": source}
-    return {}
+    if not isinstance(target, dict):
+        return {}
+    run, node = target.get("run_id"), target.get("node_ref")
+    if not (isinstance(run, str) and 0 < len(run) <= 200 and isinstance(node, str)
+            and node.startswith("stage:") and 6 < len(node) <= 200):
+        return {}
+    if profile.get("role") == "system" and profile.get("name") == "workbench_data_prefetch":
+        try:
+            context = json.loads(profile["content"])["context"]
+            source = context["observations"]["source"]
+            if (context["protocol_version"] == "initial-plan-facts/v1" and source["run_id"] == run
+                    and source["node_ref"] == node and source["artifact_id"]):
+                return {"copy_source_from": "observations.source (run_id, artifact_id)"}
+        except (ValueError, TypeError, KeyError):
+            return {}
+    alias = {"run_id": run, "artifact_id": node}
+    return {"completion.source": alias} if len(json.dumps(alias)) <= 192 else {}
 
 
 def project_inspected_plan(messages, offered):
@@ -224,6 +233,7 @@ def project_inspected_plan(messages, offered):
         if item.get("role") == "user":
             if item.get("name") or not (roles := _requested_roles(item.get("content"))):
                 return messages
+            after_question = messages[i + 1]
             break
         if item.get("role") == "assistant":
             batch = item.get("tool_calls")
@@ -252,7 +262,7 @@ def project_inspected_plan(messages, offered):
                 continue
         except (KeyError, TypeError, ValueError, AttributeError):
             continue
-        source = _plan_source(output["inspected_address"]) if len(inspections) == 1 else {}
+        source = _plan_source(output["inspected_address"], after_question) if len(inspections) == 1 else {}
         output["update_plan"] = {**roles, **source, "guidance": "If planning on this source, bind distinct outcome and "
                                                               "treatment columns per target. Clarify uncertainty. Check saved."}
         revised = {**reply, "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}
@@ -286,12 +296,12 @@ def bind_visible_contract(messages, offered):
                 if (len(messages) >= 3 and messages[-3].get("role") == "user"
                         and (roles := _requested_roles(messages[-3].get("content")))):
                     packet["update_plan"] = {
-                        **roles, **_plan_source(inspected),
-                        "guidance": "Bind each requested outcome before estimates. Clarify ambiguous roles. "
-                                    "Check saved before continuing. The estimand does not select the estimator. "
-                                    "Preserve the requested method and sample. For unadjusted regression compose "
-                                    "model.<family> with outcome and predictors=[treatment]. Link any prior "
-                                    "sample goal using from. Keep identification separate.",
+                        **roles,
+                        "guidance": "Use source.run_id and artifact_id. Bind all outcomes before estimation. "
+                                    "Clarify ambiguity. Check saved. The estimand does not select the estimator. "
+                                    "Keep method and sample. For unadjusted regression compose model.<family> "
+                                    "with outcome, predictors=[treatment] and from for prior sample goals. "
+                                    "Assess identification separately.",
                     }
                 return [*messages[:-1], {**last, "content": json.dumps(packet, separators=(",", ":"), sort_keys=True)}]
         except (KeyError, ValueError, TypeError, AttributeError):
