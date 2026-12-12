@@ -59,7 +59,8 @@
     "backend/workbench/agent/context_tools_support/tool_specs.py",
     "backend/workbench/agent/request_projection.py",
     "backend/workbench/data_v2/__init__.py",
-    "tests/test_v192_agent_column_variation.py"
+    "tests/test_v192_agent_column_variation.py",
+    "backend/workbench/data_operations/casts.py"
    ],
    "depends_on": [],
    "done_when": [
