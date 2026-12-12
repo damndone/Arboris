@@ -82,16 +82,34 @@
  ],
  "progress": {
   "T1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "91521872"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_egress.py",
+     "reason": "Guard independent attachment reads, missing roles, truncated columns and small groups."
+    }
+   ]
   },
   "T2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "91521872"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_v192_research_means.py",
+     "reason": "Require policy changes to cover every copy in a real read-only workflow and preserve full local results."
+    }
+   ]
   },
   "T3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "b41bf9b0"
+   ]
   }
  },
  "baseline": "62513d2219ea55b63e0e3cc0d0ccc03d9aea4b30"
