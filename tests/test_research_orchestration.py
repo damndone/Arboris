@@ -56,6 +56,9 @@ def test_explicit_model_roles_bind_a_declared_consumer_without_a_handwritten_dag
     assert steps[1]["depends_on"] == [steps[0]["step_id"]]
     assert steps[1]["spec"]["branch_id"] == steps[0]["spec"]["branches"][0]["branch_id"]
     assert set(types) == {"value", "size"} and "deferred" in str(report["assumptions"]).lower()
+    assert report["input_checks"][1]["code"] == "UPSTREAM_SOURCE_PENDING", (
+        "Name the missing upstream fit in the preview instead of implying this diagnostic has no validator."
+    )
     for invalid in (compose(diagnostic), compose(model, model, diagnostic), compose(dict(model, **{"from": [1]})),
                     compose(goal("code.execute")), compose(goal("unknown.operation")),
                     compose(goal("model.ols", outcome="absent", predictors=["size"]))):

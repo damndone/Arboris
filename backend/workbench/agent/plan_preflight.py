@@ -326,8 +326,10 @@ def check_workflow_inputs(steps, frame, checks, *, project_root=None) -> set[str
                                  f"{op} needs the {adapter.required_module} module. Use an environment with it available.",
                                  **details))
             continue
-        if "source" in spec or any(model_step_reference(spec.get(field)) is not None
-                                  for field in declaration.model_reference_fields):
+        requires_evidence = declaration.percentile_inputs or declaration.reference_resolver_key in {
+            "workflow.model_branch", "workflow.step_artifacts"}
+        if ("source" in spec or (requires_evidence and item.depends_on)
+                or any(model_step_reference(spec.get(field)) is not None for field in declaration.model_reference_fields)):
             checks.append(_check("L1", "deferred", "UPSTREAM_SOURCE_PENDING",
                                  "The declared input will be produced by an earlier workflow step.", **details))
             continue
