@@ -1,0 +1,175 @@
+{
+ "handoff_id": "2026-12-11-v192-efficiency",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-11-v192-efficiency.md",
+ "integration_branch": "v192-agent-reads",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "E1",
+   "title": "Bound replay projects and share verified inputs",
+   "priority": "P0",
+   "lane": "E1",
+   "allowed_paths": [
+    "scripts/agent_eval/compact_rounds.py",
+    "scripts/agent_eval/replay_round.py",
+    "scripts/agent_eval/replay_retention.py",
+    "tests/test*replay*",
+    "tests/test_v192_eval_compaction.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s scripts/agent_eval/replay_round.py"
+    }
+   ]
+  },
+  {
+   "id": "E2",
+   "title": "Native influence row comparison and scoped diagnostic reuse",
+   "priority": "P0",
+   "lane": "E2",
+   "allowed_paths": [
+    "backend/workbench/agent/completion.py",
+    "backend/workbench/agent/completion_sensitivity.py",
+    "backend/workbench/data_v2/*",
+    "native/data_core/*",
+    "tests/test*influence*",
+    "tests/test*data*",
+    "tests/test*sensitivity*"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s native/data_core/src/lib.rs"
+    }
+   ]
+  },
+  {
+   "id": "E3",
+   "title": "Reduce agent wire cost using shared operation declarations",
+   "priority": "P0",
+   "lane": "E3",
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/research_intents.py",
+    "backend/workbench/contracts/*",
+    "tests/test*agent*",
+    "tests/test*research*"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s backend/workbench/agent/toolsets.py"
+    }
+   ]
+  },
+  {
+   "id": "E4",
+   "title": "Prune confirmed redundant paths and align tests",
+   "priority": "P0",
+   "lane": "E4",
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/report_source_editor.py",
+    "tests/test*"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 280636b0 HEAD -- backend"
+    }
+   ]
+  },
+  {
+   "id": "E5",
+   "title": "Enforce allocation and replay retention rules and recover historical storage",
+   "priority": "P0",
+   "lane": "E5",
+   "allowed_paths": [
+    "AGENTS.md",
+    "scripts/storage_guard.py",
+    "scripts/lint_rules.py",
+    "scripts/*retention*.py",
+    "tests/test_storage_guard.py",
+    "tests/test_lint_rules.py",
+    "docs/superpowers/decisions.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts {python} -m pytest -q -p no:cacheprovider tests/test_storage_guard.py tests/test_lint_rules.py"
+    }
+   ]
+  },
+  {
+   "id": "E6",
+   "title": "Record verified results and remaining acceptance gaps",
+   "priority": "P0",
+   "lane": "E6",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-11-v192-efficiency.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-11-v192-efficiency.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "E1": {
+   "status": "pending",
+   "commits": []
+  },
+  "E2": {
+   "status": "pending",
+   "commits": []
+  },
+  "E3": {
+   "status": "pending",
+   "commits": []
+  },
+  "E4": {
+   "status": "pending",
+   "commits": []
+  },
+  "E5": {
+   "status": "pending",
+   "commits": []
+  },
+  "E6": {
+   "status": "pending",
+   "commits": []
+  }
+ },
+ "baseline": "280636b06ca8deb114285fd66a73263d9a9200fc"
+}
