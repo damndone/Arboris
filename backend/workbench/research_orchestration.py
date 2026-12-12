@@ -148,8 +148,10 @@ def compose_roles(names):
     """Project the actual binding contract beside a detailed step lookup, without duplicating its options."""
     roles = {}
     for name in sorted(names):
-        if _route(name)[0] != "workflow":
+        if _route(name)[0] not in {"workflow", "model"}:
             return {}
+        operation = operation_for(name)
+        step = STEPS[operation]
         schema = _binding_schema(name)
         required = schema["required"]
         roles[name] = {"required": required, "optional": sorted(schema["properties"].keys() - set(required))}
@@ -157,9 +159,11 @@ def compose_roles(names):
                     if schema["properties"][key].get("minItems")}
         if minimums:
             roles[name]["minimum_items"] = minimums
-        if STEPS[name].produces_dataset:
-            roles[name]["produces_dataset"] = STEPS[name].produced_dataset_kind
-        if STEPS[name].consumes_input_frame:
+        if operation != name:
+            roles[name]["step_operation_id"] = operation
+        if step.produces_dataset:
+            roles[name]["produces_dataset"] = step.produced_dataset_kind
+        if step.consumes_input_frame:
             roles[name]["consumes_frame"] = True
     return roles
 

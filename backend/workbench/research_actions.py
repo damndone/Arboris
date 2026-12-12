@@ -27,22 +27,34 @@ def workflow_allowed(operations, policies):
 
 
 def _compose_hint(view, policies):
-    from .research_orchestration import compose_roles
+    from .research_orchestration import compose_roles, operation_for
 
     selected = view.get("research_capability")
     if selected:
-        return {"design": "compose", "capability": selected["id"], "bindings": "research_capability.schema"}
+        name = selected["id"]
+        step = operation_for(name)
+        if not workflow_allowed([step], policies):
+            return None
+        hint = {"design": "compose", "capability": name, "bindings": "research_capability.schema"}
+        if step != name:
+            hint.update(step_operation_id=step, use="Use the capability for compose goals. "
+                                                    "Only the step ID goes in step_operation_ids.")
+        return hint
     vocab = view.get("contract", {}).get("step_vocabulary", {})
-    specs = vocab.get("step_operations")
-    if (not specs or len(specs) > 12 or vocab.get("unknown_step_operation_ids")
-            or any("fields" not in spec for spec in specs.values()) or not workflow_allowed(specs, policies)):
+    specs = vocab.get("step_operations", {})
+    unknown = vocab.get("unknown_step_operation_ids", [])
+    if not 1 <= len(specs) + len(unknown) <= 12 or any("fields" not in spec for spec in specs.values()):
         return None
-    roles = compose_roles(specs)
-    if roles:
+    roles = compose_roles([*specs, *unknown])
+    if not roles or any("step_operation_id" not in roles[name] for name in unknown):
+        return None
+    if workflow_allowed([role.get("step_operation_id", name) for name, role in roles.items()], policies):
         return {"design": "compose", "goal_bindings": roles,
                 "use": "Each goal uses capability and bindings. Use these binding keys directly, retain nested options. "
                        "For a derived input put from:[producer number] beside bindings (1-based). "
-                       "Inspect research_capability for missing types."}
+                       "Inspect research_capability for missing types." + (
+                           " These capabilities are valid for compose. For direct steps inspect their step_operation_id."
+                           if unknown else "")}
 
 
 def inspection_actions(tool, view, metadata):

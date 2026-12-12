@@ -104,6 +104,34 @@ def test_discovery_intersects_current_reads_and_required_steps_without_granting_
     assert "run_operation" not in limited.get("next_actions", []) and "design_checks" not in limited
 
 
+def test_family_lookups_keep_the_capability_and_direct_step_distinct(tmp_path, monkeypatch):
+    from tests.test_progressive_disclosure import exchange, replies
+    from tests.test_research_preparation import CONTRACT, request, selected
+    from workbench.agent.permissions import PermissionClass, Rule, Rules
+    from workbench.research_actions import inspection_actions
+    from workbench.research_orchestration import operation_for
+
+    root, args, _ = selected(tmp_path)
+    capability = "model.logit"
+    step = operation_for(capability)
+    specific = dict(args, operation_id="operation.multi_step", research_capability=capability)
+    mixed = dict(request(args), step_operation_ids=["data.recode", capability])
+    _, single, corrected = exchange(root, monkeypatch, [(CONTRACT, specific)], [(CONTRACT, mixed)])[0]
+    assert replies(single)[-1]["output"]["compose"]["step_operation_id"] == step, (
+        "Show the direct step ID beside its capability before the model builds a workflow")
+    output = replies(corrected)[-1]["output"]
+    assert output["contract"]["step_vocabulary"]["unknown_step_operation_ids"] == [capability]
+    roles = output["compose"]["goal_bindings"]
+    assert roles[capability]["step_operation_id"] == step and roles["data.recode"]["produces_dataset"]
+    assert roles[capability]["required"] == replies(single)[-1]["output"]["research_capability"]["schema"]["required"]
+    deny = Rules(deny=(Rule(PermissionClass.HIGH, step),))
+    scope = {"request_tool_names": [CONTRACT, "run_operation"], "read_policies": (deny,)}
+    assert "compose" not in inspection_actions(CONTRACT, output, scope)
+    scope["read_policies"] = ()
+    output["contract"]["step_vocabulary"]["unknown_step_operation_ids"].append("nonexistent")
+    assert "compose" not in inspection_actions(CONTRACT, output, scope)
+
+
 def test_parallel_schema_and_steps_offer_the_composer_from_the_binding_contract(tmp_path, monkeypatch):
     from tests.test_progressive_disclosure import exchange, replies
     from tests.test_research_preparation import CONTRACT, SCHEMA, request, selected, STEPS
