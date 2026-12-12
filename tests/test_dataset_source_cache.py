@@ -141,3 +141,42 @@ def test_exports_and_previews_keep_nothing_between_requests(project):
     (root / "runs" / run_id / "run_inputs.json").write_text("{}")
     data_export.preview_export(root, run_id, "stage:source", "csv")
     assert source_cache.cached_bytes() == 0
+
+
+def test_confirmed_sources_recheck_data_and_types_and_release_at_exit(project, decodes):
+    root, run_id = project
+    path = _source_file(root, run_id)
+    decodes.clear()
+
+    def load():
+        return resolve_statistical_source(
+            root, source_run_id=run_id, source_node_id="stage:source", source_artifact_id="source_data",
+        )[1]
+
+    with source_cache.workflow_source_scope():
+        first = load()
+        first.loc[0, "a"] = -9
+        assert load().loc[0, "a"] == 0
+        shareable = int(pd.__version__.split(".")[0]) >= 3 or pd.options.mode.copy_on_write is True
+        assert len(decodes) == (1 if shareable else 2)
+        path.with_suffix(".schema.json").write_text(json.dumps({"dtypes": {"b": "string"}}))
+        assert load().loc[0, "b"] == "100"
+    before = len(decodes)
+    with source_cache.workflow_source_scope():
+        load()
+        assert len(decodes) == before + 1
+        previous = path.stat()
+        path.write_bytes(path.read_bytes().replace(b"100", b"900", 1))
+        os.utime(path, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+        with pytest.raises(DataColumnCastValidationError, match="fingerprint changed"):
+            load()
+
+
+def test_confirmed_source_slot_obeys_budget(project, decodes, monkeypatch):
+    root, run_id = project
+    monkeypatch.setattr(source_cache, "MAX_CACHED_BYTES", 1)
+    with source_cache.workflow_source_scope():
+        for _ in range(2):
+            resolve_statistical_source(root, source_run_id=run_id, source_node_id="stage:source",
+                                       source_artifact_id="source_data")
+    assert len(decodes) == 2 and source_cache.cached_bytes() == 0

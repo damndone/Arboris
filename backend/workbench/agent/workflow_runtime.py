@@ -80,7 +80,6 @@ from .workflow_runtime_parts.models import (
     _branch_kernel,
     _declared_branch_term_groups,
     _dependent_model_branch,
-    _execute_ols_branches,
     _fitted_term_positions,
     _refit_completed_ols_branch,
     _selected_model_terms,
@@ -502,7 +501,6 @@ def _build_workflow_runtime(
                 lineage,
                 step_frame,
                 step,
-                raw_source_frame=source_frame,
             )
         if dispatcher_key in {'workbench.agent.workflow_runtime.iv_ar', 'workbench.agent.workflow_runtime.iv_first_stage'}:
             from .postestimation_steps import _resolve_model_binding

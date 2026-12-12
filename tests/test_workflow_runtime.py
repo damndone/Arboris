@@ -24,7 +24,7 @@ from workbench.agent.workflow import (
     compile_workflow,
 )
 from workbench.agent.workflow_runtime import (
-    _execute_ols_branches,
+    _execute_model_genesis_branches,
     _execute_workflow_report,
     build_workflow_step_executor,
     collect_post_estimation_results,
@@ -323,7 +323,7 @@ def test_ols_step_uses_native_genesis_and_persists_one_run_per_branch(tmp_path) 
         step for step in draft.steps if step.operation_id == "model.genesis"
     )
 
-    result = _execute_ols_branches(
+    result = _execute_model_genesis_branches(
         project,
         draft,
         # The lineage the executor resolves for a sourceless step: the
@@ -367,7 +367,7 @@ def test_ols_step_preserves_each_declared_branch_covariance(tmp_path) -> None:
     draft = _compile((run_id, artifact_id), frame, workflow_id="wf-ols-covariance", steps=steps)
     model_step = next(step for step in draft.steps if step.operation_id == "model.genesis")
 
-    result = _execute_ols_branches(
+    result = _execute_model_genesis_branches(
         project,
         draft,
         # The lineage the executor resolves for a sourceless step: the

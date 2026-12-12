@@ -170,7 +170,7 @@ def _resolve_data_column_cast_source(
     """Resolve the validated source and its context once within one call.
 
     Hash and decode the same open file. The Data view sets ``cached`` to reuse the digest
-    and frame within a byte budget. Other callers keep nothing between requests.
+    and frame within a byte budget. A workflow may reuse its last source during one confirmation.
     """
 
     root = Path(project_root).expanduser().resolve()

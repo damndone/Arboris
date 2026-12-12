@@ -463,9 +463,11 @@ class WorkbenchOrchestrator(OrchestrationWorkflows, OrchestrationProposals, Orch
             risk_authorization_store=self.risk_authorization_store,
         )
         from ..data_operations import DataColumnCastValidationError
+        from ..data_operations.source_cache import workflow_source_scope
 
         try:
-            terminal = await lifecycle.execute(record_id)
+            with workflow_source_scope(enabled=definition.executor_key == "operation.multi_step"):
+                terminal = await lifecycle.execute(record_id)
         except DataColumnCastValidationError as exc:
             # The confirmed source does not resolve: the operation failed, and
             # the Agent is told so, instead of a server error and a pending record.

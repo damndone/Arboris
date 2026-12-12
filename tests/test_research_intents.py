@@ -81,7 +81,15 @@ def test_agent_uses_the_same_declared_operation(tmp_path, monkeypatch):
     proposal = result.output["proposal"]
     assert proposal["preconditions"]["research"] == manual["research"]
     assert [step["spec"] for step in proposal["changes"]["steps"]] == [s["spec"] for s in manual["steps"]]
-    record = confirm(case, result)
+    from unittest.mock import patch
+    from workbench.data_operations import casts
+
+    with patch.object(casts, "_read_frame", wraps=casts._read_frame) as decode:
+        record = confirm(case, result)
+
+    if int(pd.__version__.split(".")[0]) >= 3 or pd.options.mode.copy_on_write is True:
+        paths = [call.args[0] for call in decode.call_args_list]
+        assert len(paths) == len(set(paths)) > 0, "decode each consecutive verified source once per confirmation"
     assert record.status == "completed", record.error
     check(summary(case.project_root, record.preconditions["research"], record), True)
     results = case.orchestrator.context_provider.executed_workflow_results(record)

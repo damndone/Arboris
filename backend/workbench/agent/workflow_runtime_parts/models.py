@@ -1,7 +1,6 @@
 """Models service for workflow execution."""
 
 from __future__ import annotations
-import hashlib
 import json
 import time
 from dataclasses import replace
@@ -16,7 +15,7 @@ from ...lineage.pipeline_drafts import (
     compute_executable_draft_hash,
     validate_draft_for_execution,
 )
-from ...lineage.upload_store import store_upload_bytes
+from ...lineage.upload_store import UploadHashMismatch, store_upload_csv, store_verified_source
 from ...model_terms import (
     ModelTermError,
     dummy_column_name,
@@ -78,7 +77,6 @@ def _execute_model_auto(
         lineage,
         frame,
         resolved_step,
-        raw_source_frame=frame,
     )
     return WorkflowStepResult(
         artifact_ids=list(result.artifact_ids),
@@ -100,8 +98,6 @@ def _execute_model_genesis_branches(
     lineage: Mapping[str, str],
     source_frame: pd.DataFrame,
     step: Any = None,
-    *,
-    raw_source_frame: pd.DataFrame | None = None,
 ) -> WorkflowStepResult:
     source_run_id = str(lineage.get("run_id", draft.target["run_id"]))
     source, selected_frame = resolve_statistical_source(
@@ -113,9 +109,7 @@ def _execute_model_genesis_branches(
     if source["source_sha256"] != lineage["sha256"]:
         raise WorkflowExecutionError("model genesis selected source fingerprint changed")
     source_path = root / "runs" / source_run_id / source["source_artifact_path"]
-    selected_bytes = source_path.read_bytes()
-    if hashlib.sha256(selected_bytes).hexdigest() != source["source_sha256"]:
-        raise WorkflowExecutionError("model genesis selected source changed during read")
+    selected_upload = None
     filename = source_path.name
     dataset_source = {
         "source_run_id": source_run_id,
@@ -155,14 +149,15 @@ def _execute_model_genesis_branches(
         # for a transformed target; comparing that target to itself cannot
         # establish that it is the original upload.
         if branch_frame.equals(selected_frame):
-            branch_upload_sha = store_upload_bytes(root, selected_bytes, filename=filename)
+            if selected_upload is None:
+                try:
+                    selected_upload = store_verified_source(root, source_path, expected_sha256=source["source_sha256"])
+                except UploadHashMismatch as exc:
+                    raise WorkflowExecutionError(f"model genesis: {exc}") from exc
+            branch_upload_sha = selected_upload
             branch_filename = filename
         else:
-            branch_upload_sha = store_upload_bytes(
-                root,
-                branch_frame.to_csv(index=False).encode(),
-                filename=f"{Path(filename).stem}__{branch_id}.csv",
-            )
+            branch_upload_sha = store_upload_csv(root, branch_frame)
             branch_filename = f"{Path(filename).stem}__{branch_id}.csv"
         stored = None
         for summary in store.list():
@@ -349,29 +344,6 @@ def _execute_model_genesis_branches(
         row_counts={"source": len(source_frame)},
         payload={"branches": branch_outputs},
     )
-
-
-
-def _execute_ols_branches(
-    root: Path,
-    draft: WorkflowDraft,
-    lineage: Mapping[str, str],
-    source_frame: pd.DataFrame,
-    step: Any = None,
-    *,
-    raw_source_frame: pd.DataFrame | None = None,
-) -> WorkflowStepResult:
-    """Compatibility name for callers that historically imported the OLS-only executor."""
-
-    return _execute_model_genesis_branches(
-        root,
-        draft,
-        lineage,
-        source_frame,
-        step,
-        raw_source_frame=raw_source_frame,
-    )
-
 
 
 def _declared_branch_term_groups(

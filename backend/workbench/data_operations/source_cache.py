@@ -1,8 +1,8 @@
 """Verified dataset sources, decoded once per content and kept within a byte budget.
 
 Hashing and decoding use the same open file. Before publishing a result, verify that the
-file and its dtype sidecar still match the generations used to read it. Only the Data view's
-paging path reuses the verified digest and decoded frame within the byte budget.
+file and its dtype sidecar still match the generations used to read it. The Data view pages
+across requests. Each confirmed workflow may retain just its last verified source.
 """
 
 from __future__ import annotations
@@ -12,6 +12,9 @@ import os
 import threading
 from collections import OrderedDict
 from collections.abc import Callable
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
@@ -26,6 +29,31 @@ _lock = threading.Lock()
 _verified: OrderedDict[tuple[str, _FileState], str] = OrderedDict()
 _frames: OrderedDict[tuple[str, str, _FileState | None], tuple[pd.DataFrame, int]] = OrderedDict()
 _cached_bytes = 0
+
+
+_WorkflowKey = tuple[Path, _FileState, Path, _FileState | None]
+
+
+@dataclass(slots=True)
+class _WorkflowSlot:
+    entry: tuple[_WorkflowKey, str, pd.DataFrame] | None = None
+
+
+_workflow_frame: ContextVar[_WorkflowSlot | None] = ContextVar("workflow_frame", default=None)
+
+
+@contextmanager
+def workflow_source_scope(*, enabled: bool = True):
+    """Give one confirmation a private slot. Only copy-on-write views can share it."""
+    copy_on_write = int(pd.__version__.split(".")[0]) >= 3 or pd.options.mode.copy_on_write is True
+    slot = _WorkflowSlot() if enabled and copy_on_write else None
+    token = _workflow_frame.set(slot)
+    try:
+        yield
+    finally:
+        _workflow_frame.reset(token)
+        if slot is not None:
+            slot.entry = None
 
 
 def _state(stat: os.stat_result) -> _FileState:
@@ -58,7 +86,12 @@ def load_verified_frame(
         schema_state = _path_state(schema_path)
         digest_key = (str(path), file_state)
         try:
-            digest = None
+            slot = None if cached else _workflow_frame.get()
+            workflow_key = (path, file_state, schema_path, schema_state)
+            prior = slot.entry if slot is not None else None
+            if prior is not None and prior[0] != workflow_key:
+                prior = None
+            digest = prior[1] if prior is not None else None
             if cached:
                 with _lock:
                     digest = _verified.get(digest_key)
@@ -66,13 +99,19 @@ def load_verified_frame(
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
             if expected_sha and expected_sha != digest:
                 raise DataColumnCastValidationError("source artifact fingerprint changed")
-            if not cached:
+            if prior is not None:
+                return digest, prior[2].copy(deep=False)
+            if not cached and slot is None:
                 stream.seek(0)
                 return digest, read(stream)
 
             frame_key = (str(path), digest, schema_state)
-            with _lock:
-                entry = _frames.get(frame_key)
+            if slot is not None:
+                slot.entry = None
+                entry = None
+            else:
+                with _lock:
+                    entry = _frames.get(frame_key)
             if entry is None:
                 stream.seek(0)
                 frame = read(stream)
@@ -86,6 +125,12 @@ def load_verified_frame(
                 or _path_state(schema_path) != schema_state
             ):
                 raise DataColumnCastValidationError("source artifact fingerprint changed during read")
+
+    if slot is not None:
+        if size <= MAX_CACHED_BYTES:
+            slot.entry = (workflow_key, digest, frame)
+            return digest, frame.copy(deep=False)
+        return digest, frame
 
     with _lock:
         _verified[digest_key] = digest
