@@ -153,7 +153,7 @@ def test_identity_projection_preserves_parent_scoped_unindexed_variables(tmp_pat
         (tmp_path / run / "node_index.json").write_text(json.dumps(index))
     full = build_headset(tmp_path, family, include_card_previews=False)
     _, fields = read_node_identity(store, "a", "v")
-    identities = node_identity_headset(tmp_path, family, "v", fields)
+    identities = node_identity_headset(tmp_path, family, ("v",), fields)
     assert identities["nodes"]["parent::v"]["runs"] == ["a", "b"]
     assert identities["nodes"] == {k: {f: n[f] for f in ("id", "node_hash", "runs")}
                                    for k, n in full["nodes"].items() if n["id"] == "v"}

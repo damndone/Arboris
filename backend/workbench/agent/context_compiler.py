@@ -28,14 +28,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 import json
 from stat import S_ISREG
-from typing import Any
+from typing import Any, TypeVar
 from uuid import uuid4
 
 from ..artifacts import read_json
 from ..canonical import canonical_json_v1, sha256_canonical
 from ..lineage.node_write_validation import (
     NodeWriteOperationRequestV1,
-    compute_context_fingerprint,
+    notebook_context_fingerprints,
 )
 from ..repository.run_repository import read_artifacts_index
 
@@ -343,14 +343,17 @@ def omission(section: str, *, included: int, available: int, reason: str) -> dic
     }
 
 
+_Item = TypeVar("_Item")
+
+
 def project_list(
-    items: list[dict[str, Any]],
+    items: list[_Item],
     *,
     section: str,
     limit: int,
     sort_key: Any = None,
     reason: str = "section_budget_exceeded",
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[list[_Item], list[dict[str, Any]]]:
     """Sort deterministically, take `limit`, and report what was dropped.
 
     Returns (kept, omissions). Sorting before truncating is what makes the
@@ -778,11 +781,19 @@ def _project_lineage(
         return [], []
     indexed_nodes = node_index if isinstance(node_index, dict) else {}
 
-    def context_fingerprint(node_id: str, node_hash: str | None, forest_key: str) -> str | None:
+    selected, omissions = project_list(
+        [key for key, node in nodes.items() if isinstance(node, dict)],
+        section="bounded_lineage",
+        limit=limit,
+        sort_key=lambda key: (str(nodes[key].get("stage") or ""), str(nodes[key].get("id", key) or "")),
+    )
+    requests = {}
+
+    def collect_address(node_id: str, node_hash: str | None, forest_key: str) -> None:
         if not (runs_root and active_head_run_id and node_hash):
-            return None
+            return
         try:
-            request = NodeWriteOperationRequestV1(
+            requests[node_id] = NodeWriteOperationRequestV1(
                 request_id="notebook_context_compiler",
                 operation="rerun",
                 context_version="node-operation-context/v1",
@@ -794,9 +805,8 @@ def _project_lineage(
                 owner_resolution="single_candidate",
                 active_head_run_id=active_head_run_id,
             )
-            return compute_context_fingerprint(runs_root, request)
-        except (OSError, ValueError, KeyError):
-            return None
+        except ValueError:
+            return
 
     def project_node(key: str, node: dict[str, Any]) -> dict[str, Any]:
         node_id = node.get("id", key)
@@ -805,6 +815,7 @@ def _project_lineage(
         cas_ref = indexed.get("cas_ref") if isinstance(indexed, dict) else None
         artifact_id = cas_ref.get("artifact") if isinstance(cas_ref, dict) else None
         forest_key = f"{node_hash}::{node_id}" if node_hash else node_id
+        collect_address(node_id, node_hash, forest_key)
         projected = {
             "node_id": node_id,
             "kind": node.get("kind"),
@@ -813,7 +824,7 @@ def _project_lineage(
             "trust": node.get("trust"),
             "node_hash": node_hash,
             "forest_node_key": forest_key,
-            "context_fingerprint": context_fingerprint(node_id, node_hash, forest_key),
+            "context_fingerprint": None,
         }
         # ``cas_ref.artifact`` is a repository-relative artifact identity, not
         # a filesystem path.  A typed workflow needs that identity to bind its
@@ -848,17 +859,15 @@ def _project_lineage(
                 pass
         return projected
 
-    records = [
-        project_node(key, node)
-        for key, node in nodes.items()
-        if isinstance(node, dict)
-    ]
-    return project_list(
-        records,
-        section="bounded_lineage",
-        limit=limit,
-        sort_key=lambda n: (str(n.get("stage") or ""), str(n.get("node_id") or "")),
-    )
+    records = [project_node(key, nodes[key]) for key in selected]
+    if requests and runs_root:
+        try:
+            fingerprints = notebook_context_fingerprints(runs_root, requests)
+        except (OSError, ValueError, KeyError):
+            fingerprints = {}
+        for record in records:
+            record["context_fingerprint"] = fingerprints.get(record["node_id"])
+    return records, omissions
 
 
 def _project_diagnostics(

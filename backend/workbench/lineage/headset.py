@@ -230,33 +230,50 @@ def read_node_identity(store: GraphStore, run_id: str, node_id: str) -> tuple[No
     node = nodes.get(node_id)
     if node is None or node.id != node_id:
         raise ValueError("invalid_operation_target: op_node_id")
-    fields = {node_id: {"kind": node.kind.value, "parent_stage_id": node.parent_stage_id}}
-    parent = nodes.get(node.parent_stage_id)
-    if parent is not None:
-        fields[node.parent_stage_id] = {"kind": parent.kind.value}
-    return node, fields
+    return node, _identity_fields(nodes, (node_id,))
 
 
-def node_identity_headset(runs_dir: Path, family: Family, node_id: str, owner_fields: dict) -> dict:
-    """Project the node's run membership and owner timestamp without loading presentation artifacts."""
+def _identity_fields(nodes, node_ids):
+    fields = {}
+    for node_id in node_ids:
+        node = nodes.get(node_id)
+        if node is None or node.id != node_id:
+            continue
+        fields[node_id] = {"kind": node.kind.value, "parent_stage_id": node.parent_stage_id}
+        parent = nodes.get(node.parent_stage_id)
+        if parent is not None:
+            fields.setdefault(node.parent_stage_id, {"kind": parent.kind.value})
+    return fields
+
+
+def node_identity_headset(runs_dir: Path, family: Family, node_ids: tuple[str, ...],
+                          owner_fields: dict | None = None) -> dict:
+    """Resolve selected identities from one transient snapshot of each family member."""
     store = GraphStore(runs_root=runs_dir)
     nodes = {}
     heads = []
     for run_id in _family_run_ids(family):
-        if run_id == family.self_id:
+        if run_id == family.self_id and owner_fields is not None:
             fields = owner_fields
-            manifest = _read_manifest(runs_dir, run_id)
-            heads.append({"run_id": run_id, "created_at": manifest.get("started_at") or manifest.get("created_at")})
         else:
             try:
-                _, fields = read_node_identity(store, run_id, node_id)
+                fields = _identity_fields(store.read(run_id).nodes, node_ids)
             except (ValueError, OSError):
                 continue
+        if not fields:
+            continue
+        if run_id == family.self_id:
+            manifest = _read_manifest(runs_dir, run_id)
+            heads.append({"run_id": run_id, "created_at": manifest.get("started_at") or manifest.get("created_at")})
         index = _read_node_index(runs_dir, run_id)
-        key = _run_node_keys(run_id, fields, index)[node_id]
-        if key not in nodes:
-            nodes[key] = {"id": node_id, "node_hash": (index.get(node_id) or {}).get("node_hash"), "runs": []}
-        nodes[key]["runs"].append(run_id)
+        keys = _run_node_keys(run_id, fields, index)
+        for node_id in node_ids:
+            if node_id not in fields or "parent_stage_id" not in fields[node_id]:
+                continue
+            key = keys[node_id]
+            if key not in nodes:
+                nodes[key] = {"id": node_id, "node_hash": (index.get(node_id) or {}).get("node_hash"), "runs": []}
+            nodes[key]["runs"].append(run_id)
     return {"nodes": nodes, "heads": heads, "schema_version": HEADSET_SCHEMA_VERSION}
 
 

@@ -173,9 +173,34 @@ def compute_context_fingerprint(
 
 def _context_fingerprint(runs_root: Path, request: NodeWriteOperationRequestV1, fields: dict) -> str:
     family = scan_family(runs_root, request.owner_run_id)
-    headset = node_identity_headset(runs_root, family, request.op_node_id, fields)
+    headset = node_identity_headset(runs_root, family, (request.op_node_id,), fields)
+    return _fingerprint_from_headset(headset, request)
+
+
+def notebook_context_fingerprints(runs_root: Path, requests: dict[str, NodeWriteOperationRequestV1]) -> dict[str, str]:
+    """Batch display fingerprints only. Every subsequent proposal still validates independently."""
+    if not requests:
+        return {}
+    first = next(iter(requests.values()))
+    owner = first.owner_run_id
+    if not _is_simple_run_id(owner) or any(req.owner_run_id != owner or req.op_node_id != key
+                                           for key, req in requests.items()):
+        raise ValueError("invalid_operation_target: owner_run_id")
+    if len(requests) == 1:
+        return {first.op_node_id: compute_context_fingerprint(runs_root, first)}
+    headset = node_identity_headset(runs_root, scan_family(runs_root, owner), tuple(requests))
+    result = {}
+    for node_id, req in requests.items():
+        try:
+            result[node_id] = _fingerprint_from_headset(headset, req)
+        except ValueError:
+            continue
+    return result
+
+
+def _fingerprint_from_headset(headset: dict, request: NodeWriteOperationRequestV1) -> str:
     node_key, node = _find_headset_node(headset, request)
-    if node is None:
+    if node is None or request.owner_run_id not in node["runs"]:
         raise ValueError("context_stale: node_index")
 
     runs = [str(run_id) for run_id in node.get("runs") or []]
