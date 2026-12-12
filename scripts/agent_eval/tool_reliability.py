@@ -1,7 +1,7 @@
 """Count tool receipts and subsequent operations separately, without scoring answers or inferring intent."""
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, deque
 import json
 from pathlib import Path
 
@@ -48,6 +48,50 @@ def _bound_scope(proposal, intent):
                           "intent": research.get("intent")})
 
 
+def _target_only_retry(messages, output):
+    """Verify two isolated plan exchanges, not the correctness or eventual execution of the plan."""
+    from jsonschema import Draft202012Validator
+    from workbench.agent.completion import CONTRACT_SCHEMA
+    from workbench.agent.completion_targets import contract_targets
+    from workbench.agent.task_requirements import enforce
+
+    original, refusal, retry, saved = messages
+    command = saved.get("command_id")
+    if (not command or any(p.get("command_id") != command for p in messages)
+            or refusal.get("tool_call_id") == saved.get("tool_call_id")):
+        return False
+    submissions = []
+    for request, response in ((original, refusal), (retry, saved)):
+        calls = request.get("tool_calls") or ()
+        if (request.get("role") != "assistant" or len(calls) != 1 or calls[0].get("tool_id") != "update_plan"
+                or not response.get("tool_call_id") or calls[0].get("tool_call_id") != response["tool_call_id"]
+                or not isinstance(calls[0].get("arguments"), dict)):
+            return False
+        submissions.append(calls[0]["arguments"])
+    before, after = submissions
+    plan = output.get("plan") or {}
+    if (not isinstance(plan, dict) or plan.get("status") != "draft" or plan.get("version") != 1
+            or plan.get("approved_version") is not None or (output.get("preflight") or {}).get("status") == "blocked"
+            or not before.get("steps") or not before.get("question")
+            or any(plan.get(k) != v for k, v in before.items() if k != "completion")):
+        return False
+    contract = plan.get("completion")
+    requirements = plan.get("task_requirements") or {}
+    if (not isinstance(requirements, dict) or requirements.get("status") != "verified"
+            or not Draft202012Validator(CONTRACT_SCHEMA).is_valid(contract)):
+        return False
+    targets = contract_targets(contract)
+    if (not targets or any(t["outcome"] == t["treatment"] for t in targets) or not requirements.get("estimands")
+            or enforce(dict(contract, missing=[], status="requirements_met"), requirements,
+                       source=contract["source"])["missing"]):
+        return False
+    added = {k: contract[k] for k in ("target", "targets") if k in contract}
+    completion = {**before["completion"], **added}
+    source = completion.get("source")
+    return (isinstance(source, dict) and after == {**before, "completion": completion}
+            and contract == {**completion, "source": {"sha256": contract["source"]["sha256"], **source}})
+
+
 def observe(record):
     """Count only message receipts. The persisted tool_receipt is a second copy of the same outcome."""
     conversation = record.get("conversation") or {}
@@ -62,6 +106,8 @@ def observe(record):
         counts["incomplete_records"] += 1
     calls, pending, executions = {}, set(), {}
     awaiting, reviewed, repairs = {}, {}, {}
+    adjacent = deque(maxlen=4)
+    last_omission = None
 
     def execution(ref, status, origin=None):
         if not ref:
@@ -79,6 +125,10 @@ def observe(record):
 
     for entry in conversation.get("entries") or ():
         payload = entry["payload"]
+        if entry["entry_type"] == "message":
+            adjacent.append(payload)
+        elif entry["entry_type"] not in {"turn_state", "design_advice_delivered", "tool_intent", "tool_receipt"}:
+            adjacent.clear()
         if entry["entry_type"] == "custom_message":
             if payload.get("message_type") == "operation_confirmation":
                 confirmation = payload.get("confirmation") or {}
@@ -129,6 +179,14 @@ def observe(record):
         failed = bool(output.get("error")) or operation.get("status") == "failed"
         if name == "update_plan" and output.get("saved") is False:
             counts["plans_not_saved"] += 1
+            args = call.get("arguments")
+            completion = args.get("completion") if isinstance(args, dict) else None
+            if (result["ok"] and not denied and not permission_required and isinstance(completion, dict)
+                    and not {"target", "targets"}.intersection(completion)
+                    and str(output.get("error")).startswith(("target:requested_estimand_unbound.",
+                         "Completion contract conflicts with the user request: target:requested_estimand_unbound."))):
+                counts["plan_target_omissions"] += 1
+                last_omission = payload
         if name == "update_plan" and any(b.get("code") == "PROJECT_OPERATION_DENIED"
                 for b in (output.get("preflight") or {}).get("blockers", ())):
             counts["plans_policy_blocked"] += 1
@@ -139,6 +197,9 @@ def observe(record):
                 execution(operation.get("record_id"), operation.get("status"))
         accepted = result["ok"] and not denied and not permission_required and not failed and (
             name != "update_plan" or output.get("saved") is True)
+        if (name == "update_plan" and accepted and call and len(adjacent) == 4 and adjacent[1] is last_omission
+                and _target_only_retry(adjacent, output)):
+            counts["plan_target_repairs"] += 1
         if not counts[name]:
             counts["first_" + name] += 1
             counts["first_" + name + "_ok"] += int(accepted)

@@ -63,6 +63,50 @@ def _result(status):
         "operation_record_id": "run", "operation_id": "workflow", "proposal_id": "idea", "status": status}}}
 
 
+def test_count_only_adjacent_target_corrections_with_a_matching_saved_draft():
+    from copy import deepcopy
+
+    entries = []
+    source = {"run_id": "study", "artifact_id": "sample"}
+    completion = {"source": source, "playbooks": [], "scope": "question"}
+    original = {"question": "Estimate ATC.", "completion": completion,
+                "steps": [{"step_id": "estimate", "operation_ids": ["study"], "title": "Estimate"}]}
+    target = {"estimand": "ATC", "outcome": "distance", "treatment": "access"}
+    corrected = dict(original, completion=dict(completion, target=target))
+    user = {"kind": "user_message"}
+    required = dict(version="agent.task-requirements/v1", status="verified", scope="question", estimands=["ATC"],
+                    sources=[user], latest_request=user, request_chain_sha256="f" * 64)
+    plan = dict(corrected, completion=dict(corrected["completion"], source=dict(source, sha256="f" * 64)),
+                version=1, status="draft", task_requirements=required)
+    _call(entries, original, {"ok": True, "output": {"saved": False,
+          "error": "target:requested_estimand_unbound. Bind every requested target."}}, "update_plan")
+    _call(entries, corrected, {"ok": True, "output": {"saved": True, "plan": plan}}, "update_plan")
+    for entry in entries:
+        entry["payload"]["command_id"] = "request"
+
+    def count(messages):
+        return observe({"status": "ran", "conversation": {"entries": messages}})
+
+    before, rejection, retry, saved = entries
+    assert count(entries)["plan_target_omissions"] == count(entries)["plan_target_repairs"] == 1
+    assert count(entries)["plans_not_saved"] == 1 and count(entries)["first_update_plan_ok"] == 0
+    for boundary in ({"entry_type": "message", "payload": {"role": "user"}},
+                     {"entry_type": "plan_edit_intent", "payload": {}}, _result("completed")):
+        assert not count([before, rejection, boundary, retry, saved])["plan_target_repairs"]
+    for field in ({"question": "Changed"}, {"steps": []}, {"completion": dict(corrected["completion"],
+                  source=dict(source, run_id="changed"))}):
+        changed = deepcopy(entries)
+        changed[2]["payload"]["tool_calls"][0]["arguments"].update(field)
+        assert not count(changed)["plan_target_repairs"], "Do not credit a different request"
+    for field in ({"completion": completion}, {"status": "blocked"}, {"steps": []},
+                  {"task_requirements": dict(required, estimands=["ATT"])}):
+        _saved = {"ok": True, "output": {"saved": True, "plan": dict(plan, **field)}}
+        other = dict(saved, payload=dict(saved["payload"], content=json.dumps(_saved)))
+        assert not count([before, rejection, retry, other])["plan_target_repairs"]
+    saved["payload"]["command_id"] = "another"
+    assert not count(entries)["plan_target_repairs"], "Link both receipts to the same command"
+
+
 def test_count_the_first_real_submission_separately_from_all_preparations():
     entries = []
     record = {"status": "ran", "conversation": {"entries": entries}}
