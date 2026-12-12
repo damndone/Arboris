@@ -144,15 +144,11 @@ def _require_nested_keys(
     return value
 
 
-def _require_present_values(series: pd.Series, values: list[Any], name: str) -> None:
-    """A filter on a value the column does not hold keeps or drops nothing it meant to, without any sign of it."""
-    absent = [value for value in values if not series.eq(value).any()]
-    _refuse_absent_values(series, absent, name)
-
-
-def _refuse_absent_values(series: pd.Series, absent: list[Any], name: str) -> None:
+def _refuse_absent_values(series: pd.Series, absent: list[Any], name: str, *, suggest: bool) -> None:
     if not absent:
         return
+    if not suggest:
+        raise DataColumnCastValidationError(f"{name} contains an absent value")
     levels = series.dropna().astype(str).unique()
     close = [match for value in absent for match in difflib.get_close_matches(str(value), levels, n=3, cutoff=0.6)]
     hint = f" Closest values: {', '.join(dict.fromkeys(close))}." if close else (
@@ -163,7 +159,25 @@ def _refuse_absent_values(series: pd.Series, absent: list[Any], name: str) -> No
     )
 
 
-def _subset_filter_mask(series: pd.Series, filter_spec: Mapping[str, Any], name: str) -> pd.Series:
+def check_subset_filters(frame, spec):
+    """Use execution's filter semantics on the bound columns only. Keep source values local."""
+    filters = spec.get("filters")
+    if not isinstance(filters, list) or not filters:
+        return None
+    for index, item in enumerate(filters):
+        if not isinstance(item, dict) or not isinstance(column := item.get("column"), str) or column not in frame:
+            return None
+        name = f"subset.filters[{index}]"
+        try:
+            _subset_filter_mask(frame[column], item, name, suggest=False)
+        except DataColumnCastValidationError:
+            raise DataColumnCastValidationError(
+                f"{name} is invalid for its column. Verify the operator, type and exact values using permitted summaries."
+            ) from None
+    return "Individual filters are valid. The combined sample is checked at execution."
+
+
+def _subset_filter_mask(series: pd.Series, filter_spec: Mapping[str, Any], name: str, *, suggest=True) -> pd.Series:
     filter_keys = _require_nested_keys(
         filter_spec,
         name=name,
@@ -197,9 +211,10 @@ def _subset_filter_mask(series: pd.Series, filter_spec: Mapping[str, Any], name:
             matched = numeric_membership(series, targets, exclude=operator in {"ne", "not_in"})
             if matched is not None:
                 mask, absent = matched
-                _refuse_absent_values(series, absent, name)
+                _refuse_absent_values(series, absent, name, suggest=suggest)
                 return mask
-            _require_present_values(series, targets, name)
+            absent = [item for item in targets if not series.eq(item).any()]
+            _refuse_absent_values(series, absent, name, suggest=suggest)
             if scalar:
                 mask = series.eq(value) if operator == "eq" else series.notna() & series.ne(value)
             else:

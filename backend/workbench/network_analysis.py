@@ -47,24 +47,15 @@ class NetworkInputError(ValueError):
     """The frame does not describe a network this operation can read."""
 
 
-def _adjacency(frame: pd.DataFrame, columns: Sequence[str], label_column: str | None) -> tuple[list[str], np.ndarray]:
+def adjacency_labels(frame: pd.DataFrame, columns: Sequence[str], label_column: str | None) -> list[str]:
+    """Validate the identities without constructing or traversing the network."""
     if len(frame) != len(columns):
         raise NetworkInputError(
             f"an adjacency matrix is square: {len(columns)} matrix columns but {len(frame)} rows. "
             "List every matrix column, in the same order as the rows, and nothing else")
     _check_node_limit(len(columns))
-    try:
-        matrix = frame.loc[:, list(columns)].apply(pd.to_numeric, errors="raise").to_numpy(dtype=float)
-    except (TypeError, ValueError) as exc:
-        raise NetworkInputError("adjacency matrix entries must be numbers 0 or 1") from exc
-    if not all_zero_one(matrix):
-        if np.isnan(matrix).any():
-            raise NetworkInputError("the adjacency matrix has missing entries; a tie is 1 and no tie is 0")
-        shown = sorted({float(value) for value in np.unique(matrix) if value not in (0.0, 1.0)})[:5]
-        raise NetworkInputError(
-            f"adjacency entries must be 0 or 1; found {shown}. Weighted networks are not supported")
     if label_column is None:
-        return [str(column) for column in columns], matrix
+        return [str(column) for column in columns]
     labels = [str(value) for value in frame[label_column]]
     if len(set(labels)) != len(labels):
         raise NetworkInputError(f"{label_column} names a node twice")
@@ -78,6 +69,21 @@ def _adjacency(frame: pd.DataFrame, columns: Sequence[str], label_column: str | 
         raise NetworkInputError(
             f"the matrix column names do not match the node names in {label_column} (ignoring case); "
             "omit label_column to name the nodes by the matrix columns")
+    return labels
+
+
+def _adjacency(frame: pd.DataFrame, columns: Sequence[str], label_column: str | None) -> tuple[list[str], np.ndarray]:
+    labels = adjacency_labels(frame, columns, label_column)
+    try:
+        matrix = frame.loc[:, list(columns)].apply(pd.to_numeric, errors="raise").to_numpy(dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise NetworkInputError("adjacency matrix entries must be numbers 0 or 1") from exc
+    if not all_zero_one(matrix):
+        if np.isnan(matrix).any():
+            raise NetworkInputError("the adjacency matrix has missing entries; a tie is 1 and no tie is 0")
+        shown = sorted({float(value) for value in np.unique(matrix) if value not in (0.0, 1.0)})[:5]
+        raise NetworkInputError(
+            f"adjacency entries must be 0 or 1; found {shown}. Weighted networks are not supported")
     return labels, matrix
 
 

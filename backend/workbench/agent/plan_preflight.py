@@ -197,19 +197,39 @@ def _check_automatic_exploration_groups(frame, column):
         raise OperationValidationError(message) from exc
 
 
-def check_workflow_group_limits(frame, steps):
-    """Check automatic grouping on the resolved base before admitting a workflow."""
+def _subset_values(frame, spec):
+    from ..data_operations.common import check_subset_filters
+
+    return check_subset_filters(frame, spec)
+
+
+def _matrix_roles(frame, spec):
+    from .network_capability import check_matrix_bindings
+
+    return check_matrix_bindings(frame, spec)
+
+
+_SOURCE_CHECKS = {"data.subset": _subset_values, "network.centrality": _matrix_roles}
+
+
+def check_direct_inputs(frame, steps):
+    """Use the normalized frame bindings before approval, leaving derived inputs to their owners."""
     checked = set()
+    validators = _SOURCE_CHECKS if frame.size <= SOURCE_CHECK_CELLS else {}
     for step in steps:
         spec = step["spec"]
-        column = _automatic_exploration_group(step["operation_id"], spec)
-        if column is None or "source" in spec or column not in frame or column in checked:
+        if "source" in spec:
             continue
+        operation = step["operation_id"]
         try:
-            _check_automatic_exploration_groups(frame, column)
-        except OperationValidationError as exc:
+            if operation in validators and not spec.get("by_group"):
+                validators[operation](frame, spec)
+            column = _automatic_exploration_group(operation, spec)
+            if column is not None and column in frame and column not in checked:
+                _check_automatic_exploration_groups(frame, column)
+                checked.add(column)
+        except (ValueError, OperationValidationError) as exc:
             raise OperationValidationError(f"workflow step {step['step_id']}: {exc}") from exc
-        checked.add(column)
 
 
 def _workflow_checks(root, proposal, checks, cache, *, completion=None):
@@ -265,6 +285,8 @@ def input_check_kind(op):
     from .workflow_capability_adapters import get_workflow_capability_adapter
     from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
 
+    if op in _SOURCE_CHECKS:
+        return "source_bindings"
     if op in P7_REQUEST_SCHEMAS and p7_pack_registry.get(op).has_input_preflight:
         return "pack_validator"
     test = TEST_FAMILIES.get(op.removeprefix("test.")) if op.startswith("test.") else None
@@ -346,6 +368,8 @@ def check_workflow_inputs(steps, frame, checks, *, project_root=None) -> set[str
             if column is not None and column in frame:
                 _check_automatic_exploration_groups(frame, column)
                 message = "Automatic grouping is within the registered group limit."
+            elif kind == "source_bindings" and not spec.get("by_group") and all(column in frame for column in bound):
+                message = _SOURCE_CHECKS[op](frame, spec)
             elif kind == "pack_validator":
                 p7_pack_registry.get(op).preflight_inputs(frame, request)
                 message = "The pack's declared input checks passed. Additional checks may run during execution."

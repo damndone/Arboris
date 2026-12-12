@@ -67,7 +67,7 @@ class OrchestrationProposals:
         if not isinstance(steps, list) or not target.get("run_id") or not target.get("node_ref"):
             return None, None
         from ..statistical_exploration import resolve_statistical_source
-        from .plan_preflight import check_workflow_group_limits
+        from .plan_preflight import check_direct_inputs
         from .workflow_contracts import validate_workflow_steps
 
         project_root = Path(getattr(self.context_provider, "project_root", self.repository.root.parent)).expanduser().resolve()
@@ -87,7 +87,7 @@ class OrchestrationProposals:
             if decisive is None:
                 raise
             raise OperationValidationError(f"{missing} Also, with the columns that exist, {decisive}") from missing
-        check_workflow_group_limits(frame, normalized)
+        check_direct_inputs(frame, normalized)
         return source["source_sha256"], frame
 
     def _proposal_source_frame(self, target: dict[str, Any]) -> Any:

@@ -7,7 +7,7 @@ from typing import Any
 
 import pandas as pd
 
-from ..network_analysis import NetworkInputError, network_centrality
+from ..network_analysis import NetworkInputError, adjacency_labels, network_centrality
 from .bounds import listed
 
 INPUT_FORMS = ("adjacency_matrix", "edge_list")
@@ -90,6 +90,18 @@ def _columns(request: Mapping[str, Any]) -> list[str]:
     if request["options"]["input_form"] == "adjacency_matrix":
         return [*bindings["matrix_columns"], *([bindings["label_column"]] if bindings.get("label_column") else [])]
     return [bindings["source_column"], bindings["target_column"]]
+
+
+def check_matrix_bindings(frame, spec):
+    """Check only requested identities without exposing the other nodes in a validation error."""
+    options = spec["options"]
+    if options["input_form"] != "adjacency_matrix":
+        return None
+    bindings = spec["column_bindings"]
+    labels = adjacency_labels(frame, bindings["matrix_columns"], bindings.get("label_column"))
+    if options.get("nodes") and set(options["nodes"]).difference(labels):
+        raise NetworkInputError("Use exact node names, including case, from the bound labels or matrix columns.")
+    return "Matrix dimensions, label order and requested nodes agree. Edges are checked at execution."
 
 
 def execute_network_request(frame: pd.DataFrame, request: Mapping[str, Any], error: type[Exception]) -> dict[str, Any]:
