@@ -776,6 +776,20 @@ def complete_numeric_design(frame: pd.DataFrame, *, weighted=False):
     return positions, result
 
 
+def complete_case_mask(frame: pd.DataFrame) -> np.ndarray:
+    """A positional selection shared by model preparation and its sample provenance."""
+    if not frame.columns.is_unique or frame.columns.nlevels != 1:
+        return frame.notna().all(axis=1).to_numpy(dtype=bool)
+    nullable = _nullable_columns(frame[name] for name in frame)
+    if not nullable:
+        return np.ones(len(frame), dtype=bool)
+    result = _joint_observations(nullable, select=True)
+    if result is not None:
+        return result[1]
+    _, excluded = missing_profile(frame, frame.columns)
+    return np.logical_not(excluded, out=excluded)
+
+
 def complete_cases(frame: pd.DataFrame, columns: Sequence[str] | None = None) -> pd.DataFrame:
     """Retain complete rows in original index order. Omit columns for a preselected read-only frame."""
     selected = frame if columns is None else frame.loc[:, list(columns)]
