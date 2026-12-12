@@ -430,8 +430,12 @@ class OrchestrationTools:
         async def run_operation(arguments: dict[str, Any], context) -> dict[str, Any]:
             from ..contracts.common.errors import OperationValidationError
 
+            from ..data_operations.source_cache import workflow_source_scope
+
+            workflow = arguments.get("operation_id") == "operation.multi_step" or "intent" in arguments or "fit_ref" in arguments
             try:
-                return await _run_operation(arguments, context)
+                with workflow_source_scope(enabled=workflow and self.execution_mode != "auto"):
+                    return await _run_operation(arguments, context)
             except OperationValidationError as exc:
                 note = self._validation_followup(str(exc), arguments, session_id)
                 if note is None:
@@ -578,15 +582,17 @@ class OrchestrationTools:
                 plan = plan_binding.bind_current(self.plan_store, proposal)
                 ref = PlanProposalRef.of(proposal)
                 step = next((s for s in plan.steps if s.proposal_ref == ref), None) if plan else None
-                return {"prepared": True, "proposal_ref": ref.to_dict(),
-                        **({"plan_step_id": step.step_id} if step else {}),
-                        "operation_ids": operation_ids(proposal),
-                        "guidance": (f"Run the prepared step with run_operation arguments "
-                                     f"{json.dumps({'plan_step_id': step.step_id})} and no other field, under "
-                                     "normal permissions." if step
-                                     else "No open plan step matches this request, so it has no plan_step_id, and its "
-                                     "proposal_id is not a plan_step_id. To run it, send the same arguments without "
-                                     "prepare_only; to run it as a plan step, add a matching step with update_plan.")}
+                receipt = {"prepared": True, "proposal_ref": ref.to_dict(), "operation_ids": operation_ids(proposal)}
+                if step:
+                    receipt.update(plan_step_id=step.step_id, guidance=(
+                        f"Run the prepared step with run_operation arguments {json.dumps({'plan_step_id': step.step_id})} "
+                        "and no other field, under normal permissions."))
+                elif plan is None and self.execution_mode != "auto":
+                    receipt.update(self._standalone_preflight(session_id, proposal))
+                else:
+                    receipt["guidance"] = ("No matching plan step. A proposal_id is not a plan_step_id. "
+                                           "Use update_plan to add a matching step before requesting execution.")
+                return receipt
             cluster_variable = self._clustered_analysis_loop_intent(arguments)
             if operation_id == "model.rerun" and cluster_variable is not None:
                 proposal, details = self._prepare_analysis_loop_proposal_from_agent_arguments(
@@ -624,13 +630,14 @@ class OrchestrationTools:
                     current_plan = self._current_plan(session_id)
                     if current_plan is None or current_plan.status in {"draft", "needs_approval"}:
                         return dict(_AUTO_WORKFLOW_PLAN_REQUIRED)
-                source_sha = contrast_digest if bound_design else self._preflight_workflow_columns(arguments)
+                source_sha, frame = (contrast_digest, None) if bound_design else self._preflight_workflow_columns(arguments)
                 if contrast_digest and source_sha != contrast_digest:
                     raise ToolVisibleError("The selected contrast source changed.")
                 if source_sha is not None:
                     preconditions["source_artifact_fingerprint"] = source_sha
-                self._preflight_pack_steps(arguments)
-                self._preflight_claimed_exclusions(arguments, self._latest_user_text(session_id))
+                self._preflight_pack_steps(arguments, frame=frame)
+                self._preflight_claimed_exclusions(arguments, self._latest_user_text(session_id), frame=frame)
+                del frame
             request = OperationRequest.from_arguments(
                 {**arguments, "operation_id": operation_id, "preconditions": preconditions})
             if current_plan is not None:
@@ -1025,10 +1032,45 @@ class OrchestrationTools:
                 matches.append(proposal)
         return matches[0] if len(matches) == 1 else None
 
-    async def _run_bound_plan_proposal(self, proposal, session_id, *, named_step=None, server_report=False):
-        from .operation_requests import publish
+    def _check_prepared_request(self, session_id, proposal, *, step=None, completion=None, bounded=False):
+        """The review and activation paths share checks, never a previous check's authority."""
         from .plan_preflight import check_step, operation_ids
         from .plans import PlanProposalRef, PlanStep
+
+        if step is None:
+            step = PlanStep("prepared", "Prepared operation", tuple(operation_ids(proposal)),
+                            proposal_ref=PlanProposalRef.of(proposal))
+        root = self.data_operation_project_root or self.repository.root.parent
+        cache = {}
+        check = check_step(root, self.repository, session_id, step, registry=self.operation_registry,
+                           cache=cache, completion=completion)
+        if check["status"] != "blocked" and proposal.operation_id == "operation.multi_step":
+            frame = next((table for source, table in cache.items() if source.view() == check.get("source")), None)
+            if frame is not None or not bounded:
+                self._preflight_claimed_exclusions(proposal.to_dict(), self._latest_user_text(session_id), frame=frame)
+        return check
+
+    def _standalone_preflight(self, session_id, proposal):
+        """Show bounded validation results without activating the prepared revision."""
+        from ..contracts.common.errors import OperationValidationError
+
+        try:
+            check = self._check_prepared_request(session_id, proposal, bounded=True)
+        except OperationValidationError as exc:
+            return {"preflight": {"status": "blocked"}, "guidance": str(exc)}
+        status = check["status"]
+        if status == "blocked":
+            reason = next(item["message"] for item in check["checks"] if item["status"] == "blocked")
+            return {"preflight": {"status": status}, "guidance": reason}
+        pending = sorted({item["code"] for item in check["checks"] if item["status"] == "deferred"})
+        return {"preflight": {"status": status, "deferred": pending},
+                "guidance": "Prepared only. A proposal_id is not a plan_step_id. For review send the typed request "
+                            "without prepare_only. Deferred checks still apply."}
+
+    async def _run_bound_plan_proposal(self, proposal, session_id, *, named_step=None, server_report=False):
+        from .operation_requests import publish
+        from .plan_preflight import operation_ids
+        from .plans import PlanProposalRef
 
         plan = (self._current_plan(session_id) if named_step is not None
                 else plan_binding.bind_current(self.plan_store, proposal))
@@ -1038,21 +1080,16 @@ class OrchestrationTools:
             raise ToolVisibleError("The selected plan step changed. Review the current plan before running it.")
         if plan is None and self.execution_mode == "auto":
             return dict(_AUTO_WORKFLOW_PLAN_REQUIRED)
-        if plan is None:
-            step = PlanStep("prepared", "Prepared operation", tuple(operation_ids(proposal)), proposal_ref=ref)
-        elif step is None or step.status in {"done", "skipped", "failed"}:
+        if plan is not None and (step is None or step.status in {"done", "skipped", "failed"}):
             return {"executed": False, "needs_plan_step": True, "operation_ids": operation_ids(proposal),
                     "guidance": "Declare one open step for these operations or submit a new typed request for review."}
-        root = self.data_operation_project_root or self.repository.root.parent
-        check = check_step(root, self.repository, session_id, step, registry=self.operation_registry, cache={},
-                           completion=plan.completion if plan else None)
+        check = self._check_prepared_request(session_id, proposal, step=step, completion=plan.completion if plan else None)
         if check["status"] == "blocked":
             reason = next(item["message"] for item in check["checks"] if item["status"] == "blocked")
             raise ToolVisibleError(f"PLAN_PREFLIGHT_BLOCKED: {reason}")
-        if proposal.operation_id == "operation.multi_step":
-            self._preflight_claimed_exclusions(proposal.to_dict(), self._latest_user_text(session_id))
-            if self.execution_mode == "auto" and plan.status in {"draft", "needs_approval"}:
-                return dict(_AUTO_WORKFLOW_PLAN_REQUIRED)
+        if (proposal.operation_id == "operation.multi_step" and self.execution_mode == "auto"
+                and plan.status in {"draft", "needs_approval"}):
+            return dict(_AUTO_WORKFLOW_PLAN_REQUIRED)
         try:
             active = self.proposal_store.activate_plan_proposal(proposal)
         except ProposalConfirmationError as exc:

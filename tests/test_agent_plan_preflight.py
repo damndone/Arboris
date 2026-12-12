@@ -706,3 +706,51 @@ def test_closed_legacy_workflow_step_does_not_block_new_operations(fixture):
         approved = client.post(PLAN + "/approve", params={"project_root": str(fixture.project_root)}, json={"version": 1})
     assert approved.status_code == 200, approved.text
     assert approved.json()["plan"]["steps"][0]["status"] == "failed"
+
+
+def test_ordinary_review_checks_one_verified_frame_for_columns_method_and_exclusion(fixture, monkeypatch):
+    from workbench.data_operations import casts, frames
+
+    decoded = []
+    read = casts._read_frame
+
+    def decode(path, *args, **kwargs):
+        decoded.append((path, kwargs.get("stream") is not None))
+        return read(path, *args, **kwargs)
+
+    arguments = _arguments(fixture, [_test_step(["a", "b"])])
+    arguments["expected_effect"] = ["Compare the groups excluding north"]
+    monkeypatch.setattr(casts, "_read_frame", decode)
+    monkeypatch.setattr(frames, "_read_frame", decode)
+    result = _execute_tool(fixture, "run_operation", arguments)
+    assert not result.ok and "north" in str(result.error_details), result
+    import pandas as pd
+
+    copy_on_write = int(pd.__version__.split(".")[0]) >= 3 or pd.options.mode.copy_on_write is True
+    assert [stream for _, stream in decoded] == ([True] if copy_on_write else [True, True])
+    assert fixture.orchestrator.operation_store.list_records() == []
+
+
+def test_unbound_preparation_reports_blockers_before_resubmission_and_never_executes(fixture):
+    prepared = _prepare(fixture, _test_step(["a", "unobserved"]))
+    assert prepared.ok and prepared.output["prepared"], prepared
+    assert prepared.output["preflight"]["status"] == "blocked"
+    assert "group_order" in prepared.output["guidance"]
+    assert "same arguments" not in prepared.output["guidance"]
+    assert not prepared.output.get("requires_confirmation")
+    assert fixture.orchestrator.operation_store.list_records() == []
+
+
+def test_prepare_only_checks_claimed_exclusions_but_keeps_large_source_deferred(fixture, monkeypatch):
+    from workbench.agent import plan_preflight
+
+    arguments = _arguments(fixture, [_test_step(["a", "b"])])
+    arguments.update(prepare_only=True, expected_effect=["Compare the groups excluding north"])
+    first = _execute_tool(fixture, "run_operation", arguments)
+    assert first.ok and first.output["preflight"]["status"] == "blocked"
+    assert "north" in first.output["guidance"] and "filters" in first.output["guidance"]
+    monkeypatch.setattr(plan_preflight, "_SOURCE_BYTES", 1)
+    second = _execute_tool(fixture, "run_operation", arguments)
+    assert second.ok and second.output["preflight"]["status"] == "deferred"
+    assert "SOURCE_CHECK_DEFERRED" in second.output["preflight"]["deferred"]
+    assert fixture.orchestrator.operation_store.list_records() == []

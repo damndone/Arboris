@@ -20,7 +20,8 @@ _PROPOSAL_REF_SCHEMA = {"type": "object", "required": ["proposal_id", "revision"
 
 def _run_schema(operation_schema):
     schema = wire_schema(operation_schema)
-    prepare = {"type": "boolean", "const": True}
+    prepare = {"type": "boolean", "const": True,
+               "description": "Preflight only. Omit for an Ask review card, even when user confirmation is required."}
     plan_step = {"type": "string", "minLength": 1, "maxLength": 200}
     reasons = {"type": "array", "minItems": 1, "maxItems": 24, "items": {
         "type": "object", "required": ["reason"], "additionalProperties": False,
@@ -252,7 +253,7 @@ def build_chain_tool_registry(
                 "In Auto mode the person approves it once and planned steps then run "
                 "without a card. For full analysis, bind textual promises in completion.requirements to exact "
                 "registered step specifications; attach original producer records and artifact refs in "
-                "completion_evidence.requirements. To check an exact step before approval, first call "
+                "completion_evidence.requirements. For preflight of an open plan step call "
                 "run_operation with prepare_only. The Workbench binds it to the unique matching open step. "
                 "Future inputs and unsupported checks stay deferred."
             ),
@@ -268,12 +269,12 @@ def build_chain_tool_registry(
             "For a matching design send only fit_ref and playbook if supplied, else only source and intent. "
             "Use inspected column_names. Map owner_run_id to source.run_id and dataset_node_id "
             "(or dataset op_node_id) to source.node_ref. Ask about ambiguous roles. "
-            "In Ask group compatible steps in one proposal. Split for dependent decisions or separate approval. "
+            "In Ask submit one proposal directly for compatible steps. Split at dependent decisions. "
             "For review omit prepare_only. Full call top-level fields include operation_id, target, preconditions, "
             "changes, evidence_refs, expected_effect, risks. Use inspected references and bound addresses. "
             "changes must be a JSON object, never a JSON-encoded string. Step fields (including "
             "expected_artifacts) go on that step in changes.steps, never on changes itself. "
-            "Use prepare_only=true for plan preflight. Run a bound step with only plan_step_id, or send only "
+            "Run a bound step with only plan_step_id, or send only "
             "request_ref from inspect_analysis_completion.operation_requests. Normal permissions apply. "
             "Request the planned report after fitting. When delivery_check.status is requirements_met, "
             "answer from registered evidence and the report."

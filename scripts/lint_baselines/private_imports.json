@@ -49,7 +49,6 @@
     "workbench.jsonl_store._exclusive_jsonl_lock": 1
   },
   "backend/workbench/agent/orchestration_proposals.py": {
-    "workbench.data_operations.frames._read_frame": 1,
     "workbench.repository.run_repository._resolve_run_root": 1
   },
   "backend/workbench/agent/plan_criteria.py": {

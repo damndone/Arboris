@@ -254,8 +254,8 @@ def test_a_plan_that_claims_an_exclusion_no_step_applies_is_refused(tmp_path):
     proposals.context_provider = type("Provider", (), {"project_root": tmp_path})()
     proposals.repository = type("Repository", (), {"root": tmp_path / "workbench"})()
     import workbench.data_operations as operations
-    original = operations.resolve_data_column_cast_context
-    operations.resolve_data_column_cast_context = lambda *a, **k: {"source_artifact_path": "../../florida.parquet"}
+    original = operations.resolve_data_column_cast_source
+    operations.resolve_data_column_cast_source = lambda *a, **k: ({"source_artifact_id": "fixture"}, pd.read_parquet(tmp_path / "florida.parquet"))
     (tmp_path / "runs" / "run").mkdir(parents=True)
     fit = [{"step_id": "fit", "operation_id": "model.genesis", "spec": {"branches": [{"branch_id": "b", "outcome": "buchanan00", "predictors": ["perot96"]}]}}]
     target = {"run_id": "run", "node_ref": "stage:cleaned"}
@@ -277,7 +277,7 @@ def test_a_plan_that_claims_an_exclusion_no_step_applies_is_refused(tmp_path):
                               (["Fit OLS on all counties"], fit)):
             proposals._preflight_claimed_exclusions({"changes": {"steps": steps}, "target": target, "expected_effect": effect})
     finally:
-        operations.resolve_data_column_cast_context = original
+        operations.resolve_data_column_cast_source = original
 
 
 def test_pack_step_frame_checks_run_before_the_person_is_asked(tmp_path):
@@ -294,8 +294,8 @@ def test_pack_step_frame_checks_run_before_the_person_is_asked(tmp_path):
     proposals.context_provider = type("Provider", (), {"project_root": tmp_path})()
     proposals.repository = type("Repository", (), {"root": tmp_path / "workbench"})()
     import workbench.data_operations as operations
-    original = operations.resolve_data_column_cast_context
-    operations.resolve_data_column_cast_context = lambda *a, **k: {"source_artifact_path": "../../panel.parquet"}
+    original = operations.resolve_data_column_cast_source
+    operations.resolve_data_column_cast_source = lambda *a, **k: ({"source_artifact_id": "fixture"}, pd.read_parquet(tmp_path / "panel.parquet"))
     (tmp_path / "runs" / "run").mkdir(parents=True)
     target = {"run_id": "run", "node_ref": "stage:cleaned"}
     options = {"unit_column": "state", "time_column": "year", "treated_unit": "1"}
@@ -311,7 +311,7 @@ def test_pack_step_frame_checks_run_before_the_person_is_asked(tmp_path):
         # A step that reads another step's output is checked at execution, where that frame exists.
         proposals._preflight_pack_steps(plan([2000, 2004], [2005, 2007], source={"from_step": "prep", "output": "produced_dataset"}))
     finally:
-        operations.resolve_data_column_cast_context = original
+        operations.resolve_data_column_cast_source = original
 
 
 
@@ -327,8 +327,8 @@ def test_a_test_familys_own_data_checks_run_before_the_person_is_asked(tmp_path)
     proposals.context_provider = type("Provider", (), {"project_root": tmp_path})()
     proposals.repository = type("Repository", (), {"root": tmp_path / "workbench"})()
     import workbench.data_operations as operations
-    original = operations.resolve_data_column_cast_context
-    operations.resolve_data_column_cast_context = lambda *a, **k: {"source_artifact_path": "../../trial.parquet"}
+    original = operations.resolve_data_column_cast_source
+    operations.resolve_data_column_cast_source = lambda *a, **k: ({"source_artifact_id": "fixture"}, pd.read_parquet(tmp_path / "trial.parquet"))
     (tmp_path / "runs" / "run").mkdir(parents=True)
     target = {"run_id": "run", "node_ref": "stage:cleaned"}
 
@@ -356,7 +356,7 @@ def test_a_test_familys_own_data_checks_run_before_the_person_is_asked(tmp_path)
         stepped["changes"]["steps"][0]["spec"]["source"] = {"from_step": "prep", "output": "produced_dataset"}
         proposals._preflight_pack_steps(stepped)
     finally:
-        operations.resolve_data_column_cast_context = original
+        operations.resolve_data_column_cast_source = original
 
 def test_period_lists_the_engine_would_refuse_are_refused_before_approval():
     """QRData 374 (6af0a0da round): range objects and a one-period pre list were approved, then failed in the engine."""

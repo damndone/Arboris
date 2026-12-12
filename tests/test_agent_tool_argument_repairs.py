@@ -347,3 +347,18 @@ def test_a_read_asking_for_more_than_its_maximum_reads_the_maximum_with_a_note()
 def test_only_read_counts_above_their_maximum_are_clamped(side_effect, arguments):
     clamped, notes = _clamped(side_effect, arguments)
     assert clamped == arguments and notes == []
+
+
+def test_union_branch_explanations_preserve_shared_constraints_and_exact_paths():
+    choice = {"properties": {"count": {"type": "integer", "minimum": 1}}, "oneOf": [
+        {"properties": {"kind": {"const": "use"}}, "required": ["key"]},
+        {"properties": {"kind": {"const": "skip"}}}]}
+    schema = {"properties": {"items": {"type": "array", "items": choice}}}
+    use = {"kind": "use", "count": 0}
+    details = tools_module.validation_details(schema, {"items": [use]})
+    assert {(d["path"], d["constraint"]) for d in details} == {
+        ("items.0.count", "minimum"), ("items.0", "required")}
+    assert next(d["required_paths"] for d in details if "required_paths" in d) == ["arguments.items.0.key"]
+    assert tools_module.validation_details(schema, {"items": [{**use, "key": "ok", "count": 1}]}) == []
+    ambiguous = {"oneOf": [{"properties": {"id": {"const": "x"}}}, {"required": ["id"]}]}
+    assert tools_module.validation_details(ambiguous, {"id": "x"})[0]["constraint"] == "oneOf"

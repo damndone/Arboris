@@ -55,7 +55,7 @@ class OrchestrationProposals:
             return requested_active_head_run_id
 
 
-    def _preflight_workflow_columns(self, arguments: dict[str, Any]) -> str | None:
+    def _preflight_workflow_columns(self, arguments: dict[str, Any]) -> tuple[str | None, Any]:
         """Check workflow columns and automatic group counts before admission.
 
         Confirmation compiles against the same columns; in QRData 40 all 12 stuck operations
@@ -65,7 +65,7 @@ class OrchestrationProposals:
         steps = (arguments.get("changes") or {}).get("steps")
         target = arguments.get("target") or {}
         if not isinstance(steps, list) or not target.get("run_id") or not target.get("node_ref"):
-            return
+            return None, None
         from ..statistical_exploration import resolve_statistical_source
         from .plan_preflight import check_workflow_group_limits
         from .workflow_contracts import validate_workflow_steps
@@ -76,108 +76,78 @@ class OrchestrationProposals:
                 project_root, source_run_id=str(target["run_id"]), source_node_id=str(target["node_ref"]),
                 source_artifact_id=str(target["artifact_id"]))
         except (OSError, ValueError, KeyError):
-            return None  # Confirmation resolves the source for itself and reports any failure there.
+            return None, None  # Confirmation resolves the source for itself and reports any failure there.
         from ..contracts.common.errors import OperationValidationError
 
         try:
             normalized = validate_workflow_steps(steps, available_columns=list(frame.columns))
         except OperationValidationError as missing:
-            decisive = self._refusal_with_existing_columns(steps, frame) if "missing column(s)" in str(missing) else None
+            decisive = (self._preflight_pack_steps(arguments, frame=frame, existing_only=True)
+                        if "missing column(s)" in str(missing) else None)
             if decisive is None:
                 raise
             raise OperationValidationError(f"{missing} Also, with the columns that exist, {decisive}") from missing
         check_workflow_group_limits(frame, normalized)
-        return source["source_sha256"]
+        return source["source_sha256"], frame
 
-    def _refusal_with_existing_columns(self, steps: list[Any], frame: Any) -> str | None:
-        """The data preflight's refusal of a step run on only the listed columns that exist, so both come at once.
+    def _proposal_source_frame(self, target: dict[str, Any]) -> Any:
+        """Resolve the source and its verified frame from the same descriptor."""
+        from ..data_operations import resolve_data_column_cast_source
 
-        Panel 80dc0464 and explore-reported-quantities-20261211, qrdata 116 and 171: a list with misremembered
-        diagnosis names was refused for them, and the next call learnt that the pair itself is binary.
-        A step that names a single column which does not exist is left to the first refusal.
-        """
+        root = getattr(self.context_provider, "project_root", self.repository.root.parent)
+        try:
+            source, frame = resolve_data_column_cast_source(
+                root, source_run_id=str(target["run_id"]), source_node_id=str(target["node_ref"]))
+        except (OSError, ValueError, KeyError):
+            return None
+        if target.get("artifact_id") not in (None, source["source_artifact_id"]):
+            raise ToolVisibleError("The selected dataset changed. Inspect its current artifact.")
+        return frame
+
+    def _preflight_pack_steps(self, arguments: dict[str, Any], *, frame=None, existing_only=False) -> str | None:
+        """Check direct inputs once. A missing-column diagnostic may also explain incompatible known columns."""
+        from ..contracts.common.errors import OperationValidationError
         from .p7_pack_registry import p7_pack_registry
         from .workflow_capability_adapters import preflight_statistical
         from .workflow_contract_parts.graph import _with_single_values
-
-        present = {str(column) for column in frame.columns}
-        pack = set(p7_pack_registry.operation_ids())
-        for step in steps:
-            if not (isinstance(step, dict) and isinstance(step.get("spec"), dict) and "source" not in step["spec"]
-                    and (step.get("operation_id") in pack or str(step.get("operation_id", "")).startswith("test."))):
-                continue
-            spec = _with_single_values(step["operation_id"], step["spec"])
-            bindings = spec.get("column_bindings")
-            if not isinstance(bindings, dict) or any(isinstance(value, str) and value not in present
-                                                     for value in bindings.values()):
-                continue
-            kept = {key: [column for column in value if column in present] if isinstance(value, list) else value
-                    for key, value in bindings.items()}
-            request = {"operation_id": step["operation_id"], "input_mode": spec.get("input_mode"),
-                       "column_bindings": kept, "options": spec.get("options")}
-            try:
-                if step["operation_id"] in pack:
-                    p7_pack_registry.get(step["operation_id"]).preflight(frame, request)
-                else:
-                    preflight_statistical(frame, request)
-            except (ValueError, KeyError, TypeError) as exc:
-                return f"step {step.get('step_id')} is refused too: {exc}"
-        return None
-
-    def _proposal_source_frame(self, target: dict[str, Any]) -> Any:
-        """The frame a proposal's target node holds, or None; confirmation resolves it again and reports failures."""
-
-        from ..data_operations import resolve_data_column_cast_context
-        from ..data_operations.frames import _read_frame
-
-        project_root = Path(getattr(self.context_provider, "project_root", self.repository.root.parent)).expanduser().resolve()
-        try:
-            context = resolve_data_column_cast_context(
-                project_root, source_run_id=str(target["run_id"]), source_node_id=str(target["node_ref"]))
-            return _read_frame(project_root / "runs" / str(target["run_id"]) / context["source_artifact_path"])
-        except (OSError, ValueError, KeyError):
-            return None
-
-    def _preflight_pack_steps(self, arguments: dict[str, Any]) -> None:
-        """Run each pack step's source-frame checks before the person is asked.
-
-        Execution runs the same preflight; QRData 374 (55ce11c1 round) proposed synthetic-control periods
-        written as ranges and the refusal could only come after approval, and QRData 070 (08cfac50 round)
-        did the same with a proportions group_order. Steps that read another step's output are checked at
-        execution, where that frame exists.
-        """
 
         steps = (arguments.get("changes") or {}).get("steps")
         target = arguments.get("target") or {}
         if not isinstance(steps, list) or not target.get("run_id") or not target.get("node_ref"):
-            return
-        from ..contracts.common.errors import OperationValidationError
-        from .p7_pack_registry import p7_pack_registry
-
-        from .workflow_capability_adapters import preflight_statistical
-
+            return None
         pack = set(p7_pack_registry.operation_ids())
-        checked = [step for step in steps if isinstance(step, dict)
-                   and (step.get("operation_id") in pack or str(step.get("operation_id", "")).startswith("test."))
-                   and isinstance(step.get("spec"), dict) and "source" not in step["spec"]]
-        if not checked:
-            return
-        frame = self._proposal_source_frame(target)
-        if frame is None:
-            return
-        from .workflow_contract_parts.graph import _with_single_values
-
-        for step in checked:
-            spec = _with_single_values(step["operation_id"], step["spec"])
-            request = {"operation_id": step["operation_id"], "input_mode": spec.get("input_mode"),
-                       "column_bindings": spec.get("column_bindings"), "options": spec.get("options")}
+        for step in steps:
+            if not isinstance(step, dict) or not isinstance(step.get("spec"), dict) or "source" in step["spec"]:
+                continue
+            operation = step.get("operation_id")
+            if operation not in pack and not str(operation).startswith("test."):
+                continue
+            if frame is None:
+                frame = self._proposal_source_frame(target)
+                if frame is None:
+                    return None
+            spec = _with_single_values(operation, step["spec"])
+            bindings = spec.get("column_bindings")
+            if existing_only:
+                if not isinstance(bindings, dict) or any(isinstance(value, str) and value not in frame
+                                                         for value in bindings.values()):
+                    continue
+                bindings = {key: [col for col in value if col in frame] if isinstance(value, list) else value
+                            for key, value in bindings.items()}
+            request = {"operation_id": operation, "input_mode": spec.get("input_mode"),
+                       "column_bindings": bindings, "options": spec.get("options")}
             try:
-                if step["operation_id"] in pack:
-                    p7_pack_registry.get(step["operation_id"]).preflight(frame, request)
+                if operation in pack:
+                    p7_pack_registry.get(operation).preflight(frame, request)
                 else:
                     preflight_statistical(frame, request)
-            except ValueError as exc:
+            except (ValueError, KeyError, TypeError) as exc:
+                if existing_only:
+                    return f"step {step.get('step_id')} is refused too: {exc}"
+                if not isinstance(exc, ValueError):
+                    raise
                 raise OperationValidationError(f"workflow step {step.get('step_id')}: {exc}") from exc
+        return None
 
     def _latest_user_text(self, session_id: str) -> str:
         """The person's most recent message; Workbench continuations are not user messages."""
@@ -192,7 +162,7 @@ class OrchestrationProposals:
                 return content if isinstance(content, str) else ""
         return ""
 
-    def _preflight_claimed_exclusions(self, arguments: dict[str, Any], request_text: str = "") -> None:
+    def _preflight_claimed_exclusions(self, arguments: dict[str, Any], request_text: str = "", *, frame=None) -> None:
         """Refuse a plan whose stated effect, or the request it answers, excludes a data value no step filters.
 
         QRData 397 (2026-11-02): expected_effect said "excluding Palm Beach county", no step
@@ -218,9 +188,19 @@ class OrchestrationProposals:
             return
         from ..contracts.common.errors import OperationValidationError
 
-        frame = self._proposal_source_frame(target)
+        if frame is None:
+            frame = self._proposal_source_frame(target)
         if frame is None:
             return
+        mentions = []
+        wanted = set()
+        for phrase, said in phrases:
+            # Whole words only, joined as the data may spell them: "Palm Beach" names PalmBeach.
+            words = re.findall(r"[0-9a-z]+", phrase.lower())
+            spoken = {"".join(words[start:stop]) for start in range(len(words))
+                      for stop in range(start + 1, min(start + 5, len(words) + 1))}
+            mentions.append((spoken, said))
+            wanted.update(spoken)
         values: dict[str, tuple[str, str]] = {}
         for column in frame.columns:
             series = frame[column]
@@ -231,13 +211,9 @@ class OrchestrationProposals:
                 continue
             for value in distinct:
                 key = _letters(value)
-                if len(key) >= 3:
+                if len(key) >= 3 and key in wanted:
                     values.setdefault(key, (str(column), str(value)))
-        for phrase, said in phrases:
-            # Whole words only, joined as the data may spell them: "Palm Beach" names PalmBeach.
-            words = re.findall(r"[0-9a-z]+", phrase.lower())
-            spoken = {"".join(words[start:stop]) for start in range(len(words))
-                      for stop in range(start + 1, min(start + 5, len(words) + 1))}
+        for spoken, said in mentions:
             for key, (column, value) in values.items():
                 if key in spoken:
                     # State what the data holds: in the 55ce11c1 round the model believed the value was
