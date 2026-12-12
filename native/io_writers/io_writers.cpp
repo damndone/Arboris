@@ -710,6 +710,57 @@ bool read_columns(PyObject* specs, Py_ssize_t rows, Columns& columns, const char
     return true;
 }
 
+PyObject* canonical_frame_block(PyObject*, PyObject* args) {
+    PyObject* specs;
+    Py_ssize_t rows;
+    if (!PyArg_ParseTuple(args, "On", &specs, &rows)) return nullptr;
+    if (rows < 0) {
+        PyErr_SetString(PyExc_ValueError, "expected a nonnegative row count");
+        return nullptr;
+    }
+    try {
+        Columns columns;
+        if (!read_columns(specs, rows, columns, "fibos")) return nullptr;
+        bool floats = false;
+        for (const Column& column : columns.items) {
+            if (column.kind == 'f') floats = true;
+            if (column.kind == 's' && list_kind(column.objects) != kPlainStrings) Py_RETURN_NONE;
+        }
+        std::string out;
+        for (Py_ssize_t row = 0; row < rows; ++row) {
+            if (row) out += ',';
+            out += '[';
+            for (const Column& column : columns.items) {
+                if (&column != &columns.items.front()) out += ',';
+                if (column.objects) {
+                    Py_ssize_t size;
+                    const char* text = PyUnicode_AsUTF8AndSize(PyList_GET_ITEM(column.objects, row), &size);
+                    if (!text) return nullptr;
+                    if (column.kind == 's') out += '"';
+                    out.append(text, static_cast<size_t>(size));
+                    if (column.kind == 's') out += '"';
+                } else if (column.kind == 'b') {
+                    out += static_cast<const uint8_t*>(column.buffer.buf)[row] ? "true" : "false";
+                } else if (column.kind == 'i') {
+                    int64_t value;
+                    std::memcpy(&value, static_cast<const char*>(column.buffer.buf) + row * 8, 8);
+                    if (floats && (value < -(1LL << 53) || value > (1LL << 53))) Py_RETURN_NONE;
+                    append_int64(value, out);
+                } else {
+                    double value;
+                    std::memcpy(&value, static_cast<const char*>(column.buffer.buf) + row * 8, 8);
+                    if (!std::isfinite(value)) Py_RETURN_NONE;
+                    if (!CanonicalFloat::format(value, out)) return nullptr;
+                }
+            }
+            out += ']';
+        }
+        return bytes_of(out);
+    } catch (const std::bad_alloc&) {
+        return PyErr_NoMemory();
+    }
+}
+
 PyObject* column_records(PyObject*, PyObject* args) {
     PyObject *names, *specs;
     Py_ssize_t rows;
@@ -1120,6 +1171,7 @@ PyObject* clone_file(PyObject*, PyObject* args) {
 }
 
 PyMethodDef methods[] = {
+    {"canonical_frame_block", canonical_frame_block, METH_VARARGS, "Canonical rows from typed and encoded columns."},
     {"clone_file", clone_file, METH_VARARGS, "Clone an open file to a new independent path when supported."},
     {"column_records", column_records, METH_VARARGS, "Build ordered records from aligned typed columns."},
     {"canonical_array_block", canonical_array_block, METH_VARARGS, "Canonical elements of one numeric array block."},

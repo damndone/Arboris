@@ -175,6 +175,9 @@ def _first_disagreement(loaded) -> str | None:
             or loaded.canonical_array_block(values, False, True) != b"0.1,0,null,10000000000000000,null,2.5e-7,3"
             or loaded.canonical_array_block(integers, True, False) != loaded.integer_labels(integers)):
         return "canonical_array_block"
+    if (loaded.canonical_frame_block([("f", values[:2]), ("s", texts[:2]), ("i", integers[:2])], 2)
+            != b'[0.1,"x",0],[0,"a,b",-5]' or loaded.canonical_frame_block([("f", values)], 7) is not None):
+        return "canonical_frame_block"
     if loaded.column_records(("x", "k", "t"), [("f", values), ("i", integers), ("o", texts)], 7, True) != [
         {"x": float(x) if math.isfinite(x) else None, "k": int(k), "t": t}
         for x, k, t in zip(values, integers, texts, strict=True)
@@ -263,6 +266,68 @@ def canonical_array_sha256(value, *, text_fields=(), nonfinite_as_null=False) ->
         digest.update(b"}")
     else:
         update(value)
+    return digest.hexdigest()
+
+
+def canonical_frame_sha256(frame, scalar):
+    """Hash columns, index and rows with canonical-v1 scalar tags for non-primitive values."""
+    import hashlib
+    import numpy as np
+    import pandas as pd
+
+    from .canonical import canonical_json_v1
+
+    primitive = {"b": bool, "i": np.int64, "f": float}
+
+    def native_rows(block):
+        specs = []
+        for _, column in block.items():
+            dtype = column.dtype
+            if isinstance(dtype, np.dtype) and dtype.kind in primitive and dtype.itemsize <= 8:
+                data = np.require(column, dtype=primitive[dtype.kind], requirements=["C", "A"])
+                specs.append((dtype.kind, data))
+            elif isinstance(dtype, (np.dtype, pd.DatetimeTZDtype)) and dtype.kind == "M":
+                specs.append(("o", ['{"type":"datetime","value":"' + value.isoformat() + '"}' for value in column]))
+            else:
+                values = list(column)
+                if loaded.canonical_list_kind(values) == 1:
+                    specs.append(("s", values))
+                else:
+                    tagged = [scalar(value) for value in values]
+                    if any(type(value) in (int, float) for value in tagged):
+                        return None
+                    specs.append(("o", [canonical_json_v1(value) for value in tagged]))
+        return loaded.canonical_frame_block(specs, len(block))
+
+    loaded = module()
+    digest = hashlib.sha256(b'{"columns":')
+    digest.update(canonical_json_v1([scalar(value) for value in frame.columns]).encode())
+    digest.update(b',"index":[')
+    index = frame.index
+    numeric = type(index) is pd.Index and index.dtype == np.dtype(np.int64)
+    if type(index) is pd.RangeIndex:
+        numeric = all(-(2**63) <= value < 2**63 for value in (index.start, index.stop, index.step))
+    stride = 4096 if numeric or index.dtype.kind != "O" else max(1, len(index))
+    for start in range(0, len(index), stride):
+        if start:
+            digest.update(b",")
+        labels = index[start:start + stride]
+        if numeric and loaded is not None:
+            digest.update(loaded.canonical_array_block(np.require(labels, requirements=["C", "A"]), False, False))
+        else:
+            digest.update(canonical_json_v1([scalar(value) for value in labels])[1:-1].encode())
+    digest.update(b'],"rows":[')
+    stride = max(1, 4096 // max(1, len(frame.columns)))
+    for start in range(0, 0 if frame.empty else len(frame), stride):
+        if start:
+            digest.update(b",")
+        block = frame.iloc[start:start + stride]
+        encoded = native_rows(block) if loaded is not None else None
+        if encoded is None:
+            rows = [[scalar(value) for value in row] for row in block.itertuples(index=False, name=None)]
+            encoded = canonical_json_v1(rows)[1:-1].encode()
+        digest.update(encoded)
+    digest.update(b"]}")
     return digest.hexdigest()
 
 

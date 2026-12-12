@@ -13,7 +13,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from workbench.canonical import sha256_canonical
+from workbench.native_io import canonical_frame_sha256
 from workbench.data_v2 import finite_series
 from workbench.contracts.model.arma_garch import ArmaGarchAnalysisContract
 from workbench.engine.packs.arma_garch.errors import (
@@ -257,15 +257,7 @@ def prepare_arma_garch_input(
 
 
 def dataframe_canonical_hash(frame: pd.DataFrame) -> str:
-    payload = {
-        "columns": [_canonical_scalar(column) for column in frame.columns],
-        "index": [_canonical_scalar(value) for value in frame.index],
-        "rows": [
-            [_canonical_scalar(value) for value in row]
-            for row in frame.itertuples(index=False, name=None)
-        ],
-    }
-    return sha256_canonical(payload)
+    return canonical_frame_sha256(frame, _canonical_scalar)
 
 
 def _canonical_scalar(value: object) -> object:
