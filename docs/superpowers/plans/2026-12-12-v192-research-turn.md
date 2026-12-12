@@ -19,11 +19,20 @@
 
 每项先定位真实调用方及负例，再实现并检查边界。运行 `PYTHONPATH=backend:scripts .venv/bin/python -B -m pytest -p no:cacheprovider -q --tb=short` 加所列文件。提交前检查错误路径、内存、权限、兼容性和 diff。基于同一实际发送请求比较字节，不将字节换算成 token。任务未达到的验收条件在结果中单列。
 
-- [ ] Z1 在 `scripts/agent_eval/prefix_stability.py` 接入只读诊断。按预留和请求摘要关联发送登记，区分等待、429、退避、成功响应和剩余时间。按事件对齐首活动及首公开信号。缺失或矛盾不得补零。用 `tests/test_dispatch_timing.py` 及两批原录制核对，流式读取由 lint 约束。服务端 TTFT 和浏览器绘制另计。
-- [ ] Z2 在 `agent/recovery.py` 和恢复路径尊重当前命令已关闭的工具。不能通过新请求恢复的操作停止推回，保留 partial、证据和未决项。检查 `tests/test_v192_agent_idle_steps.py tests/test_agent_completion_recovery.py`。新命令可用原工具，旧检查点可读，正常修复仍可用。
-- [ ] Z3 在 Workbench 的 `context_tools_support` 将现有列结构与按需操作契约组成一次受限读取。沿用同一目标、权限、预算、已登记来源和方法声明。Agent 使用已送达的字段或完整设计，确实缺少两项时可合并，未选设计时不猜。用 `tests/test_research_preparation.py` 验证真实请求、隐私、截断、过期目标和读取次数。
-- [ ] Z4 用 `tests/test_research_wire.py` 与 Z3 回归证明列名和适用性事实穿过历史摘要，缺失保持未知。检查实际声明里的重复定义，仅在同一请求的验证语义完全保留时移除，保留每种入口与完整发现。对比手动、Agent、MCP 共用的角色约束。
-- [ ] Z5 单次登记代表性公开录制回放，原始记录只读。运行 `scripts/lint_rules.py`、devline verify 和 `scripts/handoff_check.py check`。本地浏览器场景为「查看所选数据和方法要求后比较两组」「说明缺少哪些证据」「继续下一项分析」。预期一次准备请求能看到列与限制，部分结果不可冒充成功，下一命令可读。界面本地响应目标 1 秒内，模型等待单列。
+下列勾选表示已完成本地实现和定向检查。模型采纳率、端到端响应和正式性能验收另列。
+
+- [x] Z1 在 `scripts/agent_eval/prefix_stability.py` 接入只读诊断。按预留和请求摘要关联发送登记，区分等待、429、退避、成功响应和剩余时间。按事件对齐首活动及首公开信号。缺失或矛盾不得补零。用 `tests/test_dispatch_timing.py` 及两批原录制核对，流式读取由 lint 约束。服务端 TTFT 和浏览器绘制另计。
+- [x] Z2 在 `agent/recovery.py` 和恢复路径尊重当前命令已关闭的工具。不能通过新请求恢复的操作停止推回，保留 partial、证据和未决项。检查 `tests/test_v192_agent_idle_steps.py tests/test_agent_completion_recovery.py`。新命令可用原工具，旧检查点可读，正常修复仍可用。
+- [x] Z3 在 Workbench 的 `context_tools_support` 将现有列结构与按需操作契约组成一次受限读取。沿用同一目标、权限、预算、已登记来源和方法声明。Agent 使用已送达的字段或完整设计，确实缺少两项时可合并，未选设计时不猜。用 `tests/test_research_preparation.py` 验证真实请求、隐私、截断、过期目标和读取次数。
+- [x] Z4 用 `tests/test_research_wire.py` 与 Z3 回归证明列名和适用性事实穿过历史摘要，缺失保持未知。检查实际声明里的重复定义，仅在同一请求的验证语义完全保留时移除，保留每种入口与完整发现。对比手动、Agent、MCP 共用的角色约束。
+- [x] Z5 单次登记代表性公开录制回放，原始记录只读。运行 `scripts/lint_rules.py`、devline verify 和 `scripts/handoff_check.py check`。本地浏览器场景为「查看所选数据和方法要求后比较两组」「说明缺少哪些证据」「继续下一项分析」。预期一次准备请求能看到列与限制，部分结果不可冒充成功，下一命令可读。界面本地响应目标 1 秒内，模型等待单列。
+
+## 实施中发现的问题
+
+- [x] [J1–J2 共享停止](../evaluations/2026-12-12-v192-dispatch-stop.md)。各评测车道在实际登记前检查同组停止状态。没有解除旧轮中断。
+- [x] [K1–K2 联合回执](../evaluations/2026-12-12-v192-joint-evidence.md)。将已核验的列证据交给现有字段核验器，防止因工具名不同再次查列。对两种工具重查当前权限。
+- [ ] 消除离线回放对个人恢复目录的依赖。核对登记状态、消费录制数、工具结果和原始日志，退出码不能单独证明成功。
+- [ ] 用量和主机条件恢复后，分别做同树完整面板、真实对话和交替 A/B。明确报告每项是否达到目标。禁止把下面的待办项或局部结果折算成正确率、token 或耗时改善。
 
 ## 止损和后续队列
 
