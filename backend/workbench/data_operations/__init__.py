@@ -75,6 +75,7 @@ from .recipes import (  # noqa: F401
 from .casts import (  # noqa: F401
     preview_data_column_cast,
     resolve_data_column_cast_context,
+    _resolve_data_column_cast_source as resolve_data_column_cast_source,
     data_column_cast_execution_key,
     apply_data_column_cast,
     _resolve_batch_source,
