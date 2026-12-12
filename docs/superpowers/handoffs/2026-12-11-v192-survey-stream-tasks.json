@@ -97,16 +97,22 @@
  ],
  "progress": {
   "H1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "313e24db"
+   ]
   },
   "H2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "23811a05"
+   ]
   },
   "H3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "5fe54ed4"
+   ]
   }
  },
  "baseline": "064253ebbd9d8a00d1db528b559b05281f082386"
