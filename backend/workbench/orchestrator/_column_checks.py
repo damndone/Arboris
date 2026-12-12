@@ -12,6 +12,7 @@ import pandas as pd
 
 from ..artifacts import register_artifact, write_json
 from ..cleaning import normalize_column_name
+from ..data_v2 import bounded_distinct_count, missing_count
 from ..domain import GuardrailIssue, Severity
 from ..formula_terms import quote_column
 
@@ -169,21 +170,18 @@ def _detect_categorical_x_vars(frame: pd.DataFrame, x_vars: list[str]) -> set[st
     for var in x_vars:
         if var not in frame.columns:
             continue
-        series = frame[var].dropna()
-        if len(series) < 2:
-            continue
-        nunique = int(series.nunique())
-        if nunique > 20 or nunique >= len(series):
-            continue
-        name_lower = str(var).lower()
-        name_suggests_category = any(
-            pat in name_lower for pat in _CATEGORICAL_NAME_PATTERNS
-        )
-        if pd.api.types.is_numeric_dtype(series):
-            if nunique >= 3 and name_suggests_category:
+        series = frame[var]
+        numeric = pd.api.types.is_numeric_dtype(series)
+        if numeric:
+            name = str(var).lower()
+            if not any(pattern in name for pattern in _CATEGORICAL_NAME_PATTERNS):
+                continue
+            nunique = bounded_distinct_count(series, limit=21)
+            if 3 <= nunique <= 20 and nunique < len(series) - missing_count(series):
                 categorical.add(var)
         else:
-            if nunique >= 2:
+            observed = len(series) - missing_count(series)
+            if observed >= 2 and 2 <= bounded_distinct_count(series, limit=21) < min(21, observed):
                 categorical.add(var)
     return categorical
 
@@ -217,7 +215,7 @@ def _check_categorical_candidates(
         name_lower = col_str.lower()
         if not any(pat in name_lower for pat in _CATEGORICAL_NAME_PATTERNS):
             continue
-        nunique = int(frame[col].nunique())
+        nunique = bounded_distinct_count(frame[col], limit=11)
         if 1 < nunique <= 10:
             issue_dicts.append(
                 GuardrailIssue(
@@ -289,10 +287,11 @@ def _check_dropped_variables(
             continue
         if _in_coefficients(var):
             continue
-        if var not in frame.columns or frame[var].isna().all():
+        distinct = bounded_distinct_count(frame[var], limit=2) if var in frame.columns else 0
+        if distinct == 0:
             reason_id = "all_missing_after_cleaning"
             reason_display = "dropped due to all-missing after cleaning"
-        elif frame[var].nunique() <= 1:
+        elif distinct == 1:
             reason_id = "zero_variance"
             reason_display = "dropped due to zero variance"
         elif var in categorical_vars:

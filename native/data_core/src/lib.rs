@@ -177,29 +177,99 @@ pub unsafe extern "C" fn arboris_data_distinct_limit(
     floating: u8,
     limit: usize,
 ) -> i32 {
-    let mut seen = [0; 32];
     if values.is_null()
         || !values.is_aligned()
         || rows > isize::MAX as usize / 8
         || floating > 1
-        || !(1..=seen.len()).contains(&limit)
+        || !(1..=32).contains(&limit)
     {
         return -1;
     }
-    let mut count = 0;
-    for &bits in slice::from_raw_parts(values, rows) {
-        let Some(key) = numeric_key(bits, floating == 1) else {
+    bounded_counts(
+        slice::from_raw_parts(values, rows),
+        floating == 1,
+        limit,
+        false,
+    )[1] as i32
+}
+
+fn bounded_counts(values: &[u64], floating: bool, limit: usize, key_only: bool) -> [usize; 2] {
+    let mut seen = [0; 32];
+    let mut observed = 0;
+    let mut distinct = 0;
+    for &bits in values {
+        let Some(key) = numeric_key(bits, floating) else {
+            if key_only {
+                return [0, 0];
+            }
             continue;
         };
-        if !seen[..count].contains(&key) {
-            if count + 1 == limit {
-                return limit as i32;
+        observed += 1;
+        if seen[..distinct].contains(&key) {
+            if key_only {
+                return [0, 0];
             }
-            seen[count] = key;
-            count += 1;
+        } else {
+            seen[distinct] = key;
+            distinct += 1;
+            if distinct == limit {
+                break;
+            }
         }
     }
-    count as i32
+    [observed, distinct]
+}
+
+/// Return exact counts, or 1 for high-cardinality unordered inputs.
+/// In key-only mode a zero pair denotes a missing or repeated value.
+/// # Safety
+/// Values cover rows aligned 64-bit elements. Output points to two disjoint aligned sizes.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_column_counts(
+    values: *const u64,
+    rows: usize,
+    floating: u8,
+    key_only: u8,
+    output: *mut [usize; 2],
+) -> i32 {
+    if values.is_null()
+        || !values.is_aligned()
+        || rows > isize::MAX as usize / 8
+        || floating > 1
+        || key_only > 1
+        || output.is_null()
+        || !output.is_aligned()
+    {
+        return -1;
+    }
+    let values = slice::from_raw_parts(values, rows);
+    let mut counts = bounded_counts(values, floating == 1, 32, key_only == 1);
+    if counts[1] == 32 {
+        let mut last = None;
+        counts = [0, 0];
+        for &bits in values {
+            let Some(key) = numeric_key(bits, floating == 1) else {
+                if key_only == 1 {
+                    *output = [0, 0];
+                    return 0;
+                }
+                continue;
+            };
+            if last > Some(key) {
+                return 1;
+            }
+            counts[0] += 1;
+            if last != Some(key) {
+                counts[1] += 1;
+                last = Some(key);
+            } else if key_only == 1 {
+                *output = [0, 0];
+                return 0;
+            }
+        }
+    }
+    *output = counts;
+    0
 }
 
 unsafe fn all_values(values: *const f64, rows: usize, test: impl Fn(f64) -> bool) -> i32 {

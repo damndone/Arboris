@@ -177,6 +177,36 @@ def bounded_distinct_count(series: pd.Series, *, limit: int = 3) -> int:
     return min(series.nunique(dropna=True), limit)
 
 
+def _column_counts(series: pd.Series, *, key_only: bool):
+    if (native := _native_numbers(series)) is None:
+        return None
+    values, lib = native
+    counts = np.empty(2, dtype=np.uintp)
+    status = lib.arboris_data_column_counts(
+        values.ctypes.data, len(values), values.dtype.kind == "f", key_only, counts.ctypes.data,
+    )
+    if status == 1:
+        return None
+    if status != 0 or not counts[1] <= counts[0] <= len(values):
+        raise RuntimeError("invalid column count buffers")
+    return tuple(map(int, counts))
+
+
+def observed_distinct_counts(series: pd.Series) -> tuple[int, int]:
+    """Return nonmissing row and distinct value counts before user-defined missing rules."""
+    counts = _column_counts(series, key_only=False)
+    if counts is not None:
+        return counts
+    return len(series) - missing_count(series), int(series.nunique(dropna=True))
+
+
+def is_complete_key(series: pd.Series) -> bool:
+    """A primary key needs at least one row, no missing values and no duplicate labels."""
+    counts = _column_counts(series, key_only=True)
+    distinct = counts[1] if counts is not None else series.nunique(dropna=True)
+    return distinct == max(len(series), 1)
+
+
 def _all_values(values, predicate, reference):
     if values.dtype == np.float64 and values.flags.forc and values.flags.aligned:
         lib = bitmaps.library()

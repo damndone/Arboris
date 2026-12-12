@@ -14,7 +14,7 @@ from typing import Any
 import pandas as pd
 
 from ..data_operations.casts import _resolve_data_column_cast_source
-from ..data_v2 import missing_count, ordered_page
+from ..data_v2 import observed_distinct_counts, ordered_page
 from ..egress import EgressPolicyError, load_policy, suggested_sensitivity
 from ..graph_model import NodeKind
 from ..graph_store import GraphStore
@@ -148,14 +148,15 @@ def dataset_variables(project_root: Path | str, run_id: str, node_id: str) -> di
         kind = _kind(series)
         codes = missing_codes.get(name) or []
         declared = code_mask(series, codes) if codes else None
+        present, distinct = observed_distinct_counts(series)
         entry: dict[str, Any] = {
             "position": position + 1,
             "name": name,
             "type": kind,
             "dtype": str(series.dtype),
-            "missing": missing_count(series),
+            "missing": len(series) - present,
             "declared_missing_matches": int(declared.sum()) if declared is not None else 0,
-            "unique": int(series.nunique(dropna=True)),
+            "unique": distinct,
             "variable_label": variable_labels.get(name),
             "value_labels": value_labels.get(name) or {},
             "measurement_level": levels.get(name),

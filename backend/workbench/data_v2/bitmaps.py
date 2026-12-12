@@ -34,6 +34,8 @@ def library():
         predicate.restype = ctypes.c_int32
     lib.arboris_data_distinct_limit.argtypes = [ptr, size, ctypes.c_uint8, size]
     lib.arboris_data_distinct_limit.restype = ctypes.c_int32
+    lib.arboris_data_column_counts.argtypes = [ptr, size, ctypes.c_uint8, ctypes.c_uint8, ptr]
+    lib.arboris_data_column_counts.restype = ctypes.c_int32
     lib.arboris_data_threshold.argtypes = [ptr, size, ctypes.c_double, ctypes.c_uint8, ptr, ptr, ptr]
     lib.arboris_data_threshold.restype = ctypes.c_int32
     lib.arboris_data_missing_count.argtypes = [ptr, size]
