@@ -161,3 +161,16 @@ def read_registered_columns(pinned, artifact_id: str, names: Sequence[str], *, l
     else:
         frame = read_table(source, suffix=suffix, usecols=list(names))
     return _from_frame(record, frame, names, labels, physical)
+
+
+def bounded_distinct_count(series: pd.Series) -> int:
+    """Count nonmissing distinct values, stopping at three for native 64-bit columns."""
+    dtype = series.dtype
+    if isinstance(dtype, np.dtype) and dtype.isnative and dtype.itemsize == 8 and dtype.kind in "fiu":
+        values = series.to_numpy(copy=False)
+        if values.flags.c_contiguous and values.flags.aligned and (lib := bitmaps.library()) is not None:
+            count = lib.arboris_data_distinct3(values.ctypes.data, len(values), int(dtype.kind == "f"))
+            if not 0 <= count <= min(3, len(values)):
+                raise ValueError("invalid native distinct count")
+            return count
+    return min(series.nunique(dropna=True), 3)

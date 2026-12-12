@@ -152,3 +152,37 @@ pub unsafe extern "C" fn arboris_data_retains_flagged(
         width,
     ) as i32
 }
+
+/// # Safety
+/// Input must address rows readable, aligned 64-bit integers or IEEE doubles.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_distinct3(
+    values: *const u64,
+    rows: usize,
+    floating: u8,
+) -> i32 {
+    if values.is_null() || !values.is_aligned() || rows > isize::MAX as usize / 8 || floating > 1 {
+        return -1;
+    }
+    let mut seen = [0; 2];
+    let mut count = 0;
+    for mut key in slice::from_raw_parts(values, rows).iter().copied() {
+        if floating == 1 {
+            let value = f64::from_bits(key);
+            if value.is_nan() {
+                continue;
+            }
+            if value == 0.0 {
+                key = 0;
+            }
+        }
+        if !seen[..count].contains(&key) {
+            if count == seen.len() {
+                return 3;
+            }
+            seen[count] = key;
+            count += 1;
+        }
+    }
+    count as i32
+}
