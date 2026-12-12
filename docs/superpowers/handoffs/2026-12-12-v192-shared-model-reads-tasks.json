@@ -121,24 +121,47 @@
  ],
  "progress": {
   "M1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "3c594cfb"
+   ]
   },
   "M2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "dfaad8da"
+   ]
   },
   "M3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "307577f0"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_v192_agent_schema_table.py",
+     "reason": "Exercise the real addressed tool response before and after fallback."
+    }
+   ]
   },
   "M4": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "2f1fb237",
+    "c16ca5c0"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_agent_refit_outcome_estimates.py",
+     "reason": "Require one read per source, reject mismatched paths and retain undisplayed term order."
+    }
+   ]
   },
   "M5": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "51c2d2a2"
+   ]
   }
  },
  "baseline": "80c678aff196fdc606ec6a3e925c340428458e76"
