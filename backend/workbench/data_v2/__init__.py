@@ -163,6 +163,29 @@ def read_registered_columns(pinned, artifact_id: str, names: Sequence[str], *, l
     return _from_frame(record, frame, names, labels, physical)
 
 
+def _bounded_text_dictionary(values, limit):
+    """Keep only non-null labels below the cap, stopping as soon as a batch reaches it."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    labels = pa.array([], type=values.type)
+    batch_rows = 4096
+    for start in range(0, len(values), batch_rows):
+        batch = values.slice(start, batch_rows)
+        labels = pc.drop_null(pc.unique(pa.chunked_array([labels, *batch.chunks])))
+        if len(labels) >= limit:
+            return None
+    return labels
+
+
+def _arrow_codes(values, labels):
+    import pyarrow.compute as pc
+
+    codes = pc.index_in(values, value_set=labels)
+    dtype = np.float64 if codes.null_count else np.int64
+    return np.require(codes.to_numpy(), dtype=dtype, requirements=["C", "A"])
+
+
 def bounded_distinct_count(series: pd.Series, *, limit: int = 3, max_fallback_rows: int | None = None) -> int | None:
     """Stop at the cap. Optional hints can decline an unbounded pandas hash scan."""
     if type(limit) is not int or limit < 1:
@@ -176,6 +199,9 @@ def bounded_distinct_count(series: pd.Series, *, limit: int = 3, max_fallback_ro
         return count
     if max_fallback_rows is not None and len(series) > max_fallback_rows:
         return None
+    if limit <= 32 and isinstance(series.dtype, pd.StringDtype) and series.dtype.storage == "pyarrow":
+        labels = _bounded_text_dictionary(series.array.__arrow_array__(), limit)
+        return limit if labels is None else len(labels)
     return min(series.nunique(dropna=True), limit)
 
 
@@ -388,14 +414,24 @@ def _native_numbers(series: pd.Series):
 
 
 def group_positions(series: pd.Series, levels: list, has_missing: bool):
-    """Stable positions for ordered unique numeric levels, with missing rows last.
-
-    Use a shared index only when positions and temporary byte codes together
-    require fewer row bytes than the full set of boolean masks.
-    """
+    """Use stable row indices when positions and codes cost less than one mask per level."""
     groups = len(levels) + int(has_missing)
-    if groups <= np.dtype(np.intp).itemsize + 1 or len(levels) > 255:
+    text = isinstance(series.dtype, pd.StringDtype)
+    code_bytes = np.dtype(np.intp).itemsize if text else 1
+    if groups <= np.dtype(np.intp).itemsize + code_bytes or len(levels) > 255:
         return None
+    if text and (lib := bitmaps.library()) is not None:
+        expected = pd.Index([*levels, pd.NA] if has_missing else levels, dtype=series.dtype)
+        if series.dtype.storage == "pyarrow":
+            codes = _arrow_codes(series.array.__arrow_array__(), expected.array.__arrow_array__())
+        else:
+            codes = expected.get_indexer(series)
+        if codes.dtype.kind != "i" or not expected.is_unique:
+            raise RuntimeError("text group levels do not cover the selected rows")
+        positions, offsets = _group_slices(codes, groups, lib)
+        if (np.diff(offsets) == 0).any():
+            raise RuntimeError("text group levels do not cover the selected rows")
+        return [positions[offsets[i]:offsets[i + 1]] for i in range(groups)]
     return _group_buckets(series, levels, len(levels), has_missing)
 
 
@@ -667,12 +703,27 @@ def complete_case_count(columns: Sequence[pd.Series]) -> int:
 
 
 def numeric_crosstab(left: pd.Series, right: pd.Series, *, max_levels: int) -> pd.DataFrame | None:
-    """Count complete numeric pairs in sorted label order. Other layouts retain pandas validation."""
-    if left.name == right.name or not left.index.equals(right.index):
+    """Count complete numeric pairs, using exact dictionary codes for text labels."""
+    if left.name == right.name or not left.index.equals(right.index) or not left.index.is_unique:
         return None
-    x = _borrowed_column(left, "fiu")
-    y = _borrowed_column(right, "fiu")
-    if x is None or y is None or not left.index.is_unique or (lib := bitmaps.library()) is None:
+    if (lib := bitmaps.library()) is None:
+        return None
+
+    def buffer(series):
+        if not isinstance(series.dtype, pd.StringDtype):
+            return _borrowed_column(series, "fiu")
+        if series.dtype.storage == "pyarrow":
+            values = series.array.__arrow_array__()
+            labels = _bounded_text_dictionary(values, max_levels + 1)
+            return None if labels is None else _arrow_codes(values, labels)
+        codes, labels = pd.factorize(series, sort=False)
+        if len(labels) > max_levels:
+            return None
+        if -1 in codes:
+            return np.where(codes == -1, np.nan, codes)
+        return np.require(codes, dtype=np.int64, requirements=["C", "A"])
+
+    if (x := buffer(left)) is None or (y := buffer(right)) is None:
         return None
     side = min(len(x), max_levels) + 1
     table = np.empty((side, side), dtype=np.int64)
@@ -683,15 +734,26 @@ def numeric_crosstab(left: pd.Series, right: pd.Series, *, max_levels: int) -> p
     if status != 0:
         raise RuntimeError("invalid contingency table buffers")
 
-    def ordered_axis(values, positions, name):
+    def ordered_axis(series, positions):
         slots = np.flatnonzero(positions)
-        labels = values[positions[slots] - 1]
-        order = np.argsort(labels)
-        return pd.Index(labels[order], name=name), slots[order]
+        labels = pd.Index(series.array.take(positions[slots] - 1), name=series.name)
+        order = labels.argsort()
+        return labels.take(order), slots[order]
 
-    index, rows = ordered_axis(x, table[:, 0], left.name)
-    columns, cols = ordered_axis(y, table[0], right.name)
+    index, rows = ordered_axis(left, table[:, 0])
+    columns, cols = ordered_axis(right, table[0])
     return pd.DataFrame(table[np.ix_(rows, cols)], index=index, columns=columns, copy=False)
+
+
+def _group_slices(codes, groups, lib):
+    codes = np.ascontiguousarray(codes, dtype=np.intp)
+    positions = np.empty_like(codes)
+    offsets = np.empty(groups + 1, dtype=np.intp)
+    status = lib.arboris_data_group_codes(codes.ctypes.data, len(codes), groups,
+                                           positions.ctypes.data, offsets.ctypes.data)
+    if status != 0:
+        raise RuntimeError("invalid group code buffers")
+    return positions, offsets
 
 
 def stable_groups(keys: np.ndarray):
@@ -700,13 +762,7 @@ def stable_groups(keys: np.ndarray):
     if lib is not None:
         codes, levels = pd.factorize(keys, sort=False, use_na_sentinel=False)
         if not pd.isna(levels).any():
-            codes = np.ascontiguousarray(codes, dtype=np.intp)
-            positions = np.empty_like(codes)
-            offsets = np.empty(len(levels) + 1, dtype=np.intp)
-            status = lib.arboris_data_group_codes(codes.ctypes.data, len(codes), len(levels),
-                                                   positions.ctypes.data, offsets.ctypes.data)
-            if status != 0:
-                raise RuntimeError("invalid group code buffers")
+            positions, offsets = _group_slices(codes, len(levels), lib)
             return ((key, positions[offsets[i]:offsets[i + 1]]) for i, key in enumerate(levels))
     return ((key, np.flatnonzero(keys == key)) for key in pd.unique(keys))
 

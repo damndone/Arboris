@@ -66,7 +66,8 @@ def _counts(frame: pd.DataFrame, options: dict[str, Any]) -> tuple[dict[Any, tup
     table = None
     if (outcome and isinstance(outcome, str) and isinstance(group, str)
             and group in frame and outcome in frame and frame.columns.is_unique and frame.columns.nlevels == 1
-            and (event_value is None or type(event_value) in (int, float))):
+            and (event_value is None or type(event_value) in (int, float)
+                 or type(event_value) is str and isinstance(frame[outcome].dtype, pd.StringDtype))):
         table = numeric_crosstab(frame[group], frame[outcome], max_levels=2)
     if table is None:
         rows = complete_cases(frame, proportion_columns(options))
