@@ -38,8 +38,8 @@ PACKAGE_VERSION_NAMES = (
 
 
 @contextmanager
-def durable_file(path: Path, *, binary: bool = False):
-    """Publish a fully flushed file in its destination directory."""
+def durable_file(path: Path, *, binary: bool = False, require_identical: bool = False):
+    """Publish a flushed file, optionally keeping an existing equal file without overwriting it."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
     handle = temp_path.open("xb" if binary else "x", encoding=None if binary else "utf-8")
@@ -48,7 +48,15 @@ def durable_file(path: Path, *, binary: bool = False):
             yield handle
             handle.flush()
             os.fsync(handle.fileno())
-        temp_path.replace(path)
+        if require_identical:
+            try:
+                os.link(temp_path, path)
+            except FileExistsError:
+                if path.is_symlink() or not path.is_file() or sha256_file(path) != sha256_file(temp_path):
+                    raise
+            temp_path.unlink()
+        else:
+            temp_path.replace(path)
     except BaseException:
         temp_path.unlink(missing_ok=True)
         raise

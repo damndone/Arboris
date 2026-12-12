@@ -46,8 +46,16 @@ def test_mice_hit_reused_and_run_dir_complete(tmp_path, monkeypatch):
     )
     src = FIX / "forest_min_missing.csv"
 
-    r1 = _run(project.root, src, imputation={"method": "mice"})
-    r2 = _run(project.root, src, imputation={"method": "mice"})
+    read_bytes = Path.read_bytes
+
+    def read_other_files(path):
+        assert path.name != "imputed_dataset.parquet", "Restore the cached file directly without Python bytes"
+        return read_bytes(path)
+
+    with monkeypatch.context() as guard:
+        guard.setattr(Path, "read_bytes", read_other_files)
+        r1 = _run(project.root, src, imputation={"method": "mice"})
+        r2 = _run(project.root, src, imputation={"method": "mice"})
 
     assert _trace(r1)["imputation"] == "miss_executed"
     assert _trace(r2)["imputation"] == "hit_reused"  # MICE truly skipped
@@ -60,6 +68,8 @@ def test_mice_hit_reused_and_run_dir_complete(tmp_path, monkeypatch):
     # Byte-identical: restored imputed frame == computed; fitted coefs match.
     assert _imputed_bytes(r1) == _imputed_bytes(r2)
     assert _coefs(r1) == _coefs(r2)
+    cached, = (project.root / "data/node_results").glob("*/artifacts/imputed_dataset.parquet")
+    assert len({p.stat().st_ino for p in (cached, r1 / "processed" / cached.name, r2 / "processed" / cached.name)}) == 3
 
 
 def test_force_full_matches_cache_hit(tmp_path, monkeypatch):

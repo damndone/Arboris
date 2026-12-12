@@ -84,7 +84,7 @@ def _entry(repository, session_id, entry_id):
             if not any(branch.identity == index.identity and p == position
                        for branch, p in repository._branch_positions(session_id, None)):
                 raise _fail("request source is not on this session's current branch")
-            row = _strict_row(index.lines[position])
+            row = _strict_row(index.line(position))
             entry = SessionTreeEntry.from_dict(row)
             if entry.session_id != session_id or _encoded(row) != _encoded(entry.to_dict()):
                 raise _fail("request source entry identity is invalid")

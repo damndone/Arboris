@@ -122,3 +122,18 @@ def test_a_complete_last_line_without_newline_is_kept(tmp_path):
     repo.append(sid, "message", {"role": "assistant", "content": "b"})
     assert [e.payload["content"] for e in repo.get_branch(sid)] == ["a", "b"]
     assert path.read_bytes().count(b"\n") == 2
+
+
+def test_session_offsets_survive_crlf_blank_lines_and_non_ascii_appends(tmp_path):
+    repo, sid = _repo(tmp_path)
+    message = "测量\u2028é\u0085📈" * 512
+    entry = repo.append(sid, "message", {"role": "user", "content": message})
+    path = repo.sessions_dir / f"{sid}.jsonl"
+    path.write_bytes(b" \r\n" + path.read_bytes().replace(b"\n", b"\r\n") + b"\n")
+    before = session_module._log_index(path)
+    assert not hasattr(before, "lines"), "Keep log byte offsets instead of retaining every decoded payload"
+    assert json.loads(before.line(-1)) == entry.to_dict()
+    repo.append(sid, "message", {"role": "assistant", "content": "ok"})
+    after = session_module._log_index(path)
+    assert after.offsets[:-1] == before.offsets
+    assert [json.loads(after.line(i)) for i in range(len(after.offsets))] == _full_read(repo, sid)

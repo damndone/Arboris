@@ -4,6 +4,85 @@ use std::collections::{hash_map::Entry, BinaryHeap, HashMap};
 use std::slice;
 
 /// # Safety
+/// Codes, timestamps and states address rows aligned 64-bit elements. The disjoint
+/// output has groups writable records of baseline, first change, first one and reversal.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_binary_paths(
+    codes: *const usize,
+    times: *const u64,
+    states: *const f64,
+    rows: usize,
+    floating: u8,
+    output: *mut [f64; 4],
+    groups: usize,
+) -> i32 {
+    if codes.is_null()
+        || !codes.is_aligned()
+        || times.is_null()
+        || !times.is_aligned()
+        || states.is_null()
+        || !states.is_aligned()
+        || output.is_null()
+        || !output.is_aligned()
+        || groups > rows
+        || rows > isize::MAX as usize / 32
+        || floating > 1
+    {
+        return -1;
+    }
+    let codes = slice::from_raw_parts(codes, rows);
+    let times = slice::from_raw_parts(times, rows);
+    let states = slice::from_raw_parts(states, rows);
+    let time = |i: usize| {
+        if i == rows {
+            f64::NAN
+        } else if floating == 1 {
+            f64::from_bits(times[i])
+        } else {
+            times[i] as i64 as f64
+        }
+    };
+    let before = |i: usize, j: usize| {
+        if floating == 1 {
+            time(i) < time(j)
+        } else {
+            (times[i] as i64) < times[j] as i64
+        }
+    };
+    let mut bounds = vec![[rows; 3]; groups];
+    for (i, (&code, &state)) in codes.iter().zip(states).enumerate() {
+        let Some(group) = bounds.get_mut(code) else {
+            return -1;
+        };
+        if !time(i).is_finite() || (state != 0.0 && state != 1.0) {
+            return 1;
+        }
+        let first = &mut group[state as usize];
+        if *first == rows || before(i, *first) {
+            *first = i
+        }
+        if state == 0.0 && (group[2] == rows || before(group[2], i)) {
+            group[2] = i
+        }
+    }
+    let output = slice::from_raw_parts_mut(output, groups);
+    for (record, [zero, one, last_zero]) in output.iter_mut().zip(bounds) {
+        if zero == rows && one == rows {
+            return -1;
+        }
+        let baseline = zero == rows || (one != rows && before(one, zero));
+        let reversed = one != rows && last_zero != rows && before(one, last_zero);
+        *record = [
+            baseline as u8 as f64,
+            time(if baseline { zero } else { one }),
+            time(one),
+            reversed as u8 as f64,
+        ];
+    }
+    0
+}
+
+/// # Safety
 /// Both arrays provide rows writable aligned elements and are disjoint.
 #[no_mangle]
 pub unsafe extern "C" fn arboris_data_finite_labels(

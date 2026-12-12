@@ -350,3 +350,22 @@ def test_a_one_row_summary_exports_without_a_standard_deviation(tmp_path) -> Non
     (tmp_path / "artifacts_index.json").write_text(json.dumps({"artifacts": []}))
     exports = persist._persist_exploration_exports(tmp_path, artifact_id="x", fingerprint="f" * 40, spec=spec, result=result)
     assert [item["format"] for item in exports] == ["html", "pdf", "xlsx"]
+
+
+@pytest.mark.parametrize("suffix", [".csv", ".parquet"])
+def test_publish_matches_original_bytes_without_replacing_existing_results(tmp_path, suffix, monkeypatch):
+    from workbench.agent.workflow import WorkflowExecutionError
+    from workbench.agent.workflow_runtime_parts.datasets import _publish_dataset
+
+    frame = pd.DataFrame({"name": ["é,中", "two\nlines", None], "v": [-0.0, 17.25, None]})
+    expected = frame.to_csv(index=False).encode() if suffix == ".csv" else frame.to_parquet(index=False)
+    path = tmp_path / ("study" + suffix)
+    with monkeypatch.context() as guard:
+        guard.setattr(Path, "read_bytes", lambda path: pytest.fail("Verify output with a streamed digest"))
+        _publish_dataset(path, frame, "occupied")
+        original = path.stat().st_ino
+        _publish_dataset(path, frame, "occupied")
+        with pytest.raises(WorkflowExecutionError, match="occupied"):
+            _publish_dataset(path, frame.iloc[:1], "occupied")
+    assert list(tmp_path.iterdir()) == [path]
+    assert path.stat().st_ino == original and path.read_bytes() == expected

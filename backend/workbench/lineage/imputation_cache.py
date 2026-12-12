@@ -20,25 +20,21 @@ import pandas as pd
 
 from ..artifacts import read_json, register_artifact, write_json
 from ..engine.context import DataHandle, ModelingContext
-from .node_store import node_result_exists, read_node_result, write_node_result
+from .node_store import read_node_result, write_node_result
+from .upload_store import copy_upload
 
 _IMPUTED_PARQUET = "imputed_dataset.parquet"
 _SUMMARY_JSON = "imputation_summary.json"
 
 
-def imputation_cached(project_root: Path, node_hash: str) -> bool:
-    return node_result_exists(project_root, node_hash)
-
-
 def materialize_imputation(project_root: Path, node_hash: str, run_root: Path) -> None:
     """After a completed MICE run, copy its run-relative outputs into the CAS,
     keyed by the imputation node_hash. Idempotent (node_store no-ops on repeat)."""
-    parquet = (run_root / "processed" / _IMPUTED_PARQUET).read_bytes()
-    summary = read_json(run_root / _SUMMARY_JSON)
+    summary = run_root / _SUMMARY_JSON
     write_node_result(
         project_root, node_hash,
-        meta={"summary": summary},
-        artifacts={_IMPUTED_PARQUET: parquet, _SUMMARY_JSON: (run_root / _SUMMARY_JSON).read_bytes()},
+        meta={"summary": read_json(summary)},
+        artifacts={_IMPUTED_PARQUET: run_root / "processed" / _IMPUTED_PARQUET, _SUMMARY_JSON: summary},
     )
 
 
@@ -47,12 +43,12 @@ def restore_imputation(
 ) -> ModelingContext:
     """Restore a cached MICE result into this run WITHOUT re-running MICE. Mirrors
     ImputationStage.run's completed path so artifacts are byte-identical."""
-    cached = read_node_result(project_root, node_hash)
+    cached = read_node_result(project_root, node_hash, as_paths=True)
     summary = cached["meta"]["summary"]
 
     processed_dir = run_root / "processed"
     processed_dir.mkdir(parents=True, exist_ok=True)
-    (processed_dir / _IMPUTED_PARQUET).write_bytes(cached["artifacts"][_IMPUTED_PARQUET])
+    copy_upload(cached["artifacts"][_IMPUTED_PARQUET], processed_dir / _IMPUTED_PARQUET)
 
     summary_path = run_root / _SUMMARY_JSON
     write_json(summary_path, summary)

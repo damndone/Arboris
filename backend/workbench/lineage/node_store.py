@@ -19,6 +19,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..artifacts import read_json, write_json
+from .upload_store import copy_upload
 
 
 def _node_results_dir(project_root: Path) -> Path:
@@ -50,7 +51,7 @@ def write_node_result(
     node_hash: str,
     *,
     meta: dict,
-    artifacts: dict[str, bytes],
+    artifacts: dict[str, bytes | Path],
 ) -> None:
     """Store a NodeResult content-addressably under `node_hash`. Idempotent: if the
     result already exists it is a no-op (identical content stores once)."""
@@ -59,20 +60,23 @@ def write_node_result(
     artifacts_dir = _artifacts_dir(project_root, node_hash)
     artifacts_dir.mkdir(parents=True, exist_ok=True)
     for name, data in artifacts.items():
-        (artifacts_dir / name).write_bytes(data)
+        if isinstance(data, Path):
+            copy_upload(data, artifacts_dir / name)
+        else:
+            (artifacts_dir / name).write_bytes(data)
     # Write meta.json last so its presence signals a complete result (see exists()).
     write_json(_meta_path(project_root, node_hash), meta)
 
 
-def read_node_result(project_root: Path, node_hash: str) -> dict:
-    """Return {"meta": <dict>, "artifacts": {name: bytes}} for a stored node_hash."""
+def read_node_result(project_root: Path, node_hash: str, *, as_paths: bool = False) -> dict:
+    """Return metadata and artifact bytes, or paths for file-based consumers."""
     meta = read_json(_meta_path(project_root, node_hash))
-    artifacts: dict[str, bytes] = {}
+    artifacts: dict[str, bytes | Path] = {}
     artifacts_dir = _artifacts_dir(project_root, node_hash)
     if artifacts_dir.is_dir():
         for child in sorted(artifacts_dir.iterdir()):
             if child.is_file():
-                artifacts[child.name] = child.read_bytes()
+                artifacts[child.name] = child if as_paths else child.read_bytes()
     return {"meta": meta, "artifacts": artifacts}
 
 

@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 import pandas as pd
-from ...artifacts import read_json, sha256_file, write_json, write_text_durable
+from ...artifacts import durable_file, read_json, write_json
 from ...graph_model import BranchRef, Edge, Graph, Node, NodeKind, Stage, Trust
 from ...graph_store import GraphStore
 from ...statistical_exploration import (
@@ -19,6 +19,19 @@ from ..workflow import WorkflowDraft, WorkflowExecutionError, WorkflowStepResult
 from .artifacts import _ensure_runtime_artifact
 from .inputs import _apply_numeric_recipes
 from .constants import _NUMERIC_DERIVATION_SCHEMA, _PRODUCED_DATASET_SCHEMA
+
+
+def _publish_dataset(path: Path, frame: pd.DataFrame, conflict: str) -> None:
+    try:
+        with durable_file(path, binary=True, require_identical=True) as stream:
+            if path.suffix == ".csv":
+                frame.to_csv(stream, index=False, encoding="utf-8")
+            elif path.suffix == ".parquet":
+                frame.to_parquet(stream, index=False)
+            else:
+                raise WorkflowExecutionError(f"Unsupported dataset format {path.suffix}")
+    except FileExistsError as exc:
+        raise WorkflowExecutionError(conflict) from exc
 
 
 def _persist_numeric_derivation(
@@ -66,15 +79,10 @@ def _persist_numeric_derivation(
             raise WorkflowExecutionError("numeric derivation recipe path is occupied")
     else:
         write_json(recipe_path, recipe)
-    serialized_data = derived.to_csv(index=False)
-    if data_path.exists():
-        if data_path.read_text(encoding="utf-8") != serialized_data:
-            raise WorkflowExecutionError("numeric derivation data path is occupied")
-    else:
-        write_text_durable(data_path, serialized_data)
+    _publish_dataset(data_path, derived, "numeric derivation data path is occupied")
     data_artifact_id = f"workflow_derived_numeric_{str(fingerprint)[:24]}"
     recipe_artifact_id = f"workflow_derived_numeric_recipe_{str(fingerprint)[:24]}"
-    _ensure_runtime_artifact(
+    data_sha256 = _ensure_runtime_artifact(
         run_root,
         artifact_id=data_artifact_id,
         path=data_path,
@@ -146,7 +154,6 @@ def _persist_numeric_derivation(
         )
 
     GraphStore(root / "runs").mutate(source_run_id, add_child)
-    data_sha256 = sha256_file(data_path)
     node_index_path = run_root / "node_index.json"
     if node_index_path.is_file():
         node_index = read_json(node_index_path)
@@ -215,14 +222,7 @@ def _persist_workflow_dataset_frame(
     data_path = run_root / data_rel
     metadata_path = run_root / metadata_rel
     data_path.parent.mkdir(parents=True, exist_ok=True)
-    serialized = frame.to_parquet(index=False)
-    if data_path.exists():
-        if data_path.read_bytes() != serialized:
-            raise WorkflowExecutionError(
-                f"{producer_step} dataset path is occupied by different content"
-            )
-    else:
-        data_path.write_bytes(serialized)
+    _publish_dataset(data_path, frame, f"{producer_step} dataset path is occupied by different content")
     metadata = {
         "schema_version": "workflow-prepared-dataset.v1",
         "workflow_id": draft.workflow_id,
@@ -247,7 +247,7 @@ def _persist_workflow_dataset_frame(
         write_json(metadata_path, metadata)
     data_artifact_id = f"workflow_{safe_label}_{str(fingerprint)[:24]}"
     metadata_artifact_id = f"workflow_{safe_label}_metadata_{str(fingerprint)[:24]}"
-    _ensure_runtime_artifact(
+    data_sha256 = _ensure_runtime_artifact(
         run_root,
         artifact_id=data_artifact_id,
         path=data_path,
@@ -322,7 +322,6 @@ def _persist_workflow_dataset_frame(
         )
 
     GraphStore(root / "runs").mutate(source_run_id, add_child)
-    data_sha256 = sha256_file(data_path)
     node_index_path = run_root / "node_index.json"
     if node_index_path.is_file():
         node_index = read_json(node_index_path)

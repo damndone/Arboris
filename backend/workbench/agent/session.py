@@ -183,7 +183,7 @@ class _LogIndex:
 
     identity: tuple[int, int, int]
     data: bytes
-    lines: list[str]
+    offsets: list[tuple[int, int]]
     by_id: dict[str, list[int]]
     by_key: dict[tuple[str, str], list[int]]
     #: Per line: entry type, parent reference and idempotency key, enough to
@@ -199,6 +199,10 @@ class _LogIndex:
     #: preserves the full parser for legacy/non-object payload shapes.
     headers: list[dict[str, Any] | _EntryHeader | None] = field(default_factory=list)
 
+    def line(self, position: int) -> str:
+        start, end = self.offsets[position]
+        return str(memoryview(self.data)[start:end], "utf-8").removesuffix("\r")
+
 
 #: Parsed-log indexes shared by every repository in the process (routes build a
 #: repository per request). Reading the whole log for every entry lookup made
@@ -208,10 +212,14 @@ _LOG_INDEX_LOCK = Lock()
 _LOG_INDEX_LIMIT = 32
 
 
-def _index_line(index: _LogIndex, line: str) -> None:
-    position = len(index.lines)
+def _index_line(index: _LogIndex, start: int, end: int) -> None:
+    position = len(index.offsets)
+    index.offsets.append((start, end))
+    line = index.line(position)
+    if not line.strip():
+        index.offsets.pop()
+        return
     value = json.loads(line)
-    index.lines.append(line)
     entry_id = str(value["entry_id"])
     index.by_id.setdefault(entry_id, []).append(position)
     identity = value.get("idempotency")
@@ -254,19 +262,21 @@ def _log_index(path: Path) -> _LogIndex:
             and data.startswith(cached.data)):
         with _LOG_INDEX_LOCK:
             headers = list(cached.headers)
-        index = _LogIndex(identity, data, list(cached.lines), {k: list(v) for k, v in cached.by_id.items()},
+        index = _LogIndex(identity, data, list(cached.offsets), {k: list(v) for k, v in cached.by_id.items()},
                           {k: list(v) for k, v in cached.by_key.items()}, list(cached.meta),
                           {k: list(v) for k, v in cached.receipts.items()}, dict(cached.checked), headers)
-        tail = data[len(cached.data):]
+        start = len(cached.data)
     else:
         index = _LogIndex(identity, data, [], {}, {}, [], {}, {})
-        tail = data
+        start = 0
     # Split at newlines only: str.splitlines() also splits at U+2028, U+2029 and
     # U+0085, which JSON leaves unescaped inside strings.
-    for raw in tail.split(b"\n"):
-        line = raw.decode("utf-8").removesuffix("\r")
-        if line.strip():
-            _index_line(index, line)
+    while start < len(data):
+        end = data.find(b"\n", start)
+        if end < 0:
+            end = len(data)
+        _index_line(index, start, end)
+        start = end + 1
     with _LOG_INDEX_LOCK:
         _LOG_INDEXES[key] = index
         _LOG_INDEXES.move_to_end(key)
@@ -324,7 +334,7 @@ def _write_all(descriptor: int, data: bytes) -> None:
 
 
 def _entry_at(index: _LogIndex, position: int) -> "SessionTreeEntry":
-    return SessionTreeEntry.from_dict(json.loads(index.lines[position]))
+    return SessionTreeEntry.from_dict(json.loads(index.line(position)))
 
 
 def _entry_header_at(index: _LogIndex, position: int) -> SessionTreeEntry:
@@ -783,7 +793,7 @@ class JsonlSessionRepository:
 
     def _read_entries(self, session_id: str) -> list[SessionTreeEntry]:
         index = _log_index(self._session_path(session_id))
-        return [SessionTreeEntry.from_dict(json.loads(line)) for line in index.lines]
+        return [_entry_at(index, position) for position in range(len(index.offsets))]
 
     @staticmethod
     def _atomic_append(path: Path, value: dict[str, Any]) -> None:

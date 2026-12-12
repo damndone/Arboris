@@ -581,6 +581,31 @@ def numeric_group_sizes(
     return tuple(map(int, sizes))
 
 
+def binary_paths(entities: pd.Series, times: pd.Series, states: pd.Series):
+    """Summarize unique entity-time observations, or defer nonbinary and nonnumeric paths."""
+    if not (len(entities) == len(times) == len(states)):
+        raise ValueError("path columns must have equal lengths")
+    timestamps = _borrowed_column(times, "if")
+    if (timestamps is None or not len(times) or entities.hasnans or states.dtype.kind not in "ifub"
+            or isinstance(entities.dtype, pd.CategoricalDtype)
+            or (lib := bitmaps.library()) is None):
+        return None
+    codes, levels = pd.factorize(entities, sort=True)
+    codes = np.require(codes, dtype=np.intp, requirements=["C", "A"])
+    values = np.require(states.to_numpy(dtype=np.float64, na_value=np.nan), requirements=["C", "A"])
+    result = np.empty((len(levels), 4), dtype=np.float64)
+    status = lib.arboris_data_binary_paths(
+        codes.ctypes.data, timestamps.ctypes.data, values.ctypes.data, len(codes),
+        timestamps.dtype.kind == "f", result.ctypes.data, len(levels),
+    )
+    if status == 1:
+        return None
+    if status:
+        raise RuntimeError("invalid binary path buffers")
+    return pd.DataFrame(result, index=levels, copy=False,
+                        columns=["baseline", "first_switch", "first_on", "turned_off"])
+
+
 def finite_labels(values: np.ndarray, *, replacement: float):
     """Copy float64 labels, replacing nonfinite rows without counting the replacement."""
     if values.ndim != 1 or values.dtype != np.float64:

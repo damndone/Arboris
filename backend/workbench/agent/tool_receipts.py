@@ -97,7 +97,7 @@ def read(
             raise ToolReceiptError("invalid tool receipt session log") from exc
         positions = sorted({*index.receipts.get(invocation_id, ()),
                             *index.by_key.get((invocation_id, RECEIPT_STAGE), ())})
-        matches = [(row, SessionTreeEntry.from_dict(row)) for row in map(_strict_row, (index.lines[p] for p in positions))]
+        matches = [(row, SessionTreeEntry.from_dict(row)) for row in map(_strict_row, map(index.line, positions))]
         matches = [(row, entry) for row, entry in matches
                    if (entry.entry_type == "tool_receipt" and entry.payload.get("invocation_id") == invocation_id)
                    or (entry.idempotency is not None and entry.idempotency["key"] == invocation_id
@@ -136,10 +136,9 @@ def _strict_row(line: str) -> dict[str, Any]:
 def _check_strict(index) -> None:
     """Every line must be strict JSON and a valid entry, as when the log was read whole."""
     done = index.checked.get(_STRICT_CHECK, 0)
-    for line in index.lines[done:]:
-        SessionTreeEntry.from_dict(_strict_row(line))
-        done += 1
-        index.checked[_STRICT_CHECK] = done
+    for position in range(done, len(index.offsets)):
+        SessionTreeEntry.from_dict(_strict_row(index.line(position)))
+        index.checked[_STRICT_CHECK] = position + 1
 
 
 def persist(

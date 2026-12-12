@@ -28,7 +28,7 @@ from typing import Any
 
 from ..artifacts import write_json
 from .hashing import node_hash, override_hash
-from .imputation_cache import imputation_cached, materialize_imputation, restore_imputation
+from .imputation_cache import materialize_imputation, restore_imputation
 from .node_store import node_result_exists, write_node_result
 from .op_spec import op_spec_for_stage
 
@@ -120,15 +120,12 @@ def run_pipeline_traced(pipeline, ctx, env, *, form: dict, config: dict, force_f
             status = "hit_reused"
         else:
             ctx = stage.run(ctx, env)
-            if name == "imputation" and ctx.data.artifact_id == "imputed_dataset":
-                materialize_imputation(project_root, nh, env.run_root)
-                status = "recomputed_same_hash" if existed else "miss_executed"
-            else:
-                if not existed:
-                    write_node_result(project_root, nh, meta={"stage": name, "identity_only": True}, artifacts={})
-                    status = "miss_executed"
+            if not existed:
+                if name == "imputation" and ctx.data.artifact_id == "imputed_dataset":
+                    materialize_imputation(project_root, nh, env.run_root)
                 else:
-                    status = "recomputed_same_hash"
+                    write_node_result(project_root, nh, meta={"stage": name, "identity_only": True}, artifacts={})
+            status = "recomputed_same_hash" if existed else "miss_executed"
 
         trace.append({
             "stage": name,

@@ -15,12 +15,12 @@ def _ensure_runtime_artifact(
     artifact_type: str,
     step: str,
     inputs: list[str],
-) -> None:
+) -> str:
     index = read_workflow_artifact_index(run_root)
     matching = [item for item in index.get("artifacts", []) if item.get("artifact_id") == artifact_id]
-    digest = sha256_file(path)
     if matching:
+        digest = sha256_file(path)
         if len(matching) != 1 or matching[0].get("sha256") != digest:
             raise WorkflowExecutionError("workflow-derived artifact binding is not deterministic")
-        return
-    register_artifact(run_root, artifact_id, path, artifact_type, step, inputs)
+        return digest
+    return register_artifact(run_root, artifact_id, path, artifact_type, step, inputs).sha256

@@ -5,6 +5,8 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from ..data_v2 import binary_paths, bounded_distinct_count, duplicate_count
+
 # Sentinel values that mark a never-treated unit in a user-supplied cohort column.
 _NEVER_SENTINELS = {0, "0", "", "never", "Never", "NA", "NaN", "inf"}
 
@@ -94,11 +96,11 @@ def validate_did_spec(
             "DID_TIME_NOT_NUMERIC: the time column could not be interpreted as "
             "numeric periods."
         )
-    if t_numeric.nunique(dropna=True) < 2:
+    if bounded_distinct_count(t_numeric, limit=2) < 2:
         raise DIDSpecError(
             "DID_TOO_FEW_PERIODS: DID requires at least 2 distinct time periods."
         )
-    if frame.duplicated(subset=[entity, time]).any():
+    if duplicate_count(frame, [entity, time], stop_at_first=True):
         raise DIDSpecError(
             "DID_DUPLICATE_OBS: duplicate (entity, time) observations found; the "
             "panel must have one row per unit-period."
@@ -106,14 +108,11 @@ def validate_did_spec(
     # Build the cohort series for the comparison-group check (cheap; reused logic).
     cohort_by_entity = _cohort_series(frame, mode=mode, entity=entity, time=time,
                                       cohort=cohort, treat=treat, post=post, status=status)
-    treated = {e for e, c in cohort_by_entity.items() if not pd.isna(c)}
-    if not treated:
+    dates = np.fromiter(cohort_by_entity.values(), dtype=float, count=len(cohort_by_entity))
+    never = np.isnan(dates)
+    if never.all():
         raise DIDSpecError("DID_NO_TREATED_UNITS: no treated unit found.")
-    never = {e for e, c in cohort_by_entity.items() if pd.isna(c)}
-    t_min = t_numeric.min()
-    not_yet = {e for e, c in cohort_by_entity.items()
-               if not pd.isna(c) and c > t_min}
-    if not never and not not_yet:
+    if not (never.any() or float(dates.max()) > t_numeric.min()):
         raise DIDSpecError(
             "DID_NO_COMPARISON_GROUP: need at least one never-treated or "
             "not-yet-treated unit to form a comparison group."
@@ -144,15 +143,21 @@ def _cohort_series(frame, *, mode, entity, time, cohort, treat, post, status) ->
         treated = (frame[treat].astype(float) == 1).groupby(entities).any()
         return {ent: float(first_post) if is_treated else np.nan for ent, is_treated in treated.items()}
     if mode == "status":
-        rows = pd.DataFrame({"entity": entities, "time": t_numeric, "status": frame[status].astype(float)})
-        rows = rows.sort_values(["entity", "time"], kind="stable", na_position="last")
-        turned_off = (rows.groupby("entity")["status"].diff() < 0).groupby(rows["entity"]).any()
+        states = frame[status].astype(float)
+        paths = binary_paths(entities, frame[time], states)
+        if paths is not None:
+            turned_off = paths["turned_off"].astype(bool)
+            first_on = paths["first_on"]
+        else:
+            rows = pd.DataFrame({"entity": entities, "time": t_numeric, "status": states})
+            rows = rows.sort_values(["entity", "time"], kind="stable", na_position="last")
+            turned_off = (rows.groupby("entity")["status"].diff() < 0).groupby(rows["entity"]).any()
+            first_on = rows["time"].where(rows["status"] == 1).groupby(rows["entity"]).min()
         if turned_off.any():
             raise DIDSpecError(
                 f"DID_NON_ABSORBING: treatment for unit '{turned_off[turned_off].index[0]}' turns off after "
                 f"turning on; status mode requires absorbing treatment."
             )
-        first_on = rows["time"].where(rows["status"] == 1).groupby(rows["entity"]).min()
         return {ent: float(value) for ent, value in first_on.items()}
     return {}
 
@@ -171,12 +176,13 @@ def normalize_did_input(
     out["_did_event_time"] = (t - out["_did_cohort"])
     out.loc[out["_did_cohort"].isna(), "_did_event_time"] = np.nan
 
-    treated_cohorts = {c for c in cohort_by_entity.values() if not pd.isna(c)}
+    dates = np.fromiter(cohort_by_entity.values(), dtype=float, count=len(cohort_by_entity))
+    never = int(np.count_nonzero(np.isnan(dates)))
     summary = {
         "entity": entity, "time": time, "cohort": "_did_cohort",
-        "n_treated_units": sum(1 for c in cohort_by_entity.values() if not pd.isna(c)),
-        "n_never_treated": sum(1 for c in cohort_by_entity.values() if pd.isna(c)),
-        "staggered": len(treated_cohorts) > 1,
+        "n_treated_units": len(dates) - never,
+        "n_never_treated": never,
+        "staggered": bounded_distinct_count(pd.Series(dates, copy=False), limit=2) > 1,
         "mode": mode,
     }
     return NormalizedDID(frame=out, entity=entity, time=time, y=y, summary=summary)
