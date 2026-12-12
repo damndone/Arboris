@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from ..artifacts import read_json
+from ..graph_model import Node
 from ..graph_store import GraphStore, graph_to_json
 from .card_preview import build_card_previews
 from .family import Family
@@ -214,6 +215,50 @@ def _run_node_keys(
     return keys
 
 
+def _family_run_ids(family: Family):
+    members = [family.self_id, *family.ancestors, *family.descendants, *family.siblings]
+    for run_id in dict.fromkeys(members):
+        member = family.members.get(run_id)
+        if member is None or not member.legacy:
+            yield run_id
+
+
+def read_node_identity(store: GraphStore, run_id: str, node_id: str) -> tuple[Node, dict]:
+    """Retain only the selected node and the fields used by the shared forest key calculation."""
+    nodes = store.read(run_id).nodes
+    node = nodes.get(node_id)
+    if node is None or node.id != node_id:
+        raise ValueError("invalid_operation_target: op_node_id")
+    fields = {node_id: {"kind": node.kind.value, "parent_stage_id": node.parent_stage_id}}
+    parent = nodes.get(node.parent_stage_id)
+    if parent is not None:
+        fields[node.parent_stage_id] = {"kind": parent.kind.value}
+    return node, fields
+
+
+def node_identity_headset(runs_dir: Path, family: Family, node_id: str, owner_fields: dict) -> dict:
+    """Project the node's run membership and owner timestamp without loading presentation artifacts."""
+    store = GraphStore(runs_root=runs_dir)
+    nodes = {}
+    heads = []
+    for run_id in _family_run_ids(family):
+        if run_id == family.self_id:
+            fields = owner_fields
+            manifest = _read_manifest(runs_dir, run_id)
+            heads.append({"run_id": run_id, "created_at": manifest.get("started_at") or manifest.get("created_at")})
+        else:
+            try:
+                _, fields = read_node_identity(store, run_id, node_id)
+            except (ValueError, OSError):
+                continue
+        index = _read_node_index(runs_dir, run_id)
+        key = _run_node_keys(run_id, fields, index)[node_id]
+        if key not in nodes:
+            nodes[key] = {"id": node_id, "node_hash": (index.get(node_id) or {}).get("node_hash"), "runs": []}
+        nodes[key]["runs"].append(run_id)
+    return {"nodes": nodes, "heads": heads, "schema_version": HEADSET_SCHEMA_VERSION}
+
+
 def build_headset(
     runs_dir: Path,
     family: Family,
@@ -237,17 +282,9 @@ def build_headset(
     # Node-level rerun_from records per forest key, from every run sharing it.
     node_provenance: dict[str, list[dict]] = {}
 
-    members = [family.self_id, *family.ancestors, *family.descendants, *family.siblings]
-    seen_members: set[str] = set()
     store = GraphStore(runs_root=runs_dir)
 
-    for run_id in members:
-        if run_id in seen_members:
-            continue
-        seen_members.add(run_id)
-        member = family.members.get(run_id)
-        if member is not None and member.legacy:
-            continue  # legacy member: no node identity, excluded from the union
+    for run_id in _family_run_ids(family):
         try:
             graph = graph_to_json(store.read(run_id))
         except Exception:

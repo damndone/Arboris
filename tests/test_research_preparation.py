@@ -70,6 +70,26 @@ def test_missing_scope_or_invalid_operation_never_opens_data(tmp_path, monkeypat
     assert not reads
 
 
+def test_snapshot_projects_the_validated_node_without_an_extra_graph_read(tmp_path, monkeypatch):
+    from workbench.graph_store import GraphStore, graph_to_json
+
+    root, args, provider = selected(tmp_path)
+    original = GraphStore.read
+    run, node_id = args["run_id"], args["node_id"]
+    expected = graph_to_json(GraphStore(root / "runs").read(run))["nodes"][node_id]
+    opened = []
+
+    def observe(store, name):
+        opened.append(name)
+        return original(store, name)
+
+    monkeypatch.setattr(GraphStore, "read", observe)
+    canonical, node, _ = provider._read_node_snapshot(request_id="inspect", owner_run_id=run,
+                                                      op_node_id=node_id, active_head_run_id=run)
+    assert canonical["op_node_id"] == node_id and node == expected
+    assert opened == [run, run], "Use one owner snapshot per fingerprint check and return the final validated node"
+
+
 def test_registered_chain_checks_current_project_rules_before_joint_read(panel_seed, monkeypatch):
     from workbench.agent.permissions import PermissionClass, Rule, Rules
 

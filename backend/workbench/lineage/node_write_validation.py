@@ -7,9 +7,10 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from workbench.graph_model import Node
 from workbench.graph_store import GraphStore
 from workbench.lineage.family import scan_family
-from workbench.lineage.headset import build_headset
+from workbench.lineage.headset import node_identity_headset, read_node_identity
 from workbench.lineage.node_index import NODE_INDEX_FILENAME
 
 SUPPORTED_CONTEXT_VERSION = "node-operation-context/v1"
@@ -63,6 +64,15 @@ def build_rerun_operation_context(
     active_head_run_id: str,
 ) -> NodeWriteOperationRequestV1:
     """Derive and validate one canonical read-only rerun target context."""
+    request, _ = build_rerun_operation_snapshot(runs_root, request_id=request_id, owner_run_id=owner_run_id,
+                                               op_node_id=op_node_id, active_head_run_id=active_head_run_id)
+    return request
+
+
+def build_rerun_operation_snapshot(
+    runs_root: Path, *, request_id: str, owner_run_id: str, op_node_id: str, active_head_run_id: str,
+) -> tuple[NodeWriteOperationRequestV1, Node]:
+    """Bind a target, revalidate against a fresh snapshot and return the node from that validation."""
 
     if not _is_simple_run_id(owner_run_id):
         raise ValueError("invalid_operation_target: owner_run_id")
@@ -72,9 +82,7 @@ def build_rerun_operation_context(
     run_root = runs_root / owner_run_id
     if not run_root.exists():
         raise ValueError("invalid_operation_target: owner_run_id")
-    graph = GraphStore(runs_root=runs_root).read(owner_run_id)
-    if op_node_id not in graph.nodes:
-        raise ValueError("invalid_operation_target: op_node_id")
+    _, fields = read_node_identity(GraphStore(runs_root=runs_root), owner_run_id, op_node_id)
 
     node_hash = _read_indexed_node_hash(run_root, op_node_id)
     if node_hash is None:
@@ -98,17 +106,20 @@ def build_rerun_operation_context(
     )
     request = request.model_copy(
         update={
-            "context_fingerprint": compute_context_fingerprint(runs_root, request),
+            "context_fingerprint": _context_fingerprint(runs_root, request, fields),
         }
     )
-    validate_rerun_operation_target(runs_root, request)
-    return request
+    return request, _validated_node(runs_root, request)
 
 
 def validate_rerun_operation_target(
     runs_root: Path,
     request: NodeWriteOperationRequestV1,
 ) -> None:
+    _validated_node(runs_root, request)
+
+
+def _validated_node(runs_root: Path, request: NodeWriteOperationRequestV1) -> Node:
     if request.context_version != SUPPORTED_CONTEXT_VERSION:
         raise ValueError("unsupported_context_version")
     if not _is_simple_run_id(request.owner_run_id):
@@ -130,9 +141,7 @@ def validate_rerun_operation_target(
         ):
             raise ValueError("context_mismatch: active_head_run_id")
 
-    graph = GraphStore(runs_root=runs_root).read(request.owner_run_id)
-    if request.op_node_id not in graph.nodes:
-        raise ValueError("invalid_operation_target: op_node_id")
+    node, fields = read_node_identity(GraphStore(runs_root=runs_root), request.owner_run_id, request.op_node_id)
 
     indexed_hash = _read_indexed_node_hash(run_root, request.op_node_id)
     if indexed_hash is None:
@@ -146,17 +155,25 @@ def validate_rerun_operation_target(
     if request.forest_node_key not in valid_forest_keys:
         raise ValueError("context_mismatch: forest_node_key")
 
-    expected_fingerprint = compute_context_fingerprint(runs_root, request)
+    expected_fingerprint = _context_fingerprint(runs_root, request, fields)
     if request.context_fingerprint != expected_fingerprint:
         raise ValueError("context_stale: context_fingerprint")
+    return node
 
 
 def compute_context_fingerprint(
     runs_root: Path,
     request: NodeWriteOperationRequestV1,
 ) -> str:
+    if not _is_simple_run_id(request.owner_run_id):
+        raise ValueError("invalid_operation_target: owner_run_id")
+    _, fields = read_node_identity(GraphStore(runs_root=runs_root), request.owner_run_id, request.op_node_id)
+    return _context_fingerprint(runs_root, request, fields)
+
+
+def _context_fingerprint(runs_root: Path, request: NodeWriteOperationRequestV1, fields: dict) -> str:
     family = scan_family(runs_root, request.owner_run_id)
-    headset = build_headset(runs_root, family, include_card_previews=False)
+    headset = node_identity_headset(runs_root, family, request.op_node_id, fields)
     node_key, node = _find_headset_node(headset, request)
     if node is None:
         raise ValueError("context_stale: node_index")

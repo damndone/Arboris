@@ -16,8 +16,8 @@ from ..context_compiler import (
 )
 from ...diagnostic_preview import build_diagnostic_summary_preview
 from ...diagnostic_preview.artifact_manifest import build_artifact_manifest
-from ...graph_store import GraphStore, graph_to_json
-from ...lineage.node_write_validation import _read_indexed_node_hash, build_rerun_operation_context
+from ...graph_store import GraphStore, node_to_json
+from ...lineage.node_write_validation import _read_indexed_node_hash, build_rerun_operation_snapshot
 from ...lineage.op_contract import resolve_operation_contract
 from ...lineage.run_inputs import read_run_inputs
 from ...services.results_service import read_model_results
@@ -759,7 +759,7 @@ class NodeToolsMixin:
     ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
         runs_root = self.project_root / "runs"
         try:
-            canonical = build_rerun_operation_context(
+            canonical, node = build_rerun_operation_snapshot(
                 runs_root,
                 request_id=request_id,
                 owner_run_id=owner_run_id,
@@ -787,18 +787,8 @@ class NodeToolsMixin:
                 f"{owner_run_id}: {targets}. Use one of them exactly as node_id."
                 f"{only_node_of_kind(op_node_id, valid_ids)}"
             ) from exc
-        graph = GraphStore(runs_root=runs_root).read(owner_run_id)
-        graph_json = graph_to_json(graph)
-        node = graph_json["nodes"].get(op_node_id)
-        if not isinstance(node, dict):
-            valid_ids = listed(sorted(graph_json["nodes"]), 24) or "none"
-            raise ToolVisibleError(
-                "INVALID_OPERATION_TARGET: invalid_operation_target: node_id. "
-                f"Valid node IDs for run {owner_run_id}: {valid_ids}. Use one of them exactly as node_id."
-                f"{only_node_of_kind(op_node_id, list(graph_json['nodes']))}"
-            )
         manifest = _read_manifest(runs_root / owner_run_id)
-        return canonical.model_dump(), node, manifest
+        return canonical.model_dump(), node_to_json(node), manifest
 
     def _project_run_root(self, run_id: str) -> Path:
         """Resolve a project run identifier without accepting a filesystem path."""
