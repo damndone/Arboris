@@ -62,12 +62,16 @@
  ],
  "progress": {
   "L1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "28cf890f"
+   ]
   },
   "L2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "a8f5a48c"
+   ]
   }
  },
  "baseline": "13b5e870fcabc79dd814d8d024ed28f1502a6e66"
