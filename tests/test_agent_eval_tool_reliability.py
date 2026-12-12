@@ -6,6 +6,19 @@ import pytest
 from agent_eval.tool_reliability import observe
 
 
+def test_marker_stop_needs_a_matching_final_server_receipt():
+    message = {"role": "assistant", "content": "I will confirm when finished."}
+    record = {"status": "ran", "conversation": {"completed_marker": True, "stop_reason": "completion_marker",
+              "turns": [{"reply": message["content"]}], "entries": [{"entry_type": "message", "payload": message}]}}
+    assert observe(record)["marker_without_receipt"] == 1, "Keep historical marker-only records unverified"
+    message["analysis_completion"] = {"status": "partial", "server_marker": False}
+    assert observe(record)["marker_with_partial_analysis"] == 1, "Separate quoted completion from verified delivery"
+    message["analysis_completion"] = {"status": "completed", "server_marker": True}
+    assert observe(record)["marker_with_server_completion"] == 1
+    record["conversation"]["turns"].append({"reply": "Different turn"})
+    assert observe(record)["marker_without_receipt"] == 1, "Never carry server completion across replies"
+
+
 def test_tool_denials_and_previews_do_not_become_successful_executions():
     entries = []
 

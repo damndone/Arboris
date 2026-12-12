@@ -104,6 +104,22 @@ def observe(record):
             counts[field] = len(value)
     if record.get("status") != "ran":
         counts["incomplete_records"] += 1
+    elif conversation.get("completed_marker") is True and conversation.get("stop_reason") == "completion_marker":
+        messages = (e["payload"] for e in reversed(conversation.get("entries") or ()) if e["entry_type"] == "message")
+        last = next(messages, {})
+        turns = conversation.get("turns") or []
+        receipt = last.get("analysis_completion") or {}
+        if (turns and last.get("role") == "assistant" and not last.get("tool_calls")
+                and last.get("content") and last["content"] == turns[-1].get("reply") and isinstance(receipt, dict)
+                and isinstance(receipt.get("server_marker"), bool)):
+            if receipt["server_marker"] and receipt.get("status") == "completed":
+                counts["marker_with_server_completion"] += 1
+            elif not receipt["server_marker"] and receipt.get("status") == "partial":
+                counts["marker_with_partial_analysis"] += 1
+            else:
+                counts["marker_other_status"] += 1
+        else:
+            counts["marker_without_receipt"] += 1
     calls, pending, executions = {}, set(), {}
     awaiting, reviewed, repairs = {}, {}, {}
     adjacent = deque(maxlen=4)
