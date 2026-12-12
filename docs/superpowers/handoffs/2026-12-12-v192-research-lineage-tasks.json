@@ -110,6 +110,50 @@
    ]
   }
  ],
- "progress": {},
+ "progress": {
+  "C1": {
+   "status": "done",
+   "commits": [
+    "7b79081c"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_orchestration.py",
+     "reason": "Cover both reference orders, refused siblings and confirmed sample size."
+    }
+   ]
+  },
+  "C2": {
+   "status": "done",
+   "commits": [
+    "641601f7"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_frame_handoff.py",
+     "reason": "Verify a declared recipe through a summary with original types and typo rejection."
+    }
+   ]
+  },
+  "C3": {
+   "status": "done",
+   "commits": [
+    "dc79866e",
+    "a62a759a"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_treatment.py",
+     "reason": "Require one complete sample check and private errors on direct and derived frames."
+    }
+   ]
+  },
+  "C4": {
+   "status": "done",
+   "commits": [
+    "5010cd15"
+   ]
+  }
+ },
  "baseline": "615fe56fea198e3b08f0d854b0395dcb030da122"
 }
