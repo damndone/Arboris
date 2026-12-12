@@ -48,15 +48,15 @@ def validate_ridge_selection_size(
     return grid, validation, holdout
 
 
-def _select_candidate(method, values, fit_rows, refit_rows, alphas, checkpoint):
+def _select_candidate(method, design, target, fit_rows, refit_rows, alphas, checkpoint):
     with _binary64_arithmetic(prefix='RIDGE_SELECTION'):
-        train_x, validation_x, *_ = _scale(values[:fit_rows, :-1], values[fit_rows:refit_rows, :-1])
-        fit_y = values[:fit_rows, -1]
+        train_x, validation_x, *_ = _scale(design[:fit_rows], design[fit_rows:refit_rows], consume=False)
+        fit_y = target[:fit_rows]
         response_magnitude = float(np.max(np.abs(fit_y))) or 1.0
         normalized_y = fit_y / response_magnitude
     result = _native_vector(
-        method(train_x.tobytes(), normalized_y.tobytes(), validation_x.tobytes(), values[fit_rows:refit_rows, -1].tobytes(),
-               fit_rows, refit_rows-fit_rows, values.shape[1]-1, np.asarray(alphas, dtype=np.float64).tobytes(),
+        method(train_x.tobytes(), normalized_y.tobytes(), validation_x.tobytes(), target[fit_rows:refit_rows].tobytes(),
+               fit_rows, refit_rows-fit_rows, design.shape[1], np.asarray(alphas, dtype=np.float64).tobytes(),
                response_magnitude, checkpoint),
         len(alphas)+1, prefix='RIDGE_SELECTION',
     )
@@ -92,14 +92,14 @@ def run_ridge_selection(
             'validation_first_time': label(positions[fit_rows]),
             'validation_last_time': split['train_last_time'],
         }
-    values = _sample_values(frame, names, outcome, positions, checkpoint)
+    design, target = _sample_values(frame, names, outcome, positions, checkpoint)
     native, receipt = _loaded()
     select = getattr(native, 'select_ridge', None)
     if not callable(select):
         raise RuntimeError('RIDGE_SELECTION_BUILD_INVALID: rebuild with native/ridge/build.py and restart Workbench')
-    best, losses = _select_candidate(select, values, fit_rows, refit_rows, grid, checkpoint)
+    best, losses = _select_candidate(select, design, target, fit_rows, refit_rows, grid, checkpoint)
     selected = grid[best]
-    result = _ridge_from_sample(native, receipt, values, names, outcome, split, selected, checkpoint)
+    result = _ridge_from_sample(native, receipt, design, target, names, outcome, split, selected, checkpoint)
     result['model_type'] = 'native_ridge_selection'
     result['engine'] = 'cpp17_ridge_selection'
     result['selection'] = {

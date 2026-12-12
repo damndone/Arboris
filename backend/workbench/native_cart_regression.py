@@ -48,21 +48,21 @@ def run_cart_regression(
     if min_samples_leaf > train_rows:
         raise ValueError('CART_REGRESSION_INVALID_LEAF: keeping equal times together leaves fewer rows than min_samples_leaf')
 
-    values = _sample_values(frame, names, outcome, positions, checkpoint)
+    design, target = _sample_values(frame, names, outcome, positions, checkpoint)
     native, receipt = _loaded()
     fit, predict = getattr(native, 'fit_cart_regression', None), getattr(native, 'predict_cart_regression', None)
     if not callable(fit) or not callable(predict):
         raise RuntimeError('CART_REGRESSION_BUILD_INVALID: rebuild with native/ridge/build.py and restart Workbench')
-    tree = fit(values[:train_rows, :-1].tobytes(), values[:train_rows, -1].tobytes(), train_rows, columns,
+    tree = fit(design[:train_rows].tobytes(), target[:train_rows].tobytes(), train_rows, columns,
                max_depth, min_samples_leaf, checkpoint)
     width = len(_NODE_FIELDS)
     count = len(tree) // (8 * width) if type(tree) is bytes else 0
     if not 1 <= count <= (1 << (max_depth + 1)) - 1:
         raise RuntimeError('CART_REGRESSION_BUILD_INVALID: native fit returned an invalid node count')
     nodes = _native_vector(tree, count * width, prefix='CART_REGRESSION').reshape(count, width)
-    actual = values[train_rows:, -1]
+    actual = target[train_rows:]
     predicted = _native_vector(
-        predict(values[train_rows:, :-1].tobytes(), actual.size, columns, tree, checkpoint),
+        predict(design[train_rows:].tobytes(), actual.size, columns, tree, checkpoint),
         actual.size, prefix='CART_REGRESSION',
     )
     leaves = nodes[:, 0] == -1

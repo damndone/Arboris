@@ -78,19 +78,19 @@ def run_random_forest_regression(
     train_rows = split['train_rows']
     if min_samples_leaf > train_rows:
         raise ValueError('RANDOM_FOREST_INVALID_OPTIONS: keeping equal times together leaves fewer rows than min_samples_leaf')
-    values = _sample_values(frame, names, outcome, positions, checkpoint)
+    design, target = _sample_values(frame, names, outcome, positions, checkpoint)
     native, receipt = _loaded()
     fit = getattr(native, 'fit_random_forest_regression', None)
     predict = getattr(native, 'predict_random_forest_regression', None)
     if not callable(fit) or not callable(predict):
         raise RuntimeError('RANDOM_FOREST_BUILD_INVALID: rebuild with native/ridge/build.py and restart Workbench')
-    forest = fit(values[:train_rows, :-1].tobytes(), values[:train_rows, -1].tobytes(), train_rows, columns,
+    forest = fit(design[:train_rows].tobytes(), target[:train_rows].tobytes(), train_rows, columns,
                  n_trees, max_depth, min_samples_leaf, features, seed, checkpoint)
     expected = (n_trees, train_rows, max_depth, min_samples_leaf, features, seed, columns)
     baseline, tree_sizes, nodes = _decode(forest, expected, n_trees)
-    actual = values[train_rows:, -1]
+    actual = target[train_rows:]
     fitted = _native_vector(
-        predict(values[train_rows:, :-1].tobytes(), actual.size, columns, forest, checkpoint),
+        predict(design[train_rows:].tobytes(), actual.size, columns, forest, checkpoint),
         actual.size, prefix='RANDOM_FOREST',
     )
     metrics, baseline_metrics = _holdout_errors(actual, fitted), _holdout_errors(actual, baseline)
