@@ -84,3 +84,88 @@ it("checks the MCP dataset, shows assumptions and uses only frozen tokens after 
     mode: "confirm", request_id: "external", preview_id: "reviewed", fingerprint: "signed",
   });
 });
+
+it("loads only a selected method's fields and submits bound goals with explicit inputs before confirmation", async () => {
+  const model = { id: "model.ols", title: "Linear fit", route: "model" };
+  const check = { id: "postestimation.margins", title: "Margins", route: "workflow" };
+  const fields = {
+    outcome: { type: "string" },
+    predictors: { type: "array", items: { type: "string" }, minItems: 1 },
+  };
+  const reads = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+    const id = new URL(String(url), location.href).searchParams.get("capability");
+    const schema = { type: "object", additionalProperties: false,
+      ...(id === model.id ? { properties: fields, required: Object.keys(fields) } : {}) };
+    const items = id ? [{ ...(id === model.id ? model : check), schema }] : [model, check];
+    return Response.json({ items, total: items.length });
+  });
+  vi.spyOn(api, "previewResearch").mockImplementation(async (_, body) => ({
+    ...preview, request_id: body.request_id, research: { intent: body.intent, assumptions: ["Checks deferred"] },
+  }));
+  await openResearch();
+  expect(reads).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText("Research design"), { target: { value: "compose" } });
+  fireEvent.click(await screen.findByRole("button", { name: "Linear fit" }));
+  fireEvent.change(await screen.findByLabelText("Goal 1.outcome"), { target: { value: "y" } });
+  expect(reads.mock.calls.map(([url]) => new URL(String(url), location.href).searchParams.get("capability")))
+    .toEqual([null, model.id]);
+  fireEvent.click(screen.getByText("Preview analysis"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Goal 1.predictors");
+  expect(api.previewResearch).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "x" }));
+  fireEvent.click(screen.getByText("Add goal"));
+  fireEvent.click(await screen.findByRole("button", { name: "Margins" }));
+  fireEvent.click(await screen.findByText("Use earlier goals"));
+  fireEvent.click(screen.getByRole("checkbox", { name: /Linear fit/ }));
+  expect(screen.getByRole("button", { name: "Remove goal 1" })).toBeDisabled();
+  fireEvent.click(screen.getByText("Preview analysis"));
+  expect(await screen.findByText("Checks deferred")).toBeVisible();
+  expect(api.previewResearch).toHaveBeenCalledWith("/test", {
+    request_id: expect.any(String), target, intent: { design: "compose", goals: [
+      { capability: model.id, bindings: { outcome: "y", predictors: ["x"] } },
+      { capability: check.id, bindings: {}, from: [1] },
+    ] },
+  });
+  expect(screen.getByText("Confirm analysis")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Remove goal 2" }));
+  expect(screen.queryByText("Confirm analysis")).toBeNull();
+  expect(api.execute).not.toHaveBeenCalled();
+});
+
+it("pages through methods, shows restricted routes and refuses a mismatched detail", async () => {
+  const item = { id: "model.ols", route: "model", title: "Linear fit" };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+    const params = new URL(String(url), location.href).searchParams;
+    if (params.has("capability")) return Response.json({ items: [{ ...item, id: "other", schema: {} }], total: 1 });
+    if (params.get("query") === "no matches" && params.get("offset") === "0") return Response.json({ items: [], total: 0 });
+    if (params.get("offset") === "20") return Response.json({ items: [item], total: 21 });
+    const items = Array.from({ length: 20 }, (_, i) => ({
+      id: "restricted." + i, title: "Export " + i, route: "dedicated", reason: "Open Export " + i,
+    }));
+    return Response.json({ items, total: 21 });
+  });
+  await openResearch();
+  fireEvent.change(screen.getByLabelText("Research design"), { target: { value: "compose" } });
+  expect(await screen.findByText("Open Export 0")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Export 0" })).toBeDisabled();
+  fireEvent.click(screen.getByText("Next"));
+  fireEvent.click(await screen.findByRole("button", { name: "Linear fit" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("unavailable");
+  fireEvent.change(screen.getByLabelText("Search methods"), { target: { value: "no matches" } });
+  expect(await screen.findByText("No matching methods.")).toBeVisible();
+  expect(screen.queryByText("Preview analysis")).toBeNull();
+  expect(api.execute).not.toHaveBeenCalled();
+});
+
+it("keeps an incomplete MCP goal receipt away from confirmation", async () => {
+  vi.spyOn(api, "loadResearchPreview").mockResolvedValue({
+    ...preview, research: { intent: { design: "compose", goals: [{ capability: "model.ols" }] }, assumptions: [] },
+  });
+  await openResearch();
+  fireEvent.click(screen.getByText("Review MCP preview"));
+  fireEvent.change(screen.getByLabelText("MCP request ID"), { target: { value: "external" } });
+  fireEvent.click(screen.getByText("Load preview"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("research goals");
+  expect(screen.queryByText("Confirm analysis")).toBeNull();
+  expect(api.execute).not.toHaveBeenCalled();
+});

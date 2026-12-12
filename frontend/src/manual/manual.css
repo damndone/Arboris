@@ -581,3 +581,27 @@
 .report-table-scroll {
   overflow-x: auto;
 }
+
+.research-goal, .research-methods {
+  overflow-wrap: anywhere;
+}
+
+.research-goal .manual-object, .research-goal .manual-field {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.research-goal .op-step__chain label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.research-methods ul {
+  max-height: min(36vh, 20rem);
+  overflow: auto;
+}
+
+.research-methods .op-row__blurb {
+  white-space: normal;
+}
