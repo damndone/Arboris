@@ -825,6 +825,18 @@ def numeric_crosstab(left: pd.Series, right: pd.Series, *, max_levels: int) -> p
     return pd.DataFrame(table[np.ix_(rows, cols)], index=index, columns=columns, copy=False)
 
 
+def factorized_labels(series: pd.Series):
+    """Factor nonmissing scalar labels with distinct signed zeros, or defer to caller formatting."""
+    dtype = series.dtype
+    if pd.api.types.is_integer_dtype(dtype) or isinstance(dtype, pd.StringDtype) or dtype == np.dtype(bool):
+        return pd.factorize(series, sort=False)
+    if isinstance(dtype, np.dtype) and dtype.isnative and dtype.kind == "f" and dtype.itemsize <= 8:
+        bits = series.to_numpy(copy=False).view(f"u{dtype.itemsize}")
+        codes, levels = pd.factorize(bits, sort=False)
+        return codes, map(float, levels.view(dtype))
+    return None
+
+
 def group_slices(codes: np.ndarray, groups: int):
     """Arrange zero-based group codes in stable order and retain empty group offsets."""
     if codes.ndim != 1 or codes.dtype.kind != "i" or groups < 0:

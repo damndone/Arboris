@@ -32,6 +32,7 @@ from workbench.contracts.model.survival_analysis import (
     SurvivalAnalysisRequest,
     make_result_envelope,
 )
+from workbench.data_v2 import factorized_labels, group_slices, missing_count
 
 
 MAX_SURVIVAL_ROWS = 100_000
@@ -103,7 +104,12 @@ class _PreparedInput:
         self.duration = duration
         self.event = event
         self.entry = entry
-        self.group_index = group_index
+        self.group_rows: list[slice | np.ndarray] = [slice(None)]
+        if len(groups) > 1:
+            positions, offsets = group_slices(group_index, len(groups))
+            if np.any(np.diff(offsets) == 0):
+                _reject("SURVIVAL_GROUP_DEGENERATE", "each declared group must contain observations")
+            self.group_rows = np.split(positions, offsets[1:-1])
         self.groups = groups
         self.duration_column = duration_column
         self.event_column = event_column
@@ -215,15 +221,18 @@ def _group_values(frame: pd.DataFrame, name: str | None, n_rows: int) -> tuple[n
     if name is None:
         return np.zeros(n_rows, dtype=np.int64), ["all"]
     series = frame[name]
-    if series.isna().any():
+    if missing_count(series):
         _reject("SURVIVAL_GROUP_MISSING", "group_column must not contain missing labels")
-    normalized = [_native_scalar(value, "group label") for value in series.tolist()]
+    encoded = factorized_labels(series)
+    codes, values = encoded if encoded is not None else (None, series)
     by_key: dict[tuple[str, str], Any] = {}
     keys: list[tuple[str, str]] = []
-    for value in normalized:
+    for raw in values:
+        value = _native_scalar(raw, "group label")
+        if len(by_key) > MAX_SURVIVAL_GROUPS:
+            continue
         key = _label_key(value)
-        if key not in by_key:
-            by_key[key] = value
+        by_key.setdefault(key, value)
         keys.append(key)
     ordered_keys = sorted(by_key)
     if len(ordered_keys) > MAX_SURVIVAL_GROUPS:
@@ -234,8 +243,8 @@ def _group_values(frame: pd.DataFrame, name: str | None, n_rows: int) -> tuple[n
     positions = {key: position for position, key in enumerate(ordered_keys)}
     index = np.asarray([positions[key] for key in keys], dtype=np.int64)
     labels = [by_key[key] for key in ordered_keys]
-    if any(np.count_nonzero(index == position) == 0 for position in range(len(labels))):
-        _reject("SURVIVAL_GROUP_DEGENERATE", "each declared group must contain observations")
+    if codes is not None:
+        index = index[codes]
     return index, labels
 
 
@@ -650,11 +659,12 @@ def _group_curve(
     ci_method: str,
     confidence_level: float,
 ) -> dict[str, Any]:
-    mask = prepared.group_index == group_position
+    rows = prepared.group_rows[group_position]
+    events = prepared.event[rows]
     curve = _curve(
-        prepared.duration[mask],
-        prepared.event[mask],
-        prepared.entry[mask],
+        prepared.duration[rows],
+        events,
+        prepared.entry[rows],
         ci_method=ci_method,
         confidence_level=confidence_level,
         entry_inclusive=prepared.entry_column is None,
@@ -662,8 +672,8 @@ def _group_curve(
     curve.update(
         {
             "group": prepared.groups[group_position],
-            "nobs": int(np.count_nonzero(mask)),
-            "event_count": int(np.count_nonzero(prepared.event[mask])),
+            "nobs": len(events),
+            "event_count": int(np.count_nonzero(events)),
         }
     )
     return curve
@@ -832,24 +842,18 @@ def fit_rmst(
 def _preaggregate_log_rank_tables(
     prepared: _PreparedInput,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Build group risk/event tables with one row sweep per declared group."""
+    """Build risk and event tables from stable group partitions."""
 
     times, inverse = np.unique(prepared.duration, return_inverse=True)
     n_times = len(times)
     n_groups = len(prepared.groups)
     group_risk = np.zeros((n_times, n_groups), dtype=np.float64)
     group_events = np.zeros((n_times, n_groups), dtype=np.float64)
-    event_rows = np.flatnonzero(prepared.event)
-    np.add.at(
-        group_events,
-        (inverse[event_rows], prepared.group_index[event_rows]),
-        1.0,
-    )
-    for group_position in range(n_groups):
-        mask = prepared.group_index == group_position
-        group_entry = np.sort(prepared.entry[mask])
-        group_duration = np.sort(prepared.duration[mask])
-        entry_side = "right" if prepared.entry_column is None else "left"
+    entry_side = "right" if prepared.entry_column is None else "left"
+    for group_position, rows in enumerate(prepared.group_rows):
+        np.add.at(group_events[:, group_position], inverse[rows][prepared.event[rows]], 1.0)
+        group_entry = np.sort(prepared.entry[rows])
+        group_duration = np.sort(prepared.duration[rows])
         entered = np.searchsorted(group_entry, times, side=entry_side)
         ended_before = np.searchsorted(group_duration, times, side="left")
         group_risk[:, group_position] = entered - ended_before

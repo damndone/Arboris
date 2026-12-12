@@ -33,7 +33,7 @@ import numpy as np
 import pandas as pd
 from scipy.sparse.csgraph import shortest_path
 
-from .data_v2 import all_zero_one, missing_count
+from .data_v2 import all_zero_one, factorized_labels, missing_count
 from .data_v2.network import network_paths
 
 #: A dense n x n matrix and an O(n * ties) path count stay small up to here.
@@ -82,10 +82,10 @@ def _adjacency(frame: pd.DataFrame, columns: Sequence[str], label_column: str | 
 
 
 def _edge_labels(series: pd.Series):
-    if pd.api.types.is_integer_dtype(series) or isinstance(series.dtype, pd.StringDtype):
-        codes, levels = pd.factorize(series)
-    else:
-        codes, levels = pd.factorize(np.fromiter(map(str, series), dtype=object, count=len(series)))
+    encoded = factorized_labels(series)
+    if encoded is None:
+        encoded = pd.factorize(np.fromiter(map(str, series), dtype=object, count=len(series)))
+    codes, levels = encoded
     return codes, tuple(map(str, levels))
 
 
