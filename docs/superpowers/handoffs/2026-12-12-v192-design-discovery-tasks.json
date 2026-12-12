@@ -108,6 +108,49 @@
    ]
   }
  ],
- "progress": {},
+ "progress": {
+  "D1": {
+   "status": "done",
+   "commits": [
+    "4d5cfaea"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_orchestration.py",
+     "reason": "Check all declared designs and revoked access in the actual tool envelope."
+    }
+   ]
+  },
+  "D2": {
+   "status": "done",
+   "commits": [
+    "647fd4ce"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_frame_handoff.py",
+     "reason": "Cover a pending upstream recipe through direct and composed pack approval."
+    }
+   ]
+  },
+  "D3": {
+   "status": "done",
+   "commits": [
+    "c6d90be5"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_synthetic_assignment.py",
+     "reason": "Exercise one verified proposal and scope-preserving joint conflict feedback."
+    }
+   ]
+  },
+  "D4": {
+   "status": "done",
+   "commits": [
+    "96965e78"
+   ]
+  }
+ },
  "baseline": "fa9cecfd1d88cd5fc2899da6950332015a7b0276"
 }
