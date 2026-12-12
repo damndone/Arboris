@@ -64,12 +64,16 @@
  ],
  "progress": {
   "W1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "0ca660bd"
+   ]
   },
   "W2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "a643f770"
+   ]
   }
  },
  "baseline": "1ce8a16940635b2d0ffd4aaa45ebcf9ef1bfc35f"
