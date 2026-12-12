@@ -550,9 +550,10 @@ pub unsafe extern "C" fn arboris_data_membership(
 }
 
 /// # Safety
-/// Values and levels address rows and groups aligned 64-bit elements respectively.
-/// The disjoint aligned outputs hold rows positions and groups + 2 offsets,
-/// including a final range for missing observations.
+/// Values addresses rows aligned 64-bit elements. Levels addresses groups such elements,
+/// or is null to discover at most groups nonmissing levels in first appearance order.
+/// Disjoint outputs have capacity for rows positions and groups + 2 offsets.
+/// Discovery writes only displayed positions. The final offset is the input length.
 #[no_mangle]
 pub unsafe extern "C" fn arboris_data_group_positions(
     values: *const u64,
@@ -565,8 +566,7 @@ pub unsafe extern "C" fn arboris_data_group_positions(
 ) -> i32 {
     if values.is_null()
         || !values.is_aligned()
-        || levels.is_null()
-        || !levels.is_aligned()
+        || (!levels.is_null() && !levels.is_aligned())
         || rows > isize::MAX as usize / 8
         || groups > u8::MAX as usize
         || floating > 1
@@ -578,7 +578,13 @@ pub unsafe extern "C" fn arboris_data_group_positions(
         return -1;
     }
     let mut index = std::collections::HashMap::with_capacity(groups);
-    for (rank, &bits) in slice::from_raw_parts(levels, groups).iter().enumerate() {
+    let discover = levels.is_null();
+    let declared = if discover {
+        &[][..]
+    } else {
+        slice::from_raw_parts(levels, groups)
+    };
+    for (rank, &bits) in declared.iter().enumerate() {
         let Some(key) = numeric_key(bits, floating == 1) else {
             return -1;
         };
@@ -594,13 +600,26 @@ pub unsafe extern "C" fn arboris_data_group_positions(
             None => groups as u8,
             Some(key) => match index.get(&key) {
                 Some(&rank) => rank,
+                None if discover => {
+                    let next = index.len();
+                    if next < groups {
+                        index.insert(key, next as u8);
+                    }
+                    next as u8
+                }
                 None => return -1,
             },
         };
         codes.push(rank);
         offsets[rank as usize + 1] += 1;
     }
-    scatter_codes(&codes, slice::from_raw_parts_mut(positions, rows), offsets);
+    let displayed = if discover {
+        offsets[groups + 1] = rows;
+        &mut offsets[..groups + 1]
+    } else {
+        offsets
+    };
+    scatter_codes(&codes, slice::from_raw_parts_mut(positions, rows), displayed);
     0
 }
 
@@ -614,9 +633,10 @@ fn scatter_codes<T: Copy + Into<usize>>(
     }
     let mut next = offsets[..offsets.len() - 1].to_vec();
     for (position, &rank) in codes.iter().enumerate() {
-        let slot = &mut next[rank.into()];
-        positions[*slot] = position;
-        *slot += 1;
+        if let Some(slot) = next.get_mut(rank.into()) {
+            positions[*slot] = position;
+            *slot += 1;
+        }
     }
 }
 

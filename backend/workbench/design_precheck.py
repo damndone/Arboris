@@ -25,7 +25,7 @@ from typing import Any
 
 import pandas as pd
 
-from .data_v2 import complete_case_count
+from .data_v2 import complete_case_count, numeric_group_sizes
 
 #: A stratum or PSU column is coarse relative to the sample. Beyond this share of
 #: distinct values it is an identifier, not a design variable.
@@ -48,20 +48,20 @@ def _looks_like_design_column(name: str) -> bool:
     return any(hint in lowered for hint in _DESIGN_NAME_HINTS)
 
 
-def _nests_within(frame: pd.DataFrame, child: str, candidates: Sequence[str]) -> str | None:
+def _nests_within(
+    frame: pd.DataFrame, child: str, candidates: Mapping[str, tuple[int, int, int]],
+) -> str | None:
     """The column `child` sits inside, if any -- the shape of stratum/PSU.
 
     A PSU nested in a stratum is the structural signature of a multistage
     design, and it is a fact about the data rather than a guess about intent.
     """
-    for parent in candidates:
-        if parent == child:
-            continue
-        grouped = frame.groupby(child, observed=True)[parent].nunique()
-        if len(grouped) and bool((grouped == 1).all()):
-            child_levels = int(frame[child].nunique())
-            parent_levels = int(frame[parent].nunique())
-            if parent_levels < child_levels:
+    child_levels = candidates[child][0]
+    parents = [parent for parent, (levels, _, _) in candidates.items() if levels < child_levels]
+    if parents:
+        grouped = frame.groupby(child, observed=True)
+        for parent in parents:
+            if bool((grouped[parent].nunique() == 1).all()):
                 return parent
     return None
 
@@ -110,33 +110,34 @@ def _undeclared_design_findings(
     frame: pd.DataFrame, modelled_columns: Sequence[str]
 ) -> list[dict[str, Any]]:
     modelled = set(modelled_columns)
-    n_rows = len(frame)
-    candidates = [
-        column
-        for column in frame.columns
+    limit = max(_MIN_LEVELS, int(len(frame) * _MAX_DISTINCT_SHARE))
+    candidates = {}
+    for column in frame.columns:
         # A column already in the model is being used as a covariate; raising it
         # as a possible stratum would be second-guessing a stated choice.
-        if column not in modelled
-        and _looks_like_design_column(str(column))
-        and _MIN_LEVELS <= int(frame[column].nunique()) <= max(
-            _MIN_LEVELS, int(n_rows * _MAX_DISTINCT_SHARE)
-        )
-    ]
+        if column in modelled or not _looks_like_design_column(str(column)):
+            continue
+        sizes = numeric_group_sizes(frame[column], max_groups=limit)
+        if sizes == ():
+            continue
+        levels = sizes[0] if sizes is not None else int(frame[column].nunique())
+        if not _MIN_LEVELS <= levels <= limit:
+            continue
+        if sizes is None:
+            counts = frame.groupby(column, observed=True).size()
+            sizes = levels, int(counts.min()), int(counts.max())
+        candidates[column] = sizes
 
     findings: list[dict[str, Any]] = []
-    for column in candidates:
-        counts = frame.groupby(column, observed=True).size()
+    for column, (levels, smallest, largest) in candidates.items():
         nests = _nests_within(frame, column, candidates)
         findings.append(
             {
                 "kind": "possible_undeclared_design",
                 "column": str(column),
                 "evidence": {
-                    "n_distinct": int(frame[column].nunique()),
-                    "rows_per_level": {
-                        "min": int(counts.min()),
-                        "max": int(counts.max()),
-                    },
+                    "n_distinct": levels,
+                    "rows_per_level": {"min": smallest, "max": largest},
                     "nests_within": nests,
                 },
                 "message": _undeclared_message(str(column), nests),

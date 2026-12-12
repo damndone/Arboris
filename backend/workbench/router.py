@@ -5,7 +5,7 @@ from typing import Any
 
 import pandas as pd
 
-from .data_v2 import bounded_distinct_count, duplicate_count
+from .data_v2 import bounded_distinct_count, duplicate_count, numeric_group_sizes
 from .domain import DatasetKind
 
 
@@ -33,8 +33,12 @@ def classify_dataset(
                 "secondary_labels": ["id_time_not_unique"],
                 "evidence": [f"{id_col}-{time_col} duplicates"],
             }
-        counts = frame.groupby(id_col)[time_col].nunique()
-        entities = int(frame[id_col].nunique())
+        sizes = numeric_group_sizes(frame[id_col], frame[time_col])
+        if sizes is None:
+            counts = frame.groupby(id_col)[time_col].nunique()
+            entities = int(frame[id_col].nunique())
+        else:
+            entities, smallest, largest = sizes
         obs_per_entity = float(len(frame)) / max(entities, 1)
         if obs_per_entity < 1.5:
             return {
@@ -43,7 +47,11 @@ def classify_dataset(
                 "secondary_labels": ["no_repeated_entities"],
                 "evidence": [f"id={id_col} has {entities} unique values in {len(frame)} rows"],
             }
-        if bounded_distinct_count(counts, limit=2) == 1:
+        balanced = (
+            bounded_distinct_count(counts, limit=2) == 1
+            if sizes is None else entities > 0 and smallest == largest
+        )
+        if balanced:
             labels.append("panel_balanced")
         else:
             labels.append("panel_unbalanced")
@@ -53,8 +61,14 @@ def classify_dataset(
             "secondary_labels": labels,
             "evidence": [f"id={id_col}", f"time={time_col}"],
         }
-    per_time = frame.groupby(time_col).size()
-    if len(per_time) > 1 and per_time.max() > 1:
+    sizes = numeric_group_sizes(frame[time_col])
+    if sizes is None:
+        per_time = frame.groupby(time_col).size()
+        repeated = len(per_time) > 1 and per_time.max() > 1
+    else:
+        levels, _, largest = sizes
+        repeated = levels > 1 and largest > 1
+    if repeated:
         return {
             "kind": DatasetKind.REPEATED_CROSS_SECTION.value,
             "confidence": 0.7,

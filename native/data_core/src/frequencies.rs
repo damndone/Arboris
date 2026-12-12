@@ -133,3 +133,46 @@ pub unsafe extern "C" fn arboris_data_crosstab(
     }
     0
 }
+
+/// Count distinct nonmissing groups and their minimum and maximum observed sizes.
+/// # Safety
+/// Keys points to rows aligned 64-bit elements. An optional observed column
+/// points to rows aligned doubles. Output holds three disjoint aligned counts.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_group_sizes(
+    keys: *const u64,
+    rows: usize,
+    floating: u8,
+    observed: *const f64,
+    max_groups: usize,
+    output: *mut usize,
+) -> i32 {
+    if keys.is_null()
+        || !keys.is_aligned()
+        || rows > isize::MAX as usize / 8
+        || floating > 1
+        || (!observed.is_null() && !observed.is_aligned())
+        || output.is_null()
+        || !output.is_aligned()
+    {
+        return -1;
+    }
+    let observed = (!observed.is_null()).then(|| slice::from_raw_parts(observed, rows));
+    let mut sizes = HashMap::new();
+    for (row, &bits) in slice::from_raw_parts(keys, rows).iter().enumerate() {
+        if let Some(key) = numeric_key(bits, floating == 1) {
+            *sizes.entry(key).or_insert(0usize) +=
+                usize::from(observed.is_none_or(|column| !column[row].is_nan()));
+            if sizes.len() > max_groups {
+                return 1;
+            }
+        }
+    }
+    let mut result = [sizes.len(), if sizes.is_empty() { 0 } else { rows }, 0];
+    for count in sizes.into_values() {
+        result[1] = result[1].min(count);
+        result[2] = result[2].max(count);
+    }
+    slice::from_raw_parts_mut(output, 3).copy_from_slice(&result);
+    0
+}

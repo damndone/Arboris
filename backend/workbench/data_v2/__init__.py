@@ -364,17 +364,37 @@ def group_positions(series: pd.Series, levels: list, has_missing: bool):
     groups = len(levels) + int(has_missing)
     if groups <= np.dtype(np.intp).itemsize + 1 or len(levels) > 255:
         return None
+    return _group_buckets(series, levels, len(levels), has_missing)
+
+
+def _group_buckets(series, levels, limit, has_missing):
     if (native := _native_numbers(series)) is None:
         return None
     values, lib = native
-    keys = np.asarray(levels, dtype=values.dtype)
+    keys = np.asarray(levels, dtype=values.dtype) if levels is not None else None
     positions = np.empty(len(values), dtype=np.intp)
-    offsets = np.empty(len(keys) + 2, dtype=np.uintp)
-    status = lib.arboris_data_group_positions(values.ctypes.data, len(values), keys.ctypes.data, len(keys),
-                                              values.dtype.kind == "f", positions.ctypes.data, offsets.ctypes.data)
-    if status != 0 or offsets[groups] != len(values):
+    offsets = np.empty(limit + 2, dtype=np.uintp)
+    status = lib.arboris_data_group_positions(
+        values.ctypes.data, len(values), None if keys is None else keys.ctypes.data,
+        limit, values.dtype.kind == "f", positions.ctypes.data, offsets.ctypes.data,
+    )
+    groups = limit + int(has_missing)
+    if status != 0 or offsets[-1] != len(values) or (levels is not None and offsets[groups] != len(values)):
         raise RuntimeError("numeric group levels do not cover the selected rows")
+    if levels is None and offsets[groups] < len(values):
+        positions.resize(int(offsets[groups]), refcheck=False)
     return [positions[offsets[i]:offsets[i + 1]] for i in range(groups)]
+
+
+def first_group_positions(series: pd.Series, *, limit: int):
+    """Yield stable row positions for the first nonmissing groups, ignoring later new keys."""
+    if type(limit) is not int or not 1 <= limit <= 255:
+        raise ValueError("expected a group limit between 1 and 255")
+    groups = _group_buckets(series, None, limit, False)
+    if groups is not None:
+        return (positions for positions in groups if len(positions))
+    levels = series.drop_duplicates().dropna().head(limit)
+    return (np.flatnonzero((series == key).to_numpy(dtype=bool, na_value=False)) for key in levels)
 
 
 def ordered_page(series: pd.Series, *, offset: int, limit: int, descending: bool) -> np.ndarray:
@@ -461,6 +481,36 @@ def numeric_traits(series: pd.Series) -> NumericTraits | None:
     if status != 0:
         raise RuntimeError("invalid numeric traits buffers")
     return NumericTraits(int(result[0]), bool(result[1]), bool(result[2]), bool(result[3]))
+
+
+def numeric_group_sizes(
+    keys: pd.Series, observed: pd.Series | None = None, *, max_groups: int | None = None,
+) -> tuple[int, int, int] | tuple[()] | None:
+    """Return level count and min/max observed size, an empty tuple above the cap, or None for pandas."""
+    if not isinstance(keys, pd.Series) or (keys.name is not None and keys.name in keys.index.names):
+        return None
+    if (native := _native_numbers(keys)) is None:
+        return None
+    column = None
+    if observed is not None:
+        if not isinstance(observed, pd.Series) or not observed.index.equals(keys.index):
+            return None
+        if _nullable_columns([observed]):
+            column = _borrowed_column(observed, "f")
+            if column is None:
+                return None
+    values, lib = native
+    sizes = np.empty(3, dtype=np.uintp)
+    status = lib.arboris_data_group_sizes(
+        values.ctypes.data, len(values), values.dtype.kind == "f",
+        None if column is None else column.ctypes.data,
+        len(values) if max_groups is None else max_groups, sizes.ctypes.data,
+    )
+    if status == 1 and max_groups is not None:
+        return ()
+    if status:
+        raise RuntimeError("invalid numeric group buffers")
+    return tuple(map(int, sizes))
 
 
 def weighted_frequencies(series: pd.Series, weights: pd.Series, limit: int) -> tuple[pd.Series, int, int]:

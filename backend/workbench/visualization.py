@@ -15,6 +15,7 @@ import pandas as pd
 from scipy import stats
 
 from .artifacts import register_artifact, write_json
+from .data_v2 import bounded_distinct_count, first_group_positions
 
 # Cap how many panels a grid figure shows, so a wide dataset can't produce a
 # gigantic unreadable (and slow) figure.
@@ -164,9 +165,10 @@ def _classify_columns(
     are dropped from both (nothing meaningful to plot)."""
     continuous: list[str] = []
     categorical: list[str] = []
+    limit = max(2, cat_max_levels + 1) if type(cat_max_levels) is int else None
     for col in columns:
-        series = frame[col].dropna()
-        distinct = series.nunique()
+        series = frame[col]
+        distinct = bounded_distinct_count(series, limit=limit) if limit is not None else series.nunique()
         if distinct <= 1:
             continue  # constant / empty — skip
         if pd.api.types.is_numeric_dtype(series) and distinct > cat_max_levels:
@@ -474,7 +476,8 @@ def _plot_group_boxplots(frame, outcome, x_categorical, figures_dir, run_root, f
 def _plot_time_trend(frame, continuous, time_column, figures_dir, run_root, figures) -> None:
     if not time_column or time_column not in frame.columns or not continuous:
         return
-    plot_frame = frame.sort_values(time_column)
+    columns = list(dict.fromkeys([time_column, *continuous]))
+    plot_frame = frame.loc[:, columns].sort_values(time_column)
     fig, ax = plt.subplots()
     for column in continuous:
         ax.plot(plot_frame[time_column], plot_frame[column], label=_label_for(frame, column))
@@ -692,12 +695,15 @@ def _plot_pred_prob_by_class(frame, outcome, model_results, figures_dir, run_roo
     fitted = _model_numeric_list(model_result, "fitted_values_preview", "fitted_values")
     if not fitted:
         return
-    actual = pd.to_numeric(frame[outcome], errors="coerce").tolist()
-    n = min(len(fitted), len(actual))
+    actual = pd.to_numeric(frame[outcome], errors="coerce").iloc[:len(fitted)]
+    n = len(actual)
     if n == 0:
         return
-    probs = np.asarray(fitted[:n], dtype=float)
-    labels = np.asarray(actual[:n], dtype=float)
+    probs = np.asarray(fitted if n == len(fitted) else fitted[:n], dtype=float)
+    if isinstance(actual.dtype, np.dtype) and actual.dtype.kind in "iufb":
+        labels = actual.to_numpy(dtype=float, copy=False)
+    else:
+        labels = np.asarray(actual.to_numpy(dtype=object), dtype=float)
     pos = probs[labels == 1.0]
     neg = probs[labels == 0.0]
     if len(pos) == 0 and len(neg) == 0:
@@ -733,16 +739,16 @@ def _plot_entity_trends(frame, outcome, entity_column, time_column, figures_dir,
         return
     if not {outcome, entity_column, time_column}.issubset(frame.columns):
         return
-    sub = frame[[entity_column, time_column, outcome]].copy()
+    sub = frame[[entity_column, time_column, outcome]].copy(deep=False)
     sub[outcome] = pd.to_numeric(sub[outcome], errors="coerce")
     sub = sub.dropna()
     if sub.empty:
         return
-    entities = sub[entity_column].drop_duplicates().head(20).tolist()
+    entities = first_group_positions(sub[entity_column], limit=20)
     fig, ax = plt.subplots()
     drew = False
-    for ent in entities:
-        line = sub.loc[sub[entity_column] == ent].sort_values(time_column)
+    for positions in entities:
+        line = sub.iloc[positions].sort_values(time_column)
         if len(line) >= 2:
             ax.plot(line[time_column], line[outcome], alpha=0.5, linewidth=0.9)
             drew = True
