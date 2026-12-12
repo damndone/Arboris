@@ -15,6 +15,7 @@ from statsmodels.discrete.discrete_model import Logit
 from workbench.contracts.model.matching import MatchingInput, make_matching_result
 from workbench.engine.packs.p7_common import make_p7_scope
 from workbench.data_v2 import all_finite, all_zero_one, ordered_page
+from workbench.native_kernels import standardized_norm_bounds
 
 
 class MatchingPackError(ValueError):
@@ -210,10 +211,21 @@ def _balance(value, request, treated, controls, matched):
 
 
 def _nearest_controls(matrix, scales, logits, treated, available, ratio, caliper):
-    primary = np.fromiter(
-        (np.linalg.norm((matrix[treated] - matrix[i]) / scales) for i in available),
-        dtype=float, count=len(available),
-    )
+    """Only prune strict lower-bound misses beyond the largest of ratio feasible distances."""
+    def distance(control):
+        return np.linalg.norm((matrix[treated] - matrix[control]) / scales)
+
+    primary = standardized_norm_bounds(matrix, scales, treated, available) if len(available) > ratio else None
+    if primary is None:
+        primary = np.fromiter(map(distance, available), dtype=float, count=len(available))
+    else:
+        seeds = np.array([primary.argmin()]) if ratio == 1 else np.argpartition(primary, ratio - 1)[:ratio]
+        for i in seeds:
+            primary[i] = distance(available[i])
+        pending = primary <= primary[seeds].max()
+        pending[seeds] = False
+        for i in np.flatnonzero(pending):
+            primary[i] = distance(available[i])
     secondary = np.abs(logits[treated] - logits[available])
     if not all_finite(primary) or not all_finite(secondary):
         order = sorted(range(len(available)), key=lambda i: (primary[i], secondary[i], available[i]))

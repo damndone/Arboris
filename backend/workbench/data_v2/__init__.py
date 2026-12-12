@@ -624,6 +624,33 @@ def finite_series(values: np.ndarray) -> FiniteSeries:
                         float(magnitude.max(initial=0)), float(magnitude.min(where=magnitude > 0, initial=np.inf)))
 
 
+def group_variation(keys: pd.Series, *columns: pd.Series, sort: bool):
+    """First rows, counts and per-column variation, treating missing values as one level."""
+    numeric = isinstance(keys.dtype, np.dtype) and keys.dtype.kind in "iufb" and keys.dtype.itemsize <= 8
+    if (not len(keys) or not columns or not (numeric or isinstance(keys.dtype, pd.StringDtype))
+            or keys.hasnans or (lib := bitmaps.library()) is None):
+        return None
+    arrays = []
+    for column in columns:
+        if len(column) != len(keys):
+            raise ValueError("grouped columns must have equal lengths")
+        values = _borrowed_column(column, "iuf")
+        if values is None:
+            if not isinstance(column.dtype, pd.StringDtype):
+                return None
+            values = np.require(pd.factorize(column, sort=False)[0], dtype=np.int64, requirements=["C", "A"])
+        arrays.append(values)
+    codes, levels = pd.factorize(keys, sort=sort)
+    codes = np.require(codes, dtype=np.intp, requirements=["C", "A"])
+    descriptors = np.array([(a.ctypes.data, a.dtype.kind == "f") for a in arrays], dtype=np.uintp)
+    result = np.empty((2 + len(columns), len(levels)), dtype=np.intp)
+    status = lib.arboris_data_group_variation(codes.ctypes.data, len(keys), descriptors.ctypes.data,
+                                               len(columns), len(levels), result.ctypes.data)
+    if status:
+        raise RuntimeError("invalid grouped variation buffers")
+    return levels, result[0], result[1], result[2:].astype(bool)
+
+
 def binary_paths(entities: pd.Series, times: pd.Series, states: pd.Series):
     """Summarize unique entity-time observations, or defer nonbinary and nonnumeric paths."""
     if not (len(entities) == len(times) == len(states)):

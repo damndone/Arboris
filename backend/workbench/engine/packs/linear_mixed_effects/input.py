@@ -13,7 +13,7 @@ from workbench.contracts.model.linear_mixed_effects import (
     LmmModelInput,
 )
 from workbench.contracts.common.envelope import ContractError
-from workbench.data_v2 import missing_profile
+from workbench.data_v2 import group_variation, missing_profile
 from workbench.formula_terms import quote_column
 
 
@@ -176,23 +176,35 @@ def prepare_lmm_input(
             "retained rows must contain exactly two groups",
             evidence={"groups": groups},
         )
-    subjects = retained.groupby(model_input.subject_id, sort=False)
-    group_counts = subjects[model_input.group].nunique(dropna=True)
-    varying_subjects = group_counts.index[group_counts != 1]
+    columns = [retained[model_input.group]]
+    if model_input.random_slope:
+        columns.append(retained[model_input.time])
+    profile = group_variation(retained[model_input.subject_id], *columns, sort=False)
+    if profile is None:
+        subjects = retained.groupby(model_input.subject_id, sort=False)
+        group_counts = subjects[model_input.group].nunique(dropna=True)
+        subject_ids = group_counts.index
+        varying_subjects = subject_ids[group_counts != 1]
+    else:
+        subject_ids, _, row_counts, changed = profile
+        varying_subjects = subject_ids[changed[0]]
     if len(varying_subjects):
         raise LmmInputError(
             "LMM_GROUP_VARIES_WITHIN_SUBJECT",
             "group must remain constant within every subject",
             evidence={"subjects": sorted(map(str, varying_subjects))},
         )
-    if len(group_counts) < 4:
+    if len(subject_ids) < 4:
         raise LmmInputError(
             "LMM_INSUFFICIENT_REPEATED_OBSERVATIONS",
             "at least four retained subjects are required",
-            evidence={"n_subjects": int(len(group_counts))},
+            evidence={"n_subjects": int(len(subject_ids))},
         )
-    row_counts = subjects.size()
-    insufficient_subjects = row_counts.index[row_counts < 2]
+    if profile is None:
+        row_counts = subjects.size()
+        insufficient_subjects = row_counts.index[row_counts < 2]
+    else:
+        insufficient_subjects = subject_ids[row_counts < 2]
     if len(insufficient_subjects):
         raise LmmInputError(
             "LMM_INSUFFICIENT_REPEATED_OBSERVATIONS",
@@ -200,8 +212,11 @@ def prepare_lmm_input(
             evidence={"subjects": sorted(map(str, insufficient_subjects))},
         )
     if model_input.random_slope:
-        time_counts = subjects[model_input.time].nunique(dropna=True)
-        static_time_subjects = time_counts.index[time_counts < 2]
+        if profile is None:
+            time_counts = subjects[model_input.time].nunique(dropna=True)
+            static_time_subjects = time_counts.index[time_counts < 2]
+        else:
+            static_time_subjects = subject_ids[~changed[1]]
         if len(static_time_subjects):
             raise LmmInputError(
                 "LMM_INVALID_RANDOM_SLOPE_CONFIGURATION",

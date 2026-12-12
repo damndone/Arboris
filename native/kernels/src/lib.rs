@@ -257,6 +257,41 @@ pub unsafe extern "C" fn arboris_silhouette(distances: *const f64, n: usize, pos
     if status == 0 && !supported { 2 } else { status }
 }
 
+/// Every squared term is at most the dot product of a vector with itself:
+/// all partial sums are nonnegative. Ignore subnormal terms and defer any
+/// case where a sum could overflow to the original norm implementation.
+///
+/// # Safety
+/// Matrix holds rows * width doubles in the specified layout. Scales holds
+/// width doubles. Positions and out hold count items, disjoint from inputs.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_norm_bounds(matrix: *const f64, rows: usize, width: usize, fortran: u8,
+                                             scales: *const f64, anchor: usize, positions: *const i64,
+                                             count: usize, out: *mut f64) -> i32 {
+    if width == 0 || anchor >= rows || rows > isize::MAX as usize / 8 / width { return 1; }
+    let matrix = slice::from_raw_parts(matrix, rows * width);
+    let scales = slice::from_raw_parts(scales, width);
+    let positions = slice::from_raw_parts(positions, count);
+    let out = slice::from_raw_parts_mut(out, count);
+    if scales.iter().any(|&s| s <= 0.0 || !s.is_finite()) { return 2; }
+    let (stride, step) = if fortran == 0 { (width, 1) } else { (1, rows) };
+    let safe_square = f64::MAX / (2.0 * width as f64);
+    for (&other, bound) in positions.iter().zip(out) {
+        let other = other as usize;
+        if other >= rows { return 1; }
+        let mut largest = 0.0_f64;
+        for (j, scale) in scales.iter().enumerate() {
+            let delta = matrix[anchor * stride + j * step] - matrix[other * stride + j * step];
+            let z = delta / scale;
+            let square = z * z;
+            if !square.is_finite() || square >= safe_square { return 2; }
+            largest = largest.max(square);
+        }
+        *bound = if largest.is_normal() { largest.sqrt() } else { 0.0 };
+    }
+    0
+}
+
 /// For each row: the squared distance to its nearest center and that center's first index.
 fn nearest(row: &[f64], centers: &[f64], d: usize, squares: &mut [f64]) -> (f64, usize) {
     let mut best = (f64::INFINITY, 0);

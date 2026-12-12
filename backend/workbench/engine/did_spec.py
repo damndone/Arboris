@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from ..data_v2 import binary_paths, bounded_distinct_count, duplicate_count
+from ..data_v2 import binary_paths, bounded_distinct_count, duplicate_count, group_variation
 
 # Sentinel values that mark a never-treated unit in a user-supplied cohort column.
 _NEVER_SENTINELS = {0, "0", "", "never", "Never", "NA", "NaN", "inf"}
@@ -128,13 +128,20 @@ def _cohort_series(frame, *, mode, entity, time, cohort, treat, post, status) ->
     t_numeric = pd.to_numeric(frame[time], errors="coerce")
     entities = frame[entity]
     if mode == "cohort":
-        distinct = frame.groupby(entity)[cohort].nunique(dropna=False)
-        bad = distinct[distinct > 1]
+        profile = group_variation(entities, frame[cohort], sort=True)
+        if profile is None:
+            distinct = frame.groupby(entity)[cohort].nunique(dropna=False)
+            bad = distinct.index[distinct > 1]
+        else:
+            levels, positions, _, changed = profile
+            bad = levels[changed[0]]
         if len(bad):
             raise DIDSpecError(
-                f"DID_INCONSISTENT_COHORT: entity '{bad.index[0]}' has more than one "
+                f"DID_INCONSISTENT_COHORT: entity '{bad[0]}' has more than one "
                 f"first-treatment value."
             )
+        if profile is not None:
+            return dict(zip(levels, map(_coerce_cohort_value, frame[cohort].iloc[positions]), strict=True))
         first = frame.loc[entities.notna(), [entity, cohort]].drop_duplicates(entity).set_index(entity)[cohort]
         return {ent: _coerce_cohort_value(value) for ent, value in first.reindex(distinct.index).items()}
     if mode == "two_by_two":

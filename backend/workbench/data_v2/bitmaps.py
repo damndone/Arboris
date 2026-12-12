@@ -66,6 +66,8 @@ def library():
     lib.arboris_data_group_sizes.restype = ctypes.c_int32
     lib.arboris_data_finite_series.argtypes = [ptr, size, ptr]
     lib.arboris_data_finite_series.restype = ctypes.c_int32
+    lib.arboris_data_group_variation.argtypes = [ptr, size, ptr, size, size, ptr]
+    lib.arboris_data_group_variation.restype = ctypes.c_int32
     lib.arboris_data_binary_paths.argtypes = [ptr, ptr, ptr, size, ctypes.c_uint8, ptr, size]
     lib.arboris_data_binary_paths.restype = ctypes.c_int32
     lib.arboris_data_finite_labels.argtypes = [ptr, size, ctypes.c_double, ptr]

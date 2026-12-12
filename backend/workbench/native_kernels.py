@@ -41,6 +41,7 @@ def _open(path):
     library.arboris_omission_variances.argtypes = [_DOUBLE, _SIZE, _SIZE, _DOUBLE]
     library.arboris_weighted_pairs.argtypes = [_DOUBLE, _DOUBLE, _SIZE, ctypes.c_uint8, _DOUBLE]
     library.arboris_silhouette.argtypes = [_DOUBLE, _SIZE, _U64, _U64, _SIZE, _DOUBLE]
+    library.arboris_norm_bounds.argtypes = [_DOUBLE, _SIZE, _SIZE, ctypes.c_uint8, _DOUBLE, _SIZE, _I64, _SIZE, _DOUBLE]
     library.arboris_min_distances.argtypes = [_DOUBLE, _SIZE, _SIZE, _DOUBLE, _SIZE, _DOUBLE]
     library.arboris_lloyd_step.argtypes = [_DOUBLE, _SIZE, _SIZE, _DOUBLE, _SIZE, _I64, _DOUBLE]
     library.arboris_ph_sweep.argtypes = [_DOUBLE, _SIZE, _SIZE, _DOUBLE, _DOUBLE, _I64,
@@ -49,7 +50,7 @@ def _open(path):
     for function in (library.arboris_bootstrap, library.arboris_permutation, library.arboris_min_distances,
                      library.arboris_lloyd_step, library.arboris_ph_sweep, library.arboris_python_sum,
                      library.arboris_silhouette, library.arboris_jackknife, library.arboris_exact_permutation,
-                     library.arboris_omission_variances, library.arboris_weighted_pairs):
+                     library.arboris_omission_variances, library.arboris_weighted_pairs, library.arboris_norm_bounds):
         function.restype = ctypes.c_int32
     return library
 
@@ -121,6 +122,18 @@ def _library_silhouette(library, distances, positions, offsets):
     return scores
 
 
+def _library_norm_bounds(library, values, scales, anchor, positions):
+    bounds = np.empty(len(positions))
+    status = library.arboris_norm_bounds(
+        _doubles(values), *values.shape, values.flags.f_contiguous, _doubles(scales), anchor,
+        positions.ctypes.data_as(_I64), len(positions), _doubles(bounds),
+    )
+    if status == 2:
+        return None
+    _checked(status)
+    return bounds
+
+
 def _library_min(library, values, centers):
     out = np.empty(len(values))
     _checked(library.arboris_min_distances(_doubles(values), len(values), values.shape[1],
@@ -173,6 +186,12 @@ def _agrees_with_reference(library) -> bool:
     items = np.asfortranarray(np.random.default_rng(12).normal(size=(131, 10)))
     expected = [np.var(np.delete(items, i, axis=1).sum(axis=1), ddof=1) for i in range(items.shape[1])]
     if not _same(_library_omission_variances(library, items), expected):
+        return False
+    positions = np.arange(1, 12, dtype=np.int64)
+    scales = np.arange(1., items.shape[1] + 1.)
+    lower = _library_norm_bounds(library, items, scales, 0, positions)
+    if lower is None or any(bound > np.linalg.norm((items[0] - items[i]) / scales)
+                            for bound, i in zip(lower, positions, strict=True)):
         return False
     vector = items[:97, 0]
     matrix = np.random.default_rng(42).uniform(size=(97, 97))
@@ -358,6 +377,19 @@ def silhouette_scores(distances, codes, groups):
         raise ValueError("empty silhouette cluster")
     return _library_silhouette(library, np.require(distances, dtype=float, requirements=["C", "A"]),
                                positions.astype(np.uint64, copy=False), offsets.astype(np.uint64, copy=False))
+
+
+def standardized_norm_bounds(values, scales, anchor, positions):
+    """Lower bounds for standardized Euclidean norms, in requested position order."""
+    if (type(values) is not np.ndarray or values.ndim != 2 or not values.shape[1]
+            or values.dtype != np.float64 or not values.flags.forc or not values.flags.aligned
+            or scales.shape != (values.shape[1],) or scales.dtype != np.float64
+            or positions.ndim != 1 or positions.dtype != np.int64
+            or any(type(a) is not np.ndarray or not a.flags.c_contiguous or not a.flags.aligned
+                   for a in (scales, positions)) or np.geterr()['under'] != 'ignore'):
+        return None
+    library = _library()
+    return None if library is None else _library_norm_bounds(library, values, scales, anchor, positions)
 
 
 def min_distances(values, centers):

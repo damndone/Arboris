@@ -345,3 +345,70 @@ pub unsafe extern "C" fn arboris_data_finite_series(
     ]);
     0
 }
+
+/// First row, group size and one within-group change flag per value column.
+/// # Safety
+/// Codes address rows aligned words. Each column descriptor holds a pointer to
+/// rows aligned 64-bit entries and a floating flag. Output has (width+2)*groups
+/// writable words disjoint from all inputs.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_group_variation(
+    codes: *const usize,
+    rows: usize,
+    columns: *const [usize; 2],
+    width: usize,
+    groups: usize,
+    output: *mut usize,
+) -> i32 {
+    if codes.is_null()
+        || !codes.is_aligned()
+        || columns.is_null()
+        || !columns.is_aligned()
+        || output.is_null()
+        || !output.is_aligned()
+        || rows > isize::MAX as usize / 8
+        || groups == 0
+        || groups > rows
+        || width == 0
+        || width > isize::MAX as usize / 16
+        || groups > isize::MAX as usize / 8 / (width + 2)
+    {
+        return -1;
+    }
+    let codes = slice::from_raw_parts(codes, rows);
+    let output = slice::from_raw_parts_mut(output, groups * (width + 2));
+    output.fill(0);
+    let (first, rest) = output.split_at_mut(groups);
+    let (sizes, flags) = rest.split_at_mut(groups);
+    for (row, &code) in codes.iter().enumerate() {
+        if code >= groups {
+            return -1;
+        }
+        if sizes[code] == 0 {
+            first[code] = row;
+        }
+        sizes[code] += 1;
+    }
+    if sizes.contains(&0) {
+        return -1;
+    }
+    for (&[address, floating], changes) in slice::from_raw_parts(columns, width)
+        .iter()
+        .zip(flags.chunks_exact_mut(groups))
+    {
+        let values = address as *const u64;
+        if values.is_null() || !values.is_aligned() || floating > 1 {
+            return -1;
+        }
+        let values = slice::from_raw_parts(values, rows);
+        for (row, &code) in codes.iter().enumerate() {
+            if row != first[code] && changes[code] == 0 {
+                changes[code] = usize::from(
+                    numeric_key(values[row], floating == 1)
+                        != numeric_key(values[first[code]], floating == 1),
+                );
+            }
+        }
+    }
+    0
+}
