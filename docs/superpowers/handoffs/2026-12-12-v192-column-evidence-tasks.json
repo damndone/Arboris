@@ -107,20 +107,30 @@
  ],
  "progress": {
   "P1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "3c1291f9"
+   ]
   },
   "P2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "81100bee",
+    "4dbb0728",
+    "23c3ccf8"
+   ]
   },
   "P3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "1755c44b"
+   ]
   },
   "P4": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "0d215a7e"
+   ]
   }
  },
  "baseline": "01dcaff73c13d730f05ee559cca97ec68843d818"
