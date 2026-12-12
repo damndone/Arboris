@@ -565,16 +565,19 @@ def _chat_request_payload(
     except EgressPolicyError as exc:
         # A broken policy blocks the call; it never falls back to sending more.
         raise LLMUpstreamError(f"Data-sharing policy is invalid: {exc}") from exc
+    offered_tools = {tool.get("function", {}).get("name") for tool in tools or ()}
     if any(message.get("name") in {"workbench_data_prefetch", "workbench_initial_plan"} for message in guarded):
         from ..agent.prefetch_design import project_guarded_prefetch
-        offered_tools = {tool.get("function", {}).get("name") for tool in tools or ()}
         guarded = [project_guarded_prefetch(message, offered_tools=offered_tools) for message in guarded]
         if "inspect_operation_contract" in offered_tools:
             from ..agent.refusal_workflow import project_contract_retry
             guarded = project_contract_retry(guarded)
     if guarded and guarded[-1].get("name") in {"workbench_fit_contract", "workbench_source_address"}:
         from ..agent.prefetch_design import bind_visible_contract
-        guarded = bind_visible_contract(guarded, {tool.get("function", {}).get("name") for tool in tools or ()})
+        guarded = bind_visible_contract(guarded, offered_tools)
+    if guarded and guarded[-1].get("role") == "tool" and "update_plan" in offered_tools:
+        from ..agent.prefetch_design import project_inspected_plan
+        guarded = project_inspected_plan(guarded, offered_tools)
     if any(message.get("attachment_image") for message in guarded):
         from ..agent.attachments import expand_images
         from ..egress import current_project

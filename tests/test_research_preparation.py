@@ -85,6 +85,67 @@ def test_first_address_carries_only_requested_plan_roles(panel_seed, monkeypatch
     assert "predictors=[treatment]" in hint["guidance"]
 
 
+@pytest.mark.parametrize("tool,question,targets", [
+    (CONTRACT, "Estimate ATT using the selected cohort.", ["ATT"]),
+    (SCHEMA, "请同时报告 ATE 与 ATC。", ["ATC", "ATE"]),
+    (CONTRACT, "Compare the two arms.", []),
+])
+def test_plan_roles_reach_the_request_after_a_read(tmp_path, monkeypatch, tool, question, targets):
+    from tests.test_progressive_disclosure import replies
+    from workbench.agent.completion_targets import TARGET_SCHEMA
+
+    root, args, _ = selected(tmp_path)
+    query = dict(request(args), include_data_schema=True) if tool == CONTRACT else args
+    sent = []
+
+    def respond(bodies):
+        sent.append(bodies[-1])
+        if len(sent) > 1:
+            return {"content": "Checked."}, "stop"
+        return {"tool_calls": [{"index": 0, "id": "read", "type": "function",
+                "function": {"name": tool, "arguments": json.dumps(query)}}]}, "tool_calls"
+
+    monkeypatch.setenv("WORKBENCH_AGENT_PROGRESSIVE", "1")
+    repo, _, ask = setup(root, monkeypatch, respond=respond)
+    ask(question)
+    initial, inspected = sent
+    assert initial["tools"] == inspected["tools"]
+    output = replies(inspected)[-1]["output"]
+    if not targets:
+        assert "update_plan" not in output
+        return
+    hint = output["update_plan"]
+    assert hint["requested_estimands"] == targets
+    assert hint["bind_in"] == ("completion.targets" if len(targets) > 1 else "completion.target")
+    assert hint["required_per_target"] == TARGET_SCHEMA["required"]
+    assert len(json.dumps(hint)) < 512 and "arm" not in json.dumps(hint)
+    receipt, = [e.payload for e in repo.get_branch("chain") if e.payload.get("role") == "tool"]
+    assert "update_plan" not in json.loads(receipt["content"])["output"], "Keep the inspection reusable across questions"
+
+
+def test_only_one_visible_read_in_the_latest_batch_carries_plan_roles():
+    from workbench.agent.prefetch_design import project_inspected_plan
+
+    user = {"role": "user", "content": "Estimate ATT for both health and income."}
+    batch = {"role": "assistant", "tool_calls": [{"id": name, "function": {"name": name}}
+                                                 for name in (SCHEMA, CONTRACT)]}
+    view = {"data_schema": {"available": True, "columns": [{"name": "health"}]},
+            "inspected_address": {"target": {}}, "next_actions": ["update_plan"]}
+    reply = {"role": "tool", "tool_call_id": SCHEMA, "content": json.dumps({"ok": True, "output": view})}
+    other = dict(reply, tool_call_id=CONTRACT, content='{"egress_withheld":true}')
+    offered = {SCHEMA, CONTRACT, "update_plan"}
+    history = [user, batch, reply, other]
+    projected = project_inspected_plan(history, offered)
+    assert projected[-1] == other
+    assert json.loads(projected[-2]["content"])["output"]["update_plan"]["bind_in"] == "completion.targets"
+    assert project_inspected_plan(history, offered - {"update_plan"}) == history
+    assert project_inspected_plan(history, offered - {SCHEMA}) == history
+    prior = {"role": "assistant", "tool_calls": [{"id": "save", "function": {"name": "update_plan"}}]}
+    for boundary in (prior, dict(user, name="check"), dict(user, content="Describe the sample.")):
+        separated = [user, boundary, *history[1:]]
+        assert project_inspected_plan(separated, offered) == separated
+
+
 @pytest.mark.parametrize("share_rows", [False, True])
 def test_first_binding_explains_user_only_rows_under_the_current_provider_policy(panel_seed, monkeypatch, share_rows):
     from tests.test_egress import REMOTE

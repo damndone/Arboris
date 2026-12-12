@@ -108,11 +108,13 @@ def test_discovery_intersects_current_reads_and_required_steps_without_granting_
 
 
 def test_family_lookups_keep_the_capability_and_direct_step_distinct(tmp_path, monkeypatch):
+    from jsonschema import Draft202012Validator
     from tests.test_progressive_disclosure import exchange, replies
     from tests.test_research_preparation import CONTRACT, request, selected
     from workbench.agent.permissions import PermissionClass, Rule, Rules
     from workbench.research_actions import inspection_actions
-    from workbench.research_orchestration import operation_for
+    from workbench.research_intents import compile_intent
+    from workbench.research_orchestration import COMPOSE_SCHEMA, operation_for
 
     root, args, _ = selected(tmp_path)
     capability = "model.logit"
@@ -122,6 +124,18 @@ def test_family_lookups_keep_the_capability_and_direct_step_distinct(tmp_path, m
     _, single, corrected = exchange(root, monkeypatch, [(CONTRACT, specific)], [(CONTRACT, mixed)])[0]
     assert replies(single)[-1]["output"]["compose"]["step_operation_id"] == step, (
         "Show the direct step ID beside its capability before the model builds a workflow")
+    selected_view = replies(single)[-1]["output"]
+    template = selected_view["compose"]["intent_template"]
+    Draft202012Validator(COMPOSE_SCHEMA).validate(template)
+    goal, = template["goals"]
+    assert goal == {"capability": capability, "bindings": {}}, "Leave choices empty in a single-goal template"
+    binding = Draft202012Validator(selected_view["research_capability"]["schema"])
+    assert not binding.is_valid(goal["bindings"])
+    goal["bindings"] = {"outcome": "arm", "predictors": ["balance"]}
+    binding.validate(goal["bindings"])
+    frame = data().assign(arm=lambda x: x.city.eq("A").astype(int), balance=lambda x: x.deposits)
+    compiled, research, _ = compile_intent(template, selected_view["inspected_address"]["target"], frame)
+    assert [s["operation_id"] for s in compiled] == [step] and research["intent"] == template
     output = replies(corrected)[-1]["output"]
     assert output["contract"]["step_vocabulary"]["unknown_step_operation_ids"] == [capability]
     roles = output["compose"]["goal_bindings"]
@@ -129,7 +143,9 @@ def test_family_lookups_keep_the_capability_and_direct_step_distinct(tmp_path, m
     assert roles[capability]["required"] == replies(single)[-1]["output"]["research_capability"]["schema"]["required"]
     deny = Rules(deny=(Rule(PermissionClass.HIGH, step),))
     scope = {"request_tool_names": [CONTRACT, "run_operation"], "read_policies": (deny,)}
+    assert "compose" not in inspection_actions(CONTRACT, selected_view, scope)
     assert "compose" not in inspection_actions(CONTRACT, output, scope)
+    assert "intent_template" not in output["compose"], "A list of choices is not an ordered design"
     scope["read_policies"] = ()
     output["contract"]["step_vocabulary"]["unknown_step_operation_ids"].append("nonexistent")
     assert "compose" not in inspection_actions(CONTRACT, output, scope)

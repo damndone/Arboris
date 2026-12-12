@@ -35,10 +35,12 @@ def _compose_hint(view, policies):
         step = operation_for(name)
         if not workflow_allowed([step], policies):
             return None
-        hint = {"design": "compose", "capability": name, "bindings": "research_capability.schema"}
+        hint = {"design": "compose", "capability": name, "bindings": "research_capability.schema",
+                "intent_template": {"design": "compose", "goals": [{"capability": name, "bindings": {}}]},
+                "use": "Fill goals[0].bindings from research_capability.schema. Submit only source and intent."}
         if step != name:
-            hint.update(step_operation_id=step, use="Use the capability for compose goals. "
-                                                    "Only the step ID goes in step_operation_ids.")
+            hint["step_operation_id"] = step
+            hint["use"] += " Only the step ID goes in step_operation_ids."
         return hint
     vocab = view.get("contract", {}).get("step_vocabulary", {})
     specs = vocab.get("step_operations", {})

@@ -191,6 +191,64 @@ def _wire_advice(messages):
     return None
 
 
+def _requested_roles(question):
+    from .completion_targets import plan_target_roles, requested_outcomes, requested_targets
+
+    targets = requested_targets(question) if isinstance(question, str) else set()
+    return plan_target_roles(targets, requested_outcomes(question)) if targets else None
+
+
+def project_inspected_plan(messages, offered):
+    """Show requested roles once on the latest visible read, never on stored evidence."""
+    readers = offered & {"inspect_data_schema", "inspect_operation_contract"}
+    if not readers or "update_plan" not in offered:
+        return messages
+    start = len(messages)
+    while start and messages[start - 1].get("role") == "tool":
+        start -= 1
+    if not start or start == len(messages) or messages[start - 1].get("role") != "assistant":
+        return messages
+    inspections = set()
+    allowed_reads = PROFILE_READERS | {"show_dataset_rows", "inspect_request_details"}
+    for i in range(start - 1, -1, -1):
+        item = messages[i]
+        if item.get("role") == "user":
+            if item.get("name") or not (roles := _requested_roles(item.get("content"))):
+                return messages
+            break
+        if item.get("role") == "assistant":
+            batch = item.get("tool_calls")
+            if not batch:
+                return messages
+            for call in batch:
+                function = call.get("function") if isinstance(call, dict) else None
+                if not isinstance(function, dict) or function.get("name") not in allowed_reads:
+                    return messages
+                if i == start - 1 and function["name"] in readers and call.get("id"):
+                    inspections.add(call["id"])
+            if not inspections:
+                return messages
+    else:
+        return messages
+    for index in range(len(messages) - 1, start - 1, -1):
+        reply = messages[index]
+        if reply.get("tool_call_id") not in inspections:
+            continue
+        try:
+            payload = json.loads(reply["content"])
+            output = payload["output"]
+            if (payload["ok"] is not True or "update_plan" in output or "update_plan" not in output.get("next_actions", ())
+                    or not output.get("inspected_address") or output.get("truncated_sections")
+                    or output["data_schema"].get("available") is not True):
+                continue
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+        output["update_plan"] = {**roles, "guidance": "Bind all requested outcomes before saving. Clarify uncertain roles."}
+        revised = {**reply, "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}
+        return [*messages[:index], revised, *messages[index + 1:]]
+    return messages
+
+
 def bind_visible_contract(messages, offered):
     """Send addresses only beside their eligible, currently visible evidence."""
     last = messages[-1]
@@ -214,20 +272,15 @@ def bind_visible_contract(messages, offered):
                     and inspected.get("target") == {"run_id": source["run_id"], "node_ref": source["node_ref"]}
                     and inspected.get("preconditions", {}).get("active_head_run_id") == source["run_id"]
                     and not any(c.get("values_withheld") for c in facts["dataset"]["columns"])):
-                if len(messages) >= 3 and messages[-3].get("role") == "user":
-                    from .completion_targets import plan_target_roles, requested_outcomes, requested_targets
-
-                    question = messages[-3].get("content")
-                    targets = requested_targets(question) if isinstance(question, str) else set()
-                    if targets:
-                        packet["update_plan"] = {
-                            **plan_target_roles(targets, requested_outcomes(question)),
-                            "guidance": "Bind each requested outcome before estimates. Clarify ambiguous roles. "
-                                        "Check saved before continuing. The estimand does not select the estimator. "
-                                        "Preserve the requested method and sample. For unadjusted regression compose "
-                                        "model.<family> with outcome and predictors=[treatment]. Link any prior "
-                                        "sample goal using from. Keep identification separate.",
-                        }
+                if (len(messages) >= 3 and messages[-3].get("role") == "user"
+                        and (roles := _requested_roles(messages[-3].get("content")))):
+                    packet["update_plan"] = {
+                        **roles, "guidance": "Bind each requested outcome before estimates. Clarify ambiguous roles. "
+                                            "Check saved before continuing. The estimand does not select the estimator. "
+                                            "Preserve the requested method and sample. For unadjusted regression compose "
+                                            "model.<family> with outcome and predictors=[treatment]. Link any prior "
+                                            "sample goal using from. Keep identification separate.",
+                    }
                 return [*messages[:-1], {**last, "content": json.dumps(packet, separators=(",", ":"), sort_keys=True)}]
         except (KeyError, ValueError, TypeError, AttributeError):
             pass
