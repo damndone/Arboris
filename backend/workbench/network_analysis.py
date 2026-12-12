@@ -33,6 +33,9 @@ import numpy as np
 import pandas as pd
 from scipy.sparse.csgraph import shortest_path
 
+from .data_v2 import all_zero_one, missing_count
+from .data_v2.network import network_paths
+
 #: A dense n x n matrix and an O(n * ties) path count stay small up to here.
 MAX_NODES = 5_000
 UNREACHABLE_NAMES_SHOWN = 10
@@ -49,13 +52,14 @@ def _adjacency(frame: pd.DataFrame, columns: Sequence[str], label_column: str | 
         raise NetworkInputError(
             f"an adjacency matrix is square: {len(columns)} matrix columns but {len(frame)} rows. "
             "List every matrix column, in the same order as the rows, and nothing else")
+    _check_node_limit(len(columns))
     try:
         matrix = frame.loc[:, list(columns)].apply(pd.to_numeric, errors="raise").to_numpy(dtype=float)
     except (TypeError, ValueError) as exc:
         raise NetworkInputError("adjacency matrix entries must be numbers 0 or 1") from exc
-    if np.isnan(matrix).any():
-        raise NetworkInputError("the adjacency matrix has missing entries; a tie is 1 and no tie is 0")
-    if not np.isin(matrix, (0.0, 1.0)).all():
+    if not all_zero_one(matrix):
+        if np.isnan(matrix).any():
+            raise NetworkInputError("the adjacency matrix has missing entries; a tie is 1 and no tie is 0")
         shown = sorted({float(value) for value in np.unique(matrix) if value not in (0.0, 1.0)})[:5]
         raise NetworkInputError(
             f"adjacency entries must be 0 or 1; found {shown}. Weighted networks are not supported")
@@ -77,20 +81,38 @@ def _adjacency(frame: pd.DataFrame, columns: Sequence[str], label_column: str | 
     return labels, matrix
 
 
+def _edge_labels(series: pd.Series):
+    if pd.api.types.is_integer_dtype(series) or isinstance(series.dtype, pd.StringDtype):
+        codes, levels = pd.factorize(series)
+    else:
+        codes, levels = pd.factorize(np.fromiter(map(str, series), dtype=object, count=len(series)))
+    return codes, tuple(map(str, levels))
+
+
+def _check_node_limit(n: int) -> None:
+    if n > MAX_NODES:
+        raise NetworkInputError(f"the network has {n} nodes, above the limit of {MAX_NODES}")
+
+
 def _edge_list(frame: pd.DataFrame, source: str, target: str, directed: bool) -> tuple[list[str], np.ndarray]:
-    pairs = frame.loc[:, [source, target]]
-    if pairs.isna().any().any():
+    source_values, target_values = frame[source], frame[target]
+    if not isinstance(source_values, pd.Series) or not isinstance(target_values, pd.Series):
+        raise NetworkInputError("the edge list needs unambiguous source and target columns")
+    if missing_count(source_values) or missing_count(target_values):
         raise NetworkInputError("the edge list has rows with a missing source or target")
-    ends = [(str(left), str(right)) for left, right in pairs.itertuples(index=False)]
-    if any(left == right for left, right in ends):
-        raise NetworkInputError("the edge list has a tie from a node to itself; self-ties are not supported")
-    names = sorted({name for pair in ends for name in pair})
+    sources, left = _edge_labels(source_values)
+    targets, right = _edge_labels(target_values)
+    names = sorted(set(left).union(right))
     index = {name: position for position, name in enumerate(names)}
+    sources = np.fromiter(map(index.get, left), dtype=np.intp, count=len(left))[sources]
+    targets = np.fromiter(map(index.get, right), dtype=np.intp, count=len(right))[targets]
+    if (sources == targets).any():
+        raise NetworkInputError("the edge list has a tie from a node to itself; self-ties are not supported")
+    _check_node_limit(len(names))
     matrix = np.zeros((len(names), len(names)))
-    for left, right in ends:
-        matrix[index[left], index[right]] = 1.0
-        if not directed:
-            matrix[index[right], index[left]] = 1.0
+    matrix[sources, targets] = 1.0
+    if not directed:
+        matrix[targets, sources] = 1.0
     return names, matrix
 
 
@@ -146,15 +168,24 @@ def network_centrality(frame: pd.DataFrame, options: Mapping[str, Any]) -> dict[
     else:
         raise NetworkInputError("input_form must be adjacency_matrix or edge_list")
     n = len(names)
-    if n > MAX_NODES:
-        raise NetworkInputError(f"the network has {n} nodes, above the limit of {MAX_NODES}")
-    distances = shortest_path(matrix, method="D", directed=directed, unweighted=True)
-    reachable = np.isfinite(distances) & ~np.eye(n, dtype=bool)
-    farness = np.where(reachable, distances, 0.0).sum(axis=1)
-    count = reachable.sum(axis=1)
+    paths = network_paths(matrix, unreachable_limit=UNREACHABLE_NAMES_SHOWN)
+    if paths is None:
+        distances = shortest_path(matrix, method="D", directed=directed, unweighted=True)
+        reachable = np.isfinite(distances) & ~np.eye(n, dtype=bool)
+        farness = np.where(reachable, distances, 0.0).sum(axis=1)
+        count = reachable.sum(axis=1)
+        betweenness = _betweenness([np.flatnonzero(row) for row in matrix])
+        components = None if directed else sum(not row[:i].any() for i, row in enumerate(reachable))
+        unreachable = [
+            np.flatnonzero(~np.isfinite(row))[:UNREACHABLE_NAMES_SHOWN].copy() for row in distances
+        ]
+        del distances, reachable
+    else:
+        count, farness, betweenness, unreachable, components = paths
+        if directed:
+            components = None
     with np.errstate(divide="ignore", invalid="ignore"):
         closeness = np.where(count > 0, 1.0 / farness, np.nan)
-    betweenness = _betweenness([np.flatnonzero(row) for row in matrix])
     pairs = (n - 1) * (n - 2)
     if not directed:
         betweenness = betweenness / 2.0
@@ -176,8 +207,7 @@ def network_centrality(frame: pd.DataFrame, options: Mapping[str, Any]) -> dict[
             row["degree"] = int(matrix[index].sum())
         row.update({
             "reachable_nodes": int(count[index]),
-            **({"unreachable_nodes": [names[other] for other in np.flatnonzero(~np.isfinite(distances[index]))
-                                      ][:UNREACHABLE_NAMES_SHOWN],
+            **({"unreachable_nodes": [names[other] for other in unreachable[index][:n - 1 - count[index]]],
                 "unreachable_count": int(n - 1 - count[index])} if count[index] < n - 1 else {}),
             "sum_of_distances": _number(farness[index]) if count[index] else None,
             "closeness": _number(closeness[index]),
@@ -192,7 +222,6 @@ def network_centrality(frame: pd.DataFrame, options: Mapping[str, Any]) -> dict[
             row["eigenvector"] = float(eigenvector[index])
         nodes.append(row)
     isolated = [name for name, reached in zip(names, count) if reached == 0]
-    components = int(len({tuple(np.flatnonzero(np.isfinite(row))) for row in distances})) if not directed else None
     return {
         "nodes": nodes,
         "n_nodes": n,
