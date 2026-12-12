@@ -114,17 +114,22 @@ def project_guarded_prefetch(message, *, offered_tools=frozenset()):
                 "Use operation IDs for plan steps; tools for reading and arithmetic are separate. "
                 "Clarify missing roles or units before interpreting the estimate.")
     read = facts.pop("seed_summary_read", None)
+    from .progressive import STARTER
+
     read_tools = {"inspect_result_summary", "inspect_completed_operations", "inspect_operation_artifact"}
-    if read and message["name"] == "workbench_data_prefetch" and read_tools <= offered_tools:
+    artifact_readers = read_tools <= offered_tools
+    seed_only = "inspect_result_summary" in offered_tools and offered_tools == STARTER
+    if read and message["name"] == "workbench_data_prefetch" and (artifact_readers or seed_only):
         node = facts.get("model", {}).get("node_ref")
         owner = facts.get("source", {}).get("run_id")
         if (isinstance(node, str) and node.startswith("model:") and isinstance(owner, str) and owner
                 and read == {"tool_id": "inspect_result_summary", "arguments": {
                     "run_id": owner, "node_id": node, "active_head_run_id": owner}}):
             facts["seed_summary_read"] = read
-            packet["guidance"] = (packet.get("guidance", "") +
-                " Use seed_summary_read only if the seed summary is still needed. For an operation artifact, "
-                "use operation_record_id and one of its artifact_ids from the same inspect_completed_operations entry.")
+            packet["guidance"] = packet.get("guidance", "") + " Use seed_summary_read only if the seed summary is still needed."
+            if artifact_readers:
+                packet["guidance"] += (" For an operation artifact, use operation_record_id and one of its "
+                                       "artifact_ids from the same inspect_completed_operations entry.")
     advice = advise_design(facts)
     facts["design_advice"] = _visible_advice(advice)
     return {**message, "content": json.dumps(packet, ensure_ascii=False, separators=(",", ":"), sort_keys=True)}

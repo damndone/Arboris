@@ -9,6 +9,28 @@ from workbench.egress import EgressPolicy, save_policy
 from tests.test_egress import REMOTE
 
 
+@pytest.mark.parametrize("deny", [False, True])
+def test_progressive_seed_reader_is_independent_of_deferred_artifact_readers(panel_seed, monkeypatch, deny):
+    from tests.test_progressive_disclosure import SWITCH, attach_protocol
+    from workbench.agent.permissions import PermissionClass, Rule, Rules
+
+    monkeypatch.setenv(SWITCH, "1")
+    orch, core, send = chain(panel_seed, monkeypatch)
+    attach_protocol(core.repository, core.session_id)
+    if deny:
+        orch.permission_rules = Rules(deny=(Rule(PermissionClass.READ, "inspect_result_summary"),))
+    body = send(QUESTION)
+    offered = {t["function"]["name"] for t in body["tools"]}
+    assert "inspect_result_summary" in offered and "inspect_operation_artifact" not in offered
+    facts, = initial_packets(body)
+    if deny:
+        assert "seed_summary_read" not in facts
+    else:
+        assert facts["seed_summary_read"]["arguments"]["node_id"] == facts["model"]["node_ref"]
+    prefetch = next(m for m in body["messages"] if m.get("name") == "workbench_data_prefetch")
+    assert "inspect_completed_operations" not in prefetch["content"]
+
+
 def test_seed_summary_address_reaches_the_registered_reader(panel_seed, monkeypatch):
     from workbench.artifacts import register_artifact, write_json
 

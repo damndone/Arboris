@@ -46,6 +46,7 @@ def replies(body):
 
 
 def test_progressive_start_keeps_all_designs_and_a_stable_prefix_then_restores_exact_contracts(tmp_path, monkeypatch):
+    from workbench.agent.analysis_integrity import ANALYSIS_INTEGRITY_RULES
     root, args, _ = selected(tmp_path)
     sent, registry, ask, _ = exchange(root, monkeypatch, [(SCHEMA, args)], [(CONTRACT, request(args))])
     first, second, expanded = sent
@@ -53,7 +54,11 @@ def test_progressive_start_keeps_all_designs_and_a_stable_prefix_then_restores_e
     complete = chain_agent_protocol(OperationRegistry())
     assert step_vocabulary_lines() not in first["messages"][0]["content"]
     assert all(name in first["messages"][0]["content"] for name in workflow_step_operations())
-    assert len(json.dumps(first, ensure_ascii=False, separators=(",", ":")).encode()) <= 50000, (
+    intro = first["messages"][0]["content"]
+    assert ANALYSIS_INTEGRITY_RULES in intro and "requires_confirmation: true" in intro
+    assert "Never infer treatment or timing" in intro and "prohibited_claims" in intro
+    assert "graph.fork creates" not in intro and "graph.fork creates" in complete
+    assert len(json.dumps(first, ensure_ascii=False, separators=(",", ":")).encode()) <= 46000, (
         "Defer workflow details through inspect_request_details and keep the research discovery request bounded")
     tools = offered(first)
     assert len(tools) <= 12, "Defer extra tool declarations through inspect_request_details"

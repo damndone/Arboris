@@ -351,16 +351,16 @@ def initial_plan_facts(
     }
 
 
-def _profile_reads_allowed(orchestrator):
+def _prefetch_read_names(orchestrator):
     from ..api_errors import WorkbenchAPIError
     from .permission_config import allowed_read_names
     from .prefetch_design import PROFILE_READERS
 
     try:
-        return PROFILE_READERS == allowed_read_names(orchestrator.repository.root.parent,
-                                                     orchestrator.permission_rules, PROFILE_READERS)
+        return allowed_read_names(orchestrator.repository.root.parent, orchestrator.permission_rules,
+                                  PROFILE_READERS | {"inspect_result_summary"})
     except WorkbenchAPIError:
-        return False
+        return set()
 
 
 def _bound_facts(orchestrator, chain_id: str, session_id: str, *, config, first_prefetch=False,
@@ -426,8 +426,11 @@ def _bound_facts(orchestrator, chain_id: str, session_id: str, *, config, first_
             aggregates = "aggregate" in allowed
     except EgressPolicyError:
         return None  # The provider's normal egress path reports the invalid policy.
-    profile_allowed = (profile_scope and config is not None and "workbench_state" in allowed
-                       and _profile_reads_allowed(orchestrator))
+    from .prefetch_design import PROFILE_READERS
+
+    read_scope = config is not None and "workbench_state" in allowed and (profile_scope or first_prefetch or fit_scope)
+    readers = _prefetch_read_names(orchestrator) if read_scope else set()
+    profile_allowed = profile_scope and PROFILE_READERS <= readers
     if named_import:
         if (not profile_allowed or selected != _CLEANED_REF or focus.get("kind") not in {"dataset", "node"}
                 or "schema" not in allowed):
@@ -444,6 +447,8 @@ def _bound_facts(orchestrator, chain_id: str, session_id: str, *, config, first_
     if shape and (not aggregates or policy.protected_column(shape["column"], locality=locality)):
         facts.pop("outcome_shape")
     model = facts.get("model", {})
+    if (first_prefetch or fit_scope) and "inspect_result_summary" not in readers:
+        model.pop("rerun_context_request", None)
     if (isinstance(selected, str) and selected.startswith(("model:", "stage:"))
             and selected not in {facts["source"].get("node_ref"), model.get("node_ref")}):
         return None
@@ -562,11 +567,11 @@ def two_period_contract_target(orchestrator, chain_id, session_id, command_id, o
     """Revalidate this command's first, scoped profile before locally inspecting a playbook target."""
     from ..egress import load_policy, project_evidence_content
     from .plan_preflight import registered_workflow_source
-    from .prefetch_design import PROFILE_TOOLS, project_guarded_prefetch
+    from .prefetch_design import PROFILE_READERS, PROFILE_TOOLS, project_guarded_prefetch
     from .session import EntryRef
 
     if (config is None or orchestrator.execution_mode != "ask" or not PROFILE_TOOLS <= offered
-            or not _profile_reads_allowed(orchestrator)):
+            or not PROFILE_READERS <= _prefetch_read_names(orchestrator)):
         return None
     repo = orchestrator.repository
     root = repo.root.parent

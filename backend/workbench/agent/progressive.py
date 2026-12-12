@@ -7,7 +7,7 @@ from dataclasses import replace
 
 from ..egress import REQUEST_RESULT_REF, REQUEST_TOOL_OUT_OF_SCOPE
 from .compaction import SUMMARY_NAME, UNVERIFIED_SUMMARY_NAME
-from .protocol import CHAIN_AGENT_PROTOCOL, step_publication
+from .protocol import CHAIN_AGENT_PROTOCOL, DISCOVERY_PROTOCOL, step_publication
 from .request_details import DETAIL_TOOL
 
 
@@ -109,7 +109,7 @@ def discovery_request(request, step):
             "For the complete catalog use inspect_request_details(protocol=true). Step IDs: "
             + publication.names + ".\n" + publication.constraints
         )
-        return _replace_instructions(request, index, workflow, instructions, request.tools), False
+        return _replace_instructions(request, index, workflow, CHAIN_AGENT_PROTOCOL, instructions, request.tools), False
     tools = []
     for tool in request.tools:
         if tool["tool_id"] not in STARTER:
@@ -123,13 +123,13 @@ def discovery_request(request, step):
     intro = _EXPLANATION + " Step IDs for step_operation_ids: " + publication.names + "."
     if deferred:
         intro += " Deferred tools: " + deferred + "."
-    return _replace_instructions(request, index, workflow, intro, tools), True
+    return _replace_instructions(request, index, workflow, DISCOVERY_PROTOCOL, intro, tools), True
 
 
-def _replace_instructions(request, index, workflow, intro, tools):
+def _replace_instructions(request, index, workflow, template, intro, tools):
     messages = list(request.messages)
     original = messages[index]
-    messages[index] = {**original, "content": CHAIN_AGENT_PROTOCOL.replace("{step_vocabulary}", intro)
+    messages[index] = {**original, "content": template.replace("{step_vocabulary}", intro)
                        + original["content"][len(workflow):]}
     return replace(request, messages=messages, tools=tools)
 
