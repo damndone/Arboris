@@ -133,20 +133,44 @@
  ],
  "progress": {
   "F1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "9ff95479"
+   ]
   },
   "F2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "361b4695"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_workflow_runtime.py",
+     "reason": "Keep both branch and covariance assertions against the active model genesis executor after retiring its test-only forwarding alias."
+    },
+    {
+     "path": "tests/test_research_intents.py",
+     "reason": "Count actual verified frame decodes during the original confirmation and retain the existing operation, research and receipt assertions."
+    }
+   ]
   },
   "F3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "ee1d6b30"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_v192_agent_prefetch_two_period_address.py",
+     "reason": "Assert the compact packet contains only fit binding evidence and guidance. Keep the address, command, policy and hash checks."
+    }
+   ]
   },
   "F4": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "7f2d089d"
+   ]
   }
  },
  "baseline": "9ebce90221d8faeb0a084f629c1d5ab9d61f3232"
