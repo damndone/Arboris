@@ -82,6 +82,25 @@
    ]
   }
  ],
- "progress": {},
+ "progress": {
+  "Z1": {
+   "status": "done",
+   "commits": [
+    "05eba682"
+   ]
+  },
+  "Z2": {
+   "status": "done",
+   "commits": [
+    "de3451d1"
+   ]
+  },
+  "Z3": {
+   "status": "done",
+   "commits": [
+    "e9f77dae"
+   ]
+  }
+ },
  "baseline": "63a13d9f5d0aec23cc220e6e10edd4ed1ba100ea"
 }
