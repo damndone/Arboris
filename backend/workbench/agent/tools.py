@@ -1507,7 +1507,7 @@ class ToolRegistry:
             if not any("example_arguments_patch" in detail for detail in details):
                 from .argument_repair import argument_repair
 
-                repair = argument_repair(definition.input_schema, arguments)
+                repair = argument_repair(definition.input_schema, arguments, failures=failures)
                 offered = {**details[0], "example_arguments_patch": repair, "example_scope": ARGUMENT_REPAIR_SCOPE}
                 if repair and len(json.dumps(offered, allow_nan=False)) < MAX_VALIDATION_DETAIL_CHARS:
                     details[0] = offered

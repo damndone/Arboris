@@ -1,4 +1,5 @@
 """Schema admission cache retains exact content, mutation and error boundaries."""
+import asyncio
 from copy import deepcopy
 
 import pytest
@@ -11,10 +12,12 @@ def definition(schema, name="inspect"):
     return tools.ToolDefinition(name, "v1", schema, "none", lambda args, ctx: {})
 
 
-def test_tool_admission_validates_each_distinct_input_once_and_rechecks_wrapped_strings(monkeypatch):
+def test_tool_execution_validates_each_distinct_input_once_and_rechecks_wrapped_strings(monkeypatch):
     schema = {"type": "object", "properties": {
         "keys": {"type": "array", "items": {"type": "string", "minLength": 2}}}}
     passes = []
+    registry = tools.ToolRegistry()
+    registry.register(definition(schema))
     original = tools.Draft202012Validator.iter_errors
 
     def count(validator, instance, *args, **kwargs):
@@ -26,10 +29,11 @@ def test_tool_admission_validates_each_distinct_input_once_and_rechecks_wrapped_
     for value, ok in [(["ab"], True), (3, False), ("ab", True), ("x", False)]:
         passes.clear()
         submitted = {"keys": value}
-        arguments, failures = tools._validate_arguments(schema, submitted)
-        assert (not failures) is ok
+        call = {"tool_id": "inspect", "tool_call_id": "c", "arguments": submitted}
+        result = asyncio.run(registry.execute(call, session_id="test"))
+        assert result.ok is ok
         assert passes == [{"keys": value}] + ([{"keys": [value]}] if isinstance(value, str) else [])
-        assert arguments == passes[-1] and submitted == {"keys": value}
+        assert submitted == {"keys": value}
 
 
 @pytest.fixture

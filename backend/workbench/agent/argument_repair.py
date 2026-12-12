@@ -18,29 +18,37 @@ MAX_REPAIRS = 6
 MAX_DECODED_TEXT = 4000
 
 
-def argument_repair(schema: dict[str, Any], arguments: Any) -> list[dict[str, Any]] | None:
+def argument_repair(schema: dict[str, Any], arguments: Any, *, failures=None) -> list[dict[str, Any]] | None:
     """JSON Patch operations that make ``arguments`` valid, or ``None`` when no unambiguous repair exists."""
 
     from .tools import _specific_validation_errors
 
     if not isinstance(arguments, dict):
         return None
-    named = _property_names(schema)
-    fixed = deepcopy(arguments)
-    patch: list[dict[str, Any]] = _closed_form(schema, fixed)
-    for edit in patch:
-        _apply(fixed, edit)
+    errors = list(_specific_validation_errors(schema, arguments)) if failures is None else failures
+    if not errors:
+        return None
+    closed = _closed_form(schema, arguments)
+    if closed:
+        return closed
+    fixed = arguments
+    patch = []
+    named = None
     for _ in range(MAX_REPAIRS):
-        errors = list(_specific_validation_errors(schema, fixed))
         if not errors:
             return patch or None
+        if named is None and any(error.validator == "additionalProperties" for error, _ in errors):
+            named = _property_names(schema)
         edits = next((found for error, prefix in errors
-                      if (found := _repair(error, [*prefix, *error.absolute_path], fixed, named))), None)
+                      if (found := _repair(error, [*prefix, *error.absolute_path], named))), None)
         if not edits:
             return None
+        if fixed is arguments:
+            fixed = deepcopy(arguments)
         for edit in edits:
             _apply(fixed, edit)
         patch.extend(edits)
+        errors = list(_specific_validation_errors(schema, fixed))
     return None
 
 
@@ -54,8 +62,6 @@ def _closed_form(schema: dict[str, Any], arguments: dict[str, Any]) -> list[dict
 
     from jsonschema import Draft202012Validator
 
-    if Draft202012Validator(schema).is_valid(arguments):
-        return []
     found = []
     for branch in schema.get("oneOf") or ():
         if not isinstance(branch, dict):
@@ -72,7 +78,7 @@ def _closed_form(schema: dict[str, Any], arguments: dict[str, Any]) -> list[dict
     return found[0] if len(found) == 1 else []
 
 
-def _repair(error, path, document, named):
+def _repair(error, path, named):
     if error.validator == 'additionalProperties' and isinstance(error.instance, dict):
         schema = error.schema if isinstance(error.schema, dict) else {}
         if schema.get('patternProperties'):
