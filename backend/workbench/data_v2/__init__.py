@@ -300,12 +300,12 @@ def numeric_membership(series: pd.Series, targets: Sequence, *, exclude: bool, r
     return pd.Series(mask, index=series.index, name=series.name, copy=False), absent
 
 
-def _borrowed_column(series: pd.Series, kinds: str):
+def _borrowed_column(series: pd.Series, kinds: str, *, allow_strided=False):
     dtype = series.dtype
     if not (isinstance(dtype, np.dtype) and dtype.isnative and dtype.itemsize == 8 and dtype.kind in kinds):
         return None
     values = series.to_numpy(copy=False)
-    return values if values.flags.c_contiguous and values.flags.aligned else None
+    return values if (allow_strided or values.flags.c_contiguous) and values.flags.aligned else None
 
 
 def first_inexact_integer(series: pd.Series, missing: pd.Series) -> int | None:
@@ -575,17 +575,61 @@ def _nullable_columns(columns):
 
 
 def _joint_observations(nullable, *, select: bool):
-    arrays = [_borrowed_column(column, "f") for column in nullable]
+    arrays = [_borrowed_column(column, "f", allow_strided=True) for column in nullable]
     if any(a is None for a in arrays) or (lib := bitmaps.library()) is None:
         return None
     rows = len(nullable[0])
     pointers = np.asarray([a.ctypes.data for a in arrays], dtype=np.uintp)
     args = pointers.ctypes.data, len(arrays), rows
     mask = np.empty(rows, dtype=bool) if select else None
-    count = lib.arboris_data_complete_rows(*args, mask.ctypes.data) if select else lib.arboris_data_complete_count(*args)
+    if all(a.flags.c_contiguous for a in arrays):
+        count = lib.arboris_data_complete_rows(*args, mask.ctypes.data) if select else lib.arboris_data_complete_count(*args)
+    else:
+        strides = np.asarray([a.strides[0] for a in arrays], dtype=np.intp)
+        count = lib.arboris_data_complete_strided(
+            pointers.ctypes.data, strides.ctypes.data, len(arrays), rows, mask.ctypes.data if select else None,
+        )
     if not 0 <= count <= rows:
         raise RuntimeError("invalid complete-case buffers")
     return count, mask
+
+
+def borrow_design_columns(frame: pd.DataFrame, names: Sequence[str]) -> pd.DataFrame:
+    """Borrow ordered input columns for a read-only design, without consolidating numeric blocks."""
+    if (frame.columns.nlevels != 1 or not frame.columns.is_unique or len(set(names)) != len(names)
+            or any(name not in frame for name in names)):
+        return frame.loc[:, list(names)]
+    return pd.DataFrame({name: frame[name] for name in names}, index=frame.index, copy=False)
+
+
+def complete_numeric_design(frame: pd.DataFrame, *, weighted=False):
+    """Pack [outcome, intercept, terms, optional final weight] in native row-major buffers."""
+    columns = [column for _, column in frame.items()]
+    nullable = _nullable_columns(columns)
+    observed = _joint_observations(nullable, select=True) if nullable else None
+    if nullable and observed is None:
+        values = frame.to_numpy(dtype=np.float64, na_value=np.nan)
+        valid = ~np.isnan(values).any(axis=1)
+        arrays = values.T
+    else:
+        valid = observed[1] if observed is not None and observed[0] != len(frame) else None
+        arrays = [column.to_numpy(copy=False) for column in columns]
+    if weighted:
+        weights = arrays[-1]
+        if np.any(weights < 0) or np.isinf(weights).any():
+            raise ValueError("analytic weights must be finite and nonnegative")
+        if valid is None:
+            valid = weights > 0
+        else:
+            valid &= weights > 0
+    positions = np.arange(len(frame), dtype=np.intp) if valid is None else np.flatnonzero(valid)
+    result = np.empty((len(columns) + 1, len(positions)), dtype=np.float64)
+    take = slice(None) if len(positions) == len(frame) else positions
+    result[0] = arrays[0][take]
+    result[1] = 1.
+    for target, column in zip(result[2:], arrays[1:], strict=True):
+        target[:] = column[take]
+    return positions, result
 
 
 def complete_cases(frame: pd.DataFrame, columns: Sequence[str]) -> pd.DataFrame:

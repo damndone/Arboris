@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 from pandas.api.types import is_float_dtype, is_integer_dtype
 
+from ..data_v2 import borrow_design_columns, complete_numeric_design
 from ._native import library
 
 
@@ -49,28 +50,16 @@ def _prepare_frame(data, y, regressors, analytic_weight=None):
         raise ValueError("model roles require nonempty column names")
     if len(set(roles)) != len(roles) or "Intercept" in regressors or not data.columns.is_unique:
         raise ValueError("model roles and coefficient names must be unique")
-    selected = data.loc[:, roles]
+    selected = borrow_design_columns(data, roles)
     if any(not (is_float_dtype(t) or is_integer_dtype(t)) for t in selected.dtypes):
         raise ValueError("linear input must use real numeric storage")
-    values = selected.to_numpy(dtype=np.float64, na_value=np.nan)
-    valid = ~np.isnan(values).any(axis=1)
-    if analytic_weight is not None:
-        weights = values[:, -1]
-        if np.any(weights < 0) or np.isinf(weights).any():
-            raise ValueError("analytic weights must be finite and nonnegative")
-        valid &= weights > 0
-    positions = np.flatnonzero(valid)
-    if len(positions) != len(values):
-        values = values[positions]
+    positions, sample = complete_numeric_design(selected, weighted=analytic_weight is not None)
     names = ("Intercept", *regressors)
     k = len(names)
-    if len(values) < k:
+    if len(positions) < k:
         raise ValueError("insufficient complete positive-weight rows")
-    design = np.empty((k, len(values)))
-    design[0] = 1.
-    design[1:] = values[:, 1:k].T
-    outcome = np.ascontiguousarray(values[:, 0])
-    weights = np.ascontiguousarray(values[:, -1]) if analytic_weight is not None else None
+    outcome, design = sample[0], sample[1:k + 1]
+    weights = sample[-1] if analytic_weight is not None else None
     return names, positions, outcome, design, weights
 
 

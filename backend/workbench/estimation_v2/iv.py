@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ..data_v2 import borrow_design_columns, complete_numeric_design
 from ._native import library
 
 
@@ -15,11 +16,6 @@ class IvPointEstimate:
 
 def fit_2sls_arrays(y, exog, endog, instruments):
     """Fit y on [exog, endog] using [exog, instruments], in input column order."""
-    beta, _, _, _, _ = _fit(y, exog, endog, instruments, moments=False)
-    return IvPointEstimate(beta)
-
-
-def _fit(y, exog, endog, instruments, *, moments, stage_labels=None, wooldridge_regression=False):
     y, *blocks = (np.asarray(block) for block in (y, exog, endog, instruments))
     if any(block.dtype.kind not in "iuf" for block in (y, *blocks)):
         raise ValueError("IV input must use real numeric storage")
@@ -33,6 +29,14 @@ def _fit(y, exog, endog, instruments, *, moments, stage_labels=None, wooldridge_
     z = np.empty((exog.shape[1] + instruments.shape[1], y.size))
     x[:exog.shape[1]], x[exog.shape[1]:] = exog.T, endog.T
     z[:exog.shape[1]], z[exog.shape[1]:] = exog.T, instruments.T
+    beta, _, _, _, _ = _fit(y, x, z, exog.shape[1], moments=False)
+    return IvPointEstimate(beta)
+
+
+def _fit(y, x, z, included, *, moments, stage_labels=None, wooldridge_regression=False):
+    if not y.size:
+        raise ValueError("IV inputs must share a nonempty sample")
+    equations = len(x) - included
     beta = np.empty(x.shape[0], dtype=np.float64)
     pointer = ctypes.POINTER(ctypes.c_double)
     args = [y.size, len(x), len(z), *(a.ctypes.data_as(pointer) for a in (y, x, z, beta))]
@@ -47,16 +51,16 @@ def _fit(y, exog, endog, instruments, *, moments, stage_labels=None, wooldridge_
         if stage_labels is None and not need_residuals:
             status = library().arboris_estimation_iv_moments(*args)
             if wooldridge_regression and status == 0:
-                regression = IvExogeneityTest(None, endog.shape[1], None, "rank_deficient_augmented_design")
+                regression = IvExogeneityTest(None, equations, None, "rank_deficient_augmented_design")
         else:
-            output = _FirstStageBuffers(endog.shape[1], z)
+            output = _FirstStageBuffers(equations, z)
             status = library().arboris_estimation_iv_stages(
-                *args[:3], exog.shape[1], *args[3:], *output.pointers())
+                *args[:3], included, *args[3:], *output.pointers())
             if status == 0 and wooldridge_regression:
                 regression = _wooldridge_regression(y, x, output)
             if status == 0 and stage_labels is not None:
                 targets, names = stage_labels
-                first_stages = output.tables(targets, names, instruments.shape[1], z)
+                first_stages = output.tables(targets, names, len(z) - included, z)
     else:
         status = library().arboris_estimation_iv(*args)
     _check_status(status)
@@ -190,31 +194,30 @@ def _iv_sample(data, y, exog, endog, instruments, first_stage):
     from ..engine.iv_spec import validate_iv_spec
 
     validate_iv_spec(y, exog, endog, instruments)
-    roles = [y, *exog, *endog, *instruments]
+    roles = [y, *exog, *instruments, *endog]
     if "Intercept" in [*exog, *endog] or not data.columns.is_unique:
         raise ValueError("IV requires unique coefficient and source column names")
     if first_stage and "Intercept" in instruments:
         raise ValueError("first-stage terms require unique coefficient names")
-    selected = data.loc[:, roles]
+    selected = borrow_design_columns(data, roles)
     if any(not (is_float_dtype(t) or is_integer_dtype(t)) for t in selected.dtypes):
         raise ValueError("IV input must use real numeric storage")
-    values = selected.to_numpy(dtype=np.float64, na_value=np.nan)
-    positions = np.flatnonzero(~np.isnan(values).any(axis=1))
-    if positions.size != len(values):
-        values = values[positions]
-    end_exog = 1 + len(exog)
-    end_endog = end_exog + len(endog)
-    return positions, values, end_exog, end_endog
+    if len(selected.columns) != len(roles):
+        raise ValueError("IV requires unique coefficient and source column names")
+    positions, sample = complete_numeric_design(selected)
+    split = 2 + len(exog) + len(instruments)
+    return positions, sample[0], sample[1:split], sample[split:]
 
 
 def fit_2sls_frame(data, *, y, exog, endog, instruments, first_stage=False, wooldridge_regression=False):
     """Fit unweighted IV. Optional Wooldridge inference tests joint exogeneity under HC0."""
-    positions, values, end_exog, end_endog = _iv_sample(data, y, exog, endog, instruments, first_stage)
-    included = np.column_stack((np.ones(len(values)), values[:, 1:end_exog]))
+    positions, outcome, z, endogenous = _iv_sample(data, y, exog, endog, instruments, first_stage)
+    included = 1 + len(exog)
+    x = np.vstack((z[:included], endogenous))
     stage_labels = (endog, ("Intercept", *exog, *instruments)) if first_stage else None
-    beta, scores, bread, stages, regression = _fit(values[:, 0], included, values[:, end_exog:end_endog],
-                                       values[:, end_endog:], moments=True, stage_labels=stage_labels,
-                                       wooldridge_regression=wooldridge_regression)
+    beta, scores, bread, stages, regression = _fit(outcome, x, z, included, moments=True,
+                                                  stage_labels=stage_labels,
+                                                  wooldridge_regression=wooldridge_regression)
     return IvEstimatingEquations(("Intercept", *exog, *endog), positions, beta, scores, bread, stages, regression)
 
 @dataclass(frozen=True)
@@ -233,17 +236,12 @@ def first_stages_frame(data, *, y, exog, endog, instruments):
     The retained outcome, intercept-inclusive exogenous design, endogenous regressors
     and excluded instruments are observation-major views for design verification.
     """
-    positions, values, end_exog, end_endog = _iv_sample(data, y, exog, endog, instruments, True)
-    outcome = values[:, :1]
+    positions, outcome, z, endogenous = _iv_sample(data, y, exog, endog, instruments, True)
     if not np.isfinite(outcome).all():
         raise ValueError("nonfinite IV outcome")
-    n = len(values)
+    n = len(outcome)
     names = ("Intercept", *exog, *instruments)
-    z = np.empty((len(names), n))
-    z[0] = 1.
-    z[1:end_exog] = values[:, 1:end_exog].T
-    z[end_exog:] = values[:, end_endog:].T
-    endogenous = np.ascontiguousarray(values[:, end_exog:end_endog].T)
+    end_exog = 1 + len(exog)
     output = _FirstStageBuffers(len(endog), z)
     pointer = ctypes.POINTER(ctypes.c_double)
     status = library().arboris_estimation_first_stages(
@@ -251,4 +249,4 @@ def first_stages_frame(data, *, y, exog, endog, instruments):
         *output.pointers())
     _check_status(status)
     stages = output.tables(endog, names, len(instruments), z)
-    return IvFirstStageResult(positions, stages, outcome, z[:end_exog].T, endogenous.T, z[end_exog:].T)
+    return IvFirstStageResult(positions, stages, outcome[:, None], z[:end_exog].T, endogenous.T, z[end_exog:].T)

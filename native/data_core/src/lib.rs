@@ -962,7 +962,51 @@ pub unsafe extern "C" fn arboris_data_complete_rows(
         }
         inputs.push(slice::from_raw_parts(values, rows));
     }
-    let observed = |row: usize| inputs.iter().all(|column| !column[row].is_nan());
+    observation_mask(rows, output, |row| {
+        inputs.iter().all(|column| !column[row].is_nan())
+    })
+}
+
+/// # Safety
+/// Columns and byte strides each address width entries. Every indexed element
+/// must refer to a live aligned f64 in the allocation holding its column.
+/// A non-null output addresses rows writable bytes disjoint from the inputs.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_complete_strided(
+    columns: *const *const f64,
+    strides: *const isize,
+    width: usize,
+    rows: usize,
+    output: *mut u8,
+) -> i64 {
+    if columns.is_null()
+        || !columns.is_aligned()
+        || strides.is_null()
+        || !strides.is_aligned()
+        || width > isize::MAX as usize / std::mem::size_of::<isize>()
+        || rows > isize::MAX as usize / 8
+    {
+        return -1;
+    }
+    let columns = slice::from_raw_parts(columns, width);
+    let strides = slice::from_raw_parts(strides, width);
+    let inputs = columns.iter().zip(strides);
+    if inputs.clone().any(|(&column, &stride)| {
+        column.is_null()
+            || !column.is_aligned()
+            || stride % 8 != 0
+            || stride.unsigned_abs() > isize::MAX as usize / rows.saturating_sub(1).max(1)
+    }) {
+        return -1;
+    }
+    observation_mask(rows, output, |row| {
+        inputs
+            .clone()
+            .all(|(&column, &stride)| !(*column.byte_offset(row as isize * stride)).is_nan())
+    })
+}
+
+unsafe fn observation_mask(rows: usize, output: *mut u8, observed: impl Fn(usize) -> bool) -> i64 {
     if output.is_null() {
         return (0..rows).filter(|&row| observed(row)).count() as i64;
     }
