@@ -59,8 +59,7 @@
     "backend/workbench/agent/context_tools_support/tool_specs.py",
     "backend/workbench/agent/request_projection.py",
     "backend/workbench/data_v2/__init__.py",
-    "tests/test_v192_agent_column_variation.py",
-    "backend/workbench/data_operations/casts.py"
+    "tests/test_v192_agent_column_variation.py"
    ],
    "depends_on": [],
    "done_when": [
@@ -113,12 +112,13 @@
    ]
   },
   "P2": {
-   "status": "done",
+   "status": "blocked",
    "commits": [
     "81100bee",
     "4dbb0728",
     "23c3ccf8"
-   ]
+   ],
+   "blocked_reason": "23c3ccf8 touched casts.py outside the original P2 scope. See verified-replay-inputs Q1 for the independent review. The original handoff failed and remains unaccepted."
   },
   "P3": {
    "status": "done",

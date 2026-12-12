@@ -116,3 +116,23 @@ def test_dataset_listing_reuses_detail_counts_and_stops_after_the_first_omission
     changed = provider.list_project_datasets(ListProjectDatasetsRequest())
     assert changed["datasets"] == [] and changed["unavailable"][0]["reason"] == "dataset_artifact_hash_mismatch"
     assert not inspect(provider, run)["data_schema"]["available"]
+
+
+def test_listing_rejects_source_changed_during_verified_read(tmp_path, monkeypatch):
+    from workbench.data_operations import casts
+
+    root, run, provider = source(tmp_path, pd.DataFrame({"original": [0, 1]}))
+    path = root / "runs" / run / "data.csv"
+    original = casts._read_frame
+
+    def swap(source_path, *, stream):
+        other = path.with_name("new.csv")
+        other.write_text("different\n2\n3\n")
+        other.replace(source_path)
+        assert list(original(source_path, stream=stream)) == ["original"]
+        return pd.DataFrame({"unexpected": [1]})
+
+    monkeypatch.setattr(casts, "_read_frame", swap)
+    result = provider.list_project_datasets(ListProjectDatasetsRequest())
+    assert not result["datasets"]
+    assert result["unavailable"][0]["reason"] == "dataset_artifact_hash_mismatch"
