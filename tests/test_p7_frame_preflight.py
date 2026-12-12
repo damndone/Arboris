@@ -224,3 +224,47 @@ def test_bounded_input_checks_reuse_existing_checks_and_exclude_passthrough():
     assert not deferred.has_input_preflight, "Do not promote parameter-only handlers to source validators."
     with pytest.raises(ValueError, match="No input check is declared"):
         deferred.preflight_inputs(frame, request)
+
+
+@pytest.mark.parametrize("operation_id", [
+    "nonparametric.mann_whitney", "nonparametric.wilcoxon_signed_rank",
+    "nonparametric.spearman", "nonparametric.kendall", "nonparametric.robust_summary",
+])
+def test_nonparametric_samples_share_the_executor_numeric_check(operation_id):
+    frame, _ = _synthetic_control_case()
+    bindings = {"values": "d1"} if operation_id == "nonparametric.robust_summary" else {"x": "d1", "y": "d2"}
+    operation, request = _pack_input(operation_id, bindings, {})
+    operation.preflight_inputs(frame.astype(str), request)
+    for column in bindings.values():
+        invalid = frame.assign(**{column: float("nan")})
+        operation.preflight(invalid, request)
+        for validate in (operation.preflight_inputs, operation.execute):
+            with pytest.raises(ValueError, match=f"non-finite values: {column}"):
+                validate(invalid, request)
+
+
+@pytest.mark.parametrize("operation_id", [
+    "nonparametric.kruskal_wallis", "multiple_comparisons.games_howell", "multiple_comparisons.scheffe",
+])
+def test_group_values_include_missing_keys_and_leave_labels_untouched(operation_id, monkeypatch):
+    import pandas as pd
+
+    frame = pd.DataFrame({
+        "key": pd.Categorical(["A", "A", "B", "B", None, None], categories=["A", "B", "unused"]),
+        "value": ["1", "2", "3", "4", "5", "6"],
+    })
+    operation, request = _pack_input(operation_id, {"group": "key", "value": "value"}, {})
+    with monkeypatch.context() as patch:
+        patch.setattr(pd.DataFrame, "groupby", lambda *args, **kwargs: pytest.fail(
+            "Validate only the value column, without constructing groups in preflight."
+        ))
+        operation.preflight_inputs(frame, request)
+    frame.loc[5, "value"] = "inf"
+    for validate in (operation.preflight_inputs, operation.execute):
+        with pytest.raises(ValueError, match="non-finite values"):
+            validate(frame, request)
+
+
+def test_nonparametric_matrix_stays_deferred_without_a_bounded_input_check():
+    operation = p7_pack_registry.get("nonparametric.friedman")
+    assert not operation.has_input_preflight, "Do not apply scalar checks to matrix inputs in the same family."

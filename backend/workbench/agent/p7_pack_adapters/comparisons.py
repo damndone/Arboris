@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from functools import partial
 from types import MappingProxyType
 
 import numpy as np
 import pandas as pd
 
-from .base import P7PackAdapterError, Request, Result, _binding, _binding_columns, _frame, _option, _request_parts, _require_columns, _validate_declared_bindings, _values
+from .base import (
+    FrameRequestValidator, P7PackAdapterError, Request, Result, _binding, _binding_columns, _finite_series,
+    _frame, _option, _request_parts, _require_columns, _validate_declared_bindings, _values, validate_finite_roles,
+)
+
+
+_GROUP_VALUE_CHECK = partial(validate_finite_roles, roles=("value",))
 
 
 def validate_multiple_comparisons_request(request: Request) -> Request:
@@ -20,9 +27,7 @@ def _groups(source: pd.DataFrame, bindings: Mapping[str, object]) -> dict[str, l
     value_column = _binding(bindings, "value")
     groups: dict[str, list[float]] = {}
     for label, series in source.groupby(group_column, sort=True, dropna=False)[value_column]:
-        values = series.to_numpy(dtype=float)
-        if not np.isfinite(values).all():
-            raise P7PackAdapterError("P7 group values contain non-finite values")
+        values = _finite_series(series, "P7 group values contain non-finite values")
         groups[str(label)] = [float(value) for value in values]
     return groups
 
@@ -155,19 +160,22 @@ def _execute_nonparametric_kendall(
     return _execute_nonparametric_pair(source, bindings, options, run_kendall)
 
 
-_NONPARAMETRIC_EXECUTORS: Mapping[
-    str, Callable[[pd.DataFrame, Mapping[str, object], Mapping[str, object]], Result]
-] = MappingProxyType(
-    {
-        "nonparametric.friedman": _execute_nonparametric_friedman,
-        "nonparametric.kruskal_wallis": _execute_nonparametric_kruskal,
-        "nonparametric.robust_summary": _execute_nonparametric_robust,
-        "nonparametric.mann_whitney": _execute_nonparametric_mann_whitney,
-        "nonparametric.wilcoxon_signed_rank": _execute_nonparametric_wilcoxon,
-        "nonparametric.spearman": _execute_nonparametric_spearman,
-        "nonparametric.kendall": _execute_nonparametric_kendall,
-    }
-)
+_SampleExecutor = Callable[[pd.DataFrame, Mapping[str, object], Mapping[str, object]], Result]
+_NONPARAMETRIC_HANDLERS: Mapping[str, tuple[_SampleExecutor, FrameRequestValidator | None]] = MappingProxyType({
+    "nonparametric.friedman": (_execute_nonparametric_friedman, None),
+    "nonparametric.kruskal_wallis": (_execute_nonparametric_kruskal, _GROUP_VALUE_CHECK),
+    "nonparametric.robust_summary": (_execute_nonparametric_robust, validate_finite_roles),
+    "nonparametric.mann_whitney": (_execute_nonparametric_mann_whitney, validate_finite_roles),
+    "nonparametric.wilcoxon_signed_rank": (_execute_nonparametric_wilcoxon, validate_finite_roles),
+    "nonparametric.spearman": (_execute_nonparametric_spearman, validate_finite_roles),
+    "nonparametric.kendall": (_execute_nonparametric_kendall, validate_finite_roles),
+})
+_NONPARAMETRIC_EXECUTORS = MappingProxyType({
+    name: execute for name, (execute, _) in _NONPARAMETRIC_HANDLERS.items()
+})
+_NONPARAMETRIC_INPUT_CHECKS = MappingProxyType({
+    name: check for name, (_, check) in _NONPARAMETRIC_HANDLERS.items() if check is not None
+})
 
 
 def validate_repeated_measures_request(request: Request) -> Request:
