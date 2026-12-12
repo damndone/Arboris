@@ -181,6 +181,7 @@ def _public_operation_artifact_result(
                 ["raw_artifact_payloads", "raw_rows", "test_effect_details"])
     budget, max_depth = None, 4
     if artifact_type == "workflow_capability_result":
+        budget = _PublicResultBudget()
         # Test effect summaries can contain distinct estimands with their own
         # intervals. Keep the bounded fields paired with their method labels.
         max_depth = 5
@@ -212,6 +213,14 @@ def _public_operation_artifact_result(
             result = {**result, "groups": [_lift_group_variables(group) for group in groups]}
         budget, max_depth = _PublicResultBudget(remaining_items=320), 5
     public = _bounded_public_result_value(result, budget=budget, max_depth=max_depth)
+    if (artifact_type == "workflow_capability_result" and not budget.remaining_items and budget.omitted_items
+            and isinstance(columns := public.get("source_columns"), list) and 4 < len(columns) <= 16
+            and columns == result.get("source_columns") and all(isinstance(name, str) for name in columns)
+            and len(set(columns)) == len(columns)):
+        compact = _PublicResultBudget(compact_order=frozenset(columns))
+        candidate = _bounded_public_result_value(result, budget=compact, max_depth=max_depth)
+        if compact.omitted_items < budget.omitted_items:
+            public = candidate
     if artifact_type == "p7_analysis":
         from ...contracts.treatment_effects import TREATMENT_EFFECTS_CONTRACT, inference_label
 

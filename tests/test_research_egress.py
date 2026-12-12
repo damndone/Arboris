@@ -56,6 +56,28 @@ def test_project_bound_sources_and_group_sizes_before_optional_details():
     assert truncated["group_sizes_incomplete"] is True, "Never treat a truncated group list as a safe minimum"
 
 
+def test_repeated_column_orders_do_not_displace_diagnostics():
+    from workbench.agent.context_tools_support.summaries_public import _public_operation_artifact_result
+
+    names = [f"factor_{i}" for i in range(14)]
+    orders = {"ranking": names[::-1], "context": names[1:], "adjustments": names[2:]}
+    diagnostics = {f"factor_{i}": i / 17 for i in range(14)}
+    effect = {**orders, "scores": diagnostics, "method": "Rank by the declared weights. " * 4,
+              "weights": diagnostics}
+    row = {"effect": effect, "variables": names[:2], "statistic": 3.2}
+    payload = {"result": {"operation_id": "test.t_tests", "source_columns": names,
+                          "result": {"results": [row]}}}
+    shown, _ = _public_operation_artifact_result("workflow_capability_result", payload)
+    assert shown["source_columns"] == names
+    displayed = shown["results"][0]
+    assert displayed["variables"] == row["variables"]
+    view = displayed["effect"]
+    assert view["method"] == effect["method"] and view["scores"] == view["weights"] == diagnostics, (
+        "Retain method labels and numerical diagnostics when the same source names recur in several orders")
+    for key, values in orders.items():
+        assert (json.loads(view[key]) if isinstance(view[key], str) else view[key]) == values
+
+
 def _guard(tmp_path, receipt, policy, form):
     save_policy(tmp_path, policy)
     facts = {"status": "completed", "operation_id": "operation.multi_step", "results": [{"research": receipt}]}

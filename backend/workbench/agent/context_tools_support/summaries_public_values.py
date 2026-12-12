@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from collections.abc import Mapping
 from typing import Any
@@ -58,6 +59,7 @@ class _PublicResultBudget:
     remaining_string_characters: int = 2048
     remaining_key_characters: int = 1600
     omitted_items: int = 0
+    compact_order: frozenset[str] = frozenset()
 
 
 def _bounded_public_result_value(
@@ -67,7 +69,7 @@ def _bounded_public_result_value(
     budget: _PublicResultBudget | None = None,
     max_depth: int = 4,
 ) -> Any:
-    """Keep a numerical result compact and reject row-shaped/raw payload fields."""
+    """Keep typed bindings and rows. A repeated order in nested details can use lossless JSON text."""
 
     budget = budget or _PublicResultBudget()
     if budget.remaining_items <= 0:
@@ -91,6 +93,12 @@ def _bounded_public_result_value(
         budget.omitted_items += 1
         return "[omitted: nesting limit]"
     if isinstance(value, list):
+        if (budget.compact_order and depth >= 4 and len(value) == len(budget.compact_order)
+                and all(isinstance(label, str) for label in value) and set(value) == budget.compact_order):
+            ordered = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+            if len(ordered) <= min(300, budget.remaining_string_characters):
+                budget.remaining_string_characters -= len(ordered)
+                return ordered
         bounded_list: list[Any] = []
         for item in value:
             if len(bounded_list) >= 16 or budget.remaining_items <= 0:
