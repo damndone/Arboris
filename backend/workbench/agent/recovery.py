@@ -43,7 +43,7 @@ def prepare_completion_recovery(core, payload, entry):
     result = payload.get('completion_check') or {}
     if (payload.get('stop_reason') != 'stop' or payload.get('tool_calls')
             or result.get('status') != 'partial' or result.get('recovery_action') != 'inspect_and_repair'
-            or not core._has_step_left()):
+            or getattr(core, '_proposals_closed', False) or not core._has_step_left()):
         return False
     source = result.get('recovery_question_sha256')
     if not same_analysis_request(getattr(core, '_user_text', None), (source,) if source else ()):

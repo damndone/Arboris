@@ -108,6 +108,57 @@ def test_the_idle_limit_closes_tools_and_asks_for_the_verified_part(tmp_path):
     asyncio.run(scenario())
 
 
+def test_closed_reads_do_not_trigger_impossible_completion_repairs(tmp_path):
+    from tests.agent_reply_view import unverified
+    from tests.test_agent_completion_recovery import partial
+
+    async def scenario():
+        project = CountingProject(tmp_path)
+        adapter = RefusingAdapter(list("abcdefgh"))
+        project.agent.adapter = adapter
+        project.agent.completion_check = partial
+        await project.agent.prompt("Finish the analysis", budget={"max_steps": 12, "max_idle_steps": 8})
+        assert len(adapter.requests) == 9, "Stop requesting evidence once tools have closed"
+        assert not adapter.requests[-1].tools and unverified(project.repository, "session-a")
+        assert not any(e.payload.get("message_type") == "completion_recovery"
+                       for e in project.repository.get_branch("session-a"))
+        await project.agent.prompt("New question", budget={"max_steps": 1})
+        assert adapter.requests[9].tools, "Reopen tools for a new command"
+
+    asyncio.run(scenario())
+
+
+def test_restart_between_idle_closure_and_answer_cannot_reopen_tools(tmp_path):
+    import pytest
+    from tests.test_agent_core_restart import ProcessLost, setup
+    from tests.test_agent_completion_recovery import partial
+
+    class Interrupted(RefusingAdapter):
+        async def stream(self, request):
+            if not request.tools:
+                raise ProcessLost()
+            async for event in super().stream(request):
+                yield event
+
+    async def scenario():
+        tools = CountingProject(tmp_path).tools
+        core, store, _ = setup(tmp_path, Interrupted(list("abcdefgh")), runtime=tools, create=False)
+        core.attach_tools(tools.descriptors(), tools)
+        core.completion_check = partial
+        with pytest.raises(ProcessLost):
+            await core.prompt("Finish the analysis", budget={"max_steps": 12, "max_idle_steps": 8, "timeout_s": 30})
+        turn, = store.list_active()
+        adapter = RefusingAdapter([])
+        resumed, _, _ = setup(tmp_path, adapter, runtime=tools, create=False)
+        resumed.attach_tools(tools.descriptors(), tools)
+        resumed.completion_check = partial
+        await resumed.resume(turn.turn_id)
+        assert not adapter.requests[0].tools, "Resume the same command with its recorded tool closure"
+        assert len(adapter.requests) == 1
+
+    asyncio.run(scenario())
+
+
 class ReadAdapter:
     """One read per request whose arguments differ while the evidence it names does not."""
 

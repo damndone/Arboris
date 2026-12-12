@@ -239,8 +239,12 @@ class TurnJournal:
             self.record = self.store.interrupt_orphaned(turn_id, expected_version=self.record.version, guard=guard)
         elif self.record.lease_owner is not None:
             self.record = self.store.release_orphaned_claim(turn_id, expected_version=self.record.version, guard=guard)
-        states = [e for e in self.repository.get_branch(self.session_id, payload_entry_types=frozenset({"turn_state"}))
-                  if e.entry_type == "turn_state" and e.payload.get("command_id") == self.record.command_id]
+        branch = self.repository.get_branch(self.session_id, payload_entry_types=frozenset({"turn_state"}))
+        states = [e for e in branch if e.entry_type == "turn_state" and e.payload.get("command_id") == self.record.command_id]
+        closed = any(e.session_id == self.session_id and e.entry_type == "custom_message"
+                     and (e.idempotency or {}).get("key") == self.record.command_id
+                     and e.idempotency.get("stage") == "idle_wrap_up" for e in branch)
+        del branch
         if not states:
             entry = self.repository.get_entry(EntryRef(self.session_id, self.record.input_entry_id))
             if (entry.entry_type != "turn_input"
@@ -314,6 +318,7 @@ class TurnJournal:
         core._active_command_id = self.record.command_id
         for name in _STATE_FIELDS:
             setattr(core, name, state["state"][name])
+        core._proposals_closed = closed
         core._user_text = state["user_text"]
         core._budget = type(core._budget).from_value(state["budget"])
         elapsed = max(self.record.wall_s_used, time.time() - self.started_at)
