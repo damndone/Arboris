@@ -20,7 +20,7 @@ def inspection_actions(tool, view, metadata):
     """Offer only current reads and designs whose mandatory steps are in scope."""
     from .agent.permission_config import permitted_reads
     from .agent.permissions import Mode, Outcome, decide, request_for_operation
-    from .research_intents import _DESIGNS
+    from .research_intents import DESIGNS
 
     offered = metadata["request_tool_names"]
     policies = metadata.get("read_policies", ())
@@ -41,7 +41,7 @@ def inspection_actions(tool, view, metadata):
         if ("run_operation" in offered and ("allowed_operations" not in metadata
                 or "operation.multi_step" in (metadata["allowed_operations"] or ()))):
             checks = {}
-            for name, design in _DESIGNS.items():
+            for name, design in DESIGNS.items():
                 if any(policy.deny for policy in policies):
                     steps = [{"operation_id": op} for op in design.required_operations]
                     request = request_for_operation("operation.multi_step", {"steps": steps})
@@ -65,7 +65,7 @@ def project_binding_facts(content, payload):
     view = payload.get("output")
     if not isinstance(view, dict) or not isinstance(view.get("design_checks"), dict) or view.get("truncated_sections"):
         return content
-    from .research_intents import _DESIGNS
+    from .research_intents import DESIGNS
 
     schema = view.get("data_schema")
     if not isinstance(schema, dict) or schema.get("available") is not True or schema.get("columns_omitted"):
@@ -76,7 +76,7 @@ def project_binding_facts(content, payload):
         return content
     facts = {}
     for name in view["design_checks"]:
-        design = _DESIGNS.get(name)
+        design = DESIGNS.get(name)
         if design is None:
             continue
         required = sum(f.get("minItems", 1) for key, f in design.fields.items()

@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 from copy import deepcopy
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Callable
 
 from jsonschema import Draft202012Validator
@@ -198,7 +199,7 @@ def _treatment_results(root, record, intent):
     return [{"label": k, "value": v, "refs": [ref]} for k, v in values], min(counts), True
 
 
-_DESIGNS = {
+DESIGNS = MappingProxyType({
     "difference_in_differences": Design("Difference in differences", {
         "outcome": _column("Outcome"), "group": _column("Group"), "time": _column("Time"),
         "treated_group": _level("Treated group"), "post_period": _level("Post period"),
@@ -221,12 +222,12 @@ _DESIGNS = {
     "treatment_effect": Design("Estimate a treatment effect", _treatment_fields(), _treatment,
         "Numeric roles and both 0/1 treatment values on complete rows. Justify overlap and no unmeasured confounding.",
         ("treatment_effects.estimate",), results=_treatment_results),
-}
+})
 
 
 def catalog():
     return [{"id": name, "title": spec.title, "schema": dict(deepcopy(spec.schema(name)), description=spec.checks)}
-            for name, spec in _DESIGNS.items()]
+            for name, spec in DESIGNS.items()]
 
 
 def agent_intent_schema():
@@ -246,9 +247,9 @@ def agent_intent_schema():
 
 def compile_intent(intent, target, frame):
     name = intent.get("design") if isinstance(intent, dict) else None
-    if not isinstance(name, str) or name not in _DESIGNS:
+    if not isinstance(name, str) or name not in DESIGNS:
         raise OperationValidationError("Choose a declared research design.")
-    spec = _DESIGNS[name]
+    spec = DESIGNS[name]
     error = next(Draft202012Validator(spec.schema(name)).iter_errors(intent), None)
     if error:
         raise OperationValidationError(f"{error.json_path}: {error.message}")
@@ -268,7 +269,7 @@ def compile_intent(intent, target, frame):
 
 def summary(root, research, record, *, for_agent=False):
     result = deepcopy(research)
-    project = _DESIGNS[result["intent"]["design"]].results
+    project = DESIGNS[result["intent"]["design"]].results
     if project and record and record.status == "completed":
         try:
             rows, minimum, fitted = project(root, record, result["intent"])
