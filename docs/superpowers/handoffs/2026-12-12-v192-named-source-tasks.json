@@ -86,16 +86,34 @@
  ],
  "progress": {
   "G1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "447a6446"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_v192_agent_prefetch.py",
+     "reason": "Add named selection, denial, ambiguous sources and no row access cases on the real outbound message builder."
+    }
+   ]
   },
   "G2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "0a3e0047"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_v192_data_native_sample_selection.py",
+     "reason": "Preserve input-order row membership and dtype across sorted, missing and duplicate-index time series."
+    }
+   ]
   },
   "G3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "896ba547"
+   ]
   }
  },
  "baseline": "9461affababb5f730f4f8d65e8a94141372f7728"
