@@ -106,20 +106,46 @@
  ],
  "progress": {
   "Z1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "f1ec4893"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_reporting_exports.py",
+     "reason": "Retire the test-only converter. Read the confidence interval back from the actual workbook, keeping every field assertion and checking that source values are intact."
+    }
+   ]
   },
   "Z2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "952bb159"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_v192_data_native_column_gather.py",
+     "reason": "Adapt the ordered-sample contract to separate features and targets. Compare the recombined sample bytes with the original reference and check buffer contiguity, isolation and refits."
+    }
+   ]
   },
   "Z3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "6439f706"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_agent_protocol_inline_signatures.py",
+     "reason": "Pass the requested detail scope into the changing registry fixture and verify it. All published policy hashes, limits and required-field checks remain unchanged."
+    }
+   ]
   },
   "Z4": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "cac3316c"
+   ]
   }
  },
  "baseline": "a36af4befce641e05992aa62771635a1cf66baea"
