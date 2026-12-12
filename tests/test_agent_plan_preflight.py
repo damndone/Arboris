@@ -731,11 +731,30 @@ def test_ordinary_review_checks_one_verified_frame_for_columns_method_and_exclus
     assert fixture.orchestrator.operation_store.list_records() == []
 
 
+def test_blocked_bound_preparation_never_instructs_the_agent_to_run_it(fixture):
+    assert _plan(fixture).output["saved"]
+    prepared = _prepare(fixture, _test_step(["a", "unobserved"]))
+    assert prepared.ok and prepared.output["prepared"] and prepared.output["plan_step_id"] == "compare"
+    assert prepared.output["preflight"]["status"] == "blocked"
+    assert "group_order" in prepared.output["guidance"] and "revise" in prepared.output["guidance"].lower()
+    assert "Run the prepared step" not in prepared.output["guidance"]
+    attempt = _execute_tool(fixture, "run_operation", {"plan_step_id": "compare"})
+    assert not attempt.ok and "PLAN_PREFLIGHT_BLOCKED" in str(attempt.error_details)
+    assert fixture.orchestrator.operation_store.list_records() == []
+    corrected = _prepare(fixture, _test_step(["a", "b"]))
+    assert corrected.ok and corrected.output["proposal_ref"] != prepared.output["proposal_ref"]
+    assert "revise" in corrected.output["guidance"] and "proposal_ref" in corrected.output["guidance"]
+    revised = _plan(fixture, corrected.output["proposal_ref"])
+    assert revised.output["preflight"]["status"] == "ready"
+    assert fixture.orchestrator.operation_store.list_records() == []
+
+
 def test_unbound_preparation_reports_blockers_before_resubmission_and_never_executes(fixture):
     prepared = _prepare(fixture, _test_step(["a", "unobserved"]))
     assert prepared.ok and prepared.output["prepared"], prepared
     assert prepared.output["preflight"]["status"] == "blocked"
     assert "group_order" in prepared.output["guidance"]
+    assert "revise" in prepared.output["guidance"].lower()
     assert "same arguments" not in prepared.output["guidance"]
     assert not prepared.output.get("requires_confirmation")
     assert fixture.orchestrator.operation_store.list_records() == []

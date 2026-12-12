@@ -146,18 +146,33 @@ def observe(record):
         if name != "run_operation":
             continue
         args = call.get("arguments")
+        prepare = args.get("prepare_only") if isinstance(args, dict) else None
+        preflight = output.get("preflight")
+        status = preflight.get("status") if isinstance(preflight, dict) else None
+        if output.get("prepared") is True or prepare is True or prepare in ("True", "true"):
+            counts["preparations"] += 1
+            verdict = ("refused" if not accepted else status if status in ("ready", "blocked", "deferred")
+                       else "unreported")
+            counts["preparations_" + verdict] += 1
+            continue
+        submitted = accepted and status != "blocked" and (
+            output.get("requires_confirmation") is True or output.get("executed") is True)
+        if not counts["submissions"]:
+            counts["first_submission"] += 1
+            counts["first_submission_accepted"] += int(submitted)
+        counts["submissions"] += 1
+        counts["submissions_accepted"] += int(submitted)
         intent = _intent_scope(args)
         kind = "intent" if intent else "proposal"
         key = intent or _proposal_scope(args)
         if intent:
             counts["intent_submissions"] += 1
-            counts["intent_accepted"] += int(accepted)
+            counts["intent_accepted"] += int(submitted)
         if key and not denied and not permission_required:
             if not result["ok"] and key not in pending:
                 counts[kind + "_incidents"] += 1
                 pending.add(key)
-            elif accepted and key in pending and (
-                    output.get("requires_confirmation") is True or output.get("executed") is True):
+            elif submitted and key in pending:
                 pending.remove(key)
                 counts[kind + "_repairs"] += 1
                 if output.get("executed") is True and operation.get("record_id"):

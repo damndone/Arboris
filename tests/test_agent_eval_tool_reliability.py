@@ -63,6 +63,27 @@ def _result(status):
         "operation_record_id": "run", "operation_id": "workflow", "proposal_id": "idea", "status": status}}}
 
 
+def test_count_the_first_real_submission_separately_from_all_preparations():
+    entries = []
+    record = {"status": "ran", "conversation": {"entries": entries}}
+    for status in ("blocked", "ready", "deferred"):
+        _call(entries, {"prepare_only": True},
+              {"ok": True, "output": {"prepared": True, "preflight": {"status": status}}})
+    _call(entries, {"prepare_only": "true"}, {"ok": False, "error": "invalid_tool_arguments"})
+    counts = observe(record)
+    assert counts["preparations"] == 4 and counts["preparations_blocked"] == counts["preparations_refused"] == 1
+    assert counts["first_submission"] == 0, "Only count attempts to submit for review or execution"
+    _call(entries, {}, {"ok": False})
+    _call(entries, {}, {"ok": True, "output": {"requires_confirmation": True}})
+    counts = observe(record)
+    assert counts["first_submission"] == 1 and not counts["first_submission_accepted"]
+    assert counts["submissions"] == 2 and counts["submissions_accepted"] == 1
+    assert counts["refused"] == 2 and not counts["execution_completed"]
+    entries.clear()
+    _call(entries, {}, {"ok": True, "output": {"executed": False, "needs_plan_step": True}})
+    assert observe(record)["first_submission_accepted"] == 0
+
+
 def test_recovery_requires_matching_review_and_one_terminal_result():
     entries = []
     proposal = dict(proposal_id="idea", operation_id="workflow", revision=1, fingerprint="abc", session_id="s")

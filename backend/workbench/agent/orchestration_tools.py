@@ -616,15 +616,13 @@ class OrchestrationTools:
                 ref = PlanProposalRef.of(proposal)
                 step = next((s for s in plan.steps if s.proposal_ref == ref), None) if plan else None
                 receipt = {"prepared": True, "proposal_ref": ref.to_dict(), "operation_ids": operation_ids(proposal)}
-                if step:
-                    receipt.update(plan_step_id=step.step_id, guidance=(
-                        f"Run the prepared step with run_operation arguments {json.dumps({'plan_step_id': step.step_id})} "
-                        "and no other field, under normal permissions."))
-                elif plan is None and self.execution_mode != "auto":
-                    receipt.update(self._standalone_preflight(session_id, proposal))
+                if step or (plan is None and self.execution_mode != "auto"):
+                    receipt.update(self._preparation_review(session_id, proposal, step=step,
+                                                            completion=plan.completion if plan else None))
                 else:
-                    receipt["guidance"] = ("No matching plan step. A proposal_id is not a plan_step_id. "
-                                           "Use update_plan to add a matching step before requesting execution.")
+                    receipt["guidance"] = ("No step bound to this revision. A proposal_id is not a plan_step_id. "
+                                           "Use update_plan to revise or add a matching step with this proposal_ref "
+                                           "before requesting execution.")
                 return receipt
             cluster_variable = self._clustered_analysis_loop_intent(arguments)
             if operation_id == "model.rerun" and cluster_variable is not None:
@@ -1115,22 +1113,28 @@ class OrchestrationTools:
                 self._preflight_claimed_exclusions(proposal.to_dict(), self._latest_user_text(session_id), frame=frame)
         return check
 
-    def _standalone_preflight(self, session_id, proposal):
+    def _preparation_review(self, session_id, proposal, *, step, completion):
         """Show bounded validation results without activating the prepared revision."""
         from ..contracts.common.errors import OperationValidationError
 
         try:
-            check = self._check_prepared_request(session_id, proposal, bounded=True)
+            check = self._check_prepared_request(session_id, proposal, step=step, completion=completion, bounded=True)
         except OperationValidationError as exc:
-            return {"preflight": {"status": "blocked"}, "guidance": str(exc)}
+            check = {"status": "blocked", "checks": [{"status": "blocked", "message": str(exc)}]}
         status = check["status"]
+        binding = {"plan_step_id": step.step_id} if step else {}
         if status == "blocked":
             reason = next(item["message"] for item in check["checks"] if item["status"] == "blocked")
-            return {"preflight": {"status": status}, "guidance": reason}
+            repair = ("Prepare a corrected request and revise this plan step with the new proposal_ref."
+                      if step else "Revise the typed request before submitting it for review.")
+            return {**binding, "preflight": {"status": status},
+                    "guidance": f"Blocked. Do not run this revision. {repair} {reason}"}
         pending = sorted({item["code"] for item in check["checks"] if item["status"] == "deferred"})
-        return {"preflight": {"status": status, "deferred": pending},
-                "guidance": "Prepared only. A proposal_id is not a plan_step_id. For review send the typed request "
-                            "without prepare_only. Deferred checks still apply."}
+        guidance = (f"Run the prepared step with run_operation arguments {json.dumps(binding)} "
+                    "and no other field, under normal permissions." if step else
+                    "Prepared only. A proposal_id is not a plan_step_id. For review send the typed request "
+                    "without prepare_only. Deferred checks still apply.")
+        return {**binding, "preflight": {"status": status, "deferred": pending}, "guidance": guidance}
 
     async def _run_bound_plan_proposal(self, proposal, session_id, *, named_step=None, server_report=False):
         from .operation_requests import publish
