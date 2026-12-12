@@ -52,6 +52,7 @@ class _InspectedProposal(NamedTuple):
     requested_2sls: bool
     steps_sha256: str | None
     requested_step: str | None
+    catalog_only: bool
 
 
 def continues_two_period_fit(messages, tools, source):
@@ -208,10 +209,12 @@ def inspected_proposal_fields(messages, tools, *, question=None):
         if not pending:
             return messages
         inspected = [len(messages) - 3]
-    schemas = [tool["input_schema"] for tool in tools if tool.get("tool_id") == "run_operation"]
-    if len(schemas) != 1:
+    proposals = [tool for tool in tools if tool.get("tool_id") == "run_operation"]
+    if len(proposals) != 1:
         return messages
-    run_schema = schemas[0]
+    proposal, = proposals
+    catalog_only = "publication_schema" in proposal and not proposal.get("workflow_context")
+    run_schema = proposal["publication_schema"] if catalog_only else proposal["input_schema"]
     branches = {}
     for branch in run_schema.get("oneOf", ()):
         fields = branch.get("properties", {})
@@ -231,6 +234,12 @@ def inspected_proposal_fields(messages, tools, *, question=None):
             continue
         if pending is not None and operation["operation_id"] not in pending:
             continue
+        lookup = requested.get(message.get("tool_call_id"), {})
+        if catalog_only:
+            from .progressive import bound_catalog
+
+            if message.get(REQUEST_RESULT_REF) or not bound_catalog(lookup, output):
+                continue
         branch = branches.get(operation["operation_id"])
         if not branch:
             continue
@@ -248,7 +257,6 @@ def inspected_proposal_fields(messages, tools, *, question=None):
         if "target" in address and "preconditions" in address:
             if "plan_step_id" in run_schema.get("properties", {}) and "plan_step_id" not in fields:
                 address["omit_from_full_proposal"] = ["plan_step_id"]
-            lookup = requested.get(message.get("tool_call_id"), {})
             name = lookup.get("operation_id")
             child = (name if isinstance(name, str) and name not in branches
                      and operation["operation_id"] == "operation.multi_step" else None)
@@ -259,7 +267,7 @@ def inspected_proposal_fields(messages, tools, *, question=None):
                     and fields.get("operation_version", {}).get("const") == lookup.get("operation_version", version) == version):
                 steps_sha256 = _steps_digest(fields.get("changes"))
             result[index] = {**message, REQUEST_RESULT_REF: _InspectedProposal(
-                message.get(REQUEST_RESULT_REF), address, names_2sls(question), steps_sha256, child)}
+                message.get(REQUEST_RESULT_REF), address, names_2sls(question), steps_sha256, child, catalog_only)}
     return result
 
 
@@ -699,10 +707,14 @@ def summarize_guarded(message, reference, *, tool_id=None, workflow_steps=None):
                     "failed", "partial", "refused", "denied", "needs_target_decision"}):
             return message
         if proposal is not None:
+            if proposal.reference is None and tool_id == "inspect_operation_contract":
+                output = _reuse_inspected_steps(output, proposal)
+            if proposal.catalog_only:
+                if output is payload["output"]:
+                    return message
+                return {**message, "content": _json({**payload, "output": output})}
             fields = _inspected_proposal_address(proposal.fields, output, requested_2sls=proposal.requested_2sls)
             if proposal.reference is None:
-                if tool_id == "inspect_operation_contract":
-                    output = _reuse_inspected_steps(output, proposal)
                 return {**message, "content": _json({**payload, "output": {**output, "proposal_fields": fields}})}
         preview = _inspection_preview(output)
         if tool_id == "run_operation" and output.get("executed") is True:

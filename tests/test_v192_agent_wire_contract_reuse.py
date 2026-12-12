@@ -45,9 +45,13 @@ def test_same_request_reconstructs_the_original_contract_including_all_source_ex
     assert "result_ref" not in receipt
     actual = receipt["output"]
     assert actual["proposal_fields"]["operation_id"] == original["operation"]["operation_id"]
-    restored = deepcopy(actual)
-    del restored["proposal_fields"]
-    contract = restored["contract"]
+    assert {**original, "contract": actual["contract"], "proposal_fields": actual["proposal_fields"]} == actual
+    assert json.loads(entry.payload["content"])["output"] == original
+    _check_contract(body, actual["contract"], original["contract"])
+
+
+def _check_contract(body, published, original):
+    contract = deepcopy(published)
     branches = offered(body)["run_operation"]["parameters"]["oneOf"]
     fields, = [b["properties"] for b in branches
                if b["properties"].get("operation_id", {}).get("const") == contract["op_type"]]
@@ -60,10 +64,23 @@ def test_same_request_reconstructs_the_original_contract_including_all_source_ex
     allowed = steps["items"]["properties"]["operation_id"]["enum"]
     excluded = source["declarable_by"]["all_step_operation_ids_except"]
     source["declarable_by"] = [op for op in allowed if op not in excluded]
-    assert _canonical(restored) == _canonical(original)
-    assert json.loads(entry.payload["content"])["output"] == original
-    before = {**actual, "contract": original["contract"]}
-    assert len(_canonical(actual)) < len(_canonical(before)), "Reuse exact declarations already in this HTTP request."
+    assert _canonical(contract) == _canonical(original)
+    assert len(_canonical(published)) < len(_canonical(original)), "Reuse exact declarations already in this HTTP request."
+
+
+def test_scoped_catalog_reuses_steps_without_adding_full_proposal_fields(tmp_path, monkeypatch):
+    from tests.test_progressive_disclosure import exchange, replies
+    from tests.test_research_preparation import CONTRACT, selected
+
+    root, args, _ = selected(tmp_path)
+    read = dict(args, operation_id="operation.multi_step", include_data_schema=True)
+    (_, body), _, _, repo = exchange(root, monkeypatch, [(CONTRACT, read)])
+    local, = [json.loads(e.payload["content"])["output"] for e in repo.get_branch("chain")
+              if e.entry_type == "message" and e.payload.get("role") == "tool"]
+    output = replies(body)[0]["output"]
+    assert "proposal_fields" not in output, "Keep intent-only reads separate from full submission"
+    assert CONTRACT in output["next_actions"] and output["binding_facts"]["two_observed_levels"] == ["arm"]
+    _check_contract(body, output["contract"], local["contract"])
 
 
 @pytest.mark.parametrize("change", ["version", "owner", "changed_steps", "typed_value", "partial", "unknown_step"])

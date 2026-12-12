@@ -107,6 +107,18 @@ def test_discovery_intersects_current_reads_and_required_steps_without_granting_
     assert "run_operation" not in limited.get("next_actions", []) and "design_checks" not in limited
 
 
+def test_catalog_lists_the_followup_read_only_when_available_and_permitted():
+    from workbench.agent.permissions import PermissionClass, Rule, Rules
+    from workbench.research_actions import inspection_actions
+
+    tool = "inspect_operation_contract"
+    view = {"contract": {"step_vocabulary": {"step_index": ["a"], "how_to_get_specs": "Read fields"}}}
+    denied = Rules(deny=(Rule(PermissionClass.READ, tool),))
+    for offered, policies, expect in [([tool], (), True), ([], (), False), ([tool], (denied,), False)]:
+        actions = inspection_actions(tool, view, {"request_tool_names": offered, "read_policies": policies})
+        assert (tool in actions.get("next_actions", [])) == expect, "Keep the permitted path from index to fields"
+
+
 def test_family_lookups_keep_the_capability_and_direct_step_distinct(tmp_path, monkeypatch):
     from jsonschema import Draft202012Validator
     from tests.test_progressive_disclosure import exchange, replies

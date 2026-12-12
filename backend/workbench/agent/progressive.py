@@ -38,6 +38,24 @@ _EXPLANATION = (
 )
 
 
+def bound_catalog(args, output):
+    """Match the current registry index to a joint read on the requested source."""
+    if (args.get("operation_id") != _WORKFLOW or args.get("include_data_schema") is not True
+            or args.get("step_operation_ids") or "research_capability" in args):
+        return False
+    try:
+        target = output["inspected_address"]["target"]
+        vocabulary = output["contract"]["step_vocabulary"]
+        index = vocabulary["step_index"]
+        names = step_publication().names
+        return (output["data_schema"]["available"] is True and target["run_id"] == args["run_id"]
+                and target["node_ref"] == args["node_id"] and bool(vocabulary.get("how_to_get_specs"))
+                and isinstance(index, list) and len(index) == len(names) > 0
+                and {row.partition(": ")[0] for row in index if ": " in row} == names)
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
 def _inspected_form(call, reply):
     """Only project a shorter form beside the complete reply to this exact inspection."""
     if reply.get(REQUEST_TOOL_OUT_OF_SCOPE) or reply.get(REQUEST_RESULT_REF):
@@ -68,16 +86,8 @@ def _inspected_form(call, reply):
         if args["operation_id"] != _WORKFLOW:
             requested = [args["operation_id"], *requested]
         vocabulary = contract["step_vocabulary"]
-        if not requested and args.get("include_data_schema") is True:
-            target = output["inspected_address"]["target"]
-            index = vocabulary["step_index"]
-            names = step_publication().names
-            if (target["run_id"] == args["run_id"] and target["node_ref"] == args["node_id"]
-                    and vocabulary.get("how_to_get_specs") and isinstance(index, list)
-                    and len(index) == len(names) and names
-                    and {row.partition(": ")[0] for row in index if ": " in row} == names):
-                return "catalog"
-            return False
+        if not requested:
+            return "catalog" if bound_catalog(args, output) else False
         specs = vocabulary["step_operations"]
         if unknown := vocabulary.get("unknown_step_operation_ids"):
             hint = output.get("compose", {})
