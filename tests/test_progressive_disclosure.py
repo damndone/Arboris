@@ -338,6 +338,38 @@ def test_explicit_catalog_request_is_honored_once_then_a_new_contract_can_focus(
     assert set(replies(focused)[-1]["output"]["contract"]["step_vocabulary"]["step_operations"]) == set(STEPS)
 
 
+def test_bound_catalog_stays_small_without_authorizing_an_uninspected_step(tmp_path, monkeypatch):
+    from workbench.agent.progressive import _inspected_form, offered_call
+
+    root, args, _ = selected(tmp_path)
+    catalog = dict(args, operation_id="operation.multi_step", include_data_schema=True)
+    sent, _, _, _ = exchange(root, monkeypatch, [(CONTRACT, catalog)], [(CONTRACT, request(args))],
+                             [(DETAIL, {"protocol": True})])
+    opening, indexed, detailed, expanded = sent
+    assert opening["tools"] == indexed["tools"] == detailed["tools"], "Keep the shared tools on a bound catalog read"
+    assert opening["messages"][0] == indexed["messages"][0] == detailed["messages"][0]
+    assert not any(m.get("name") == "workbench_workflow_forms" for m in indexed["messages"])
+    assert any(m.get("name") == "workbench_workflow_forms" for m in detailed["messages"])
+    assert expanded["messages"][0]["content"] == chain_agent_protocol(OperationRegistry())
+    assert not offered_call({"tool_id": "run_operation", "arguments": {"operation_id": "operation.multi_step"}},
+                            offered(indexed), discovery=True)
+    result = replies(indexed)[0]
+    view = result["output"]
+    assert view["data_schema"]["available"] and view["contract"]["step_vocabulary"]["how_to_get_specs"]
+    call = {"tool_call_id": "catalog", "tool_id": CONTRACT, "arguments": catalog}
+
+    def mode(payload):
+        return _inspected_form(call, {"tool_call_id": "catalog", "name": CONTRACT, "content": json.dumps(payload)})
+
+    assert mode(result) == "catalog"
+    for change in ({"data_schema": {"available": False}}, {"truncated_sections": ["contract"]},
+                   {"inspected_address": {"target": {"run_id": "other", "node_ref": catalog["node_id"]}}}):
+        assert not mode(dict(result, output=dict(view, **change)))
+    index = view["contract"]["step_vocabulary"]["step_index"]
+    index[-1] = index[0]
+    assert not mode(result), "An incomplete or stale catalog must not stand in for a registered step list"
+
+
 @pytest.mark.parametrize("steps", [[], ["unregistered_step"]])
 def test_incomplete_contract_restores_full_publication(tmp_path, monkeypatch, steps):
     root, args, _ = selected(tmp_path)

@@ -68,6 +68,16 @@ def _inspected_form(call, reply):
         if args["operation_id"] != _WORKFLOW:
             requested = [args["operation_id"], *requested]
         vocabulary = contract["step_vocabulary"]
+        if not requested and args.get("include_data_schema") is True:
+            target = output["inspected_address"]["target"]
+            index = vocabulary["step_index"]
+            names = step_publication().names
+            if (target["run_id"] == args["run_id"] and target["node_ref"] == args["node_id"]
+                    and vocabulary.get("how_to_get_specs") and isinstance(index, list)
+                    and len(index) == len(names) and names
+                    and {row.partition(": ")[0] for row in index if ": " in row} == names):
+                return "catalog"
+            return False
         specs = vocabulary["step_operations"]
         if unknown := vocabulary.get("unknown_step_operation_ids"):
             hint = output.get("compose", {})
