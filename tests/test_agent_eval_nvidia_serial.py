@@ -85,6 +85,64 @@ def test_waiter_observes_shared_stop_without_reservation_or_retry(tmp_path):
     assert not json.loads((tmp_path / 'serial.json').read_text())['starts']
 
 
+@pytest.mark.parametrize("cause", ["stop", "unknown"])
+def test_other_lane_stops_even_after_acquiring_a_lease_and_entering_pacing(tmp_path, monkeypatch, cause):
+    from agent_eval import nvidia_serial
+
+    monkeypatch.setenv("WORKBENCH_EVAL_SHARED_PACE", str(tmp_path / "pace"))
+    cls = serial_type()
+    active, queued = cls(tmp_path / "a.json"), cls(tmp_path / "b.json")
+    asyncio.run(active.acquire())
+    asyncio.run(queued.acquire())
+    active.record_start(reservation="first", round_ledger="a", request_sha256="first")
+    nvidia_serial.shared_pace().hold_after_429()
+    clock = [time.time()]
+    monkeypatch.setattr(nvidia_serial.time, "time", lambda: clock[0])
+
+    def during_wait(seconds):
+        if active.held:
+            if cause == "stop":
+                active.stop("Connection failed")
+            active.release(preserve_unknown=cause == "unknown")
+        clock[0] += seconds
+
+    monkeypatch.setattr(nvidia_serial.time, "sleep", during_wait)
+    try:
+        with pytest.raises(budget.BudgetStop, match="shared"):
+            queued.record_start(reservation="second", round_ledger="b", request_sha256="second")
+    finally:
+        queued.release()
+    assert not queued.state["starts"], "A shared halt must prevent registration by an already queued lane"
+    assert len(active.state["starts"]) == 1
+    if cause == "unknown":
+        assert active.state["active"]["outcome"] == "unknown; retained"
+    with pytest.raises(budget.BudgetStop):
+        asyncio.run(cls(tmp_path / "c.json").acquire())
+    monkeypatch.setenv("WORKBENCH_EVAL_SHARED_PACE", str(tmp_path / "independent"))
+    independent = cls(tmp_path / "other.json")
+    asyncio.run(independent.acquire())
+    independent.release()
+
+
+def test_shared_pace_uses_actual_registration_after_a_longer_lane_wait(tmp_path, monkeypatch):
+    from agent_eval import nvidia_serial
+
+    clock = [1000.0]
+    monkeypatch.setattr(nvidia_serial.time, "time", lambda: clock[0])
+    monkeypatch.setattr(nvidia_serial.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    monkeypatch.setenv("WORKBENCH_EVAL_SHARED_PACE", str(tmp_path / "pace"))
+    starts = []
+    for name in ("a", "a", "b"):
+        lane = serial_type()(tmp_path / f"{name}.json")
+        asyncio.run(lane.acquire())
+        try:
+            lane.record_start(reservation=str(len(starts)), round_ledger=name, request_sha256="same")
+            starts.append(lane.state["starts"][-1]["at"])
+        finally:
+            lane.release()
+    assert [round(s - starts[0], 6) for s in starts] == [0, 2, 3.6], "Pace actual starts, not queued reservations"
+
+
 def test_orphaned_serial_owner_cannot_be_claimed_as_success(tmp_path):
     cls = serial_type()
     old = cls(tmp_path / 'serial.json')
