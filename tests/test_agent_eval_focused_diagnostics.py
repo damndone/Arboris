@@ -42,6 +42,19 @@ def test_only_registered_entrypoints_receive_the_limited_selection(tmp_path, mon
         launch(dict(selected, selected=[]), tmp_path, live=True, reason="No dispatch.", estimate_gb=1)
 
 
+def test_probe_can_only_tighten_the_default_dispatch_allowance(tmp_path, monkeypatch):
+    selection = {"selected": list(QR55[:1]), "source": "recorded"}
+    monkeypatch.setenv("WORKBENCH_EVAL_MIN_START_INTERVAL_S", "61")
+    args = dict(live=True, reason="Verify remaining allowance.", estimate_gb=0.2)
+    command, env = launch(selection, tmp_path, request_cap=7, **args)
+    assert command[command.index("--nvidia-free-request-limit") + 1] == "7"
+    assert float(env["WORKBENCH_EVAL_MIN_START_INTERVAL_S"]) >= 61
+    assert env["WORKBENCH_EVAL_ACCEPT_UNKNOWN_USAGE"] == "0"
+    for invalid in (0, -1, 21):
+        with pytest.raises(ValueError, match="request cap"):
+            launch(selection, tmp_path, request_cap=invalid, **args)
+
+
 def test_small_probes_exclude_untouched_tasks_before_ranking():
     selection = {"selected": ["quick", "unseen", "slow"],
                  "timings": {name: {"adjusted_s": time} for name, time in (("unseen", 60), ("slow", 20), ("quick", 5))}}

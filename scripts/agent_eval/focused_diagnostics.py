@@ -78,7 +78,7 @@ def from_panel(panel, slowest=5):
     return {**select_tasks(results, slowest), "source": str(panel), "timings": results}
 
 
-def launch(selection, out, *, live, reason, estimate_gb):
+def launch(selection, out, *, live, reason, estimate_gb, request_cap=None):
     from .budget import NVIDIA_MODEL
     from agent_eval_v192_state import worker_state_dirs
 
@@ -90,6 +90,11 @@ def launch(selection, out, *, live, reason, estimate_gb):
     env = dict(os.environ, WORKBENCH_AGENT_PROGRESSIVE="1", WORKBENCH_AGENT_MODEL=NVIDIA_MODEL,
                WORKBENCH_REASONING_EFFORT="high", PYTHONDONTWRITEBYTECODE="1",
                LC_ALL="en_US.UTF-8", LANG="en_US.UTF-8")
+    limit = min(1200, 20 * len(names))
+    if request_cap is not None:
+        if not live or type(request_cap) is not int or not 1 <= request_cap <= limit:
+            raise ValueError(f"Choose a live request cap between 1 and {limit}.")
+        limit = request_cap
     if not live:
         return [sys.executable, "scripts/agent_eval/replay_round.py", selection["source"], str(out),
                 "--workers", "1", *common], env
@@ -99,7 +104,7 @@ def launch(selection, out, *, live, reason, estimate_gb):
             "--suite", "external", "--mode", "ask", "--transport", "headless", "--repeat", "1",
             "--max-nudges", "8", "--max-wall-s", "1800", "--exploratory-reason", EXPLORATORY,
             "--nvidia-free-ledger", str(out / "guard.json"), "--nvidia-free-round", "qrdata40",
-            "--nvidia-free-request-limit", str(min(1200, 20 * len(names))),
+            "--nvidia-free-request-limit", str(limit),
             "--nvidia-shared-serial-ledger", str(out / "shared-serial.json"), *common], env
 
 
@@ -146,6 +151,7 @@ def main():
     parser.add_argument("--limit", type=int, help="Take the most expensive eligible tasks from --explored-registry")
     parser.add_argument("--only", action="append", help="One already explored eligible task ID. Repeat to select more.")
     parser.add_argument("--run", choices=("replay", "nvidia"))
+    parser.add_argument("--request-cap", type=int, help="Lower the free request ceiling to the remaining allowance.")
     parser.add_argument("--label")
     parser.add_argument("--reason", default="")
     add_round_estimate(parser)
@@ -168,10 +174,11 @@ def main():
         return 0
     out = ROOT / "local" / "agent-eval" / args.label
     live = args.run == "nvidia"
-    command, env = launch(selection, out, live=live, reason=args.reason, estimate_gb=args.estimate_gb)
+    command, env = launch(selection, out, live=live, reason=args.reason, estimate_gb=args.estimate_gb,
+                          request_cap=args.request_cap)
     os.umask(0o077)
     out.mkdir(parents=True, exist_ok=False)
-    manifest = dict(selection, route=args.run, workers=1,
+    manifest = dict(selection, route=args.run, workers=1, request_cap=args.request_cap,
                     minimum_seconds=env.get("WORKBENCH_EVAL_MIN_START_INTERVAL_S") if live else None)
     (out / "selection.json").write_text(json.dumps(manifest, indent=2))
     code = subprocess.run(command, cwd=ROOT, env=env).returncode
