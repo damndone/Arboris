@@ -13,7 +13,7 @@ from .protocol import (
 from .request_details import DETAIL_TOOL, STATE_NAME
 
 
-PROFILE = "research-discovery/v3"
+PROFILE = "research-discovery/v4"
 _REQUIRED = frozenset({DETAIL_TOOL, "inspect_data_schema", "inspect_operation_contract", "run_operation"})
 _FOLLOW_UP = frozenset({"inspect_data_schema", "list_project_datasets", "show_dataset_rows", "calculate"})
 STARTER = _REQUIRED | _FOLLOW_UP | {
@@ -27,16 +27,13 @@ _READERS = frozenset({
     "inspect_artifact_preview", "inspect_notebook_workflow_results", "inspect_statistical_evidence",
 })
 _EXPLANATION = (
-    "Use only supplied tools and forms. Prefer run_operation(source=inspected_address.target,intent=...) "
-    "for an exact match. Bind distinct columns. A step ID is a capability, never a design. "
-    "For one or more goals use intent={design:'compose',goals:[{capability:ID,bindings:{...}}]}. "
-    "Keep transforms and consumers together. Bind a derived table with from:[producer number] (1-based). "
-    "depends_on alone does not select data across requests. Verify unit codes and time windows from the data. "
-    "Inspect operation.multi_step with "
-    "research_capability=ID and include_data_schema=true for missing bindings and source together. "
-    "For direct workflows inspect step_operation_ids together. next_actions grants no approval. "
-    "Request missing tools via inspect_request_details(tools=[...]) or protocol=true for the full catalog. "
-    "Wait for the next request before using deferred forms."
+    "Prefer run_operation(source=inspected_address.target,intent=...) with distinct columns. "
+    "For custom steps use intent={design:'compose',goals:[{capability:ID,bindings:{...}}]}. "
+    "Group a transform and its consumers in ONE plan step and proposal. Bind from:[producer number] "
+    "(1-based) beside bindings. depends_on alone never selects a sample. "
+    "Inspect operation.multi_step with research_capability=ID and include_data_schema=true "
+    "or step_operation_ids together for direct workflows. IDs are in the steps enum. "
+    "Use inspect_request_details(tools=[...]) or protocol=true for more forms. Wait for the next request."
 )
 
 
@@ -87,28 +84,40 @@ def _proposal_tool(tool, mode, constraints):
     branches = [b for b in schema.get("oneOf", ()) if set(b.get("required", ())) == _INTENT_FIELDS]
     if len(branches) != 1 or schema.get("additionalProperties") is not False:
         return None
-    description = ("Use source and intent for declared designs or compose goals with inspected bindings. "
-                   "Use the dataset node for source.node_ref. Normal approval applies.")
-    if mode == "workflow":
-        for branch in schema["oneOf"]:
-            props = branch.get("properties", {})
-            if (props.get("operation_id", {}).get("const") == _WORKFLOW
-                    or branch.get("required") in (["plan_step_id"], ["request_ref"])):
-                fields.update(props)
-                branches.append(branch)
-        if len(branches) != 4:
-            return None
-        description += (" For a direct workflow use inspected_address, explicit dependencies, evidence_refs, "
-                        "expected_effect and risks. Use only verified step specifications.\n" + constraints)
+    intent = {**schema, "oneOf": list(branches),
+              "properties": {k: v for k, v in schema["properties"].items() if k in fields}}
+    for branch in schema["oneOf"]:
+        props = branch.get("properties", {})
+        if (props.get("operation_id", {}).get("const") == _WORKFLOW
+                or branch.get("required") in (["plan_step_id"], ["request_ref"])):
+            fields.update(props)
+            branches.append(branch)
     properties = {k: v for k, v in schema["properties"].items() if k in fields}
-    if mode == "workflow":
-        if _WORKFLOW not in properties.get("operation_id", {}).get("enum", ()):
-            return None
-        properties["operation_id"] = {**properties["operation_id"], "enum": [_WORKFLOW]}
-    if properties.keys() != fields:
+    if (len(branches) != 4 or properties.keys() != fields or intent["properties"].keys() != _INTENT_FIELDS
+            or _WORKFLOW not in properties.get("operation_id", {}).get("enum", ())):
         return None
-    return {**tool, "input_schema": {**schema, "oneOf": branches, "properties": properties},
-            "description": description}
+    properties["operation_id"] = {**properties["operation_id"], "enum": [_WORKFLOW]}
+    workflow = {**schema, "oneOf": branches, "properties": properties}
+    return {**tool, "input_schema": workflow if mode == "workflow" else intent,
+            "publication_schema": workflow,
+            "workflow_context": constraints if mode == "workflow" else "",
+            "description": "Only source + intent until the system enables workflow forms. Normal approval applies."}
+
+
+def publish_workflow_forms(messages, tools):
+    """Publish a constant vocabulary after address projection has used the actual scoped form."""
+    proposal = next((t for t in tools if t.get("tool_id") == "run_operation" and "publication_schema" in t), None)
+    if proposal is None:
+        return messages, tools
+    published = {**proposal, "input_schema": proposal["publication_schema"]}
+    if constraints := proposal["workflow_context"]:
+        note = {"role": "system", "name": "workbench_workflow_forms",
+                "content": "Workflow forms enabled. Use inspected_address and verified specifications. "
+                           "Use plan_step_id or request_ref alone only for prepared work.\n" + constraints}
+        start = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"), 0)
+        index = next((i for i in range(start + 1, len(messages)) if messages[i].get("role") == "assistant"), start)
+        messages = [*messages[:index], note, *messages[index:]]
+    return messages, [published if t is proposal else t for t in tools]
 
 
 def _batch_mode(history):
@@ -216,7 +225,16 @@ def discovery_request(request, step, *, verified_followup=False, completed_resul
     from ..contracts.model.family import MODEL_FAMILY_CONTRACTS
 
     intro = (_EXPLANATION + " model.<family> choices: " + ", ".join(sorted(MODEL_FAMILY_CONTRACTS))
-             + ". Step IDs: " + publication.names + ". Deferred tools: " + ", ".join(sorted(names - STARTER)) + ".")
+             + ". Deferred tools: " + ", ".join(sorted(names - STARTER)) + ".")
+    schema = proposal.get("publication_schema", proposal["input_schema"])
+    for branch in schema["oneOf"]:
+        props = branch["properties"]
+        if props.get("operation_id", {}).get("const") == _WORKFLOW:
+            steps = props["changes"]["properties"]["steps"]
+            published = steps["items"]["properties"]["operation_id"]["enum"]
+            if missing := publication.names.difference(published):
+                intro += " Registered outside this request's step enum, inspect before use: " + ", ".join(sorted(missing))
+            break
     common = DISCOVERY_PROTOCOL.replace("{step_vocabulary}", intro) + text[len(workflow):]
     selected = request.expanded_tool_schemas - STARTER
     if resume or step and any(m.get("name") == STATE_NAME for m in request.messages):

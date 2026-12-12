@@ -52,11 +52,13 @@ def _completed_result(facts):
         return False
     results = facts.get("results")
     if results:
+        from .validation_followups import dataset_source
         from .workflow_contracts import STEP_PRODUCES_DATASET
 
         if not isinstance(results, list):
             return False
         has_reader = False
+        has_handoff = False
         for step in results:
             if not isinstance(step, dict) or step.get("status") != "completed" or step.get("error"):
                 return False
@@ -67,7 +69,11 @@ def _completed_result(facts):
             if (step.get("artifacts") != [] or not isinstance(entries, list) or not entries
                     or not isinstance(step.get("operation_id"), str) or step["operation_id"] not in STEP_PRODUCES_DATASET):
                 return False
-        return has_reader
+            handoff = step.get("input_for_next_step")
+            if (isinstance(handoff, dict) and isinstance(step.get("step_id"), str) and step["step_id"]
+                    and handoff.get("spec.source") == dataset_source(step["step_id"])):
+                has_handoff = True
+        return has_reader or has_handoff
     estimates = facts.get("model_estimates")
     models = estimates.get("models") if isinstance(estimates, dict) else None
     return isinstance(models, list) and bool(models) and all(isinstance(model, dict) and model.get("evidence_ref")

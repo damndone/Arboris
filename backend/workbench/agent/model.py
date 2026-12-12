@@ -202,6 +202,7 @@ def tool_continuation_scope(adapter, *, owner, repository, session, command, ord
 
 def provider_request_parts(request: ModelRequest, *, reasoning_source):
     """Build the wire inputs that the provider client's egress check receives."""
+    from .progressive import publish_workflow_forms
     from .request_details import DETAIL_TOOL
     from .request_projection import inspected_proposal_fields
 
@@ -210,6 +211,7 @@ def provider_request_parts(request: ModelRequest, *, reasoning_source):
         user_message = next((m for m in reversed(messages) if m.get("role") == "user"), {})
         fit_denied = any(m.get("role") == "system" and m.get("name") == "workbench_fit_policy" for m in messages)
         messages = inspected_proposal_fields(messages, tools, question=None if fit_denied else user_message.get("content"))
+        messages, tools = publish_workflow_forms(messages, tools)
     return _to_openai_wire_messages(messages, reasoning_source=reasoning_source), _to_openai_tool_descriptors(tools)
 
 

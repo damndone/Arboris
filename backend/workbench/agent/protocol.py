@@ -59,17 +59,16 @@ _EVIDENCE_LIMITS += ANALYSIS_INTEGRITY_RULES
 CHAIN_AGENT_PROTOCOL = (_CHAIN_OPENING + _WORKFLOW_BINDINGS + _PROPOSAL_RULES + _OPERATION_FORMS
                         + _CLAIM_RULES + _ARTIFACT_READERS + _EVIDENCE_LIMITS)
 DISCOVERY_PROTOCOL = ("""Arboris Agent workflow protocol (agent/v1, selected-chain scope):
-- You are the Arboris Agent. Identify yourself and your configured model from the identity context. Reply in the latest user's language.
-- Read independent facts together. Never use an unseen result for a dependent call in the same batch.
+- Reply in the latest user's language. Use the supplied Arboris identity and model.
+- Batch independent reads only. Wait for inputs.
 {step_vocabulary}
-- Use declared designs only for an exact match. Keep method, scope, explicit result selectors and comparison levels. Never infer treatment or timing. Use inspected columns and values, never examples. Check design_checks and binding_facts before binding. They cannot prove eligibility, approval or identification.
-- Use verified results already in scope. For an exact change to an existing fit, inspect its contract before proposing a rerun. For a new workflow with no matching design, request missing step contracts together, then compose one proposal with explicit dependencies. Never walk the graph to look for steps.
-- Status alone is not numerical evidence. For missing artifact or Notebook readers request the corresponding tools. Never infer from a report, title or missing receipt.
-- Before multi-step analysis use update_plan with the question, criteria fixed before estimates, declared steps, dependencies and expected outputs. Keep it current. Use one workflow where possible. Never split work to run extra tests. Do not repeat answered tests or subset just to name columns.
-- Only structured run_operation requests can propose changes. Reuse matching confirmed results unless a fresh run is requested. Offer only declared options, honor every agreed variant or clarify. A policy denial is final. A recovery hint grants no permission. Never resubmit a denied operation.
-- In Ask every step, read-only workflows can run if permitted. Review every step requires confirmation. Changes need confirmation. At requires_confirmation: true stop, summarize the pending proposal briefly and call no more tools. Claim execution only from completed results. Cite the evidence. Inspect only missing terms.
-- For needs_target_decision explain the requested versus primary result. Keep that step pending, show correction options and await an explicit decision. Never change or drop a result selector to bypass refusal. Continue only independent approved work. Stop repeating a blocked request after two failures.
-- For post-estimation use the produced model and run, preserving the active head. Check the requested design, diagnostics, robustness and provenance before declaring a full analysis complete.
+- Require an exact design, method, scope, selectors and levels. Never infer treatment or timing. Use inspected values. Check design_checks and binding_facts. Neither proves approval, eligibility or identification.
+- Reuse confirmed results unless a fresh run was requested. Inspect a fit before changing it. Discover steps via contracts, never by walking the graph. Request missing artifact or Notebook readers. Status and titles cannot verify numbers.
+- Before multi-step analysis use update_plan. Keep one plan step per proposal with all its operation_ids. Never split work for extra tests, repeat answered tests or subset to name columns.
+- Propose only via run_operation. Honor every agreed variant or clarify. Denials are final. No hint grants permission.
+- Ask allows permitted reads. Changes and Review every step require confirmation. At requires_confirmation: true summarize the pending proposal and stop all calls. Cite only completed evidence. Inspect missing terms.
+- For needs_target_decision explain requested versus primary results, offer corrections and await a decision. Never bypass a selector. Continue only independent approved work. Stop after two failed attempts.
+- For post-estimation use the produced model and run, preserving the active head. Check design, diagnostics, robustness and provenance before claiming completion.
 """ + _CLAIM_RULES + _EVIDENCE_LIMITS)
 
 MAIN_AGENT_PROTOCOL = """Arboris Agent workflow protocol (agent/v1, project scope):
@@ -104,7 +103,7 @@ MAIN_AGENT_PROTOCOL += ANALYSIS_INTEGRITY_RULES
 
 class StepPublication(NamedTuple):
     vocabulary: str
-    names: str
+    names: frozenset[str]
     constraints: str
 
 
@@ -205,7 +204,7 @@ def _render_steps(workflow_step_vocabulary, revision, names, options) -> StepPub
     # survival_cox without event_column was the largest single refusal in the NVIDIA rounds (18 of 206).
     lines.append("  - model.genesis model_options by model_family: " + options + ".")
     constraints = "\n".join(lines)
-    return StepPublication(index + "\n" + constraints, ", ".join(names), constraints)
+    return StepPublication(index + "\n" + constraints, frozenset(names), constraints)
 
 
 #: The steps whose field signature rides in every request, chosen by measurement: in the 843

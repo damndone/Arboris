@@ -87,6 +87,10 @@ def test_continuation_needs_a_local_successful_receipt_and_keeps_reader_contract
     visible = {"status": "completed", "artifacts": ["summary"]}
     assert step_vocabulary_lines() not in resume("mixed", results=[table, visible])
     assert resume("only-table", results=[table]) == full
+    handoff = dict(table, step_id="sample", input_for_next_step={
+        "spec.source": {"from_step": "sample", "output": "produced_dataset"}})
+    assert step_vocabulary_lines() not in resume("verified-source", results=[handoff])
+    assert resume("wrong-source", results=[dict(handoff, step_id="other")]) == full
     assert resume("no-view", results=[dict(table, operation_id="statistical.explore"), visible]) == full
     assert resume("partial", delivery={"status": "partial", "missing": ["report"]}) == full
     assert resume("error", status="failed") == full
@@ -127,7 +131,7 @@ def test_progressive_start_keeps_all_designs_and_a_stable_prefix_then_restores_e
     assert first["tools"] == second["tools"] and first["messages"][0] == second["messages"][0]
     complete = chain_agent_protocol(OperationRegistry())
     assert step_vocabulary_lines() not in first["messages"][0]["content"]
-    assert all(name in first["messages"][0]["content"] for name in workflow_step_operations())
+    assert first["tools"] == expanded["tools"], "Keep every starter definition stable when activating a workflow"
     intro = first["messages"][0]["content"]
     assert ANALYSIS_INTEGRITY_RULES in intro and "requires_confirmation: true" in intro
     assert "Never infer treatment or timing" in intro and "prohibited_claims" in intro
@@ -138,17 +142,26 @@ def test_progressive_start_keeps_all_designs_and_a_stable_prefix_then_restores_e
     assert len(tools) <= 12, "Defer extra tool declarations through inspect_request_details"
     assert {SCHEMA, CONTRACT, DETAIL, "run_operation"} <= set(tools) == set(offered(expanded))
     narrow = tools["run_operation"]["parameters"]
-    assert set(narrow["properties"]) == {"source", "intent"}
+    from workbench.agent.progressive import offered_call
+    assert {"source", "intent"} <= narrow["properties"].keys()
+    for args in ({"operation_id": "operation.multi_step"}, {"request_ref": "opreq:" + "a"*32 + ":0"},
+                 {"plan_step_id": "unprepared"}):
+        assert not offered_call({"tool_id": "run_operation", "arguments": args}, tools, discovery=True)
+    assert "Only source" in tools["run_operation"]["description"]
+    assert not any(m.get("name") == "workbench_workflow_forms" for m in second["messages"])
     assert narrow["properties"]["intent"] == agent_intent_schema()
     assert not Draft202012Validator(narrow).is_valid({"request_ref": "f"*64})
     assert {"run_operation", CONTRACT, DETAIL} <= set(replies(second)[0]["output"]["next_actions"])
     assert set(offered(expanded)) < {t["tool_id"] for t in registry.descriptors()}
     assert first["messages"][0] == expanded["messages"][0]
-    assert first["tools"][:-1] == expanded["tools"][:-1]
     focused = expanded["messages"][0]["content"]
     assert step_vocabulary_lines() not in focused
-    assert all(name in focused for name in workflow_step_operations())
-    assert "model_options by model_family" in offered(expanded)["run_operation"]["description"]
+    workflow, = [branch["properties"]["changes"] for branch in narrow["oneOf"]
+                 if "changes" in branch["properties"]]
+    ids = workflow["properties"]["steps"]["items"]["properties"]["operation_id"]["enum"]
+    assert set(ids) == set(workflow_step_operations())
+    note, = [m for m in expanded["messages"] if m.get("name") == "workbench_workflow_forms"]
+    assert note["role"] == "system" and "model_options by model_family" in note["content"]
     output = replies(expanded)[-1]["output"]
     assert set(output["contract"]["step_vocabulary"]["step_operations"]) == set(STEPS)
     assert output["inspected_address"] == replies(second)[0]["output"]["inspected_address"]
@@ -173,7 +186,7 @@ def test_joint_step_receipt_removes_only_the_repeated_index_and_keeps_full_propo
     output = replies(focused)[0]["output"]
     steps = output["contract"]["step_vocabulary"]
     assert set(steps["step_operations"]) == set(STEPS)
-    description = offered(focused)["run_operation"]["description"]
+    description, = [m["content"] for m in focused["messages"] if m.get("name") == "workbench_workflow_forms"]
     assert steps["ordering"] in description
     assert steps["source"]["semantics"] in description
     assert output["data_schema"]["available"] and output["inspected_address"]
