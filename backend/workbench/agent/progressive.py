@@ -263,7 +263,7 @@ def discovery_request(request, step, *, plan=None, verified_followup=False, comp
         mode = _batch_mode(history) if step else (followup or len(history) == 1 and history[0].get("role") == "user")
     plan_review = (plan and plan.status in {"draft", "approved"} and not request.expanded_tool_schemas
                    and (mode == "expanded" or not step and not mode and len(history) > 1
-                        and history[-1].get("role") == "user" and history[-1].get("content") != CONTINUATION_NOTE)
+                        and history[-1].get("role") == "user")
                    and any(s.status in {"pending", "awaiting"} for s in plan.steps))
     if not mode and not request.expanded_tool_schemas and not plan_review:
         return full
@@ -299,8 +299,9 @@ def discovery_request(request, step, *, plan=None, verified_followup=False, comp
         return full
     from ..contracts.model.family import MODEL_FAMILY_CONTRACTS
 
+    active = names & (_READERS | {"inspect_diagnostics", "check_model_claims", "save_report_version"}) if plan_review else set()
     intro = (_EXPLANATION + " model.<family> choices: " + ", ".join(sorted(MODEL_FAMILY_CONTRACTS))
-             + ". Deferred tools: " + ", ".join(sorted(names - STARTER)) + ".")
+             + ". Deferred tools: " + ", ".join(sorted(names - STARTER - active)) + ".")
     schema = proposal.get("publication_schema", proposal["input_schema"])
     for branch in schema["oneOf"]:
         props = branch["properties"]
@@ -311,8 +312,8 @@ def discovery_request(request, step, *, plan=None, verified_followup=False, comp
                 intro += " Registered outside this request's step enum, inspect before use: " + ", ".join(sorted(missing))
             break
     common = DISCOVERY_PROTOCOL.replace("{step_vocabulary}", intro) + text[len(workflow):]
-    selected = request.expanded_tool_schemas - STARTER
-    if plan_review or not inline_results and (resume or step and any(m.get("name") == STATE_NAME for m in request.messages)):
+    selected = (request.expanded_tool_schemas - STARTER) | active
+    if not inline_results and (resume or step and any(m.get("name") == STATE_NAME for m in request.messages)):
         selected |= names & _READERS
     tools = [t for name, t in available.items() if name in STARTER and name != "run_operation"]
     tools.append(proposal)

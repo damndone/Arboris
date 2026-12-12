@@ -47,7 +47,10 @@ def replies(body):
 
 def test_plan_forms_follow_prepared_steps_on_the_wire(tmp_path, monkeypatch):
     from dataclasses import replace
+    from workbench.agent.model import ModelRequest
     from workbench.agent.plans import Plan, PlanProposalRef, PlanStep, PlanStore
+    from workbench.agent.progressive import discovery_request
+    from workbench.agent.protocol import CONTINUATION_NOTE
 
     monkeypatch.setenv(SWITCH, "1")
     repo, registry, ask = setup(tmp_path, monkeypatch)
@@ -69,6 +72,13 @@ def test_plan_forms_follow_prepared_steps_on_the_wire(tmp_path, monkeypatch):
     assert set(first["properties"]) == {"source", "intent"}, "Show only usable intent fields before binding"
     bound = replace(step, proposal_ref=PlanProposalRef("a", 1, "f" * 64))
     assert Draft202012Validator(send(2, bound)).is_valid({"plan_step_id": "s"})
+    request = ModelRequest(tools=registry.descriptors(), messages=[
+        {"role": "system", "name": "workbench_agent_protocol", "content": chain_agent_protocol(OperationRegistry())},
+        {"role": "user", "content": "Explore"}, {"role": "assistant", "content": "Pending"},
+        {"role": "user", "content": CONTINUATION_NOTE}])
+    scoped, mode = discovery_request(request, 0, plan=plan)
+    assert mode == "expanded" and len(scoped.tools) < len(request.tools), "Retain the open plan on continuation"
+    assert not discovery_request(replace(request, full_workflow_protocol=True), 0, plan=plan)[1]
     done = send(3, replace(bound, status="done"))
     assert "plan_step_id" not in done["properties"] and "request_ref" in done["properties"]
     assert not Draft202012Validator(done).is_valid({"plan_step_id": "s"})
