@@ -92,16 +92,32 @@
  ],
  "progress": {
   "S1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "967573dd"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_read_only_analysis.py",
+     "reason": "Count the native duplicate reader as well as pandas while retaining all scan and evidence checks."
+    },
+    {
+     "path": "tests/test_statistical_tests.py",
+     "reason": "Observe successful native contingency preparations and tables while preserving all existing order, count and numerical assertions."
+    }
+   ]
   },
   "S2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "51b5080a"
+   ]
   },
   "S3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "910d7b3a"
+   ]
   }
  },
  "baseline": "55b16b9025ef3ea3f5acf60240b3b2837210041b"
