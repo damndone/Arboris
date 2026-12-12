@@ -129,20 +129,55 @@
  ],
  "progress": {
   "Q1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "a5a5c3e4"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_preparation.py",
+     "reason": "Refuse newly revoked and original denied reads before loading a node."
+    },
+    {
+     "path": "tests/test_progressive_disclosure.py",
+     "reason": "Verify recovery cannot dispatch a tool absent from an expanded offer."
+    }
+   ]
   },
   "Q2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "68c1dbc6",
+    "542026c0"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_node_write_validation.py",
+     "reason": "Check exact identity across shared, changed, parent-scoped and legacy members without presentation reads."
+    },
+    {
+     "path": "tests/test_research_preparation.py",
+     "reason": "Validate returned node and two independent owner snapshots."
+    }
+   ]
   },
   "Q3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "1ca94c3a"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_progressive_disclosure.py",
+     "reason": "Require complete executable declarations after inspection, enforce reduced bytes, and check explicit recovery, registry updates, and real proposal preflight."
+    }
+   ]
   },
   "Q4": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "8714c4a8"
+   ]
   }
  },
  "baseline": "ced4f65c54fea14e493f235207d964eb4d417c08"
