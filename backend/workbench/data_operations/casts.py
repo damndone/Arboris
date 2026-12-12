@@ -146,6 +146,14 @@ def dataset_node_artifact_id(project_root: Path | str, run_id: str, node_id: str
     return artifact_id if isinstance(artifact_id, str) and artifact_id else None
 
 
+def read_verified_table(path: Path, expected_sha: str | None, *, cached: bool = False) -> tuple[str, pd.DataFrame]:
+    """Validate the artifact and decode the same open stream with its schema sidecar."""
+    return load_verified_frame(
+        path, _schema_sidecar_path(path), expected_sha,
+        lambda stream: _read_frame(path, stream=stream), cached=cached,
+    )
+
+
 def _resolve_data_column_cast_source(
     project_root: Path | str,
     *,
@@ -161,13 +169,7 @@ def _resolve_data_column_cast_source(
 
     _, graph, _, artifact, source_path = locate_source(project_root, source_run_id, source_node_id)
     relative = artifact["path"]
-    actual_sha, frame = load_verified_frame(
-        source_path,
-        _schema_sidecar_path(source_path),
-        artifact.get("sha256"),
-        lambda stream: _read_frame(source_path, stream=stream),
-        cached=cached,
-    )
+    actual_sha, frame = read_verified_table(source_path, artifact.get("sha256"), cached=cached)
 
     return {
         "operation_id": "data.column.cast",

@@ -4,10 +4,8 @@ from __future__ import annotations
 from pathlib import Path
 from collections.abc import Mapping
 from typing import Any
-from ...data_operations.casts import _resolve_data_column_cast_source
-from ...data_operations.frames import _read_frame, _schema_sidecar_path
-from ...data_operations.source_cache import load_verified_frame
-from ...data_operations.specs import DataColumnCastValidationError
+from ...data_operations import DataColumnCastValidationError, resolve_data_column_cast_source
+from ...data_operations.casts import read_verified_table
 from ...data_v2 import bounded_distinct_count, missing_count, observed_distinct_counts
 from .tool_specs import DATA_SCHEMA_BUDGET
 from ..context_compiler import (
@@ -105,12 +103,8 @@ class DatasetsMixin:
                         {"run_id": run_id, "node_id": node.id, "reason": reason or "unavailable"}
                     )
                     continue
-                path = artifact["path"]
                 try:
-                    _, frame = load_verified_frame(
-                        path, _schema_sidecar_path(path), artifact["sha256"],
-                        lambda stream: _read_frame(path, stream=stream), cached=False,
-                    )
+                    _, frame = read_verified_table(artifact["path"], artifact["sha256"])
                 except Exception as exc:  # noqa: BLE001 - expose unusable materialized evidence
                     unavailable.append(
                         {
@@ -386,7 +380,7 @@ class DatasetsMixin:
         )
         dataset_node_id = _dataset_feeding(self.project_root, request.owner_run_id, request.op_node_id)
         try:
-            context, frame = _resolve_data_column_cast_source(
+            context, frame = resolve_data_column_cast_source(
                 self.project_root,
                 source_run_id=request.owner_run_id,
                 source_node_id=dataset_node_id,
