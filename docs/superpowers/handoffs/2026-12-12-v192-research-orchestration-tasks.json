@@ -157,24 +157,45 @@
  ],
  "progress": {
   "O1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "4a3cb361",
+    "40e3469f"
+   ]
   },
   "O2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "02a28783",
+    "ae68b9f8",
+    "6c28b619",
+    "b7f7d953"
+   ]
   },
   "O3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "1acd9ca6",
+    "d8a58286"
+   ]
   },
   "O4": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "c65e8fea"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_mcp_research.py",
+     "reason": "Keep the exact MCP tool allowlist while adding static capability discovery and the scoped compose preview. Confirmation and execution remain unavailable."
+    }
+   ]
   },
   "O5": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "10143e74"
+   ]
   }
  },
  "baseline": "dffa0507eac1d1f0a785801547bfc5a3f63aeace"
