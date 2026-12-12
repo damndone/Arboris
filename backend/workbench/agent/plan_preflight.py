@@ -212,6 +212,20 @@ def _matrix_roles(frame, spec):
 _SOURCE_CHECKS = {"data.subset": _subset_values, "network.centrality": _matrix_roles}
 
 
+def check_test_bindings(frame, operation, spec):
+    if (not operation.startswith("test.") or "source" in spec or spec.get("by_group")
+            or frame.size > SOURCE_CHECK_CELLS):
+        return None
+    from ..statistical_tests import TEST_FAMILIES
+
+    family = TEST_FAMILIES.get(operation.removeprefix("test."))
+    if family and family.source_check:
+        try:
+            return family.source_check(frame, spec)
+        except ValueError as exc:
+            raise OperationValidationError(str(exc)) from exc
+
+
 def check_direct_inputs(frame, steps):
     """Use the normalized frame bindings before approval, leaving derived inputs to their owners."""
     checked = set()
@@ -222,6 +236,7 @@ def check_direct_inputs(frame, steps):
             continue
         operation = step["operation_id"]
         try:
+            check_test_bindings(frame, operation, spec)
             if operation in validators and not spec.get("by_group"):
                 validators[operation](frame, spec)
             column = _automatic_exploration_group(operation, spec)
@@ -376,7 +391,8 @@ def check_workflow_inputs(steps, frame, checks, *, project_root=None) -> set[str
             elif (kind in {"test_validator", "adapter_columns"} and not spec.get("by_group")
                   and all(column in frame for column in bound)):
                 adapter.preflight(frame, adapter.validate_request(op, request))
-                message = "The adapter accepted the input dimensions and column roles. Estimability is checked at execution."
+                message = check_test_bindings(frame, op, spec) or (
+                    "The adapter accepted the input dimensions and column roles. Estimability is checked at execution.")
                 if kind == "test_validator":
                     preflight_statistical(frame, request)
                     message = "The test family's data validator accepted the bound parameters and source values."

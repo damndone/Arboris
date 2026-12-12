@@ -82,10 +82,28 @@ class TestFamilyContract:
     # None for a family whose checks only the run itself can make.
     preflight: Callable[[pd.DataFrame, dict[str, Any]], None] | None = None
     effect_from_source: Callable[[pd.DataFrame, list[str]], dict[str, Any]] | None = None
+    source_check: Callable[[pd.DataFrame, Mapping[str, Any]], str | None] | None = None
 
     @property
     def request(self) -> StatisticalTestRequest:
         return StatisticalTestRequest(self.parameters)
+
+
+def _welch_outcome(columns, group):
+    if len(columns) != 2 or group not in columns or columns[0] == columns[1]:
+        raise StatisticalTestContractError("Select one declared group_column and one numeric outcome.")
+    return next(name for name in columns if name != group)
+
+
+def _preflight_welch(frame, spec):
+    options = spec.get("options") or {}
+    if "group_column" in options:
+        if options.get("reference_means") or options.get("paired_columns"):
+            raise StatisticalTestContractError("Use test.evidence for reference means or paired measurements.")
+        group = options["group_column"]
+        columns = spec["column_bindings"]["columns"]
+        check_welch_columns(frame, _welch_outcome(columns, group), group)
+        return "Two distinct groups each have at least two complete observations."
 
 
 TEST_FAMILIES: dict[str, TestFamilyContract] = {
@@ -112,6 +130,7 @@ TEST_FAMILIES: dict[str, TestFamilyContract] = {
             "Multiple testing correction covers this comparison only.",
             "string", {"type": "string", "minLength": 1}, column_role="column", named_only=True,
         )},
+        source_check=_preflight_welch,
     ),
     "anova": TestFamilyContract(
         "anova.json",
@@ -489,22 +508,45 @@ def _finish_statistical_results(results, advanced, dataset_sha256, lineage_paren
     return results
 
 
-def check_welch_columns(frame, outcome, group):
-    from .data_v2 import bounded_distinct_count
+def _welch_groups(frame, outcome, group):
+    from .data_v2 import missing_count
 
     if not _is_numeric(frame[outcome]) or pd.api.types.is_bool_dtype(frame[outcome]):
         raise StatisticalTestContractError("Select a numeric outcome for the mean comparison.")
-    observed = frame[outcome].notna()
-    groups = frame[group] if observed.all() else frame[group][observed]
-    if bounded_distinct_count(groups, limit=3) != 2:
-        raise StatisticalTestContractError("Select two groups among complete observations.")
+    return frame[group][frame[outcome].notna()] if missing_count(frame[outcome]) else frame[group]
+
+
+def _require_two_groups(levels):
+    if levels != 2:
+        raise StatisticalTestContractError("Select two groups among complete observations. " + (
+            "More than two remain. Use an explicit subset only for a requested pair, otherwise clarify the comparison."
+            if levels > 2 else "Fewer than two remain. Check missing values and the grouping column."))
+
+
+def check_welch_columns(frame, outcome, group):
+    from .data_v2 import bounded_distinct_count, numeric_group_sizes
+
+    groups = _welch_groups(frame, outcome, group)
+    sizes = numeric_group_sizes(groups, max_groups=2)
+    if sizes is None:
+        _require_two_groups(bounded_distinct_count(groups))
+        counts = groups.value_counts(sort=False)
+        counts = counts[counts > 0]
+        if len(counts) != 2 or str(counts.index[0]) == str(counts.index[1]):
+            raise StatisticalTestContractError("Select two distinct group labels among complete observations.")
+        minimum = counts.min()
+    else:
+        _require_two_groups(sizes[0] if sizes else 3)
+        minimum = sizes[1]
+    if minimum < 2:
+        raise StatisticalTestContractError("Welch's test needs two or more complete observations in each group.")
 
 
 def _bound_welch(frame, columns, group):
-    if len(columns) != 2 or group not in columns:
-        raise StatisticalTestContractError("Select one declared group_column and one numeric outcome.")
-    outcome = next(name for name in columns if name != group)
-    check_welch_columns(frame, outcome, group)
+    from .data_v2 import bounded_distinct_count
+
+    outcome = _welch_outcome(columns, group)
+    _require_two_groups(bounded_distinct_count(_welch_groups(frame, outcome, group)))
     prepared = _PreparedGroups(frame, outcome, group)
     if len(prepared.labels) != 2 or str(prepared.labels[0]) == str(prepared.labels[1]):
         raise StatisticalTestContractError("Select two distinct group labels among complete observations.")

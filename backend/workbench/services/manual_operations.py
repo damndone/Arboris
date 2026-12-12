@@ -12,6 +12,7 @@ from filelock import FileLock
 from ..agent.events import AgentEventStream
 from ..agent.operations import OperationRecordStore, OperationRegistry
 from ..agent.orchestrator import WorkbenchOrchestrator
+from ..agent.plan_preflight import check_test_bindings
 from ..agent.proposals import ProposalConfirmationError, ProposalStaleError, ProposalStore
 from ..agent.session import JsonlSessionRepository
 from ..agent.workflow import WorkflowStateStore, compile_workflow
@@ -104,6 +105,8 @@ def _compile(root: Path, request: Mapping[str, Any], token: str):
         }:
             raise _error("AUTHORIZED_GATEWAY_REQUIRED", "The declared authorization policy requires a dedicated confirmation gateway.")
         # A compiled source reference uses a producer's future output, not the selected frame.
+        if research is None:
+            check_test_bindings(frame, step.operation_id, step.spec)
         if (step.operation_id in NATIVE_RESEARCH_OPERATIONS and "source" not in step.spec
                 and not (research and research["intent"]["design"] == "compose")):
             from ..agent.plan_preflight import check_native_input
