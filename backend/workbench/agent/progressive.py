@@ -113,13 +113,20 @@ def _proposal_tool(tool, mode, constraints):
 
 def _batch_mode(history):
     end = len(history) - 1
+    if end >= 2 and history[end].get("role") == "user" and history[end - 1].get("role") == "assistant":
+        from .core_parts.finish import ANSWER_CHECKS
+
+        check = history[end].get("name")
+        if check in ANSWER_CHECKS and isinstance(history[end - 1].get(check), dict):
+            end -= 2
+    after = end + 1
     while end >= 0 and history[end].get("role") == "tool":
         end -= 1
     if end < 0 or history[end].get("role") != "assistant":
         return False
     previous = history[end]
     calls = previous.get("tool_calls") or ()
-    replies = history[end + 1:]
+    replies = history[end + 1:after]
     if not calls or len(calls) != len(replies):
         return False
     forms = set()

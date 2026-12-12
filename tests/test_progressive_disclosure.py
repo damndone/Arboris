@@ -82,6 +82,12 @@ def test_continuation_needs_a_local_successful_receipt_and_keeps_reader_contract
     assert step_vocabulary_lines() not in resume("ready")
     assert step_vocabulary_lines() not in resume("continuing", previous={"operation_id": "operation.multi_step"})
     assert step_vocabulary_lines() not in resume("intent", previous={"source": {}, "intent": {}})
+    table = {"status": "completed", "operation_id": "data.subset", "artifacts": [],
+             "artifacts_without_result_view": ["derived"]}
+    visible = {"status": "completed", "artifacts": ["summary"]}
+    assert step_vocabulary_lines() not in resume("mixed", results=[table, visible])
+    assert resume("only-table", results=[table]) == full
+    assert resume("no-view", results=[dict(table, operation_id="statistical.explore"), visible]) == full
     assert resume("partial", delivery={"status": "partial", "missing": ["report"]}) == full
     assert resume("error", status="failed") == full
     assert resume("unfinished", results=[{"status": "running"}]) == full
@@ -97,6 +103,20 @@ def test_refused_design_offers_a_workflow_for_revision_only_after_a_matched_resu
     assert _batch_mode([previous, receipt]) == "workflow", "Offer a typed correction after a design fails validation"
     assert _batch_mode([previous, dict(receipt, tool_call_id="other")]) is False
     assert _batch_mode([previous, dict(receipt, content='{"ok":false,"error":"permission_denied"}')]) is True
+
+
+def test_answer_correction_keeps_the_preceding_profile_only_for_a_paired_check():
+    from workbench.agent.progressive import _batch_mode
+    from workbench.agent.core_parts.finish import ANSWER_CHECKS
+
+    check = ANSWER_CHECKS[0]
+    messages = [{"role": "assistant", "discovery": "workflow",
+                 "tool_calls": [{"tool_id": "calculate", "tool_call_id": "number"}]},
+                {"role": "tool", "name": "calculate", "tool_call_id": "number"},
+                {"role": "assistant", check: {"finding": {}}}]
+    assert _batch_mode([*messages, {"role": "user", "name": check}]) == "workflow"
+    assert _batch_mode([*messages, {"role": "user"}]) is False
+    assert _batch_mode([*messages, {"role": "user", "name": ANSWER_CHECKS[1]}]) is False
 
 
 def test_progressive_start_keeps_all_designs_and_a_stable_prefix_then_restores_exact_contracts(tmp_path, monkeypatch):
@@ -258,6 +278,7 @@ def test_workflow_form_does_not_authorize_other_mutations(tmp_path, monkeypatch)
     sent, _, _, _ = exchange(root, monkeypatch, [(CONTRACT, request(args))],
                              [("run_operation", {"operation_id": "graph.fork"})])
     assert replies(sent[-1])[-1]["error"] == "tool_not_offered"
+    assert "target with changes" in replies(sent[-1])[-1]["error_details"][0]["message"]
     assert sent[1]["tools"] == sent[2]["tools"]
 
 

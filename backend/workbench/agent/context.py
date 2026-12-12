@@ -52,8 +52,22 @@ def _completed_result(facts):
         return False
     results = facts.get("results")
     if results:
-        return isinstance(results, list) and all(isinstance(step, dict) and step.get("status") == "completed"
-                                                 and not step.get("error") and step.get("artifacts") for step in results)
+        from .workflow_contracts import STEP_PRODUCES_DATASET
+
+        if not isinstance(results, list):
+            return False
+        has_reader = False
+        for step in results:
+            if not isinstance(step, dict) or step.get("status") != "completed" or step.get("error"):
+                return False
+            if isinstance(step.get("artifacts"), list) and step["artifacts"]:
+                has_reader = True
+                continue
+            entries = step.get("artifacts_without_result_view")
+            if (step.get("artifacts") != [] or not isinstance(entries, list) or not entries
+                    or not isinstance(step.get("operation_id"), str) or step["operation_id"] not in STEP_PRODUCES_DATASET):
+                return False
+        return has_reader
     estimates = facts.get("model_estimates")
     models = estimates.get("models") if isinstance(estimates, dict) else None
     return isinstance(models, list) and bool(models) and all(isinstance(model, dict) and model.get("evidence_ref")

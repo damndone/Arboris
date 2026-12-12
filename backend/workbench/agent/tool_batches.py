@@ -80,8 +80,12 @@ async def _invoke(core, call, tool_context):
             current = {tool["tool_id"] for tool in core.tools}
             offered = current.intersection(original)
             if not offered_call(call, offered, discovery=discovery):
+                guidance = "Nothing ran. Use only tools and forms in the next request."
+                if tool_id == "run_operation" and tool_id in offered and discovery:
+                    guidance = ("Nothing ran. Pair source only with intent. For a direct workflow, inspect "
+                                "operation.multi_step with step_operation_ids, then use target with changes.")
                 return ToolResult(tool_call_id=call_id, tool_id=tool_id, ok=False, error="tool_not_offered",
-                                  error_details=[{"message": "Nothing ran. Use only tools and forms in the next request."}])
+                                  error_details=[{"message": guidance}])
             request_scope = {"request_tool_names": sorted(offered)}
             if discovery and tool_id == DETAIL_TOOL:
                 request_scope["discoverable_tool_names"] = sorted(current)
