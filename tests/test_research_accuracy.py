@@ -55,6 +55,22 @@ def test_partial_plans_cannot_discard_requested_columns(tmp_path, request_text):
     assert complete["saved"]
 
 
+@pytest.mark.parametrize("question,bind,targets", [
+    ("Estimate the ATC.", "completion.target", ["ATC"]),
+    ("Estimate ATT for wage and region.", "completion.targets", ["ATT"]),
+    ("Compare ATT and ATE.", "completion.targets", ["ATE", "ATT"]),
+])
+def test_first_missing_plan_target_requests_bindings_without_narrowing_or_saving(tmp_path, question, bind, targets):
+    from workbench.agent.completion_targets import TARGET_SCHEMA
+
+    reply = _plan(tmp_path, {}, request=question)
+    assert reply["saved"] is False and "requested_estimand_unbound" in reply["error"]
+    assert reply["update_plan"] == {"bind_in": bind, "requested_estimands": targets,
+                                    "required_per_target": TARGET_SCHEMA["required"]}, (
+        "Return the same role contract as the first request so a new plan can be repaired without making assumptions")
+    assert "unchanged" in reply["guidance"] and "ambiguous" in reply["guidance"]
+
+
 def test_three_targets_keep_names_and_treatment():
     fields = requested_outcomes("Estimate ATC on hours, wage, and `monthly cost` with treatment column group.")
     assert [item["outcome"] for item in fields] == ["hours", "wage", "monthly cost"]

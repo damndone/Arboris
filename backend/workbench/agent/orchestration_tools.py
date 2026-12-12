@@ -699,7 +699,7 @@ class OrchestrationTools:
         async def update_plan(arguments: dict[str, Any], context) -> dict[str, Any]:
             from . import plans as plan_module
             from .completion import source_receipt, validate_completion_evidence, CompletionEvidenceError
-            from .completion_targets import contract_targets
+            from .completion_targets import contract_targets, plan_target_roles
             from .plan_preflight import PROJECT_OPERATION_DENIED, WORKFLOW_STEP_OPERATIONS_REQUIRED, check_plan
             from .task_requirements import enforce
             from dataclasses import replace
@@ -708,6 +708,7 @@ class OrchestrationTools:
                 raise ValueError("tool session is outside the registered chain scope")
             preflight = None
             denied_steps = []
+            missing_roles = None
             try:
                 completion = arguments.get("completion")
                 if completion is not None:
@@ -737,7 +738,7 @@ class OrchestrationTools:
                     arguments = {**arguments, "completion": completion}
                 known_operations = self.known_plan_operations()
                 def revise(previous):
-                    nonlocal preflight, denied_steps
+                    nonlocal preflight, denied_steps, missing_roles
                     effective_completion = completion if completion is not None else previous.completion if previous else None
                     if "steps" not in arguments and previous is not None:
                         # Omitted steps are kept, as an omitted question or criteria are: an update
@@ -772,6 +773,9 @@ class OrchestrationTools:
                         requested = enforce({'scope': completion.get('scope', 'analysis'),
                             **({'targets': named} if len(named) > 1 else {'target': named[0]} if named else {}),
                             'status': 'requirements_met', 'missing': []}, requirements, source=completion['source'])
+                        if previous is None and requested['missing'] == ['target:requested_estimand_unbound']:
+                            missing_roles = plan_target_roles(requirements['estimands'], requirements.get('target_bindings', []))
+                            raise plan_module.PlanError("target:requested_estimand_unbound. Bind every requested target.")
                         if requested['missing']:
                             raise plan_module.PlanError('Completion contract conflicts with the user request: '
                                 + ', '.join(requested['missing']) + '. Keep the server-bound task requirements; only a human plan revision can narrow them.')
@@ -865,6 +869,10 @@ class OrchestrationTools:
                         'guidance': 'The rejected bindings were not saved. Copy exact registered completion_ref values; '
                                     'keep existing results and recheck completion after correcting the plan.'}
             except plan_module.PlanError as exc:
+                if missing_roles:
+                    return {"saved": False, "error": str(exc), "update_plan": missing_roles,
+                            "guidance": "Resubmit the full plan with these bindings. Keep the requested scope, "
+                                        "sample and method unchanged. Ask the user if a role is ambiguous."}
                 return {"saved": False, "error": str(exc),
                         "guidance": "The rejected change was not applied. Follow the error; if it requires a "
                                     "human revision, pause for takeover rather than retrying the same change."}

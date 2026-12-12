@@ -60,6 +60,13 @@ def requested_outcomes(text):
     return bindings
 
 
+def plan_target_roles(estimands, bindings):
+    """Publish field names, leaving the researcher's column choices unbound."""
+    multiple = len(estimands) > 1 or len(bindings) > 1
+    return {"requested_estimands": sorted(estimands), "required_per_target": list(TARGET_SCHEMA["required"]),
+            "bind_in": "completion.targets" if multiple else "completion.target"}
+
+
 def requested_targets_unbound(contract, estimands, bindings):
     if estimands and estimands != target_estimands(contract):
         return True
