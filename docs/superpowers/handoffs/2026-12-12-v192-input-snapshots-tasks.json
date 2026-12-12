@@ -133,24 +133,60 @@
  ],
  "progress": {
   "J1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "f43aa8e8"
+   ]
   },
   "J2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "bb49b248"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_lineage_upload_store.py",
+     "reason": "Check independent upload publication on both clone and copy paths without whole-file reads."
+    },
+    {
+     "path": "tests/test_ingestion_metadata.py",
+     "reason": "Reject a changed input before modeling while retaining the exact ingested snapshot."
+    }
+   ]
   },
   "J3": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "ccb70e30"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_rerun_service.py",
+     "reason": "Exercise registered-file dispatch, equality and independent file identities through a completed rerun."
+    }
+   ]
   },
   "J4": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "9345965a"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_replay_retention.py",
+     "reason": "Verify private permissions and independent writes for the launcher fixture."
+    },
+    {
+     "path": "tests/test_lint_rules.py",
+     "reason": "Prevent whole input reads while allowing small manifest reads."
+    }
+   ]
   },
   "J5": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "0d97e1b4"
+   ]
   }
  },
  "baseline": "2111d5afd70477acbdcecc9f231c00c25db01366"
