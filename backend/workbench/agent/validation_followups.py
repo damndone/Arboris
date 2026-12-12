@@ -25,8 +25,16 @@ def unknown_step_ids(message: str) -> list[str]:
     return []
 
 
+def dataset_source(step_id: str) -> dict[str, str]:
+    from .workflow import PERSISTED_STEP_OUTPUT
+
+    return {"from_step": step_id, "output": PERSISTED_STEP_OUTPUT}
+
+
 def earlier_step_note(message: str, revisions: Sequence[Any], status_of: Callable[[str], str]) -> str | None:
     """Name the session proposal that defines each unknown step, newest first, and how to use it here."""
+
+    from .workflow_contracts import STEP_PRODUCES_DATASET
 
     notes = []
     for step_id in unknown_step_ids(message):
@@ -42,6 +50,12 @@ def earlier_step_note(message: str, revisions: Sequence[Any], status_of: Callabl
                     f"cannot read it. Send one request whose changes.steps holds step {step_id} and this step"
                     + (f"; step {step_id} as you sent it: {shown}" if len(shown) <= MAX_STEP_TEXT else "")
                     + ".")
+            elif step.get("operation_id") in STEP_PRODUCES_DATASET:
+                notes.append(
+                    f"Step {step_id} belongs to your proposal {revision.proposal_id} ({status}). "
+                    "If its single completed table in this run is the intended input, resubmit the consuming "
+                    f"workflow with spec.source={json.dumps(dataset_source(step_id), ensure_ascii=False)}. "
+                    "depends_on only orders steps. If ambiguous inspect_completed_operations and select the exact table.")
             else:
                 notes.append(
                     f"Step {step_id} belongs to your proposal {revision.proposal_id} ({status}), not to this request. "
@@ -108,6 +122,7 @@ def reading_completed_output(arguments: dict[str, Any],
     those steps read. Anything else is left for validation to refuse with the proposal that holds the step.
     """
     from .tools import tool_note
+    from .workflow_contracts import STEP_CONSUMES_INPUT_FRAME
 
     changes = arguments.get("changes")
     steps = changes.get("steps") if isinstance(changes, dict) else None
@@ -122,6 +137,9 @@ def reading_completed_output(arguments: dict[str, Any],
     if len(outside) != 1 or None in outside:
         return arguments
     earlier = next(iter(outside))
+    if any(step.get("operation_id") not in STEP_CONSUMES_INPUT_FRAME or step["spec"]["source"] != dataset_source(earlier)
+           for step, name in zip(steps, sources) if name == earlier):
+        return arguments
     tables = produced().get(earlier, set())
     if len(tables) != 1:
         return arguments

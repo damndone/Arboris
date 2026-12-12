@@ -479,6 +479,13 @@ class WorkflowResultsMixin:
                 **({"model_branches_omitted": branches_omitted} if branches_omitted else {}),
                 "artifacts": [],
             }
+            if step_state.get("status") == "completed" and (step_state.get("produced_dataset") or {}).get("node_ref"):
+                from ..validation_followups import dataset_source
+
+                entry["input_for_next_step"] = {
+                    "spec.source": dataset_source(step_id),
+                    "use": "If this is the requested sample, bind this source on the consuming step. depends_on alone only orders steps.",
+                }
             without_view: list[str] = []
             for artifact_id in step_state.get("artifact_ids") or ():
                 source_run_id, registered_id, artifact = _resolve_operation_artifact(self.project_root, record, str(artifact_id))
