@@ -43,7 +43,7 @@ import numpy as np
 import pandas as pd
 
 from ..data_v2 import complete_case_mask, stable_groups
-from .cs_attgt import entity_positions
+from .cs_attgt import entity_clusters, entity_positions
 
 
 class DCDHEstimatorError(ValueError):
@@ -300,23 +300,7 @@ def estimate_dcdh(norm, *, cluster_var=None):
     units_all = np.asarray(res["_internals"]["unit_ids"])   # IF row order
 
     clustered = bool(cluster_var and cluster_var != entity)
-    if clustered:
-        if cluster_var not in frame.columns:
-            raise DCDHSpecError(f"DCDH_CLUSTER_COL_MISSING: '{cluster_var}' is not a column.")
-        try:
-            cl_by_unit = frame.drop_duplicates(entity).set_index(entity)[cluster_var]
-            cl = cl_by_unit.loc[units_all]
-        except (KeyError, TypeError) as exc:
-            raise DCDHSpecError(f"DCDH_CLUSTER_COL_BAD: could not resolve cluster column "
-                                f"'{cluster_var}': {exc}") from exc
-        if cl.isna().any():
-            raise DCDHSpecError("DCDH_CLUSTER_COL_NAN: cluster column has missing values.")
-        cl = cl.to_numpy().astype(str)
-        if len(np.unique(cl)) < 2:
-            raise DCDHSpecError("DCDH_CLUSTER_SINGLE: need >= 2 clusters for cluster-robust SE.")
-        row_cluster = np.asarray(cl)
-    else:
-        row_cluster = np.asarray(units_all)
+    row_cluster = entity_clusters(frame, entity, cluster_var, units_all, DCDHSpecError, "DCDH")
 
     diagnostics = {
         "risk_set_by_ell": res["risk_set_by_ell"],

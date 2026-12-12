@@ -36,6 +36,7 @@ from concurrent.futures.process import BrokenProcessPool
 
 import numpy as np
 
+from ..native_kernels import grouped_sums
 from .honest_did import honest_rm, honest_sd, HonestDiDError
 
 # Multipliers on the smoothness scale used to build the ΔSD M-grid.
@@ -229,8 +230,7 @@ def honest_did_from_cs_dynamic(agg_dynamic, *, row_cluster, n_total, mbar_grid,
     # --- frozen snapshot (computed ONCE, read by both tracks) ---------------
     # Cluster-robust Σ_full (v1.5.6.1 single-row convention, N = entity count).
     uniq, inv = np.unique(rc, return_inverse=True)
-    S = np.zeros((len(uniq), CIF.shape[1]))
-    np.add.at(S, inv, CIF)
+    S = grouped_sums(CIF, inv, len(uniq))
     Sigma_full = S.T @ S / (N ** 2)
 
     # Keep all event times EXCEPT the reference period e == -1 (structural zero);

@@ -35,6 +35,8 @@ def _open(path):
     if library.arboris_kernels_abi() != 2:
         raise RuntimeError('native kernels ABI mismatch; rebuild with native/kernels/build.py')
     library.arboris_bootstrap.argtypes = [_DOUBLE, _SIZE, _U64, _SIZE, ctypes.c_int32, _DOUBLE]
+    library.arboris_center_two_way.argtypes = [_DOUBLE, _SIZE, _SIZE, _I64, _SIZE, _I64, _SIZE, ctypes.c_double, _SIZE]
+    library.arboris_grouped_sums.argtypes = [_DOUBLE, _SIZE, _SIZE, ctypes.c_uint8, _I64, _DOUBLE, _SIZE, _DOUBLE]
     library.arboris_jackknife.argtypes = [_DOUBLE, _SIZE, ctypes.c_int32, _DOUBLE]
     library.arboris_exact_permutation.argtypes = [_DOUBLE, _SIZE, _SIZE, _SIZE, ctypes.c_int32, _DOUBLE]
     library.arboris_permutation.argtypes = [_DOUBLE, _SIZE, _SIZE, _U64, _SIZE, ctypes.c_int32, _DOUBLE]
@@ -47,7 +49,8 @@ def _open(path):
     library.arboris_ph_sweep.argtypes = [_DOUBLE, _SIZE, _SIZE, _DOUBLE, _DOUBLE, _I64,
                                          ctypes.POINTER(ctypes.c_uint8), _DOUBLE, _DOUBLE]
     library.arboris_python_sum.argtypes = [_DOUBLE, _SIZE, _DOUBLE]
-    for function in (library.arboris_bootstrap, library.arboris_permutation, library.arboris_min_distances,
+    for function in (library.arboris_center_two_way, library.arboris_grouped_sums,
+                     library.arboris_bootstrap, library.arboris_permutation, library.arboris_min_distances,
                      library.arboris_lloyd_step, library.arboris_ph_sweep, library.arboris_python_sum,
                      library.arboris_silhouette, library.arboris_jackknife, library.arboris_exact_permutation,
                      library.arboris_omission_variances, library.arboris_weighted_pairs, library.arboris_norm_bounds):
@@ -65,6 +68,28 @@ def _library_bootstrap(library, values, seeds, statistic):
     out = np.empty(len(keys))
     _checked(library.arboris_bootstrap(_doubles(values), len(values), keys.ctypes.data_as(_U64),
                                        len(keys), _STATISTICS[statistic], _doubles(out)))
+    return out
+
+
+def _library_center_two_way(library, values, units, periods, n_units, n_periods, tolerance, limit):
+    out = values.copy(order='C').reshape(len(values), -1)
+    status = library.arboris_center_two_way(
+        _doubles(out), *out.shape, units.ctypes.data_as(_I64), n_units,
+        periods.ctypes.data_as(_I64), n_periods, tolerance, limit,
+    )
+    if status == 2:
+        return None
+    if status != 3:
+        _checked(status)
+    return out, status == 0
+
+
+def _library_grouped_sums(library, values, codes, groups, weights):
+    out = np.empty((groups, values.shape[1]))
+    _checked(library.arboris_grouped_sums(
+        _doubles(values), *values.shape, values.flags.f_contiguous, codes.ctypes.data_as(_I64),
+        None if weights is None else _doubles(weights), groups, _doubles(out),
+    ))
     return out
 
 
@@ -187,6 +212,17 @@ def _agrees_with_reference(library) -> bool:
     expected = [np.var(np.delete(items, i, axis=1).sum(axis=1), ddof=1) for i in range(items.shape[1])]
     if not _same(_library_omission_variances(library, items), expected):
         return False
+    codes = np.arange(len(items), dtype=np.int64) % 7
+    expected = np.zeros((7, items.shape[1]))
+    np.add.at(expected, codes, items * items[:, :1])
+    if not _same(_library_grouped_sums(library, items, codes, 7, items[:, 0]), expected):
+        return False
+    periods = np.arange(len(items), dtype=np.int64) % 5
+    first = items[:, 0] - (np.bincount(codes, weights=items[:, 0]) / np.bincount(codes))[codes]
+    expected = first - (np.bincount(periods, weights=first) / np.bincount(periods))[periods]
+    projected = _library_center_two_way(library, items, codes, periods, 7, 5, np.inf, 1)
+    if projected is None or not projected[1] or not _same(projected[0][:, 0], expected):
+        return False
     positions = np.arange(1, 12, dtype=np.int64)
     scales = np.arange(1., items.shape[1] + 1.)
     lower = _library_norm_bounds(library, items, scales, 0, positions)
@@ -278,6 +314,35 @@ def bootstrap_statistics(values, seeds, statistic):
     if library is None or (statistic == 'median' and _has_negative_zero(values)):
         return None
     return _library_bootstrap(library, np.ascontiguousarray(values, dtype=float), seeds, statistic)
+
+
+def center_two_way(values, units, periods, n_units, n_periods, *, tolerance, limit):
+    """A fresh projected matrix and convergence flag, or None to use the caller's reference."""
+    if (type(values) is not np.ndarray or values.ndim not in (1, 2) or not values.size
+            or values.dtype != np.float64 or not values.flags.c_contiguous
+            or any(type(a) is not np.ndarray or a.shape != (len(values),) or a.dtype != np.int64
+                   or not a.flags.c_contiguous or not a.flags.aligned for a in (units, periods))
+            or not 0 < min(n_units, n_periods) <= max(n_units, n_periods) <= len(values)
+            or limit <= 0 or np.geterr()['under'] != 'ignore' or (library := _library()) is None):
+        return None
+    return _library_center_two_way(library, values, units, periods, n_units, n_periods, tolerance, limit)
+
+
+def grouped_sums(values, codes, groups, *, weights=None):
+    """Sum float64 rows by dense group code in source order, optionally scaling each row first."""
+    if (type(values) is np.ndarray and values.dtype == np.float64 and values.ndim == 2
+            and values.flags.forc and values.flags.aligned and values.size and groups > 0
+            and codes.shape == (len(values),) and codes.dtype == np.int64
+            and codes.flags.c_contiguous and codes.flags.aligned
+            and (weights is None or (weights.shape == (len(values),) and weights.dtype == np.float64
+                 and weights.flags.c_contiguous and weights.flags.aligned and np.geterr()['under'] == 'ignore'))
+            and (library := _library()) is not None):
+        out = _library_grouped_sums(library, values, codes, groups, weights)
+        if np.isfinite(out).all():
+            return out
+    out = np.zeros((groups, values.shape[1]))
+    np.add.at(out, codes, values if weights is None else values * weights[:, None])
+    return out
 
 
 def jackknife_statistics(values, statistic):

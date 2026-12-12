@@ -1,6 +1,7 @@
 //! Math kernels for workbench.native_kernels. Each one repeats the reference's arithmetic in
 //! the reference's order, so results are bit-identical; threads only split independent work.
 //! Callers validate arguments; a panic becomes a nonzero status, never an unwind into C.
+mod group_rows;
 mod numpy_rng;
 mod numpy_sum;
 mod python_sum;
