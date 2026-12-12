@@ -32,7 +32,7 @@ _EXPLANATION = (
     "Group a transform and its consumers in ONE plan step and proposal. Bind from:[producer number] "
     "(1-based) beside bindings. depends_on alone never selects a sample. "
     "Inspect operation.multi_step with research_capability=ID and include_data_schema=true "
-    "or step_operation_ids together for direct workflows. IDs are in the steps enum. "
+    "or step_operation_ids together for direct workflows. Use the steps enum when available. "
     "For absent tools including result readers call inspect_request_details(tools=[...]) "
     "or protocol=true and wait for the next request."
 )
@@ -262,7 +262,7 @@ def discovery_request(request, step, *, plan=None, verified_followup=False, comp
     else:
         mode = _batch_mode(history) if step else (followup or len(history) == 1 and history[0].get("role") == "user")
     plan_review = (plan and plan.status in {"draft", "approved"} and not request.expanded_tool_schemas
-                   and (mode == "expanded" or not step and not mode and len(history) > 1
+                   and (mode == "expanded" or not mode and len(history) > 1
                         and history[-1].get("role") == "user")
                    and any(s.status in {"pending", "awaiting"} for s in plan.steps))
     if not mode and not request.expanded_tool_schemas and not plan_review:
@@ -301,7 +301,7 @@ def discovery_request(request, step, *, plan=None, verified_followup=False, comp
 
     active = names & (_READERS | {"inspect_diagnostics", "check_model_claims", "save_report_version"}) if plan_review else set()
     intro = (_EXPLANATION + " model.<family> choices: " + ", ".join(sorted(MODEL_FAMILY_CONTRACTS))
-             + ". Deferred tools: " + ", ".join(sorted(names - STARTER - active)) + ".")
+             + ". Additional tools: " + ", ".join(sorted(names - STARTER)) + ".")
     schema = proposal.get("publication_schema", proposal["input_schema"])
     for branch in schema["oneOf"]:
         props = branch["properties"]

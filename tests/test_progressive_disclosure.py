@@ -78,6 +78,7 @@ def test_plan_forms_follow_prepared_steps_on_the_wire(tmp_path, monkeypatch):
         {"role": "user", "content": CONTINUATION_NOTE}])
     scoped, mode = discovery_request(request, 0, plan=plan)
     assert mode == "expanded" and len(scoped.tools) < len(request.tools), "Retain the open plan on continuation"
+    assert discovery_request(request, 1, plan=plan)[0].tools == scoped.tools, "Keep the same forms on a follow-up within a turn"
     assert not discovery_request(replace(request, full_workflow_protocol=True), 0, plan=plan)[1]
     done = send(3, replace(bound, status="done"))
     assert "plan_step_id" not in done["properties"] and "request_ref" in done["properties"]
