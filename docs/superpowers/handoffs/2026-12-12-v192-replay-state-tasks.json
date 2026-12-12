@@ -64,12 +64,22 @@
  ],
  "progress": {
   "M1": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "b97b4361"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_agent_eval_replay_registration.py",
+     "reason": "Keep replay worker state inside the task and flag all-transport-error runs without losing the closed input index."
+    }
+   ]
   },
   "M2": {
-   "status": "open",
-   "commits": []
+   "status": "done",
+   "commits": [
+    "0a41f5cc"
+   ]
   }
  },
  "baseline": "a6fd12b70c6b897f836c9d04d1bb4183d4d14396"
