@@ -90,6 +90,47 @@
    ]
   }
  ],
- "progress": {},
+ "progress": {
+  "W1": {
+   "status": "done",
+   "commits": [
+    "64804989",
+    "ec982c5c"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_preparation.py",
+     "reason": "Exercise joint capability discovery, current source references and actual plan saving."
+    },
+    {
+     "path": "tests/test_research_intents.py",
+     "reason": "Check non-disclosing multi-role feedback across both services."
+    },
+    {
+     "path": "tests/test_agent_multi_target_completion.py",
+     "reason": "Reject identical treatment and outcome roles in each declared target."
+    }
+   ]
+  },
+  "W2": {
+   "status": "done",
+   "commits": [
+    "b80c1094",
+    "dd53dbac"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_agent_eval_tool_reliability.py",
+     "reason": "Exclude changed submissions, manual edits and mismatched receipts from plan repair counts. Distinguish quoted markers from server completion."
+    }
+   ]
+  },
+  "W3": {
+   "status": "done",
+   "commits": [
+    "9f423339"
+   ]
+  }
+ },
  "baseline": "086a8a61bfe29d02f36b3297b845bc221f884abc"
 }
