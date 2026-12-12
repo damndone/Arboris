@@ -55,6 +55,22 @@ def test_read_each_fitted_source_once_and_reject_aliases_before_reading(tmp_path
     assert calls == [("read_model_results", run_root), ("_lmm_published_results", run_root)]
 
 
+def test_fit_receipt_names_terms_beyond_the_limit_in_persisted_order(tmp_path, monkeypatch):
+    from workbench.agent.context_tools_support import model_tools, workflow_results
+
+    root = tmp_path / "project"
+    _write_project_run(root)
+    model, = model_tools.read_model_results(root / "runs" / "run-a")
+    model["coefficients"].update({"x3": {"estimate": 3.}, "x2": {"estimate": 2.}})
+    monkeypatch.setattr(model_tools, "read_model_results", lambda path: [model])
+    monkeypatch.setattr(workflow_results, "ESTIMATED_TERMS", 1)
+    receipt = _load_provider_type()(root)._branch_estimates([{"run_id": "run-a"}])
+    shown, = receipt["models"]
+    assert [row["term"] for row in shown["coefficients"]] == ["x1"]
+    assert shown["terms_not_shown"] == ["x3", "x2"]
+    assert "inspect_project_model_coefficients" in receipt["read_more_with"]
+
+
 def test_estimates_too_large_for_the_message_are_left_to_the_tool(tmp_path, monkeypatch):
     root = tmp_path / "project"
     _write_project_run(root)

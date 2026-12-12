@@ -86,7 +86,9 @@ class ModelToolsMixin:
             term for result in results
             if isinstance(result, dict) and isinstance(result.get("coefficients"), dict)
             for term in result["coefficients"]))
-        return root, _read_requested_models(root, tuple(terms[:limit]), results=results), terms[limit:]
+        not_shown = terms[limit:] if len(terms) > limit else []
+        requested = tuple(terms[:limit] if not_shown else terms)
+        return root, _read_requested_models(root, requested, results=results), not_shown
 
     def inspect_project_model_coefficients(
         self,
