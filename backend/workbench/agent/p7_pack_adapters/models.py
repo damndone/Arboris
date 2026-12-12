@@ -219,16 +219,24 @@ def _treatment_inputs(frame: pd.DataFrame | None, request: Request):
     return source, columns, options
 
 
-def validate_treatment_effects_inputs(frame: pd.DataFrame | None, request: Request) -> None:
-    from workbench.engine.packs.treatment_effects import TreatmentEffectsError, treatment_sample
+def _apply_treatment(function, source, columns, **options):
+    from workbench.engine.packs.treatment_effects import TreatmentEffectsError
 
-    source, columns, _ = _treatment_inputs(frame, request)
     try:
-        treatment_sample(source, **columns)
+        return function(source, **columns, **options)
     except TreatmentEffectsError as exc:
         if exc.reason_code == "TREATMENT_EFFECTS_TREATMENT":
-            raise P7PackAdapterError("Treatment must contain both 0 and 1 on complete cases.") from exc
+            raise P7PackAdapterError(
+                f"{exc.reason_code}: Treatment must contain both 0 and 1 on complete cases."
+            ) from None
         raise
+
+
+def validate_treatment_effects_inputs(frame: pd.DataFrame | None, request: Request) -> None:
+    from workbench.engine.packs.treatment_effects import treatment_sample
+
+    source, columns, _ = _treatment_inputs(frame, request)
+    _apply_treatment(treatment_sample, source, columns)
 
 
 def execute_treatment_effects(frame: pd.DataFrame | None, request: Request) -> Result:
@@ -236,7 +244,8 @@ def execute_treatment_effects(frame: pd.DataFrame | None, request: Request) -> R
 
     source, columns, options = _treatment_inputs(frame, request)
     choices = {name: options[name] for name in ("method", "trim", "bootstrap_replications", "seed") if options.get(name) is not None}
-    return estimate_treatment_effect(source, **columns, estimand=str(_option(options, "estimand")), **choices)
+    return _apply_treatment(estimate_treatment_effect, source, columns,
+                            estimand=str(_option(options, "estimand")), **choices)
 
 
 def validate_matching_request(request: Request) -> Request:

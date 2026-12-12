@@ -126,6 +126,22 @@ def test_direct_workflow_and_intent_check_the_same_sample_once_before_approval(t
     assert not case.orchestrator.operation_store.list_records()
 
 
+def test_deferred_treatment_failure_names_the_constraint_without_revealing_levels(tmp_path, monkeypatch):
+    frame = sample()
+    case = design_fixture(tmp_path, monkeypatch, frame.assign(arm=frame.arm * 18467))
+    intent = {"design": "compose", "goals": [
+        {"capability": "data.subset", "bindings": {"columns": ["score", "arm", "age"]}},
+        {"capability": "treatment_effects.estimate", "from": [1], "bindings": {
+            "treatment": "arm", "outcome": "score", "covariates": ["age"],
+            "options": {"method": "aipw", "estimand": "ATT"}}}]}
+    proposed = _execute_tool(case, "run_operation", {
+        "source": {"run_id": case.run_id, "node_ref": "stage:source"}, "intent": intent})
+    assert proposed.ok and proposed.output["requires_confirmation"], proposed
+    result = confirm(case, proposed)
+    assert result.status == "failed" and "0 and 1" in str(result.error)
+    assert "18467" not in str(result.error), "Redact observed values on execution as well as preview"
+
+
 def test_treatment_preflight_uses_bound_complete_cases_and_explicit_estimator():
     frame = sample()
     design = next(item for item in catalog() if item["id"] == INTENT["design"])
