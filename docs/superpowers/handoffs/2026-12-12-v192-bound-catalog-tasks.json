@@ -62,6 +62,25 @@
    ]
   }
  ],
- "progress": {},
+ "progress": {
+  "E1": {
+   "status": "done",
+   "commits": [
+    "bf23a629"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_progressive_disclosure.py",
+     "reason": "Require a verified joint catalog, stable ordered tools, scoped workflow forms and explicit full recovery."
+    }
+   ]
+  },
+  "E2": {
+   "status": "done",
+   "commits": [
+    "5abc2b9c"
+   ]
+  }
+ },
  "baseline": "4c18af71919fe3ed6de75921e91b809440e1686e"
 }
