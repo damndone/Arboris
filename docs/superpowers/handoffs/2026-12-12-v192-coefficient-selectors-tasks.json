@@ -67,6 +67,29 @@
    ]
   }
  ],
- "progress": {},
+ "progress": {
+  "Z1": {
+   "status": "done",
+   "commits": [
+    "8c89348b"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_v192_agent_request_coefficient_receipt.py",
+     "reason": "Preserve bounded term IDs with policy checks."
+    },
+    {
+     "path": "tests/test_ols_covariance.py",
+     "reason": "Use a projected ID to rerun."
+    }
+   ]
+  },
+  "Z2": {
+   "status": "done",
+   "commits": [
+    "97db3c06"
+   ]
+  }
+ },
  "baseline": "98dce76636c2f723ad78538d80f404db817f33f9"
 }
