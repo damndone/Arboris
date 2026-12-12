@@ -624,6 +624,10 @@ PyObject* canonical_list(PyObject*, PyObject* values) {
 struct Column {
     char kind;  // f: float64, i: int64, u: uint64, b: bool, o: objects as csv.writer writes them
     Py_buffer buffer{};
+    Py_buffer auxiliary{};
+    const uint8_t* missing = nullptr;
+    int ticks_per_second = 0;
+    int epoch_shift = 0;
     bool has_buffer = false;
     PyObject* objects = nullptr;  // borrowed list for kind o
 };
@@ -633,6 +637,7 @@ struct Columns {
     ~Columns() {
         for (Column& column : items) {
             if (column.has_buffer) PyBuffer_Release(&column.buffer);
+            if (column.auxiliary.obj) PyBuffer_Release(&column.auxiliary);
         }
     }
 };
@@ -651,7 +656,7 @@ bool read_columns(PyObject* specs, Py_ssize_t rows, Columns& columns, const char
         Py_ssize_t length;
         const char* kind = PyUnicode_AsUTF8AndSize(PyTuple_GET_ITEM(spec, 0), &length);
         if (!kind) return false;
-        if (length != 1 || !std::strchr(allowed, kind[0])) {
+        if (length != 1 || !kind[0] || !std::strchr(allowed, kind[0])) {
             PyErr_SetString(PyExc_ValueError, "unknown column kind");
             return false;
         }
@@ -669,12 +674,57 @@ bool read_columns(PyObject* specs, Py_ssize_t rows, Columns& columns, const char
         }
         if (PyObject_GetBuffer(values, &column.buffer, PyBUF_C_CONTIGUOUS) < 0) return false;
         column.has_buffer = true;
+        if (column.kind == 'a') {
+            if (PyTuple_GET_SIZE(spec) < 3) {
+                PyErr_SetString(PyExc_ValueError, "a UTF-8 buffer needs its offsets");
+                return false;
+            }
+            auto& offsets = column.auxiliary;
+            if (PyObject_GetBuffer(PyTuple_GET_ITEM(spec, 2), &offsets, PyBUF_C_CONTIGUOUS) < 0) return false;
+            if (offsets.ndim != 1 || (offsets.itemsize != 4 && offsets.itemsize != 8)
+                    || offsets.len / offsets.itemsize - 1 != rows) {
+                PyErr_SetString(PyExc_ValueError, "expected one more UTF-8 offset than rows");
+                return false;
+            }
+            continue;
+        }
         const Py_ssize_t width = column.kind == 'b' ? 1 : column.kind == 'l' ? 4 : 8;
-        if (column.buffer.len != rows * width) {
+        if (column.buffer.len % width || column.buffer.len / width != rows) {
             PyErr_SetString(PyExc_ValueError, "column buffer does not hold one value per row");
             return false;
         }
+        if (std::strchr("iubl", column.kind) && PyTuple_GET_SIZE(spec) > 2 && PyTuple_GET_ITEM(spec, 2) != Py_None) {
+            auto& mask = column.auxiliary;
+            if (PyObject_GetBuffer(PyTuple_GET_ITEM(spec, 2), &mask, PyBUF_C_CONTIGUOUS) < 0) return false;
+            if (mask.len != rows) {
+                PyErr_SetString(PyExc_ValueError, "missing mask does not hold one flag per row");
+                return false;
+            }
+            column.missing = static_cast<const uint8_t*>(mask.buf);
+        }
     }
+    return true;
+}
+
+bool utf8_span(const Column& column, Py_ssize_t row, const char*& data, Py_ssize_t& length) {
+    const auto& offsets = column.auxiliary;
+    const auto* pair = static_cast<const char*>(offsets.buf) + row * offsets.itemsize;
+    int64_t start, end;
+    if (offsets.itemsize == 8) {
+        std::memcpy(&start, pair, 8);
+        std::memcpy(&end, pair + 8, 8);
+    } else {
+        int32_t bounds[2];
+        std::memcpy(bounds, pair, sizeof bounds);
+        start = bounds[0];
+        end = bounds[1];
+    }
+    if (start < 0 || start > end || end > column.buffer.len) {
+        PyErr_SetString(PyExc_ValueError, "UTF-8 offsets outside the text buffer");
+        return false;
+    }
+    length = end - start;
+    data = length ? static_cast<const char*>(column.buffer.buf) + start : "";
     return true;
 }
 
@@ -732,7 +782,7 @@ PyObject* csv_rows(PyObject*, PyObject* args) {
         std::string terminator;
         if (!text_argument(terminator_object, terminator)) return nullptr;
         Columns columns;
-        if (!read_columns(specs, rows, columns, "fiubo")) return nullptr;
+        if (!read_columns(specs, rows, columns, "fiuboa")) return nullptr;
         std::vector<ReprCache> reprs(columns.items.size(), ReprCache(static_cast<size_t>(stop - start)));
         std::string out;
         std::string field;
@@ -742,6 +792,7 @@ PyObject* csv_rows(PyObject*, PyObject* args) {
             for (size_t index = 0; index < columns.items.size(); ++index) {
                 const Column& column = columns.items[index];
                 if (index) out += ',';
+                if (column.missing && column.missing[row]) continue;
                 switch (column.kind) {
                     case 'f': {
                         const double number = static_cast<const double*>(column.buffer.buf)[row];
@@ -752,6 +803,13 @@ PyObject* csv_rows(PyObject*, PyObject* args) {
                     case 'i': append_int64(static_cast<const int64_t*>(column.buffer.buf)[row], out); break;
                     case 'u': append_uint64(static_cast<const uint64_t*>(column.buffer.buf)[row], out); break;
                     case 'b': out += static_cast<const uint8_t*>(column.buffer.buf)[row] ? "True" : "False"; break;
+                    case 'a': {
+                        Py_ssize_t length;
+                        const char* data;
+                        if (!utf8_span(column, row, data, length)) return nullptr;
+                        append_csv_field(data, static_cast<size_t>(length), terminator, out);
+                        break;
+                    }
                     default: {
                         field.clear();
                         if (!csv_object_text(PyList_GET_ITEM(column.objects, row), field)) return nullptr;
@@ -801,6 +859,21 @@ PyObject* utf8_extent(PyObject*, PyObject* values) {
     return Py_BuildValue("nn", longest, at);
 }
 
+double stata_milliseconds(const Column& column, Py_ssize_t row) {
+    int64_t ticks;
+    std::memcpy(&ticks, static_cast<const char*>(column.buffer.buf) + row * 8, sizeof ticks);
+    if (ticks == INT64_MIN) return Py_NAN;
+    const int64_t factor = column.ticks_per_second;
+    int64_t seconds = ticks / factor;
+    int64_t remainder = ticks % factor;
+    if (remainder < 0) {
+        --seconds;
+        remainder += factor;
+    }
+    return static_cast<double>(seconds + column.epoch_shift) * 1000.0
+        + static_cast<double>(remainder) / static_cast<double>(factor) * 1000.0;
+}
+
 // dta_rows(columns, start, stop, rows) -> the data-section bytes of rows [start, stop):
 // d = float64 (NaN is Stata's ".", larger than Stata's maximum raises), l = int32 with a
 // bool missing mask (None: none missing), s = list of str/None with its storage width.
@@ -814,37 +887,30 @@ PyObject* dta_rows(PyObject*, PyObject* args) {
     }
     try {
         Columns columns;
-        if (!read_columns(specs, rows, columns, "dls")) return nullptr;
-        std::vector<Py_buffer> masks(columns.items.size());
-        std::vector<bool> has_mask(columns.items.size(), false);
+        if (!read_columns(specs, rows, columns, "dlsat")) return nullptr;
         std::vector<size_t> widths(columns.items.size(), 0);
-        struct Release {
-            std::vector<Py_buffer>& buffers;
-            std::vector<bool>& held;
-            ~Release() {
-                for (size_t index = 0; index < buffers.size(); ++index) {
-                    if (held[index]) PyBuffer_Release(&buffers[index]);
-                }
-            }
-        } release{masks, has_mask};
         size_t row_width = 0;
         for (size_t index = 0; index < columns.items.size(); ++index) {
             PyObject* spec = PyList_GET_ITEM(specs, static_cast<Py_ssize_t>(index));
-            const char kind = columns.items[index].kind;
-            if (kind == 'l' && PyTuple_GET_SIZE(spec) > 2 && PyTuple_GET_ITEM(spec, 2) != Py_None) {
-                if (PyObject_GetBuffer(PyTuple_GET_ITEM(spec, 2), &masks[index], PyBUF_C_CONTIGUOUS) < 0) return nullptr;
-                has_mask[index] = true;
-                if (masks[index].len != rows) {
-                    PyErr_SetString(PyExc_ValueError, "missing mask does not hold one flag per row");
+            Column& column = columns.items[index];
+            const char kind = column.kind;
+            if (kind == 't') {
+                PyObject *tag, *ticks;
+                if (!PyArg_ParseTuple(spec, "OOii:datetime", &tag, &ticks, &column.ticks_per_second,
+                                      &column.epoch_shift)) return nullptr;
+                const int factor = column.ticks_per_second;
+                if (factor != 1000 && factor != 1000000 && factor != 1000000000) {
+                    PyErr_SetString(PyExc_ValueError, "unsupported Stata datetime resolution");
                     return nullptr;
                 }
-            }
-            if (kind == 's') {
-                if (PyTuple_GET_SIZE(spec) < 3) {
+                widths[index] = 8;
+            } else if (kind == 's' || kind == 'a') {
+                const Py_ssize_t width_at = kind == 'a' ? 3 : 2;
+                if (PyTuple_GET_SIZE(spec) <= width_at) {
                     PyErr_SetString(PyExc_ValueError, "a string column needs its width");
                     return nullptr;
                 }
-                const Py_ssize_t width = PyLong_AsSsize_t(PyTuple_GET_ITEM(spec, 2));
+                const Py_ssize_t width = PyLong_AsSsize_t(PyTuple_GET_ITEM(spec, width_at));
                 if (width < 1 || width > 2045) {
                     if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "string width outside 1..2045");
                     return nullptr;
@@ -863,8 +929,9 @@ PyObject* dta_rows(PyObject*, PyObject* args) {
         for (Py_ssize_t row = start; row < stop; ++row) {
             for (size_t index = 0; index < columns.items.size(); ++index) {
                 const Column& column = columns.items[index];
-                if (column.kind == 'd') {
-                    const double number = static_cast<const double*>(column.buffer.buf)[row];
+                if (column.kind == 'd' || column.kind == 't') {
+                    const double number = column.kind == 't' ? stata_milliseconds(column, row)
+                                                              : static_cast<const double*>(column.buffer.buf)[row];
                     if (std::isnan(number)) {
                         std::memcpy(cursor, &DTA_MISSING_DOUBLE, 8);
                     } else if (number > DTA_MAX_DOUBLE) {
@@ -874,7 +941,7 @@ PyObject* dta_rows(PyObject*, PyObject* args) {
                         std::memcpy(cursor, &number, 8);
                     }
                 } else if (column.kind == 'l') {
-                    if (has_mask[index] && static_cast<const uint8_t*>(masks[index].buf)[row]) {
+                    if (column.missing && column.missing[row]) {
                         std::memcpy(cursor, &DTA_MISSING_LONG, 4);
                     } else {
                         const int32_t number = static_cast<const int32_t*>(column.buffer.buf)[row];
@@ -885,15 +952,22 @@ PyObject* dta_rows(PyObject*, PyObject* args) {
                         std::memcpy(cursor, &number, 4);
                     }
                 } else {
-                    PyObject* item = PyList_GET_ITEM(column.objects, row);
-                    if (item != Py_None) {
-                        if (!PyUnicode_CheckExact(item)) {
-                            PyErr_SetString(PyExc_TypeError, "string column holds a non-str value");
-                            return nullptr;
+                    Py_ssize_t length = 0;
+                    const char* data = nullptr;
+                    if (column.kind == 'a') {
+                        if (!utf8_span(column, row, data, length)) return nullptr;
+                    } else {
+                        PyObject* item = PyList_GET_ITEM(column.objects, row);
+                        if (item != Py_None) {
+                            if (!PyUnicode_CheckExact(item)) {
+                                PyErr_SetString(PyExc_TypeError, "string column holds a non-str value");
+                                return nullptr;
+                            }
+                            data = PyUnicode_AsUTF8AndSize(item, &length);
+                            if (!data) return nullptr;
                         }
-                        Py_ssize_t length;
-                        const char* data = PyUnicode_AsUTF8AndSize(item, &length);
-                        if (!data) return nullptr;
+                    }
+                    if (length) {
                         if (static_cast<size_t>(length) > widths[index]) {
                             PyErr_SetString(PyExc_ValueError, "string longer than its storage width");
                             return nullptr;
