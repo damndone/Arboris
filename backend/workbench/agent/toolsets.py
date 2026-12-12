@@ -267,8 +267,8 @@ def build_chain_tool_registry(
         side_effect="proposal", scope_requirements=("chain",), handler=run_operation, normalize=normalize_operation,
         description=(
             "For a matching design send only fit_ref and playbook if supplied, else only source and intent. "
-            "Use inspected column_names. Map owner_run_id to source.run_id and dataset_node_id "
-            "(or dataset op_node_id) to source.node_ref. Ask about ambiguous roles. "
+            "Bind inspected columns. source = {run_id: owner_run_id, node_ref: dataset_node_id or dataset op_node_id}. "
+            "Clarify ambiguous roles. "
             "In Ask submit one proposal directly for compatible steps. Split at dependent decisions. "
             "For review omit prepare_only. Full call top-level fields include operation_id, target, preconditions, "
             "changes, evidence_refs, expected_effect, risks. Use inspected references and bound addresses. "

@@ -130,6 +130,27 @@ def test_one_wire_read_returns_fields_and_contract_then_obeys_policy_changes(tmp
     assert withheld["egress_withheld"] and "balance" not in str(withheld)
 
 
+def test_historical_read_keeps_joint_constraints_and_requires_both_tools_for_recall(tmp_path, monkeypatch):
+    from workbench.agent.request_details import resolve_references
+    from workbench.agent.tools import ToolVisibleError
+
+    root, args, _ = selected(tmp_path)
+    repo, ask, bodies = preparation(root, args, monkeypatch)
+    first = receipt(bodies[-1])
+    later = receipt(ask("Which fields are compatible?"))
+    assert "result_ref" in later and len(json.dumps(later)) < len(json.dumps(first))
+    view = later["output"]
+    assert "data_schema" in view, "Keep the actual column types and stored variation beside the method contract"
+    columns = expand_column_table(view["data_schema"])["columns"]
+    assert [c.get("distinct_non_null") for c in columns] == [2, None, 1, None]
+    assert set(view["contract"]["step_vocabulary"]["step_operations"]) == set(STEPS)
+    ref = later["result_ref"]
+    with pytest.raises(ToolVisibleError):
+        resolve_references(repo, "chain", [ref], {CONTRACT})
+    original = resolve_references(repo, "chain", [ref], {CONTRACT, SCHEMA})
+    assert json.loads(original[ref]["content"])["output"]["data_schema"] == first["output"]["data_schema"]
+
+
 @pytest.mark.parametrize("sensitive", ["sensitive", "restricted"])
 def test_joint_metadata_goes_through_the_column_redactor(tmp_path, monkeypatch, sensitive):
     root, args, _ = selected(tmp_path)

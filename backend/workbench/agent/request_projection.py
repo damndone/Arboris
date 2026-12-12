@@ -8,7 +8,7 @@ import re
 from typing import NamedTuple
 
 from ..egress import REQUEST_RESULT_REF, REQUEST_TOOL_OUT_OF_SCOPE
-from .bounds import expand_column_table, head
+from .bounds import column_table, expand_column_table, head
 from .fit_attention import read_fit_checks, split_attention
 from .request_details import STATE_NAME, LocalOperationReference, registered_fit_artifact
 
@@ -429,8 +429,8 @@ async def first_profile_address(runtime, root, session_id, source, signature):
     return {"role": "system", "name": "workbench_source_address", "content": _json({
         "protocol_version": "fit-operation-contract/v1",
         "observations": {"inspected_address": address, "profile_signature": signature},
-        "guidance": "Use the complete profile for column names and types. Reuse this address for this source only. "
-                    "Inspect missing facts or operation requirements as needed. Approval still applies.",
+        "guidance": "Complete schema for this source. For a matching intent use inspected_address.target as source. "
+                    "Read only missing facts. Approval still applies.",
     })}
 
 
@@ -640,6 +640,34 @@ def _bounded_workflow_summaries(steps):
     return summaries if summaries and len(_json(summaries).encode()) <= 3072 else None
 
 
+def _schema_preview(schema, *, retain_types):
+    if not isinstance(schema, dict) or schema.get("available") is not True:
+        return {}
+    dataset = schema.get("dataset_node_id")
+    view = {"dataset_node_id": dataset} if isinstance(dataset, str) and 0 < len(dataset) <= 180 else {}
+    columns = expand_column_table(schema).get("columns")
+    if not isinstance(columns, list) or not 0 < len(columns) <= 128:
+        return view
+    names = [item.get("name") for item in columns if isinstance(item, dict)]
+    if (len(names) != len(columns) or not all(isinstance(name, str) and name for name in names)
+            or len(_json(names).encode()) > 3072):
+        return view
+    if retain_types:
+        fields = ("name", "dtype", "distinct_non_null")
+        table = column_table({**_selected(schema, ("available", "row_count")),
+                              "columns": [_selected(c, fields) for c in columns]})
+        if len(_json(table).encode()) <= 3072:
+            return {**view, "data_schema": table}
+    groups = {}
+    for item in columns:
+        count = item.get("distinct_non_null")
+        key = str(count) if type(count) is int and 0 <= count <= 2 else "unspecified"
+        groups.setdefault(key, []).append(item["name"])
+    if groups.keys() != {"unspecified"} and len(_json(groups).encode()) <= 3072:
+        return {**view, "column_names_by_distinct_non_null": groups}
+    return {**view, "column_names": names}
+
+
 def summarize_guarded(message, reference, *, tool_id=None, workflow_steps=None):
     """Only summarize guarded successes. Withheld notices and corrective feedback stay verbatim."""
     content = message.get("content")
@@ -686,25 +714,8 @@ def summarize_guarded(message, reference, *, tool_id=None, workflow_steps=None):
         if tool_id == "run_operation" and output.get("executed") is True:
             if summaries := _bounded_workflow_summaries(output.get("results")):
                 preview["workflow_summaries"] = summaries
-        schema = output.get("data_schema")
-        if tool_id == "inspect_data_schema" and isinstance(schema, dict) and schema.get("available") is True:
-            dataset = schema.get("dataset_node_id")
-            if isinstance(dataset, str) and 0 < len(dataset) <= 180:
-                preview["dataset_node_id"] = dataset
-            columns = expand_column_table(schema).get("columns")
-            if isinstance(columns, list) and 0 < len(columns) <= 128:
-                names = [item.get("name") for item in columns if isinstance(item, dict)]
-                if (len(names) == len(columns) and all(isinstance(name, str) and name for name in names)
-                        and len(_json(names).encode()) <= 3072):
-                    groups = {}
-                    for item in columns:
-                        count = item.get("distinct_non_null")
-                        key = str(count) if type(count) is int and 0 <= count <= 2 else "unspecified"
-                        groups.setdefault(key, []).append(item["name"])
-                    if groups.keys() != {"unspecified"} and len(_json(groups).encode()) <= 3072:
-                        preview["column_names_by_distinct_non_null"] = groups
-                    else:
-                        preview["column_names"] = names
+        if tool_id in {"inspect_data_schema", "inspect_operation_contract"}:
+            preview.update(_schema_preview(output.get("data_schema"), retain_types=tool_id == "inspect_operation_contract"))
         check = output.get("delivery_check")
         if (tool_id == "run_operation" and output.get("executed") is True
                 and isinstance(check, dict) and "report_source_options" in check):
