@@ -515,9 +515,11 @@ class WorkflowResultsMixin:
             results.append(entry)
         research = getattr(record, "preconditions", {}).get("research")
         if research and results:
+            from ...research_actions import next_actions
             from ...research_intents import summary
 
             results[-1]["research"] = summary(self.project_root, research, record, for_agent=True)
+            results[-1]["next_actions"] = next_actions(record.status)
         return results
 
     def produced_model_estimates(self, run_id: str) -> dict[str, Any]:

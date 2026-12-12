@@ -183,9 +183,11 @@ def _result(root: Path, proposal, request_id: str, record=None) -> dict[str, Any
             "row_counts": dict(stored.row_counts) if stored is not None else {},
         })
     if "research" in proposal.preconditions:
+        from ..research_actions import next_actions
         from ..research_intents import summary
 
         response["research"] = summary(root, proposal.preconditions["research"], record)
+        response["next_actions"] = next_actions(response["status"])
     return response
 
 
@@ -200,7 +202,7 @@ def _manual_record(root, store, proposal_id):
         return None
 
 
-def research_preview(project_root, request_id):
+def _research_request(project_root, request_id):
     """Read an existing proposal without running or creating it."""
     root = Path(project_root).expanduser().resolve()
     store = ProposalStore(root / "workbench", create=False)
@@ -211,7 +213,21 @@ def research_preview(project_root, request_id):
         proposal = None
     if not proposal or "research" not in proposal.preconditions or proposal.command_id != request_id:
         raise _error("PREVIEW_NOT_FOUND", "No research preview exists for this request.", 404)
-    return _result(root, proposal, request_id, _manual_record(root, store, proposal.proposal_id))
+    return root, proposal, _manual_record(root, store, proposal.proposal_id)
+
+
+def research_preview(project_root, request_id):
+    root, proposal, record = _research_request(project_root, request_id)
+    return _result(root, proposal, request_id, record)
+
+
+def research_status(project_root, request_id):
+    """Keep the target for the server's scope check without opening any result artifacts."""
+    _, proposal, record = _research_request(project_root, request_id)
+    return {"request_id": request_id, "target": dict(proposal.target),
+            "status": record.status if record is not None else "awaiting_confirmation",
+            "steps": [{"step_id": step["step_id"], "operation_id": step["operation_id"]}
+                      for step in proposal.changes["steps"]]}
 
 
 def run_manual_operation(

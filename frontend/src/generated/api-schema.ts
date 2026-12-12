@@ -8097,6 +8097,8 @@ export interface components {
             expected_effect: string[];
             /** Fingerprint */
             fingerprint: string;
+            /** Next Actions */
+            next_actions?: string[];
             /** Operation Record Id */
             operation_record_id: string | null;
             /** Preview Id */

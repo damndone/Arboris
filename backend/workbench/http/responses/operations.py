@@ -126,3 +126,4 @@ class ManualOperationResponse(TypedDict):
     steps: list[ManualStepStatus]
     error: dict[str, object] | None
     research: NotRequired[ResearchSummary]
+    next_actions: NotRequired[list[str]]

@@ -8,10 +8,12 @@ from uuid import uuid4
 from jsonschema import Draft202012Validator
 
 from .identity.root import validate_project_root
+from .research_actions import next_actions
 
 VERSION = "2025-11-25"
 LINE_LIMIT = 1 << 20
 STATUS = "arboris_status"
+ACTION_META = "arboris/nextActions"
 IDENTITY = {"name": "arboris-research", "version": "1"}
 
 
@@ -57,7 +59,7 @@ class ResearchServer:
             for item in catalog()
         }
         self.tools[STATUS] = {
-            "description": "Check a preview from this connection. Returns status without dataset values.",
+            "description": "Check a preview from this connection without dataset values. Set _meta.arboris/nextActions to true for local follow-up options.",
             "inputSchema": {"type": "object", "properties": {"request_id": {"type": "string"}},
                             "required": ["request_id"], "additionalProperties": False},
         }
@@ -93,6 +95,9 @@ class ResearchServer:
             if name != STATUS:
                 self.pending.add(request_id)
                 data["review"] = "Enter the request ID in Analyze > Research on this dataset."
+            meta = params.get("_meta")
+            if isinstance(meta, dict) and meta.get(ACTION_META) is True:
+                data["next_actions"] = next_actions(data["status"])
             return _result(json.dumps(data, separators=(",", ":")), data)
         except Exception:
             return _result("Workbench refused the request. Check the selected dataset and bindings in Analyze.")
@@ -149,10 +154,11 @@ def scope_parser():
 
 def main():
     args = scope_parser().parse_args()
-    from .research_intents import catalog, lookup, preview
+    from .research_intents import catalog, preview
+    from .services.manual_operations import research_status
 
     target = {"kind": "dataset_node", "run_id": args.run_id, "node_id": args.node_id, "artifact_id": args.artifact_id}
-    ResearchServer(args.project_root, target, catalog, preview, lookup).serve(sys.stdin.buffer, sys.stdout.buffer)
+    ResearchServer(args.project_root, target, catalog, preview, research_status).serve(sys.stdin.buffer, sys.stdout.buffer)
 
 
 if __name__ == "__main__":
