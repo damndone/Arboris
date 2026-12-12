@@ -86,8 +86,13 @@ async def _invoke(core, call, tool_context):
                             call.get("arguments"), core.tools, tool_context)):
                         return ToolResult(tool_call_id=call_id, tool_id=tool_id, ok=False,
                                           error="invalid_tool_arguments", error_details=[detail])
-                    guidance = ("Nothing ran. Pair source only with intent. For a direct workflow, inspect "
-                                "operation.multi_step with step_operation_ids, then use target with changes.")
+                    args = call.get("arguments")
+                    if isinstance(args, dict) and "plan_step_id" in args and len(args) > 1:
+                        guidance = ("Nothing ran. For new proposals omit plan_step_id. Send only source and intent, "
+                                    "or a separate direct workflow once enabled. A prepared step takes plan_step_id alone.")
+                    else:
+                        guidance = ("Nothing ran. Pair source only with intent. For a direct workflow, inspect "
+                                    "operation.multi_step with step_operation_ids, then use target with changes.")
                 return ToolResult(tool_call_id=call_id, tool_id=tool_id, ok=False, error="tool_not_offered",
                                   error_details=[{"message": guidance}])
             request_scope = {"request_tool_names": sorted(offered)}

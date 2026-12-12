@@ -901,7 +901,8 @@ class OrchestrationTools:
                 **({"recovery": recovery} if recovery else {}),
                 **({"preflight": preflight} if preflight is not None else {}),
                 "plan": plan_tool_view(plan.to_dict()),
-                "update_hint": "For step updates, send plan.steps; plan.step_state is read-only audit evidence.",
+                "update_hint": ("Update plan.steps. plan.step_state is read-only. For new proposals omit plan_step_id. "
+                                "Send it alone only for a step already bound to a prepared proposal."),
                 **({"approval_reopened": (
                     "The approved plan's question, criteria, budget or allowed kinds changed, so it needs the "
                     "person's approval again, and the change is recorded. Question and criteria are fixed "

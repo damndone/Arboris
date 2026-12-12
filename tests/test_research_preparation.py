@@ -200,6 +200,7 @@ def test_selected_capability_keeps_the_inspected_plan_address(tmp_path, monkeypa
     plan = _execute_tool(case, "update_plan", {"question": question, "completion": completion, "steps": [
         {"step_id": "study", "title": "Estimate", "operation_ids": ["treatment_effects.estimate"]}]})
     assert plan.ok and plan.output["saved"], plan
+    assert "omit plan_step_id" in plan.output["update_hint"], "Explain how to submit new work after saving a plan"
     assert plan.output["plan"]["completion"]["source"]["artifact_id"] == case.artifact_id
 
 

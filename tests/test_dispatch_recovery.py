@@ -12,6 +12,18 @@ from workbench.agent.tools import MAX_VALIDATION_DETAIL_CHARS, MAX_VALIDATION_ER
 from workbench.http.agent_operation_routes import _run_read_only_proposal
 
 
+def test_prepared_step_mixed_with_a_new_request_keeps_the_refusal_and_names_the_conflict(tmp_path, monkeypatch):
+    for index, args in enumerate(({"source": {}, "intent": {}}, _request())):
+        root, address, _ = selected(tmp_path / str(index))
+        sent, _, _, _ = exchange(root, monkeypatch, [(CONTRACT, request(address))],
+                                 [("run_operation", dict(args, plan_step_id="private_step_name"))])
+        result = replies(sent[-1])[-1]
+        assert result["error"] == "tool_not_offered" and not result["output"]
+        message = result["error_details"][0]["message"]
+        assert "omit plan_step_id" in message and "private_step_name" not in message, (
+            "Name the incompatible reference without revealing its value or running either form")
+
+
 def test_only_conflicting_enabled_forms_are_argument_errors(tmp_path, monkeypatch):
     root, address, _ = selected(tmp_path)
     args = _request()
