@@ -229,8 +229,7 @@ def confirm_cast(project_root, spec, expected_fingerprint: str, *, execution_key
         return fresh, None
     if fresh.status != "ready":
         raise BlockedDataPreview(fresh)
-    persist = _persist_columns_cast if isinstance(spec, DataColumnsCastSpecV1) else _persist_column_cast
-    return fresh, persist(fresh, output, source, execution_key_value)
+    return fresh, _persist_cast(fresh, output, source, execution_key_value)
 
 
 def _apply_cast(project_root, spec, preview, execution_key_value):
@@ -254,90 +253,6 @@ def apply_data_column_cast(
     """
 
     return _apply_cast(project_root, spec, preview, execution_key_value)
-
-
-def _persist_column_cast(fresh, output_frame, source, execution_key_value):
-    spec = fresh.spec
-    run_root, _, _, source_artifact = source.current()
-    execution = execution_key_value or data_column_cast_execution_key(spec, fresh)
-    artifact_id = f"data_cast_{execution.removeprefix('exec_')}"
-    recipe_artifact_id = f"data_cast_recipe_{execution.removeprefix('exec_')}"
-    relative_dir = Path("derived") / "data_column_cast" / execution.removeprefix("exec_")
-    artifact_rel = (relative_dir / "data.csv").as_posix()
-    recipe_rel = (relative_dir / "recipe.json").as_posix()
-    artifact_path = run_root / artifact_rel
-    recipe_path = run_root / recipe_rel
-
-
-    recipe = {
-        "schema_version": "data-column-cast.v1",
-        "execution_key": execution,
-        "spec": spec.to_dict(),
-        "preview": fresh.to_dict(),
-        "source": {
-            "artifact_id": spec.source_artifact_id,
-            "sha256": source_artifact.get("sha256"),
-            "path": source_artifact.get("path"),
-        },
-        "result": {
-            "artifact_id": artifact_id,
-            "path": artifact_rel,
-            "schema_fingerprint": fresh.schema_fingerprint_after,
-        },
-    }
-    write_derived_artifact(artifact_path, output_frame, "csv", recipe_path, recipe)
-
-    digest = _ensure_registered_artifact(
-        run_root,
-        artifact_id=artifact_id,
-        path=artifact_path,
-        artifact_type="derived_data",
-        step="data.column.cast",
-        inputs=[spec.source_artifact_id],
-    )
-    _ensure_registered_artifact(
-        run_root,
-        artifact_id=recipe_artifact_id,
-        path=recipe_path,
-        artifact_type="metadata",
-        step="data.column.cast",
-        inputs=[spec.source_artifact_id, artifact_id],
-    )
-
-    child_node_id = f"data-cast:{execution.removeprefix('exec_')}"
-    store = _graph_store_for(run_root)
-    store.mutate(
-        spec.source_run_id,
-        lambda current: (
-            current
-            if child_node_id in current.nodes
-            else _commit_graph_child(
-                current,
-                spec=spec,
-                preview=fresh,
-                artifact_rel=artifact_rel,
-                recipe_rel=recipe_rel,
-                child_node_id=child_node_id,
-                execution_key=execution,
-                node_hash=digest,
-            )
-        ),
-    )
-    _ensure_node_index_entry(
-        run_root,
-        child_node_id=child_node_id,
-        node_hash=digest,
-        artifact_rel=artifact_rel,
-    )
-
-    return DataColumnCastEffect(
-        execution_key=execution,
-        artifact_id=artifact_id,
-        artifact_path=artifact_rel,
-        recipe_artifact_id=recipe_artifact_id,
-        recipe_path=recipe_rel,
-        child_node_id=child_node_id,
-    )
 
 
 def preview_data_columns_cast(
@@ -368,27 +283,35 @@ def apply_data_columns_cast(
     return _apply_cast(project_root, spec, preview, execution_key_value)
 
 
-def _persist_columns_cast(fresh, output_frame, source, execution_key_value):
+def _persist_cast(fresh, output_frame, source, execution_key_value):
     spec = fresh.spec
     run_root, _, _, source_artifact = source.current()
-    execution = execution_key_value or data_columns_cast_execution_key(spec, fresh)
+    execution = execution_key_value or _cast_execution_key(spec, fresh)
     key = execution.removeprefix("exec_")
-    data_ext = "xlsx" if spec.output_format == "xlsx" else "csv"
-    artifact_id = f"data_casts_{key}"
-    recipe_artifact_id = f"data_casts_recipe_{key}"
-    relative_dir = Path("derived") / "data_columns_cast" / key
+    batch = isinstance(spec, DataColumnsCastSpecV1)
+    if batch:
+        stage, prefix = "data.columns.cast", "data_casts"
+        commit_child, effect = _commit_batch_graph_child, DataColumnsCastEffect
+        output_format = spec.output_format
+    else:
+        stage, prefix = "data.column.cast", "data_cast"
+        commit_child, effect = _commit_graph_child, DataColumnCastEffect
+        output_format = "csv"
+    data_ext = "xlsx" if output_format == "xlsx" else "csv"
+    artifact_id = f"{prefix}_{key}"
+    recipe_artifact_id = f"{prefix}_recipe_{key}"
+    relative_dir = Path("derived") / stage.replace(".", "_") / key
     artifact_rel = (relative_dir / f"data.{data_ext}").as_posix()
     recipe_rel = (relative_dir / "recipe.json").as_posix()
     artifact_path = run_root / artifact_rel
     recipe_path = run_root / recipe_rel
 
-
     recipe = {
-        "schema_version": "data-columns-cast.v1",
+        "schema_version": stage.replace(".", "-") + ".v1",
         "execution_key": execution,
         "spec": spec.to_dict(),
         "preview": fresh.to_dict(),
-        "casts": [item.to_dict() for item in spec.casts],
+        **({"casts": [item.to_dict() for item in spec.casts]} if batch else {}),
         "source": {
             "artifact_id": spec.source_artifact_id,
             "sha256": source_artifact.get("sha256"),
@@ -400,14 +323,14 @@ def _persist_columns_cast(fresh, output_frame, source, execution_key_value):
             "schema_fingerprint": fresh.schema_fingerprint_after,
         },
     }
-    write_derived_artifact(artifact_path, output_frame, spec.output_format, recipe_path, recipe)
+    write_derived_artifact(artifact_path, output_frame, output_format, recipe_path, recipe)
 
     digest = _ensure_registered_artifact(
         run_root,
         artifact_id=artifact_id,
         path=artifact_path,
         artifact_type="derived_data",
-        step="data.columns.cast",
+        step=stage,
         inputs=[spec.source_artifact_id],
     )
     _ensure_registered_artifact(
@@ -415,18 +338,18 @@ def _persist_columns_cast(fresh, output_frame, source, execution_key_value):
         artifact_id=recipe_artifact_id,
         path=recipe_path,
         artifact_type="metadata",
-        step="data.columns.cast",
+        step=stage,
         inputs=[spec.source_artifact_id, artifact_id],
     )
 
-    child_node_id = f"data-casts:{key}"
+    child_node_id = f"{prefix.replace('_', '-')}:{key}"
     store = _graph_store_for(run_root)
     store.mutate(
         spec.source_run_id,
         lambda current: (
             current
             if child_node_id in current.nodes
-            else _commit_batch_graph_child(
+            else commit_child(
                 current,
                 spec=spec,
                 preview=fresh,
@@ -443,10 +366,10 @@ def _persist_columns_cast(fresh, output_frame, source, execution_key_value):
         child_node_id=child_node_id,
         node_hash=digest,
         artifact_rel=artifact_rel,
-        producing_stage="data.columns.cast",
+        producing_stage=stage,
     )
 
-    return DataColumnsCastEffect(
+    return effect(
         execution_key=execution,
         artifact_id=artifact_id,
         artifact_path=artifact_rel,
