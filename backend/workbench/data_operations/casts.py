@@ -192,9 +192,9 @@ def _resolve_data_column_cast_source(
     }, frame
 
 
-def data_column_cast_execution_key(
-    spec: DataColumnCastSpecV1,
-    preview: DataColumnCastPreview,
+def _cast_execution_key(
+    spec: DataColumnCastSpecV1 | DataColumnsCastSpecV1,
+    preview: DataColumnCastPreview | DataColumnsCastPreview,
 ) -> str:
     identity = {
         "spec": spec.to_dict(),
@@ -207,6 +207,13 @@ def data_column_cast_execution_key(
         )
     ).hexdigest()
     return f"exec_{digest[:32]}"
+
+
+def data_column_cast_execution_key(
+    spec: DataColumnCastSpecV1,
+    preview: DataColumnCastPreview,
+) -> str:
+    return _cast_execution_key(spec, preview)
 
 
 def confirm_cast(project_root, spec, expected_fingerprint: str, *, execution_key_value=None, materialize=True):
@@ -339,17 +346,7 @@ def data_columns_cast_execution_key(
     spec: DataColumnsCastSpecV1,
     preview: DataColumnsCastPreview,
 ) -> str:
-    identity = {
-        "spec": spec.to_dict(),
-        "preview_fingerprint": preview.fingerprint,
-        "source_sha256": preview.source_sha256,
-    }
-    digest = hashlib.sha256(
-        json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode(
-            "utf-8"
-        )
-    ).hexdigest()
-    return f"exec_{digest[:32]}"
+    return _cast_execution_key(spec, preview)
 
 
 def apply_data_columns_cast(

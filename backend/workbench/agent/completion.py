@@ -10,7 +10,6 @@ import json
 import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
 
 from ..canonical import sha256_canonical
 from .bounds import head, listed
@@ -1240,7 +1239,6 @@ def derive_evidence(project_root, contract, evidence, *, _products=None, session
         notes['bound_by_workbench'].append('diagnostics')
     report = given.get('report')
     selected_refs = [ref for key in ('models', 'diagnostics', 'sensitivity', 'results') for ref in result.get(key, [])]
-    selected = [products.load(ref) for ref in selected_refs]
 
     def uncovered(ref):
         return report_missing_sources(products, ref, selected_refs)

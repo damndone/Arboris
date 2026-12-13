@@ -6,7 +6,6 @@ import asyncio
 import hashlib
 import json
 from collections.abc import Mapping
-from typing import Any
 
 from .. import (causal_choice_check, convention_check, convention_field_check, method_check, numeric_grounding,
                 option_check, period_check, proportion_check)

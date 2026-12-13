@@ -234,7 +234,7 @@
  "backend/workbench/domain_memory/preflight.py": 3,
  "backend/workbench/econometrics/collinearity.py": 6,
  "backend/workbench/econometrics/count_models.py": 10,
- "backend/workbench/econometrics/diagnostics.py": 27,
+ "backend/workbench/econometrics/diagnostics.py": 9,
  "backend/workbench/econometrics/fit_support.py": 4,
  "backend/workbench/econometrics/iv_tests.py": 1,
  "backend/workbench/econometrics/normalize.py": 24,

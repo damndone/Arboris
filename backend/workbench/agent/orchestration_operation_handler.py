@@ -2,16 +2,19 @@
 from __future__ import annotations
 import asyncio
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from ..data_operations import preview_data_column_cast, preview_data_columns_cast
 from .chains import RerunExecutor
 from .genesis_upload import is_bound as is_uploaded_fit
 from .export_operations import EXPORT_OPERATIONS, execute_export, export_source
-from .execution import ChainExecutionLease, OperationEffect, execution_key
+from .execution import ChainExecutionLease, OperationEffect
 from .operations import OperationRecord
 from .proposals import ProposalStaleError
 from .workflow import execute_workflow, WorkflowStateStore
 from .orchestration_audit import (_workflow_failure_message)
+
+if TYPE_CHECKING:
+    from .orchestrator import WorkbenchOrchestrator
 
 _DATA_CHILD_NODE_OPERATIONS = frozenset(
     {"data.column.cast", "data.columns.cast", "code.execute", "operation.multi_step"}
