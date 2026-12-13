@@ -87,21 +87,53 @@ def _tool_content(body: dict) -> dict:
 # -- every tool is classified ------------------------------------------------
 
 
-def _declared_tool_ids() -> set[str]:
+def _context_tool_specs() -> dict[str, dict]:
+    from workbench.agent.context_tools_support.tool_specs import chain_tool_specs, global_tool_specs
+
+    return {**chain_tool_specs(top_level_operation_ids=[]), **global_tool_specs()}
+
+
+def _spec_key(keyword: ast.keyword) -> str | None:
+    value = keyword.value
+    if keyword.arg is None and isinstance(value, ast.Subscript) and isinstance(value.slice, ast.Constant):
+        return value.slice.value
+    return None
+
+
+def _tool_definition_ids() -> tuple[set[str], list[str]]:
+    """Tool ids of every ToolDefinition call, and the calls whose id this scan cannot read."""
     ids: set[str] = set()
+    unread: list[str] = []
     for path in BACKEND.rglob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
-            # Context tools keep their static fields in tool_specs.py as dict(tool_id=...).
-            constructor = getattr(node.func, "id", None) if isinstance(node, ast.Call) else None
-            if constructor == "ToolDefinition" or (constructor == "dict" and path.name == "tool_specs.py"):
-                for keyword in node.keywords:
-                    if keyword.arg == "tool_id" and isinstance(keyword.value, ast.Constant):
-                        ids.add(keyword.value.value)
+            if not (isinstance(node, ast.Call) and getattr(node.func, "id", None) == "ToolDefinition"):
+                continue
+            found = [keyword.value.value for keyword in node.keywords
+                     if keyword.arg == "tool_id" and isinstance(keyword.value, ast.Constant)]
+            found += [key for key in map(_spec_key, node.keywords) if key is not None]
+            if found:
+                ids.update(found)
+            else:
+                unread.append(f"{path.relative_to(BACKEND)}:{node.lineno}")
+    return ids, unread
+
+
+def _declared_tool_ids() -> set[str]:
+    ids, _ = _tool_definition_ids()
+    ids.update(spec["tool_id"] for spec in _context_tool_specs().values())
     from workbench.agent.notebook.planning_agent import NOTEBOOK_TOOLS
 
     ids.update(tool["tool_id"] for tool in NOTEBOOK_TOOLS)
     return ids
+
+
+def test_the_tool_scan_reads_every_tool_definition() -> None:
+    _, unread = _tool_definition_ids()
+    assert unread == [], "give each ToolDefinition a literal tool_id or **specs['<tool id>'] from tool_specs.py"
+    specs = _context_tool_specs()
+    assert {key for key, spec in specs.items() if spec["tool_id"] != key} == set(), "key each spec by its own tool_id"
+    assert {"inspect_data_schema", "inspect_project_numeric_summary", "export_dataset"} <= _declared_tool_ids()
 
 
 @pytest.mark.parametrize("tool_id", ["propose_operation", "propose_analysis_loop"])

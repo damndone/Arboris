@@ -1342,7 +1342,7 @@
  "tests/test_e2e_failure_recovery.py": 7,
  "tests/test_e2e_imputation_flow.py": 5,
  "tests/test_econometrics_engine.py": 14,
- "tests/test_egress.py": 10,
+ "tests/test_egress.py": 9,
  "tests/test_egress_attributed_values.py": 1,
  "tests/test_engine_capabilities.py": 1,
  "tests/test_engine_golden.py": 25,
