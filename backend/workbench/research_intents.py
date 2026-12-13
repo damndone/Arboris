@@ -245,8 +245,14 @@ DESIGNS = MappingProxyType({
 })
 
 
+def require_design(name):
+    if not isinstance(name, str) or name not in DESIGNS:
+        raise OperationValidationError("Choose a declared research design.")
+    return DESIGNS[name]
+
+
 def design_contract(name):
-    spec = DESIGNS[name]
+    spec = require_design(name)
     return {"id": name, "title": spec.title, "schema": dict(deepcopy(spec.schema(name)), description=spec.checks)}
 
 
@@ -276,9 +282,7 @@ def compile_intent(intent, target, frame, *, project_root=None):
         from .research_orchestration import compile_goals
 
         return compile_goals(intent, frame, project_root=project_root)
-    if not isinstance(name, str) or name not in DESIGNS:
-        raise OperationValidationError("Choose a declared research design.")
-    spec = DESIGNS[name]
+    spec = require_design(name)
     from .research_orchestration import validate_bindings
 
     validate_bindings(spec.schema(name), intent)

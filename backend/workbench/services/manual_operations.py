@@ -10,7 +10,7 @@ from typing import Any, Literal, Mapping
 from filelock import FileLock
 
 from ..agent.events import AgentEventStream
-from ..agent.operations import OperationRecordStore, OperationRegistry
+from ..agent.operations import OperationRecordStore
 from ..agent.orchestrator import WorkbenchOrchestrator
 from ..agent.plan_preflight import check_test_bindings
 from ..agent.proposals import ProposalConfirmationError, ProposalStaleError, ProposalStore
@@ -127,17 +127,21 @@ def _compile(root: Path, request: Mapping[str, Any], token: str):
     return draft, steps, upload, requires_confirmation
 
 
+def _receipt(proposal, request_id, record):
+    return {"request_id": request_id, "target": dict(proposal.target),
+            "status": record.status if record is not None else "awaiting_confirmation"}
+
+
 def _result(root: Path, proposal, request_id: str, record=None) -> dict[str, Any]:
     workflow_id = f"workflow_{record.record_id}" if record is not None else None
     if record is not None:
         workflow_id = str(record.execution.get("workflow_id") or workflow_id)
     response: dict[str, Any] = {
-        "request_id": request_id, "preview_id": proposal.proposal_id,
+        **_receipt(proposal, request_id, record), "preview_id": proposal.proposal_id,
         "fingerprint": proposal.fingerprint, "revision": proposal.revision,
-        "status": record.status if record is not None else "awaiting_confirmation",
         "confirmation_required": bool(proposal.preconditions["manual_confirmation_required"]),
         "workflow_id": workflow_id, "operation_record_id": record.record_id if record is not None else None,
-        "target": dict(proposal.target), "steps": [], "error": record.error if record is not None else None,
+        "steps": [], "error": record.error if record is not None else None,
         "expected_effect": list(proposal.expected_effect), "risks": list(proposal.risks),
     }
     state = None
@@ -229,8 +233,7 @@ def research_preview(project_root, request_id):
 def research_status(project_root, request_id):
     """Keep the target for the server's scope check without opening any result artifacts."""
     _, proposal, record = _research_request(project_root, request_id)
-    return {"request_id": request_id, "target": dict(proposal.target),
-            "status": record.status if record is not None else "awaiting_confirmation",
+    return {**_receipt(proposal, request_id, record),
             "steps": [{"step_id": step["step_id"], "operation_id": step["operation_id"]}
                       for step in proposal.changes["steps"]]}
 

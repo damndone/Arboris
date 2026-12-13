@@ -11,6 +11,7 @@ from ..context_compiler import registered_artifact_suffix, resolve_registered_ar
 from ..fit_attention import FIELD as ATTENTION_FIELD, fit_attention
 from ..operations import OperationRecord, OperationRecordStore
 from ..operation_outcome import produced_run
+from ..operation_records import ACTIVE, UNSUCCESSFUL
 from .result_selection import MAX_VALUES, item_fields, omitted, select_items
 from ...jsonl_store import read_jsonl
 from ..bounds import Cut, head
@@ -721,13 +722,13 @@ class WorkflowResultsMixin:
             if (record.chain_id == chain_id and record.agent_session_id == session_id
                     and record.workflow_step_id is None
                     and record_id in _record_ids(record)):
-                if record.status in {"failed", "cancelled", "rejected", "stale", "aborted"}:
+                if record.status in UNSUCCESSFUL:
                     cause = str((record.error or {}).get("message") or "no cause was recorded")[:600]
                     return ("OPERATION_RESULT_NOT_COMPLETED",
                             f"operation {record.record_id} ended {record.status}: {cause}. It produced no artifacts, "
                             "so there is nothing of it to read. Address that cause in a new proposal, or read an "
                             "operation that inspect_completed_operations lists as completed.")
-                if (record.status in {"pending", "submitted", "running", "recovering"}
+                if (record.status in ACTIVE
                         and record.target.get("run_id") == owner_run_id
                         and record.target.get("node_ref") == op_node_id):
                     return ("OPERATION_RESULT_NOT_COMPLETED",

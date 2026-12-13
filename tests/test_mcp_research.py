@@ -77,5 +77,20 @@ def test_uninitialized_and_malformed_requests_do_not_create_previews(tmp_path):
     assert pong == {"jsonrpc": "2.0", "id": 6, "result": {}}
 
 
+def test_status_requires_an_unmodified_id_from_this_connection(tmp_path):
+    first, second = (ResearchServer(tmp_path, TARGET, catalog, preview, lookup) for _ in range(2))
+    create = {"name": "arboris_preview_example", "arguments": DESIGN}
+    request = first._call(create)["result"]["structuredContent"]["request_id"]
+    first._call(create)
+
+    def status(server, value):
+        return server._call({"name": "arboris_status", "arguments": {"request_id": value}})["result"]
+
+    assert status(second, request)["isError"]
+    assert status(first, request[:-1] + ("0" if request[-1] != "0" else "1"))["isError"]
+    assert status(first, request.replace("mcp-", "mcp-π", 1))["isError"]
+    assert status(first, request)["structuredContent"]["status"] == "completed"
+
+
 if __name__ == "__main__":
     ResearchServer(Path(sys.argv[1]), TARGET, catalog, preview, lookup).serve(sys.stdin.buffer, sys.stdout.buffer)

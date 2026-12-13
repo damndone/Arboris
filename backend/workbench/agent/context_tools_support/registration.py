@@ -158,23 +158,20 @@ class RegistrationMixin:
             step_ids = tuple(str(item) for item in arguments.get("step_operation_ids") or ())
             if selected:
                 from ...contracts.common.errors import OperationValidationError
-                from ...research_actions import workflow_allowed
-                from ...research_intents import DESIGNS, design_contract
-                from ...research_orchestration import capability_page, operation_for
+                from ...research_actions import can_compose
+                from ...research_orchestration import research_selection
 
                 if arguments["operation_id"] != "operation.multi_step" or step_ids:
                     raise ToolVisibleError("Select operation.multi_step and omit step_operation_ids for research_capability.")
-                design = DESIGNS.get(selected)
+                scope = context.metadata
+                if not can_compose(scope, scope.get("request_tool_names", ())):
+                    raise ToolVisibleError("Project permission required to compose this operation.")
                 try:
-                    step_ids = design.required_operations if design else (operation_for(selected),)
+                    step_ids, selection = research_selection(selected, scope.get("read_policies", ()))
                 except OperationValidationError as exc:
                     raise ToolVisibleError(str(exc)) from exc
-                scope = context.metadata
-                if ("run_operation" not in scope.get("request_tool_names", ())
-                        or "allowed_operations" in scope and "operation.multi_step" not in (scope["allowed_operations"] or ())):
-                    raise ToolVisibleError("Project permission required to compose this operation.")
-                if not workflow_allowed(step_ids, scope.get("read_policies", ())):
-                    raise ToolPermissionError("Project permission required to compose this operation.")
+                except PermissionError as exc:
+                    raise ToolPermissionError(str(exc)) from exc
             result = self.inspect_operation_contract(
                 InspectOperationContractRequest(
                     request_id=str(
@@ -193,12 +190,7 @@ class RegistrationMixin:
             if selected:
                 contract = result["contract"]
                 result["contract"] = {k: contract[k] for k in ("op_type", "schema_id", "contract_owner")}
-                if design:
-                    result["research_capability"] = design_contract(selected)
-                    result["intent_template"] = {"design": selected}
-                    result["use"] = "Fill intent fields from research_capability.schema. Submit only source and intent."
-                else:
-                    result["research_capability"], = capability_page(capability=selected)["items"]
+                result.update(selection)
             return result
 
         def inspect_project_model_coefficients(

@@ -7,13 +7,32 @@ BINDING_FACTS_BUDGET = 512
 
 
 def next_actions(status: str) -> list[str]:
+    from .agent.operation_records import UNSUCCESSFUL
+
     if status == "awaiting_confirmation":
         return ["review_in_workbench"]
     if status == "completed":
         return ["inspect_evidence_in_workbench"]
-    if status in {"failed", "refused", "cancelled"}:
+    if status == "refused" or status in UNSUCCESSFUL:
         return ["inspect_failure_in_workbench"]
     return []
+
+
+def can_compose(scope, tools):
+    return "run_operation" in tools and (
+        "allowed_operations" not in scope or "operation.multi_step" in (scope["allowed_operations"] or ())
+    )
+
+
+def intent_allowed(intent, policies):
+    from .research_intents import require_design
+    from .research_orchestration import operation_for
+
+    if intent.get("design") == "compose":
+        operations = [operation_for(goal["capability"]) for goal in intent["goals"]]
+    else:
+        operations = require_design(intent.get("design")).required_operations
+    return workflow_allowed(operations, policies)
 
 
 def workflow_allowed(operations, policies):
@@ -35,8 +54,20 @@ def _binding_hint(roles):
     return text + "Inspect research_capability for exact types."
 
 
+def _permitted_roles(names, policies):
+    from .research_orchestration import compose_roles
+
+    roles = compose_roles(names)
+    steps = [role.get("step_operation_id", name) for name, role in roles.items()]
+    return roles if steps and workflow_allowed(steps, policies) else {}
+
+
+def _template(names):
+    return {"design": "compose", "goals": [{"capability": name, "bindings": {}} for name in names]}
+
+
 def _compose_hint(view, policies):
-    from .research_orchestration import compose_roles, operation_for
+    from .research_orchestration import operation_for
 
     selected = view.get("research_capability")
     if selected:
@@ -45,7 +76,7 @@ def _compose_hint(view, policies):
         if not workflow_allowed([step], policies):
             return None
         hint = {"design": "compose", "capability": name, "bindings": "research_capability.schema",
-                "intent_template": {"design": "compose", "goals": [{"capability": name, "bindings": {}}]},
+                "intent_template": _template([name]),
                 "use": "Fill goals[0].bindings from research_capability.schema. Submit only source and intent."}
         if step != name:
             hint["step_operation_id"] = step
@@ -56,35 +87,31 @@ def _compose_hint(view, policies):
     unknown = vocab.get("unknown_step_operation_ids", [])
     if not 1 <= len(specs) + len(unknown) <= 12 or any("fields" not in spec for spec in specs.values()):
         return None
-    roles = compose_roles([*specs, *unknown])
+    roles = _permitted_roles([*specs, *unknown], policies)
     if not roles or any("step_operation_id" not in roles[name] for name in unknown):
         return None
-    if workflow_allowed([role.get("step_operation_id", name) for name, role in roles.items()], policies):
-        return {"design": "compose", "goal_bindings": roles,
-                "use": _binding_hint(roles) + (
-                           " These capabilities are valid for compose. For direct steps inspect their step_operation_id."
-                           if unknown else "")}
+    return {"design": "compose", "goal_bindings": roles,
+            "use": _binding_hint(roles) + (
+                " These capabilities are valid for compose. For direct steps inspect their step_operation_id."
+                if unknown else "")}
 
 
 def plan_actions(plan, context, registry):
     from .agent.plans import next_unprepared_operations
-    from .research_orchestration import compose_roles
 
     scope = context.metadata
     if (not scope.get("discovery") or plan.status != "draft"
-            or not {"inspect_operation_contract", "run_operation"} <= set(scope.get("offered_tools", ()))
-            or "allowed_operations" in scope and "operation.multi_step" not in (scope["allowed_operations"] or ())):
+            or "inspect_operation_contract" not in scope.get("offered_tools", ())
+            or not can_compose(scope, scope.get("offered_tools", ()))):
         return {}
     operations = next_unprepared_operations(plan)
     if not 1 <= len(operations) <= 12:
         return {}
     policies = registry.recovery_policies(context.session_id, scope, operations[0])
-    if policies is None or not (roles := compose_roles(operations)):
-        return {}
-    if not workflow_allowed([role.get("step_operation_id", op) for op, role in roles.items()], policies):
+    if policies is None or not (roles := _permitted_roles(operations, policies)):
         return {}
     return {"next_actions": ["run_operation", "inspect_operation_contract"], "compose": {
-        "intent_template": {"design": "compose", "goals": [{"capability": op, "bindings": {}} for op in operations]},
+        "intent_template": _template(operations),
         "goal_bindings": roles, "use": _binding_hint(roles)}}
 
 
@@ -108,8 +135,7 @@ def inspection_actions(tool, view, metadata):
     reads.append("inspect_request_details")
     allowed = permitted_reads(policies, set(offered).intersection(reads))
     choices = [name for name in reads if name in allowed]
-    can_propose = "run_operation" in offered and ("allowed_operations" not in metadata
-                    or "operation.multi_step" in (metadata["allowed_operations"] or ()))
+    can_propose = can_compose(metadata, offered)
     if can_propose and contract and (schema is None or schema.get("available") is True):
         name = view.get("research_capability", {}).get("id")
         if name in DESIGNS:

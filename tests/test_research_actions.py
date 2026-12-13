@@ -107,6 +107,30 @@ def test_discovery_intersects_current_reads_and_required_steps_without_granting_
     assert "run_operation" not in limited.get("next_actions", []) and "design_checks" not in limited
 
 
+def test_named_design_rechecks_project_permission_before_binding(tmp_path, monkeypatch):
+    from tests.test_agent_plan_preflight import _execute_tool
+    from workbench.agent.permission_config import MISSING_PERMISSIONS_REVISION, save_project_permission_settings
+
+    case = design_fixture(tmp_path, monkeypatch, data())
+    case.orchestrator.tool_registry("chain-a")
+    save_project_permission_settings(case.project_root, expected_revision=MISSING_PERMISSIONS_REVISION,
+        payload={"deny": [{"class": "analyze", "operation_id": "test.t_tests"}]})
+    args = {"source": {"run_id": case.run_id, "node_ref": "stage:source"},
+            "intent": {"design": "compare_means", "group": "city", "outcome": "deposits"}}
+    result = _execute_tool(case, "run_operation", args)
+    assert not result.ok and "Project permission required" in str(result), "Check mandatory steps before binding"
+
+
+def test_only_completed_records_offer_evidence():
+    from workbench.research_actions import next_actions
+
+    for status in ("cancelled", "stale", "rejected", "failed", "aborted", "refused"):
+        assert next_actions(status) == ["inspect_failure_in_workbench"]
+    for status in ("submitted", "pending", "running", "recovering", "unknown"):
+        assert not next_actions(status)
+    assert next_actions("completed") == ["inspect_evidence_in_workbench"]
+
+
 def test_catalog_lists_the_followup_read_only_when_available_and_permitted():
     from workbench.agent.permissions import PermissionClass, Rule, Rules
     from workbench.research_actions import inspection_actions

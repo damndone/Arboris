@@ -1,9 +1,10 @@
 """Local MCP tools scoped to previewing declared intents on a single selected dataset."""
 
 import argparse
+import hmac
 import json
+import secrets
 import sys
-from uuid import uuid4
 
 from jsonschema import Draft202012Validator
 
@@ -64,7 +65,7 @@ class ResearchServer:
         self.project = validate_project_root(project_root)
         self.target = dict(target)
         self.preview, self.lookup = preview, lookup
-        self.pending = set()
+        self._connection_key = secrets.token_bytes(32)
         self.phase = "start"
         self.tools = {
             "arboris_preview_" + item["id"]: {
@@ -90,6 +91,15 @@ class ResearchServer:
             "inputSchema": COMPOSE_SCHEMA,
         }
 
+    def _preview_id(self, nonce):
+        tag = hmac.digest(self._connection_key, nonce.encode("ascii"), "sha256").hex()
+        return f"mcp-{nonce}-{tag}"
+
+    def _issued_here(self, request_id):
+        nonce = request_id.removeprefix("mcp-").partition("-")[0]
+        return (len(nonce) == 32 and request_id.isascii()
+                and hmac.compare_digest(request_id, self._preview_id(nonce)))
+
     def _call(self, params):
         from .research_orchestration import capability_page, verify_single_source
 
@@ -108,13 +118,13 @@ class ResearchServer:
                 return _structured(capability_page(**args))
             if name == STATUS:
                 request_id = args["request_id"]
-                if not isinstance(request_id, str) or request_id not in self.pending:
+                if not self._issued_here(request_id):
                     return _result("Use a request ID from this connection.")
                 receipt = self.lookup(root, request_id)
             else:
                 if name == COMPOSE:
                     verify_single_source(args)
-                request_id = "mcp-" + uuid4().hex
+                request_id = self._preview_id(secrets.token_hex(16))
                 receipt = self.preview(root, self.target, args, request_id)
             target = receipt["target"]
             if (receipt["request_id"] != request_id or target.get("run_id") != self.target["run_id"]
@@ -125,7 +135,6 @@ class ResearchServer:
                     "steps": [{"step_id": step["step_id"], "operation_id": step["operation_id"]}
                               for step in receipt["steps"]]}
             if name != STATUS:
-                self.pending.add(request_id)
                 data["review"] = "Enter the request ID in Analyze > Research on this dataset."
             meta = params.get("_meta")
             if isinstance(meta, dict) and meta.get(ACTION_META) is True:

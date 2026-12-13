@@ -15,6 +15,18 @@ from ..jsonl_store import append_jsonl_atomic, read_jsonl
 from .operation_definitions import OperationRecordTransitionError, _now
 
 
+FINAL_RECORD_STATES = frozenset({"completed", "failed", "stale", "cancelled"})
+TERMINAL = FINAL_RECORD_STATES | {"rejected", "aborted"}
+UNSUCCESSFUL = TERMINAL - {"completed"}
+_TRANSITIONS = {
+    "pending": FINAL_RECORD_STATES | {"submitted", "running", "recovering"},
+    "submitted": FINAL_RECORD_STATES | {"running", "recovering"},
+    "running": FINAL_RECORD_STATES | {"recovering"},
+    "recovering": FINAL_RECORD_STATES | {"submitted", "running"},
+}
+ACTIVE = frozenset(_TRANSITIONS)
+
+
 @dataclass(frozen=True)
 class OperationRecord:
     record_id: str
@@ -226,7 +238,7 @@ class OperationRecordStore:
             raise ValueError("execution_key and lease_owner are required")
         with self._lock:
             current = self.get(record_id)
-            if current.status in {"completed", "failed", "stale", "cancelled"}:
+            if current.status in TERMINAL:
                 raise OperationClaimConflict(
                     f"terminal operation cannot be claimed: {record_id}"
                 )
@@ -338,17 +350,7 @@ class OperationRecordStore:
             )
             if status == current.status and not has_payload:
                 return current
-            allowed = {
-                "pending": {"submitted", "running", "completed", "failed", "stale", "cancelled", "recovering"},
-                "submitted": {"running", "completed", "failed", "stale", "cancelled", "recovering"},
-                "running": {"completed", "failed", "stale", "cancelled", "recovering"},
-                "recovering": {"submitted", "running", "completed", "failed", "stale", "cancelled"},
-                "completed": set(),
-                "failed": set(),
-                "stale": set(),
-                "cancelled": set(),
-            }
-            if status != current.status and status not in allowed.get(current.status, set()):
+            if status != current.status and status not in _TRANSITIONS.get(current.status, ()):
                 raise OperationRecordTransitionError(
                     f"invalid operation record transition: {current.status} -> {status}"
                 )

@@ -7,11 +7,9 @@ from pathlib import Path
 from typing import Any, Mapping
 from ..egress import RESEARCH_RESULTS_LINE
 from .bounds import listed
+from .operation_records import TERMINAL
 
 OUTCOME_NAME = "workbench_operation_result"
-# Statuses after which an operation changes no more. Confirming returns while
-# a rerun still runs; the outcome is told again once it reaches one of these.
-TERMINAL = frozenset({"completed", "failed", "cancelled", "rejected", "stale", "aborted"})
 
 
 def produced_run(record: Mapping[str, Any]) -> str | None:

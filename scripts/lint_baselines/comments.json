@@ -65,7 +65,7 @@
  "backend/workbench/agent/numeric_grounding.py": 32,
  "backend/workbench/agent/operation_definitions.py": 11,
  "backend/workbench/agent/operation_handlers/proposal_arguments.py": 15,
- "backend/workbench/agent/operation_outcome.py": 19,
+ "backend/workbench/agent/operation_outcome.py": 17,
  "backend/workbench/agent/operation_records.py": 8,
  "backend/workbench/agent/operation_request_refs.py": 4,
  "backend/workbench/agent/operation_schemas.py": 34,

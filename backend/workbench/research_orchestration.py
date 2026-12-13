@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from types import SimpleNamespace
-from typing import Any, Literal, NotRequired
+from typing import Any, Literal, NamedTuple, NotRequired
 
 from jsonschema import Draft202012Validator
 from typing_extensions import TypedDict
@@ -48,36 +48,92 @@ _MODEL_CONTEXT = frozenset(key for family in MODEL_FAMILY_CONTRACTS.values() for
 _BRANCH_ONLY = FROZEN_BRANCH_FIELDS - FROZEN_STEP_FIELDS
 
 
-def _route(name):
+class _Capability(NamedTuple):
+    name: str
+    route: str
+    reason: str | None = None
+
+    @property
+    def operation(self):
+        if self.reason:
+            raise OperationValidationError(f"{self.name}: {self.reason}")
+        return "model.genesis" if self.route == "model" else self.name
+
+    @property
+    def step(self):
+        return STEPS.get(self.name if self.reason else self.operation)
+
+    def describe(self, *, detail=False, needle=""):
+        step = self.step
+        summary = step.summary.partition("Example spec:")[0].strip() if step else self.reason
+        title = present(self.name, summary)["name"]
+        if needle and needle not in f"{self.name} {title} {summary}".casefold():
+            return None
+        row = {"id": self.name, "title": title, "route": self.route}
+        if self.reason:
+            row["reason"] = self.reason
+        if detail:
+            row["summary"] = summary
+            if self.name in _ROUTES:
+                row["requirements"] = {"surface": _ROUTES[self.name], "targets": list(_TARGETS[self.name])}
+            elif not self.reason:
+                row["schema"] = _binding_schema(self)
+                row["requirements"] = _requirements(self.operation, step)
+        return row
+
+
+def _resolve(name):
     contract = STEPS.get(name)
     if contract:
         if contract.risk_level == "high" and (name in _ROUTES or not contract.produces_model_branches):
-            return "dedicated", "Use the authorized " + _ROUTES.get(name, "extension") + " gateway."
-        return "workflow", None
+            return _Capability(name, "dedicated", "Use the authorized " + _ROUTES.get(name, "extension") + " gateway.")
+        return _Capability(name, "workflow")
     if name.startswith("model.") and name[6:] in MODEL_FAMILY_CONTRACTS:
-        return "model", None
+        return _Capability(name, "model")
     if name == "operation.multi_step":
-        return "container", "Compose goals here. A workflow cannot be nested inside another."
+        return _Capability(name, "container", "Compose goals here. A workflow cannot be nested inside another.")
     if name in _ROUTES:
-        return "dedicated", "Use the existing " + _ROUTES[name] + " interface and its permissions."
-    return "proposal", "Use the standalone proposal and its confirmation flow."
+        return _Capability(name, "dedicated", "Use the existing " + _ROUTES[name] + " interface and its permissions.")
+    return _Capability(name, "proposal", "Use the standalone proposal and its confirmation flow.")
+
+
+def _registered(method):
+    if method.route != "proposal":
+        return True
+    from .agent.operations import OperationRegistry
+
+    return method.name in OperationRegistry().operation_ids()
+
+
+def _require(name):
+    method = _resolve(name)
+    if not _registered(method):
+        raise OperationValidationError(f"Unknown capability {name}. Select a registered method.")
+    return method
 
 
 def operation_for(name):
-    route, reason = _route(name)
-    if route == "proposal":
-        from .agent.operations import OperationRegistry
-
-        if name not in OperationRegistry().operation_ids():
-            raise OperationValidationError(f"Unknown capability {name}. Select a registered method.")
-    if reason:
-        raise OperationValidationError(f"{name}: {reason}")
-    return "model.genesis" if route == "model" else name
+    return _require(name).operation
 
 
-def _binding_schema(name):
-    operation = operation_for(name)
-    contract = STEPS[operation]
+def research_selection(name, policies):
+    """Resolve one declared design or method, publishing bindings only after checking its steps."""
+    from .research_actions import workflow_allowed
+    from .research_intents import DESIGNS, design_contract
+
+    design = DESIGNS.get(name)
+    method = None if design else _require(name)
+    steps = design.required_operations if design else (method.operation,)
+    if not workflow_allowed(steps, policies):
+        raise PermissionError("Project permission required to compose this operation.")
+    if design:
+        return steps, {"research_capability": design_contract(name), "intent_template": {"design": name},
+                       "use": "Fill intent fields from research_capability.schema. Submit only source and intent."}
+    return steps, {"research_capability": method.describe(detail=True)}
+
+
+def _binding_schema(method):
+    name, operation, contract = method.name, method.operation, method.step
     schema = contract.to_schema()
     props = schema["properties"]
     required = set(schema["required"])
@@ -161,11 +217,11 @@ def compose_roles(names):
     """Project the actual binding contract beside a detailed step lookup, without duplicating its options."""
     roles = {}
     for name in sorted(names):
-        if _route(name)[0] not in {"workflow", "model"}:
+        method = _resolve(name)
+        if method.reason:
             return {}
-        operation = operation_for(name)
-        step = STEPS[operation]
-        schema = _binding_schema(name)
+        operation, step = method.operation, method.step
+        schema = _binding_schema(method)
         required = schema["required"]
         roles[name] = {"required": required, "optional": sorted(schema["properties"].keys() - set(required))}
         minimums = {key: schema["properties"][key]["minItems"] for key in required
@@ -186,12 +242,13 @@ def capability_patch(intent, policies):
     from .research_actions import workflow_allowed
 
     name = intent["design"]
-    if _route(name)[0] not in {"workflow", "model"}:
+    method = _resolve(name)
+    if method.reason:
         return None
-    operation = operation_for(name)
+    operation = method.operation
     if not workflow_allowed([operation], policies):
         return None
-    schema = _binding_schema(name)
+    schema = _binding_schema(method)
     bindings = {key: value for key, value in intent.items() if key != "design"}
     nested = "column_bindings" in bindings and "column_bindings" not in schema["properties"]
     if nested:
@@ -270,30 +327,15 @@ def capability_page(*, query="", offset=0, capability=None) -> CapabilityPage:
     if capability is None:
         names = set(STEPS) | {f"model.{name}" for name in MODEL_FAMILY_CONTRACTS} | _ROUTES.keys()
         names.update(OperationRegistry().operation_ids())
-    elif _route(capability)[0] != "proposal" or capability in OperationRegistry().operation_ids():
-        names = {capability}
+        methods = map(_resolve, sorted(names))
     else:
-        names = set()
+        selected = _resolve(capability)
+        methods = (selected,) if _registered(selected) else ()
     rows = []
     needle = query.strip().casefold()
-    for name in sorted(names):
-        route, reason = _route(name)
-        step = STEPS.get("model.genesis" if route == "model" else name)
-        summary = step.summary.partition("Example spec:")[0].strip() if step else reason
-        title = present(name, summary)["name"]
-        if needle and needle not in f"{name} {title} {summary}".casefold():
-            continue
-        row = {"id": name, "title": title, "route": route}
-        if reason:
-            row["reason"] = reason
-        if capability is not None:
-            row["summary"] = summary
-            if name in _ROUTES:
-                row["requirements"] = {"surface": _ROUTES[name], "targets": list(_TARGETS[name])}
-            elif not reason:
-                row["schema"] = _binding_schema(name)
-                row["requirements"] = _requirements(operation_for(name), step)
-        rows.append(row)
+    for method in methods:
+        if row := method.describe(detail=capability is not None, needle=needle):
+            rows.append(row)
     return {"items": rows[offset:offset + 20], "total": len(rows)}
 
 
@@ -306,10 +348,10 @@ def validate_bindings(schema, obj):
 
 def _spec(goal, number):
     name = goal["capability"]
-    operation = operation_for(name)
-    contract = STEPS[operation]
+    method = _require(name)
+    operation, contract = method.operation, method.step
     fields = deepcopy(goal["bindings"])
-    validate_bindings(_binding_schema(name), fields)
+    validate_bindings(_binding_schema(method), fields)
     if name != operation:
         branch = {"branch_id": f"fit{number}", **{k: fields.pop(k) for k in sorted(_BRANCH_ONLY) if k in fields}}
         fields.update(model_family=name[6:], branches=[branch])
