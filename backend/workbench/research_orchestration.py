@@ -99,11 +99,13 @@ def _binding_schema(name):
         column = {"type": "string", "minLength": 1, "x-column": True}
         if family.allows_covariance:
             props["covariance"]["enum"] = list(family.genesis_covariances)
-            if "clustered" not in family.genesis_covariances:
+            if family.clustered_rerun:
                 props["covariance"]["description"] = (
                     "For clustered inference inspect model.rerun on a conventional fit. "
                     "Adding fixed effects changes the specification."
                 )
+            elif not family.supports_clustering:
+                props["covariance"]["description"] = "No cluster column is supported. Preserve the requested inference."
         for key in family.column_spec_fields:
             if key in family.required_column_lists:
                 props[key].update(type="array", minItems=1, items=column, uniqueItems=True)

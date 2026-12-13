@@ -45,7 +45,7 @@ def test_genesis_covariance_choices_match_the_available_bindings():
     from workbench.agent.workflow_contract_parts.validation import validate_model_genesis_spec
     from workbench.research_orchestration import capability_page
 
-    for family, cluster_allowed in (("ols", False), ("panel_ols", True)):
+    for family, cluster_allowed in (("ols", False), ("panel_ols", True), ("iv_2sls", False), ("did", True)):
         entry, = capability_page(capability="model." + family)["items"]
         covariance = Draft202012Validator(entry["schema"]["properties"]["covariance"])
         assert covariance.is_valid("clustered") == cluster_allowed
@@ -53,6 +53,29 @@ def test_genesis_covariance_choices_match_the_available_bindings():
     with pytest.raises(OperationValidationError, match="model.rerun"):
         validate_model_genesis_spec(dict(model_family="ols", branches=[
             dict(branch_id="b1", outcome="y", predictors=["x"], covariance="clustered")]))
+
+
+def test_iv_requires_a_real_cluster_binding_before_a_run_exists(tmp_path):
+    from workbench.agent.contract_help import help_for
+    from workbench.agent.workflow_contract_parts.validation import validate_model_genesis_spec
+    from workbench.orchestrator import run_workflow
+    from workbench.services.run_service import _submit_run
+
+    branch = dict(branch_id="b", outcome="y", predictors=["x"])
+    spec = dict(model_family="iv_2sls", iv_endog=["d"], iv_instruments=["z"], branches=[branch])
+    validate_model_genesis_spec(dict(spec, covariance="robust"))
+    for target in (spec, branch):
+        target["covariance"] = "clustered"
+        with pytest.raises(OperationValidationError, match="cannot bind clustered") as error:
+            validate_model_genesis_spec(spec)
+        assert "model.rerun" not in str(error.value) + help_for(str(error.value))
+        del target["covariance"]
+    args = dict(model_type="iv_2sls", covariance="clustered", mode="auto", y="y", x=["x"])
+    with pytest.raises(ValueError, match="cluster column"):
+        run_workflow(tmp_path, [], **args)
+    with pytest.raises(ValueError, match="cluster column"):
+        _submit_run(tmp_path, form=args, upload_bytes=b"y,x,d,z", upload_filename="test.csv", started_at="")
+    assert not (tmp_path / "runs").exists()
 
 
 def test_every_active_capability_has_one_route_and_fetches_only_its_own_schema(client):

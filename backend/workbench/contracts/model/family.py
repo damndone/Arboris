@@ -38,6 +38,7 @@ from .result_shapes import (
 # tuples instead of maintaining another list of accepted strings.
 WORKFLOW_SPLIT_KINDS = ("iid", "grouped", "temporal", "panel")
 _IV_COLUMN_LISTS = ("iv_endog", "iv_instruments")
+_UNCLUSTERED = tuple(value for value in OLS_COVARIANCE_VALUES if value != "clustered")
 _DID_MODE_COLUMNS = {
     "cohort": ("did_cohort_col",),
     "two_by_two": ("did_treat_col", "did_post_col"),
@@ -114,6 +115,11 @@ class ModelFamilyContract:
     v2_resolver_default_covariance: str | None = None
     v2_result_versions: Callable[[ResultVersions, Mapping[str, Any], str | None, Mapping[str, Any] | None],
                                  ResultVersions] | None = None
+    clustered_rerun: bool = False
+
+    @property
+    def supports_clustering(self) -> bool:
+        return self.allows_covariance and (self.clustered_rerun or "clustered" in self.genesis_covariances)
 
     @property
     def published_artifact_types(self) -> dict[str, str]:
@@ -598,7 +604,8 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
         required_spec_field_mode="all",
         forbidden_spec_fields=("entity_col", "time_col"),
         build_model_params=_build_ols_model_params,
-        genesis_covariances=tuple(value for value in OLS_COVARIANCE_VALUES if value != "clustered"),
+        genesis_covariances=_UNCLUSTERED,
+        clustered_rerun=True,
         expected_artifacts=("ols_1", "diagnostic_summary"),
         result_shape="coefficient_intervals",
         forbidden_spec_fields_message="model.genesis ols does not accept panel entity_col or time_col",
@@ -743,6 +750,7 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
     ),
     "iv_2sls": ModelFamilyContract(
         family="iv_2sls",
+        genesis_covariances=_UNCLUSTERED,
         v2_resolver_default_covariance="robust",
         required_spec_fields=(),
         required_spec_field_mode="all",

@@ -370,7 +370,7 @@ def _inspection_preview(output):
         view["family_switch_rules"] = list(groups.values())
     vocabulary = contract.get("step_vocabulary")
     if isinstance(vocabulary, dict):
-        selected = _selected(vocabulary, ("unknown_step_operation_ids",))
+        selected = _selected(vocabulary, ("unknown_step_operation_ids", "covariance_by_family"))
         steps = vocabulary.get("step_operations")
         if isinstance(steps, dict) and len(steps) <= 12:
             selected["step_operations"] = {}

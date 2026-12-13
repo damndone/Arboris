@@ -887,6 +887,14 @@ def _step_vocabulary_view(vocabulary: dict[str, Any], requested: tuple[str, ...]
             ),
         }
     unknown = [operation_id for operation_id in requested if operation_id not in steps]
+    from ..workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
+
+    if any(c.produces_model_branches for name in requested
+           if name in steps and (c := WORKFLOW_STEP_SPEC_CONTRACTS.get(name))):
+        from ...contracts.model.family import MODEL_FAMILY_CONTRACTS
+
+        shared["covariance_by_family"] = {name: list(c.genesis_covariances)
+                                          for name, c in MODEL_FAMILY_CONTRACTS.items() if c.allows_covariance}
     return {
         **shared,
         "step_operations": {

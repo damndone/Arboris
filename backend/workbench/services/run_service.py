@@ -713,6 +713,10 @@ def _submit_run(
     # another boundary could later mistake for a C2-approved candidate.
     execution_profile = _require_lmm_frozen_containment(form.get("model_type", "auto"))
     overrides = op_overrides or {}
+    if rerun_of is None or dataset_source is not None or overrides:
+        from ..contracts.model.execution_profile import require_cluster_binding
+
+        require_cluster_binding(form.get("model_type"), form.get("covariance"))
     if rerun_of is not None and dataset_source is None:
         from ..contracts.model.result_versions import ResultVersionError
         from ..estimation_engine.versions import rerun_choice

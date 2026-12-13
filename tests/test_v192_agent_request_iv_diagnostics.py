@@ -87,19 +87,22 @@ def test_authorized_project_coefficient_lookup_also_delivers_iv_diagnostic(tmp_p
 
 
 def test_inspected_workflow_address_and_iv_fields_reach_next_request(tmp_path, monkeypatch):
+    from workbench.agent.context_tools_support.node_tools import _step_vocabulary_view
+
     repo, _, ask = setup(tmp_path, monkeypatch)
     node = "model:ols_1"
     vocabulary = workflow_step_vocabulary()
-    genesis = vocabulary["step_operations"]["model.genesis"]
+    selected = _step_vocabulary_view(vocabulary, ("model.genesis",))
     pins = dict(active_head_run_id="head", context_version="node-operation-context/v1",
                 context_fingerprint="nocv1:example", owner_resolution="active_head_contains_node")
     output = {**pins, "operation": {"operation_id": "operation.multi_step", "operation_version": "v1"},
               "op_node_id": node, "node": {"id": node, "kind": "model"}, "owner_run_id": "owner",
               "contract": {"op_type": "operation.multi_step",
-                           "step_vocabulary": {"step_operations": {"model.genesis": genesis}}}}
+                           "step_vocabulary": selected}}
     append_result(repo, "chain", "inspect_operation_contract", "contract", output)
     msg = next(m["content"] for m in ask("Prepare this 2SLS model.", answered=False)["messages"] if m.get("tool_call_id") == "contract")
     result = json.loads(msg)["output"]
+    assert "clustered" not in result["contract"]["step_vocabulary"]["covariance_by_family"]["iv_2sls"]
     assert result["proposal_fields"]["inspected_address"] == {
         "target": {"node_ref": node, "run_id": "owner"}, "preconditions": pins}
     shape = result["proposal_fields"]["iv_workflow_fields"]

@@ -124,9 +124,7 @@ class CompletedResultAnswerAdapter:
                     "tool_call_id": "call-discover-completed",
                     "tool_id": "inspect_completed_operations",
                     "arguments": {
-                        "owner_run_id": "run-a",
-                        "op_node_id": "model:ols_1",
-                        "active_head_run_id": "run-a",
+                        **_ols_address(),
                     },
                 },
             )
@@ -146,9 +144,7 @@ class CompletedResultAnswerAdapter:
                     "tool_call_id": "call-read-completed-artifact",
                     "tool_id": "inspect_operation_artifact",
                     "arguments": {
-                        "owner_run_id": "run-a",
-                        "op_node_id": "model:ols_1",
-                        "active_head_run_id": "run-a",
+                        **_ols_address(),
                         "operation_record_id": discovered["operation_record_id"],
                         "artifact_id": discovered["artifact_ids"][0],
                     },
@@ -495,6 +491,24 @@ def _write_completed_workflow_result(
     return completed.record_id, artifact_id
 
 
+def _ols_address():
+    return {"owner_run_id": "run-a", "op_node_id": "model:ols_1", "active_head_run_id": "run-a"}
+
+
+def _project_bytes(project_root):
+    return {
+        path.relative_to(project_root): path.read_bytes()
+        for path in project_root.rglob("*")
+        if path.is_file()
+    }
+
+
+def _project_run(tmp_path):
+    project_root = tmp_path / "project"
+    _write_project_run(project_root)
+    return project_root
+
+
 def _context_call(registry, call_id, tool_id, arguments, *, session_id="chain-session"):
     return asyncio.run(registry.execute({
         "tool_call_id": call_id, "tool_id": tool_id, "arguments": arguments,
@@ -530,8 +544,7 @@ def test_unconfigured_orchestrator_does_not_expose_project_context_tool(
 def test_configured_chain_exposes_read_only_node_context_provider(
     tmp_path: Path,
 ) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     provider = _load_provider_type()(project_root)
     orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
     registry = orchestrator.tool_registry("chain-a")
@@ -589,16 +602,10 @@ def test_configured_chain_exposes_read_only_node_context_provider(
         )
         assert descriptor["max_output_budget"] == expected
 
-    before = {
-        path.relative_to(project_root): path.read_bytes()
-        for path in project_root.rglob("*")
-        if path.is_file()
-    }
+    before = _project_bytes(project_root)
     result = _context_call(registry, "call-context-1", "inspect_node_context", {
         "request_id": "inspect-1",
-        "owner_run_id": "run-a",
-        "op_node_id": "model:ols_1",
-        "active_head_run_id": "run-a",
+        **_ols_address(),
     })
 
     assert result.ok is True
@@ -615,9 +622,7 @@ def test_configured_chain_exposes_read_only_node_context_provider(
     assert result.output["node"]["stage"] == "model"
     contract_result = _context_call(registry, "call-contract-1", "inspect_operation_contract", {
         "request_id": "inspect-contract-1",
-        "owner_run_id": "run-a",
-        "op_node_id": "model:ols_1",
-        "active_head_run_id": "run-a",
+        **_ols_address(),
         "operation_id": "model.rerun",
         "operation_version": "v1",
     })
@@ -643,9 +648,7 @@ def test_configured_chain_exposes_read_only_node_context_provider(
 
     diagnostics_result = _context_call(registry, "call-diagnostics-1", "inspect_diagnostics", {
         "request_id": "inspect-diagnostics-1",
-        "owner_run_id": "run-a",
-        "op_node_id": "model:ols_1",
-        "active_head_run_id": "run-a",
+        **_ols_address(),
     })
 
     assert diagnostics_result.ok is True
@@ -672,9 +675,7 @@ def test_configured_chain_exposes_read_only_node_context_provider(
 
     result_summary = _context_call(registry, "call-result-summary-1", "inspect_result_summary", {
         "request_id": "inspect-result-summary-1",
-        "owner_run_id": "run-a",
-        "op_node_id": "model:ols_1",
-        "active_head_run_id": "run-a",
+        **_ols_address(),
     })
 
     assert result_summary.ok is True
@@ -699,9 +700,7 @@ def test_configured_chain_exposes_read_only_node_context_provider(
 
     artifact_result = _context_call(registry, "call-artifact-preview-1", "inspect_artifact_preview", {
         "request_id": "inspect-artifact-preview-1",
-        "owner_run_id": "run-a",
-        "op_node_id": "model:ols_1",
-        "active_head_run_id": "run-a",
+        **_ols_address(),
     })
 
     assert artifact_result.ok is True
@@ -729,11 +728,7 @@ def test_configured_chain_exposes_read_only_node_context_provider(
         "raw_rows",
         "image_pixels",
     ]
-    assert before == {
-        path.relative_to(project_root): path.read_bytes()
-        for path in project_root.rglob("*")
-        if path.is_file()
-    }
+    assert before == _project_bytes(project_root)
 
 
 def test_notebook_workflow_results_discover_only_committed_sibling_evidence(
@@ -875,8 +870,7 @@ def test_global_workflow_reader_handles_eight_candidates_in_one_bounded_lookup(
 def test_global_numeric_summary_and_linear_interaction_effect_are_bounded(
     tmp_path: Path,
 ) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     run_root = project_root / "runs" / "run-a"
     (run_root / "model_results" / "ols_1.json").write_text(
         json.dumps(
@@ -1010,8 +1004,7 @@ def test_global_numeric_summary_and_linear_interaction_effect_are_bounded(
 def test_workflow_step_contract_is_read_through_the_multi_step_contract(
     tmp_path: Path,
 ) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     provider = _load_provider_type()(project_root)
     registry = ToolRegistry()
     from workbench.agent.operations import OperationRegistry
@@ -1043,8 +1036,7 @@ def test_operation_contract_tool_only_advertises_top_level_operations(
 ) -> None:
     """The direct contract tool must not advertise workflow-only child IDs."""
 
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     provider = _load_provider_type()(project_root)
     from workbench.agent.operations import OperationRegistry
 
@@ -1072,8 +1064,7 @@ def test_multi_step_contract_publishes_live_step_vocabulary_on_model_nodes(
 ) -> None:
     """The parent workflow contract must not be shadowed by a model pack."""
 
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     provider = _load_provider_type()(project_root)
     registry = ToolRegistry()
     from workbench.agent.operations import OperationRegistry
@@ -1088,9 +1079,7 @@ def test_multi_step_contract_publishes_live_step_vocabulary_on_model_nodes(
 
     result = _context_call(registry, "call-multi-step-contract", "inspect_operation_contract", {
         "request_id": "inspect-multi-step-contract",
-        "owner_run_id": "run-a",
-        "op_node_id": "model:ols_1",
-        "active_head_run_id": "run-a",
+        **_ols_address(),
         "operation_id": "operation.multi_step",
         "operation_version": "v1",
         "step_operation_ids": ["diagnostics.vif"],
@@ -1115,8 +1104,7 @@ def test_multi_step_contract_without_step_ids_indexes_every_step_compactly(tmp_p
 
     from workbench.agent.workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
 
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     provider = _load_provider_type()(project_root)
     registry = ToolRegistry()
     from workbench.agent.operations import OperationRegistry
@@ -1131,6 +1119,7 @@ def test_multi_step_contract_without_step_ids_indexes_every_step_compactly(tmp_p
     listed = {line.split(":", 1)[0] for line in vocabulary["step_index"]}
     assert listed == set(WORKFLOW_STEP_SPEC_CONTRACTS)
     assert "step_operations" not in vocabulary and "how_to_get_specs" in vocabulary
+    assert "covariance_by_family" not in vocabulary
     assert len(_json.dumps(index.output, ensure_ascii=False)) < 40_000
 
     wrong = _context_call(
@@ -1139,13 +1128,14 @@ def test_multi_step_contract_without_step_ids_indexes_every_step_compactly(tmp_p
     detail = wrong.output["contract"]["step_vocabulary"]
     assert list(detail["step_operations"]) == ["model.genesis"]
     assert detail["unknown_step_operation_ids"] == ["nope.step"]
+    assert "clustered" not in detail["covariance_by_family"]["iv_2sls"]
+    assert "clustered" in detail["covariance_by_family"]["panel_ols"]
 
 
 def test_completed_workflow_result_is_discoverable_as_bounded_evidence(
     tmp_path: Path,
 ) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     operation_record_id, artifact_id = _write_completed_workflow_result(project_root)
     provider = _load_provider_type()(project_root)
     orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
@@ -1156,9 +1146,7 @@ def test_completed_workflow_result_is_discoverable_as_bounded_evidence(
     assert "inspect_operation_artifact" in tool_ids
 
     discovery = _context_call(registry, "call-completed-operations", "inspect_completed_operations", {
-        "owner_run_id": "run-a",
-        "op_node_id": "model:ols_1",
-        "active_head_run_id": "run-a",
+        **_ols_address(),
     })
 
     assert discovery.ok is True
@@ -1183,9 +1171,7 @@ def test_completed_workflow_result_is_discoverable_as_bounded_evidence(
     }
 
     result = _context_call(registry, "call-operation-artifact", "inspect_operation_artifact", {
-        "owner_run_id": "run-a",
-        "op_node_id": "model:ols_1",
-        "active_head_run_id": "run-a",
+        **_ols_address(),
         "operation_record_id": operation_record_id,
         "artifact_id": artifact_id,
     })
@@ -1212,8 +1198,7 @@ def test_completed_workflow_result_is_discoverable_as_bounded_evidence(
 def test_rerun_precheck_rejects_non_option_fields_before_confirmation(
     tmp_path: Path,
 ) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     provider = _load_provider_type()(project_root)
     orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
 
@@ -1230,8 +1215,7 @@ def test_rerun_precheck_uses_the_proposals_model_type_for_an_auto_run(
     """User review 6: a run fitted with model_type auto refused every
     covariance patch, even with the model_type the error asked for."""
 
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     inputs = project_root / "runs" / "run-a" / "run_inputs.json"
     inputs.write_text(json.dumps({"rerun_of": None, "form": {"model_type": "auto"}}))
     provider = _load_provider_type()(project_root)
@@ -1257,8 +1241,7 @@ def test_rerun_precheck_uses_the_proposals_model_type_for_an_auto_run(
 def test_operation_artifact_rejects_a_record_from_another_chain(
     tmp_path: Path,
 ) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     _write_completed_workflow_result(project_root)
     foreign_record_id, artifact_id = _write_completed_workflow_result(
         project_root,
@@ -1271,9 +1254,7 @@ def test_operation_artifact_rejects_a_record_from_another_chain(
 
     result = _context_call(
         orchestrator.tool_registry("chain-a"), "call-foreign-operation-artifact", "inspect_operation_artifact", {
-            "owner_run_id": "run-a",
-            "op_node_id": "model:ols_1",
-            "active_head_run_id": "run-a",
+            **_ols_address(),
             "operation_record_id": foreign_record_id,
             "artifact_id": artifact_id,
         })
@@ -1286,8 +1267,7 @@ def test_operation_artifact_rejects_a_record_from_another_chain(
 def test_operation_artifact_refuses_an_unregistered_figure_payload(
     tmp_path: Path,
 ) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     operation_record_id, artifact_id = _write_completed_workflow_result(
         project_root,
         artifact_id="plot-packet",
@@ -1302,9 +1282,7 @@ def test_operation_artifact_refuses_an_unregistered_figure_payload(
 
     result = _context_call(
         orchestrator.tool_registry("chain-a"), "call-unregistered-figure", "inspect_operation_artifact", {
-            "owner_run_id": "run-a",
-            "op_node_id": "model:ols_1",
-            "active_head_run_id": "run-a",
+            **_ols_address(),
             "operation_record_id": operation_record_id,
             "artifact_id": artifact_id,
         })
@@ -1324,8 +1302,7 @@ def test_operation_artifact_projects_declared_model_post_estimation_results(
     tmp_path: Path,
     artifact_type: str,
 ) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     operation_record_id, artifact_id = _write_completed_workflow_result(
         project_root,
         artifact_id=f"declared_{artifact_type}",
@@ -1344,9 +1321,7 @@ def test_operation_artifact_projects_declared_model_post_estimation_results(
 
     result = _context_call(
         orchestrator.tool_registry("chain-a"), "call-declared-post-estimation", "inspect_operation_artifact", {
-            "owner_run_id": "run-a",
-            "op_node_id": "model:ols_1",
-            "active_head_run_id": "run-a",
+            **_ols_address(),
             "operation_record_id": operation_record_id,
             "artifact_id": artifact_id,
         })
@@ -1366,8 +1341,7 @@ def test_operation_artifact_projects_declared_model_post_estimation_results(
 def test_operation_artifact_enforces_a_total_public_result_budget(
     tmp_path: Path,
 ) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     operation_record_id, artifact_id = _write_completed_workflow_result(
         project_root,
         artifact_payload={
@@ -1384,9 +1358,7 @@ def test_operation_artifact_enforces_a_total_public_result_budget(
 
     result = _context_call(
         orchestrator.tool_registry("chain-a"), "call-large-public-result", "inspect_operation_artifact", {
-            "owner_run_id": "run-a",
-            "op_node_id": "model:ols_1",
-            "active_head_run_id": "run-a",
+            **_ols_address(),
             "operation_record_id": operation_record_id,
             "artifact_id": artifact_id,
         })
@@ -1400,8 +1372,7 @@ def test_operation_artifact_enforces_a_total_public_result_budget(
 def test_operation_artifact_reserves_its_omission_marker(
     tmp_path: Path,
 ) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     operation_record_id, artifact_id = _write_completed_workflow_result(
         project_root,
         artifact_payload={
@@ -1416,9 +1387,7 @@ def test_operation_artifact_reserves_its_omission_marker(
 
     result = _context_call(
         orchestrator.tool_registry("chain-a"), "call-reserved-omission-marker", "inspect_operation_artifact", {
-            "owner_run_id": "run-a",
-            "op_node_id": "model:ols_1",
-            "active_head_run_id": "run-a",
+            **_ols_address(),
             "operation_record_id": operation_record_id,
             "artifact_id": artifact_id,
         })
@@ -1431,8 +1400,7 @@ def test_operation_artifact_reserves_its_omission_marker(
 def test_agent_uses_completed_operation_evidence_before_answering(
     tmp_path: Path,
 ) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     _write_completed_workflow_result(project_root)
     provider = _load_provider_type()(project_root)
     adapter = CompletedResultAnswerAdapter()
@@ -1461,8 +1429,7 @@ def test_agent_uses_completed_operation_evidence_before_answering(
 def test_managed_chain_context_tool_rejects_a_forged_active_head(
     tmp_path: Path,
 ) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     provider = _load_provider_type()(project_root)
     orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
     ChainStore(project_root / "workbench").create_root(
@@ -1474,9 +1441,7 @@ def test_managed_chain_context_tool_rejects_a_forged_active_head(
 
     result = _context_call(orchestrator.tool_registry("chain-a"), "call-forged-head", "inspect_node_context", {
         "request_id": "inspect-forged-head",
-        "owner_run_id": "run-a",
-        "op_node_id": "model:ols_1",
-        "active_head_run_id": "run-a",
+        **_ols_address(),
     })
 
     assert result.ok is False
@@ -1489,8 +1454,7 @@ def test_managed_chain_context_tool_rejects_a_forged_active_head(
 def test_invalid_node_probe_returns_one_visible_error_with_valid_targets(
     tmp_path: Path,
 ) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     provider = _load_provider_type()(project_root)
     orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
 
@@ -1510,8 +1474,7 @@ def test_invalid_node_probe_returns_one_visible_error_with_valid_targets(
 def test_result_summary_bounds_coefficient_rows_and_preserves_artifact_ref(
     tmp_path: Path,
 ) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     summary_path = project_root / "runs" / "run-a" / "diagnostic_summary.json"
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     summary["coefficients_summary"] = {
@@ -1536,9 +1499,7 @@ def test_result_summary_bounds_coefficient_rows_and_preserves_artifact_ref(
     orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
     result = _context_call(
         orchestrator.tool_registry("chain-a"), "call-result-summary-bounded", "inspect_result_summary", {
-            "owner_run_id": "run-a",
-            "op_node_id": "model:ols_1",
-            "active_head_run_id": "run-a",
+            **_ols_address(),
         })
 
     assert result.ok is True
@@ -1558,8 +1519,7 @@ def test_result_summary_bounds_coefficient_rows_and_preserves_artifact_ref(
 def test_global_coefficient_inspector_returns_requested_persisted_intervals(
     tmp_path: Path,
 ) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     result_path = project_root / "runs" / "run-a" / "model_results" / "ols_1.json"
     result_path.write_text(
         json.dumps(
@@ -1663,8 +1623,7 @@ def test_global_coefficient_inspector_returns_requested_persisted_intervals(
 def test_global_dataset_schema_inspector_exposes_only_bounded_column_metadata(
     tmp_path: Path,
 ) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     profile_path = project_root / "runs" / "run-a" / "staged" / "data_profile.json"
     profile_path.parent.mkdir()
     profile_path.write_text(
@@ -1748,8 +1707,7 @@ def test_global_dataset_schema_inspector_exposes_only_bounded_column_metadata(
 def test_chain_context_exposes_the_same_bounded_exact_coefficient_reader(
     tmp_path: Path,
 ) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     provider = _load_provider_type()(project_root)
 
     definitions = provider.tool_definitions(
@@ -1767,8 +1725,7 @@ def test_selected_model_result_summary_keeps_public_fit_and_interval_facts(
 ) -> None:
     from workbench.agent.context_tools import InspectResultSummaryRequest
 
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     result_path = project_root / "runs" / "run-a" / "model_results" / "ols_1.json"
     result_path.write_text(
         json.dumps(
@@ -1873,8 +1830,7 @@ def test_model_figure_evidence_exposes_binned_numeric_facts_not_raw_vectors(
         _bounded_model_figure_numeric_source,
     )
 
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     run_root = project_root / "runs" / "run-a"
     (run_root / "model_results" / "ols_1.json").write_text(
         json.dumps(
@@ -1936,8 +1892,7 @@ def test_model_predictor_residual_figure_exposes_binned_numeric_facts_not_rows(
         _bounded_model_figure_numeric_source,
     )
 
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     run_root = project_root / "runs" / "run-a"
     processed = run_root / "processed"
     processed.mkdir()
@@ -2030,8 +1985,7 @@ def test_raw_node_preview_exposes_only_registered_statistical_result_facts(
     from workbench.agent.context_tools import InspectArtifactPreviewRequest
     from workbench.artifacts import sha256_file
 
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     run_root = project_root / "runs" / "run-a"
     raw_path = run_root / "raw_snapshot" / "source.csv"
     raw_path.parent.mkdir()
@@ -2119,8 +2073,7 @@ def test_time_series_summary_reads_only_bounded_public_artifacts(
 ) -> None:
     from tests.agent.test_arma_garch_agent_compare import _artifacts
 
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     run_root = project_root / "runs" / "run-a"
     manifest = json.loads((run_root / "run_manifest.json").read_text(encoding="utf-8"))
     manifest["model_routing"] = {
@@ -2151,16 +2104,10 @@ def test_time_series_summary_reads_only_bounded_public_artifacts(
 
     provider = _load_provider_type()(project_root)
     orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
-    before = {
-        path.relative_to(project_root): path.read_bytes()
-        for path in project_root.rglob("*")
-        if path.is_file()
-    }
+    before = _project_bytes(project_root)
     result = _context_call(
         orchestrator.tool_registry("chain-a"), "call-time-series-summary", "inspect_time_series_summary", {
-            "owner_run_id": "run-a",
-            "op_node_id": "model:ols_1",
-            "active_head_run_id": "run-a",
+            **_ols_address(),
         })
 
     assert result.ok is True
@@ -2173,11 +2120,7 @@ def test_time_series_summary_reads_only_bounded_public_artifacts(
         "observation_count": 120,
     }
     assert "raw_rows" in result.output["omitted_sections"]
-    assert before == {
-        path.relative_to(project_root): path.read_bytes()
-        for path in project_root.rglob("*")
-        if path.is_file()
-    }
+    assert before == _project_bytes(project_root)
 
 
 def test_time_series_summary_reads_blocked_manifest_and_frozen_run_input(
@@ -2185,8 +2128,7 @@ def test_time_series_summary_reads_blocked_manifest_and_frozen_run_input(
 ) -> None:
     from tests.agent.test_arma_garch_agent_compare import _contract
 
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     run_root = project_root / "runs" / "run-a"
     run_inputs = json.loads((run_root / "run_inputs.json").read_text(encoding="utf-8"))
     run_inputs["executed_payload"] = {
@@ -2230,9 +2172,7 @@ def test_time_series_summary_reads_blocked_manifest_and_frozen_run_input(
     orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
     result = _context_call(
         orchestrator.tool_registry("chain-a"), "call-blocked-time-series-summary", "inspect_time_series_summary", {
-            "owner_run_id": "run-a",
-            "op_node_id": "model:ols_1",
-            "active_head_run_id": "run-a",
+            **_ols_address(),
         })
 
     assert result.ok is True
@@ -2249,8 +2189,7 @@ def test_time_series_summary_projects_a_registered_ets_result_without_raw_series
 ) -> None:
     """ETS uses its registered model-result artifact, never an OLS fallback."""
 
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     run_root = project_root / "runs" / "run-a"
     manifest = json.loads((run_root / "run_manifest.json").read_text(encoding="utf-8"))
     manifest["model_routing"] = {
@@ -2314,9 +2253,7 @@ def test_time_series_summary_projects_a_registered_ets_result_without_raw_series
     orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
     result = _context_call(
         orchestrator.tool_registry("chain-a"), "call-ets-summary", "inspect_time_series_summary", {
-            "owner_run_id": "run-a",
-            "op_node_id": "model:ols_1",
-            "active_head_run_id": "run-a",
+            **_ols_address(),
         })
 
     assert result.ok is True
@@ -2425,8 +2362,7 @@ def test_time_series_summary_projects_a_registered_ets_result_without_raw_series
 def test_time_series_summary_rejects_manifest_and_input_model_conflict(
     tmp_path: Path,
 ) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     run_root = project_root / "runs" / "run-a"
     manifest = json.loads((run_root / "run_manifest.json").read_text(encoding="utf-8"))
     manifest["model_routing"] = {
@@ -2457,21 +2393,14 @@ def test_time_series_summary_rejects_manifest_and_input_model_conflict(
 def test_operation_contract_rejects_unregistered_operation_without_writes(
     tmp_path: Path,
 ) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     provider = _load_provider_type()(project_root)
     orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
     registry = orchestrator.tool_registry("chain-a")
 
-    before = {
-        path.relative_to(project_root): path.read_bytes()
-        for path in project_root.rglob("*")
-        if path.is_file()
-    }
+    before = _project_bytes(project_root)
     result = _context_call(registry, "call-contract-unknown", "inspect_operation_contract", {
-        "owner_run_id": "run-a",
-        "op_node_id": "model:ols_1",
-        "active_head_run_id": "run-a",
+        **_ols_address(),
         "operation_id": "graph.unknown",
     })
 
@@ -2489,18 +2418,13 @@ def test_operation_contract_rejects_unregistered_operation_without_writes(
     assert detail["constraint"] == "enum"
     assert "data.columns.cast" in detail["message"]
     assert "error_details" in result.to_payload()
-    assert before == {
-        path.relative_to(project_root): path.read_bytes()
-        for path in project_root.rglob("*")
-        if path.is_file()
-    }
+    assert before == _project_bytes(project_root)
 
 
 def test_diagnostics_preserves_malformed_summary_as_read_only_preview_state(
     tmp_path: Path,
 ) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     (project_root / "runs" / "run-a" / "diagnostic_summary.json").write_text(
         "not json",
         encoding="utf-8",
@@ -2509,9 +2433,7 @@ def test_diagnostics_preserves_malformed_summary_as_read_only_preview_state(
     orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
     result = _context_call(
         orchestrator.tool_registry("chain-a"), "call-diagnostics-malformed", "inspect_diagnostics", {
-            "owner_run_id": "run-a",
-            "op_node_id": "model:ols_1",
-            "active_head_run_id": "run-a",
+            **_ols_address(),
         })
 
     assert result.ok is True
@@ -2522,8 +2444,7 @@ def test_diagnostics_preserves_malformed_summary_as_read_only_preview_state(
 def test_result_summary_preserves_malformed_summary_state_without_raw_results(
     tmp_path: Path,
 ) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     (project_root / "runs" / "run-a" / "diagnostic_summary.json").write_text(
         "not json",
         encoding="utf-8",
@@ -2532,9 +2453,7 @@ def test_result_summary_preserves_malformed_summary_state_without_raw_results(
     orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
     result = _context_call(
         orchestrator.tool_registry("chain-a"), "call-result-summary-malformed", "inspect_result_summary", {
-            "owner_run_id": "run-a",
-            "op_node_id": "model:ols_1",
-            "active_head_run_id": "run-a",
+            **_ols_address(),
         })
 
     assert result.ok is True
@@ -2548,24 +2467,17 @@ def test_result_summary_preserves_malformed_summary_state_without_raw_results(
 def test_artifact_preview_reports_running_lifecycle_without_writes(
     tmp_path: Path,
 ) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     (project_root / "runs" / "run-a" / "run_manifest.json").write_text(
         json.dumps({"status": "running"}),
         encoding="utf-8",
     )
     provider = _load_provider_type()(project_root)
     orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
-    before = {
-        path.relative_to(project_root): path.read_bytes()
-        for path in project_root.rglob("*")
-        if path.is_file()
-    }
+    before = _project_bytes(project_root)
     result = _context_call(
         orchestrator.tool_registry("chain-a"), "call-artifact-preview-running", "inspect_artifact_preview", {
-            "owner_run_id": "run-a",
-            "op_node_id": "model:ols_1",
-            "active_head_run_id": "run-a",
+            **_ols_address(),
         })
 
     assert result.ok is True
@@ -2579,11 +2491,7 @@ def test_artifact_preview_reports_running_lifecycle_without_writes(
         "raw_rows",
         "image_pixels",
     ]
-    assert before == {
-        path.relative_to(project_root): path.read_bytes()
-        for path in project_root.rglob("*")
-        if path.is_file()
-    }
+    assert before == _project_bytes(project_root)
 
 
 def _inspect_contract(project_root: Path, provider_type) -> dict:
@@ -2610,8 +2518,7 @@ def test_arma_garch_contract_publishes_its_option_vocabulary(tmp_path: Path) -> 
     is what makes a natural-language request into a legal typed patch.
     """
 
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     run_root = project_root / "runs" / "run-a"
     manifest = json.loads((run_root / "run_manifest.json").read_text(encoding="utf-8"))
     manifest["model_routing"] = {
@@ -2632,8 +2539,7 @@ def test_arma_garch_contract_publishes_its_option_vocabulary(tmp_path: Path) -> 
 def test_ols_contract_publishes_its_bounded_option_vocabulary(tmp_path: Path) -> None:
     # OLS now owns a small Agent envelope; publishing it prevents the Agent
     # from guessing the nested covariance field or its closed value set.
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
 
     contract = _inspect_contract(project_root, _load_provider_type())["contract"]
 
@@ -2665,8 +2571,7 @@ def test_the_arma_garch_contract_payload_fits_the_tool_output_budget(
 
     from workbench.agent.operations import OperationRegistry
 
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     run_root = project_root / "runs" / "run-a"
     manifest = json.loads((run_root / "run_manifest.json").read_text(encoding="utf-8"))
     manifest["model_routing"] = {
@@ -2705,8 +2610,7 @@ def test_operation_artifact_accepts_the_workflow_id_of_its_own_record(tmp_path: 
     from workbench.agent.context_tools_support.workflow_results import _record_ids
     from workbench.agent.operations import OperationRecordStore
 
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     record_id, artifact_id = _write_completed_workflow_result(project_root)
     record = next(r for r in OperationRecordStore(project_root / "workbench", create=False).list_records()
                   if r.record_id == record_id)
@@ -2721,8 +2625,7 @@ def test_operation_artifact_accepts_the_workflow_id_of_its_own_record(tmp_path: 
 
 
 def test_operation_artifact_of_this_conversation_is_read_where_it_ran(tmp_path: Path) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     _write_project_run(project_root, run_id="run-b")
     record_id, artifact_id = _write_completed_workflow_result(project_root)
     foreign_id, _ = _write_completed_workflow_result(project_root, proposal_id="proposal-foreign",
@@ -2742,8 +2645,7 @@ def test_operation_artifact_of_this_conversation_is_read_where_it_ran(tmp_path: 
 
 
 def test_operation_artifact_says_a_report_file_is_not_a_json_result(tmp_path: Path) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     record_id, _ = _write_completed_workflow_result(project_root, artifact_id="workflow_report_html")
     run_root = project_root / "runs" / "run-a"
     index = json.loads((run_root / "artifacts_index.json").read_text())
@@ -2765,8 +2667,7 @@ def test_operation_artifact_that_is_a_produced_table_points_to_its_rows(tmp_path
     """Replay of 22ee4cf2 (qrdata 381): an aggregate's table was read as an artifact and refused as a report."""
     import dataclasses
 
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     record_id, _ = _write_completed_workflow_result(project_root, artifact_id="aggregate_sha256:abc")
     run_root = project_root / "runs" / "run-a"
     table = "derived/data_operations/aggregate/sha256:abc/data.csv"
@@ -2794,8 +2695,7 @@ def test_operation_artifact_that_is_a_produced_table_points_to_its_rows(tmp_path
 def test_project_conversations_read_nodes_named_by_forest_key(tmp_path: Path) -> None:
     """A whole-project conversation has no Chain record, and its context names nodes as
     `<node hash>::<node id>` (live UI check, 2026-11-02: both reads failed as a bare ValueError)."""
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     chain_id = f"project:{project_root}"
     repository = JsonlSessionRepository(tmp_path / "workbench")
     repository.create_session("main-session", chain_id="project", role="main")
@@ -2820,8 +2720,7 @@ def test_project_conversations_read_nodes_named_by_forest_key(tmp_path: Path) ->
 def test_operation_artifact_is_read_by_its_id_alone(tmp_path: Path) -> None:
     """2,119 live runs: reads needed four ids and the right run among several; about 1,090 refusals were
     addressing. An artifact one completed operation of this conversation declares names its result."""
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     _write_completed_workflow_result(project_root, proposal_id="proposal-foreign", session_id="other-session",
                                      chain_id="chain-b", artifact_id="foreign_only")
     record_id, artifact_id = _write_completed_workflow_result(project_root)
@@ -2839,8 +2738,7 @@ def test_operation_artifact_is_read_by_its_id_alone(tmp_path: Path) -> None:
 
 
 def test_an_artifact_id_two_operations_declare_asks_for_the_record(tmp_path: Path) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    project_root = _project_run(tmp_path)
     first, artifact_id = _write_completed_workflow_result(project_root)
     second, _ = _write_completed_workflow_result(project_root, proposal_id="proposal-again")
     orchestrator = _make_orchestrator(tmp_path, context_provider=_load_provider_type()(project_root))

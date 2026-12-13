@@ -273,15 +273,14 @@ def validate_model_genesis_spec(spec: Mapping[str, Any]) -> ModelFamilyContract:
             raise OperationValidationError(
                 f"model.genesis {contract.family} does not accept OLS covariance settings"
             )
-        if contract.allows_covariance and covariance is not None and covariance not in OLS_COVARIANCE_VALUES:
+        if covariance is not None and covariance not in OLS_COVARIANCE_VALUES:
             raise OperationValidationError(
-                f"model branch {branch_id} covariance must be one of: "
-                + ", ".join(OLS_COVARIANCE_VALUES)
+                f"model branch {branch_id} covariance must be one of: " + ", ".join(contract.genesis_covariances)
             )
         if covariance == "clustered" and covariance not in contract.genesis_covariances:
             raise OperationValidationError(
                 f"model.genesis {contract.family} cannot bind clustered covariance in branch {branch_id}."
-                + CLUSTER_RERUN_HINT
+                + (CLUSTER_RERUN_HINT if contract.clustered_rerun else " No cluster column is supported.")
             )
         cluster_option = None
         if contract.allows_covariance:

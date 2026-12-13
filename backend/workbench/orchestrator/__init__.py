@@ -266,8 +266,9 @@ def run_workflow(
     )
     normalized_model_options = bound_model_options.payload
     normalized_labels = _normalize_labels(labels)
-    from ..contracts.model.execution_profile import resolve_request_covariance
+    from ..contracts.model.execution_profile import require_cluster_binding, resolve_request_covariance
 
+    require_cluster_binding(model_type, covariance)
     effective_covariance = resolve_request_covariance(
         model_type, covariance, normalized_model_options
     )
