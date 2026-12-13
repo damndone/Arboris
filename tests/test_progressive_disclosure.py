@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from dataclasses import replace
 
 from jsonschema import Draft202012Validator
 import pytest
@@ -10,9 +11,14 @@ from tests.test_agent_core_restart import Adapter, ProcessLost, Runtime, setup a
 from tests.test_research_intents import DID, data, design_fixture
 from tests.test_research_preparation import CONTRACT, SCHEMA, STEPS, request, selected
 from tests.test_v192_agent_request_projection import offered, setup
-from workbench.agent.model import ModelStreamEvent
+from tests.test_v192_agent_request_workflow_estimates import receipt, workflow_receipt
+from workbench.agent.context import ContextBuilder
+from workbench.agent.core_parts.finish import ANSWER_CHECKS
+from workbench.agent.model import ModelRequest, ModelStreamEvent, provider_request_parts
+from workbench.agent.plans import Plan, PlanProposalRef, PlanStep, PlanStore
+from workbench.agent.progressive import _batch_mode, _inspected_form, discovery_request, offered_call
+from workbench.agent.protocol import CONTINUATION_NOTE, chain_agent_protocol, step_vocabulary_lines
 from workbench.agent.operations import OperationRegistry
-from workbench.agent.protocol import chain_agent_protocol, step_vocabulary_lines
 from workbench.agent.turn_journal import TurnRecoveryRequired
 from workbench.agent.workflow_contracts import workflow_step_operations
 from workbench.research_intents import agent_intent_schema
@@ -46,12 +52,6 @@ def replies(body):
 
 
 def test_plan_forms_follow_prepared_steps_on_the_wire(tmp_path, monkeypatch):
-    from dataclasses import replace
-    from workbench.agent.model import ModelRequest
-    from workbench.agent.plans import Plan, PlanProposalRef, PlanStep, PlanStore
-    from workbench.agent.progressive import discovery_request
-    from workbench.agent.protocol import CONTINUATION_NOTE
-
     monkeypatch.setenv(SWITCH, "1")
     repo, registry, ask = setup(tmp_path, monkeypatch)
     store = PlanStore(repo.root)
@@ -86,11 +86,6 @@ def test_plan_forms_follow_prepared_steps_on_the_wire(tmp_path, monkeypatch):
 
 
 def test_continuation_needs_a_local_successful_receipt_and_keeps_reader_contracts(tmp_path, monkeypatch):
-    from workbench.agent.context import ContextBuilder
-    from workbench.agent.model import ModelRequest
-    from workbench.agent.progressive import discovery_request
-    from workbench.agent.protocol import CONTINUATION_NOTE
-
     def resume(session, *, previous=None, inline=False, **extra):
         repo, registry, _ = setup(tmp_path, monkeypatch, session=session)
         if previous:
@@ -135,7 +130,6 @@ def test_continuation_needs_a_local_successful_receipt_and_keeps_reader_contract
     handoff = dict(table, step_id="sample", input_for_next_step={
         "spec.source": {"from_step": "sample", "output": "produced_dataset"}})
     assert step_vocabulary_lines() not in resume("verified-source", results=[handoff], inline=True)
-    from tests.test_v192_agent_request_workflow_estimates import workflow_receipt
     repo, _, _ = setup(tmp_path, monkeypatch)
     prepared = workflow_receipt(repo).payload["metadata"]["results"][0]
     fitted = dict(prepared, artifacts=[])
@@ -158,8 +152,6 @@ def test_continuation_needs_a_local_successful_receipt_and_keeps_reader_contract
 
 
 def test_refused_design_offers_a_workflow_for_revision_only_after_a_matched_result():
-    from workbench.agent.progressive import _batch_mode
-
     previous = {"role": "assistant", "discovery": True, "tool_calls": [
         {"tool_id": "run_operation", "tool_call_id": "bind", "arguments": {"source": {}, "intent": {}}}]}
     receipt = {"role": "tool", "name": "run_operation", "tool_call_id": "bind",
@@ -170,9 +162,6 @@ def test_refused_design_offers_a_workflow_for_revision_only_after_a_matched_resu
 
 
 def test_answer_correction_keeps_the_preceding_profile_only_for_a_paired_check():
-    from workbench.agent.progressive import _batch_mode
-    from workbench.agent.core_parts.finish import ANSWER_CHECKS
-
     check = ANSWER_CHECKS[0]
     messages = [{"role": "assistant", "discovery": "workflow",
                  "tool_calls": [{"tool_id": "calculate", "tool_call_id": "number"}]},
@@ -184,9 +173,6 @@ def test_answer_correction_keeps_the_preceding_profile_only_for_a_paired_check()
 
 
 def test_tool_after_a_correction_keeps_the_workflow_prefix_but_respects_new_requests():
-    from workbench.agent.core_parts.finish import ANSWER_CHECKS
-    from workbench.agent.model import ModelRequest, provider_request_parts
-
     forms = [{"tool_id": DETAIL}, {"tool_id": "run_operation", "publication_schema": {},
                                    "workflow_context": "Check the source."}]
 
@@ -216,13 +202,6 @@ def test_tool_after_a_correction_keeps_the_workflow_prefix_but_respects_new_requ
 
 
 def test_review_of_a_local_result_reuses_the_scoped_request_and_rechecks_permissions(tmp_path, monkeypatch):
-    from dataclasses import replace
-    from tests.test_v192_agent_request_grouped_summary import receipt
-    from workbench.agent.context import ContextBuilder
-    from workbench.agent.core_parts.finish import ANSWER_CHECKS
-    from workbench.agent.model import ModelRequest, provider_request_parts
-    from workbench.agent.progressive import discovery_request
-    from workbench.agent.protocol import CONTINUATION_NOTE
     from workbench.agent.request_details import request_messages
     from workbench.agent.session import EntryRef
     from workbench.egress import EgressPolicy, REQUEST_RESULT_REF, egress_project, guard_outgoing_messages, save_policy
@@ -300,7 +279,6 @@ def test_progressive_start_keeps_all_designs_and_a_stable_prefix_then_restores_e
     assert len(tools) <= 12, "Defer extra tool declarations through inspect_request_details"
     assert {SCHEMA, CONTRACT, DETAIL, "run_operation"} <= set(tools) == set(offered(expanded))
     narrow = tools["run_operation"]["parameters"]
-    from workbench.agent.progressive import offered_call
     assert {"source", "intent"} <= narrow["properties"].keys()
     for args in ({"operation_id": "operation.multi_step"}, {"request_ref": "opreq:" + "a"*32 + ":0"},
                  {"plan_step_id": "unprepared"}):
@@ -400,8 +378,6 @@ def test_offered_proposal_form_feedback_reaches_the_next_request_without_spendin
 
 
 def test_draft_catalog_never_points_at_an_unpublished_workflow_schema(tmp_path, monkeypatch):
-    from workbench.agent.plans import Plan, PlanStep, PlanStore
-
     root, args, _ = selected(tmp_path)
     step = PlanStep("s", "Explore", ("statistical.explore",))
     PlanStore(root / "workbench").save("chain", Plan("p", 1, "draft", "Explore", (), (step,), ("analyze",)))
@@ -416,8 +392,6 @@ def test_draft_catalog_never_points_at_an_unpublished_workflow_schema(tmp_path, 
 
 
 def test_bound_catalog_stays_small_without_authorizing_an_uninspected_step(tmp_path, monkeypatch):
-    from workbench.agent.progressive import _inspected_form, offered_call
-
     root, args, _ = selected(tmp_path)
     catalog = dict(args, operation_id="operation.multi_step", include_data_schema=True)
     sent, _, _, _ = exchange(root, monkeypatch, [(CONTRACT, catalog)], [(CONTRACT, request(args))],
@@ -459,9 +433,6 @@ def test_incomplete_contract_restores_full_publication(tmp_path, monkeypatch, st
 
 
 def test_publication_cache_tracks_live_step_replacement_and_old_protocol(tmp_path, monkeypatch):
-    from dataclasses import replace
-    from workbench.agent.model import ModelRequest
-    from workbench.agent.progressive import discovery_request
     from workbench.agent.workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS as steps
 
     _, registry, _ = setup(tmp_path, monkeypatch)
