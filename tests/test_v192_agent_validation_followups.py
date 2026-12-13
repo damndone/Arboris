@@ -328,6 +328,18 @@ def test_explicit_source_repair_fits_only_the_confirmed_rows(tmp_path, monkeypat
     produced = confirm(case, created)
     assert produced.status == "completed", produced.error
     binding = produced.outputs["workflow_state"]["steps"]["eligible"]["produced_dataset"]
+    def recorded_step():
+        read = _execute_tool(case, "inspect_completed_operations", {"run_id": case.run_id, "node_id": "stage:source"})
+        operation, = read.output["completed_operations"]
+        step, = operation["workflow"]["steps"]
+        return step
+
+    step = recorded_step()
+    assert "inspect_data_schema" in step, "Offer an exact scoped inspection when step names cannot select a table"
+    inspect = step["inspect_data_schema"]
+    assert inspect == {"run_id": case.run_id, "node_id": binding["node_ref"]}
+    checked = _execute_tool(case, "inspect_data_schema", inspect)
+    assert checked.ok and checked.output["inspected_address"]["target"]["node_ref"] == binding["node_ref"]
     analysis = {"step_id": "contrast", "operation_id": "model.genesis", "depends_on": ["eligible"],
                 "spec": {"model_family": "ols", "branches": [
                     {"branch_id": "difference", "model_family": "ols", "outcome": "score", "predictors": ["arm"]}]}}
@@ -349,6 +361,9 @@ def test_explicit_source_repair_fits_only_the_confirmed_rows(tmp_path, monkeypat
     term, = [row for row in model["coefficients"] if row["term"] == "arm"]
     assert abs(term["estimate"] - 4) < 1e-12
     assert "from_step" in str(incorrect.error_details), "Give the exact source repair on a rejected data dependency"
+    binding["content_sha256"] = "0" * 64
+    case.orchestrator.operation_store.append_status(produced.record_id, "completed", outputs=produced.outputs)
+    assert "inspect_data_schema" not in recorded_step(), "A stale output must not recommend a table"
 
 
 @pytest.mark.parametrize("consumer,fields", [

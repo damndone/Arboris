@@ -169,10 +169,7 @@ DIGEST_SHAPE = re.compile(r"[0-9a-f]{64}")
 
 
 def reader_for_requested_id(requested: str, artifact_id: str = "") -> str:
-    """The read that matches the shape of the id a caller sent; it depends on the request alone, never on records.
-
-    A result_ref is a conversation entry id and a digest joined by a dot, so its two halves sent as
-    operation_record_id and artifact_id name that reference exactly."""
+    """Route by ID shape alone. An entry ID and its digest form one result reference."""
     if ENTRY_ID_SHAPE.fullmatch(requested) and DIGEST_SHAPE.fullmatch(artifact_id or ""):
         reference = json.dumps(f"{requested}.{artifact_id}")
         return (f" {requested} and {artifact_id} are the two halves of the result_ref {reference} from this "
@@ -244,12 +241,12 @@ class WorkflowResultsMixin:
             session_id=session_id,
         )
         omitted = max(len(records) - 8, 0)
+        operations = [_bounded_completed_operation(record) for record in records[:8]]
+        _attach_table_reads(self.project_root, request.owner_run_id, records, operations)
         return {
             **canonical,
             "node": _bounded_node(node),
-            "completed_operations": [
-                _bounded_completed_operation(record) for record in records[:8]
-            ],
+            "completed_operations": operations,
             "omitted_counts": (
                 {"completed_operations": omitted} if omitted else {}
             ),
@@ -257,12 +254,7 @@ class WorkflowResultsMixin:
         }
 
     def _json_declared_ids(self, record: OperationRecord, declared: list[str], limit: int = 16) -> Cut:
-        """The declared ids this operation can serve as JSON evidence, among the first ``limit``.
-
-        The alternative offered to a caller whose id names a rendered report must be one a read
-        can succeed on: the operation's own registered suffixes decide, not the id's spelling.
-        The count of declared ids past ``limit``, which were not checked, comes with them.
-        """
+        """Offer only registered JSON results, counting unexamined IDs separately."""
         local_run = str(record.target.get("run_id") or "")
         checked, unchecked = head(declared, limit)
         kept = []
@@ -280,13 +272,9 @@ class WorkflowResultsMixin:
         chain_id: str,
         session_id: str,
     ) -> dict[str, Any]:
-        """Return one declared operation artifact through a public result view.
+        """Read public evidence by durable ID from a completed parent owned by this session and chain.
 
-        The caller supplies durable ids, never a path. The permission is the record's: only a completed parent
-        operation this Chain and session own is read. Where it ran is the record's own target, so the caller
-        does not have to repeat it; a record id alone, or an artifact id that one owned record declares, names it.
-        Coordinates the caller gives that differ from the record's are noted and the record's are used.
-        """
+        Resolve the recorded target and flag any conflicting coordinates."""
 
         record = self._owned_record_for(request, chain_id=chain_id, session_id=session_id)
         owner_run_id = str(record.target.get("run_id") or "")
@@ -344,7 +332,9 @@ class WorkflowResultsMixin:
         source_run_id, registered_id, artifact = _resolve_operation_artifact(self.project_root, record, artifact_id)
         if artifact is None:
             suffix = registered_artifact_suffix(self.project_root / "runs" / source_run_id, registered_id)
-            table_node = _table_node(self.project_root, source_run_id, registered_id) if suffix == ".csv" else None
+            table = (_table_index(self.project_root, source_run_id, {registered_id}).get(registered_id)
+                     if suffix == ".csv" else None)
+            table_node = table[0] if table else None
             if table_node is not None:
                 raise ToolVisibleError(
                     f"OPERATION_ARTIFACT_IS_A_TABLE: this artifact is the table a data step produced, node {table_node} "
@@ -453,12 +443,7 @@ class WorkflowResultsMixin:
         }
 
     def executed_workflow_results(self, record: Any, *, max_chars: int = 6000) -> list[dict[str, Any]]:
-        """Public results of a just-executed workflow, step by step.
-
-        The same public-result view inspect_operation_artifact serves, handed
-        to the model with the execution receipt so a read-only workflow is
-        answered in the turn that ran it.
-        """
+        """Include public artifact views with the execution receipt to avoid a separate read."""
 
         state = ((record.outputs or {}).get("workflow_state") or {}).get("steps") or {}
         steps = {item.get("step_id"): item for item in (record.changes or {}).get("steps") or () if isinstance(item, dict)}
@@ -537,11 +522,7 @@ class WorkflowResultsMixin:
         return self._branch_estimates([{"run_id": run_id}])
 
     def _branch_estimates(self, model_branches: list[dict[str, str]]) -> dict[str, Any]:
-        """Every term of the first fitted branches, in the inspect_project_model_coefficients view.
-
-        After a confirmed fit the Agent read these with a separate call in most model tasks
-        (QRData round 7: 8 of 22); handing them over with the result saves that round trip.
-        """
+        """Include fitted terms in the same coefficient view as the project reader."""
 
         models: list[dict[str, Any]] = []
         estimated, _named_in_runs_not_shown = head(model_branches, ESTIMATED_BRANCHES)
@@ -569,15 +550,9 @@ class WorkflowResultsMixin:
         self,
         request: InspectNotebookWorkflowResultsRequest,
     ) -> dict[str, Any]:
-        """Discover committed Notebook workflows containing the selected run.
+        """Project only committed notebook receipts containing the selected run.
 
-        Notebook confirmation has a separate append-only lifecycle from Agent
-        operation records.  This bridge exposes only receipts that explicitly
-        contain the currently selected run, then projects declared
-        post-estimation artifacts through the same public-result boundary used
-        elsewhere.  It never accepts a notebook id, option id, path, or source
-        run id from the model.
-        """
+        Resolve post-estimation inputs from the receipt through the public artifact boundary."""
 
         canonical, node, _manifest = self._read_node_snapshot(
             request_id=request.request_id,
@@ -695,12 +670,7 @@ class WorkflowResultsMixin:
 
     def _owned_record_for(self, request: InspectOperationArtifactRequest, *, chain_id: str,
                           session_id: str) -> OperationRecord:
-        """The completed parent record this Chain and session own that the request names.
-
-        By operation_record_id when given. Any other id is refused exactly as an id that names nothing, so a
-        refusal never tells whether another conversation has such a record. Without one, by artifact_id, when
-        exactly one owned record declares it (exactly, or as the suffix after its run prefix).
-        """
+        """Resolve one owned parent by record or unique emitted artifact without disclosing foreign records."""
 
         store = OperationRecordStore(self.project_root / "workbench", create=False)
         owned = sorted(
@@ -744,11 +714,7 @@ class WorkflowResultsMixin:
 
     def _scope_hint(self, record_id: str, *, chain_id: str, session_id: str,
                     owner_run_id: str, op_node_id: str) -> tuple[str, str] | None:
-        """The status of an owned record that is not completed; status needs the exact node scope.
-
-        A persisted running state is not evidence that a process is still alive,
-        nor does a completed child run authorize reading without its parent receipt.
-        """
+        """Report status only at the exact owned node. Running records do not establish liveness."""
 
         store = OperationRecordStore(self.project_root / "workbench", create=False)
         for record in store.list_records():
@@ -795,25 +761,65 @@ class WorkflowResultsMixin:
         return sorted(records, key=lambda record: (record.updated_at, record.record_id), reverse=True)
 
 
-def _table_node(project_root: Path, run_id: str, artifact_id: str) -> str | None:
-    """The dataset node whose stored table is this registered artifact (a data step's output), if one is."""
+def _attach_table_reads(project_root, run_id, records, operations):
+    """Offer a fresh inspection only for a visible producer's registered output in this run."""
+    from ..workflow_contracts import STEP_PRODUCES_DATASET
+
+    candidates = []
+    for record, operation in zip(records, operations):
+        for step in operation["workflow"]["steps"]:
+            output = record.outputs["workflow_state"]["steps"][step["step_id"]].get("produced_dataset")
+            if step["status"] != "completed" or not isinstance(output, dict) or output.get("run_id") != run_id:
+                continue
+            artifact = output.get("artifact_id")
+            if artifact not in step["artifact_ids"] or not any(
+                s.get("step_id") == step["step_id"] and s.get("operation_id") in STEP_PRODUCES_DATASET
+                for s in (record.changes or {}).get("steps") or () if isinstance(s, dict)
+            ):
+                continue
+            node, digest = output.get("node_ref"), output.get("content_sha256")
+            if isinstance(node, str) and 0 < len(node) <= 300 and isinstance(digest, str) and DIGEST_SHAPE.fullmatch(digest):
+                candidates.append((step, artifact, node, digest))
+    if not candidates:
+        return
+    tables = _table_index(project_root, run_id, {artifact for _, artifact, _, _ in candidates})
+    for step, artifact, node, digest in candidates:
+        if tables.get(artifact) == (node, digest):
+            step["inspect_data_schema"] = {"run_id": run_id, "node_id": node}
+
+
+def _table_index(project_root: Path, run_id: str, wanted: set[str]) -> dict[str, tuple[str, str | None]]:
+    """Join artifact and lineage metadata once per inspection without reading the tables."""
     from ...graph_store import GraphStore
     from ..context_compiler import read_context_artifact_index
 
     try:
         index = read_context_artifact_index(project_root / "runs" / run_id)
     except (OSError, ValueError):
-        return None
+        return {}
     entries = index.get("artifacts") if isinstance(index, dict) else None
-    path = next((item.get("path") for item in entries if isinstance(item, dict)
-                 and item.get("artifact_id") == artifact_id), None) if isinstance(entries, list) else None
-    if not isinstance(path, str):
-        return None
+    if not isinstance(entries, list):
+        return {}
+
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if isinstance(key, str) and key:
+                result[key] = value if key not in result else None
+        return {key: value for key, value in result.items() if value is not None}
+
+    items = unique((item["artifact_id"], item) for item in entries if isinstance(item, dict)
+                   and isinstance(item.get("artifact_id"), str) and item["artifact_id"] in wanted)
+    paths = {item["path"] for item in items.values() if isinstance(item.get("path"), str)}
+    if not paths:
+        return {}
     try:
         nodes = GraphStore(runs_root=project_root / "runs").read(run_id).nodes
     except Exception:
-        return None
-    return next((node_id for node_id, node in nodes.items() if getattr(node, "payload_ref", None) == path), None)
+        return {}
+    by_path = unique((node.payload_ref, key) for key, node in nodes.items() if getattr(node, "payload_ref", None) in paths)
+    return {key: (by_path[item["path"]], item.get("sha256")) for key, item in items.items()
+            if isinstance(item.get("path"), str) and item["path"] in by_path}
 
 
 def _record_ids(record: OperationRecord) -> set[str]:

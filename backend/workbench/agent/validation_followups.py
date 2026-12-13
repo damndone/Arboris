@@ -43,7 +43,7 @@ def earlier_step_note(message: str, revisions: Sequence[Any], status_of: Callabl
             if reading and not producer:
                 notes.append(
                     f"Step {step_id} in proposal {revision.proposal_id} does not produce a dataset. "
-                    "For a derived sample inspect_completed_operations and target its exact table.")
+                    "For derived data use the intended step's inspect_data_schema arguments from inspect_completed_operations.")
             elif status in _NOT_RUN:
                 shown = json.dumps(step, ensure_ascii=False, sort_keys=True, default=str)
                 notes.append(
@@ -60,7 +60,7 @@ def earlier_step_note(message: str, revisions: Sequence[Any], status_of: Callabl
             else:
                 notes.append(
                     f"Step {step_id} belongs to your proposal {revision.proposal_id} ({status}). "
-                    "Use inspect_completed_operations to verify the result and target the exact input table.")
+                    "Check inspect_completed_operations. For a table use the step's inspect_data_schema arguments.")
             break
     return " ".join(notes) or None
 
