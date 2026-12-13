@@ -23,7 +23,7 @@ Checks, on `<checkout>/local`:
   dup          no two files >= 5 MiB with equal bytes that do not share blocks
                (`--fix-clones` replaces them with verified APFS clones)
   replay-inputs verify small digest-named uploads in completed replays, report independent copies
-  --inventory  read-only totals across registered worktrees, independent of run admission
+  --inventory  read-only local totals and separate source cache estimates across worktrees
   compact      (warning) finished-round tapes or JSON >= 1 MiB left uncompressed
 """
 from __future__ import annotations
@@ -203,13 +203,48 @@ def allocation_key(path, st, *, cache=None):
     return None
 
 
+def _registered_replays(checkout):
+    """Index paths only. A registry entry alone never proves the worker has exited."""
+    registry = checkout / "local/agent-eval/ROUND_REGISTRY.jsonl"
+    folders = set()
+    if registry.is_file():
+        with registry.open(encoding="utf-8") as stream:
+            for line in stream:
+                if not line.strip():
+                    continue
+                entry = json.loads(line)
+                if entry.get("route") == "replay" and entry.get("out"):
+                    folders.add(checkout / entry["out"])
+    return folders
+
+
+def _source_caches(root):
+    for sub in ("backend", "scripts", "tests", ".pytest_cache"):
+        folder = root / sub
+        if folder.is_symlink():
+            continue
+        for path, st in walk_files(folder):
+            if (path.parent.name == "__pycache__" and path.suffix == ".pyc"
+                    or sub == ".pytest_cache" and path.name in {"stepwise", "nodeids"}):
+                yield path, st
+
+
 def inventory(checkout):
     """Inventory regular files once, even when a linked checkout lives inside another local tree."""
     listing = subprocess.check_output(["git", "-C", str(checkout), "worktree", "list", "--porcelain", "-z"])
     roots = {Path(os.fsdecode(field[9:])) for field in listing.split(b"\0") if field.startswith(b"worktree ")}
     shared = set()
-    total = 0
+    total = cache_bytes = 0
+    cache_blocks = set()
     for root in sorted(roots):
+        if not any((parent / "local") in root.parents for parent in roots):
+            for path, st in _source_caches(root):
+                key = allocation_key(path, st)
+                if key is not None:
+                    if key in cache_blocks:
+                        continue
+                    cache_blocks.add(key)
+                cache_bytes += st.st_blocks * 512
         local = root / "local"
         if local.is_symlink() or not local.is_dir():
             continue
@@ -231,6 +266,7 @@ def inventory(checkout):
                 shared.add(key)
         total += unique
         print(f"{root} local={size} first_owner={unique}")
+    print(f"SOURCE_CACHES bytecode_and_pytest_indexes={cache_bytes} bytes outside local/")
     print(f"INVENTORY worktrees={len(roots)} physical_estimate={total} bytes")
     return 0
 
@@ -265,6 +301,11 @@ def run(checkout: Path, estimate_gb: float, fix_clones: bool) -> int:
     uploads = {}
     repeated_inputs = bad_inputs = 0
     reports = {}
+    try:
+        replays = _registered_replays(checkout)
+    except (OSError, ValueError, AttributeError, TypeError) as exc:
+        print(f"FAIL [replay-inputs] Check the round registry before auditing replay uploads: {exc}")
+        return 1
     physical = 0
     archives: dict[str, list[Path]] = collections.defaultdict(list)
     by_size: dict[int, list[tuple[Path, os.stat_result]]] = collections.defaultdict(list)
@@ -282,7 +323,10 @@ def run(checkout: Path, estimate_gb: float, fix_clones: bool) -> int:
             folder = local / rel.parts[0] / rel.parts[1]
             if folder not in reports:
                 reports[folder] = (folder / "replay_report.json").is_file()
-            if reports[folder]:
+            task = p.parents[3]
+            run_root = task.parent.parent
+            if reports[folder] or (run_root in replays and (run_root / "grades-v2.json").is_file()
+                                   and (task / "record.json").is_file()):
                 if cache.get(p, st, lambda: sha_file(p)) != p.name:
                     bad_inputs += 1
                 else:

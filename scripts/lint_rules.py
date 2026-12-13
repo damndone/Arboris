@@ -705,9 +705,29 @@ def imported_names_are_not_rebound_where_called(root: Path) -> Iterator[Violatio
                             f"reaches the local value; rename the local (for example {name}_value)")
 
 
+def duplicate_operation_bodies(root: Path) -> Iterator[Violation]:
+    """Compare multi-statement implementations, leaving thin API wrappers alone."""
+    for path in (root / "backend/workbench/data_operations").glob("*.py"):
+        seen = {}
+        for fn in ast.parse(path.read_bytes()).body:
+            if not isinstance(fn, ast.FunctionDef) or fn.decorator_list:
+                continue
+            body = fn.body[1:] if ast.get_docstring(fn) is not None else fn.body
+            if len(body) < 2 or not any(isinstance(s, (ast.Assign, ast.AnnAssign)) for s in body):
+                continue
+            key = tuple(ast.dump(s) for s in body)
+            if key in seen:
+                yield Violation("duplicate-operation-body", _relative(path, root), fn.lineno,
+                                f"Share the implementation of {seen[key]} and {fn.name} behind their public wrappers")
+            seen[key] = fn.name
+
+
 def adapter_imports_are_used(root: Path) -> Iterator[Violation]:
     """Check implementation modules while leaving the package export facade intact."""
-    for path in sorted((root / "backend/workbench/agent/p7_pack_adapters").glob("*.py")):
+    base = root / "backend/workbench"
+    patterns = ("agent/p7_pack_adapters/*.py", "research_*.py", "agent/completion*.py",
+                "agent/orchestration*.py", "agent/core_parts/finish.py", "data_operations/casts.py")
+    for path in sorted(path for pattern in patterns for path in base.glob(pattern)):
         if path.name == "__init__.py":
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -1043,6 +1063,8 @@ RULES: tuple[Rule, ...] = (
     Rule("bounded-discovery-tools",
          "2026-12-12: sending all 35 tool declarations before the first read consumed over 54 KB",
          bounded_discovery_tools),
+    Rule("duplicate-operation-body", "Single and batch data casts independently computed the same execution identity",
+         duplicate_operation_bodies),
     Rule("unused-adapter-import",
          "2026-12-12: splitting pack adapters copied the same result contracts into unrelated execution modules",
          adapter_imports_are_used),

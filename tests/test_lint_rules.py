@@ -557,6 +557,21 @@ def test_adapter_imports_follow_real_uses_and_keep_public_exports(tmp_path):
     assert "remove the unused import Unused" in issue.message
 
 
+def test_data_operations_share_implementations_and_research_adapters_use_imports(tmp_path):
+    base = tmp_path / "backend/workbench"
+    operations = base / "data_operations"
+    operations.mkdir(parents=True)
+    (base / "research_tools.py").write_text("import unused\n")
+    assert len(list(lint_rules.adapter_imports_are_used(tmp_path))) == 1
+    cast = operations / "convert.py"
+    common = "def one(spec):\n    key = spec.identity()\n    return key.value\n"
+    cast.write_text(common + common.replace("one", "many"))
+    issue, = lint_rules.duplicate_operation_bodies(tmp_path)
+    assert "one and many" in issue.message
+    cast.write_text(common + "def many(spec): return one(spec)\n")
+    assert not list(lint_rules.duplicate_operation_bodies(tmp_path))
+
+
 def test_provider_reports_must_stream_tapes(tmp_path):
     report = tmp_path / "scripts/agent_eval/prefix_stability.py"
     report.parent.mkdir(parents=True)

@@ -38,14 +38,18 @@ def _preview_cast_item(
     )
 
 
+def _preview_cast(project_root, spec):
+    preview, _, _ = _prepare_cast(project_root, spec, materialize=False)
+    return preview
+
+
 def preview_data_column_cast(
     project_root: Path | str,
     spec: DataColumnCastSpecV1,
 ) -> DataColumnCastPreview:
     """Read and strictly preview a cast without creating project metadata."""
 
-    preview, _, _ = _prepare_cast(project_root, spec, materialize=False)
-    return preview
+    return _preview_cast(project_root, spec)
 
 
 def _prepare_cast(
@@ -229,6 +233,13 @@ def confirm_cast(project_root, spec, expected_fingerprint: str, *, execution_key
     return fresh, persist(fresh, output, source, execution_key_value)
 
 
+def _apply_cast(project_root, spec, preview, execution_key_value):
+    if preview.spec != spec:
+        raise DataColumnCastValidationError("preview spec does not match operation spec")
+    _, effect = confirm_cast(project_root, spec, preview.fingerprint, execution_key_value=execution_key_value)
+    return effect
+
+
 def apply_data_column_cast(
     project_root: Path | str,
     spec: DataColumnCastSpecV1,
@@ -242,10 +253,7 @@ def apply_data_column_cast(
     domain effect hook used by the shared Agent lifecycle and by focused tests.
     """
 
-    if preview.spec != spec:
-        raise DataColumnCastValidationError("preview spec does not match operation spec")
-    _, effect = confirm_cast(project_root, spec, preview.fingerprint, execution_key_value=execution_key_value)
-    return effect
+    return _apply_cast(project_root, spec, preview, execution_key_value)
 
 
 def _persist_column_cast(fresh, output_frame, source, execution_key_value):
@@ -338,8 +346,7 @@ def preview_data_columns_cast(
 ) -> DataColumnsCastPreview:
     """Strictly preview N casts against one source without writing project state."""
 
-    preview, _, _ = _prepare_cast(project_root, spec, materialize=False)
-    return preview
+    return _preview_cast(project_root, spec)
 
 
 def data_columns_cast_execution_key(
@@ -358,10 +365,7 @@ def apply_data_columns_cast(
 ) -> DataColumnsCastEffect:
     """Materialize one deterministic child (all N casts) — idempotent per key."""
 
-    if preview.spec != spec:
-        raise DataColumnCastValidationError("preview spec does not match operation spec")
-    _, effect = confirm_cast(project_root, spec, preview.fingerprint, execution_key_value=execution_key_value)
-    return effect
+    return _apply_cast(project_root, spec, preview, execution_key_value)
 
 
 def _persist_columns_cast(fresh, output_frame, source, execution_key_value):

@@ -226,6 +226,26 @@ def test_small_replay_uploads_are_counted_by_allocation_and_verified(tmp_path, c
     assert code == 1 and "FAIL [replay-inputs]" in output
 
 
+@pytest.mark.parametrize("sub", ["flat", "batch/child"])
+def test_registered_graded_replay_does_not_need_a_panel_report(tmp_path, capsys, sub):
+    base = tmp_path / "local/agent-eval"
+    folder = base / sub
+    task = folder / "tasks/a.r1"
+    upload = task / "project/data/uploads" / hashlib.sha256(b"input").hexdigest()
+    upload.parent.mkdir(parents=True)
+    upload.write_bytes(b"broken")
+    registry = base / "ROUND_REGISTRY.jsonl"
+    registry.write_text(json.dumps({"route": "replay", "out": str(folder.relative_to(tmp_path))}))
+    (task / "record.json").write_text("{}")
+    assert run(tmp_path, capsys)[0] == 0
+    (folder / "grades-v2.json").write_text("{}")
+    code, output = run(tmp_path, capsys)
+    assert code and "FAIL [replay-inputs]" in output, "Verify registered replay inputs even without a panel report"
+    assert upload.read_bytes() == b"broken"
+    registry.write_text(json.dumps({"route": "nvidia-free", "out": str(folder)}))
+    assert run(tmp_path, capsys)[0] == 0
+
+
 def test_compressed_clones_need_full_sharing_and_matching_content(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
@@ -255,9 +275,14 @@ def test_inventory_counts_shared_blocks_once_and_cannot_launch(tmp_path, monkeyp
     listing = b"".join(b"worktree " + os.fsencode(root) + b"\0\0" for root in roots)
     monkeypatch.setattr(guard.subprocess, "check_output", lambda cmd: listing)
     monkeypatch.setattr(guard, "first_block", lambda path: 123)
+    pyc = roots[0] / "backend/__pycache__/example.pyc"
+    pyc.parent.mkdir(parents=True)
+    pyc.write_bytes(b"compiled")
     assert guard.inventory(tmp_path) == 0
     size = (roots[0] / "local/sample.csv").stat().st_blocks * 512
-    assert f"physical_estimate={size} bytes" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert f"physical_estimate={size} bytes" in output
+    assert f"bytecode_and_pytest_indexes={pyc.stat().st_blocks * 512} bytes" in output
     with pytest.raises(SystemExit):
         guard.main(["--inventory", "--run", "false"])
 
