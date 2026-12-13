@@ -118,7 +118,7 @@ def _ols_cluster_help() -> str:
     return ""
 
 
-def help_for(message: str) -> str:
+def help_for(message: str, *, allow_rerun: bool = True) -> str:
     """A sentence to append to ``message``, or ''."""
 
     first_line = str(message.splitlines()[0])[:1000] if message else ""
@@ -144,7 +144,7 @@ def help_for(message: str) -> str:
     if not options:
         options = (f" {family} model_options accepts: {', '.join(contract.model_options_fields) or 'no fields'}"
                    + (f" (required: {', '.join(contract.model_options_required_fields)})" if contract.model_options_required_fields else "") + ".")
-    cluster = _ols_cluster_help() if contract.allows_covariance and "clustered" not in contract.genesis_covariances and (
+    cluster = _ols_cluster_help() if allow_rerun and contract.allows_covariance and "clustered" not in contract.genesis_covariances and (
         "does not accept panel entity_col or time_col" in first_line
         or "cannot bind clustered covariance" in first_line
         or ("model_options does not accept" in first_line and "cluster" in first_line)

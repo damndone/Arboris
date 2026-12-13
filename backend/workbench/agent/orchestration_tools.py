@@ -708,6 +708,7 @@ class OrchestrationTools:
 
         async def update_plan(arguments: dict[str, Any], context) -> dict[str, Any]:
             from . import plans as plan_module
+            from .plan_criteria import RequirementSpecError
             from .completion import source_receipt, validate_completion_evidence, CompletionEvidenceError
             from .completion_targets import contract_targets, plan_target_roles
             from .plan_preflight import PROJECT_OPERATION_DENIED, WORKFLOW_STEP_OPERATIONS_REQUIRED, check_plan
@@ -886,6 +887,18 @@ class OrchestrationTools:
                     return {"saved": False, "error": str(exc), "update_plan": missing_roles,
                             "guidance": "Resubmit the full plan with these bindings. Keep the requested scope, "
                                         "sample and method unchanged. Ask the user if a role is ambiguous."}
+                if isinstance(exc.__cause__, RequirementSpecError):
+                    from .contract_help import help_for
+
+                    allowed = context.metadata.get("allowed_operations", ("model.rerun",))
+                    rerun = ("v1" in self.operation_registry.versions("model.rerun")
+                             and "model.rerun" in (allowed or ())
+                             and not self._operation_policy_denial({"operation_id": "model.rerun", "changes": {}}))
+                    return {"saved": False, "error": str(exc), "error_code": "PLAN_REQUIREMENT_INVALID",
+                            "path": exc.__cause__.path,
+                            "guidance": "Correct the indicated specification. Preserve the requested method, "
+                                        "sample and inference. If unavailable, report the limitation."
+                                        + help_for(str(exc), allow_rerun=rerun)}
                 return {"saved": False, "error": str(exc),
                         "guidance": "The rejected change was not applied. Follow the error; if it requires a "
                                     "human revision, pause for takeover rather than retrying the same change."}

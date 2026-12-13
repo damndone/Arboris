@@ -495,6 +495,12 @@ def _write_completed_workflow_result(
     return completed.record_id, artifact_id
 
 
+def _context_call(registry, call_id, tool_id, arguments, *, session_id="chain-session"):
+    return asyncio.run(registry.execute({
+        "tool_call_id": call_id, "tool_id": tool_id, "arguments": arguments,
+    }, session_id=session_id))
+
+
 def _load_provider_type():
     try:
         module = importlib.import_module("workbench.agent.context_tools")
@@ -588,21 +594,12 @@ def test_configured_chain_exposes_read_only_node_context_provider(
         for path in project_root.rglob("*")
         if path.is_file()
     }
-    result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-context-1",
-                "tool_id": "inspect_node_context",
-                "arguments": {
-                    "request_id": "inspect-1",
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _context_call(registry, "call-context-1", "inspect_node_context", {
+        "request_id": "inspect-1",
+        "owner_run_id": "run-a",
+        "op_node_id": "model:ols_1",
+        "active_head_run_id": "run-a",
+    })
 
     assert result.ok is True
     assert result.output["context_version"] == "node-operation-context/v1"
@@ -616,23 +613,14 @@ def test_configured_chain_exposes_read_only_node_context_provider(
     assert result.output["owner_resolution"] == "active_head_contains_node"
     assert result.output["node"]["id"] == "model:ols_1"
     assert result.output["node"]["stage"] == "model"
-    contract_result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-contract-1",
-                "tool_id": "inspect_operation_contract",
-                "arguments": {
-                    "request_id": "inspect-contract-1",
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                    "operation_id": "model.rerun",
-                    "operation_version": "v1",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    contract_result = _context_call(registry, "call-contract-1", "inspect_operation_contract", {
+        "request_id": "inspect-contract-1",
+        "owner_run_id": "run-a",
+        "op_node_id": "model:ols_1",
+        "active_head_run_id": "run-a",
+        "operation_id": "model.rerun",
+        "operation_version": "v1",
+    })
 
     assert contract_result.ok is True
     assert contract_result.output["context_fingerprint"] == result.output["context_fingerprint"]
@@ -653,21 +641,12 @@ def test_configured_chain_exposes_read_only_node_context_provider(
         "covariance", "entity_col",
     }
 
-    diagnostics_result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-diagnostics-1",
-                "tool_id": "inspect_diagnostics",
-                "arguments": {
-                    "request_id": "inspect-diagnostics-1",
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    diagnostics_result = _context_call(registry, "call-diagnostics-1", "inspect_diagnostics", {
+        "request_id": "inspect-diagnostics-1",
+        "owner_run_id": "run-a",
+        "op_node_id": "model:ols_1",
+        "active_head_run_id": "run-a",
+    })
 
     assert diagnostics_result.ok is True
     assert diagnostics_result.output["context_fingerprint"] == result.output["context_fingerprint"]
@@ -691,21 +670,12 @@ def test_configured_chain_exposes_read_only_node_context_provider(
         "coefficient_risk",
     ]
 
-    result_summary = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-result-summary-1",
-                "tool_id": "inspect_result_summary",
-                "arguments": {
-                    "request_id": "inspect-result-summary-1",
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result_summary = _context_call(registry, "call-result-summary-1", "inspect_result_summary", {
+        "request_id": "inspect-result-summary-1",
+        "owner_run_id": "run-a",
+        "op_node_id": "model:ols_1",
+        "active_head_run_id": "run-a",
+    })
 
     assert result_summary.ok is True
     assert result_summary.output["context_fingerprint"] == result.output["context_fingerprint"]
@@ -727,21 +697,12 @@ def test_configured_chain_exposes_read_only_node_context_provider(
     assert summary["full_table_ref"] is None
     assert result_summary.output["omitted_sections"] == ["raw_model_results"]
 
-    artifact_result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-artifact-preview-1",
-                "tool_id": "inspect_artifact_preview",
-                "arguments": {
-                    "request_id": "inspect-artifact-preview-1",
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    artifact_result = _context_call(registry, "call-artifact-preview-1", "inspect_artifact_preview", {
+        "request_id": "inspect-artifact-preview-1",
+        "owner_run_id": "run-a",
+        "op_node_id": "model:ols_1",
+        "active_head_run_id": "run-a",
+    })
 
     assert artifact_result.ok is True
     assert artifact_result.output["context_fingerprint"] == result.output["context_fingerprint"]
@@ -787,21 +748,12 @@ def test_notebook_workflow_results_discover_only_committed_sibling_evidence(
     assert "inspect_notebook_workflow_results" in {
         item["tool_id"] for item in registry.descriptors()
     }
-    result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-notebook-workflow-results",
-                "tool_id": "inspect_notebook_workflow_results",
-                "arguments": {
-                    "request_id": "inspect-notebook-workflow-results",
-                    "owner_run_id": "branch-east",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "branch-east",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _context_call(registry, "call-notebook-workflow-results", "inspect_notebook_workflow_results", {
+        "request_id": "inspect-notebook-workflow-results",
+        "owner_run_id": "branch-east",
+        "op_node_id": "model:ols_1",
+        "active_head_run_id": "branch-east",
+    })
 
     assert result.ok is True
     workflows = result.output["notebook_workflows"]
@@ -842,16 +794,9 @@ def test_global_workflow_reader_discovers_only_committed_visible_branch_evidence
     for definition in provider.global_tool_definitions(session_id="main-session"):
         registry.register(definition)
 
-    result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-global-notebook-workflow-results",
-                "tool_id": "inspect_project_notebook_workflow_results",
-                "arguments": {"run_ids": ["branch-east"]},
-            },
-            session_id="main-session",
-        )
-    )
+    result = _context_call(
+        registry, "call-global-notebook-workflow-results", "inspect_project_notebook_workflow_results",
+        {"run_ids": ["branch-east"]}, session_id="main-session")
 
     assert result.ok is True
     assert result.output["workflows"] == [
@@ -913,16 +858,9 @@ def test_global_workflow_reader_handles_eight_candidates_in_one_bounded_lookup(
     )
     assert descriptor["input_schema"]["properties"]["run_ids"]["maxItems"] >= 8
 
-    result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "one-bounded-project-receipt-lookup",
-                "tool_id": "inspect_project_notebook_workflow_results",
-                "arguments": {"run_ids": candidate_run_ids},
-            },
-            session_id="main-session",
-        )
-    )
+    result = _context_call(
+        registry, "one-bounded-project-receipt-lookup", "inspect_project_notebook_workflow_results",
+        {"run_ids": candidate_run_ids}, session_id="main-session")
 
     assert result.ok is True
     assert [workflow["workflow_id"] for workflow in result.output["workflows"]] == [
@@ -975,58 +913,35 @@ def test_global_numeric_summary_and_linear_interaction_effect_are_bounded(
     for definition in provider.global_tool_definitions(session_id="main-session"):
         registry.register(definition)
 
-    summary = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-global-numeric-summary",
-                "tool_id": "inspect_project_numeric_summary",
-                "arguments": {"run_id": "run-a", "columns": ["share", "group"]},
-            },
-            session_id="main-session",
-        )
-    )
-    effects = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-global-linear-interaction-effects",
-                "tool_id": "inspect_project_linear_interaction_effects",
-                "arguments": {
-                    "effects": [
-                        {
-                            "run_id": "run-a",
-                            "focal_term": "share",
-                            "interaction_term": "share_x_group",
-                            "moderator_column": "group",
-                        }
-                    ]
+    summary = _context_call(
+        registry, "call-global-numeric-summary", "inspect_project_numeric_summary",
+        {"run_id": "run-a", "columns": ["share", "group"]}, session_id="main-session")
+    effects = _context_call(
+        registry, "call-global-linear-interaction-effects", "inspect_project_linear_interaction_effects", {
+            "effects": [
+                {
+                    "run_id": "run-a",
+                    "focal_term": "share",
+                    "interaction_term": "share_x_group",
+                    "moderator_column": "group",
+                }
+            ]
+        }, session_id="main-session")
+    transformed = _context_call(
+        registry, "call-global-coefficient-transforms", "inspect_project_coefficient_transforms", {
+            "transforms": [
+                {
+                    "run_id": "run-a",
+                    "term": "ln_size",
+                    "transform": "scale_0_01",
                 },
-            },
-            session_id="main-session",
-        )
-    )
-    transformed = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-global-coefficient-transforms",
-                "tool_id": "inspect_project_coefficient_transforms",
-                "arguments": {
-                    "transforms": [
-                        {
-                            "run_id": "run-a",
-                            "term": "ln_size",
-                            "transform": "scale_0_01",
-                        },
-                        {
-                            "run_id": "run-a",
-                            "term": "middle",
-                            "transform": "expm1_percent",
-                        },
-                    ]
+                {
+                    "run_id": "run-a",
+                    "term": "middle",
+                    "transform": "expm1_percent",
                 },
-            },
-            session_id="main-session",
-        )
-    )
+            ]
+        }, session_id="main-session")
 
     assert summary.ok is True
     assert summary.output == {
@@ -1109,23 +1024,14 @@ def test_workflow_step_contract_is_read_through_the_multi_step_contract(
     ):
         registry.register(definition)
 
-    result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-workflow-step-contract",
-                "tool_id": "inspect_operation_contract",
-                "arguments": {
-                    "request_id": "inspect-workflow-step-contract",
-                    "run_id": "run-a",
-                    "node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                    "operation_id": "model.joint_f_test",
-                    "operation_version": "v1",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _context_call(registry, "call-workflow-step-contract", "inspect_operation_contract", {
+        "request_id": "inspect-workflow-step-contract",
+        "run_id": "run-a",
+        "node_id": "model:ols_1",
+        "active_head_run_id": "run-a",
+        "operation_id": "model.joint_f_test",
+        "operation_version": "v1",
+    })
 
     assert result.ok is True
     assert "is a workflow step" in result.output["workbench_notes"][0]
@@ -1180,24 +1086,15 @@ def test_multi_step_contract_publishes_live_step_vocabulary_on_model_nodes(
     ):
         registry.register(definition)
 
-    result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-multi-step-contract",
-                "tool_id": "inspect_operation_contract",
-                "arguments": {
-                    "request_id": "inspect-multi-step-contract",
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                    "operation_id": "operation.multi_step",
-                    "operation_version": "v1",
-                    "step_operation_ids": ["diagnostics.vif"],
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _context_call(registry, "call-multi-step-contract", "inspect_operation_contract", {
+        "request_id": "inspect-multi-step-contract",
+        "owner_run_id": "run-a",
+        "op_node_id": "model:ols_1",
+        "active_head_run_id": "run-a",
+        "operation_id": "operation.multi_step",
+        "operation_version": "v1",
+        "step_operation_ids": ["diagnostics.vif"],
+    })
 
     assert result.ok is True
     contract = result.output["contract"]
@@ -1229,17 +1126,16 @@ def test_multi_step_contract_without_step_ids_indexes_every_step_compactly(tmp_p
         registry.register(definition)
     arguments = {"owner_run_id": "run-a", "op_node_id": "model:ols_1", "active_head_run_id": "run-a",
                  "operation_id": "operation.multi_step"}
-    index = asyncio.run(registry.execute({"tool_call_id": "c1", "tool_id": "inspect_operation_contract",
-                                          "arguments": arguments}, session_id="chain-session"))
+    index = _context_call(registry, "c1", "inspect_operation_contract", arguments)
     vocabulary = index.output["contract"]["step_vocabulary"]
     listed = {line.split(":", 1)[0] for line in vocabulary["step_index"]}
     assert listed == set(WORKFLOW_STEP_SPEC_CONTRACTS)
     assert "step_operations" not in vocabulary and "how_to_get_specs" in vocabulary
     assert len(_json.dumps(index.output, ensure_ascii=False)) < 40_000
 
-    wrong = asyncio.run(registry.execute({"tool_call_id": "c2", "tool_id": "inspect_operation_contract",
-                                          "arguments": {**arguments, "step_operation_ids": ["model.genesis", "nope.step"]}},
-                                         session_id="chain-session"))
+    wrong = _context_call(
+        registry, "c2", "inspect_operation_contract",
+        {**arguments, "step_operation_ids": ["model.genesis", "nope.step"]})
     detail = wrong.output["contract"]["step_vocabulary"]
     assert list(detail["step_operations"]) == ["model.genesis"]
     assert detail["unknown_step_operation_ids"] == ["nope.step"]
@@ -1259,20 +1155,11 @@ def test_completed_workflow_result_is_discoverable_as_bounded_evidence(
     assert "inspect_completed_operations" in tool_ids
     assert "inspect_operation_artifact" in tool_ids
 
-    discovery = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-completed-operations",
-                "tool_id": "inspect_completed_operations",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    discovery = _context_call(registry, "call-completed-operations", "inspect_completed_operations", {
+        "owner_run_id": "run-a",
+        "op_node_id": "model:ols_1",
+        "active_head_run_id": "run-a",
+    })
 
     assert discovery.ok is True
     assert discovery.output["completed_operations"][0] == {
@@ -1295,22 +1182,13 @@ def test_completed_workflow_result_is_discoverable_as_bounded_evidence(
         },
     }
 
-    result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-operation-artifact",
-                "tool_id": "inspect_operation_artifact",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                    "operation_record_id": operation_record_id,
-                    "artifact_id": artifact_id,
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _context_call(registry, "call-operation-artifact", "inspect_operation_artifact", {
+        "owner_run_id": "run-a",
+        "op_node_id": "model:ols_1",
+        "active_head_run_id": "run-a",
+        "operation_record_id": operation_record_id,
+        "artifact_id": artifact_id,
+    })
 
     assert result.ok is True
     evidence = result.output["artifact_evidence"]
@@ -1391,22 +1269,14 @@ def test_operation_artifact_rejects_a_record_from_another_chain(
     provider = _load_provider_type()(project_root)
     orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
 
-    result = asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {
-                "tool_call_id": "call-foreign-operation-artifact",
-                "tool_id": "inspect_operation_artifact",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                    "operation_record_id": foreign_record_id,
-                    "artifact_id": artifact_id,
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _context_call(
+        orchestrator.tool_registry("chain-a"), "call-foreign-operation-artifact", "inspect_operation_artifact", {
+            "owner_run_id": "run-a",
+            "op_node_id": "model:ols_1",
+            "active_head_run_id": "run-a",
+            "operation_record_id": foreign_record_id,
+            "artifact_id": artifact_id,
+        })
 
     assert result.ok is False
     assert result.error == "ToolVisibleError"
@@ -1430,22 +1300,14 @@ def test_operation_artifact_refuses_an_unregistered_figure_payload(
     provider = _load_provider_type()(project_root)
     orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
 
-    result = asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {
-                "tool_call_id": "call-unregistered-figure",
-                "tool_id": "inspect_operation_artifact",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                    "operation_record_id": operation_record_id,
-                    "artifact_id": artifact_id,
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _context_call(
+        orchestrator.tool_registry("chain-a"), "call-unregistered-figure", "inspect_operation_artifact", {
+            "owner_run_id": "run-a",
+            "op_node_id": "model:ols_1",
+            "active_head_run_id": "run-a",
+            "operation_record_id": operation_record_id,
+            "artifact_id": artifact_id,
+        })
 
     assert result.ok is True
     evidence = result.output["artifact_evidence"]
@@ -1480,22 +1342,14 @@ def test_operation_artifact_projects_declared_model_post_estimation_results(
     provider = _load_provider_type()(project_root)
     orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
 
-    result = asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {
-                "tool_call_id": "call-declared-post-estimation",
-                "tool_id": "inspect_operation_artifact",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                    "operation_record_id": operation_record_id,
-                    "artifact_id": artifact_id,
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _context_call(
+        orchestrator.tool_registry("chain-a"), "call-declared-post-estimation", "inspect_operation_artifact", {
+            "owner_run_id": "run-a",
+            "op_node_id": "model:ols_1",
+            "active_head_run_id": "run-a",
+            "operation_record_id": operation_record_id,
+            "artifact_id": artifact_id,
+        })
 
     assert result.ok is True
     evidence = result.output["artifact_evidence"]
@@ -1528,22 +1382,14 @@ def test_operation_artifact_enforces_a_total_public_result_budget(
     provider = _load_provider_type()(project_root)
     orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
 
-    result = asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {
-                "tool_call_id": "call-large-public-result",
-                "tool_id": "inspect_operation_artifact",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                    "operation_record_id": operation_record_id,
-                    "artifact_id": artifact_id,
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _context_call(
+        orchestrator.tool_registry("chain-a"), "call-large-public-result", "inspect_operation_artifact", {
+            "owner_run_id": "run-a",
+            "op_node_id": "model:ols_1",
+            "active_head_run_id": "run-a",
+            "operation_record_id": operation_record_id,
+            "artifact_id": artifact_id,
+        })
 
     assert result.ok is True
     public_result = result.output["artifact_evidence"]["result"]
@@ -1568,22 +1414,14 @@ def test_operation_artifact_reserves_its_omission_marker(
     provider = _load_provider_type()(project_root)
     orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
 
-    result = asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {
-                "tool_call_id": "call-reserved-omission-marker",
-                "tool_id": "inspect_operation_artifact",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                    "operation_record_id": operation_record_id,
-                    "artifact_id": artifact_id,
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _context_call(
+        orchestrator.tool_registry("chain-a"), "call-reserved-omission-marker", "inspect_operation_artifact", {
+            "owner_run_id": "run-a",
+            "op_node_id": "model:ols_1",
+            "active_head_run_id": "run-a",
+            "operation_record_id": operation_record_id,
+            "artifact_id": artifact_id,
+        })
 
     public_result = result.output["artifact_evidence"]["result"]
     assert "_omitted_item_count" not in public_result
@@ -1634,21 +1472,12 @@ def test_managed_chain_context_tool_rejects_a_forged_active_head(
         agent_session_id="chain-session",
     )
 
-    result = asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {
-                "tool_call_id": "call-forged-head",
-                "tool_id": "inspect_node_context",
-                "arguments": {
-                    "request_id": "inspect-forged-head",
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _context_call(orchestrator.tool_registry("chain-a"), "call-forged-head", "inspect_node_context", {
+        "request_id": "inspect-forged-head",
+        "owner_run_id": "run-a",
+        "op_node_id": "model:ols_1",
+        "active_head_run_id": "run-a",
+    })
 
     assert result.ok is False
     # Still refused; the refusal now names this conversation's own head.
@@ -1665,20 +1494,11 @@ def test_invalid_node_probe_returns_one_visible_error_with_valid_targets(
     provider = _load_provider_type()(project_root)
     orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
 
-    result = asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {
-                "tool_call_id": "call-invalid-node",
-                "tool_id": "inspect_node_context",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:does-not-exist",
-                    "active_head_run_id": "run-a",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _context_call(orchestrator.tool_registry("chain-a"), "call-invalid-node", "inspect_node_context", {
+        "owner_run_id": "run-a",
+        "op_node_id": "model:does-not-exist",
+        "active_head_run_id": "run-a",
+    })
 
     assert result.ok is False
     assert result.error == "ToolVisibleError"
@@ -1714,20 +1534,12 @@ def test_result_summary_bounds_coefficient_rows_and_preserves_artifact_ref(
     summary_path.write_text(json.dumps(summary), encoding="utf-8")
     provider = _load_provider_type()(project_root)
     orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
-    result = asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {
-                "tool_call_id": "call-result-summary-bounded",
-                "tool_id": "inspect_result_summary",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _context_call(
+        orchestrator.tool_registry("chain-a"), "call-result-summary-bounded", "inspect_result_summary", {
+            "owner_run_id": "run-a",
+            "op_node_id": "model:ols_1",
+            "active_head_run_id": "run-a",
+        })
 
     assert result.ok is True
     summary_output = result.output["result_summary"]
@@ -1790,16 +1602,9 @@ def test_global_coefficient_inspector_returns_requested_persisted_intervals(
     for definition in provider.global_tool_definitions(session_id="main-session"):
         registry.register(definition)
 
-    result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-global-coefficients",
-                "tool_id": "inspect_project_model_coefficients",
-                "arguments": {"run_ids": ["run-a"], "terms": ["share"]},
-            },
-            session_id="main-session",
-        )
-    )
+    result = _context_call(
+        registry, "call-global-coefficients", "inspect_project_model_coefficients",
+        {"run_ids": ["run-a"], "terms": ["share"]}, session_id="main-session")
 
     assert result.ok is True
     assert result.output == {
@@ -1896,16 +1701,9 @@ def test_global_dataset_schema_inspector_exposes_only_bounded_column_metadata(
     for definition in provider.global_tool_definitions(session_id="main-session"):
         registry.register(definition)
 
-    result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-global-dataset-schema",
-                "tool_id": "inspect_project_dataset_schema",
-                "arguments": {"run_id": "run-a"},
-            },
-            session_id="main-session",
-        )
-    )
+    result = _context_call(
+        registry, "call-global-dataset-schema", "inspect_project_dataset_schema",
+        {"run_id": "run-a"}, session_id="main-session")
 
     assert result.ok is True
     assert result.output == {
@@ -2358,20 +2156,12 @@ def test_time_series_summary_reads_only_bounded_public_artifacts(
         for path in project_root.rglob("*")
         if path.is_file()
     }
-    result = asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {
-                "tool_call_id": "call-time-series-summary",
-                "tool_id": "inspect_time_series_summary",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _context_call(
+        orchestrator.tool_registry("chain-a"), "call-time-series-summary", "inspect_time_series_summary", {
+            "owner_run_id": "run-a",
+            "op_node_id": "model:ols_1",
+            "active_head_run_id": "run-a",
+        })
 
     assert result.ok is True
     summary = result.output["time_series_summary"]
@@ -2438,20 +2228,12 @@ def test_time_series_summary_reads_blocked_manifest_and_frozen_run_input(
 
     provider = _load_provider_type()(project_root)
     orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
-    result = asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {
-                "tool_call_id": "call-blocked-time-series-summary",
-                "tool_id": "inspect_time_series_summary",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _context_call(
+        orchestrator.tool_registry("chain-a"), "call-blocked-time-series-summary", "inspect_time_series_summary", {
+            "owner_run_id": "run-a",
+            "op_node_id": "model:ols_1",
+            "active_head_run_id": "run-a",
+        })
 
     assert result.ok is True
     summary = result.output["time_series_summary"]
@@ -2530,20 +2312,12 @@ def test_time_series_summary_projects_a_registered_ets_result_without_raw_series
 
     provider = _load_provider_type()(project_root)
     orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
-    result = asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {
-                "tool_call_id": "call-ets-summary",
-                "tool_id": "inspect_time_series_summary",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _context_call(
+        orchestrator.tool_registry("chain-a"), "call-ets-summary", "inspect_time_series_summary", {
+            "owner_run_id": "run-a",
+            "op_node_id": "model:ols_1",
+            "active_head_run_id": "run-a",
+        })
 
     assert result.ok is True
     summary = result.output["time_series_summary"]
@@ -2694,21 +2468,12 @@ def test_operation_contract_rejects_unregistered_operation_without_writes(
         for path in project_root.rglob("*")
         if path.is_file()
     }
-    result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-contract-unknown",
-                "tool_id": "inspect_operation_contract",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                    "operation_id": "graph.unknown",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _context_call(registry, "call-contract-unknown", "inspect_operation_contract", {
+        "owner_run_id": "run-a",
+        "op_node_id": "model:ols_1",
+        "active_head_run_id": "run-a",
+        "operation_id": "graph.unknown",
+    })
 
     assert result.ok is False
     # The operation_id schema now enumerates registered operations (live smoke
@@ -2742,20 +2507,12 @@ def test_diagnostics_preserves_malformed_summary_as_read_only_preview_state(
     )
     provider = _load_provider_type()(project_root)
     orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
-    result = asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {
-                "tool_call_id": "call-diagnostics-malformed",
-                "tool_id": "inspect_diagnostics",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _context_call(
+        orchestrator.tool_registry("chain-a"), "call-diagnostics-malformed", "inspect_diagnostics", {
+            "owner_run_id": "run-a",
+            "op_node_id": "model:ols_1",
+            "active_head_run_id": "run-a",
+        })
 
     assert result.ok is True
     assert result.output["diagnostics"]["preview_status"] == "malformed"
@@ -2773,20 +2530,12 @@ def test_result_summary_preserves_malformed_summary_state_without_raw_results(
     )
     provider = _load_provider_type()(project_root)
     orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
-    result = asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {
-                "tool_call_id": "call-result-summary-malformed",
-                "tool_id": "inspect_result_summary",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _context_call(
+        orchestrator.tool_registry("chain-a"), "call-result-summary-malformed", "inspect_result_summary", {
+            "owner_run_id": "run-a",
+            "op_node_id": "model:ols_1",
+            "active_head_run_id": "run-a",
+        })
 
     assert result.ok is True
     summary = result.output["result_summary"]
@@ -2812,20 +2561,12 @@ def test_artifact_preview_reports_running_lifecycle_without_writes(
         for path in project_root.rglob("*")
         if path.is_file()
     }
-    result = asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {
-                "tool_call_id": "call-artifact-preview-running",
-                "tool_id": "inspect_artifact_preview",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _context_call(
+        orchestrator.tool_registry("chain-a"), "call-artifact-preview-running", "inspect_artifact_preview", {
+            "owner_run_id": "run-a",
+            "op_node_id": "model:ols_1",
+            "active_head_run_id": "run-a",
+        })
 
     assert result.ok is True
     artifact_preview = result.output["artifact_preview"]
@@ -2954,12 +2695,8 @@ def test_the_arma_garch_contract_payload_fits_the_tool_output_budget(
 
 
 def _inspect_artifact(orchestrator, **arguments):
-    return asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {"tool_call_id": "call-artifact", "tool_id": "inspect_operation_artifact", "arguments": arguments},
-            session_id="chain-session",
-        )
-    )
+    return _context_call(
+        orchestrator.tool_registry("chain-a"), "call-artifact", "inspect_operation_artifact", arguments)
 
 
 def test_operation_artifact_accepts_the_workflow_id_of_its_own_record(tmp_path: Path) -> None:
@@ -3071,10 +2808,9 @@ def test_project_conversations_read_nodes_named_by_forest_key(tmp_path: Path) ->
     registry = orchestrator.tool_registry(chain_id)
 
     def read(node_id: str):
-        return asyncio.run(registry.execute(
-            {"tool_call_id": "call", "tool_id": "inspect_node_context",
-             "arguments": {"owner_run_id": "run-a", "op_node_id": node_id, "active_head_run_id": "run-a"}},
-            session_id="project-session"))
+        return _context_call(
+            registry, "call", "inspect_node_context",
+            {"owner_run_id": "run-a", "op_node_id": node_id, "active_head_run_id": "run-a"}, session_id="project-session")
 
     assert read("hash-a::model:ols_1").ok is True
     stale = read("hash-b::model:ols_1")

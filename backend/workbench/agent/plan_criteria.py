@@ -50,6 +50,12 @@ def basis(plan):
         'completion': plan.completion})
 
 
+class RequirementSpecError(ValueError):
+    def __init__(self, index, message):
+        self.path = f"completion.requirements[{index}].operation.spec"
+        super().__init__(message)
+
+
 def validate_definitions(contract, criteria, steps):
     """Validate declarations without creating proposals or executing anything."""
     definitions = (contract or {}).get('requirements', [])
@@ -58,10 +64,10 @@ def validate_definitions(contract, criteria, steps):
     legal = {sha256_canonical(slot) for slot in slots(criteria, steps)}
     ids, producers = set(), set()
     from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
-    from .workflow_contract_parts.validation import _validate_step_spec
+    from .workflow_contract_parts.validation import CLUSTER_RERUN_HINT, _validate_step_spec
     from .workflow_contract_parts.graph import _validate_source_commitment
     from ..contracts.common.errors import OperationValidationError
-    for item in definitions:
+    for index, item in enumerate(definitions):
         operation = item['operation']
         if item['id'] in ids or operation['step_id'] in producers:
             raise ValueError('requirement and producer step identities must be unique')
@@ -76,7 +82,7 @@ def validate_definitions(contract, criteria, steps):
             if 'source' in operation['spec']:
                 _validate_source_commitment(operation['step_id'], operation['spec']['source'])
         except OperationValidationError as exc:
-            raise ValueError(str(exc)) from exc
+            raise RequirementSpecError(index, str(exc).removesuffix(CLUSTER_RERUN_HINT)) from exc
     return definitions
 
 

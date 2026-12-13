@@ -30,6 +30,29 @@ def plan(case, operations, *, metadata=None):
     return result.output
 
 
+@pytest.mark.parametrize("denied", [False, True])
+def test_invalid_requirement_identifies_spec_without_redirecting_to_a_denied_refit(fixture, denied):
+    from tests.test_agent_plan_criteria import requirement
+
+    set_rules(fixture, {"deny": [{"class": "derive", "operation_id": "model.rerun"}]} if denied else {})
+    fit = requirement()
+    bad = requirement()
+    bad["id"] = bad["operation"]["step_id"] = "second"
+    bad["operation"]["spec"]["covariance"] = "clustered"
+    result = _execute_tool(fixture, "update_plan", {
+        "question": "Estimate both specifications", "criteria": ["Report the coefficients"],
+        "steps": [{"step_id": "fit", "title": "Estimates", "operation_ids": ["model.genesis"],
+                   "expected_outputs": ["Estimates"]}],
+        "completion": {"source": {"run_id": fixture.run_id, "artifact_id": fixture.artifact_id},
+                       "scope": "analysis", "playbooks": ["ols"], "requirements": [fit, bad]}})
+    assert result.ok and not result.output["saved"]
+    assert result.output["path"] == "completion.requirements[1].operation.spec"
+    assert "clustered" in result.output["error"]
+    assert ("changes.entity_col" in result.output["guidance"]) is not denied
+    assert ("model.rerun" in str(result.output)) is not denied
+    assert fixture.orchestrator.plan_store.current(SESSION) is None
+
+
 def test_ask_identifies_denied_step_before_the_first_operation(fixture):
     set_rules(fixture, {"deny": [{"class": "high"}, {"class": "external"}]})
     operations = [("fit", "model.genesis"), ("effect", "postestimation.margins"), ("write", "report.compose")]
