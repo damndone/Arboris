@@ -175,5 +175,56 @@
    ]
   }
  ],
- "progress": {}
+ "progress": {
+  "Q110": {
+   "status": "done",
+   "commits": [
+    "92f2b48a"
+   ],
+   "results": "39 original files and hashes recovered exactly. 181172 to 84869 bytes. No raw evidence retired."
+  },
+  "Q111": {
+   "status": "done",
+   "commits": [
+    "36359935"
+   ],
+   "results": "30 checks. Matched continuation 35 to 14 tools on the full offline tape. Unchanged 7 outcomes, including 4 refusals."
+  },
+  "Q112": {
+   "status": "done",
+   "commits": [
+    "2784c70f"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_p7_frame_preflight.py",
+     "reason": "Substitute real owner, matrix, invalid frame and parameter checks for formerly deferred operations."
+    },
+    {
+     "path": "tests/test_research_orchestration.py",
+     "reason": "Verify the full published input routes and both bound and unavailable sources."
+    },
+    {
+     "path": "tests/test_lint_rules.py",
+     "reason": "Guard unused private facade imports and duplicate orchestration bodies."
+    }
+   ],
+   "results": "192 unchanged public routes and binding schemas. All 49 deferred declarations now have checks. Evidence that has yet to be produced remains pending."
+  },
+  "Q113": {
+   "status": "done",
+   "commits": [
+    "419b3d50"
+   ],
+   "results": "Native selected counts agree with reference, including excluded levels. Native scans reused in binary and pack preparation."
+  },
+  "Q114": {
+   "status": "done",
+   "commits": [
+    "2784c70f",
+    "741fbde3"
+   ],
+   "results": "57 lifecycle, approval, journal and MCP checks. One read and one atomic writer scope per claim, single review snapshot."
+  }
+ }
 }
