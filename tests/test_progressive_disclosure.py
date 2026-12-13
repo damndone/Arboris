@@ -378,6 +378,43 @@ def test_explicit_catalog_request_is_honored_once_then_a_new_contract_can_focus(
     assert set(replies(focused)[-1]["output"]["contract"]["step_vocabulary"]["step_operations"]) == set(STEPS)
 
 
+def test_offered_proposal_form_feedback_reaches_the_next_request_without_spending_execution_attempts(tmp_path, monkeypatch):
+    from tests.test_research_orchestration import compose, goal
+
+    root, args, _ = selected(tmp_path)
+
+    def mixed(**bindings):
+        return [("run_operation", {"source": {"run_id": args["run_id"], "node_ref": args["node_id"]},
+                                  "operation_id": "operation.multi_step",
+                                  "intent": compose(goal("statistical.explore", **bindings))})]
+
+    sent, _, _, repo = exchange(root, monkeypatch, mixed(columns=["balance"]),
+                                mixed(operation="summarize_detail", selected_columns=["balance"]))
+    errors = [replies(body)[-1] for body in sent[1:]]
+    assert [e["error"] for e in errors] == ["tool_not_offered"] * 2, "Keep both original refusals"
+    assert all("bounded_recovery" not in e for e in errors), "Do not charge a rejected form as an executed operation"
+    assert not any(e.entry_type == "analysis_step_failure" for e in repo.get_branch("chain"))
+    fields = errors[0]["error_details"][0]["binding_fields"]
+    assert fields["required"] == ["operation"] and "selected_columns" in fields["optional"]
+    assert errors[1]["error_details"][0]["example_arguments_patch"] == [{"op": "remove", "path": "/operation_id"}]
+
+
+def test_draft_catalog_never_points_at_an_unpublished_workflow_schema(tmp_path, monkeypatch):
+    from workbench.agent.plans import Plan, PlanStep, PlanStore
+
+    root, args, _ = selected(tmp_path)
+    step = PlanStep("s", "Explore", ("statistical.explore",))
+    PlanStore(root / "workbench").save("chain", Plan("p", 1, "draft", "Explore", (), (step,), ("analyze",)))
+    catalog = dict(args, operation_id="operation.multi_step", include_data_schema=True)
+    sent, _, _, _ = exchange(root, monkeypatch, [(CONTRACT, catalog)])
+    body = sent[-1]
+    assert set(offered(body)["run_operation"]["parameters"]["properties"]) == {"source", "intent"}
+    view = replies(body)[0]["output"]
+    steps = view["contract"]["editable_schema"]["properties"]["steps"]
+    assert "items" in steps, "Retain inspected fields when there is no matching declaration on the wire"
+    assert "proposal_fields" not in view
+
+
 def test_bound_catalog_stays_small_without_authorizing_an_uninspected_step(tmp_path, monkeypatch):
     from workbench.agent.progressive import _inspected_form, offered_call
 

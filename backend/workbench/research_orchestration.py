@@ -201,8 +201,11 @@ def capability_patch(intent, policies):
             return None
     else:
         columns = {}
-    if ("goals" in bindings or bindings.keys() - schema["properties"].keys()
-            or not Draft202012Validator(schema).is_valid({**bindings, **columns})):
+    if "goals" in bindings or bindings.keys() - schema["properties"].keys():
+        return None
+    try:
+        goal_steps({"design": "compose", "goals": [{"capability": name, "bindings": {**bindings, **columns}}]})
+    except OperationValidationError:
         return None
     dest = "/intent/goals/0/bindings"
     patch = [{"op": "replace", "path": "/intent/design", "value": "compose"},
@@ -447,9 +450,14 @@ def _bind_inputs(previous, goal, contract, spec):
     return dependencies
 
 
-def compile_goals(intent, frame, *, project_root=None):
-    """Bind a DAG to the original frame. Never select an estimator or an ambiguous producer."""
-    from .agent.plan_preflight import check_workflow_inputs
+class GoalBindingError(OperationValidationError):
+    def __init__(self, index, name, error):
+        self.index = index
+        super().__init__(f"Goal {index} ({name}): {error}")
+
+
+def goal_steps(intent, *, available_columns=None):
+    """Resolve declared roles and validate the whole graph without reading or executing a dataset."""
     from .agent.workflow import WorkflowExecutionError
 
     validate_bindings(COMPOSE_SCHEMA, intent)
@@ -459,9 +467,19 @@ def compile_goals(intent, frame, *, project_root=None):
             op, spec = _spec(goal, index)
             dependencies = _bind_inputs(planned, goal, STEPS[op], spec)
         except (OperationValidationError, WorkflowExecutionError, KeyError, TypeError, AttributeError) as exc:
-            raise OperationValidationError(f"Goal {index} ({goal['capability']}): {exc}") from exc
+            raise GoalBindingError(index, goal["capability"], exc) from exc
         planned.append({"operation_id": op, "step_id": f"goal{index}", "spec": spec, "depends_on": dependencies})
-    steps = validate_workflow_steps(planned, available_columns=list(frame.columns))
+    return validate_workflow_steps(planned, available_columns=available_columns)
+
+
+def compile_goals(intent, frame, *, project_root=None):
+    """Bind a DAG to the original frame. Never select an estimator or an ambiguous producer."""
+    from .agent.plan_preflight import check_workflow_inputs
+
+    try:
+        steps = goal_steps(intent, available_columns=list(frame.columns))
+    except GoalBindingError as exc:
+        raise OperationValidationError(str(exc)) from exc
     checks = []
     columns = check_workflow_inputs([SimpleNamespace(**s) for s in steps], frame, checks, project_root=project_root)
     limits = []

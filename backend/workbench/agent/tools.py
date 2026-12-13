@@ -646,7 +646,7 @@ def _operation_change_example(schema, arguments):
     return example
 
 
-def proposal_form_hint(schema, args, scope, *, workflow=False):
+def proposal_form_hint(registry, session_id, schema, args, scope, *, workflow=False):
     """Suggest a separate new proposal only after validating it. Never dispatch a repair."""
     operation = "operation.multi_step"
     if (not isinstance(args, dict) or args.get("operation_id", operation) != operation
@@ -688,26 +688,39 @@ def proposal_form_hint(schema, args, scope, *, workflow=False):
     detail = {"path": "<root>", "constraint": "oneOf", "unexpected_fields": sorted(extra),
               "message": "Nothing ran. For new work " + ("omit plan_step_id and " if "plan_step_id" in extra else "")
                          + ("send only source and intent" if field == "intent" else "send the workflow")
-                         + " with " + field + " as an object. For prepared work use its reference alone."}
+                         + (" with " + field + " as an object" if isinstance(args[field], str) else "") + "."}
     from ..contracts.common.errors import OperationValidationError
+    from ..research_actions import workflow_allowed
+    from ..research_orchestration import GoalBindingError, compose_roles, goal_steps, operation_for
+
     value = candidate[field]
-    location = "changes.steps"
+    location = "changes.steps" if field == "changes" else "intent.goals"
+    composed = field == "intent" and value.get("design") == "compose"
     try:
+        if composed or (field == "changes" and "steps" in value):
+            policies = registry.recovery_policies(session_id, scope, operation)
+            if policies is None:
+                return {"path": "<root>", "message": "Nothing ran. Check access to the operation contract."}
+            operations = ([operation_for(g["capability"]) for g in value["goals"]] if composed
+                          else [s["operation_id"] for s in value["steps"]])
+            if not workflow_allowed(operations, policies):
+                return {"path": "<root>", "message": "Nothing ran. Check project permissions for these steps."}
+            detail["validation_only"] = True
         if field == "changes" and "steps" in value:
             from .workflow_contracts import validate_workflow_steps
             validate_workflow_steps(value["steps"])
-        elif field == "intent" and value.get("design") == "compose":
-            from ..research_orchestration import capability_page, validate_bindings
-            for i, goal in enumerate(value["goals"]):
-                location = f"intent.goals.{i}.capability"
-                rows = capability_page(capability=goal["capability"])["items"]
-                if not rows or "schema" not in rows[0]:
-                    raise OperationValidationError("Check the registered capability and its proposal route.")
-                location = f"intent.goals.{i}.bindings"
-                validate_bindings(rows[0]["schema"], goal["bindings"])
+        elif composed:
+            goal_steps(value)
     except OperationValidationError as exc:
+        if isinstance(exc, GoalBindingError):
+            location += f".{exc.index - 1}"
         detail.update(path=location, message=detail["message"] + " Fix " + location + ": "
                       + str(exc)[:MAX_VALIDATION_MESSAGE_CHARS])
+        if isinstance(exc, GoalBindingError):
+            name = value["goals"][exc.index - 1]["capability"]
+            fields = compose_roles([name]).get(name)
+            if fields and _json_size({**detail, "binding_fields": fields}) < MAX_VALIDATION_DETAIL_CHARS:
+                detail["binding_fields"] = fields
         return detail
     detail.update(example_arguments_patch=patch,
                   example_scope="New proposal only. Recheck dataset and bindings. Preflight and approval still apply.")
@@ -1485,8 +1498,20 @@ class ToolRegistry:
         return ToolResult(tool_call_id=result.tool_call_id, tool_id=result.tool_id, ok=True,
                           output={**result.output, "workbench_notes": list(notes)})
 
-    def _design_error(self, schema, arguments, session_id, metadata, reader_schema):
+    def recovery_policies(self, session_id, metadata, capability):
+        """Check recovery against the same current policy snapshot as capability discovery."""
         from ..api_errors import WorkbenchAPIError
+
+        if self._read_guard is None:
+            return ()
+        context = ToolContext(session_id=session_id, metadata=dict(metadata))
+        try:
+            self._read_guard("inspect_operation_contract", {"research_capability": capability}, context)
+        except (ToolVisibleError, WorkbenchAPIError):
+            return None
+        return context.metadata.get("read_policies")
+
+    def _design_error(self, schema, arguments, session_id, metadata, reader_schema):
         from ..research_orchestration import capability_patch
 
         intent = arguments.get("intent")
@@ -1505,12 +1530,7 @@ class ToolRegistry:
         if (not reader_schema or self._read_guard is None
                 or not {"inspect_operation_contract", "run_operation"} <= set(offered)):
             return detail
-        context = ToolContext(session_id=session_id, metadata=dict(metadata))
-        try:
-            self._read_guard("inspect_operation_contract", {"research_capability": design}, context)
-        except (ToolVisibleError, WorkbenchAPIError):
-            return detail
-        policies = context.metadata.get("read_policies")
+        policies = self.recovery_policies(session_id, metadata, design)
         patch = capability_patch(intent, policies) if policies else None
         if patch:
             example = {**detail, "example_arguments_patch": patch,
@@ -1546,7 +1566,7 @@ class ToolRegistry:
                                 if name in self._definitions and (offered is None or name in offered))
         arguments, failures = _validate_arguments(definition.input_schema, arguments)
         if failures and tool_id == "run_operation":
-            if hint := proposal_form_hint(definition.input_schema, tool_call.get("arguments"), metadata or {}):
+            if hint := proposal_form_hint(self, session_id, definition.input_schema, tool_call.get("arguments"), metadata or {}):
                 return ToolResult(tool_call_id=call_id, tool_id=tool_id, ok=False,
                                   error="invalid_tool_arguments", error_details=[hint])
         details = _explain_errors(definition.input_schema, arguments, failures, reader_schema, address_readers,

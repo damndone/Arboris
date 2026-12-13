@@ -42,7 +42,7 @@ def test_scoped_repair_only_suggests_valid_new_proposals(tmp_path):
     from workbench.agent.tool_batches import _invoke
 
     registry, _, calls = _registry()
-    core = SimpleNamespace(tools=registry.descriptors(), _steps_used=3,
+    core = SimpleNamespace(tools=registry.descriptors(), tool_runtime=registry, _steps_used=3,
                            repository=SimpleNamespace(root=tmp_path), session_id="chain")
     store = PlanStore(tmp_path)
     step = PlanStep("draft", "Inspect", ("statistical.explore",))
@@ -74,6 +74,57 @@ def test_scoped_repair_only_suggests_valid_new_proposals(tmp_path):
     bound = replace(step, proposal_ref=PlanProposalRef("prepared", 1, "a" * 64))
     store.save("chain", replace(plan, version=2, steps=(bound,)))
     assert not hint(bad, True) and not hint(direct, "workflow")
+
+
+def test_compose_retry_checks_links_before_suggesting_a_valid_shape():
+    from tests.test_research_orchestration import compose, goal
+
+    registry, _, calls = _registry()
+    model = goal("model.ols", outcome="score", predictors=["hours"])
+    diagnostic = goal("model.white_test")
+
+    def refused(*goals):
+        new = {"source": _request()["target"], "intent": compose(*goals)}
+        mixed = dict(new, operation_id="operation.multi_step")
+        result = _execute(registry, "run_operation", mixed)
+        assert result.error == "invalid_tool_arguments" and not calls
+        return result.error_details[0]
+
+    for goals in [(diagnostic,), (model, model, diagnostic), (dict(model, **{"from": [1]}),)]:
+        detail = refused(*goals)
+        assert "example_arguments_patch" not in detail, "Do not propose a retry with unresolved dependencies"
+        assert "Goal" in detail["message"] and detail["path"].startswith("intent.goals")
+    assert refused(model, diagnostic)["example_arguments_patch"] == [{"op": "remove", "path": "/operation_id"}]
+
+
+def test_repair_never_advertises_unbound_or_denied_steps(tmp_path, monkeypatch):
+    from tests.test_research_intents import data, design_fixture
+    from tests.test_research_orchestration import compose, goal
+    from tests.test_research_recovery import execute
+    from workbench.agent.permission_config import MISSING_PERMISSIONS_REVISION, save_project_permission_settings
+    from workbench.agent.tool_batches import _invoke, ran_nothing
+
+    case = design_fixture(tmp_path, monkeypatch, data())
+    source = {"run_id": case.run_id, "node_ref": "stage:source"}
+    bare = {"source": source, "intent": {"design": "model.white_test"}}
+    args = dict(bare, operation_id="operation.multi_step",
+                intent=compose(goal("model.ols", outcome="value", predictors=["time"])))
+    _, core = case.orchestrator._chain("chain-a")
+
+    def scoped():
+        call = {"tool_id": "run_operation", "tool_call_id": "mixed", "arguments": args}
+        return asyncio.run(_invoke(core, call, {"discovery": True, "offered_tools": ["run_operation"]}))
+
+    invalid = execute(case, dict(bare, intent=compose(goal("model.white_test"))))
+    assert invalid.error == "OperationValidationError", "Keep the public validation code for unresolved inputs"
+    assert "example_arguments_patch" in scoped().error_details[0]
+    save_project_permission_settings(case.project_root, expected_revision=MISSING_PERMISSIONS_REVISION,
+        payload={"deny": [{"class": "high", "operation_id": "model.genesis"}]})
+    assert not ran_nothing(core, scoped()), "Keep policy refusals in the recovery budget"
+    for result in (execute(case, bare), scoped(), execute(case, args)):
+        assert result.error in {"invalid_tool_arguments", "tool_not_offered"}
+        assert "example_arguments_patch" not in str(result.error_details), "Check the proposed steps and current policy"
+    assert not case.orchestrator.operation_store.list_records()
 
 
 def test_generic_repair_keeps_preparation_and_registered_references():

@@ -97,7 +97,9 @@ async def _invoke(core, call, tool_context):
                         return ToolResult(tool_call_id=call_id, tool_id=tool_id, ok=False,
                                           error="invalid_tool_arguments", error_details=[detail])
                     schema = next(t.get("input_schema", {}) for t in core.tools if t.get("tool_id") == tool_id)
-                    if hint := proposal_form_hint(schema, args, tool_context, workflow=discovery == "workflow"):
+                    runtime = getattr(core, "tool_runtime", None)
+                    if isinstance(runtime, ToolRegistry) and (hint := proposal_form_hint(
+                            runtime, core.session_id, schema, args, tool_context, workflow=discovery == "workflow")):
                         return ToolResult(tool_call_id=call_id, tool_id=tool_id, ok=False,
                                           error="tool_not_offered", error_details=[hint])
                     if isinstance(args, dict) and "plan_step_id" in args and len(args) > 1:
@@ -126,7 +128,10 @@ async def _invoke(core, call, tool_context):
 def ran_nothing(core, result):
     """A refused read, or a request refused while it was validated: the failure changed nothing and produced no result."""
     read_only = isinstance(core.tool_runtime, ToolRegistry) and core.tool_runtime.is_read_only(result.tool_id)
-    return not result.ok and (read_only or result.error in agent_input_fault_names())
+    form_error = (result.tool_id == "run_operation" and result.error == "tool_not_offered"
+                  and result.output is None and result.error_details
+                  and result.error_details[0].get("validation_only") is True)
+    return not result.ok and (read_only or bool(form_error) or result.error in agent_input_fault_names())
 
 
 IDLE_STREAK_NOTICE = 4

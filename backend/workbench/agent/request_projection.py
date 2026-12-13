@@ -211,6 +211,8 @@ def inspected_proposal_fields(messages, tools, *, question=None):
     if len(proposals) != 1:
         return messages
     proposal, = proposals
+    if proposal.get("publish_intent_only"):
+        return messages
     catalog_only = "publication_schema" in proposal and not proposal.get("workflow_context")
     run_schema = proposal["publication_schema"] if catalog_only else proposal["input_schema"]
     branches = {}
