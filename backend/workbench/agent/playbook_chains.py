@@ -92,8 +92,13 @@ def two_period_steps(playbook, frame, *, minimum_fit_n):
         if (levels[0] == levels[1] or pd.api.types.is_bool_dtype(frame[col])
                 or (complete & ~frame[col].isin(levels)).any()):
             raise OperationValidationError(f"{col} must contain exactly the two declared levels in the complete sample.")
-    cells = frame[outcome].groupby([frame[group], frame[period]], observed=True, sort=False).count()
-    if int(cells.gt(0).sum()) != 4:
+    from ..data_v2 import numeric_crosstab
+
+    cells = numeric_crosstab(frame[group], frame[period], max_levels=2,
+                             selection=complete.to_numpy(dtype=bool, copy=False))
+    if cells is None:
+        cells = frame[outcome].groupby([frame[group], frame[period]], observed=True, sort=False).count()
+    if np.count_nonzero(cells.to_numpy()) != 4:
         raise OperationValidationError("All four group-by-period cells need outcome observations.")
     steps = []
     limits = []

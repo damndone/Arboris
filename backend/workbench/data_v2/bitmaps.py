@@ -92,6 +92,8 @@ def library():
     lib.arboris_data_complete_strided.restype = ctypes.c_int64
     lib.arboris_data_crosstab.argtypes = [ptr, ptr, size, ctypes.c_uint8, ctypes.c_uint8, ptr, size]
     lib.arboris_data_crosstab.restype = ctypes.c_int32
+    lib.arboris_data_selected_crosstab.argtypes = [*lib.arboris_data_crosstab.argtypes, ptr]
+    lib.arboris_data_selected_crosstab.restype = ctypes.c_int32
     lib.arboris_data_group_codes.argtypes = [ptr, size, size, ptr, ptr]
     lib.arboris_data_group_codes.restype = ctypes.c_int32
     lib.arboris_data_sylvester_weights.argtypes = [ptr, ptr, size, size, ptr]

@@ -938,7 +938,8 @@ def complete_case_count(columns: Sequence[pd.Series]) -> int:
     return int(np.count_nonzero(valid))
 
 
-def numeric_crosstab(left: pd.Series, right: pd.Series, *, max_levels: int) -> pd.DataFrame | None:
+def numeric_crosstab(left: pd.Series, right: pd.Series, *, max_levels: int,
+                     selection: np.ndarray | None = None) -> pd.DataFrame | None:
     """Count complete numeric pairs, using exact dictionary codes for text labels."""
     if left.name == right.name or not left.index.equals(right.index) or not left.index.is_unique:
         return None
@@ -963,8 +964,13 @@ def numeric_crosstab(left: pd.Series, right: pd.Series, *, max_levels: int) -> p
         return None
     side = min(len(x), max_levels) + 1
     table = np.empty((side, side), dtype=np.int64)
-    status = lib.arboris_data_crosstab(x.ctypes.data, y.ctypes.data, len(x), x.dtype.kind == "f",
-                                        y.dtype.kind == "f", table.ctypes.data, side)
+    args = (x.ctypes.data, y.ctypes.data, len(x), x.dtype.kind == "f", y.dtype.kind == "f", table.ctypes.data, side)
+    if selection is None:
+        status = lib.arboris_data_crosstab(*args)
+    else:
+        if selection.dtype != np.bool_ or selection.shape != (len(x),) or not selection.flags.c_contiguous:
+            raise ValueError("expected a contiguous boolean selection with one entry per row")
+        status = lib.arboris_data_selected_crosstab(*args, selection.ctypes.data)
     if status == 1:
         return None
     if status != 0:

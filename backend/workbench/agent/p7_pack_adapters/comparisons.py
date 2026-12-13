@@ -22,13 +22,12 @@ def validate_multiple_comparisons_request(request: Request) -> Request:
     return _validate_declared_bindings(request)
 
 
-def _groups(source: pd.DataFrame, bindings: Mapping[str, object]) -> dict[str, list[float]]:
+def _groups(source: pd.DataFrame, bindings: Mapping[str, object]) -> dict[str, np.ndarray]:
     group_column = _binding(bindings, "group")
     value_column = _binding(bindings, "value")
-    groups: dict[str, list[float]] = {}
+    groups: dict[str, np.ndarray] = {}
     for label, series in source.groupby(group_column, sort=True, dropna=False)[value_column]:
-        values = _finite_series(series, "P7 group values contain non-finite values")
-        groups[str(label)] = [float(value) for value in values]
+        groups[str(label)] = _finite_series(series, "P7 group values contain non-finite values")
     return groups
 
 
@@ -47,21 +46,21 @@ def execute_multiple_comparisons(frame: pd.DataFrame | None, request: Request) -
 
 
 def _execute_games_howell(
-    groups: dict[str, list[float]], alpha: float
+    groups: dict[str, np.ndarray], alpha: float
 ) -> Result:
     from workbench.engine.packs.multiple_comparisons import run_games_howell
 
     return run_games_howell(groups, alpha=alpha)
 
 
-def _execute_scheffe(groups: dict[str, list[float]], alpha: float) -> Result:
+def _execute_scheffe(groups: dict[str, np.ndarray], alpha: float) -> Result:
     from workbench.engine.packs.multiple_comparisons import run_scheffe
 
     return run_scheffe(groups, alpha=alpha)
 
 
 _MULTIPLE_COMPARISON_EXECUTORS: Mapping[
-    str, Callable[[dict[str, list[float]], float], Result]
+    str, Callable[[dict[str, np.ndarray], float], Result]
 ] = MappingProxyType(
     {
         "multiple_comparisons.games_howell": _execute_games_howell,
@@ -97,7 +96,7 @@ def _execute_nonparametric_friedman(
     from workbench.engine.packs.nonparametric import run_friedman
 
     columns = _binding_columns(bindings, "columns")
-    values = source.loc[:, list(columns)].to_numpy(dtype=float).T.tolist()
+    values = source.loc[:, list(columns)].to_numpy(dtype=float).T
     return run_friedman(values, **dict(options))
 
 

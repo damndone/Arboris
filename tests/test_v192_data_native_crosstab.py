@@ -52,3 +52,23 @@ def test_crosstab_falls_back_for_duplicate_indexes_and_skips_incomplete_pairs():
     f = f.reset_index(drop=True)
     f.loc[1:, "a"] = np.nan
     assert pairs._prepare_contingency_table(f, "a", "b") is None
+
+
+def test_selected_counts_skip_excluded_levels_and_keep_the_complete_sample(monkeypatch):
+    from workbench.agent.playbook_chains import two_period_steps
+    from workbench.contracts.common.errors import OperationValidationError
+
+    if bitmaps.library() is None:
+        pytest.skip("optional native/data_core build absent")
+    f = pd.DataFrame({"unit": [3, 1, 1, 2, 2, 2], "time": [4., 0., 1., 0., 1., np.nan],
+                      "y": [np.nan, 1., 5., 2., 3., 9.]})
+    design = dict(group="unit", period="time", outcome="y", control=None, pre=None, treated=1, post=1)
+    with monkeypatch.context() as patch:
+        patch.setattr(bitmaps, "library", lambda: None)
+        expected = two_period_steps(dict(design), f, minimum_fit_n=10)
+    with pytest.raises(ValueError, match="one entry per row"):
+        numeric_crosstab(f.unit, f.time, max_levels=2, selection=np.ones(3, dtype=bool))
+    monkeypatch.setattr(pd.Series, "groupby", lambda *_a, **_kw: pytest.fail("Use native selected counts"))
+    assert two_period_steps(dict(design), f, minimum_fit_n=10) == expected
+    with pytest.raises(OperationValidationError, match="four group-by-period"):
+        two_period_steps(dict(design), f.assign(y=f.y.mask(f.index == 4)), minimum_fit_n=10)

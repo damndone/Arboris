@@ -8,6 +8,8 @@ from typing import Final, TypeAlias
 import numpy as np
 import pandas as pd
 
+from ...data_v2 import all_finite
+
 
 Request: TypeAlias = Mapping[str, object]
 
@@ -313,8 +315,8 @@ def _make_validator(
 
 def _row_matrix(frame: pd.DataFrame, columns: Sequence[str]) -> np.ndarray:
     values = frame.loc[:, list(columns)].to_numpy(dtype=float)
-    finite = np.isfinite(values)
-    if not finite.all():
+    if not all_finite(values):
+        finite = np.isfinite(values)
         named = ", ".join(
             f"{column} ({count})" for column, count in zip(columns, (~finite).sum(axis=0).tolist()) if count
         )
@@ -324,7 +326,7 @@ def _row_matrix(frame: pd.DataFrame, columns: Sequence[str]) -> np.ndarray:
 
 def _finite_series(series: pd.Series, message: str) -> np.ndarray:
     values = series.to_numpy(dtype=float)
-    if not np.isfinite(values).all():
+    if not all_finite(values):
         raise P7PackAdapterError(message)
     return values
 

@@ -225,7 +225,9 @@ def _long_source_keys(
 ) -> tuple[str, str]:
     unit, time = _long_panel_keys(outcomes, options)
     _require_columns(source, {"unit": unit, "time": time, "outcomes": outcomes})
-    if source[unit].hasnans or source[time].hasnans or source.duplicated([unit, time]).any():
+    from ...data_v2 import duplicate_count
+
+    if source[unit].hasnans or source[time].hasnans or duplicate_count(source, [unit, time], stop_at_first=True):
         raise P7PackAdapterError(f"SYNTHETIC_CONTROL_LONG_SHAPE: {unit} and {time} do not identify one row each")
     return unit, time
 

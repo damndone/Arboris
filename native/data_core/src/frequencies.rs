@@ -202,6 +202,32 @@ pub unsafe extern "C" fn arboris_data_crosstab(
     output: *mut i64,
     side: usize,
 ) -> i32 {
+    arboris_data_selected_crosstab(
+        left,
+        right,
+        rows,
+        left_float,
+        right_float,
+        output,
+        side,
+        std::ptr::null(),
+    )
+}
+
+/// # Safety
+/// The table and column buffers satisfy arboris_data_crosstab. A non-null
+/// selection addresses one readable byte per row, disjoint from output.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_data_selected_crosstab(
+    left: *const u64,
+    right: *const u64,
+    rows: usize,
+    left_float: u8,
+    right_float: u8,
+    output: *mut i64,
+    side: usize,
+    selection: *const u8,
+) -> i32 {
     if left.is_null()
         || !left.is_aligned()
         || right.is_null()
@@ -218,11 +244,15 @@ pub unsafe extern "C" fn arboris_data_crosstab(
     }
     let left = slice::from_raw_parts(left, rows);
     let right = slice::from_raw_parts(right, rows);
+    let selection = (!selection.is_null()).then(|| slice::from_raw_parts(selection, rows));
     let table = slice::from_raw_parts_mut(output, side * side);
     table.fill(0);
     let mut row_labels = HashMap::new();
     let mut column_labels = HashMap::new();
     for (source, (&x, &y)) in left.iter().zip(right).enumerate() {
+        if selection.is_some_and(|keep| keep[source] == 0) {
+            continue;
+        }
         let (Some(a), Some(b)) = (
             numeric_key(x, left_float == 1),
             numeric_key(y, right_float == 1),

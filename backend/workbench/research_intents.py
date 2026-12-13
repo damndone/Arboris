@@ -9,7 +9,7 @@ from typing import Callable
 
 from .config import WorkbenchConfig
 from .contracts.common.errors import OperationValidationError
-from .data_v2 import all_zero_one, bounded_distinct_count
+from .data_v2 import all_zero_one, bounded_distinct_count, numeric_traits
 
 
 @dataclass(frozen=True)
@@ -85,9 +85,15 @@ def _binary(intent, target, frame):
     from .agent.playbook_chains import expand_workflow_playbook
 
     playbook = {"id": "binary_response", "outcome": intent["outcome"], "predictors": intent["predictors"]}
-    observed = frame[intent["outcome"]].dropna()
-    binary = all_zero_one(observed.to_numpy(copy=False)) if observed.dtype == "float64" else observed.isin([0, 1]).all()
-    if not binary or bounded_distinct_count(observed, limit=2) != 2:
+    outcome = frame[intent["outcome"]]
+    traits = numeric_traits(outcome)
+    if traits is None:
+        observed = outcome.dropna()
+        valid = all_zero_one(observed.to_numpy(copy=False)) if observed.dtype == "float64" else observed.isin([0, 1]).all()
+        binary = valid and bounded_distinct_count(observed, limit=2) == 2
+    else:
+        binary = traits.binary
+    if not binary:
         raise OperationValidationError("Select a binary outcome coded 0 and 1.")
     return expand_workflow_playbook({"changes": {"playbook": playbook}})["changes"]["steps"], [
         "Compare effects on the probability scale. Link coefficients use different scales."]
