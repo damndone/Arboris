@@ -91,6 +91,36 @@ def test_terminal_operation_cannot_be_claimed_again(tmp_path: Path) -> None:
         )
 
 
+def test_independent_stores_serialize_claims_without_buffering_history(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from workbench.agent.execution import OperationClaimConflict
+
+    stores = [OperationRecordStore(tmp_path), OperationRecordStore(tmp_path)]
+    record = create_approved_operation(stores[0], _confirmation())
+    barrier = Barrier(2)
+
+    def claim(index):
+        barrier.wait(timeout=5)
+        try:
+            return stores[index].claim_execution(record.record_id, execution_key="same", lease_owner=str(index))
+        except OperationClaimConflict:
+            return None
+
+    def reject_full_read(*args, **kwargs):
+        pytest.fail("Stream the operation journal instead of loading all historical states.")
+
+    monkeypatch.setattr(Path, "read_text", reject_full_read)
+    monkeypatch.setattr(Path, "read_bytes", reject_full_read)
+    with ThreadPoolExecutor(2) as pool:
+        winner, = filter(None, pool.map(claim, [0, 1]))
+    assert stores[0].get(record.record_id) == winner
+    bindings = dict(execution_key="same", bindings={"result": "one"})
+    bound = stores[0].bind_effect(record.record_id, **bindings)
+    assert stores[1].bind_effect(record.record_id, **bindings) == bound
+    assert bound.to_dict().keys() == {"record_type", *vars(record)}
+
+
 def test_generic_lifecycle_dispatches_by_registry_hook_and_persists_effect(
     tmp_path: Path,
 ) -> None:

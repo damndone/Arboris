@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import RLock
 from typing import Any
 
 from .proposals import ProposalConfirmation
-from ..jsonl_store import append_jsonl_atomic, read_jsonl
+from ..jsonl_store import iter_jsonl, jsonl_writer
 from .operation_definitions import OperationRecordTransitionError, _now
 
 
@@ -64,38 +64,7 @@ class OperationRecord:
     confirmation_mode: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "record_type": "state",
-            "record_id": self.record_id,
-            "operation_id": self.operation_id,
-            "operation_version": self.operation_version,
-            "proposal_id": self.proposal_id,
-            "proposal_revision": self.proposal_revision,
-            "proposal_fingerprint": self.proposal_fingerprint,
-            "agent_session_id": self.agent_session_id,
-            "chain_id": self.chain_id,
-            "command_id": self.command_id,
-            "target": self.target,
-            "preconditions": self.preconditions,
-            "actor_type": self.actor_type,
-            "status": self.status,
-            "confirmation": self.confirmation,
-            "execution": self.execution,
-            "outputs": self.outputs,
-            "diff_ref": self.diff_ref,
-            "verification": self.verification,
-            "error": self.error,
-            "changes": self.changes,
-            "effect_status": self.effect_status,
-            "projection_status": self.projection_status,
-            "created_at": self.created_at,
-            "updated_at": self.updated_at,
-            "workflow_id": self.workflow_id,
-            "workflow_confirmation_id": self.workflow_confirmation_id,
-            "workflow_step_id": self.workflow_step_id,
-            "workflow_plan_fingerprint": self.workflow_plan_fingerprint,
-            "confirmation_mode": self.confirmation_mode,
-        }
+        return {"record_type": "state", **vars(self)}
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> "OperationRecord":
@@ -153,9 +122,9 @@ class OperationRecordStore:
         command_id: str | None = None,
         workflow_authorization: dict[str, str] | None = None,
     ) -> OperationRecord:
-        with self._lock:
-            record_id = self._record_id(confirmation, command_id=command_id)
-            path = self._path(record_id)
+        record_id = self._record_id(confirmation, command_id=command_id)
+        path = self._path(record_id)
+        with self._lock, jsonl_writer(path) as publish:
             if path.exists():
                 return self.get(record_id)
             now = _now()
@@ -187,7 +156,7 @@ class OperationRecordStore:
                 created_at=now,
                 updated_at=now,
             )
-            append_jsonl_atomic(path, record.to_dict())
+            publish(record.to_dict())
             return record
 
     def bind_risk_authorization(
@@ -199,7 +168,7 @@ class OperationRecordStore:
 
         if not authorization_id:
             raise ValueError("authorization_id is required")
-        with self._lock:
+        with self._lock, jsonl_writer(self._path(record_id)) as publish:
             current = self.get(record_id)
             existing = current.execution.get("risk_authorization_id")
             if existing is not None and existing != authorization_id:
@@ -213,14 +182,8 @@ class OperationRecordStore:
                     )
             if existing == authorization_id:
                 return current
-            return self.append_status(
-                record_id,
-                current.status,
-                execution={
-                    **current.execution,
-                    "risk_authorization_id": authorization_id,
-                },
-            )
+            execution = dict(current.execution, risk_authorization_id=authorization_id)
+            return self._transition(publish, current, current.status, execution=execution)
 
     def claim_execution(
         self,
@@ -236,7 +199,7 @@ class OperationRecordStore:
 
         if not execution_key or not lease_owner:
             raise ValueError("execution_key and lease_owner are required")
-        with self._lock:
+        with self._lock, jsonl_writer(self._path(record_id)) as publish:
             current = self.get(record_id)
             if current.status in TERMINAL:
                 raise OperationClaimConflict(
@@ -244,51 +207,20 @@ class OperationRecordStore:
                 )
             existing_key = current.execution.get("execution_key")
             if existing_key is not None:
-                if existing_key == execution_key:
-                    existing_owner = current.execution.get("claim_owner")
-                    if (
-                        existing_owner
-                        and existing_owner != lease_owner
-                        and current.status != "recovering"
-                    ):
-                        raise OperationClaimConflict(
-                            f"operation is already owned by {existing_owner}"
-                        )
-                    if existing_owner != lease_owner:
-                        now = datetime.now(timezone.utc)
-                        execution = {
-                            **current.execution,
-                            "claim_owner": lease_owner,
-                            "claimed_at": now.isoformat(),
-                            "lease_expires_at": (
-                                now + timedelta(seconds=lease_seconds)
-                            ).isoformat(),
-                        }
-                        return self.append_status(
-                            record_id,
-                            current.status,
-                            execution=execution,
-                        )
+                if existing_key != execution_key:
+                    raise OperationClaimConflict(f"operation already claimed by execution key: {existing_key}")
+                owner = current.execution.get("claim_owner")
+                if owner == lease_owner:
                     return current
-                raise OperationClaimConflict(
-                    f"operation already claimed by execution key: {existing_key}"
-                )
+                if owner and current.status != "recovering":
+                    raise OperationClaimConflict(f"operation is already owned by {owner}")
             now = datetime.now(timezone.utc)
-            execution = {
-                **current.execution,
-                "execution_key": execution_key,
-                "claim_owner": lease_owner,
-                "claimed_at": now.isoformat(),
-                "lease_expires_at": (
-                    now + timedelta(seconds=lease_seconds)
-                ).isoformat(),
-                "bindings": {},
-            }
-            return self.append_status(
-                record_id,
-                "submitted",
-                execution=execution,
-            )
+            execution = dict(current.execution, execution_key=execution_key, claim_owner=lease_owner,
+                             claimed_at=now.isoformat(), lease_expires_at=(now + timedelta(seconds=lease_seconds)).isoformat())
+            if existing_key is None:
+                execution["bindings"] = {}
+            status = current.status if existing_key is not None else "submitted"
+            return self._transition(publish, current, status, execution=execution)
 
     def bind_effect(
         self,
@@ -301,7 +233,7 @@ class OperationRecordStore:
 
         from .execution import OperationClaimConflict
 
-        with self._lock:
+        with self._lock, jsonl_writer(self._path(record_id)) as publish:
             current = self.get(record_id)
             if current.execution.get("execution_key") != execution_key:
                 raise OperationClaimConflict(
@@ -314,12 +246,9 @@ class OperationRecordStore:
                         f"effect binding already exists for {key}: {record_id}"
                     )
             existing.update({str(key): str(value) for key, value in bindings.items()})
-            execution = {**current.execution, "bindings": existing}
-            return self.append_status(
-                record_id,
-                current.status,
-                execution=execution,
-            )
+            if current.execution.get("bindings") == existing:
+                return current
+            return self._transition(publish, current, current.status, execution=dict(current.execution, bindings=existing))
 
     def append_status(
         self,
@@ -334,62 +263,32 @@ class OperationRecordStore:
         effect_status: str | None = None,
         projection_status: str | None = None,
     ) -> OperationRecord:
-        with self._lock:
+        with self._lock, jsonl_writer(self._path(record_id)) as publish:
             current = self.get(record_id)
-            has_payload = any(
-                value is not None
-                for value in (
-                    execution,
-                    outputs,
-                    diff_ref,
-                    verification,
-                    error,
-                    effect_status,
-                    projection_status,
-                )
-            )
-            if status == current.status and not has_payload:
-                return current
-            if status != current.status and status not in _TRANSITIONS.get(current.status, ()):
-                raise OperationRecordTransitionError(
-                    f"invalid operation record transition: {current.status} -> {status}"
-                )
-            updated = OperationRecord(
-                **{
-                    **current.__dict__,
-                    "status": status,
-                    "execution": execution if execution is not None else current.execution,
-                    "outputs": outputs if outputs is not None else current.outputs,
-                    "diff_ref": diff_ref if diff_ref is not None else current.diff_ref,
-                    "verification": verification if verification is not None else current.verification,
-                    "error": error if error is not None else current.error,
-                    "effect_status": (
-                        effect_status
-                        if effect_status is not None
-                        else current.effect_status
-                    ),
-                    "projection_status": (
-                        projection_status
-                        if projection_status is not None
-                        else current.projection_status
-                    ),
-                    "updated_at": _now(),
-                }
-            )
-            if updated == current:
-                return current
-            append_jsonl_atomic(self._path(record_id), updated.to_dict())
-            return updated
+            return self._transition(publish, current, status, execution=execution, outputs=outputs, diff_ref=diff_ref,
+                                    verification=verification, error=error, effect_status=effect_status,
+                                    projection_status=projection_status)
+
+    @staticmethod
+    def _transition(publish, current, status, **payload):
+        changes = {key: value for key, value in payload.items() if value is not None}
+        if status == current.status and not changes:
+            return current
+        if status != current.status and status not in _TRANSITIONS.get(current.status, ()):
+            raise OperationRecordTransitionError(f"invalid operation record transition: {current.status} -> {status}")
+        updated = replace(current, status=status, updated_at=_now(), **changes)
+        if updated != current:
+            publish(updated.to_dict())
+        return updated
 
     def get(self, record_id: str) -> OperationRecord:
-        records = [
-            OperationRecord.from_dict(item)
-            for item in read_jsonl(self._path(record_id))
-            if item.get("record_type") == "state"
-        ]
-        if not records:
+        current = None
+        for item in iter_jsonl(self._path(record_id)):
+            if item.get("record_type") == "state":
+                current = OperationRecord.from_dict(item)
+        if current is None:
             raise KeyError(f"unknown operation record: {record_id}")
-        return records[-1]
+        return current
 
     def list_records(self) -> list[OperationRecord]:
         with self._lock:

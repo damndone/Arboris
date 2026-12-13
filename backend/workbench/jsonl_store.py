@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import io
 import json
+import shutil
 import fcntl
 import os
 import tempfile
@@ -28,35 +30,35 @@ def jsonl_lines(raw: str | bytes, *, keepends: bool = False) -> list:
     return lines
 
 
+def iter_jsonl(path: Path) -> Iterator[dict[str, Any]]:
+    if path.exists():
+        with path.open(encoding="utf-8") as handle:
+            yield from _records(handle)
+
+
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
-    if not path.exists():
-        return []
-    return parse_jsonl(path.read_text(encoding="utf-8"))
+    return list(iter_jsonl(path))
 
 
 def parse_jsonl(contents: str | bytes) -> list[dict[str, Any]]:
-    """Parse retained records with the same newline and interrupted-write rules as a file."""
     text = contents.decode("utf-8") if isinstance(contents, bytes) else contents
-    raw = text.replace("\r\n", "\n").replace("\r", "\n")
-    records: list[dict[str, Any]] = []
-    lines = jsonl_lines(raw, keepends=True)
-    for index, line in enumerate(lines):
+    return list(_records(io.StringIO(text, newline=None)))
+
+
+def _records(lines):
+    """Universal newlines preserve embedded Unicode separators. Only a torn final line is ignored."""
+    for index, line in enumerate(lines, 1):
         if not line.strip():
             continue
         try:
             value = json.loads(line)
         except json.JSONDecodeError as exc:
-            # An interrupted append can leave an unterminated final record.
-            # It is safe to discard only that record; corruption anywhere
-            # else must remain visible to the caller instead of being silently
-            # converted into a different operation history.
-            if index == len(lines) - 1 and not line.endswith("\n"):
+            if not line.endswith("\n"):
                 break
-            raise ValueError(f"invalid JSONL record at line {index + 1}") from exc
+            raise ValueError(f"invalid JSONL record at line {index}") from exc
         if not isinstance(value, dict):
-            raise ValueError(f"JSONL record at line {index + 1} is not an object")
-        records.append(value)
-    return records
+            raise ValueError(f"JSONL record at line {index} is not an object")
+        yield value
 
 
 @contextmanager
@@ -73,12 +75,22 @@ def _exclusive_jsonl_lock(path: Path) -> Iterator[None]:
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
-def append_jsonl_atomic(path: Path, value: dict[str, Any]) -> None:
-    with _exclusive_jsonl_lock(path):
-        existing = path.read_bytes() if path.exists() else b""
+@contextmanager
+def jsonl_writer(path: Path):
+    """Hold the file lock across reading the current state and publishing its successor."""
+    def publish(value):
         line = (json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
-            temp_path = Path(handle.name)
-            handle.write(existing)
+            if path.exists():
+                with path.open("rb") as source:
+                    shutil.copyfileobj(source, handle)
             handle.write(line)
-        os.replace(temp_path, path)
+        os.replace(handle.name, path)
+
+    with _exclusive_jsonl_lock(path):
+        yield publish
+
+
+def append_jsonl_atomic(path: Path, value: dict[str, Any]) -> None:
+    with jsonl_writer(path) as publish:
+        publish(value)

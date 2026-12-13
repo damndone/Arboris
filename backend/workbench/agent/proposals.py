@@ -12,7 +12,7 @@ from threading import RLock
 from typing import Any, Iterable
 from uuid import uuid4
 
-from ..jsonl_store import _exclusive_jsonl_lock, append_jsonl_atomic, jsonl_lines, read_jsonl
+from ..jsonl_store import _exclusive_jsonl_lock, append_jsonl_atomic, iter_jsonl, jsonl_lines
 from .business_identity import identity_value
 
 
@@ -132,25 +132,8 @@ class ProposalRevision:
         return self.fingerprint == hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "record_type": "revision",
-            "proposal_id": self.proposal_id,
-            "operation_id": self.operation_id,
-            "operation_version": self.operation_version,
-            "revision": self.revision,
-            "session_id": self.session_id,
-            "chain_id": self.chain_id,
-            "command_id": self.command_id,
-            "target": self.target,
-            "preconditions": self.preconditions,
-            "changes": self.changes,
-            "evidence_refs": list(self.evidence_refs),
-            "expected_effect": list(self.expected_effect),
-            "risks": list(self.risks),
-            "created_at": self.created_at,
-            "fingerprint": self.fingerprint,
-            "status": self.status,
-        }
+        return {"record_type": "revision", **vars(self), "evidence_refs": list(self.evidence_refs),
+                "expected_effect": list(self.expected_effect), "risks": list(self.risks)}
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> "ProposalRevision":
@@ -192,23 +175,7 @@ class ProposalConfirmation:
     changes: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "record_type": "confirmation",
-            "proposal_id": self.proposal_id,
-            "operation_id": self.operation_id,
-            "operation_version": self.operation_version,
-            "revision": self.revision,
-            "fingerprint": self.fingerprint,
-            "session_id": self.session_id,
-            "chain_id": self.chain_id,
-            "command_id": self.command_id,
-            "target": self.target,
-            "preconditions": self.preconditions,
-            "actor_type": self.actor_type,
-            "confirmed_at": self.confirmed_at,
-            "status": self.status,
-            "changes": self.changes,
-        }
+        return {"record_type": "confirmation", **vars(self)}
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> "ProposalConfirmation":
@@ -250,23 +217,7 @@ class ProposalDecision:
     reason: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "record_type": "decision",
-            "proposal_id": self.proposal_id,
-            "operation_id": self.operation_id,
-            "operation_version": self.operation_version,
-            "revision": self.revision,
-            "fingerprint": self.fingerprint,
-            "session_id": self.session_id,
-            "chain_id": self.chain_id,
-            "command_id": self.command_id,
-            "target": self.target,
-            "preconditions": self.preconditions,
-            "actor_type": self.actor_type,
-            "decided_at": self.decided_at,
-            "status": self.status,
-            "reason": self.reason,
-        }
+        return {"record_type": "decision", **vars(self)}
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> "ProposalDecision":
@@ -509,10 +460,9 @@ class ProposalStore:
     def activate_plan_proposal(self, proposal: ProposalRevision) -> ProposalRevision:
         """Publish a previously prepared proposal without changing its confirmation identity."""
         with self._creation_lock():
-            latest = self.latest_revision(proposal.proposal_id)
+            latest, status = self._snapshot(proposal.proposal_id)
             if latest != proposal:
                 raise ProposalConfirmationError("the plan proposal revision changed")
-            status = self.latest_status(proposal.proposal_id)
             if status == "plan_prepared":
                 append_jsonl_atomic(self._path(proposal.proposal_id), {"record_type": "plan_activation",
                     "revision": proposal.revision, "fingerprint": proposal.fingerprint, "status": "pending"})
@@ -530,10 +480,10 @@ class ProposalStore:
         risks: Iterable[str] | None = None,
     ) -> ProposalRevision:
         with self._creation_lock():
-            latest = self.latest_revision(proposal_id)
+            latest, status = self._snapshot(proposal_id)
             if latest.revision != base_revision:
                 raise ProposalConfirmationError("proposal revision is not current")
-            if self.latest_status(proposal_id) != "pending":
+            if status != "pending":
                 raise ProposalConfirmationError("proposal is no longer editable")
             revised = self._build_revision(
                 proposal_id=latest.proposal_id,
@@ -565,8 +515,7 @@ class ProposalStore:
         current_active_head_run_id: str | None,
     ) -> ProposalConfirmation:
         with self._creation_lock():
-            latest = self.latest_revision(proposal_id)
-            status = self.latest_status(proposal_id)
+            latest, status = self._snapshot(proposal_id)
             if revision != latest.revision:
                 raise ProposalConfirmationError("proposal revision is not current")
             if fingerprint != latest.fingerprint:
@@ -644,10 +593,9 @@ class ProposalStore:
         expected: tuple[int, str] | None = None,
     ) -> tuple[ProposalDecision, bool, bool]:
         with self._creation_lock():
-            latest = self.latest_revision(proposal_id)
+            latest, status = self._snapshot(proposal_id)
             if expected is not None and expected != (latest.revision, latest.fingerprint):
                 raise ProposalConfirmationError("proposal revision or fingerprint changed")
-            status = self.latest_status(proposal_id)
             if status == "declined":
                 existing = self.latest_decision(proposal_id)
                 if existing is not None:
@@ -680,10 +628,24 @@ class ProposalStore:
             return decision, True, last_pending
 
     def latest_revision(self, proposal_id: str) -> ProposalRevision:
-        revisions = self.revisions(proposal_id)
-        if not revisions:
+        return self._snapshot(proposal_id)[0]
+
+    def _snapshot(self, proposal_id: str):
+        """Read one immutable journal generation for both the revision and its review status."""
+        latest = decision = activation = None
+        for row in iter_jsonl(self._path(proposal_id)):
+            kind = row.get("record_type")
+            if kind == "revision":
+                latest = ProposalRevision.from_dict(row)
+                activation = None
+            elif kind in {"confirmation", "decision"}:
+                decision, activation = str(row.get("status", "pending")), None
+            elif kind == "plan_activation" and latest and (
+                    row.get("revision"), row.get("fingerprint")) == (latest.revision, latest.fingerprint):
+                activation = "pending"
+        if latest is None:
             raise KeyError(f"unknown proposal: {proposal_id}")
-        return revisions[-1]
+        return latest, activation or (latest.status if decision is None else decision)
 
     def latest_revisions_for_session(self, session_id: str) -> list[ProposalRevision]:
         """Return the latest immutable revision for proposals owned by a session."""
@@ -705,25 +667,22 @@ class ProposalStore:
     def revisions(self, proposal_id: str) -> list[ProposalRevision]:
         return [
             ProposalRevision.from_dict(item)
-            for item in read_jsonl(self._path(proposal_id))
+            for item in iter_jsonl(self._path(proposal_id))
             if item.get("record_type") == "revision"
         ]
 
     def latest_confirmation(self, proposal_id: str) -> ProposalConfirmation | None:
-        confirmations = [
-            ProposalConfirmation.from_dict(item)
-            for item in read_jsonl(self._path(proposal_id))
-            if item.get("record_type") == "confirmation"
-        ]
-        return confirmations[-1] if confirmations else None
+        return self._latest_event(proposal_id, "confirmation", ProposalConfirmation)
 
     def latest_decision(self, proposal_id: str) -> ProposalDecision | None:
-        decisions = [
-            ProposalDecision.from_dict(item)
-            for item in read_jsonl(self._path(proposal_id))
-            if item.get("record_type") == "decision"
-        ]
-        return decisions[-1] if decisions else None
+        return self._latest_event(proposal_id, "decision", ProposalDecision)
+
+    def _latest_event(self, proposal_id, kind, model):
+        latest = None
+        for item in iter_jsonl(self._path(proposal_id)):
+            if item.get("record_type") == kind:
+                latest = model.from_dict(item)
+        return latest
 
     def validate_confirmation_preconditions(
         self,
@@ -749,15 +708,7 @@ class ProposalStore:
             return confirmation
 
     def latest_status(self, proposal_id: str) -> str:
-        latest = self.latest_revision(proposal_id)
-        records = read_jsonl(self._path(proposal_id))
-        for item in reversed(records):
-            if item.get("record_type") in {"confirmation", "decision"}:
-                return str(item.get("status", "pending"))
-            if (item.get("record_type") == "plan_activation" and item.get("revision") == latest.revision
-                    and item.get("fingerprint") == latest.fingerprint):
-                return "pending"
-        return latest.status
+        return self._snapshot(proposal_id)[1]
 
     def _path(self, proposal_id: str) -> Path:
         if not proposal_id or Path(proposal_id).name != proposal_id:
