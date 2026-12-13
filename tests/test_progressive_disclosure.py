@@ -537,6 +537,8 @@ def test_workflow_form_does_not_authorize_other_mutations(tmp_path, monkeypatch)
                              [("run_operation", {"operation_id": "graph.fork"})])
     assert replies(sent[-1])[-1]["error"] == "tool_not_offered"
     assert "target with changes" in replies(sent[-1])[-1]["error_details"][0]["message"]
+    assert 'inspect_request_details(tools=["run_operation"])' in replies(sent[-1])[-1]["error_details"][0]["message"], (
+        "Name the scoped lookup for a standalone operation instead of redirecting it into a workflow")
     assert sent[1]["tools"] == sent[2]["tools"]
 
 

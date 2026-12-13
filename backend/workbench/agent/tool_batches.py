@@ -102,7 +102,14 @@ async def _invoke(core, call, tool_context):
                             runtime, core.session_id, schema, args, tool_context, workflow=discovery == "workflow")):
                         return ToolResult(tool_call_id=call_id, tool_id=tool_id, ok=False,
                                           error="tool_not_offered", error_details=[hint])
-                    if isinstance(args, dict) and "plan_step_id" in args and len(args) > 1:
+                    requested = args.get("operation_id") if isinstance(args, dict) else None
+                    if (DETAIL_TOOL in offered and requested != "operation.multi_step"
+                            and requested in schema.get("properties", {}).get("operation_id", {}).get("enum", ())
+                            and ("allowed_operations" not in tool_context
+                                 or requested in (tool_context["allowed_operations"] or ()))):
+                        guidance = ('Nothing ran. For a standalone operation call inspect_request_details(tools=["run_operation"]) '
+                                    'first. Follow its own target with changes contract. Omit plan_step_id for new work.')
+                    elif isinstance(args, dict) and "plan_step_id" in args and len(args) > 1:
                         guidance = ("Nothing ran. For new proposals omit plan_step_id. Send only source and intent, "
                                     "or a separate direct workflow once enabled. A prepared step takes plan_step_id alone.")
                     else:
