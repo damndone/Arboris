@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from itertools import islice
 
 from .recovery import record_failure
-from .tools import ADDRESS_READERS, ToolRegistry, ToolResult, agent_input_fault_names
+from .tools import ADDRESS_READERS, ToolRegistry, ToolResult, agent_input_fault_names, proposal_form_hint
 from .turn_journal import invocation_id
 from .tool_activity import describe_tool_call
 
@@ -56,6 +56,13 @@ def _latest_address(core):
     return None
 
 
+def _unbound_step(core, step_id):
+    from .plans import PlanStore
+
+    plan = PlanStore(core.repository.root).current(core.session_id)
+    return plan and any(s.step_id == step_id and s.status == "pending" and s.proposal_ref is None for s in plan.steps)
+
+
 async def _invoke(core, call, tool_context):
     call_id = str(call.get('tool_call_id',''))
     tool_id = str(call.get('tool_id', ''))
@@ -72,6 +79,9 @@ async def _invoke(core, call, tool_context):
         from .request_details import DETAIL_TOOL
         scoped = tool_id in {DETAIL_TOOL, "run_operation", "inspect_operation_contract"}
         request_scope = {"request_tool_names": [t.get("tool_id") for t in core.tools]} if scoped else {}
+        args = call.get("arguments")
+        if tool_id == "run_operation" and isinstance(args, dict) and "plan_step_id" in args and len(args) > 1:
+            tool_context = {**(tool_context or {}), "unbound_step": lambda key: _unbound_step(core, key)}
         original = (tool_context or {}).get("offered_tools")
         if original is not None:
             from .progressive import offered_call, workflow_form_conflict
@@ -86,7 +96,10 @@ async def _invoke(core, call, tool_context):
                             call.get("arguments"), core.tools, tool_context)):
                         return ToolResult(tool_call_id=call_id, tool_id=tool_id, ok=False,
                                           error="invalid_tool_arguments", error_details=[detail])
-                    args = call.get("arguments")
+                    schema = next(t.get("input_schema", {}) for t in core.tools if t.get("tool_id") == tool_id)
+                    if hint := proposal_form_hint(schema, args, tool_context, workflow=discovery == "workflow"):
+                        return ToolResult(tool_call_id=call_id, tool_id=tool_id, ok=False,
+                                          error="tool_not_offered", error_details=[hint])
                     if isinstance(args, dict) and "plan_step_id" in args and len(args) > 1:
                         guidance = ("Nothing ran. For new proposals omit plan_step_id. Send only source and intent, "
                                     "or a separate direct workflow once enabled. A prepared step takes plan_step_id alone.")

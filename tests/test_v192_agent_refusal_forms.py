@@ -17,6 +17,71 @@ from tests.test_agent_plan_preflight import fixture  # noqa: F401
 from workbench.agent.argument_repair import argument_repair
 
 
+def test_new_proposal_repair_keeps_the_binding_and_stops_at_review(tmp_path, monkeypatch):
+    from tests.test_agent_plan_preflight import _execute_tool
+    from tests.test_research_intents import DID, data, design_fixture
+
+    case = design_fixture(tmp_path, monkeypatch, data())
+    new = {"source": {"run_id": case.run_id, "node_ref": "stage:source"}, "intent": DID}
+    mixed = dict(new, operation_id="operation.multi_step")
+    refused = _execute_tool(case, "run_operation", mixed)
+    assert not refused.ok and refused.error == "invalid_tool_arguments"
+    detail = refused.error_details[0]
+    assert detail.get("unexpected_fields") == ["operation_id"], "For source and intent do not suggest a missing target"
+    corrected = _patched(mixed, detail["example_arguments_patch"])
+    assert corrected == new
+    result = _execute_tool(case, "run_operation", corrected)
+    assert result.ok and result.output["requires_confirmation"] and not case.orchestrator.operation_store.list_records()
+
+
+def test_scoped_repair_only_suggests_valid_new_proposals(tmp_path):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from tests.test_research_intents import DID
+    from workbench.agent.plans import Plan, PlanProposalRef, PlanStep, PlanStore
+    from workbench.agent.tool_batches import _invoke
+
+    registry, _, calls = _registry()
+    core = SimpleNamespace(tools=registry.descriptors(), _steps_used=3,
+                           repository=SimpleNamespace(root=tmp_path), session_id="chain")
+    store = PlanStore(tmp_path)
+    step = PlanStep("draft", "Inspect", ("statistical.explore",))
+    plan = Plan("p", 1, "draft", "Inspect", (), (step,), ("analyze",))
+    store.save("chain", plan)
+
+    def hint(args, mode, **scope):
+        call = {"tool_id": "run_operation", "arguments": args}
+        result = asyncio.run(_invoke(core, call, dict(scope, discovery=mode, offered_tools=["run_operation"])))
+        assert result.error == "tool_not_offered" and not calls
+        return result.error_details[0].get("example_arguments_patch")
+
+    clean = {"source": _request()["target"], "intent": DID}
+    bad = dict(clean, plan_step_id="draft", operation_id="operation.multi_step", intent=json.dumps(DID)[:-1])
+    assert _patched(bad, hint(bad, True)) == clean
+    direct = dict(_request(), plan_step_id="draft")
+    assert _patched(direct, hint(direct, "workflow")) == _request()
+    assert not hint(direct, True) and not hint(bad, True, allowed_operations=[])
+    for extra in ({"prepare_only": True}, {"intent": '{"design":'}, {"operation_id": "model.rerun"}):
+        assert not hint({**bad, **extra}, True)
+    bound = replace(step, proposal_ref=PlanProposalRef("prepared", 1, "a" * 64))
+    store.save("chain", replace(plan, version=2, steps=(bound,)))
+    assert not hint(bad, True) and not hint(direct, "workflow")
+
+
+def test_generic_repair_keeps_preparation_and_registered_references():
+    from tests.test_research_intents import DID
+
+    registry, _, calls = _registry()
+    new = {"source": _request()["target"], "intent": DID}
+    ref = "opreq:" + "a" * 32 + ":0"
+    for args in (dict(new, prepare_only=True), dict(new, request_ref=ref), dict(new, operation_id="model.rerun"),
+                 {"request_ref": ref, "prepare_only": True}):
+        result = _execute(registry, "run_operation", args)
+        assert result.error == "invalid_tool_arguments" and not calls
+        assert not any("example_arguments_patch" in d for d in result.error_details), (
+            "Never suggest dropping a requested preflight, reference or conflicting operation")
+
+
 def _with_null_playbook():
     arguments = _request()
     arguments["changes"] = {**arguments["changes"], "playbook": None}

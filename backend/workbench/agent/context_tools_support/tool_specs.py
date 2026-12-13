@@ -28,7 +28,7 @@ def _node_reader(tool_id: str, *, max_output_budget: int = 8192, description: st
 
 def _names(limit: int, width: int):
     return {"type": "array", "minItems": 1, "maxItems": limit, "uniqueItems": True,
-            "items": {"type": "string", "minLength": 1, "maxLength": width}}
+            "items": _text(width)}
 
 
 def _coefficient_reader(scope: tuple[str, ...], *, terms_limit: int):
@@ -37,16 +37,26 @@ def _coefficient_reader(scope: tuple[str, ...], *, terms_limit: int):
         description="Read named terms for one or multiple saved runs together, with source IDs, sample sizes, "
                     "coefficients, intervals and model-bound IV diagnostics.",
         version="v1",
-        input_schema={"type": "object", "required": ["run_ids", "terms"],
-                      "properties": {"run_ids": _names(4, 200), "terms": _names(terms_limit, 300)},
-                      "additionalProperties": False},
+        input_schema=_required_fields({"run_ids": _names(4, 200), "terms": _names(terms_limit, 300)}),
         side_effect="none", scope_requirements=scope, max_output_budget=8192,
     )
 
 
-def _project_runs_reader(tool_id: str, *, description: str | None = None):
-    schema = {"type": "object", "required": ["run_ids"],
-              "properties": {"run_ids": _names(16, 200)}, "additionalProperties": False}
+def _required_fields(properties):
+    return {"type": "object", "required": list(properties), "properties": properties,
+            "additionalProperties": False}
+
+
+def _text(limit: int):
+    return {"type": "string", "minLength": 1, "maxLength": limit}
+
+
+def _project_requests(**fields):
+    return {"type": "array", "minItems": 1, "maxItems": 4, "items": _required_fields({"run_id": _text(200), **fields})}
+
+
+def _project_reader(tool_id: str, properties, *, description: str | None = None):
+    schema = _required_fields(properties)
     spec = dict(tool_id=tool_id, version="v1", input_schema=schema, side_effect="none",
                 scope_requirements=("project",), max_output_budget=8192)
     if description is not None:
@@ -342,145 +352,26 @@ def global_tool_specs() -> dict[str, dict[str, Any]]:
     """Static fields of each global tool, by tool id, in list order."""
     return {
         "inspect_project_model_coefficients": _coefficient_reader(("project",), terms_limit=16),
-        "inspect_project_dataset_schema": dict(
-            tool_id="inspect_project_dataset_schema",
-            version="v1",
-            input_schema={
-                "type": "object",
-                "required": ["run_id"],
-                "properties": {
-                    "run_id": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 200,
-                    },
-                },
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            scope_requirements=("project",),
-            max_output_budget=8192,
+        "inspect_project_dataset_schema": _project_reader("inspect_project_dataset_schema", {"run_id": _text(200)}),
+        "inspect_project_numeric_summary": _project_reader(
+            "inspect_project_numeric_summary", {"run_id": _text(200), "columns": _names(8, 300)}
         ),
-        "inspect_project_numeric_summary": dict(
-            tool_id="inspect_project_numeric_summary",
-            version="v1",
-            input_schema={
-                "type": "object",
-                "required": ["run_id", "columns"],
-                "properties": {
-                    "run_id": {"type": "string", "minLength": 1, "maxLength": 200},
-                    "columns": {
-                        "type": "array",
-                        "minItems": 1,
-                        "maxItems": 8,
-                        "uniqueItems": True,
-                        "items": {"type": "string", "minLength": 1, "maxLength": 300},
-                    },
-                },
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            scope_requirements=("project",),
-            max_output_budget=8192,
+        "inspect_project_model_figure_evidence": _project_reader(
+            "inspect_project_model_figure_evidence", {"figures": _project_requests(artifact_id=_text(300))}
         ),
-        "inspect_project_model_figure_evidence": dict(
-            tool_id="inspect_project_model_figure_evidence",
-            version="v1",
-            input_schema={
-                "type": "object",
-                "required": ["figures"],
-                "properties": {
-                    "figures": {
-                        "type": "array",
-                        "minItems": 1,
-                        "maxItems": 4,
-                        "items": {
-                            "type": "object",
-                            "required": ["run_id", "artifact_id"],
-                            "properties": {
-                                "run_id": {"type": "string", "minLength": 1, "maxLength": 200},
-                                "artifact_id": {"type": "string", "minLength": 1, "maxLength": 300},
-                            },
-                            "additionalProperties": False,
-                        },
-                    },
-                },
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            scope_requirements=("project",),
-            max_output_budget=8192,
+        "inspect_project_linear_interaction_effects": _project_reader(
+            "inspect_project_linear_interaction_effects",
+            {"effects": _project_requests(focal_term=_text(300), interaction_term=_text(300), moderator_column=_text(300))},
         ),
-        "inspect_project_linear_interaction_effects": dict(
-            tool_id="inspect_project_linear_interaction_effects",
-            version="v1",
-            input_schema={
-                "type": "object",
-                "required": ["effects"],
-                "properties": {
-                    "effects": {
-                        "type": "array",
-                        "minItems": 1,
-                        "maxItems": 4,
-                        "items": {
-                            "type": "object",
-                            "required": [
-                                "run_id",
-                                "focal_term",
-                                "interaction_term",
-                                "moderator_column",
-                            ],
-                            "properties": {
-                                "run_id": {"type": "string", "minLength": 1, "maxLength": 200},
-                                "focal_term": {"type": "string", "minLength": 1, "maxLength": 300},
-                                "interaction_term": {"type": "string", "minLength": 1, "maxLength": 300},
-                                "moderator_column": {"type": "string", "minLength": 1, "maxLength": 300},
-                            },
-                            "additionalProperties": False,
-                        },
-                    },
-                },
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            scope_requirements=("project",),
-            max_output_budget=8192,
+        "inspect_project_coefficient_transforms": _project_reader(
+            "inspect_project_coefficient_transforms",
+            {"transforms": _project_requests(term=_text(300), transform={"type": "string", "enum": ["scale_0_01", "expm1_percent"]})},
         ),
-        "inspect_project_coefficient_transforms": dict(
-            tool_id="inspect_project_coefficient_transforms",
-            version="v1",
-            input_schema={
-                "type": "object",
-                "required": ["transforms"],
-                "properties": {
-                    "transforms": {
-                        "type": "array",
-                        "minItems": 1,
-                        "maxItems": 4,
-                        "items": {
-                            "type": "object",
-                            "required": ["run_id", "term", "transform"],
-                            "properties": {
-                                "run_id": {"type": "string", "minLength": 1, "maxLength": 200},
-                                "term": {"type": "string", "minLength": 1, "maxLength": 300},
-                                "transform": {
-                                    "type": "string",
-                                    "enum": ["scale_0_01", "expm1_percent"],
-                                },
-                            },
-                            "additionalProperties": False,
-                        },
-                    },
-                },
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            scope_requirements=("project",),
-            max_output_budget=8192,
+        "inspect_project_notebook_workflow_results": _project_reader(
+            "inspect_project_notebook_workflow_results", {"run_ids": _names(16, 200)}
         ),
-        "inspect_project_notebook_workflow_results": _project_runs_reader("inspect_project_notebook_workflow_results"),
-        "inspect_project_statistical_evidence": _project_runs_reader(
-            "inspect_project_statistical_evidence",
+        "inspect_project_statistical_evidence": _project_reader(
+            "inspect_project_statistical_evidence", {"run_ids": _names(16, 200)},
             description="Read the persisted statistical evidence packet for the named runs: "
                 "ANOVA post-hoc multiple comparisons with their correction method "
                 "(Tukey, Bonferroni), Cohen's d, eta squared, omega squared, and the "

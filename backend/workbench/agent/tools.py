@@ -646,6 +646,54 @@ def _operation_change_example(schema, arguments):
     return example
 
 
+def proposal_form_hint(schema, args, scope, *, workflow=False):
+    """Suggest a separate new proposal only after validating it. Never dispatch a repair."""
+    operation = "operation.multi_step"
+    if (not isinstance(args, dict) or args.get("operation_id", operation) != operation
+            or "allowed_operations" in scope and operation not in (scope["allowed_operations"] or ())):
+        return None
+    if {"source", "intent"} <= args.keys() and "intent" in schema.get("properties", {}):
+        extra = args.keys() - {"source", "intent"}
+        if extra - {"operation_id", "plan_step_id"}:
+            return None
+        field = "intent"
+    elif workflow and {"changes", "plan_step_id"} <= args.keys():
+        extra = {"plan_step_id"}
+        field = "changes"
+    else:
+        return None
+    if operation not in _root_operation_ids(schema):
+        return None
+    if "plan_step_id" in extra:
+        check = scope.get("unbound_step")
+        if not callable(check) or not check(args["plan_step_id"]):
+            return None
+    candidate = {k: v for k, v in args.items() if k not in extra}
+    patch = [{"op": "remove", "path": "/" + key} for key in sorted(extra)]
+    value = candidate[field]
+    if isinstance(value, str):
+        if len(value) > MAX_VALIDATION_DETAIL_CHARS:
+            return None
+        try:
+            text = value.rstrip()
+            closed = _close_open_brackets(text) or text
+            if not closed.startswith(text):
+                return None
+            candidate[field] = _strict_json(closed)
+        except (ValueError, RecursionError):
+            return None
+        patch.append({"op": "replace", "path": "/" + field, "value": candidate[field]})
+    if not patch or not Draft202012Validator(schema).is_valid(candidate):
+        return None
+    detail = {"path": "<root>", "constraint": "oneOf", "unexpected_fields": sorted(extra),
+              "message": "Nothing ran. For new work " + ("omit plan_step_id and " if "plan_step_id" in extra else "")
+                         + ("send only source and intent" if field == "intent" else "send the workflow")
+                         + " with " + field + " as an object. For prepared work use its reference alone.",
+              "example_arguments_patch": patch,
+              "example_scope": "New proposal only. Recheck bindings before resubmitting. Normal preflight and approval apply."}
+    return detail if _json_size(detail) < MAX_VALIDATION_DETAIL_CHARS else None
+
+
 def _operation_envelope_example(schema, arguments):
     """Suggest moving supplied envelope fields out of changes, never new values.
 
@@ -1477,6 +1525,10 @@ class ToolRegistry:
         address_readers = tuple(name for name in ADDRESS_READERS
                                 if name in self._definitions and (offered is None or name in offered))
         arguments, failures = _validate_arguments(definition.input_schema, arguments)
+        if failures and tool_id == "run_operation":
+            if hint := proposal_form_hint(definition.input_schema, tool_call.get("arguments"), metadata or {}):
+                return ToolResult(tool_call_id=call_id, tool_id=tool_id, ok=False,
+                                  error="invalid_tool_arguments", error_details=[hint])
         details = _explain_errors(definition.input_schema, arguments, failures, reader_schema, address_readers,
                                   (metadata or {}).get("address_snapshot")) if failures else []
         if details:
@@ -1557,6 +1609,13 @@ class ToolRegistry:
                 from .argument_repair import argument_repair
 
                 repair = argument_repair(definition.input_schema, arguments, failures=failures)
+                if tool_id == "run_operation" and repair:
+                    declared = definition.input_schema.get("properties", {})
+                    if any(e["op"] == "remove" and e["path"][1:] in declared for e in repair):
+                        repair = None
+                        details = [{"path": "<root>", "constraint": "oneOf",
+                                    "message": "Nothing ran. Conflicting proposal forms. Preserve requested preflight, "
+                                               "operation and bound references. Clarify the intended form before retrying."}]
                 offered = {**details[0], "example_arguments_patch": repair, "example_scope": ARGUMENT_REPAIR_SCOPE}
                 if repair and len(json.dumps(offered, allow_nan=False)) < MAX_VALIDATION_DETAIL_CHARS:
                     details[0] = offered
