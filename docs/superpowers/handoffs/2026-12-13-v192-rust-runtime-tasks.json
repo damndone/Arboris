@@ -73,5 +73,29 @@
    ]
   }
  ],
- "progress": {}
+ "progress": {
+  "Q115": {
+   "status": "done",
+   "commits": [
+    "8eb4412f"
+   ],
+   "results": "Approved serde and serde_json only. Locked offline build and identity check. Native macOS library links only libSystem."
+  },
+  "Q116": {
+   "status": "done",
+   "commits": [
+    "8eb4412f",
+    "7d491e13",
+    "cc44b5c9"
+   ],
+   "results": "4 Rust tests and Clippy. 111 application checks, 44 compatibility checks, 87 review checks, overlapping. First replay stopped on two missing driver imports. Restored, guarded by lint and verified against the prior successful replay."
+  },
+  "Q117": {
+   "status": "done",
+   "commits": [
+    "8eb4412f"
+   ],
+   "results": "No live traffic. Same 8 tool lists and bytes, 7 outcomes, 3 journal state sequences vs 741fbde3. 4 replay refusals vs 2 recorded. Host, browser, full Python retirement and release remain unverified."
+  }
+ }
 }
