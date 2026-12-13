@@ -134,6 +134,12 @@ class TurnLoopMixin:
         detail_view = active_phase is None and initial_plan_tool is None and DETAIL_TOOL in available
         build_options = {"chronological_state": True} if detail_view else {}
         context = self.context_builder.build(self.session_id, **build_options)
+        if (not append_user and active_phase is None and self._steps_used == 0 and self._has_step_left()
+                and self.turn_journal and self.completion_check is not None and not self._abort_requested
+                and not (tool_context or {}).get("report_intent") and "inspect_operation_artifact" in available):
+            from ..request_fit_report import checked_report, publish
+            if check := checked_report(self, context):
+                return await publish(self, check, context, command_id, tool_context)
         from ..research_review import requested as review_requested
         if append_user and active_phase is None and self.research_review_context is not None and review_requested(text):
             from ..research_review import requested_review
