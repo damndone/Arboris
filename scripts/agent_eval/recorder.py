@@ -93,16 +93,77 @@ _MINTED_ID_KINDS = (
 
 
 _WORKFLOW_ARTIFACT = re.compile(r"(workflow_[a-z0-9_]+)_[0-9a-f]{16}_([0-9a-f]{24})")
+_CONFIRMED = re.compile(r"The person confirmed proposal (\S+) \(([^()]+)\), and the Workbench executed it: status (running|completed)\.")
+
+
+def _receipt_sources(messages):
+    """Anchor an output to a unique recorded tool call through its local revision and confirmation."""
+    calls, sources, revisions, confirmed = {}, {}, {}, {}
+    for msg in messages:
+        if isinstance(msg, dict) and msg.get("role") == "assistant":
+            for call in msg.get("tool_calls") or ():
+                if not isinstance(call, dict):
+                    continue
+                key = call.get("id")
+                fn = call.get("function")
+                name = fn.get("name") if isinstance(fn, dict) else None
+                if isinstance(key, str) and key:
+                    calls[key] = name if key not in calls and isinstance(name, str) else None
+    for i, msg in enumerate(messages):
+        if not isinstance(msg, dict):
+            continue
+        if msg.get("role") == "tool":
+            key = msg.get("tool_call_id")
+            if isinstance(key, str) and calls.get(key):
+                sources[i] = ("tool", key, calls[key])
+            continue
+        if msg.get("role") != "system":
+            continue
+        text = msg.get("content")
+        if not isinstance(text, str):
+            continue
+        if msg.get("name") == "workbench":
+            try:
+                state = json.loads(text)
+            except ValueError:
+                continue
+            if not isinstance(state, dict) or not isinstance(state.get("proposal_id"), str):
+                continue
+            ref = state["proposal_id"]
+            pin = (state.get("fingerprint"), state.get("revision"))
+            if not all(pin):
+                continue
+            if state.get("record_type") == "revision":
+                tool = sources.get(i - 1)
+                if tool and tool[0] == "tool" and tool[2] == "run_operation":
+                    revisions[ref] = (pin, tool[1])
+            elif state.get("record_type") == "confirmation" and ref in revisions:
+                expected, call = revisions[ref]
+                if expected == pin:
+                    confirmed[ref] = call
+        elif msg.get("name") == "workbench_operation_result" and (match := _CONFIRMED.match(text)):
+            ref, operation, status = match.groups()
+            if ref in confirmed:
+                sources[i] = ("execution", confirmed[ref], operation, status)
+    return sources
 
 
 def _request_ids(request):
-    """Group ordinary IDs by position and workflow artifacts by operation and exact step."""
+    """Keep confirmed results tied to their call, and workflow artifacts to their exact step."""
     ordinary, artifacts, receipts = {}, {}, {}
-    for position, message in enumerate((request or {}).get("messages") or []):
+    messages = (request or {}).get("messages") or []
+    sources = _receipt_sources(messages)
+    for position, message in enumerate(messages):
         if not isinstance(message, dict):
             continue
         role, name = message.get("role"), message.get("name")
         producer = role, name
+        source = sources.get(position)
+        if source is None and ((role == "tool" and "tool_call_id" not in message)
+                               or (role == "system" and name not in {"workbench", "workbench_operation_result"})):
+            source = (position, role, name)
+        if role not in ("tool", "system"):
+            continue
         rank = None
         text = json.dumps(message, ensure_ascii=False)
         for kind in _MINTED_ID_KINDS:
@@ -117,8 +178,9 @@ def _request_ids(request):
                         candidates.setdefault(identifier, {}).setdefault(producer, rank)
                     continue
                 named = re.fullmatch(r"([a-z][a-z0-9_]*?)_[0-9a-f]{24}", identifier)
-                key = position, kind, named[1] if named else ""
-                ordinary.setdefault(key, []).append(identifier)
+                if source is not None:
+                    key = source, kind, named[1] if named else ""
+                    ordinary.setdefault(key, []).append(identifier)
     return ordinary, artifacts
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -15,6 +16,39 @@ OLD_RECORD, NEW_RECORD = "oprec_" + "a" * 24, "oprec_" + "b" * 24
 
 def _request(*contents):
     return {"messages": [{"role": "tool", "content": content} for content in contents]}
+
+
+def _confirmed(call, proposal, run, record, *, status="completed", revision=1):
+    pin = {"proposal_id": proposal, "fingerprint": "f" * 64, "revision": 1}
+
+    def state(**data):
+        return {"role": "system", "name": "workbench", "content": json.dumps({**pin, **data})}
+
+    return [
+        {"role": "assistant", "tool_calls": [{"id": call, "function": {"name": "run_operation"}}]},
+        {"role": "tool", "tool_call_id": call, "content": "{}"},
+        state(record_type="revision"), {"role": "assistant", "content": "Pending"},
+        state(record_type="confirmation", revision=revision),
+        {"role": "system", "name": "workbench_operation_result", "content":
+            f"The person confirmed proposal {proposal} (op), and the Workbench executed it: status {status}. "
+            f"{run} {record}"},
+    ]
+
+
+def test_shifted_results_match_the_confirmed_call_without_borrowing_another_record():
+    old = {"messages": _confirmed("fit", "before", OLD_RUN, OLD_RECORD)}
+    new = _confirmed("fit", "after", NEW_RUN, NEW_RECORD)
+    ids = _MintedIdMap()
+    ids.learn(old, {"messages": [{"role": "assistant", "content": "Earlier stop"}, *new]})
+    assert ids.old_to_new == {OLD_RUN: NEW_RUN, OLD_RECORD: NEW_RECORD}, "Match by confirmed call after history changes"
+    for wrong in (new + new, [*new, new[-1]], _confirmed("other", "after", NEW_RUN, NEW_RECORD),
+                  _confirmed("fit", "after", NEW_RUN, NEW_RECORD, status="failed"),
+                  _confirmed("fit", "after", NEW_RUN, NEW_RECORD, revision=2),
+                  [{"role": "assistant", "tool_calls": [{"id": "fit"}]}, *new[1:]],
+                  [*new[:-1], dict(new[-1], role="user")]):
+        ids = _MintedIdMap()
+        ids.learn(old, {"messages": wrong})
+        assert not ids.old_to_new, "Do not infer output identity from position or an ambiguous confirmation"
 
 
 def test_identifiers_are_paired_by_kind_and_order_and_rewritten_in_the_recorded_reply():
