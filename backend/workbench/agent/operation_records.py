@@ -11,20 +11,17 @@ from threading import RLock
 from typing import Any
 
 from .proposals import ProposalConfirmation
-from ..jsonl_store import iter_jsonl, jsonl_writer
+from ..jsonl_store import jsonl_writer
+from ..native_research_runtime import contract, latest
 from .operation_definitions import OperationRecordTransitionError, _now
 
 
-FINAL_RECORD_STATES = frozenset({"completed", "failed", "stale", "cancelled"})
-TERMINAL = FINAL_RECORD_STATES | {"rejected", "aborted"}
-UNSUCCESSFUL = TERMINAL - {"completed"}
-_TRANSITIONS = {
-    "pending": FINAL_RECORD_STATES | {"submitted", "running", "recovering"},
-    "submitted": FINAL_RECORD_STATES | {"running", "recovering"},
-    "running": FINAL_RECORD_STATES | {"recovering"},
-    "recovering": FINAL_RECORD_STATES | {"submitted", "running"},
-}
+FINAL_RECORD_STATES = frozenset(contract()["final"])
+TERMINAL = frozenset(contract()["terminal"])
+UNSUCCESSFUL = frozenset(contract()["unsuccessful"])
+_TRANSITIONS = {state: frozenset(values) for state, values in contract()["transitions"].items()}
 ACTIVE = frozenset(_TRANSITIONS)
+RECOVERABLE = frozenset(contract()["recoverable"])
 
 
 @dataclass(frozen=True)
@@ -282,13 +279,10 @@ class OperationRecordStore:
         return updated
 
     def get(self, record_id: str) -> OperationRecord:
-        current = None
-        for item in iter_jsonl(self._path(record_id)):
-            if item.get("record_type") == "state":
-                current = OperationRecord.from_dict(item)
-        if current is None:
+        row, _ = latest(self._path(record_id), "state")
+        if row is None:
             raise KeyError(f"unknown operation record: {record_id}")
-        return current
+        return OperationRecord.from_dict(row)
 
     def list_records(self) -> list[OperationRecord]:
         with self._lock:

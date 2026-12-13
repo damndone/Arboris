@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 from .mcp_server import ACTION_META, CAPABILITIES, IDENTITY, LINE_LIMIT, VERSION, scope_parser, write_message
+from .native_research_runtime import Protocol
 
 
 class MCPClient:
@@ -16,6 +17,7 @@ class MCPClient:
     def __init__(self, reader, writer):
         self.reader, self.writer = reader, writer
         self.sequence = 0
+        self.protocol = Protocol()
         info = self._request("initialize", {"protocolVersion": VERSION, "clientInfo": IDENTITY, "capabilities": {}})
         if info.get("protocolVersion") != VERSION or "tools" not in info.get("capabilities", {}):
             raise RuntimeError("The server did not negotiate tool support")
@@ -25,18 +27,11 @@ class MCPClient:
         self.sequence += 1
         write_message(self.writer, {"jsonrpc": "2.0", "id": self.sequence, "method": method, "params": params})
         while line := self.reader.readline(LINE_LIMIT + 1):
-            if len(line) > LINE_LIMIT:
-                raise RuntimeError("MCP response exceeds 1 MiB")
-            response = json.loads(line)
-            if not isinstance(response, dict) or response.get("jsonrpc") != "2.0":
-                raise RuntimeError("Invalid JSON-RPC response")
-            if "id" not in response and "method" in response:
-                continue
-            if response.get("id") != self.sequence:
-                raise RuntimeError("Response ID mismatch")
-            if "error" in response:
-                raise RuntimeError(response["error"]["message"])
-            return response["result"]
+            action, _ = self.protocol.receive(line, expected=self.sequence)
+            if action == Protocol.RESULT:
+                return json.loads(line)["result"]
+            if action != Protocol.IGNORE:
+                raise RuntimeError("Invalid client action")
         raise RuntimeError("MCP server closed the connection")
 
     def list_tools(self):

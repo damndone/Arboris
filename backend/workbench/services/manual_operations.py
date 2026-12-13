@@ -10,6 +10,7 @@ from typing import Any, Literal, Mapping
 from filelock import FileLock
 
 from ..agent.events import AgentEventStream
+from ..agent.operation_records import FINAL_RECORD_STATES, RECOVERABLE
 from ..agent.operations import OperationRecordStore
 from ..agent.orchestrator import WorkbenchOrchestrator
 from ..agent.plan_preflight import check_workflow_inputs, reject_blocked_inputs
@@ -276,7 +277,7 @@ def run_manual_operation(
                 raise _error("REQUEST_ID_CONFLICT", "This request_id already belongs to different parameters or target.", 409)
             # Return the same terminal result without running or logging again.
             record = _manual_record(root, store, proposal_id)
-            if record is not None and record.status in {"completed", "failed", "stale", "cancelled"}:
+            if record is not None and record.status in FINAL_RECORD_STATES:
                 return _result(root, proposal, request_id, record)
             semantic = proposal.preconditions["manual_request"]
         try:
@@ -342,7 +343,7 @@ def run_manual_operation(
                 record.record_id, project_root=root,
                 current_context_fingerprint=draft.preconditions["context_fingerprint"],
                 current_active_head_run_id=draft.target["run_id"],
-                allow_recovery=record.status in {"submitted", "running", "recovering"},
+                allow_recovery=record.status in RECOVERABLE,
             ))
         except (ProposalStaleError, ProposalConfirmationError) as exc:
             raise _error("OPERATION_STALE", str(exc), 409) from exc

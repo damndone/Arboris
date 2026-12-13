@@ -9,15 +9,16 @@ import sys
 from jsonschema import Draft202012Validator
 
 from .identity.root import validate_project_root
+from .native_research_runtime import Protocol, contract
 from .research_actions import next_actions
 
-VERSION = "2025-11-25"
-LINE_LIMIT = 1 << 20
+VERSION = contract()["version"]
+LINE_LIMIT = contract()["line_limit"]
 STATUS = "arboris_status"
 CAPABILITIES = "arboris_capabilities"
 COMPOSE = "arboris_preview_compose"
 ACTION_META = "arboris/nextActions"
-IDENTITY = {"name": "arboris-research", "version": "1"}
+IDENTITY = contract()["identity"]
 
 
 def _frame(message):
@@ -47,17 +48,6 @@ def _structured(data):
     return _result(json.dumps(data, separators=(",", ":")), data)
 
 
-def _unique_fields(pairs):
-    value = dict(pairs)
-    if len(value) != len(pairs):
-        raise ValueError("Duplicate fields")
-    return value
-
-
-def _not_finite(_):
-    raise ValueError("Expected finite numbers")
-
-
 class ResearchServer:
     def __init__(self, project_root, target, catalog, preview, lookup):
         from .research_orchestration import COMPOSE_SCHEMA
@@ -66,7 +56,8 @@ class ResearchServer:
         self.target = dict(target)
         self.preview, self.lookup = preview, lookup
         self._connection_key = secrets.token_bytes(32)
-        self.phase = "start"
+        self.protocol = Protocol()
+        self.validators = {}
         self.tools = {
             "arboris_preview_" + item["id"]: {
                 "title": item["title"], "description": "Preview only. A person reviews the proposal in Workbench.",
@@ -91,6 +82,11 @@ class ResearchServer:
             "inputSchema": COMPOSE_SCHEMA,
         }
 
+    def _validator(self, name):
+        if name not in self.validators:
+            self.validators[name] = Draft202012Validator(self.tools[name]["inputSchema"])
+        return self.validators[name]
+
     def _preview_id(self, nonce):
         tag = hmac.digest(self._connection_key, nonce.encode("ascii"), "sha256").hex()
         return f"mcp-{nonce}-{tag}"
@@ -107,8 +103,7 @@ class ResearchServer:
         if not isinstance(name, str) or name not in self.tools:
             return _error(-32602, "Unknown tool")
         args = params.get("arguments", {})
-        schema = self.tools[name]["inputSchema"]
-        if not isinstance(args, dict) or not Draft202012Validator(schema).is_valid(args):
+        if not isinstance(args, dict) or not self._validator(name).is_valid(args):
             return _result("Use the declared fields from tools/list.")
         root = self.project.canonical_path
         try:
@@ -143,55 +138,29 @@ class ResearchServer:
         except Exception:
             return _result("Workbench refused the request. Check the selected dataset and bindings in Analyze.")
 
-    def _handle(self, method, params):
-        if not isinstance(params, dict):
-            return _error(-32602, "Expected object parameters")
-        if method == "ping":
-            return {"result": {}}
-        if method == "initialize" and self.phase == "start":
-            version = params.get("protocolVersion")
-            if (not isinstance(version, str) or not isinstance(params.get("clientInfo"), dict)
-                    or not isinstance(params.get("capabilities"), dict)):
-                return _error(-32602, "Invalid initialization")
-            self.phase = "negotiated"
-            return {"result": {"protocolVersion": version if version in ("2025-06-18", "2025-03-26") else VERSION,
-                               "capabilities": {"tools": {}}, "serverInfo": IDENTITY}}
-        if self.phase != "ready":
-            return _error(-32600, "Initialize before requesting tools")
-        if method == "tools/list":
-            return {"result": {"tools": [{"name": key, **spec} for key, spec in self.tools.items()]}}
-        if method == "tools/call":
-            return self._call(params)
-        return _error(-32601, "Method not found")
-
     def serve(self, reader, writer):
-        invalid_response = _error(-32603, "Response exceeds 1 MiB or is invalid")
         while raw := reader.readline(LINE_LIMIT + 1):
-            envelope = {"jsonrpc": "2.0", "id": None}
-            if len(raw) > LINE_LIMIT:
-                write_message(writer, envelope | _error(-32600, "Message exceeds 1 MiB"))
-                return
-            try:
-                obj = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields, parse_constant=_not_finite)
-            except (ValueError, RecursionError):
-                write_message(writer, envelope | _error(-32700, "Invalid JSON"))
+            action, response = self.protocol.receive(raw)
+            if action == Protocol.IGNORE:
                 continue
-            if (not isinstance(obj, dict) or obj.get("jsonrpc") != "2.0" or not isinstance(obj.get("method"), str)
-                    or ("id" in obj and type(obj["id"]) not in (str, int))):
-                write_message(writer, envelope | _error(-32600, "Invalid request"))
-            elif "id" not in obj:
-                if obj["method"] == "notifications/initialized" and self.phase == "negotiated":
-                    self.phase = "ready"
+            if action == Protocol.REPLY:
+                writer.write(response)
+                writer.flush()
+                if len(raw) > LINE_LIMIT:
+                    return
+                continue
+            request = json.loads(raw)
+            envelope = {"jsonrpc": "2.0", "id": request["id"]}
+            if action == Protocol.LIST:
+                result = {"result": {"tools": [{"name": key, **spec} for key, spec in self.tools.items()]}}
+            elif action == Protocol.CALL:
+                result = self._call(request.get("params", {}))
             else:
-                if isinstance(obj["id"], str) and len(_frame(envelope | invalid_response | {"id": obj["id"]})) > LINE_LIMIT:
-                    write_message(writer, envelope | _error(-32600, "Request ID exceeds the response budget"))
-                    continue
-                envelope["id"] = obj["id"]
-                response = self._handle(obj["method"], obj.get("params", {}))
-                try:
-                    write_message(writer, envelope | response)
-                except ValueError:
-                    write_message(writer, envelope | invalid_response)
+                raise RuntimeError("Invalid server action")
+            try:
+                write_message(writer, envelope | result)
+            except ValueError:
+                write_message(writer, envelope | _error(-32603, "Response exceeds 1 MiB or is invalid"))
 
 
 def scope_parser():

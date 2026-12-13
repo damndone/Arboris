@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import io
 import json
-import shutil
-import fcntl
-import os
-import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
+
+from .native_research_runtime import journal
 
 
 def jsonl_lines(raw: str | bytes, *, keepends: bool = False) -> list:
@@ -63,32 +61,15 @@ def _records(lines):
 
 @contextmanager
 def _exclusive_jsonl_lock(path: Path) -> Iterator[None]:
-    """Serialize read-then-replace appends across worker processes."""
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = path.with_name(f".{path.name}.lock")
-    with lock_path.open("a+", encoding="utf-8") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    with journal(path):
+        yield
 
 
 @contextmanager
 def jsonl_writer(path: Path):
-    """Hold the file lock across reading the current state and publishing its successor."""
-    def publish(value):
-        line = (json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
-        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
-            if path.exists():
-                with path.open("rb") as source:
-                    shutil.copyfileobj(source, handle)
-            handle.write(line)
-        os.replace(handle.name, path)
-
-    with _exclusive_jsonl_lock(path):
-        yield publish
+    """Keep the same lock while reading a state and publishing its successor."""
+    with journal(path) as publish:
+        yield lambda value: publish(json.dumps(value, ensure_ascii=False, sort_keys=True).encode("utf-8"))
 
 
 def append_jsonl_atomic(path: Path, value: dict[str, Any]) -> None:

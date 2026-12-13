@@ -12,7 +12,8 @@ from threading import RLock
 from typing import Any, Iterable
 from uuid import uuid4
 
-from ..jsonl_store import _exclusive_jsonl_lock, append_jsonl_atomic, iter_jsonl, jsonl_lines
+from ..native_research_runtime import latest as journal_latest
+from ..jsonl_store import _exclusive_jsonl_lock, append_jsonl_atomic, iter_jsonl
 from .business_identity import identity_value
 
 
@@ -59,21 +60,25 @@ class ProposalInvocation:
                 "tool_call_id": self.tool_call_id}
 
 
-def _canonical_prepared(value: Any) -> str:
-    """Keep JSON types exact; never coerce scope or request fields for replay."""
+def _check_prepared_type(value):
     if type(value) is dict:
-        if any(type(key) is not str for key in value):
-            raise ProposalAdmissionConflict("prepared proposal requires string JSON keys")
-        for item in value.values():
-            _canonical_prepared(item)
+        for key, item in value.items():
+            if type(key) is not str:
+                raise ProposalAdmissionConflict("prepared proposal requires string JSON keys")
+            _check_prepared_type(item)
     elif type(value) is list:
         for item in value:
-            _canonical_prepared(item)
+            _check_prepared_type(item)
     elif value is not None and type(value) not in {str, int, float, bool}:
         raise ProposalAdmissionConflict("prepared proposal requires JSON values")
+
+
+def _canonical_prepared(value: Any) -> str:
+    """Keep JSON types exact and serialize each document once for replay."""
     try:
+        _check_prepared_type(value)
         return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
-    except (ValueError, TypeError) as exc:
+    except (ValueError, TypeError, RecursionError) as exc:
         raise ProposalAdmissionConflict("invalid prepared proposal JSON") from exc
 
 
@@ -81,28 +86,14 @@ def _prepared_digest(value: Any) -> str:
     return hashlib.sha256(_canonical_prepared(value).encode("utf-8")).hexdigest()
 
 
-def _unique_prepared_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    value: dict[str, Any] = {}
-    for key, item in pairs:
-        if key in value:
-            raise ProposalAdmissionConflict("duplicate prepared proposal field")
-        value[key] = item
-    return value
-
-
-def _read_complete_records(path: Path) -> list[dict[str, Any]]:
-    """Prepared admission must not discard a torn final record as absent."""
+def _admission(path: Path):
     try:
-        raw = path.read_text(encoding="utf-8")
-        if not raw or not raw.endswith("\n"):
-            raise ProposalAdmissionConflict("incomplete prepared proposal record")
-        records = [json.loads(line, object_pairs_hook=_unique_prepared_object)
-                   for line in jsonl_lines(raw)]
-        if any(type(row) is not dict for row in records):
-            raise ProposalAdmissionConflict("invalid prepared proposal record")
-        return records
-    except (ValueError, UnicodeError) as exc:
+        first, state = journal_latest(path, "admission")
+    except ValueError as exc:
         raise ProposalAdmissionConflict("corrupt prepared proposal record") from exc
+    if first is None:
+        raise ProposalAdmissionConflict("incomplete prepared proposal record")
+    return first, state
 
 
 @dataclass(frozen=True)
@@ -279,9 +270,9 @@ class ProposalStore:
             proposal_id = "proposal_fit_" + key
             if not self._path(proposal_id).exists():
                 return proposal_id, None
-            prior = self.latest_revision(proposal_id)
+            prior, status = self._snapshot(proposal_id)
             if (prior.revision == 1 and prior.has_valid_fingerprint()
-                    and self.latest_status(proposal_id) in {"pending", "confirmed"}
+                    and status in {"pending", "confirmed"}
                     and all(prior.to_dict()[field] == value for field, value in identity.items())):
                 return proposal_id, prior
             key = _prepared_digest([key, prior.fingerprint, prior.revision])
@@ -377,10 +368,9 @@ class ProposalStore:
         prepared_path = self.proposals_dir / "prepared" / f"{key}.jsonl"
         with self._creation_lock():
             if prepared_path.exists():
-                records = _read_complete_records(prepared_path)
-                if len(records) != 1:
+                row, review = _admission(prepared_path)
+                if review:
                     raise ProposalAdmissionConflict("prepared proposal must contain one record")
-                row = records[0]
                 if ("fit_scope" in request and "fit_scope" not in (row.get("request") or {})
                         and not str((row.get("revision") or {}).get("proposal_id", "")).startswith("proposal_fit_")
                         and is_single_fit(operation_id, changes, preconditions)):
@@ -412,18 +402,17 @@ class ProposalStore:
                 append_jsonl_atomic(prepared_path, row)
             path = self._path(proposal.proposal_id)
             if path.exists():
-                records = _read_complete_records(path)
-                committed = records[0]
+                committed, review = _admission(path)
                 if _canonical_prepared(committed) != _canonical_prepared(proposal.to_dict()):
                     if not proposal.proposal_id.startswith("proposal_fit_"):
                         raise ProposalAdmissionConflict("prepared proposal first revision conflict")
                     proposal = self._verified_prepared_revision(committed, request)
                     if committed["proposal_id"] != path.stem:
                         raise ProposalAdmissionConflict("prepared proposal first revision conflict")
-                confirmed_fit = (proposal.proposal_id.startswith("proposal_fit_") and self.latest_status(proposal.proposal_id) == "confirmed"
-                                 and self.latest_revision(proposal.proposal_id) == proposal)
-                if len(records) != 1 and not confirmed_fit:
-                    raise ProposalAdmissionNeedsReconciliation("proposal admission needs_reconciliation")
+                if review:
+                    if not proposal.proposal_id.startswith("proposal_fit_") or self._snapshot(
+                            proposal.proposal_id) != (proposal, "confirmed"):
+                        raise ProposalAdmissionNeedsReconciliation("proposal admission needs_reconciliation")
             else:
                 append_jsonl_atomic(path, proposal.to_dict())
             return proposal
@@ -622,8 +611,7 @@ class ProposalStore:
             )
             append_jsonl_atomic(self._path(proposal_id), decision.to_dict())
             last_pending = expected is not None and not any(
-                self.latest_status(item.proposal_id) == "pending"
-                for item in self.latest_revisions_for_session(decision.session_id)
+                status == "pending" for _, status in self._session_snapshots(decision.session_id)
             )
             return decision, True, last_pending
 
@@ -632,37 +620,29 @@ class ProposalStore:
 
     def _snapshot(self, proposal_id: str):
         """Read one immutable journal generation for both the revision and its review status."""
-        latest = decision = activation = None
-        for row in iter_jsonl(self._path(proposal_id)):
-            kind = row.get("record_type")
-            if kind == "revision":
-                latest = ProposalRevision.from_dict(row)
-                activation = None
-            elif kind in {"confirmation", "decision"}:
-                decision, activation = str(row.get("status", "pending")), None
-            elif kind == "plan_activation" and latest and (
-                    row.get("revision"), row.get("fingerprint")) == (latest.revision, latest.fingerprint):
-                activation = "pending"
-        if latest is None:
+        row, status = journal_latest(self._path(proposal_id), "revision")
+        if row is None:
             raise KeyError(f"unknown proposal: {proposal_id}")
-        return latest, activation or (latest.status if decision is None else decision)
+        revision = ProposalRevision.from_dict(row)
+        return revision, revision.status if status is None else status
 
     def latest_revisions_for_session(self, session_id: str) -> list[ProposalRevision]:
         """Return the latest immutable revision for proposals owned by a session."""
 
+        with self._lock:
+            return sorted((row for row, _ in self._session_snapshots(session_id)),
+                          key=lambda item: (item.created_at, item.proposal_id))
+
+    def _session_snapshots(self, session_id):
         if not session_id or Path(session_id).name != session_id:
             raise ValueError("session_id must be a non-empty path-safe identifier")
-        with self._lock:
-            revisions: list[ProposalRevision] = []
-            for path in sorted(self.proposals_dir.glob("*.jsonl")):
-                proposal_id = path.stem
-                try:
-                    revision = self.latest_revision(proposal_id)
-                except (KeyError, ValueError):
-                    continue
-                if revision.session_id == session_id:
-                    revisions.append(revision)
-        return sorted(revisions, key=lambda item: (item.created_at, item.proposal_id))
+        for path in self.proposals_dir.glob("*.jsonl"):
+            try:
+                revision, status = self._snapshot(path.stem)
+            except (KeyError, ValueError):
+                continue
+            if revision.session_id == session_id:
+                yield revision, status
 
     def revisions(self, proposal_id: str) -> list[ProposalRevision]:
         return [
@@ -678,11 +658,8 @@ class ProposalStore:
         return self._latest_event(proposal_id, "decision", ProposalDecision)
 
     def _latest_event(self, proposal_id, kind, model):
-        latest = None
-        for item in iter_jsonl(self._path(proposal_id)):
-            if item.get("record_type") == kind:
-                latest = model.from_dict(item)
-        return latest
+        item, _ = journal_latest(self._path(proposal_id), kind)
+        return model.from_dict(item) if item is not None else None
 
     def validate_confirmation_preconditions(
         self,

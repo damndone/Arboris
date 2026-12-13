@@ -140,10 +140,13 @@ was not reached as plainly as what was. Evidence for each release is in
 
 ## Quick start
 
-Requires Python 3.11+ and Node.js 18+.
+Requires Rust 1.89+ and Cargo, Python 3.11+ and Node.js 18+ on macOS or Linux.
+Build the local journal and MCP runtime before starting Workbench. Cargo fetches the locked dependencies once. The build itself runs offline.
 
 ```bash
 python3 -m pip install -e ".[dev]"
+cargo fetch --locked --manifest-path native/research/Cargo.toml
+python3 native/research/build.py
 uvicorn workbench.api:app --reload
 ```
 

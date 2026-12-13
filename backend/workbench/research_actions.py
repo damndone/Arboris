@@ -7,15 +7,9 @@ BINDING_FACTS_BUDGET = 512
 
 
 def next_actions(status: str) -> list[str]:
-    from .agent.operation_records import UNSUCCESSFUL
+    from .native_research_runtime import contract
 
-    if status == "awaiting_confirmation":
-        return ["review_in_workbench"]
-    if status == "completed":
-        return ["inspect_evidence_in_workbench"]
-    if status == "refused" or status in UNSUCCESSFUL:
-        return ["inspect_failure_in_workbench"]
-    return []
+    return list(contract()["next_actions"].get(status, ()))
 
 
 def can_compose(scope, tools):

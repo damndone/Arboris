@@ -34,6 +34,7 @@ MODULES = {
     "io_writers": ("native-io", "io_writers.cpp", "_arboris_io", 1),
     "kernels": ("native-kernels", None, "arboris_kernels", 2),
     "quant_replay": ("native-quant-replay", None, "arboris_quant_replay", 1),
+    "research": ("native-research", None, "arboris_research", 1),
     "ridge": ("native-ridge", "ridge.cpp", "_ridge", 1),
     "spearman_ranks": ("native-spearman-ranks", "spearman_rank.cpp", "_spearman_rank", 1),
     "stats_core": ("native-stats-core", None, "arboris_stats_core", 1),
