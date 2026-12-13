@@ -32,6 +32,15 @@ def test_initial_models_omit_the_rerun_version_override():
         assert all(param["key"] != "numerical_engine_version" for param in model.get("params", ()))
 
 
+def test_covariance_choices_do_not_leak_between_families():
+    from workbench.services.draft_materialization import _genesis_model_editor_schema
+
+    for family in ("iv_2sls", "ols", "panel_ols"):
+        _, controls = _genesis_model_editor_schema(family, ("y", "x", "z"))
+        options = next(p["options"] for p in controls if p["key"] == "covariance")
+        assert ("clustered" in options) == (family != "iv_2sls")
+
+
 def test_rerun_models_add_one_optional_version_control_without_changing_initial_forms():
     initial = build_capabilities()["model_types"]
     rerun = {model["key"]: model for model in build_capabilities(for_rerun=True)["model_types"]}

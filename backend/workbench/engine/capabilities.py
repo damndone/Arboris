@@ -477,6 +477,11 @@ def build_capabilities(*, bootstrap_packs: bool = True, for_rerun: bool = False)
         contract = MODEL_FAMILY_CONTRACTS.get(entry["key"])
         if contract is not None and not contract.allows_covariance:
             entry["params"] = [param for param in entry["params"] if param["key"] != "covariance"]
+        elif contract is not None and not contract.supports_clustering:
+            entry["params"] = [
+                {**param, "options": list(contract.genesis_covariances)} if param["key"] == "covariance" else param
+                for param in entry["params"]
+            ]
 
     imputation_methods = [
         {

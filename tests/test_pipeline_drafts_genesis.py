@@ -207,15 +207,29 @@ def test_family_context_schema_derives_scalar_or_list_wire_kind():
     assert iv["iv_instruments"]["kind"] == "columns"
 
 
+def _configure_xy(root, draft_id):
+    return client.patch(
+        f"/pipeline-drafts/{draft_id}/nodes/table_1?project_root={root}",
+        json={"params": {"sheet_name": "", "transpose": False}, "columns": ["y", "x"]},
+    )
+
+
+def _execute_validated(root, did, v):
+    return client.post(
+        f"/pipeline-drafts/{did}/execute?project_root={root}",
+        json={
+            "execution_mode": "genesis",
+            "validated_draft_hash": v["validated_draft_hash"],
+        },
+    )
+
+
 def test_quantile_model_options_accept_declared_list_values(tmp_path):
     """Family validators, not a false string schema, own quantile option types."""
     root = _mkproject(tmp_path)
     draft = _genesis(root)["draft"]
     draft_id = draft["draft_id"]
-    table = client.patch(
-        f"/pipeline-drafts/{draft_id}/nodes/table_1?project_root={root}",
-        json={"params": {"sheet_name": "", "transpose": False}, "columns": ["y", "x"]},
-    )
+    table = _configure_xy(root, draft_id)
     assert table.status_code == 200, table.text
 
     response = client.patch(
@@ -241,10 +255,7 @@ def test_model_type_patch_refreshes_schema_and_rejects_undeclared_field(tmp_path
     root = _mkproject(tmp_path)
     draft = _genesis(root)["draft"]
     draft_id = draft["draft_id"]
-    table = client.patch(
-        f"/pipeline-drafts/{draft_id}/nodes/table_1?project_root={root}",
-        json={"params": {"sheet_name": "", "transpose": False}, "columns": ["y", "x"]},
-    )
+    table = _configure_xy(root, draft_id)
     assert table.status_code == 200, table.text
 
     selected = client.patch(
@@ -278,10 +289,7 @@ def test_model_type_selection_refreshes_schema_before_family_params_are_complete
     root = _mkproject(tmp_path)
     draft = _genesis(root)["draft"]
     draft_id = draft["draft_id"]
-    table = client.patch(
-        f"/pipeline-drafts/{draft_id}/nodes/table_1?project_root={root}",
-        json={"params": {"sheet_name": "", "transpose": False}, "columns": ["y", "x"]},
-    )
+    table = _configure_xy(root, draft_id)
     assert table.status_code == 200, table.text
 
     selected = client.patch(
@@ -377,10 +385,7 @@ def test_table_patch_refreshes_model_column_options_and_hash_atomically(tmp_path
     root = _mkproject(tmp_path)
     draft = _genesis(root)["draft"]
     draft_id = draft["draft_id"]
-    first = client.patch(
-        f"/pipeline-drafts/{draft_id}/nodes/table_1?project_root={root}",
-        json={"params": {"sheet_name": "", "transpose": False}, "columns": ["y", "x"]},
-    )
+    first = _configure_xy(root, draft_id)
     assert first.status_code == 200, first.text
     first_model = next(node for node in first.json()["draft"]["graph"]["nodes"] if node["node_id"] == "model_1")
 
@@ -402,10 +407,7 @@ def test_model_patch_rejects_column_not_in_bound_table(tmp_path):
     root = _mkproject(tmp_path)
     draft = _genesis(root)["draft"]
     draft_id = draft["draft_id"]
-    table = client.patch(
-        f"/pipeline-drafts/{draft_id}/nodes/table_1?project_root={root}",
-        json={"params": {"sheet_name": "", "transpose": False}, "columns": ["y", "x"]},
-    )
+    table = _configure_xy(root, draft_id)
     assert table.status_code == 200, table.text
 
     forged = client.patch(
@@ -595,19 +597,12 @@ def test_node_patch_unknown_draft_is_404(tmp_path):
     assert r.status_code == 404
 
 
-def test_node_patch_rejects_from_node_draft_store_level(tmp_path):
-    """update_node_params is genesis-only: a from-node draft raises the 409 error."""
-    from workbench.lineage.pipeline_drafts import (
-        DRAFT_SCHEMA_VERSION,
-        DraftNodePatchConflict,
-        PipelineDraftStore,
-        schema_hash,
-    )
-    import pytest
+def _from_node_draft(draft_id):
+    from workbench.lineage.pipeline_drafts import DRAFT_SCHEMA_VERSION, schema_hash
 
     editable_schema = [{"key": "x", "kind": "columns", "label": "X"}]
-    draft = {
-        "draft_id": "draft_fromnode1",
+    return {
+        "draft_id": draft_id,
         "schema_version": DRAFT_SCHEMA_VERSION,
         "created_at": "2026-07-03T00:00:00Z",
         "updated_at": "2026-07-03T00:00:00Z",
@@ -656,6 +651,14 @@ def test_node_patch_rejects_from_node_draft_store_level(tmp_path):
         },
         "default_execution_mode": "rerun_child",
     }
+
+
+def test_node_patch_rejects_from_node_draft_store_level(tmp_path):
+    """update_node_params is genesis-only: a from-node draft raises the 409 error."""
+    from workbench.lineage.pipeline_drafts import DraftNodePatchConflict, PipelineDraftStore
+    import pytest
+
+    draft = _from_node_draft("draft_fromnode1")
     store = PipelineDraftStore(tmp_path)
     store.create(draft)
     with pytest.raises(DraftNodePatchConflict):
@@ -726,10 +729,7 @@ def test_validate_genesis_rejects_nonobject_model_options_before_execution(tmp_p
     root = _mkproject(tmp_path)
     draft = _genesis(root)
     draft_id = draft["draft"]["draft_id"]
-    table = client.patch(
-        f"/pipeline-drafts/{draft_id}/nodes/table_1?project_root={root}",
-        json={"params": {"sheet_name": "", "transpose": False}, "columns": ["y", "x"]},
-    )
+    table = _configure_xy(root, draft_id)
     assert table.status_code == 200, table.text
     response = client.patch(
         f"/pipeline-drafts/{draft_id}/nodes/model_1?project_root={root}",
@@ -897,10 +897,7 @@ def test_validate_genesis_rejects_regression_shaped_arma_garch_recipe(tmp_path):
     root = _mkproject(tmp_path)
     draft = _genesis(root)
     draft_id = draft["draft"]["draft_id"]
-    table = client.patch(
-        f"/pipeline-drafts/{draft_id}/nodes/table_1?project_root={root}",
-        json={"params": {"sheet_name": "", "transpose": False}, "columns": ["y", "x"]},
-    )
+    table = _configure_xy(root, draft_id)
     assert table.status_code == 200, table.text
     response = client.patch(
         f"/pipeline-drafts/{draft_id}/nodes/model_1?project_root={root}",
@@ -1062,13 +1059,7 @@ def test_execute_genesis_produces_first_run(tmp_path):
     did = d["draft"]["draft_id"]
     _configure_chain(root, did)
     v = _validate(root, did).json()
-    r = client.post(
-        f"/pipeline-drafts/{did}/execute?project_root={root}",
-        json={
-            "execution_mode": "genesis",
-            "validated_draft_hash": v["validated_draft_hash"],
-        },
-    )
+    r = _execute_validated(root, did, v)
     assert r.status_code == 200, r.text
     body = r.json()
     run_id = body["run_id"]
@@ -1103,13 +1094,7 @@ def test_execute_genesis_normalizes_legacy_ols_covariance_model_options(tmp_path
         },
     )
     v = _validate(root, did).json()
-    response = client.post(
-        f"/pipeline-drafts/{did}/execute?project_root={root}",
-        json={
-            "execution_mode": "genesis",
-            "validated_draft_hash": v["validated_draft_hash"],
-        },
-    )
+    response = _execute_validated(root, did, v)
     assert response.status_code == 200, response.text
     inputs = json.loads(
         (Path(root) / "runs" / response.json()["run_id"] / "run_inputs.json").read_text(
@@ -1145,13 +1130,7 @@ def test_execute_genesis_marks_draft_executed_for_reload_hydration(tmp_path):
     did = d["draft"]["draft_id"]
     _configure_chain(root, did)
     v = _validate(root, did).json()
-    r = client.post(
-        f"/pipeline-drafts/{did}/execute?project_root={root}",
-        json={
-            "execution_mode": "genesis",
-            "validated_draft_hash": v["validated_draft_hash"],
-        },
-    ).json()
+    r = _execute_validated(root, did, v).json()
     _wait_terminal(root, r["run_id"])
 
     summaries = client.get(f"/pipeline-drafts?project_root={root}").json()["drafts"]
@@ -1179,63 +1158,9 @@ def test_execute_genesis_wrong_mode_409(tmp_path):
 
 def test_execute_genesis_mode_on_from_node_draft_409(tmp_path):
     """A non-genesis draft may not execute with execution_mode='genesis'."""
-    from workbench.lineage.pipeline_drafts import (
-        DRAFT_SCHEMA_VERSION,
-        PipelineDraftStore,
-        schema_hash,
-    )
+    from workbench.lineage.pipeline_drafts import PipelineDraftStore
 
-    editable_schema = [{"key": "x", "kind": "columns", "label": "X"}]
-    draft = {
-        "draft_id": "draft_fromnode2",
-        "schema_version": DRAFT_SCHEMA_VERSION,
-        "created_at": "2026-07-03T00:00:00Z",
-        "updated_at": "2026-07-03T00:00:00Z",
-        "status": "draft",
-        "created_from": {
-            "source_type": "run",
-            "source_run_id": "run_source",
-            "source_model_node_id": "model_node",
-            "source_op_node_id": "model_op",
-            "source_node_hash": "h_source",
-            "source_context_fingerprint": "ctx_source",
-            "source_input_fingerprint": "input_source",
-        },
-        "graph": {
-            "nodes": [
-                {
-                    "node_id": "input_1",
-                    "node_type": "input.dataset",
-                    "source_type": "run_input",
-                    "run_input_id": "run_source",
-                    "schema_fingerprint": "schema_1",
-                    "input_fingerprint": "input_source",
-                    "columns_summary": [{"name": "y"}, {"name": "x1"}],
-                    "status": "bound",
-                },
-                {
-                    "node_id": "model_1",
-                    "node_type": "model",
-                    "model_family": "regression",
-                    "model_type": "ols",
-                    "schema_id": "ols@v1",
-                    "editable_schema": editable_schema,
-                    "editable_schema_hash": schema_hash(editable_schema),
-                    "source_ref": {
-                        "source_run_id": "run_source",
-                        "source_model_node_id": "model_node",
-                        "source_op_node_id": "model_op",
-                        "source_node_hash": "h_source",
-                        "source_context_fingerprint": "ctx_source",
-                    },
-                    "source_params": {"x": ["x1"]},
-                    "params": {"x": ["x1"]},
-                },
-            ],
-            "edges": [{"from": "input_1", "to": "model_1"}],
-        },
-        "default_execution_mode": "rerun_child",
-    }
+    draft = _from_node_draft("draft_fromnode2")
     stored = PipelineDraftStore(tmp_path).create(draft)
     r = client.post(
         f"/pipeline-drafts/{draft['draft_id']}/execute?project_root={tmp_path}",
@@ -1295,13 +1220,7 @@ def test_execute_genesis_writes_snapshot(tmp_path):
     did = d["draft"]["draft_id"]
     _configure_chain(root, did)
     v = _validate(root, did).json()
-    r = client.post(
-        f"/pipeline-drafts/{did}/execute?project_root={root}",
-        json={
-            "execution_mode": "genesis",
-            "validated_draft_hash": v["validated_draft_hash"],
-        },
-    ).json()
+    r = _execute_validated(root, did, v).json()
     snap_path = Path(root) / "runs" / r["run_id"] / "executed_pipeline_draft.json"
     assert snap_path.is_file()
     snap = json.loads(snap_path.read_text(encoding="utf-8"))
@@ -1389,13 +1308,7 @@ def test_discard_keeps_upload_referenced_by_run(tmp_path):
     sha = _genesis_sha(d)
     _configure_chain(root, did)
     v = _validate(root, did).json()
-    r = client.post(
-        f"/pipeline-drafts/{did}/execute?project_root={root}",
-        json={
-            "execution_mode": "genesis",
-            "validated_draft_hash": v["validated_draft_hash"],
-        },
-    ).json()
+    r = _execute_validated(root, did, v).json()
     _wait_terminal(root, r["run_id"])
     dr = client.delete(f"/pipeline-drafts/{did}?project_root={root}")
     assert dr.status_code == 200
@@ -1428,68 +1341,14 @@ def test_discard_keeps_upload_referenced_by_other_draft(tmp_path):
 def test_discard_from_node_draft_never_touches_blobs(tmp_path):
     """Regression: discarding a FROM-NODE draft performs no blob GC at all —
     an unrelated blob in the store must survive."""
-    from workbench.lineage.pipeline_drafts import (
-        DRAFT_SCHEMA_VERSION,
-        PipelineDraftStore,
-        schema_hash,
-    )
+    from workbench.lineage.pipeline_drafts import PipelineDraftStore
 
     root = _mkproject(tmp_path)
     up = _upload(root)  # unrelated blob sitting in the store
     sha = up["sha256"]
     assert _blob_path(root, sha).is_file()
 
-    editable_schema = [{"key": "x", "kind": "columns", "label": "X"}]
-    draft = {
-        "draft_id": "draft_fromnode7",
-        "schema_version": DRAFT_SCHEMA_VERSION,
-        "created_at": "2026-07-03T00:00:00Z",
-        "updated_at": "2026-07-03T00:00:00Z",
-        "status": "draft",
-        "created_from": {
-            "source_type": "run",
-            "source_run_id": "run_source",
-            "source_model_node_id": "model_node",
-            "source_op_node_id": "model_op",
-            "source_node_hash": "h_source",
-            "source_context_fingerprint": "ctx_source",
-            "source_input_fingerprint": "input_source",
-        },
-        "graph": {
-            "nodes": [
-                {
-                    "node_id": "input_1",
-                    "node_type": "input.dataset",
-                    "source_type": "run_input",
-                    "run_input_id": "run_source",
-                    "schema_fingerprint": "schema_1",
-                    "input_fingerprint": "input_source",
-                    "columns_summary": [{"name": "y"}, {"name": "x1"}],
-                    "status": "bound",
-                },
-                {
-                    "node_id": "model_1",
-                    "node_type": "model",
-                    "model_family": "regression",
-                    "model_type": "ols",
-                    "schema_id": "ols@v1",
-                    "editable_schema": editable_schema,
-                    "editable_schema_hash": schema_hash(editable_schema),
-                    "source_ref": {
-                        "source_run_id": "run_source",
-                        "source_model_node_id": "model_node",
-                        "source_op_node_id": "model_op",
-                        "source_node_hash": "h_source",
-                        "source_context_fingerprint": "ctx_source",
-                    },
-                    "source_params": {"x": ["x1"]},
-                    "params": {"x": ["x1"]},
-                },
-            ],
-            "edges": [{"from": "input_1", "to": "model_1"}],
-        },
-        "default_execution_mode": "rerun_child",
-    }
+    draft = _from_node_draft("draft_fromnode7")
     PipelineDraftStore(Path(root)).create(draft)
     r = client.delete(f"/pipeline-drafts/draft_fromnode7?project_root={root}")
     assert r.status_code == 200

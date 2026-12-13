@@ -11,11 +11,14 @@ vi.mock("../../capabilities/useCapabilities", () => ({
       schema_version: 1,
       model_types: [
         { key: "auto", label: "Auto", group: "auto" },
-        { key: "ols", label: "OLS", group: "Linear" },
+        { key: "ols", label: "OLS", group: "Linear", params: [
+          { key: "covariance", kind: "select", options: ["robust", "clustered"] },
+          { key: "entity_col", role: "cluster", label: "Cluster variable" },
+        ] },
         { key: "panel_ols", label: "Panel OLS", group: "Panel" },
         { key: "linear_mixed_effects", label: "Linear Mixed Effects", group: "Panel", params: [{ key: "x", kind: "columns" }, { key: "model_options", kind: "object" }] },
         { key: "iv_2sls", label: "IV / 2SLS", group: "IV", params: [
-          { key: "covariance", kind: "select", label: "Covariance", value: "robust" },
+          { key: "covariance", kind: "select", label: "Covariance", value: "robust", options: ["robust", "hac"] },
           { key: "estimation_engine", kind: "select", label: "Estimation engine (experimental; resource acceptance pending)",
             options: ["reference", "fast"], value: "reference" },
         ] },
@@ -52,7 +55,7 @@ vi.mock("../../capabilities/useCapabilities", () => ({
         sampling_weight_families: ["ols", "logit", "probit", "poisson"],
       },
       imputation_methods: [],
-      covariance_options: [{ key: "robust", label: "Robust" }, { key: "hac", label: "HAC" }],
+      covariance_options: [{ key: "robust", label: "Robust" }, { key: "hac", label: "HAC" }, { key: "clustered", label: "Clustered" }],
       prediction_models: [{ key: "prediction_ridge", label: "Ridge" }],
       sampling_methods: [{ key: "smote", label: "SMOTE" }],
     },
@@ -197,6 +200,30 @@ function ivEngineDraft(engine?: "reference" | "fast"): api.PipelineDraftResponse
 }
 
 describe("GenesisWizard", () => {
+  it("requires a real cluster binding and never substitutes inference on a family change", async () => {
+    vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([draftSummaryFixture({ draft_id: "draft_g1" })]);
+    vi.spyOn(api, "getPipelineDraft").mockResolvedValue(ivEngineDraft());
+    const patch = vi.spyOn(api, "patchDraftNode").mockResolvedValue(ivEngineDraft());
+    render(<GenesisWizard projectRoot="/proj" onClose={() => {}} />);
+    fireEvent.click(await screen.findByText("Resume"));
+    const family = await screen.findByLabelText("model type");
+    const change = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    change("model type", "ols");
+    change("covariance", "clustered");
+    const save = screen.getByTestId("genesis-save-model");
+    fireEvent.click(save);
+    expect(await screen.findByText("Choose a cluster variable.")).toBeInTheDocument();
+    fireEvent.change(family, { target: { value: "iv_2sls" } });
+    expect(screen.queryByText("Clustered")).toBeNull();
+    expect(screen.getByLabelText("covariance")).toHaveValue("");
+    fireEvent.click(save);
+    expect(patch).not.toHaveBeenCalled();
+    change("model type", "ols");
+    change("Cluster variable", "z");
+    fireEvent.click(save);
+    await waitFor(() => expect(patch.mock.calls[0][3].params).toMatchObject({ covariance: "clustered", entity_col: "z" }));
+  });
+
   it("restores an experimental IV engine and explicitly clears it when reference is selected", async () => {
     vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([draftSummaryFixture({ draft_id: "draft_g1" })]);
     vi.spyOn(api, "getPipelineDraft").mockResolvedValue(ivEngineDraft("fast"));

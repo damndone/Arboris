@@ -44,7 +44,7 @@ import { DIDControls, type DIDRoleValue } from "../../runForm/DIDControls";
 import { CSControls, type CSValue } from "../../runForm/CSControls";
 import { DCDHControls, type DCDHValue } from "../../runForm/DCDHControls";
 import { ColumnRolePicker } from "../../runForm/ColumnRolePicker";
-import { CovarianceSelect, covarianceDefault } from "../../runForm/CovarianceSelect";
+import { CovarianceSelect, covarianceChoices, covarianceDefault } from "../../runForm/CovarianceSelect";
 import {
   ArmaGarchControls,
   armaGarchValidationErrors,
@@ -293,6 +293,8 @@ export function GenesisWizard({
     (control) => control.key === "model_options" && control.kind === "object",
   );
   const familyParams = capabilityEntry(capabilities, modelType)?.params;
+  const clusterField = familyParams?.find(param => param.role === "cluster");
+  const activeCovariance = covariance || covarianceDefault(capabilities, modelType);
   // Auto selects a family at execution; concrete families own their controls.
   const supportsCovariance = modelType === "auto" || familyParams === undefined ||
     familyParams.some((param) => param.key === "covariance");
@@ -698,7 +700,6 @@ export function GenesisWizard({
           : isDcdh
             ? xColumns.filter((col) => !dcdhRoleCols.includes(col))
             : xColumns;
-    const defaultCovariance = covariance || covarianceDefault(capabilities, modelType);
     const params: Record<string, unknown> = { model_type: modelType };
     if (!isRecipeModel) {
       params.y = y.trim();
@@ -707,8 +708,16 @@ export function GenesisWizard({
     if (!isRecipeModel && imputationMethod) {
       params.imputation = JSON.stringify({ method: imputationMethod });
     }
-    if (!isRecipeModel && !isDID && !usesCsParams && !isDcdh && supportsCovariance && defaultCovariance) {
-      params.covariance = defaultCovariance;
+    if (!isRecipeModel && !isDID && !usesCsParams && !isDcdh && supportsCovariance && activeCovariance) {
+      const choices = covarianceChoices(capabilities, modelType);
+      if (!choices.some(option => option.key === activeCovariance)) {
+        throw new Error("Choose a supported covariance for this model.");
+      }
+      params.covariance = activeCovariance;
+      if (activeCovariance === "clustered" && clusterField) {
+        if (!columnNames.includes(entityCol)) throw new Error("Choose a cluster variable.");
+        params[clusterField.key] = entityCol;
+      }
     }
     if (!isRecipeModel && modelType === "panel_ols") {
       if (entityCol) params.entity_col = entityCol;
@@ -824,6 +833,7 @@ export function GenesisWizard({
     const currentModel = findNode(draft, "model");
     const currentType =
       firstString(currentModel?.params.model_type) || currentModel?.model_type || "auto";
+    if (nextType !== modelType) setEntityCol("");
     setModelType(nextType);
     setValidation(null);
     setError(null);
@@ -1217,6 +1227,7 @@ export function GenesisWizard({
                 onChange={setIvRole}
               />
               <CovarianceSelect
+                modelType={modelType}
                 capabilities={capabilities}
                 value={covariance}
                 onChange={setCovariance}
@@ -1342,11 +1353,21 @@ export function GenesisWizard({
             modelType !== "sa_did" &&
             modelType !== "dcdh" && (
               <CovarianceSelect
+                modelType={modelType}
                 capabilities={capabilities}
                 value={covariance}
                 onChange={setCovariance}
               />
             )}
+          {clusterField && activeCovariance === "clustered" && (
+            <label className="ios-field">
+              <span>{clusterField.label}</span>
+              <select value={entityCol} onChange={event => setEntityCol(event.target.value)}>
+                <option value="">Choose a column</option>
+                {columnNames.map(name => <option key={name} value={name}>{name}</option>)}
+              </select>
+            </label>
+          )}
           {modelType !== "time_series.arma_garch" && <label className="ios-field">
             <span>Dependent variable (y)</span>
             <select
