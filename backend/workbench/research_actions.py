@@ -26,6 +26,15 @@ def workflow_allowed(operations, policies):
     return all(decide(Mode.ASK, request, policy).outcome != Outcome.DENY for policy in policies)
 
 
+def _binding_hint(roles):
+    text = "For compose submit only source (inspected_address.target) and intent. Fill bindings, keep nested options. "
+    if any(r.get("produces_dataset") for r in roles.values()):
+        text += ("A step reads one table. Chain successive transforms via from:[producer number] (1-based) beside "
+                 "bindings. For direct steps use spec.source={from_step:ID,output:'produced_dataset'}. "
+                 "depends_on cannot merge tables. ")
+    return text + "Inspect research_capability for exact types."
+
+
 def _compose_hint(view, policies):
     from .research_orchestration import compose_roles, operation_for
 
@@ -52,9 +61,7 @@ def _compose_hint(view, policies):
         return None
     if workflow_allowed([role.get("step_operation_id", name) for name, role in roles.items()], policies):
         return {"design": "compose", "goal_bindings": roles,
-                "use": "Each goal uses capability and bindings. Use these binding keys directly, retain nested options. "
-                       "For a derived input put from:[producer number] beside bindings (1-based). "
-                       "Inspect research_capability for missing types." + (
+                "use": _binding_hint(roles) + (
                            " These capabilities are valid for compose. For direct steps inspect their step_operation_id."
                            if unknown else "")}
 
@@ -78,9 +85,7 @@ def plan_actions(plan, context, registry):
         return {}
     return {"next_actions": ["run_operation", "inspect_operation_contract"], "compose": {
         "intent_template": {"design": "compose", "goals": [{"capability": op, "bindings": {}} for op in operations]},
-        "goal_bindings": roles,
-        "use": "Fill bindings and dependencies. Submit only source (inspected_address.target) and intent (object). "
-               "Inspect research_capability for exact types."}}
+        "goal_bindings": roles, "use": _binding_hint(roles)}}
 
 
 def inspection_actions(tool, view, metadata):
@@ -130,6 +135,26 @@ def inspection_actions(tool, view, metadata):
     return options
 
 
+def _unmet_on_source(hint, rows, columns):
+    from .research_orchestration import input_limits
+
+    names = [hint["capability"]] if "capability" in hint else hint.get("goal_bindings", ())
+    unmet = {}
+    for name in names:
+        limits = input_limits(name)
+        checks = {key: limits[key] for key, count in (("max_rows", rows), ("max_source_columns", len(columns)))
+                  if key in limits and count > limits[key]}
+        if rows < limits.get("min_complete_rows", 0):
+            checks["min_complete_rows"] = limits["min_complete_rows"]
+        if minimum := limits.get("min_distinct"):
+            excluded = sum(type(n := c.get("distinct_non_null")) is int and 0 <= n < minimum for c in columns)
+            if len(columns) - excluded < limits["min_columns"]:
+                checks.update(min_columns=limits["min_columns"], min_distinct=minimum)
+        if checks:
+            unmet[name] = checks
+    return unmet
+
+
 def project_binding_facts(content, payload):
     """Derive only necessary conditions from a complete schema that passed egress."""
     import json
@@ -137,7 +162,7 @@ def project_binding_facts(content, payload):
     if not isinstance(payload, dict) or payload.get("ok") is not True:
         return content
     view = payload.get("output")
-    if not isinstance(view, dict) or not isinstance(view.get("design_checks"), dict) or view.get("truncated_sections"):
+    if not isinstance(view, dict) or view.get("truncated_sections"):
         return content
     from .research_intents import DESIGNS
 
@@ -148,8 +173,15 @@ def project_binding_facts(content, payload):
     if (type(rows) is not int or rows < 0 or not isinstance(columns, list) or not 0 < len(columns) <= 128
             or not all(isinstance(c, dict) and isinstance(c.get("name"), str) for c in columns)):
         return content
+    wire = json.loads(content)
+    output = wire.get("output")
+    if (not isinstance(output, dict) or not output.get("data_schema")
+            or not (output.get("design_checks") or output.get("compose"))):
+        return content
     facts = {}
-    for name in view["design_checks"]:
+    if unmet := _unmet_on_source(output.get("compose", {}), rows, columns):
+        facts["unmet_on_source"] = unmet
+    for name in output.get("design_checks", {}):
         design = DESIGNS.get(name)
         if design is None:
             continue
@@ -178,16 +210,15 @@ def project_binding_facts(content, payload):
     def fits():
         return len(json.dumps({"binding_facts": facts}, ensure_ascii=False).encode()) <= BINDING_FACTS_BUDGET
 
-    if not fits():
-        if not (two or fixed):
-            return content
+    if not fits() and (two or fixed):
         facts.pop("two_observed_levels", None)
         facts.pop("at_most_one_level", None)
         facts["level_counts"] = {"at_most_one": fixed, "two": two, "unspecified": unknown}
+    if not fits() and unmet:
+        facts = {"unmet_on_source": unmet, "scope": "Whole source only. Recheck actual analysis rows."}
         if not fits():
-            return content
-    wire = json.loads(content)
-    if not isinstance(wire.get("output"), dict) or not wire["output"].get("design_checks"):
+            facts = {"check_input_limits": list(unmet)}
+    if not fits():
         return content
-    wire["output"]["binding_facts"] = facts
+    output["binding_facts"] = facts
     return json.dumps(wire, ensure_ascii=False, separators=(",", ":"))

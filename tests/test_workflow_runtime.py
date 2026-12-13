@@ -33,6 +33,22 @@ from workbench.lineage.run_inputs import write_run_inputs
 from workbench.lineage.upload_store import store_upload_bytes
 
 
+def _uploaded_source(tmp_path, frame, filename="fixture.csv", dag_hash="fixture-dag"):
+    project, run_id, artifact_id = _source_project(tmp_path, frame)
+    upload_sha = store_upload_bytes(project, frame.to_csv(index=False).encode("utf-8"), filename=filename)
+    write_run_inputs(
+        project / "runs" / run_id,
+        form={"model_type": "auto", "y": "", "x": ""},
+        upload={"sha256": upload_sha, "filename": filename},
+        rerun_of=None,
+        from_node=None,
+        rerun_reason="initial",
+        override_hash=None,
+        dag_hash=dag_hash,
+    )
+    return project, run_id, artifact_id, upload_sha
+
+
 def test_model_family_contracts_declare_existing_ols_panel_and_did_semantics() -> None:
     """The workflow core declares, rather than infers, each admitted family."""
 
@@ -304,20 +320,7 @@ def test_native_exploration_steps_materialize_without_code_execution(tmp_path) -
 
 def test_ols_step_uses_native_genesis_and_persists_one_run_per_branch(tmp_path) -> None:
     frame = _frame(60)
-    project, run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename="fixture.csv"
-    )
-    write_run_inputs(
-        project / "runs" / run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": "fixture.csv"},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash="fixture-dag",
-    )
+    project, run_id, artifact_id, upload_sha = _uploaded_source(tmp_path, frame)
     draft = _compile((run_id, artifact_id), frame, workflow_id="wf-ols-runtime")
     model_step = next(
         step for step in draft.steps if step.operation_id == "model.genesis"
@@ -346,20 +349,7 @@ def test_ols_step_preserves_each_declared_branch_covariance(tmp_path) -> None:
     """Sibling OLS branches may differ only in their declared covariance."""
 
     frame = _frame(60)
-    project, run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename="fixture.csv"
-    )
-    write_run_inputs(
-        project / "runs" / run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": "fixture.csv"},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash="fixture-dag",
-    )
+    project, run_id, artifact_id, upload_sha = _uploaded_source(tmp_path, frame)
     steps = composed_plan()
     model_spec = next(step["spec"] for step in steps if step["operation_id"] == "model.genesis")
     model_spec["branches"][0]["covariance"] = "robust"
@@ -400,20 +390,8 @@ def test_panel_genesis_step_runs_two_way_fixed_effects_with_entity_clusters(tmp_
 
     pytest.importorskip("linearmodels")
     frame = _panel_frame()
-    project, run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename="panel_fixture.csv"
-    )
-    write_run_inputs(
-        project / "runs" / run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": "panel_fixture.csv"},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash="panel-fixture-dag",
-    )
+    project, run_id, artifact_id, upload_sha = _uploaded_source(
+        tmp_path, frame, "panel_fixture.csv", "panel-fixture-dag")
     draft = _compile(
         (run_id, artifact_id),
         frame,
@@ -504,20 +482,8 @@ def test_did_model_family_workflow_executes_its_declared_contract(
     """
 
     frame = pd.read_csv(fixture_path)
-    project, source_run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename=fixture_path.name
-    )
-    write_run_inputs(
-        project / "runs" / source_run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": fixture_path.name},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash=f"{model_family}-workflow-fixture-dag",
-    )
+    project, source_run_id, artifact_id, upload_sha = _uploaded_source(
+        tmp_path, frame, fixture_path.name, f"{model_family}-workflow-fixture-dag")
     draft = _compile(
         (source_run_id, artifact_id),
         frame,
@@ -599,20 +565,8 @@ def test_twfe_did_workflow_executes_each_declared_treatment_definition(
                 }
             )
     frame = pd.DataFrame(rows)
-    project, source_run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename=f"did-{did_mode}.csv"
-    )
-    write_run_inputs(
-        project / "runs" / source_run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": f"did-{did_mode}.csv"},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash=f"did-{did_mode}-workflow-fixture-dag",
-    )
+    project, source_run_id, artifact_id, upload_sha = _uploaded_source(
+        tmp_path, frame, f"did-{did_mode}.csv", f"did-{did_mode}-workflow-fixture-dag")
     draft = _compile(
         (source_run_id, artifact_id),
         frame,
@@ -670,20 +624,8 @@ def test_iv_model_family_workflow_executes_its_declared_contract(tmp_path) -> No
             "instrument": instrument,
         }
     )
-    project, source_run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename="iv.csv"
-    )
-    write_run_inputs(
-        project / "runs" / source_run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": "iv.csv"},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash="iv-workflow-fixture-dag",
-    )
+    project, source_run_id, artifact_id, upload_sha = _uploaded_source(
+        tmp_path, frame, "iv.csv", "iv-workflow-fixture-dag")
     draft = _compile(
         (source_run_id, artifact_id),
         frame,
@@ -778,20 +720,8 @@ def test_logit_workflow_rejects_a_nonbinary_outcome_before_execution(tmp_path) -
             "predictor": list(range(48)),
         }
     )
-    project, source_run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename="nonbinary.csv"
-    )
-    write_run_inputs(
-        project / "runs" / source_run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": "nonbinary.csv"},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash="logit-nonbinary-workflow-fixture-dag",
-    )
+    project, source_run_id, artifact_id, upload_sha = _uploaded_source(
+        tmp_path, frame, "nonbinary.csv", "logit-nonbinary-workflow-fixture-dag")
     draft = _compile(
         (source_run_id, artifact_id),
         frame,
@@ -841,20 +771,8 @@ def test_generalized_model_family_workflow_publishes_its_declared_evidence(
     else:
         outcome = rng.poisson(np.exp(0.35 + 0.2 * predictor))
     frame = pd.DataFrame({"outcome": outcome, "predictor": predictor})
-    project, source_run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename=f"{model_family}.csv"
-    )
-    write_run_inputs(
-        project / "runs" / source_run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": f"{model_family}.csv"},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash=f"{model_family}-workflow-fixture-dag",
-    )
+    project, source_run_id, artifact_id, upload_sha = _uploaded_source(
+        tmp_path, frame, f"{model_family}.csv", f"{model_family}-workflow-fixture-dag")
     draft = _compile(
         (source_run_id, artifact_id),
         frame,
@@ -899,20 +817,8 @@ def test_composed_panel_and_dummy_fixed_effects_branches_share_point_estimate(tm
 
     pytest.importorskip("linearmodels")
     frame = _panel_frame()
-    project, source_run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename="panel_fixture.csv"
-    )
-    write_run_inputs(
-        project / "runs" / source_run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": "panel_fixture.csv"},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash="panel-comparison-fixture-dag",
-    )
+    project, source_run_id, artifact_id, upload_sha = _uploaded_source(
+        tmp_path, frame, "panel_fixture.csv", "panel-comparison-fixture-dag")
     draft = _compile(
         (source_run_id, artifact_id),
         frame,
@@ -1043,20 +949,7 @@ def _curved_post_estimation_draft(tmp_path, covariance: str):
             "segment": ["lower" if index % 2 else "upper" for index in range(rows)],
         }
     )
-    project, run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename="fixture.csv"
-    )
-    write_run_inputs(
-        project / "runs" / run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": "fixture.csv"},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash="fixture-dag",
-    )
+    project, run_id, artifact_id, upload_sha = _uploaded_source(tmp_path, frame)
     draft = _compile(
         (run_id, artifact_id),
         frame,
@@ -1159,20 +1052,7 @@ def test_genesis_with_measurement_level_declarations_executes(tmp_path) -> None:
     """
 
     frame = _frame(36).assign(region=[("north", "south", "east")[index % 3] for index in range(36)])
-    project, run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename="labels.csv"
-    )
-    write_run_inputs(
-        project / "runs" / run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": "labels.csv"},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash="labels-dag",
-    )
+    project, run_id, artifact_id, upload_sha = _uploaded_source(tmp_path, frame, "labels.csv", "labels-dag")
     draft = _compile(
         (run_id, artifact_id),
         frame,
@@ -1240,20 +1120,7 @@ def test_ols_post_estimation_refuses_a_non_ols_upstream_model(
     else:
         outcome = rng.binomial(1, 1 / (1 + np.exp(-linear)))
     frame = pd.DataFrame({"outcome": outcome, "exposure": exposure})
-    project, run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename="glm.csv"
-    )
-    write_run_inputs(
-        project / "runs" / run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": "glm.csv"},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash="glm-post-estimation-dag",
-    )
+    project, run_id, artifact_id, upload_sha = _uploaded_source(tmp_path, frame, "glm.csv", "glm-post-estimation-dag")
     draft = _compile(
         (run_id, artifact_id),
         frame,
@@ -1344,20 +1211,7 @@ def test_declared_post_estimation_steps_materialize_reproducible_model_evidence(
             "segment": ["lower" if index % 2 else "upper" for index in range(rows)],
         }
     )
-    project, run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename="fixture.csv"
-    )
-    write_run_inputs(
-        project / "runs" / run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": "fixture.csv"},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash="fixture-dag",
-    )
+    project, run_id, artifact_id, upload_sha = _uploaded_source(tmp_path, frame)
     draft = _compile(
         (run_id, artifact_id),
         frame,
@@ -1524,20 +1378,7 @@ def test_white_test_handles_a_high_scale_polynomial_categorical_design(tmp_path)
             "region": [f"region_{index % 5}" for index in range(rows)],
         }
     )
-    project, run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename="fixture.csv"
-    )
-    write_run_inputs(
-        project / "runs" / run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": "fixture.csv"},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash="fixture-dag",
-    )
+    project, run_id, artifact_id, upload_sha = _uploaded_source(tmp_path, frame)
     draft = _compile(
         (run_id, artifact_id),
         frame,
@@ -1600,20 +1441,7 @@ def test_numeric_transform_reaches_model_and_declared_joint_test(tmp_path) -> No
             "right_exposure": right,
         }
     )
-    project, run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename="fixture.csv"
-    )
-    write_run_inputs(
-        project / "runs" / run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": "fixture.csv"},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash="fixture-dag",
-    )
+    project, run_id, artifact_id, upload_sha = _uploaded_source(tmp_path, frame)
     draft = _compile(
         (run_id, artifact_id),
         frame,
@@ -1834,17 +1662,8 @@ def test_panel_genesis_step_runs_one_way_fixed_effects(tmp_path, columns) -> Non
 
     pytest.importorskip("linearmodels")
     frame = _panel_frame()
-    project, run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename="panel_fixture.csv"
-    )
-    write_run_inputs(
-        project / "runs" / run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": "panel_fixture.csv"},
-        rerun_of=None, from_node=None, rerun_reason="initial", override_hash=None,
-        dag_hash="panel-fixture-dag",
-    )
+    project, run_id, artifact_id, upload_sha = _uploaded_source(
+        tmp_path, frame, "panel_fixture.csv", "panel-fixture-dag")
     draft = _compile(
         (run_id, artifact_id),
         frame,

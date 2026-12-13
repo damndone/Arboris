@@ -57,6 +57,8 @@ from .statistical_test_values import StatisticalTestContractError, finite_or_non
 
 K1, K2, GAMMA = 79.047, 7.4129, 0.37457
 MIN_ROWS = 30
+MIN_COLUMNS = 2
+MIN_DISTINCT = 3
 MAX_COLUMNS = 20
 DEFAULT_REPLICATIONS = 100
 DEFAULT_SEED = 20130101
@@ -232,7 +234,7 @@ def check_columns(frame: pd.DataFrame, columns: list[str], *, focus: Any = None)
             empty.append(column)
         elif distinct == 1:
             constant.append(column)
-        elif distinct == 2:
+        elif distinct < MIN_DISTINCT:
             binary.append(column)
 
     def names(items):
@@ -257,8 +259,8 @@ def check_columns(frame: pd.DataFrame, columns: list[str], *, focus: Any = None)
         problems.append("binary (two distinct values): " + names(binary)
                         + ". Two binary variables alone do not identify direction. For a binary pair use "
                         "test.chi_square for association and distinguish the mechanism from the evidence")
-    if not 2 <= len(columns) <= MAX_COLUMNS:
-        problems.append(f"causal_direction takes 2 to {MAX_COLUMNS} numeric columns, got {len(columns)}")
+    if not MIN_COLUMNS <= len(columns) <= MAX_COLUMNS:
+        problems.append(f"causal_direction takes {MIN_COLUMNS} to {MAX_COLUMNS} numeric columns, got {len(columns)}")
     if problems:
         raise StatisticalTestContractError("causal_direction needs continuous variables. "
                                            + ". ".join(problems) + ". Keep the requested scope intact.")
@@ -273,7 +275,7 @@ def left_out_candidates(source: pd.DataFrame, columns: list[str]) -> dict[str, A
     """
     left_out = [str(column) for column in source.columns if column not in columns
                 and pd.api.types.is_numeric_dtype(source[column]) and not pd.api.types.is_bool_dtype(source[column])
-                and bounded_distinct_count(source[column]) > 2]
+                and bounded_distinct_count(source[column]) >= MIN_DISTINCT]
     shown = left_out[:MAX_COLUMNS]
     return {"left_out_columns": shown, "left_out_count": len(left_out),
             "graph_room": MAX_COLUMNS - len(columns)}

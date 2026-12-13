@@ -151,6 +151,7 @@ def test_family_lookups_keep_the_capability_and_direct_step_distinct(tmp_path, m
     output = replies(corrected)[-1]["output"]
     assert output["contract"]["step_vocabulary"]["unknown_step_operation_ids"] == [capability]
     roles = output["compose"]["goal_bindings"]
+    assert "spec.source" in output["compose"]["use"] and "from:[" in output["compose"]["use"]
     assert roles[capability]["step_operation_id"] == step and roles["data.recode"]["produces_dataset"]
     assert roles[capability]["required"] == replies(single)[-1]["output"]["research_capability"]["schema"]["required"]
     deny = Rules(deny=(Rule(PermissionClass.HIGH, step),))
@@ -185,6 +186,31 @@ def test_parallel_schema_and_steps_offer_the_composer_from_the_binding_contract(
     scope = {"request_tool_names": ["run_operation", SCHEMA, CONTRACT], "allowed_operations": []}
     assert "compose" not in inspection_actions(CONTRACT, contract, scope)
     assert first["messages"][0] == second["messages"][0]
+
+
+@pytest.mark.parametrize("capability", [True, False])
+def test_declared_input_limits_reach_the_model_on_joint_reads(tmp_path, monkeypatch, capability):
+    import pandas as pd
+    from tests.test_progressive_disclosure import exchange, replies
+    from tests.test_research_preparation import CONTRACT, source
+    from workbench.egress import EgressPolicy, REMOTE_DEFAULT_ALLOW, save_policy
+
+    name = "test.causal_direction"
+    args = {"operation_id": "operation.multi_step", "research_capability": name} if capability else {"operation_id": name}
+    frame = pd.DataFrame({"flag": [0, 1] * 20, "reading": range(40)})
+    for permitted in (True, False):
+        root, run, _ = source(tmp_path / str(permitted), frame)
+        call = (CONTRACT, dict(args, run_id=run, node_id="stage:source", active_head_run_id=run, include_data_schema=True))
+        if not permitted:
+            save_policy(root, EgressPolicy(providers={"nvidia": REMOTE_DEFAULT_ALLOW - {"aggregate"}}))
+        first, second = exchange(root, monkeypatch, [call])[0]
+        output = replies(second)[0]["output"]
+        limits = output.get("binding_facts", {}).get("unmet_on_source")
+        if permitted:
+            assert limits == {name: {"min_columns": 2, "min_distinct": 3}}, "Name the unmet method condition before submission"
+        else:
+            assert not limits, "Do not derive conditions from withheld counts"
+        assert first["messages"][0] == second["messages"][0] and "unmet_on_source" not in str(second["tools"])
 
 
 def test_wide_schema_keeps_visible_limits_without_promoting_unknown_counts(tmp_path, monkeypatch):

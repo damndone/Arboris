@@ -49,6 +49,7 @@ from .statistical_test_pairs import (
 )
 from .statistical_test_proportions import check_groups, check_roles, proportion_columns, two_proportions
 from .statistical_test_causal_direction import (CAUSAL_DIRECTION_PARAMETERS, CAUSAL_DIRECTION_SUMMARY,
+                                                MIN_COLUMNS, MIN_DISTINCT, MIN_ROWS,
                                                 causal_directions, check_frame, left_out_candidates)
 from .statistical_test_evidence import (
     _statistics_evidence_payload,
@@ -83,6 +84,7 @@ class TestFamilyContract:
     preflight: Callable[[pd.DataFrame, dict[str, Any]], None] | None = None
     effect_from_source: Callable[[pd.DataFrame, list[str]], dict[str, Any]] | None = None
     source_check: Callable[[pd.DataFrame, Mapping[str, Any]], str | None] | None = None
+    input_limits: Mapping[str, int] = field(default_factory=dict)
 
     @property
     def request(self) -> StatisticalTestRequest:
@@ -172,6 +174,7 @@ TEST_FAMILIES: dict[str, TestFamilyContract] = {
         automatic=False,
         preflight=check_frame,
         effect_from_source=left_out_candidates,
+        input_limits=dict(min_complete_rows=MIN_ROWS, min_columns=MIN_COLUMNS, min_distinct=MIN_DISTINCT),
     ),
     "evidence": TestFamilyContract(
         "evidence.json",

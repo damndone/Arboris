@@ -218,6 +218,20 @@ def capability_patch(intent, policies):
     return patch
 
 
+def input_limits(operation):
+    from .agent.workflow_capability_adapters import get_workflow_capability_adapter
+    from .statistical_tests import TEST_FAMILIES
+
+    step = STEPS.get(operation)
+    if not step:
+        return {}
+    key = step.capability_adapter
+    limits = get_workflow_capability_adapter(key).input_limits() if key else {}
+    if operation.startswith("test.") and (family := TEST_FAMILIES.get(operation[5:])):
+        limits.update(family.input_limits)
+    return limits
+
+
 def _requirements(operation, step):
     from .agent.permissions import request_for_operation
     from .agent.plan_preflight import input_check_kind
@@ -225,10 +239,7 @@ def _requirements(operation, step):
     request = request_for_operation(operation, {}, risk_level=step.risk_level)
     data = {"permission": request.permission_class.value, "confirmation": step.confirmation_policy,
             "input_check": input_check_kind(operation), "consumes_frame": step.consumes_input_frame}
-    if step.capability_adapter:
-        from .agent.workflow_capability_adapters import get_workflow_capability_adapter
-
-        data.update(get_workflow_capability_adapter(step.capability_adapter).input_limits())
+    data.update(input_limits(operation))
     if step.produced_dataset_kind:
         data["produces_dataset"] = step.produced_dataset_kind
     if step.accepted_dataset_kinds:
