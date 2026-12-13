@@ -1,13 +1,4 @@
-"""What a confirmed operation produced, told to the Agent and to its tools.
-
-Confirming a proposal executes it in the Workbench; the Agent only proposes.
-Before this, nothing told the Agent what the execution produced, so after a
-confirmed rerun it searched the old node, found the old result, and told the
-person it could not execute (user review 6). This module names the run the
-operation produced and whether that same analysis already existed: the
-lineage identifies a node by its inputs, so a rerun identical to an earlier
-one joins that node instead of adding a new one.
-"""
+"""Publish confirmed results and their lineage, including reruns that reuse an identical node."""
 
 from __future__ import annotations
 
@@ -101,11 +92,7 @@ def outcome(project_root: Path, record: Mapping[str, Any]) -> dict[str, Any]:
 def outcome_extras(
     project_root: Path, session_id: str, record: Any, *, receipt: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """What an Ask-mode confirmation tells the Agent beyond the receipt, as Auto mode's
-    tool result already does: the results, the plan step it completed, and the delivery
-    check. In the free-route DeepSeek rounds the Agent otherwise spent about three
-    artifact reads, two plan updates and two completion checks per task asking.
-    """
+    """Include execution results, plan progress and delivery checks in Ask confirmations as in Auto."""
 
     from . import plans as plan_module
     from .context_tools import NodeOperationContextProvider
@@ -171,9 +158,7 @@ def _conversation_head(project_root: Path, chain_id: str | None) -> str | None:
 
 
 def _using_the_refit(run_id: str, head: str, nodes: list[str]) -> str:
-    """The exact fields that use a refit's model. In the 2026-11-08 NVIDIA positions the Agent
-    moved the target and head to the produced run, left out model_run_id, or wrote model_ref as an
-    object: three refused proposals before one ran."""
+    """Name the fitted model without changing the active head."""
     named = listed((f"\"{node}\"" for node in nodes), 4, separator=" or ")
     return (f"The conversation's head stays run {head}. In later proposals keep target.run_id and "
             f"preconditions.active_head_run_id at {head}; to use this run's model in a step, set its spec "
@@ -347,14 +332,7 @@ def _shorten_lists(value: Any) -> Any:
 
 
 def result_view(payload: Mapping[str, Any], *, budget: int = RESULT_VIEW_CHARS) -> str:
-    """The model-visible text of an executed operation's result.
-
-    Estimates, standard errors, tests and fit statistics are scalars or short
-    tables and survive whole, so the numbers the Agent cites stay in the
-    evidence the numeric check reads. Long series (curve points, residuals,
-    per-row flags) are shortened; if the result is still too large, a prefix
-    is kept and the cut sections are named.
-    """
+    """Keep estimates and short tables intact. Mark omitted results and link their stored evidence."""
 
     from .tools import _project_value
 

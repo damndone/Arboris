@@ -15,6 +15,7 @@ from tests.test_v192_agent_request_workflow_estimates import receipt, workflow_r
 from workbench.agent.context import ContextBuilder
 from workbench.agent.core_parts.finish import ANSWER_CHECKS
 from workbench.agent.model import ModelRequest, ModelStreamEvent, provider_request_parts
+from workbench.agent.operation_outcome import outcome_text
 from workbench.agent.plans import Plan, PlanProposalRef, PlanStep, PlanStore
 from workbench.agent.progressive import _batch_mode, _inspected_form, discovery_request, offered_call
 from workbench.agent.protocol import CONTINUATION_NOTE, chain_agent_protocol, step_vocabulary_lines
@@ -86,7 +87,7 @@ def test_plan_forms_follow_prepared_steps_on_the_wire(tmp_path, monkeypatch):
 
 
 def test_continuation_needs_a_local_successful_receipt_and_keeps_reader_contracts(tmp_path, monkeypatch):
-    def resume(session, *, previous=None, inline=False, **extra):
+    def resume(session, *, previous=None, inline=False, summary=False, **extra):
         repo, registry, _ = setup(tmp_path, monkeypatch, session=session)
         if previous:
             repo.append(session, "message", {"role": "assistant", "content": "", "tool_calls": [
@@ -95,7 +96,8 @@ def test_continuation_needs_a_local_successful_receipt_and_keeps_reader_contract
                         "tool_call_id": "prepared", "content": '{"ok":true}'})
         metadata = {"status": "completed", "results": [{"status": "completed", "artifacts": ["table"]}], **extra}
         repo.append(session, "custom_message", {"message_type": "agent_operation_result",
-                    "name": "workbench_operation_result", "content": "Receipt", "metadata": metadata})
+                    "name": "workbench_operation_result", "content": outcome_text(metadata) if summary else "Receipt",
+                    "metadata": metadata})
         repo.append(session, "custom_message", {"message_type": "agent_continuation", "model_role": "user",
                     "name": "workbench_continuation", "content": CONTINUATION_NOTE})
         state = ContextBuilder(repo).build(session, chronological_state=True)
@@ -106,7 +108,10 @@ def test_continuation_needs_a_local_successful_receipt_and_keeps_reader_contract
         if state.continuing_completed_result:
             names = {t["tool_id"] for t in scoped.tools}
             assert limited and names < {t["tool_id"] for t in request.tools} and "export_dataset" not in names
-            if inline:
+            if summary:
+                assert {"inspect_operation_artifact", "inspect_completed_operations"} <= names
+                assert len(names) <= 14 and "inspect_project_model_coefficients" not in names
+            elif inline:
                 assert "inspect_request_details" in names and "inspect_operation_artifact" not in names
                 assert len(names) <= 12, "Keep the starter when an addressable result is already attached"
             else:
@@ -140,6 +145,8 @@ def test_continuation_needs_a_local_successful_receipt_and_keeps_reader_contract
                                                 delivery={"status": "partial", "missing": ["fit"]})
     artifact = {"artifact_id": "summary", "result": {"count": 77}, "evidence_ref": {"artifact_id": "summary"}}
     assert step_vocabulary_lines() not in resume("attached", results=[dict(visible, artifacts=[artifact])], inline=True)
+    research = dict(visible, artifacts=[artifact], research={"results": [{"value": 77}]})
+    assert step_vocabulary_lines() not in resume("summary", results=[research], summary=True)
     assert step_vocabulary_lines() not in resume("missing-view", results=[
         dict(visible, artifacts=[dict(artifact, available=False)])])
     assert resume("partial-fit", results=[dict(visible, artifacts=[artifact])],

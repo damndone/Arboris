@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 
-from ..egress import REQUEST_RESULT_REF, REQUEST_TOOL_OUT_OF_SCOPE
+from ..egress import REQUEST_RESULT_REF, REQUEST_TOOL_OUT_OF_SCOPE, RESEARCH_RESULTS_LINE
 from .compaction import SUMMARY_NAME, UNVERIFIED_SUMMARY_NAME
 from .protocol import (
     CHAIN_AGENT_PROTOCOL, CONTINUATION_NOTE, DISCOVERY_PROTOCOL, _ARTIFACT_READERS, _OPERATION_FORMS, step_publication,
@@ -22,10 +22,11 @@ STARTER = _REQUIRED | _FOLLOW_UP | {
 }
 _INTENT_FIELDS = frozenset({"source", "intent"})
 _WORKFLOW = "operation.multi_step"
-_READERS = frozenset({
-    "inspect_completed_operations", "inspect_operation_artifact", "inspect_project_model_coefficients",
+_RESULT_READERS = frozenset({"inspect_completed_operations", "inspect_operation_artifact"})
+_READERS = _RESULT_READERS | {
+    "inspect_project_model_coefficients",
     "inspect_artifact_preview", "inspect_notebook_workflow_results", "inspect_statistical_evidence",
-})
+}
 _EXPLANATION = (
     "Prefer run_operation(source=inspected_address.target,intent=...) with distinct columns. "
     "For custom steps use intent={design:'compose',goals:[{capability:ID,bindings:{...}}]}. "
@@ -250,6 +251,16 @@ def _continued_workflow(history):
     return False
 
 
+def _research_continuation(messages, end):
+    for i in range(end - 1, -1, -1):
+        message = messages[i]
+        if message.get("role") == "user" and message.get("name") != "workbench_continuation":
+            break
+        if message.get("role") == "system" and message.get("name") == STATE_NAME:
+            return "\n" + RESEARCH_RESULTS_LINE in (message.get("content") or "")
+    return False
+
+
 def discovery_request(request, step, *, plan=None, verified_followup=False, completed_result=False, inline_results=False):
     """Offer a stable base and only the forms needed for the current decision."""
     full = request, False
@@ -322,15 +333,20 @@ def discovery_request(request, step, *, plan=None, verified_followup=False, comp
             break
     common = DISCOVERY_PROTOCOL.replace("{step_vocabulary}", intro) + text[len(workflow):]
     selected = (request.expanded_tool_schemas - STARTER) | active
+    guide = _ARTIFACT_READERS
     if standalone or not inline_results and (resume or step and any(m.get("name") == STATE_NAME for m in request.messages)):
         selected |= names & _READERS
+    elif inline_results and (resume or step) and _research_continuation(request.messages, end):
+        selected |= names & _RESULT_READERS
+        if selected <= _RESULT_READERS:
+            guide = "Status alone is not evidence. Use the summary if sufficient. For details read an emitted artifact_id."
     tools = [t for name, t in available.items() if name in STARTER and name != "run_operation"]
     tools.append(proposal)
     readers = sorted(selected & _READERS)
     for name in readers + sorted(selected - _READERS):
         tool = available[name]
         if readers and name == readers[0]:
-            tool = {**tool, "description": tool.get("description", "") + "\n" + _ARTIFACT_READERS}
+            tool = {**tool, "description": tool.get("description", "") + "\n" + guide}
         tools.append(tool)
     messages = list(request.messages)
     messages[index] = {**original, "content": common}
