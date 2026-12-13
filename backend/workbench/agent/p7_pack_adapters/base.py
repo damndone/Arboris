@@ -219,6 +219,19 @@ def _binding_columns(bindings: Mapping[str, object], name: str) -> tuple[str, ..
     raise P7PackAdapterError(f"P7 pack binding {name} must be a column-name list")
 
 
+def count_table(frame, bindings, limit):
+    from workbench.data_v2 import numeric_crosstab
+
+    row, column = (frame[_binding(bindings, key)] for key in ("row", "column"))
+    table = numeric_crosstab(row, column, max_levels=limit)
+    if table is not None:
+        return table
+    complete = row.notna() & column.notna()
+    if max(row[complete].nunique(), column[complete].nunique()) > limit:
+        raise P7PackAdapterError(f"Contingency table exceeds the {limit} level limit. Select fewer categories.")
+    return pd.crosstab(row, column)
+
+
 def _require_columns(frame: pd.DataFrame, bindings: Mapping[str, object]) -> None:
     requested: list[str] = []
     for value in bindings.values():

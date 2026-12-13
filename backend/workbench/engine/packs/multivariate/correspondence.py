@@ -19,7 +19,7 @@ MAX_CA_DIMENSIONS = 10
 MAX_MCA_ROWS = 2000
 
 
-def _validate_dimensions(n_dimensions: int, *, maximum_rank: int) -> None:
+def validate_dimensions(n_dimensions: int, *, maximum_rank: int) -> None:
     if type(n_dimensions) is not int or not 1 <= n_dimensions <= MAX_CA_DIMENSIONS:
         raise MultivariatePackError(
             "MULTIVARIATE_INVALID_DIMENSIONS",
@@ -64,7 +64,7 @@ def _stable_row_labels(labels: Sequence[Any]) -> list[str]:
     return normalized
 
 
-def _validate_contingency_values(table: pd.DataFrame) -> np.ndarray:
+def validate_contingency_values(table: pd.DataFrame) -> np.ndarray:
     if not isinstance(table, pd.DataFrame):
         raise MultivariatePackError(
             "MULTIVARIATE_BAD_INPUT", "correspondence table must be a pandas DataFrame"
@@ -140,7 +140,7 @@ def _ca_payload(
             "MULTIVARIATE_NUMERIC_DEGENERACY", "correspondence SVD did not converge"
         ) from exc
     positive_rank = int(np.count_nonzero(singular_values > 1e-12))
-    _validate_dimensions(n_dimensions, maximum_rank=min(maximum_rank, positive_rank))
+    validate_dimensions(n_dimensions, maximum_rank=min(maximum_rank, positive_rank))
     dimensions = slice(0, n_dimensions)
     selected_singular_values = singular_values[dimensions]
     eigenvalues = singular_values**2
@@ -195,7 +195,7 @@ def fit_correspondence(
 ) -> dict[str, object]:
     """Fit correspondence analysis to an explicit non-negative table."""
 
-    values = _validate_contingency_values(table)
+    values = validate_contingency_values(table)
     row_labels = _stable_row_labels(list(table.index))
     column_labels = _string_labels(list(table.columns), "column")
     result = _ca_payload(
@@ -227,15 +227,7 @@ def _category_token(value: Any) -> tuple[str, str]:
     return type(value).__name__, repr(value)
 
 
-def fit_mca(
-    frame: pd.DataFrame,
-    *,
-    columns: Sequence[str],
-    n_dimensions: int,
-    missing_policy: str = "complete_case_v1",
-) -> dict[str, object]:
-    """Fit MCA as explicitly labelled indicator-table correspondence analysis."""
-
+def prepare_mca(frame, *, columns, missing_policy):
     if not isinstance(frame, pd.DataFrame):
         raise MultivariatePackError("MULTIVARIATE_BAD_INPUT", "frame must be a pandas DataFrame")
     if isinstance(columns, (str, bytes)):
@@ -291,6 +283,21 @@ def fit_mca(
             "MULTIVARIATE_CATEGORY_OVERFLOW",
             f"MCA indicator categories cannot exceed {MAX_CA_CATEGORIES}",
         )
+    return selected_columns, nobs, retained_positions, indicator_labels, encoded_columns, category_counts
+
+
+def fit_mca(
+    frame: pd.DataFrame,
+    *,
+    columns: Sequence[str],
+    n_dimensions: int,
+    missing_policy: str = "complete_case_v1",
+) -> dict[str, object]:
+    """Fit MCA as explicitly labelled indicator-table correspondence analysis."""
+
+    selected_columns, nobs, retained_positions, indicator_labels, encoded_columns, category_counts = prepare_mca(
+        frame, columns=columns, missing_policy=missing_policy,
+    )
     indicator = np.zeros((nobs, len(indicator_labels)), dtype=float)
     rows = np.arange(nobs)
     for codes in encoded_columns:

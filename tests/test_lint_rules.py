@@ -557,6 +557,19 @@ def test_adapter_imports_follow_real_uses_and_keep_public_exports(tmp_path):
     assert "remove the unused import Unused" in issue.message
 
 
+def test_private_facade_imports_and_duplicate_async_orchestration_are_visible(tmp_path):
+    agent = tmp_path / "backend/workbench/agent"
+    adapters = agent / "p7_pack_adapters"
+    adapters.mkdir(parents=True)
+    (adapters / "__init__.py").write_text("from .runner import execute, _unused, __all__\n")
+    issue, = lint_rules.adapter_imports_are_used(tmp_path)
+    assert "_unused" in issue.message
+    (agent / "orchestration_tools.py").write_text("class Runner:\n" + "".join(
+        f"    async def {name}(self):\n        state = await self.read()\n        return state\n"
+        for name in ("first", "second")))
+    assert len(list(lint_rules.duplicate_operation_bodies(tmp_path))) == 1
+
+
 def test_data_operations_share_implementations_and_research_adapters_use_imports(tmp_path):
     base = tmp_path / "backend/workbench"
     operations = base / "data_operations"

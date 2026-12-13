@@ -71,7 +71,7 @@ def _validate_probability(value: float | None, field_name: str) -> None:
         _fail("POWER_ANALYSIS_INVALID_PARAMETER", f"{field_name} must be strictly between 0 and 1")
 
 
-def _validate_request(
+def validate_request(
     *,
     design: str,
     solve_for: str,
@@ -238,7 +238,7 @@ def _semantics(request: PowerAnalysisInput) -> dict[str, Any]:
     }
 
 
-def _validate_grid(
+def validate_grid(
     axes: Mapping[str, Sequence[Any]], solve_for: str, design: str
 ) -> dict[str, list[float | int]]:
     if not isinstance(axes, Mapping):
@@ -294,14 +294,14 @@ def _grid_results(
     request: PowerAnalysisInput,
     axes: Mapping[str, Sequence[Any]],
 ) -> dict[str, Any]:
-    normalized_axes = _validate_grid(axes, request.solve_for, request.design)
+    normalized_axes = validate_grid(axes, request.solve_for, request.design)
     axis_names = tuple(normalized_axes)
     scenarios: list[dict[str, Any]] = []
     for values in product(*(normalized_axes[name] for name in axis_names)):
         overrides = dict(zip(axis_names, values, strict=True))
         scenario_values = request.to_dict()
         scenario_values.update(overrides)
-        scenario = _validate_request(**scenario_values)
+        scenario = validate_request(**scenario_values)
         solved_value, _ = _solve_one(scenario)
         scenarios.append(
             {
@@ -332,7 +332,7 @@ def solve_power(
     nobs for one-way ANOVA.  No sample-size rounding is performed.
     """
 
-    request = _validate_request(
+    request = validate_request(
         design=design,
         solve_for=solve_for,
         effect_size_type=effect_size_type,

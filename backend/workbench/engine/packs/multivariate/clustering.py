@@ -43,7 +43,7 @@ def _normalize_columns(columns: Sequence[str]) -> list[str]:
         ) from exc
 
 
-def _validate_selection(
+def validate_selection(
     *,
     selection: str,
     n_clusters: int | None,
@@ -276,7 +276,7 @@ def fit_clustering(
     values, prepared, standardization_parameters = _prepare_values(
         frame, columns, standardization_name, missing_policy
     )
-    candidate_values = _validate_selection(
+    candidate_values = validate_selection(
         selection=selection_name,
         n_clusters=n_clusters,
         candidate_ks=candidate_ks,
@@ -292,7 +292,7 @@ def fit_clustering(
             f"{MAX_SILHOUETTE_OBSERVATIONS} observations; use kmeans with a fixed n_clusters",
         )
     candidate_metrics: list[dict[str, object]] = []
-    fitted = None
+    fitted = best_rank = None
     distances = None
     tree = scipy_linkage(values, method=linkage_name, metric=metric_name) if algorithm_name == "hierarchical" else None
     for candidate in candidate_values:
@@ -324,7 +324,7 @@ def fit_clustering(
             }
         )
         rank = (silhouette, -candidate)
-        if fitted is None or rank > best_rank:
+        if best_rank is None or rank > best_rank:
             best_rank = rank
             fitted = candidate, labels, centers, inertia, iterations
     winner_k, labels, centers, inertia, iterations = fitted

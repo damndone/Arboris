@@ -10,12 +10,12 @@ from types import MappingProxyType
 import pandas as pd
 
 from .base import ColumnExtractor, Executor, FrameRequestValidator, P7PackAdapterError, Request, RequestValidator, Result, ResultValidator, _generic_columns, _no_columns, validate_finite_roles, validate_frame_request_passthrough
-from .models import execute_treatment_effects, validate_treatment_effects_inputs, validate_treatment_effects_request, execute_categorical, execute_glm, execute_iv, execute_matching, execute_meta, validate_categorical_request, validate_glm_inputs, validate_glm_request, validate_iv_request, validate_matching_request, validate_meta_inputs, validate_meta_request
-from .diagnostics import execute_diagnostics, execute_missing, validate_diagnostics_inputs, validate_diagnostics_request, validate_missing_request
-from .comparisons import _GROUP_VALUE_CHECK, _NONPARAMETRIC_INPUT_CHECKS, execute_multiple_comparisons, execute_nonparametric, execute_repeated_measures, execute_resampling, execute_roc, validate_multiple_comparisons_request, validate_nonparametric_request, validate_repeated_measures_request, validate_resampling_request, validate_roc_request
-from .multivariate import execute_multivariate, validate_multivariate_request
-from .spatial_survival import execute_spatial, execute_survival, validate_spatial_request, validate_survival_request
-from .synthetic_power import execute_power, execute_synthetic, validate_power_request, validate_synthetic_frame_request, validate_synthetic_request
+from .models import validate_categorical_inputs, validate_matching_inputs, execute_treatment_effects, validate_treatment_effects_inputs, validate_treatment_effects_request, execute_categorical, execute_glm, execute_iv, execute_matching, execute_meta, validate_categorical_request, validate_glm_inputs, validate_glm_request, validate_iv_request, validate_matching_request, validate_meta_inputs, validate_meta_request
+from .diagnostics import validate_missing_profile, validate_rubin_inputs, execute_diagnostics, execute_missing, validate_diagnostics_inputs, validate_diagnostics_request, validate_missing_request
+from .comparisons import validate_repeated_inputs, _GROUP_VALUE_CHECK, _NONPARAMETRIC_INPUT_CHECKS, execute_multiple_comparisons, execute_nonparametric, execute_repeated_measures, execute_resampling, execute_roc, validate_multiple_comparisons_request, validate_nonparametric_request, validate_repeated_measures_request, validate_resampling_request, validate_roc_request
+from .multivariate import validate_multivariate_inputs, execute_multivariate, validate_multivariate_request
+from .spatial_survival import validate_survival_inputs, execute_spatial, execute_survival, validate_spatial_request, validate_survival_request
+from .synthetic_power import validate_power_inputs, execute_power, execute_synthetic, validate_power_request, validate_synthetic_frame_request, validate_synthetic_request
 from .time_series import execute_time_series, validate_time_series_inputs, validate_time_series_request
 from .results import _validate_treatment_effects_result, P7OperationHandler, _validate_categorical_result, _validate_diagnostics_result, _validate_glm_result, _validate_iv_result, _validate_matching_result, _validate_meta_result, _validate_missing_result, _validate_multiple_comparisons_result, _validate_multivariate_result, _validate_nonparametric_result, _validate_power_result, _validate_repeated_result, _validate_resampling_result, _validate_roc_result, _validate_spatial_result, _validate_survival_result, _validate_synthetic_result, _validate_time_series_result
 
@@ -30,36 +30,27 @@ def _bound_handler(
 ) -> P7OperationHandler:
     """Bind identity once so a family cannot silently handle another operation."""
 
-    def request_handler(request: Request) -> Request:
-        if request.get("operation_id") != operation_id:
+    def check_identity(payload, kind="request"):
+        if payload.get("operation_id") != operation_id:
             raise P7PackAdapterError(
                 f"P7 operation handler {operation_id!r} received "
-                f"request operation_id={request.get('operation_id')!r}"
+                f"{kind} operation_id={payload.get('operation_id')!r}"
             )
+
+    def request_handler(request: Request) -> Request:
+        check_identity(request)
         return validate_request(request)
 
     def execute_handler(frame: pd.DataFrame | None, request: Request) -> Result:
-        if request.get("operation_id") != operation_id:
-            raise P7PackAdapterError(
-                f"P7 operation handler {operation_id!r} received "
-                f"request operation_id={request.get('operation_id')!r}"
-            )
+        check_identity(request)
         return execute(frame, request)
 
     def result_handler(result: Result) -> None:
-        if result.get("operation_id") != operation_id:
-            raise P7PackAdapterError(
-                f"P7 operation handler {operation_id!r} received "
-                f"result operation_id={result.get('operation_id')!r}"
-            )
+        check_identity(result, "result")
         validate_result(result)
 
     def frame_handler(frame: pd.DataFrame | None, request: Request) -> None:
-        if request.get("operation_id") != operation_id:
-            raise P7PackAdapterError(
-                f"P7 operation handler {operation_id!r} received "
-                f"request operation_id={request.get('operation_id')!r}"
-            )
+        check_identity(request)
         validate_frame_request(frame, request)
 
     return P7OperationHandler(
@@ -93,39 +84,57 @@ def _operation_handler_map(
     )
 
 
-_FAMILY_HANDLER_SPECS: Mapping[
-    str,
-    tuple[RequestValidator, Executor, ResultValidator, FrameRequestValidator],
-] = {
-    "categorical": (
-        validate_categorical_request,
-        execute_categorical,
-        _validate_categorical_result,
-        validate_frame_request_passthrough,
-    ),
-    "glm_extensions": (
-        validate_glm_request,
-        execute_glm,
-        _validate_glm_result,
-        validate_frame_request_passthrough,
-    ),
-    "iv_gmm": (validate_iv_request, execute_iv, _validate_iv_result, validate_frame_request_passthrough),
-    "treatment_effects": (validate_treatment_effects_request, execute_treatment_effects, _validate_treatment_effects_result, validate_frame_request_passthrough),
-    "matching": (validate_matching_request, execute_matching, _validate_matching_result, validate_frame_request_passthrough),
-    "meta_analysis": (validate_meta_request, execute_meta, _validate_meta_result, validate_frame_request_passthrough),
-    "missing_data": (validate_missing_request, execute_missing, _validate_missing_result, validate_frame_request_passthrough),
-    "model_diagnostics": (validate_diagnostics_request, execute_diagnostics, _validate_diagnostics_result, validate_frame_request_passthrough),
-    "multiple_comparisons": (validate_multiple_comparisons_request, execute_multiple_comparisons, _validate_multiple_comparisons_result, validate_frame_request_passthrough),
-    "multivariate": (validate_multivariate_request, execute_multivariate, _validate_multivariate_result, validate_frame_request_passthrough),
-    "nonparametric": (validate_nonparametric_request, execute_nonparametric, _validate_nonparametric_result, validate_frame_request_passthrough),
-    "power_analysis": (validate_power_request, execute_power, _validate_power_result, validate_frame_request_passthrough),
-    "repeated_measures_anova": (validate_repeated_measures_request, execute_repeated_measures, _validate_repeated_result, validate_frame_request_passthrough),
-    "resampling": (validate_resampling_request, execute_resampling, _validate_resampling_result, validate_frame_request_passthrough),
-    "roc_diagnostics": (validate_roc_request, execute_roc, _validate_roc_result, validate_frame_request_passthrough),
-    "spatial_statistics": (validate_spatial_request, execute_spatial, _validate_spatial_result, validate_frame_request_passthrough),
-    "survival_analysis": (validate_survival_request, execute_survival, _validate_survival_result, validate_frame_request_passthrough),
-    "synthetic_control": (validate_synthetic_request, execute_synthetic, _validate_synthetic_result, validate_synthetic_frame_request),
-    "time_series": (validate_time_series_request, execute_time_series, _validate_time_series_result, validate_frame_request_passthrough),
+_BoundedChecks = FrameRequestValidator | Mapping[str, FrameRequestValidator]
+
+
+@dataclass(frozen=True)
+class _FamilyHooks:
+    request: RequestValidator
+    execute: Executor
+    result: ResultValidator
+    inputs: _BoundedChecks | None = None
+    frame: FrameRequestValidator = validate_frame_request_passthrough
+
+
+_FAMILY_HANDLER_SPECS = {
+    "categorical": _FamilyHooks(validate_categorical_request, execute_categorical,
+        _validate_categorical_result, validate_categorical_inputs),
+    "glm_extensions": _FamilyHooks(validate_glm_request, execute_glm,
+        _validate_glm_result, validate_glm_inputs),
+    "iv_gmm": _FamilyHooks(validate_iv_request, execute_iv,
+        _validate_iv_result, partial(validate_finite_roles, roles=("outcome",))),
+    "treatment_effects": _FamilyHooks(validate_treatment_effects_request, execute_treatment_effects,
+        _validate_treatment_effects_result, validate_treatment_effects_inputs),
+    "matching": _FamilyHooks(validate_matching_request, execute_matching,
+        _validate_matching_result, validate_matching_inputs),
+    "meta_analysis": _FamilyHooks(validate_meta_request, execute_meta,
+        _validate_meta_result, validate_meta_inputs),
+    "missing_data": _FamilyHooks(validate_missing_request, execute_missing,
+        _validate_missing_result, {"missingness.profile": validate_missing_profile, "missing_data.rubin_pool": validate_rubin_inputs}),
+    "model_diagnostics": _FamilyHooks(validate_diagnostics_request, execute_diagnostics,
+        _validate_diagnostics_result, validate_diagnostics_inputs),
+    "multiple_comparisons": _FamilyHooks(validate_multiple_comparisons_request, execute_multiple_comparisons,
+        _validate_multiple_comparisons_result, _GROUP_VALUE_CHECK),
+    "multivariate": _FamilyHooks(validate_multivariate_request, execute_multivariate,
+        _validate_multivariate_result, validate_multivariate_inputs),
+    "nonparametric": _FamilyHooks(validate_nonparametric_request, execute_nonparametric,
+        _validate_nonparametric_result, _NONPARAMETRIC_INPUT_CHECKS),
+    "power_analysis": _FamilyHooks(validate_power_request, execute_power,
+        _validate_power_result, validate_power_inputs),
+    "repeated_measures_anova": _FamilyHooks(validate_repeated_measures_request, execute_repeated_measures,
+        _validate_repeated_result, validate_repeated_inputs),
+    "resampling": _FamilyHooks(validate_resampling_request, execute_resampling,
+        _validate_resampling_result, validate_finite_roles),
+    "roc_diagnostics": _FamilyHooks(validate_roc_request, execute_roc,
+        _validate_roc_result, partial(validate_finite_roles, roles=("scores",))),
+    "spatial_statistics": _FamilyHooks(validate_spatial_request, execute_spatial,
+        _validate_spatial_result, partial(validate_finite_roles, roles=("values",))),
+    "survival_analysis": _FamilyHooks(validate_survival_request, execute_survival,
+        _validate_survival_result, validate_survival_inputs),
+    "synthetic_control": _FamilyHooks(validate_synthetic_request, execute_synthetic,
+        _validate_synthetic_result, frame=validate_synthetic_frame_request),
+    "time_series": _FamilyHooks(validate_time_series_request, execute_time_series,
+        _validate_time_series_result, validate_time_series_inputs),
 }
 
 
@@ -137,40 +146,19 @@ def build_p7_family_handler_maps() -> Mapping[str, Mapping[str, P7OperationHandl
     maps: dict[str, Mapping[str, P7OperationHandler]] = {}
     for declaration in P7_FAMILY_DECLARATIONS:
         try:
-            validate_request, execute, validate_result, validate_frame_request = _FAMILY_HANDLER_SPECS[
-                declaration.pack_family
-            ]
+            hooks = _FAMILY_HANDLER_SPECS[declaration.pack_family]
         except KeyError as exc:
             raise P7PackAdapterError(
                 f"P7 family has no handler specification: {declaration.pack_family!r}"
             ) from exc
         maps[declaration.pack_family] = _operation_handler_map(
-            declaration.operation_ids,
-            validate_request=validate_request,
-            execute=execute,
-            validate_result=validate_result,
-            validate_frame_request=validate_frame_request,
+            declaration.operation_ids, validate_request=hooks.request, execute=hooks.execute,
+            validate_result=hooks.result, validate_frame_request=hooks.frame,
         )
     return MappingProxyType(maps)
 
 
 P7_FAMILY_HANDLER_MAPS = build_p7_family_handler_maps()
-
-
-_BoundedChecks = FrameRequestValidator | Mapping[str, FrameRequestValidator]
-_BOUNDED_INPUT_VALIDATORS: Mapping[str, _BoundedChecks] = MappingProxyType({
-    "glm_extensions": validate_glm_inputs,
-    "treatment_effects": validate_treatment_effects_inputs,
-    "time_series": validate_time_series_inputs,
-    "iv_gmm": partial(validate_finite_roles, roles=("outcome",)),
-    "meta_analysis": validate_meta_inputs,
-    "model_diagnostics": validate_diagnostics_inputs,
-    "multiple_comparisons": _GROUP_VALUE_CHECK,
-    "nonparametric": _NONPARAMETRIC_INPUT_CHECKS,
-    "resampling": validate_finite_roles,
-    "roc_diagnostics": partial(validate_finite_roles, roles=("scores",)),
-    "spatial_statistics": partial(validate_finite_roles, roles=("values",)),
-})
 
 
 @dataclass(frozen=True)
@@ -217,7 +205,7 @@ def _build_family_adapters() -> Mapping[str, P7FamilyAdapter]:
             P7_FAMILY_HANDLER_MAPS[family.pack_family],
             partial(_generic_columns, option_column_fields=family.option_column_fields)
             if family.consumes_input_frame else _no_columns,
-            _BOUNDED_INPUT_VALIDATORS.get(family.pack_family) if family.consumes_input_frame else None,
+            _FAMILY_HANDLER_SPECS[family.pack_family].inputs,
         )
         for family in P7_FAMILY_DECLARATIONS
     }

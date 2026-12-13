@@ -161,7 +161,7 @@ def _balance_metrics(treated: np.ndarray, control: np.ndarray):
     return float((np.mean(treated) - np.mean(control)) / pooled), ratio
 
 
-def assess_balance(frame: pd.DataFrame, *, treatment_column: str, covariate_columns: Sequence[str], id_column: str, matched_pairs: Sequence[Mapping[str, Any]] | None = None, balance_threshold: float | None = 0.1, missing_policy: str = "reject") -> dict[str, Any]:
+def prepare_balance(frame, *, treatment_column, covariate_columns, id_column, matched_pairs=None, balance_threshold=0.1, missing_policy="reject"):
     request = _policy_input(
         "matching.balance", treatment_column=treatment_column, outcome_column=None,
         covariate_columns=covariate_columns, id_column=id_column,
@@ -181,6 +181,14 @@ def assess_balance(frame: pd.DataFrame, *, treatment_column: str, covariate_colu
                             for key in ("treated_position", "control_position"))
         except (KeyError, TypeError, ValueError) as exc:
             raise MatchingPackError("MATCHING_INVALID_PAIRS", "matched_pairs must contain positions") from exc
+    return request, treated, controls, matched
+
+
+def assess_balance(frame: pd.DataFrame, *, treatment_column: str, covariate_columns: Sequence[str], id_column: str, matched_pairs: Sequence[Mapping[str, Any]] | None = None, balance_threshold: float | None = 0.1, missing_policy: str = "reject") -> dict[str, Any]:
+    request, treated, controls, matched = prepare_balance(
+        frame, treatment_column=treatment_column, covariate_columns=covariate_columns, id_column=id_column,
+        matched_pairs=matched_pairs, balance_threshold=balance_threshold, missing_policy=missing_policy,
+    )
     return _balance(frame, request, treated, controls, matched)
 
 
@@ -246,17 +254,21 @@ def _nearest_controls(matrix, scales, logits, treated, available, ratio, caliper
     return eligible[order[:ratio]]
 
 
-def estimate_att(frame: pd.DataFrame, *, treatment_column: str, outcome_column: str, covariate_columns: Sequence[str], id_column: str, propensity_policy: Mapping[str, Any], matching_geometry_policy: str, support_distance_policy: str, ratio: int, caliper: float | None, replacement: bool, tie_policy: str, common_support_policy: str, unmatched_policy: str, balance_threshold: float | None, missing_policy: str) -> dict[str, Any]:
-    request = _policy_input(
-        "matching.att", outcome_column=outcome_column, treatment_column=treatment_column,
-        covariate_columns=covariate_columns, id_column=id_column, propensity_policy=propensity_policy,
-        matching_geometry_policy=matching_geometry_policy,
-        support_distance_policy=support_distance_policy,
-        ratio=ratio, caliper=caliper, replacement=replacement,
-        tie_policy=tie_policy, common_support_policy=common_support_policy,
-        unmatched_policy=unmatched_policy, balance_threshold=balance_threshold, missing_policy=missing_policy,
-    )
+def prepare_att(frame, **parameters):
+    request = _policy_input("matching.att", **parameters)
     treatment, treated, controls = _validate_frame(frame, request, require_outcome=True)
+    return request, treatment, treated, controls
+
+
+def estimate_att(frame: pd.DataFrame, *, treatment_column: str, outcome_column: str, covariate_columns: Sequence[str], id_column: str, propensity_policy: Mapping[str, Any], matching_geometry_policy: str, support_distance_policy: str, ratio: int, caliper: float | None, replacement: bool, tie_policy: str, common_support_policy: str, unmatched_policy: str, balance_threshold: float | None, missing_policy: str) -> dict[str, Any]:
+    request, treatment, treated, controls = prepare_att(
+        frame, outcome_column=outcome_column, treatment_column=treatment_column,
+        covariate_columns=covariate_columns, id_column=id_column, propensity_policy=propensity_policy,
+        matching_geometry_policy=matching_geometry_policy, support_distance_policy=support_distance_policy,
+        ratio=ratio, caliper=caliper, replacement=replacement, tie_policy=tie_policy,
+        common_support_policy=common_support_policy, unmatched_policy=unmatched_policy,
+        balance_threshold=balance_threshold, missing_policy=missing_policy,
+    )
     covariate_matrix = frame[list(request.covariate_columns)].copy().to_numpy(dtype=float)
     for column in covariate_matrix.T:
         left, right = column[treated], column[controls]

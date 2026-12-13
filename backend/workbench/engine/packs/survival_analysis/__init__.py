@@ -312,7 +312,7 @@ def _prepare_input(
     if len(unique_times) > MAX_SURVIVAL_TIME_POINTS or len(unique_event_times) > MAX_SURVIVAL_EVENT_TIMES:
         _reject(
             "SURVIVAL_TOO_MANY_TIME_POINTS",
-            f"unique duration/event times exceed the configured bound",
+            "unique duration/event times exceed the configured bound",
         )
     group_index, groups = _group_values(frame, group_column, len(frame))
     return _PreparedInput(
@@ -691,6 +691,13 @@ def _entry_policy(prepared: _PreparedInput) -> dict[str, str]:
     }
 
 
+def prepare_curve(frame, *, required_tau, ci_method="log_log", confidence_level=0.95, tau=None, **columns):
+    method, level, _ = _validate_options(ci_method=ci_method, confidence_level=confidence_level,
+                                         tie_policy="hypergeometric")
+    horizon = _validate_tau(tau, required=required_tau)
+    return _prepare_input(frame, **columns), method, level, horizon
+
+
 def fit_kaplan_meier(
     frame: pd.DataFrame,
     *,
@@ -704,18 +711,9 @@ def fit_kaplan_meier(
 ) -> dict[str, Any]:
     """Compute bounded Kaplan--Meier curves, with optional declared RMST."""
 
-    ci_method, confidence_level, _ = _validate_options(
-        ci_method=ci_method,
-        confidence_level=confidence_level,
-        tie_policy="hypergeometric",
-    )
-    tau_value = _validate_tau(tau, required=False)
-    prepared = _prepare_input(
-        frame,
-        duration_column=duration_column,
-        event_column=event_column,
-        entry_column=entry_column,
-        group_column=group_column,
+    prepared, ci_method, confidence_level, tau_value = prepare_curve(
+        frame, required_tau=False, ci_method=ci_method, confidence_level=confidence_level, tau=tau,
+        duration_column=duration_column, event_column=event_column, entry_column=entry_column, group_column=group_column,
     )
     curves: list[dict[str, Any]] = []
     for group_position, _ in enumerate(prepared.groups):
@@ -777,20 +775,11 @@ def fit_rmst(
 ) -> dict[str, Any]:
     """Integrate declared KM curves to an explicit, in-support tau."""
 
-    ci_method, confidence_level, _ = _validate_options(
-        ci_method=ci_method,
-        confidence_level=confidence_level,
-        tie_policy="hypergeometric",
+    prepared, ci_method, confidence_level, tau_value = prepare_curve(
+        frame, required_tau=True, ci_method=ci_method, confidence_level=confidence_level, tau=tau,
+        duration_column=duration_column, event_column=event_column, entry_column=entry_column, group_column=group_column,
     )
-    tau_value = _validate_tau(tau, required=True)
     assert tau_value is not None
-    prepared = _prepare_input(
-        frame,
-        duration_column=duration_column,
-        event_column=event_column,
-        entry_column=entry_column,
-        group_column=group_column,
-    )
     curves: list[dict[str, Any]] = []
     group_results: list[dict[str, Any]] = []
     for group_position, group in enumerate(prepared.groups):
@@ -860,17 +849,7 @@ def _preaggregate_log_rank_tables(
     return times, group_risk, group_events
 
 
-def fit_log_rank(
-    frame: pd.DataFrame,
-    *,
-    duration_column: str,
-    event_column: str,
-    group_column: str | None = None,
-    entry_column: str | None = None,
-    tie_policy: str = "hypergeometric",
-) -> dict[str, Any]:
-    """Compute a two- or bounded multi-group log-rank comparison."""
-
+def prepare_log_rank(frame, *, duration_column, event_column, group_column=None, entry_column=None, tie_policy="hypergeometric"):
     _, _, tie_policy = _validate_options(
         ci_method="log_log",
         confidence_level=0.95,
@@ -890,7 +869,24 @@ def fit_log_rank(
     total_events = int(np.count_nonzero(prepared.event))
     if total_events == 0:
         _reject("SURVIVAL_NO_EVENTS", "log-rank requires at least one observed event")
+    return prepared, tie_policy, total_events
 
+
+def fit_log_rank(
+    frame: pd.DataFrame,
+    *,
+    duration_column: str,
+    event_column: str,
+    group_column: str | None = None,
+    entry_column: str | None = None,
+    tie_policy: str = "hypergeometric",
+) -> dict[str, Any]:
+    """Compute a two- or bounded multi-group log-rank comparison."""
+
+    prepared, tie_policy, total_events = prepare_log_rank(
+        frame, duration_column=duration_column, event_column=event_column,
+        group_column=group_column, entry_column=entry_column, tie_policy=tie_policy,
+    )
     n_groups = len(prepared.groups)
     observed = np.zeros(n_groups, dtype=np.float64)
     expected = np.zeros(n_groups, dtype=np.float64)

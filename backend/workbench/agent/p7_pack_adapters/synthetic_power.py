@@ -447,6 +447,17 @@ def _power_parameters(options: Mapping[str, object]) -> dict[str, object]:
     return values
 
 
+def validate_power_inputs(frame, request):
+    from workbench.engine.packs.power_analysis.solver import validate_grid, validate_request
+
+    op, _, options = _request_parts(request)
+    parameters = _power_parameters(options)
+    validated = validate_request(**parameters)
+    axes = _option(options, "axes") if op == "power_analysis.sensitivity_grid" else options.get("sensitivity_grid")
+    if axes is not None:
+        validate_grid(axes, validated.solve_for, validated.design)
+
+
 def execute_power(frame: pd.DataFrame | None, request: Request) -> Result:
     operation_id, _bindings, options = _request_parts(request)
     params = _power_parameters(options)

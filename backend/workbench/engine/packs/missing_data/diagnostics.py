@@ -23,7 +23,7 @@ def _reject(reason_code: str, message: str) -> None:
     raise MissingDataPackError(reason_code, message)
 
 
-def _ordered_columns(frame: pd.DataFrame) -> list[str]:
+def ordered_columns(frame: pd.DataFrame) -> list[str]:
     if not isinstance(frame, pd.DataFrame):
         _reject("MISSING_DATA_INVALID_INPUT", "frame must be a pandas DataFrame")
     if len(frame) > MAX_DIAGNOSTIC_ROWS:
@@ -56,7 +56,7 @@ def diagnose_missingness(frame: pd.DataFrame) -> dict[str, Any]:
     missingness mechanism and it does not choose an imputation policy.
     """
 
-    columns = _ordered_columns(frame)
+    columns = ordered_columns(frame)
     counts, marks = missing_profile(frame, columns, patterns=True)
     column_evidence = [
         {

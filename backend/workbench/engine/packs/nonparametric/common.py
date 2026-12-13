@@ -108,12 +108,14 @@ def matrix_clean(values: Sequence[Sequence[float]], name: str) -> np.ndarray:
         raise NonparametricPackError("NONPARAMETRIC_INVALID_INPUT", f"{name} is not a matrix") from exc
     if raw.ndim != 2 or raw.dtype.kind in {"b", "c", "O", "S", "U"}:
         reject("NONPARAMETRIC_INVALID_INPUT", f"{name} must be a two-dimensional real matrix")
-    array = np.asarray(values, dtype=float).copy()
+    array = np.asarray(values, dtype=float)
     if array.shape[0] < 2 or array.shape[1] < 2:
         reject("NONPARAMETRIC_TOO_FEW_OBSERVATIONS", f"{name} needs at least two rows and columns")
     if array.size > MAX_NONPARAMETRIC_OBSERVATIONS:
         reject("NONPARAMETRIC_OUTPUT_TOO_LARGE", f"{name} exceeds the observation bound")
-    if not np.isfinite(array).all():
+    from workbench.data_v2 import all_finite
+
+    if not all_finite(array):
         reject("NONPARAMETRIC_NONFINITE_VALUE", f"{name} must be finite")
     return array
 

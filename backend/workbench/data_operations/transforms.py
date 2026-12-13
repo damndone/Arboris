@@ -10,15 +10,16 @@ from ..data_v2 import duplicate_count
 from ..graph_model import NodeKind
 from .specs import WorkflowInput, require_data_preview, AGGREGATE_FUNCTIONS, DataColumnCastValidationError, DataTransformPreview, DataTransformSpecV1, FILL_MISSING_STRATEGIES, FeatureRecipeEffect, TSSET_FREQUENCIES
 from .frames import _read_frame, _schema_fingerprint, write_derived_artifact
-from .common import _enforce_growth_policy, _growth_policy, _reject_unknown_parameters, _require_columns_exist, _require_nested_keys, _require_non_empty_string, _require_string_list, _schema_signature, _subset_filter_mask
+from .common import _prepare_recode as _prepare_recode, _enforce_growth_policy, _growth_policy, _reject_unknown_parameters, _require_columns_exist, _require_nested_keys, _require_non_empty_string, _require_string_list, _schema_signature, _subset_filter_mask
 from .graph import _commit_data_transform_graph_child, _ensure_node_index_entry, _ensure_registered_artifact, _graph_store_for, preview_fingerprint, read_operation_source
 
 
-def _execute_append(
-    left: pd.DataFrame,
-    parameters: Mapping[str, Any],
-    right: pd.DataFrame | None = None,
-) -> pd.DataFrame:
+def _execute_append(left, parameters, right=None):
+    _prepare_append(left, parameters, right)
+    return pd.concat([left, right], ignore_index=True, sort=False)
+
+
+def _prepare_append(left, parameters, right=None):
     parameters = dict(parameters)
     _reject_unknown_parameters(
         parameters, {"schema_policy", "row_growth_policy", "max_growth_factor"}, "append"
@@ -35,9 +36,8 @@ def _execute_append(
             "DATA_APPEND_SCHEMA_INCOMPATIBLE; "
             "next_step=choose schema_policy=union or align columns and dtypes"
         )
-    output = pd.concat([left, right], ignore_index=True, sort=False)
     _enforce_growth_policy(
-        len(output),
+        len(left) + len(right),
         len(left),
         operation_code="DATA_APPEND",
         growth_error_code="DATA_APPEND_ROW_GROWTH_BLOCKED",
@@ -47,14 +47,9 @@ def _execute_append(
             legacy_factor_name="max_growth_factor",
         ),
     )
-    return output
 
 
-def _execute_merge(
-    left: pd.DataFrame,
-    parameters: Mapping[str, Any],
-    right: pd.DataFrame | None = None,
-) -> pd.DataFrame:
+def _prepare_merge(left, parameters, right=None):
     parameters = dict(parameters)
     _reject_unknown_parameters(
         parameters,
@@ -70,10 +65,12 @@ def _execute_merge(
         raise DataColumnCastValidationError(
             f"merge keys missing: left={missing_left}, right={missing_right}"
         )
-    if duplicate_count(left, keys, stop_at_first=True) and duplicate_count(right, keys, stop_at_first=True):
-        raise DataColumnCastValidationError(
-            "DATA_MERGE_MANY_TO_MANY_BLOCKED; next_step=declare a one-to-one or one-to-many key contract"
-        )
+    if duplicate_count(right, keys, stop_at_first=True):
+        if duplicate_count(left, keys, stop_at_first=True):
+            raise DataColumnCastValidationError(
+                "DATA_MERGE_MANY_TO_MANY_BLOCKED; next_step=declare a one-to-one or one-to-many key contract"
+            )
+        raise DataColumnCastValidationError("merge key contract rejected: the secondary keys must be unique")
     how = parameters.get("how", "left")
     if not isinstance(how, str) or how not in {"left", "right", "inner", "outer"}:
         raise DataColumnCastValidationError("merge how must be left, right, inner, or outer")
@@ -93,6 +90,15 @@ def _execute_merge(
             )
     else:
         indicator_name = False
+    return keys, how, indicator_name
+
+
+def _execute_merge(
+    left: pd.DataFrame,
+    parameters: Mapping[str, Any],
+    right: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    keys, how, indicator_name = _prepare_merge(left, parameters, right)
     try:
         merged = left.merge(
             right,
@@ -115,6 +121,17 @@ def _execute_merge(
         ),
     )
     return merged
+
+
+def _prepare_reshape(left, parameters, right=None):
+    if parameters["direction"] == "long_to_wide":
+        keys = [*parameters["index"], parameters["columns"]]
+        if duplicate_count(left, keys, stop_at_first=True):
+            raise DataColumnCastValidationError("long_to_wide requires one row for each index and column key")
+    else:
+        names = (parameters.get("var_name", "variable"), parameters.get("value_name", "value"))
+        if names[0] == names[1] or set(names).intersection(parameters["id_columns"]):
+            raise DataColumnCastValidationError("wide_to_long output names must not collide with id_columns")
 
 
 def _execute_reshape(
@@ -150,10 +167,7 @@ def _execute_reshape(
         value_name = _require_non_empty_string(
             parameters.get("value_name", "value"), "reshape.value_name"
         )
-        if var_name == value_name or var_name in id_columns or value_name in id_columns:
-            raise DataColumnCastValidationError(
-                "wide_to_long output names must not collide with id_columns"
-            )
+        _prepare_reshape(left, parameters)
         return left.melt(
             id_vars=id_columns,
             value_vars=value_columns,
@@ -296,11 +310,7 @@ def _execute_subset(
     return result.reset_index(drop=True)
 
 
-def _execute_dedupe(
-    left: pd.DataFrame,
-    parameters: Mapping[str, Any],
-    right: pd.DataFrame | None = None,
-) -> pd.DataFrame:
+def _prepare_dedupe(left, parameters, right=None):
     parameters = dict(parameters)
     _reject_unknown_parameters(parameters, {"columns", "keep"}, "dedupe")
     columns = _require_string_list(parameters.get("columns"), "dedupe.columns")
@@ -308,14 +318,19 @@ def _execute_dedupe(
     keep = parameters.get("keep")
     if keep not in {"first", "last"}:
         raise DataColumnCastValidationError("dedupe.keep must be first or last")
-    return left.drop_duplicates(subset=columns, keep=keep, ignore_index=True)
+    return columns, keep
 
 
-def _execute_rename(
+def _execute_dedupe(
     left: pd.DataFrame,
     parameters: Mapping[str, Any],
     right: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
+    columns, keep = _prepare_dedupe(left, parameters, right)
+    return left.drop_duplicates(subset=columns, keep=keep, ignore_index=True)
+
+
+def _prepare_rename(left, parameters, right=None):
     parameters = dict(parameters)
     _reject_unknown_parameters(parameters, {"mapping"}, "rename")
     mapping = parameters.get("mapping")
@@ -342,16 +357,21 @@ def _execute_rename(
         raise DataColumnCastValidationError(
             f"rename.mapping collides with existing columns: {collisions}"
         )
+    return mapping
+
+
+def _execute_rename(
+    left: pd.DataFrame,
+    parameters: Mapping[str, Any],
+    right: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    mapping = _prepare_rename(left, parameters, right)
     # pandas 3.0 keeps Copy-on-Write active and deprecates the rename
     # ``copy`` keyword; preserve the old eager-copy contract explicitly.
     return left.rename(columns=dict(mapping)).copy()
 
 
-def _execute_aggregate(
-    left: pd.DataFrame,
-    parameters: Mapping[str, Any],
-    right: pd.DataFrame | None = None,
-) -> pd.DataFrame:
+def _prepare_aggregate(left, parameters, right=None):
     parameters = dict(parameters)
     _reject_unknown_parameters(parameters, {"group_by", "aggregations"}, "aggregate")
     group_by = _require_string_list(parameters.get("group_by"), "aggregate.group_by")
@@ -387,10 +407,26 @@ def _execute_aggregate(
                 f"aggregate output collides with an existing output: {output}"
             )
         named[output] = pd.NamedAgg(column=column, aggfunc=function)
+    return group_by, named
+
+
+def _execute_aggregate(
+    left: pd.DataFrame,
+    parameters: Mapping[str, Any],
+    right: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    group_by, named = _prepare_aggregate(left, parameters, right)
     try:
         return left.groupby(group_by, dropna=False, sort=False).agg(**named).reset_index()
     except (TypeError, ValueError, KeyError) as exc:
         raise DataColumnCastValidationError(f"aggregate failed: {exc}") from exc
+
+
+def _prepare_fill_missing(left, parameters, right=None):
+    for item in parameters["strategies"]:
+        strategy, column = item["strategy"], item["column"]
+        if strategy in {"mean", "median", "mode"} and not left[column].notna().any():
+            raise DataColumnCastValidationError(f"Cannot compute {strategy} for empty column {column}")
 
 
 def _execute_fill_missing(
@@ -477,11 +513,7 @@ def _execute_fill_missing(
     return result.reset_index(drop=True)
 
 
-def _execute_tsset(
-    left: pd.DataFrame,
-    parameters: Mapping[str, Any],
-    right: pd.DataFrame | None = None,
-) -> pd.DataFrame:
+def _prepare_tsset(left, parameters, right=None):
     parameters = dict(parameters)
     _reject_unknown_parameters(
         parameters, {"time_column", "frequency", "panel_id_column"}, "tsset"
@@ -514,6 +546,15 @@ def _execute_tsset(
         raise DataColumnCastValidationError(
             "tsset rejects duplicate time keys for the declared panel"
         )
+    return converted, panel_column
+
+
+def _execute_tsset(
+    left: pd.DataFrame,
+    parameters: Mapping[str, Any],
+    right: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    converted, panel_column = _prepare_tsset(left, parameters, right)
     working = left.copy()
     sort_key = "__workbench_tsset_time__"
     while sort_key in working.columns:
@@ -527,11 +568,7 @@ def _execute_tsset(
     )
 
 
-def _execute_lag(
-    left: pd.DataFrame,
-    parameters: Mapping[str, Any],
-    right: pd.DataFrame | None = None,
-) -> pd.DataFrame:
+def _prepare_lag(left, parameters, right=None):
     parameters = dict(parameters)
     _reject_unknown_parameters(parameters, {"columns", "lags", "difference"}, "lag")
     columns = _require_string_list(parameters.get("columns"), "lag.columns")
@@ -555,6 +592,15 @@ def _execute_lag(
         raise DataColumnCastValidationError(
             f"lag output columns collide with existing columns: {output_names}"
         )
+    return columns, lags, difference
+
+
+def _execute_lag(
+    left: pd.DataFrame,
+    parameters: Mapping[str, Any],
+    right: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    columns, lags, difference = _prepare_lag(left, parameters, right)
     result = left.copy()
     for column in columns:
         base = result[column].diff(difference) if difference else result[column]
@@ -564,16 +610,7 @@ def _execute_lag(
 
 
 
-def _execute_row_index(
-    left: pd.DataFrame,
-    parameters: Mapping[str, Any],
-    right: pd.DataFrame | None = None,
-) -> pd.DataFrame:
-    """Each row's position in the dataset's current order, 1..n (or from ``start``).
-
-    QRData 222 and 239 asked for Granger tests on a series with no time column; the
-    rows are in time order, and the time-series operations need that order as a column.
-    """
+def _prepare_row_index(left, parameters, right=None):
     parameters = dict(parameters)
     _reject_unknown_parameters(parameters, {"output", "start"}, "row_index")
     output = _require_non_empty_string(parameters.get("output"), "row_index.output")
@@ -582,6 +619,15 @@ def _execute_row_index(
         raise DataColumnCastValidationError("row_index.start must be an integer")
     if output in left.columns:
         raise DataColumnCastValidationError(f"row_index.output already exists: {output}")
+    return output, start
+
+
+def _execute_row_index(
+    left: pd.DataFrame,
+    parameters: Mapping[str, Any],
+    right: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    output, start = _prepare_row_index(left, parameters, right)
     result = left.copy()
     result[output] = range(start, start + len(result))
     return result

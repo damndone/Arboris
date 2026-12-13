@@ -35,6 +35,18 @@ def _validate_missing_rubin_pool_request(request: Request) -> Request:
     return _validate_declared_bindings(request)
 
 
+def validate_missing_profile(frame, request):
+    from workbench.engine.packs.missing_data.diagnostics import ordered_columns
+
+    ordered_columns(frame)
+
+
+def validate_rubin_inputs(frame, request):
+    from workbench.engine.packs.missing_data.rubin import prepare_rubin
+
+    prepare_rubin(**_request_parts(request)[2])
+
+
 def execute_missing(frame: pd.DataFrame | None, request: Request) -> Result:
     source = _frame(frame)
     operation_id, _bindings, options = _request_parts(request)

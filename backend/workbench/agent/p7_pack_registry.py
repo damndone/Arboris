@@ -412,7 +412,7 @@ class P7PackOperation:
     def has_input_preflight(self) -> bool:
         return self.has_frame_preflight or self.validate_bounded_input is not None
 
-    def preflight_inputs(self, frame: pd.DataFrame, request: Request) -> Request:
+    def preflight_inputs(self, frame: pd.DataFrame | None, request: Request) -> Request:
         """Run declared checks on a direct input already bounded by the plan preflight budget."""
         if not self.has_input_preflight:
             raise P7PackRegistryError(f"No input check is declared for {self.operation_id}")

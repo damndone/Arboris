@@ -12,7 +12,7 @@ from filelock import FileLock
 from ..agent.events import AgentEventStream
 from ..agent.operations import OperationRecordStore
 from ..agent.orchestrator import WorkbenchOrchestrator
-from ..agent.plan_preflight import check_test_bindings
+from ..agent.plan_preflight import check_workflow_inputs, reject_blocked_inputs
 from ..agent.proposals import ProposalConfirmationError, ProposalStaleError, ProposalStore
 from ..agent.session import JsonlSessionRepository
 from ..agent.workflow import WorkflowStateStore, compile_workflow
@@ -96,9 +96,6 @@ def _compile(root: Path, request: Mapping[str, Any], token: str):
         workflow_id=f"workflow_manual_{token}", target=target, preconditions=preconditions,
         steps=steps, available_columns=[str(column) for column in frame.columns],
     )
-    from ..agent.postestimation_steps import check_default_model_owners
-
-    check_default_model_owners(root, target["run_id"], draft.steps)
     for step in draft.steps:
         contract = WORKFLOW_STEP_SPEC_CONTRACTS[step.operation_id]
         if contract.dispatcher_key == "capability_factory.custom_dispatcher":
@@ -107,17 +104,10 @@ def _compile(root: Path, request: Mapping[str, Any], token: str):
             "proposal_authorization", "proposal_confirmation",
         }:
             raise _error("AUTHORIZED_GATEWAY_REQUIRED", "The declared authorization policy requires a dedicated confirmation gateway.")
-        # A compiled source reference uses a producer's future output, not the selected frame.
-        if research is None:
-            check_test_bindings(frame, step.operation_id, step.spec)
-        if (step.operation_id in NATIVE_RESEARCH_OPERATIONS and "source" not in step.spec
-                and not (research and research["intent"]["design"] == "compose")):
-            from ..agent.plan_preflight import check_native_input
-
-            try:
-                check_native_input(step.operation_id, step.spec, frame, root)
-            except ValueError as exc:
-                raise OperationValidationError(f"{step.operation_id}: {exc}") from exc
+    if not (research and research["intent"]["design"] == "compose"):
+        checks = []
+        check_workflow_inputs(draft.steps, frame, checks, project_root=root, target=target)
+        reject_blocked_inputs(checks)
     # Upload materialization is itself a mutation even for a read-only step.
     requires_confirmation = research is not None or upload is not None or any(
         WORKFLOW_STEP_SPEC_CONTRACTS[step.operation_id].effect_level != "read_only"

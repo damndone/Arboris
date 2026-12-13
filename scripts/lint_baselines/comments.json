@@ -442,7 +442,7 @@
  "backend/workbench/services/draft_service.py": 22,
  "backend/workbench/services/iv_ar.py": 3,
  "backend/workbench/services/lmm_result_adapter.py": 7,
- "backend/workbench/services/manual_operations.py": 7,
+ "backend/workbench/services/manual_operations.py": 6,
  "backend/workbench/services/manual_report_text.py": 8,
  "backend/workbench/services/manual_reports.py": 30,
  "backend/workbench/services/native_prediction_apply.py": 1,

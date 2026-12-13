@@ -311,6 +311,16 @@ def _numeric_recode(source: pd.Series, rules: list) -> np.ndarray | None:
     return numeric_interval_labels(source, intervals, targets, missing_code=missing, require_coverage=True)
 
 
+def _prepare_recode(frame, parameters, right=None):
+    column, output = _recode_static_check(parameters)
+    _require_columns_exist(frame, [column], "recode")
+    if output in frame.columns:
+        raise DataColumnCastValidationError(
+            f"recode.output {output!r} already exists; choose a new variable name"
+        )
+    return column, output
+
+
 def _recode_into_new_column(frame: pd.DataFrame, parameters: Mapping[str, Any]) -> pd.DataFrame:
     """SPSS RECODE ... INTO: map values and closed ranges of one column to codes.
 
@@ -321,12 +331,7 @@ def _recode_into_new_column(frame: pd.DataFrame, parameters: Mapping[str, Any]) 
     cannot silently turn valid values into missing ones.
     """
 
-    column, output = _recode_static_check(parameters)
-    _require_columns_exist(frame, [column], "recode")
-    if output in frame.columns:
-        raise DataColumnCastValidationError(
-            f"recode.output {output!r} already exists; choose a new variable name"
-        )
+    column, output = _prepare_recode(frame, parameters)
     rules = parameters["rules"]
     source = frame[column]
     numeric = pd.api.types.is_numeric_dtype(source) and not pd.api.types.is_bool_dtype(source)

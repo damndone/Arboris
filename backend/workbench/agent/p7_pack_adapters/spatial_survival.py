@@ -75,13 +75,10 @@ def validate_survival_request(request: Request) -> Request:
     return _validate_declared_bindings(request)
 
 
-def execute_survival(frame: pd.DataFrame | None, request: Request) -> Result:
-    source = _frame(frame)
+def _survival_input(frame, request):
     operation_id, bindings, options = _request_parts(request)
-    _require_columns(source, bindings)
-    from workbench.engine.packs.survival_analysis import run_survival_operation
-
-    request_options = {
+    _require_columns(frame, bindings)
+    return operation_id, {
         "duration_column": _binding(bindings, "duration"),
         "event_column": _binding(bindings, "event"),
         "entry_column": (
@@ -92,4 +89,21 @@ def execute_survival(frame: pd.DataFrame | None, request: Request) -> Result:
         ),
         **dict(options),
     }
+
+
+def validate_survival_inputs(frame, request):
+    from workbench.engine.packs.survival_analysis import prepare_curve, prepare_log_rank
+
+    op, kwargs = _survival_input(frame, request)
+    if op == "survival.log_rank":
+        prepare_log_rank(frame, **kwargs)
+        return
+    prepare_curve(frame, required_tau=op == "survival.rmst", **kwargs)
+
+
+def execute_survival(frame: pd.DataFrame | None, request: Request) -> Result:
+    from workbench.engine.packs.survival_analysis import run_survival_operation
+
+    source = _frame(frame)
+    operation_id, request_options = _survival_input(source, request)
     return run_survival_operation(operation_id, source, request_options)

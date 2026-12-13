@@ -1116,6 +1116,11 @@ def _result_payload(
     return _json_native(payload)
 
 
+def prepare_repeated_design(frame, *, formula=None, eval=None, **parameters):
+    request = _validate_declaration(**parameters, formula=formula, eval=eval)
+    return request, _prepare_design(frame, request)
+
+
 def fit_repeated_measures_anova(
     frame: pd.DataFrame,
     *,
@@ -1134,17 +1139,11 @@ def fit_repeated_measures_anova(
     ``run_repeated_measures_anova`` is the envelope-safe alternative.
     """
 
-    request = _validate_declaration(
-        operation_id=operation_id,
-        response_column=response_column,
-        subject_column=subject_column,
-        within_factor_columns=within_factor_columns,
-        between_factor_column=between_factor_column,
-        correction=correction,
-        formula=formula,
-        eval=eval,
+    request, prepared = prepare_repeated_design(
+        frame, operation_id=operation_id, response_column=response_column, subject_column=subject_column,
+        within_factor_columns=within_factor_columns, between_factor_column=between_factor_column,
+        correction=correction, formula=formula, eval=eval,
     )
-    prepared = _prepare_design(frame, request)
     if request.operation_id == REPEATED_ONLY_OPERATION_ID:
         effects, error_layers, sphericity = _repeated_only_stats(prepared, request)
         method = "statsmodels.AnovaRM_with_explicit_sums_of_squares"

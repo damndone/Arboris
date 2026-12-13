@@ -65,6 +65,37 @@ def _multivariate_missing_policy(options: Mapping[str, object]) -> str:
     return str(_option(options, "missing_policy", "complete_case_v1"))
 
 
+def _correspondence_table(frame, bindings):
+    from workbench.engine.packs.multivariate.correspondence import MAX_CA_CATEGORIES
+    from .base import count_table
+
+    return count_table(frame, bindings, MAX_CA_CATEGORIES)
+
+
+def validate_multivariate_inputs(frame, request):
+    from workbench.engine.packs.multivariate import clustering, common, correspondence, discriminant, manova
+
+    op, roles, options = _request_parts(request)
+    _require_columns(frame, roles)
+    policy = _multivariate_missing_policy(options)
+    if op == "multivariate.discriminant":
+        discriminant.prepare_supervised(frame, roles["features"], roles["target"])
+    elif op == "multivariate.manova":
+        manova.prepare_frame(frame, roles["responses"], roles["factors"], roles.get("covariates", []), policy, 0)
+    elif op == "multivariate.correspondence":
+        table = _correspondence_table(frame, roles)
+        correspondence.validate_contingency_values(table)
+        correspondence.validate_dimensions(int(options.get("n_dimensions", 2)), maximum_rank=min(table.shape) - 1)
+    elif op == "multivariate.mca":
+        _, n, _, labels, *_ = correspondence.prepare_mca(frame, columns=roles["columns"], missing_policy=policy)
+        correspondence.validate_dimensions(int(options.get("n_dimensions", 2)), maximum_rank=min(n, len(labels)) - 1)
+    else:
+        _, _, values = common.check_numeric_frame(frame, roles["columns"], missing_policy=policy)
+        if op == "multivariate.clustering":
+            clustering.validate_selection(selection=_option(options, "selection"), n_clusters=options.get("n_clusters"),
+                                           candidate_ks=options.get("candidate_ks"), n_observations=len(values))
+
+
 def _execute_multivariate_pca(
     source: pd.DataFrame, bindings: Mapping[str, object], options: Mapping[str, object]
 ) -> Result:
@@ -143,7 +174,7 @@ def _execute_multivariate_correspondence(
 ) -> Result:
     from workbench.engine.packs.multivariate import fit_correspondence
 
-    table = pd.crosstab(source[_binding(bindings, "row")], source[_binding(bindings, "column")])
+    table = _correspondence_table(source, bindings)
     return fit_correspondence(table, n_dimensions=int(_option(options, "n_dimensions", 2)))
 
 

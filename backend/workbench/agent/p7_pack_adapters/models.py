@@ -16,12 +16,26 @@ def validate_categorical_request(request: Request) -> Request:
     return _validate_declared_bindings(request)
 
 
+def _categorical_table(frame, bindings):
+    from workbench.engine.packs.categorical import MAX_TABLE_ROWS
+    from .base import count_table
+
+    _require_columns(frame, bindings)
+    return count_table(frame, bindings, MAX_TABLE_ROWS).to_numpy(dtype=int).tolist()
+
+
+def validate_categorical_inputs(frame, request):
+    from workbench.engine.packs.categorical import prepare_cramers_v, prepare_mcnemar
+
+    op, bindings, options = _request_parts(request)
+    prepare = {"categorical.cramers_v": prepare_cramers_v, "categorical.mcnemar": prepare_mcnemar}[op]
+    prepare(_categorical_table(frame, bindings), **options)
+
+
 def execute_categorical(frame: pd.DataFrame | None, request: Request) -> Result:
     source = _frame(frame)
     operation_id, bindings, options = _request_parts(request)
-    _require_columns(source, bindings)
-    table = pd.crosstab(source[_binding(bindings, "row")], source[_binding(bindings, "column")])
-    values = table.to_numpy(dtype=int).tolist()
+    values = _categorical_table(source, bindings)
     try:
         return _CATEGORICAL_EXECUTORS[operation_id](values, options)
     except KeyError as exc:
@@ -270,6 +284,24 @@ def _matching_options(options: Mapping[str, object]) -> dict[str, object]:
     return value
 
 
+def _matching_columns(bindings, id_column):
+    return dict(treatment_column=_binding(bindings, "treatment"), id_column=id_column,
+                covariate_columns=list(_binding_columns(bindings, "covariates")))
+
+
+def validate_matching_inputs(frame, request):
+    from workbench.engine.packs.matching.runtime import prepare_att, prepare_balance
+
+    op, bindings, options = _request_parts(request)
+    _require_columns(frame, bindings)
+    source, identifier = _with_identifier(frame, bindings)
+    columns = _matching_columns(bindings, identifier)
+    if op == "matching.balance":
+        prepare_balance(source, **columns, **options)
+    else:
+        prepare_att(source, outcome_column=_binding(bindings, "outcome"), **columns, **_matching_options(options))
+
+
 def execute_matching(frame: pd.DataFrame | None, request: Request) -> Result:
     source = _frame(frame)
     operation_id, bindings, options = _request_parts(request)
@@ -289,7 +321,9 @@ def _with_identifier(source: pd.DataFrame, bindings: Mapping[str, object]) -> tu
     name = "row_number"
     while name in source.columns:
         name = f"_{name}"
-    return source.assign(**{name: range(len(source))}), name
+    identified = source.copy(deep=False)
+    identified[name] = range(len(source))
+    return identified, name
 
 
 def _execute_matching_att(
@@ -300,13 +334,8 @@ def _execute_matching_att(
     from workbench.engine.packs.matching import estimate_att
 
     source, id_column = _with_identifier(source, bindings)
-    common = {
-        "treatment_column": _binding(bindings, "treatment"),
-        "outcome_column": _binding(bindings, "outcome"),
-        "covariate_columns": list(_binding_columns(bindings, "covariates")),
-        "id_column": id_column,
-    }
-    return estimate_att(source, **common, **_matching_options(options))
+    return estimate_att(source, outcome_column=_binding(bindings, "outcome"),
+                        **_matching_columns(bindings, id_column), **_matching_options(options))
 
 
 def _execute_matching_balance(
@@ -322,9 +351,7 @@ def _execute_matching_balance(
     source, id_column = _with_identifier(source, bindings)
     return assess_balance(
         source,
-        treatment_column=_binding(bindings, "treatment"),
-        covariate_columns=list(_binding_columns(bindings, "covariates")),
-        id_column=id_column,
+        **_matching_columns(bindings, id_column),
         matched_pairs=cast(Sequence[Mapping[str, object]] | None, matched_pairs),
         balance_threshold=_option(options, "balance_threshold"),
         missing_policy=_option(options, "missing_policy"),

@@ -63,6 +63,29 @@ def model_step_reference(ref: Any) -> tuple[str, str] | None:
     return matched.group(1), matched.group(2)
 
 
+def check_producer_branch(contract, spec, model, branch):
+    """Apply the same consumer restrictions after binding a goal or a raw workflow."""
+    from ..contracts.common.errors import OperationValidationError
+    from ..contracts.model.family import model_family_contract
+    from .branch_spec import branch_covariance
+
+    family = model["model_family"]
+    if contract.accepted_model_families and family not in contract.accepted_model_families:
+        raise OperationValidationError(f"{family} is incompatible. Supported models: {', '.join(contract.accepted_model_families)}.")
+    if contract.accepted_model_covariances:
+        covariance = branch_covariance(model, branch, model_family_contract(family))
+        if covariance not in contract.accepted_model_covariances:
+            raise OperationValidationError(f"{covariance} is incompatible. Required covariance: "
+                                           + ", ".join(contract.accepted_model_covariances))
+    if degree := contract.required_polynomial_degree:
+        column = spec["column"]
+        if column not in branch["predictors"] or not any(
+                item["column"] == column and item["degree"] == degree for item in branch.get("polynomials", ())):
+            raise OperationValidationError(f"The model needs a linear term and a degree-{degree} polynomial for {column}.")
+    if contract.consumes_input_frame and spec.get("source") != model.get("source"):
+        raise OperationValidationError("Use the same dataset as the producing model.")
+
+
 def bind_model_step_dependencies(step: dict, by_id: Mapping, contracts: Mapping) -> None:
     """Declare producer edges before the workflow's cycle/order validation."""
     from ..contracts.common.errors import OperationValidationError
@@ -82,8 +105,10 @@ def bind_model_step_dependencies(step: dict, by_id: Mapping, contracts: Mapping)
         if not contracts[producer["operation_id"]].produces_model_branches:
             raise OperationValidationError(f"step {producer_id} does not produce model branches")
         branches = producer["spec"].get("branches", [])
-        if not any(branch.get("branch_id") == branch_id for branch in branches):
+        branch = next((b for b in branches if b.get("branch_id") == branch_id), None)
+        if branch is None:
             raise OperationValidationError(f"step {producer_id} does not declare model branch {branch_id}")
+        check_producer_branch(contracts[step["operation_id"]], step["spec"], producer["spec"], branch)
         if producer_id not in step["depends_on"]:
             step["depends_on"].append(producer_id)
 
@@ -174,28 +199,45 @@ def validate_postestimation_spec(operation_id: str, spec: Mapping[str, Any]) -> 
             raise OperationValidationError("postestimation.margins `at` must be average or means")
 
 
-def check_default_model_owners(root, run_id, steps):
-    """Check implicit kernel references on the resolved source without probing other runs."""
+def check_model_owner(root, run_id, contract, step_id, spec):
+    """Resolve declared saved owners without loading sample rows or looking for a different run."""
     from ..contracts.common.errors import OperationValidationError
+
+    pending = False
+    for field in contract.model_reference_fields:
+        if field not in spec:
+            continue
+        if model_step_reference(spec[field]) is not None:
+            pending = True
+            continue
+        owner = field.replace("_ref", "_run_id")
+        selected = spec.get(owner, run_id)
+        if not root or not selected:
+            pending = True
+            continue
+        model_id = model_id_from_ref(spec[field])
+        runs = Path(root).resolve() / "runs"
+        directory = runs / selected
+        evidence = (kernel_relative_path(model_id) if contract.dispatcher_key == DISPATCHER_KEY
+                    else Path("model_results") / f"{model_id}.completion.json")
+        path = directory / evidence
+        if (not _RUN_ID.fullmatch(selected) or directory.resolve() != directory
+                or path.resolve() != path or not path.is_file()):
+            raise OperationValidationError(
+                f"Step {step_id} cannot resolve {field} on the selected run. "
+                f"Set {owner} to the verified fit's run or reference a model step in this workflow."
+            )
+    return not pending
+
+
+def check_default_model_owners(root, run_id, steps):
     from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
 
     for step in steps:
-        record = isinstance(step, Mapping)
-        contract = WORKFLOW_STEP_SPEC_CONTRACTS[step["operation_id"] if record else step.operation_id]
-        if contract.dispatcher_key != DISPATCHER_KEY:
-            continue
-        spec = step["spec"] if record else step.spec
-        for field in contract.model_reference_fields:
-            owner = field.replace("_ref", "_run_id")
-            if field not in spec or owner in spec or model_step_reference(spec[field]) is not None:
-                continue
-            kernel = kernel_relative_path(model_id_from_ref(spec[field]))
-            if not (Path(root) / "runs" / run_id / kernel).is_file():
-                step_id = step["step_id"] if record else step.step_id
-                raise OperationValidationError(
-                    f"Step {step_id} cannot resolve {field} on the selected run. "
-                    f"Set {owner} to the verified fit's run or reference a model step in this workflow."
-                )
+        record = step if isinstance(step, Mapping) else vars(step)
+        contract = WORKFLOW_STEP_SPEC_CONTRACTS[record["operation_id"]]
+        if contract.model_reference_fields:
+            check_model_owner(root, run_id, contract, record["step_id"], record["spec"])
 
 
 def _run_root(root: Path, run_id: str) -> Path:

@@ -50,7 +50,7 @@ def _normalize_label(value: object) -> str | int:
     )
 
 
-def _prepare_supervised(
+def prepare_supervised(
     frame: pd.DataFrame,
     features: Sequence[str],
     target: str,
@@ -328,7 +328,7 @@ def fit_discriminant(
                 "MULTIVARIATE_INVALID_OPTION",
                 "holdout requires finite float test_size in (0,1) and non-negative random_state",
             )
-    values, codes, class_order, class_rows, feature_order, retained_positions = _prepare_supervised(
+    values, codes, class_order, class_rows, feature_order, retained_positions = prepare_supervised(
         frame, features, target,
     )
     if missing_policy not in MULTIVARIATE_MISSING_POLICIES:

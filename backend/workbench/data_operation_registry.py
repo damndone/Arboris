@@ -63,6 +63,7 @@ class DataOperationDeclaration:
     # artifact) rather than parameterize the operation; the executor never
     # sees them.
     binding_fields: tuple[str, ...] = ()
+    check_input: Callable[..., Any] | None = None
 
     def parameters_of(self, spec: Mapping[str, Any]) -> dict[str, Any]:
         return {key: value for key, value in spec.items() if key not in self.binding_fields}

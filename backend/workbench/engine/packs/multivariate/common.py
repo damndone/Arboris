@@ -66,20 +66,7 @@ def category_codes(series: pd.Series, normalize):
     return mapped if codes is None else mapped[codes], levels
 
 
-def prepare_numeric_frame(
-    frame: pd.DataFrame,
-    columns: list[str] | tuple[str, ...],
-    *,
-    missing_policy: str = "complete_case_v1",
-) -> PreparedNumericFrame:
-    """Validate, select, and complete-case filter numeric columns.
-
-    No strings are parsed and no missing-data policy is inferred.  The returned
-    frame has a fresh positional index so every kernel sees the same stable
-    observation order, while ``retained_positions`` preserves the source-row
-    identity without exposing raw rows in a result envelope.
-    """
-
+def check_numeric_frame(frame, columns, *, missing_policy):
     if not isinstance(frame, pd.DataFrame):
         raise MultivariatePackError(
             "MULTIVARIATE_BAD_INPUT", "frame must be a pandas DataFrame"
@@ -137,7 +124,24 @@ def prepare_numeric_frame(
             "MULTIVARIATE_TOO_FEW_OBSERVATIONS",
             "at least two complete-case observations are required",
         )
+    return normalized_columns, complete_mask, numeric_values
 
+
+def prepare_numeric_frame(
+    frame: pd.DataFrame,
+    columns: list[str] | tuple[str, ...],
+    *,
+    missing_policy: str = "complete_case_v1",
+) -> PreparedNumericFrame:
+    """Validate, select, and complete-case filter numeric columns.
+
+    No strings are parsed and no missing-data policy is inferred.  The returned
+    frame has a fresh positional index so every kernel sees the same stable
+    observation order, while ``retained_positions`` preserves the source-row
+    identity without exposing raw rows in a result envelope.
+    """
+
+    normalized_columns, complete_mask, numeric_values = check_numeric_frame(frame, columns, missing_policy=missing_policy)
     normalized_frame = pd.DataFrame(
         numeric_values,
         columns=normalized_columns,

@@ -26,17 +26,12 @@ def _preflight(frame, operation_id, bindings, options):
     return check
 
 
-@pytest.mark.parametrize(("operation_id", "options"), [
-    ("missingness.profile", {}),
-    ("power_analysis.solve", {"design": "independent_t", "solve_for": "power"}),
-])
-def test_parameter_validation_alone_defers_the_pack_data_check(operation_id, options):
-    frame, _ = _synthetic_control_case()
-    check = _preflight(frame, operation_id, {}, options)
-    assert (check["status"], check["code"]) == ("deferred", "OWNER_CHECK_UNAVAILABLE"), (
-        "Do not count a wrapped passthrough as a completed data check."
-    )
-    assert p7_pack_registry.get(operation_id).has_frame_preflight is False
+def test_parameters_are_checked_without_claiming_a_frame_check():
+    options = {"design": "independent_t", "solve_for": "power"}
+    check = _preflight(None, "power_analysis.solve", {}, options)
+    assert (check["status"], check["code"]) == ("passed", "PARAMETERS_CHECKED")
+    grid = dict(options, axes={"power": [0.4, 0.5]})
+    assert _preflight(None, "power_analysis.sensitivity_grid", {}, grid)["status"] == "blocked"
 
 
 @pytest.mark.parametrize(("rows", "status", "code"), [
@@ -220,10 +215,10 @@ def test_bounded_input_checks_reuse_existing_checks_and_exclude_passthrough():
     assert real.has_input_preflight, "Retain existing source checks on the bounded path."
     with pytest.raises(ValueError, match="SYNTHETIC_CONTROL_PERIOD_COUNT_MISMATCH"):
         real.preflight_inputs(frame.head(5), request)
-    deferred, request = _pack_input("missingness.profile", {}, {})
-    assert not deferred.has_input_preflight, "Do not promote parameter-only handlers to source validators."
-    with pytest.raises(ValueError, match="No input check is declared"):
-        deferred.preflight_inputs(frame, request)
+    profile, request = _pack_input("missingness.profile", {}, {})
+    profile.preflight_inputs(frame, request)
+    with pytest.raises(ValueError, match="column names must be unique"):
+        profile.preflight_inputs(frame.iloc[:, [0, 0]], request)
 
 
 @pytest.mark.parametrize("operation_id", [
@@ -265,9 +260,37 @@ def test_group_values_include_missing_keys_and_leave_labels_untouched(operation_
             validate(frame, request)
 
 
-def test_nonparametric_matrix_stays_deferred_without_a_bounded_input_check():
-    operation = p7_pack_registry.get("nonparametric.friedman")
-    assert not operation.has_input_preflight, "Do not apply scalar checks to matrix inputs in the same family."
+def test_matrix_inputs_use_the_same_finite_matrix_contract():
+    operation, request = _pack_input("nonparametric.friedman", {"columns": ["a", "b"]}, {})
+    import pandas as pd
+
+    with pytest.raises(ValueError, match="finite"):
+        operation.preflight_inputs(pd.DataFrame({"a": [0, 1, 2], "b": [3, 4, float("inf")]}), request)
+
+
+def test_categorical_and_matching_reject_bad_samples_before_execution():
+    from tests.test_p7_adoption_calls import _cases
+    import pandas as pd
+
+    examples = _cases()
+    _, request = examples["categorical.mcnemar"]
+    frame = pd.DataFrame({column: [0, 1] for column in request["column_bindings"].values()})
+    with pytest.raises(ValueError, match="discordant"):
+        p7_pack_registry.get(request["operation_id"]).preflight_inputs(frame, request)
+    for name in ("matching.balance", "matching.att"):
+        frame, request = examples[name]
+        frame = frame.assign(**{request["column_bindings"]["treatment"]: 0})
+        with pytest.raises(ValueError, match="both numeric"):
+            p7_pack_registry.get(name).preflight_inputs(frame, request)
+
+
+def test_pack_preflight_accepts_execution_examples_without_fitting():
+    from tests.test_p7_adoption_calls import _cases
+
+    for frame, request in _cases().values():
+        operation = p7_pack_registry.get(request["operation_id"])
+        assert operation.has_input_preflight, f"Register an input validator for {operation.operation_id}"
+        operation.preflight_inputs(frame, request)
 
 
 def test_declared_time_series_and_glm_validators_accept_their_execution_inputs():

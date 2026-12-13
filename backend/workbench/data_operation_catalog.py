@@ -716,6 +716,14 @@ def _executor(name: str):
 
 
 
+def _source_check(operation):
+    def check(left, parameters, right=None):
+        from .data_operations import transforms
+
+        return getattr(transforms, "_prepare_" + operation)(left, parameters, right)
+    return check
+
+
 _SECONDARY = {"secondary_run_id": "run_b", "secondary_node_id": "stage:raw", "secondary_artifact_id": "raw_b.csv"}
 
 _declare(
@@ -723,6 +731,7 @@ _declare(
     referenced_columns=lambda spec: _strs(spec.get("keys")),
     output_columns=_merge_outputs,
     validate=_validate_merge,
+    check_input=_source_check("merge"),
     execute=_executor("_execute_merge"),
     describe=_describe_merge,
     secondary_input=True,
@@ -736,6 +745,7 @@ _declare(
     referenced_columns=lambda spec: _strs(spec.get("keys")),
     output_columns=lambda spec, visible: set(visible),
     validate=_validate_append,
+    check_input=_source_check("append"),
     execute=_executor("_execute_append"),
     describe=_describe_append,
     secondary_input=True,
@@ -749,6 +759,7 @@ _declare(
     referenced_columns=_reshape_columns,
     output_columns=_reshape_outputs,
     validate=_validate_reshape,
+    check_input=_source_check("reshape"),
     execute=_executor("_execute_reshape"),
     describe=_describe_reshape,
     example={"direction": "wide_to_long", "id_columns": ["id"], "value_columns": ["y2020", "y2021"],
@@ -770,6 +781,7 @@ _declare(
     referenced_columns=lambda spec: _strs(spec.get("columns")),
     output_columns=lambda spec, visible: set(visible),
     validate=_validate_dedupe,
+    check_input=_source_check("dedupe"),
     execute=_executor("_execute_dedupe"),
     describe=_describe_dedupe,
     example={"columns": ["id"], "keep": "first"},
@@ -781,6 +793,7 @@ _declare(
     output_columns=lambda spec, visible: (visible - _mapping_keys(spec, "mapping"))
     | {str(value) for value in (spec.get("mapping") or {}).values()},
     validate=_validate_rename,
+    check_input=_source_check("rename"),
     execute=_executor("_execute_rename"),
     describe=_describe_rename,
     example={"mapping": {"inc": "income"}},
@@ -792,6 +805,7 @@ _declare(
     output_columns=lambda spec, visible: _strs(spec.get("group_by"))
     | {str(item["output"]) for item in spec.get("aggregations", []) if isinstance(item, Mapping) and item.get("output")},
     validate=_validate_aggregate,
+    check_input=_source_check("aggregate"),
     execute=_executor("_execute_aggregate"),
     describe=_describe_aggregate,
     example={"group_by": ["region"], "aggregations": [{"column": "wage", "func": "mean", "output": "mean_wage"}]},
@@ -802,6 +816,7 @@ _declare(
     referenced_columns=lambda spec: _item_columns(spec, "strategies"),
     output_columns=lambda spec, visible: set(visible),
     validate=_validate_fill_missing,
+    check_input=_source_check("fill_missing"),
     execute=_executor("_execute_fill_missing"),
     describe=_describe_fill_missing,
     example={"strategies": [{"column": "hours", "strategy": "median"}]},
@@ -812,6 +827,7 @@ _declare(
     referenced_columns=lambda spec: {str(spec[key]) for key in ("time_column", "panel_id_column") if spec.get(key)},
     output_columns=lambda spec, visible: set(visible),
     validate=_validate_tsset,
+    check_input=_source_check("tsset"),
     execute=_executor("_execute_tsset"),
     describe=_describe_tsset,
     example={"time_column": "year", "frequency": "Y"},
@@ -822,6 +838,7 @@ _declare(
     referenced_columns=lambda spec: _strs(spec.get("columns")),
     output_columns=lambda spec, visible: {*visible, *(f"{column}_lag{lag}" for column in spec.get("columns", []) for lag in spec.get("lags", []))},
     validate=_validate_lag,
+    check_input=_source_check("lag"),
     execute=_executor("_execute_lag"),
     describe=_describe_lag,
     example={"columns": ["gdp"], "lags": [1]},
@@ -832,6 +849,7 @@ _declare(
     referenced_columns=lambda spec: set(),
     output_columns=lambda spec, visible: {*visible, str(spec.get("output"))} if spec.get("output") else set(visible),
     validate=_validate_row_index,
+    check_input=_source_check("row_index"),
     execute=_executor("_execute_row_index"),
     describe=_describe_row_index,
     example={"output": "period"},
@@ -888,6 +906,7 @@ def _declare_recode() -> None:
             referenced_columns=lambda spec: {str(spec["column"])} if spec.get("column") else set(),
             output_columns=lambda spec, visible: visible | ({str(spec["output"])} if spec.get("output") else set()),
             validate=lambda spec: _executor("_recode_static_check")(spec) and None,
+            check_input=_source_check("recode"),
             execute=_executor("_recode_into_new_column"),
             describe=_describe_recode,
             example={

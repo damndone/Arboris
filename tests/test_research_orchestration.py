@@ -94,6 +94,7 @@ def test_every_active_capability_has_one_route_and_fetches_only_its_own_schema(c
         assert entry["id"] == name
         if route in {"model", "workflow"}:
             Draft202012Validator.check_schema(entry["schema"])
+            assert entry["requirements"]["input_check"] != "deferred", f"Declare a real input check for {name}"
             assert {"input_check", "permission", "confirmation", "consumes_frame"} <= entry["requirements"].keys()
         else:
             assert entry["reason"] and "schema" not in entry
@@ -146,7 +147,13 @@ def test_data_operation_examples_and_column_roles_come_from_their_declarations()
 
     for entry in data_operation_declarations():
         request = compose(goal(entry.workflow_operation_id, **entry.example))
-        steps, _, _ = compile_intent(request, {}, entry.example_frame())
+        steps, report, _ = compile_intent(request, {}, entry.example_frame())
+        [check] = report["input_checks"]
+        if entry.secondary_input:
+            assert check["code"] == "SECONDARY_SOURCE_PENDING"
+            entry.check_input(entry.example_frame(), entry.parameters_of(entry.example), entry.example_secondary_frame())
+        else:
+            assert check["status"] == "passed", (entry.operation, check)
         assert steps[0]["operation_id"] == entry.workflow_operation_id
     iv, = capability_page(capability="model.iv_2sls")["items"]
     for field in ("iv_endog", "iv_instruments"):
@@ -156,6 +163,24 @@ def test_data_operation_examples_and_column_roles_come_from_their_declarations()
     base = dict(outcome="measure", predictors=[], entity_col="unit", time_col="period", did_mode="two_by_two")
     assert not validator.is_valid(dict(base, did_cohort_col="start"))
     assert validator.is_valid(dict(base, did_treat_col="arm", did_post_col="after"))
+
+
+def test_input_checks_reject_incompatible_direct_and_composed_bindings():
+    import pandas as pd
+    from workbench.agent.workflow_contracts import validate_workflow_steps
+
+    frame = pd.DataFrame(dict(y=[0, 1, 1, 0], x=[1, 2, 3, 4]))
+    model = dict(step_id="fit", operation_id="model.genesis", spec=dict(
+        model_family="logit", branches=[dict(branch_id="b", outcome="y", predictors=["x"])]))
+    diagnostic = dict(step_id="check", operation_id="model.white_test", depends_on=["fit"], spec={"branch_id": "b"})
+    with pytest.raises(OperationValidationError, match="incompatible"):
+        validate_workflow_steps([model, diagnostic], available_columns=list(frame))
+    for bad in [goal("data.rename", mapping={"x": "y"}), goal("data.row_index", output="x"),
+                goal("data.lag", columns=["x"], lags=[1])]:
+        with pytest.raises(OperationValidationError, match="collide|already exists"):
+            compile_intent(compose(bad), {}, frame.assign(x_lag1=frame.x))
+    with pytest.raises(OperationValidationError, match="required_steps"):
+        compile_intent(compose(goal("report.compose", required_steps=["absent"])), {}, frame)
 
 
 def test_adapter_limits_and_data_types_precede_approval_without_rebuilding_the_registry(monkeypatch):

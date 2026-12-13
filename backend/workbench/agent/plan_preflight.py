@@ -209,7 +209,78 @@ def _network_roles(frame, spec):
     return check_network_bindings(frame, spec)
 
 
-_SOURCE_CHECKS = {"data.subset": _subset_values, "network.centrality": _network_roles}
+def _numeric_derivation(frame, spec):
+    import pandas as pd
+    from ..data_v2 import numeric_traits
+
+    for recipe in spec["recipes"]:
+        for name in recipe["input_columns"]:
+            if name not in frame:
+                return None
+            values = frame[name]
+            profile = numeric_traits(values)
+            if profile is None:
+                numeric = pd.to_numeric(values, errors="coerce")
+                if (values.notna() & numeric.isna()).any():
+                    raise ValueError(f"numeric derivation input is not numeric: {name}")
+                positive = not (numeric <= 0).any()
+            else:
+                positive = profile.positive or not profile.observed
+            if recipe["operator"] == "natural_log" and not positive:
+                raise ValueError(f"natural_log requires strictly positive values: {name}")
+    return "Numeric inputs and log domains checked. Output finiteness is checked during execution."
+
+
+def _feature_input(frame, spec):
+    import pandas as pd
+
+    if spec["output"] in frame:
+        raise ValueError(f"Feature output {spec['output']} already exists. Choose a new column.")
+    parameters = spec["parameters"]
+    recipe = spec["recipe_operation_id"]
+    if recipe in {"log", "ratio"}:
+        name = parameters["input" if recipe == "log" else "denominator"]
+        if name not in frame:
+            raise ValueError(f"Missing feature input {name}")
+        values = pd.to_numeric(frame[name], errors="coerce")
+        if values.isna().any() or (values <= 0 if recipe == "log" else values == 0).any():
+            raise ValueError(f"Invalid {recipe} input {name}. Check missing values and the transformation domain.")
+    return "Feature inputs and output binding checked. Results are not materialized."
+
+
+def _transform(operation):
+    from ..data_operation_registry import get_data_operation
+
+    if operation.startswith("data."):
+        return get_data_operation(operation.removeprefix("data."))
+
+
+def _check_transform(operation, spec, frame, root, cache):
+    entry = _transform(operation)
+    right = None
+    if entry.secondary_input:
+        if not root:
+            return False
+        try:
+            source = registered_workflow_source(root, {"run_id": spec["secondary_run_id"],
+                                                        "node_ref": spec["secondary_node_id"]})
+            if source.artifact_id != spec["secondary_artifact_id"]:
+                raise ValueError("The declared secondary artifact does not belong to the selected dataset.")
+            if source.schema_sidecar.exists() or source.schema_sidecar.is_symlink():
+                return False
+            right = _bounded_frame(root, source, cache)
+        except (KeyError, OSError) as exc:
+            raise ValueError("Choose a registered secondary dataset in the project.") from exc
+        if right is None:
+            return False
+    parameters = entry.parameters_of(spec)
+    parameters.pop("source_artifact_fingerprint", None)
+    entry.check_input(frame, parameters, right)
+    return True
+
+
+_SOURCE_CHECKS = {"data.subset": _subset_values, "network.centrality": _network_roles,
+                  "data.feature_recipe": _feature_input, "statistical.derive_numeric": _numeric_derivation}
 
 
 def check_test_bindings(frame, operation, spec):
@@ -239,44 +310,29 @@ def _recipe_inputs(outputs, step_id, dependencies, declaration, spec):
     return inherited
 
 
-def check_direct_inputs(frame, steps):
-    """Use the normalized frame bindings before approval, leaving derived inputs to their owners."""
-    from .p7_pack_registry import P7_REQUEST_SCHEMAS, p7_pack_registry
-    from .workflow_contract_parts.graph import _spec_columns
-    from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
+def preflighted_steps(checks):
+    """Skip only verified or upstream-dependent inputs in the second pack review."""
+    return {item.get("workflow_step_id", item.get("step_id")) for item in checks
+            if item["status"] == "passed" or item["code"] == "UPSTREAM_SOURCE_PENDING"}
 
-    checked = set()
-    pending = set()
-    recipes = {}
-    bounded = frame.size <= SOURCE_CHECK_CELLS
-    for step in steps:
-        spec = step["spec"]
-        operation = step["operation_id"]
-        declaration = WORKFLOW_STEP_SPEC_CONTRACTS[operation]
-        replayed = _recipe_inputs(recipes, step["step_id"], step.get("depends_on", ()), declaration, spec)
-        if "source" in spec or replayed and not replayed.isdisjoint(_spec_columns(operation, spec)):
-            pending.add(step["step_id"])
-            continue
-        try:
-            check_test_bindings(frame, operation, spec)
-            if bounded and not spec.get("by_group"):
-                if operation in _SOURCE_CHECKS:
-                    _SOURCE_CHECKS[operation](frame, spec)
-                elif declaration.produces_model_branches:
-                    from .plan_model_inputs import check_model_bindings
 
-                    check_model_bindings(frame, spec)
-                elif operation in P7_REQUEST_SCHEMAS:
-                    validate = p7_pack_registry.get(operation).validate_bounded_input
-                    if validate:
-                        validate(frame, _input_request(operation, spec))
-            column = _automatic_exploration_group(operation, spec)
-            if column is not None and column in frame and column not in checked:
-                _check_automatic_exploration_groups(frame, column)
-                checked.add(column)
-        except (ValueError, OperationValidationError) as exc:
-            raise OperationValidationError(f"workflow step {step['step_id']}: {exc}") from exc
-    return pending
+def check_direct_inputs(frame, steps, *, project_root=None, target=None):
+    """Reject invalid direct bindings and identify operations that need no second pack review."""
+    from types import SimpleNamespace
+
+    items = [SimpleNamespace(**{"depends_on": (), **s}) if isinstance(s, dict) else s for s in steps]
+    checks = []
+    check_workflow_inputs(items, frame, checks, project_root=project_root, target=target, direct=True)
+    reject_blocked_inputs(checks)
+    return preflighted_steps(checks)
+
+
+def reject_blocked_inputs(checks):
+    for item in checks:
+        if item["status"] == "blocked":
+            raise OperationValidationError(
+                f"workflow step {item['workflow_step_id']} ({item['operation_id']}) blocked: {item['message']}"
+            )
 
 
 def _workflow_checks(root, proposal, checks, cache, *, completion=None):
@@ -306,9 +362,6 @@ def _workflow_checks(root, proposal, checks, cache, *, completion=None):
         workflow_id="plan-preflight", target=proposal.target, preconditions=proposal.preconditions,
         steps=proposal.changes["steps"], available_columns=list(frame.columns) if frame is not None else None,
     )
-    from .postestimation_steps import check_default_model_owners
-
-    check_default_model_owners(root, proposal.target["run_id"], draft.steps)
     checks.append(_check("L0", "passed", "WORKFLOW_SPEC_CHECKED",
                          "The workflow parameter and dependency declarations passed the registered contract."
                          if frame is None else
@@ -323,7 +376,7 @@ def _workflow_checks(root, proposal, checks, cache, *, completion=None):
             checks.append(_check("L0", "blocked", "PLAN_REPORT_RESULT_REFS_REQUIRED", str(exc)[:600],
                                  operation_id="report.compose"))
             return source, draft
-    check_workflow_inputs(draft.steps, frame, checks)
+    check_workflow_inputs(draft.steps, frame, checks, project_root=root, target=proposal.target, cache=cache)
     return source, draft
 
 
@@ -338,16 +391,25 @@ def input_check_kind(op):
     if op in _SOURCE_CHECKS:
         return "source_bindings"
     if op in P7_REQUEST_SCHEMAS and p7_pack_registry.get(op).has_input_preflight:
-        return "pack_validator"
+        return "pack_validator" if WORKFLOW_STEP_SPEC_CONTRACTS[op].consumes_input_frame else "pack_parameters"
     test = TEST_FAMILIES.get(op.removeprefix("test.")) if op.startswith("test.") else None
     if test is not None and test.preflight is not None:
         return "test_validator"
     if op in NATIVE_RESEARCH_OPERATIONS:
         return "native_size_limit"
-    key = WORKFLOW_STEP_SPEC_CONTRACTS[op].capability_adapter
+    contract = WORKFLOW_STEP_SPEC_CONTRACTS[op]
+    if contract.model_reference_fields or contract.reference_resolver_key == "workflow.model_branch":
+        return "model_binding"
+    if contract.percentile_inputs:
+        return "percentile_evidence"
+    if contract.reference_resolver_key == "workflow.step_artifacts":
+        return "report_evidence"
+    if (entry := _transform(op)) and entry.check_input:
+        return "secondary_source" if entry.secondary_input else "transform_input"
+    key = contract.capability_adapter
     if key and get_workflow_capability_adapter(key).preflight is not None:
         return "adapter_columns"
-    if op == "model.genesis":
+    if contract.produces_model_branches:
         return "family_dependent"
     if op == "statistical.explore":
         return "group_limit_if_applicable"
@@ -364,24 +426,27 @@ def check_native_input(operation_id, spec, frame, project_root):
         preview_saved_forest(project_root, frame, spec["options"])
 
 
-def check_workflow_inputs(steps, frame, checks, *, project_root=None) -> set[str]:
+def check_workflow_inputs(steps, frame, checks, *, project_root=None, target=None, cache=None, direct=False) -> set[str]:
     """Check normalized steps once, returning only roles bound to the original source."""
     from importlib.util import find_spec
 
     from .p7_pack_registry import p7_pack_registry
-    from .plan_model_inputs import check_model_inputs
-    from .postestimation_steps import model_step_reference
+    from .plan_model_inputs import check_model_bindings, check_model_inputs
+    from .postestimation_steps import check_model_owner
+    from .workflow import WorkflowExecutionError
     from .workflow_capability_adapters import get_workflow_capability_adapter, preflight_statistical
     from .workflow_contract_parts.graph import _spec_columns
     from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
 
+    cache = {} if cache is None else cache
+    groups_checked = set()
     original_columns = set()
     recipe_columns: dict[str, set[str]] = {}
     source_preserving_recipes: set[str] = set()
     for item in steps:
         op, spec = item.operation_id, item.spec
         declaration = WORKFLOW_STEP_SPEC_CONTRACTS[op]
-        fields = [f"{field}.{name}" if name else field
+        fields = [] if direct else [f"{field}.{name}" if name else field
                   for field, value in spec.items() if field not in {"source", "source_artifact_fingerprint"}
                   for name in (value if isinstance(value, dict) and value else [""])]
         bound = _spec_columns(op, spec)
@@ -392,7 +457,7 @@ def check_workflow_inputs(steps, frame, checks, *, project_root=None) -> set[str
             original_columns.update(bound - replayed)
             if declaration.replayable_by_recipe:
                 source_preserving_recipes.add(item.step_id)
-        columns, columns_omitted = head(sorted(bound), 32)
+        columns, columns_omitted = head([] if direct else sorted(bound), 32)
         parameter_fields, fields_omitted = head(sorted(fields), 32)
         details = {"operation_id": op, "workflow_step_id": item.step_id,
                    "columns": [str(column)[:160] for column in columns],
@@ -400,20 +465,36 @@ def check_workflow_inputs(steps, frame, checks, *, project_root=None) -> set[str
                    "parameter_fields": [str(field)[:160] for field in parameter_fields],
                    **({"parameter_fields_omitted": fields_omitted} if fields_omitted else {})}
         adapter = get_workflow_capability_adapter(declaration.capability_adapter) if declaration.capability_adapter else None
-        if adapter and adapter.required_module and find_spec(adapter.required_module) is None:
+        if not direct and adapter and adapter.required_module and find_spec(adapter.required_module) is None:
             checks.append(_check("L1", "blocked", "OPTIONAL_DEPENDENCY_MISSING",
                                  f"{op} needs the {adapter.required_module} module. Use an environment with it available.",
                                  **details))
             continue
-        requires_evidence = declaration.percentile_inputs or declaration.reference_resolver_key in {
-            "workflow.model_branch", "workflow.step_artifacts"}
-        if (source is not None or uses_recipe or (requires_evidence and item.depends_on)
-                or any(model_step_reference(spec.get(field)) is not None for field in declaration.model_reference_fields)):
-            checks.append(_check("L1", "deferred", "UPSTREAM_SOURCE_PENDING",
-                                 "The declared input will be produced by an earlier workflow step.", **details))
-            continue
         kind = input_check_kind(op)
-        if frame is None or (kind not in {"native_size_limit", "adapter_columns"} and frame.size > SOURCE_CHECK_CELLS):
+        if kind == "model_binding" and declaration.model_reference_fields:
+            try:
+                ready = check_model_owner(project_root, (target or {}).get("run_id"), declaration, item.step_id, spec)
+            except (ValueError, OperationValidationError, WorkflowExecutionError) as exc:
+                checks.append(_check("L1", "blocked", "OWNER_CHECK_FAILED", str(exc)[:600], **details))
+                continue
+            if ready:
+                checks.append(_check("L1", "passed", "MODEL_OWNER_CHECKED",
+                                     "Declared model files are present. Fit identity and sample are checked at execution.",
+                                     **details))
+                continue
+        if kind == "report_evidence" and not item.depends_on:
+            references = any(spec.get(key) for key in ("result_refs", "specification_curve", "research_review"))
+            checks.append(_check("L1", "deferred", "REPORT_EVIDENCE_PENDING",
+                                 "Check saved evidence against the selected run." if references else
+                                 "Bind earlier results or verify report sources before an analysis delivery.", **details))
+            continue
+        if source is not None or uses_recipe or kind in {"model_binding", "percentile_evidence", "report_evidence"}:
+            checks.append(_check("L1", "deferred", "UPSTREAM_SOURCE_PENDING",
+                                 "Bindings checked. The referenced input or model evidence is still needed.", **details))
+            continue
+        if kind != "pack_parameters" and (
+                frame is None or (kind not in {"native_size_limit", "adapter_columns"} and frame.size > SOURCE_CHECK_CELLS
+                                  and not (direct and kind == "group_limit_if_applicable"))):
             checks.append(_check("L1", "deferred", "SOURCE_CHECK_DEFERRED",
                                  "This dataset is outside the bounded source scope of plan preflight.", **details))
             continue
@@ -422,13 +503,31 @@ def check_workflow_inputs(steps, frame, checks, *, project_root=None) -> set[str
         try:
             column = _automatic_exploration_group(op, spec)
             if column is not None and column in frame:
-                _check_automatic_exploration_groups(frame, column)
+                if column not in groups_checked:
+                    _check_automatic_exploration_groups(frame, column)
+                    groups_checked.add(column)
                 message = "Automatic grouping is within the registered group limit."
             elif kind == "source_bindings" and not spec.get("by_group") and all(column in frame for column in bound):
                 message = _SOURCE_CHECKS[op](frame, spec)
+            elif kind in {"transform_input", "secondary_source"}:
+                if not _check_transform(op, spec, frame, project_root, cache):
+                    checks.append(_check("L1", "deferred", "SECONDARY_SOURCE_PENDING",
+                                         "The registered second input is required for schema and key checks.", **details))
+                    continue
+                message = "The source bindings passed the transformation's declared input checks."
+            elif kind == "pack_parameters":
+                p7_pack_registry.get(op).preflight_inputs(None, request)
+                checks.append(_check("L1", "passed", "PARAMETERS_CHECKED",
+                                     "The parameter-only operation accepted the declared design.", **details))
+                continue
             elif kind == "pack_validator":
                 p7_pack_registry.get(op).preflight_inputs(frame, request)
                 message = "The pack's declared input checks passed. Additional checks may run during execution."
+            elif direct and kind != "native_size_limit":
+                check_test_bindings(frame, op, spec)
+                if declaration.produces_model_branches and not spec.get("by_group"):
+                    check_model_bindings(frame, spec)
+                continue
             elif (kind in {"test_validator", "adapter_columns"} and not spec.get("by_group")
                   and all(column in frame for column in bound)):
                 adapter.preflight(frame, adapter.validate_request(op, request))

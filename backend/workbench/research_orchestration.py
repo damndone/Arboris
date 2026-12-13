@@ -9,7 +9,7 @@ from typing import Any, Literal, NamedTuple, NotRequired
 from jsonschema import Draft202012Validator
 from typing_extensions import TypedDict
 
-from .agent.branch_spec import FROZEN_BRANCH_FIELDS, FROZEN_STEP_FIELDS, branch_covariance
+from .agent.branch_spec import FROZEN_BRANCH_FIELDS, FROZEN_STEP_FIELDS
 from .agent.plans import MAX_STEPS
 from .agent.workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS as STEPS, validate_workflow_steps
 from .contracts.common.errors import OperationValidationError
@@ -410,19 +410,6 @@ def _bind_model(previous, upstream, contract, spec, role, dependencies):
     if upstream and producer not in upstream:
         raise OperationValidationError("The referenced model must be among the goals selected with from.")
     model = producer["spec"]
-    family = model["model_family"]
-    if contract.accepted_model_families and family not in contract.accepted_model_families:
-        raise OperationValidationError(f"{family} is incompatible. Supported models: {', '.join(contract.accepted_model_families)}.")
-    if contract.accepted_model_covariances:
-        covariance = branch_covariance(model, branch, MODEL_FAMILY_CONTRACTS[family])
-        if covariance not in contract.accepted_model_covariances:
-            raise OperationValidationError(f"{covariance} is incompatible. Required covariance: "
-                                           + ", ".join(contract.accepted_model_covariances))
-    if degree := contract.required_polynomial_degree:
-        column = spec["column"]
-        if column not in branch["predictors"] or not any(
-                item["column"] == column and item["degree"] == degree for item in branch.get("polynomials", ())):
-            raise OperationValidationError(f"The model needs a linear term and a degree-{degree} polynomial for {column}.")
     if contract.consumes_input_frame:
         if "source" in spec and spec["source"] != model.get("source"):
             raise OperationValidationError("Use the same dataset as the producing model.")
@@ -436,29 +423,9 @@ def _bind_model(previous, upstream, contract, spec, role, dependencies):
 
 def _bind_percentiles(previous, upstream, contract, spec, dependencies):
     sources = {item["step_id"]: item for item in previous}
-    requested = {r["source_column"] for r in spec[contract.percentile_inputs]}
-    pending = list(upstream or previous)
-    seen = set()
-    eligible = []
-    while pending:
-        item = pending.pop()
-        if item["step_id"] in seen:
-            continue
-        seen.add(item["step_id"])
-        candidate = item["spec"]
-        output = STEPS[item["operation_id"]].percentile_output
-        if output and candidate.get("operation") == output:
-            eligible.append(item)
-        pending.extend(sources[key] for key in item["depends_on"])
-    if len(eligible) != 1:
-        raise OperationValidationError("Select one detailed summary with percentile evidence using from.")
-    source, = eligible
-    selected = source["spec"].get("selected_columns")
-    if "source" in source["spec"] and "source" not in spec:
-        spec["source"] = dict(source["spec"]["source"])
-    if (selected and not requested.issubset(selected) or spec.get("threshold_source", source["step_id"]) != source["step_id"]
-            or source["spec"].get("source") != spec.get("source")):
-        raise OperationValidationError("Bind the requested percentiles to a matching summary and dataset.")
+    from .agent.workflow_contract_parts.graph import percentile_producer
+
+    source = percentile_producer(sources, upstream or previous, contract, spec, bind=True)
     if not dependencies:
         dependencies.append(source["step_id"])
 
@@ -525,22 +492,18 @@ def goal_steps(intent, *, available_columns=None):
     return validate_workflow_steps(planned, available_columns=available_columns)
 
 
-def compile_goals(intent, frame, *, project_root=None):
+def compile_goals(intent, frame, *, project_root=None, target=None):
     """Bind a DAG to the original frame. Never select an estimator or an ambiguous producer."""
-    from .agent.plan_preflight import check_workflow_inputs
+    from .agent.plan_preflight import check_workflow_inputs, reject_blocked_inputs
 
     try:
         steps = goal_steps(intent, available_columns=list(frame.columns))
     except GoalBindingError as exc:
         raise OperationValidationError(str(exc)) from exc
     checks = []
-    columns = check_workflow_inputs([SimpleNamespace(**s) for s in steps], frame, checks, project_root=project_root)
-    limits = []
-    for item in checks:
-        message = f"{item['workflow_step_id']} ({item['operation_id']}) {item['status']}: {item['message']}"
-        if item["status"] == "blocked":
-            raise OperationValidationError(message)
-        limits.append(message)
+    columns = check_workflow_inputs([SimpleNamespace(**s) for s in steps], frame, checks, project_root=project_root, target=target)
+    reject_blocked_inputs(checks)
+    limits = [f"{c['workflow_step_id']} ({c['operation_id']}) {c['status']}: {c['message']}" for c in checks]
     research = {"intent": deepcopy(intent), "assumptions": limits,
                 "input_checks": [{"step_id": c["workflow_step_id"], "status": c["status"], "code": c["code"]}
                                  for c in checks]}

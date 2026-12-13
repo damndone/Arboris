@@ -150,6 +150,34 @@ def _spec_columns(operation_id: str, spec: Mapping[str, Any]) -> set[str]:
     return columns
 
 
+def percentile_producer(sources, inputs, contract, spec, *, bind=False):
+    """Resolve the same unambiguous transitive evidence for goals and direct workflows."""
+    requested = {r["source_column"] for r in spec[contract.percentile_inputs]}
+    pending = list(inputs)
+    seen = set()
+    eligible = []
+    while pending:
+        item = pending.pop()
+        if item["step_id"] in seen:
+            continue
+        seen.add(item["step_id"])
+        candidate = item["spec"]
+        output = WORKFLOW_STEP_SPEC_CONTRACTS[item["operation_id"]].percentile_output
+        if output and candidate.get("operation") == output:
+            eligible.append(item)
+        pending.extend(sources[key] for key in item["depends_on"])
+    if len(eligible) != 1:
+        raise OperationValidationError("Select one detailed summary with percentile evidence using from.")
+    source, = eligible
+    selected = source["spec"].get("selected_columns")
+    if bind and "source" in source["spec"] and "source" not in spec:
+        spec["source"] = dict(source["spec"]["source"])
+    if (selected and not requested.issubset(selected) or spec.get("threshold_source", source["step_id"]) != source["step_id"]
+            or source["spec"].get("source") != spec.get("source")):
+        raise OperationValidationError("Bind the requested percentiles to a matching summary and dataset.")
+    return source
+
+
 def _data_output_columns(
     operation_id: str, spec: Mapping[str, Any], visible: set[str]
 ) -> set[str] | None:
@@ -539,20 +567,33 @@ def validate_workflow_steps(
                     step["operation_id"], step["spec"], input_visible
                 )
             output_columns[step["step_id"]] = result_visible
+    prior_ids = set()
     for step in ordered:
-        if WORKFLOW_STEP_SPEC_CONTRACTS[step["operation_id"]].reference_resolver_key != "workflow.model_branch":
+        contract = WORKFLOW_STEP_SPEC_CONTRACTS[step["operation_id"]]
+        if contract.percentile_inputs:
+            percentile_producer(by_id, (by_id[key] for key in step["depends_on"]), contract, step["spec"])
+        if contract.reference_resolver_key == "workflow.step_artifacts":
+            required = set(step["spec"].get("required_steps", ()))
+            if not required.issubset(prior_ids):
+                raise OperationValidationError("Report required_steps must identify earlier workflow steps.")
+        prior_ids.add(step["step_id"])
+        if contract.reference_resolver_key != "workflow.model_branch":
             continue
-        matches = sum(
-            branch["branch_id"] == step["spec"]["branch_id"]
+        matches = [
+            (producer["spec"], branch)
             for producer in (by_id[key] for key in step["depends_on"])
             if WORKFLOW_STEP_SPEC_CONTRACTS[producer["operation_id"]].produces_model_branches
             for branch in producer["spec"]["branches"]
-        )
-        if matches != 1:
+            if branch["branch_id"] == step["spec"]["branch_id"]
+        ]
+        if len(matches) != 1:
             raise OperationValidationError(
                 f"workflow step {step['step_id']} needs exactly one direct model dependency declaring its branch_id. "
                 "Bind the matching model step with depends_on in this workflow."
             )
+        from ..postestimation_steps import check_producer_branch
+
+        check_producer_branch(contract, step["spec"], *matches[0])
     return ordered
 
 

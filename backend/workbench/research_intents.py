@@ -287,7 +287,7 @@ def compile_intent(intent, target, frame, *, project_root=None):
     if name == "compose":
         from .research_orchestration import compile_goals
 
-        return compile_goals(intent, frame, project_root=project_root)
+        return compile_goals(intent, frame, project_root=project_root, target=target)
     spec = require_design(name)
     from .research_orchestration import validate_bindings
 
@@ -366,9 +366,9 @@ def bind_workflow(arguments, intent, root):
     steps, research, types = compile_intent(intent, target, frame, project_root=root)
     if intent.get("design") != "compose":
         validate_workflow_steps(steps, available_columns=list(frame.columns))
-    from .agent.postestimation_steps import check_default_model_owners
+        from .agent.postestimation_steps import check_default_model_owners
 
-    check_default_model_owners(root, target["run_id"], steps)
+        check_default_model_owners(root, target["run_id"], steps)
     return {**arguments, "changes": {"steps": steps},
             "preconditions": {**arguments["preconditions"], "research": research, "design_column_types": types},
             "expected_effect": arguments.get("expected_effect") or [WORKFLOW_STEP_SPEC_CONTRACTS[step["operation_id"]].summary for step in steps],

@@ -156,7 +156,7 @@ def _factor_label(value: object, column: str) -> str:
     )
 
 
-def _prepare_frame(
+def prepare_frame(
     frame: pd.DataFrame,
     response_columns: list[str],
     factor_columns: list[str],
@@ -432,7 +432,7 @@ def fit_manova(
         retained_positions_count,
         retained_positions_truncated,
         factor_levels,
-    ) = _prepare_frame(
+    ) = prepare_frame(
         frame,
         normalized_responses,
         normalized_factors,

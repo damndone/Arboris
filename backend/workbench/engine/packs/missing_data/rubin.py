@@ -103,20 +103,7 @@ def _sample_variance(values: Sequence[float], mean: float) -> float:
     return sum((value - mean) ** 2 for value in values) / divisor
 
 
-def rubin_pool(
-    model_results: Sequence[Mapping[str, Any]],
-    *,
-    alpha: float = 0.05,
-    null_value: float = 0.0,
-    complete_data_degrees_of_freedom: float | None = None,
-) -> dict[str, Any]:
-    """Pool unrounded coefficient estimates and complete-data variances.
-
-    ``model_results`` must contain one aligned coefficient block per
-    imputation.  The implementation never pools already-rounded p-values or
-    confidence limits.
-    """
-
+def prepare_rubin(model_results, *, alpha=0.05, null_value=0.0, complete_data_degrees_of_freedom=None):
     if isinstance(model_results, (str, bytes)) or not isinstance(model_results, Sequence):
         _reject("MISSING_DATA_INVALID_INPUT", "model_results must be a sequence")
     m = len(model_results)
@@ -152,11 +139,6 @@ def rubin_pool(
     supplied_df: dict[str, list[float]] = {name: [] for name in names}
     for result in model_results:
         result_names = _coefficient_names(result)
-        if result_names != names and set(result_names) != set(names):
-            _reject(
-                "MISSING_DATA_COEFFICIENT_MISMATCH",
-                "coefficient names must match across imputations",
-            )
         if set(result_names) != set(names):
             _reject(
                 "MISSING_DATA_COEFFICIENT_MISMATCH",
@@ -169,7 +151,27 @@ def rubin_pool(
             variances[name].append(variance)
             if complete_df is not None:
                 supplied_df[name].append(complete_df)
+    return m, alpha_value, null, fallback_df, names, estimates, variances, supplied_df
 
+
+def rubin_pool(
+    model_results: Sequence[Mapping[str, Any]],
+    *,
+    alpha: float = 0.05,
+    null_value: float = 0.0,
+    complete_data_degrees_of_freedom: float | None = None,
+) -> dict[str, Any]:
+    """Pool unrounded coefficient estimates and complete-data variances.
+
+    ``model_results`` must contain one aligned coefficient block per
+    imputation.  The implementation never pools already-rounded p-values or
+    confidence limits.
+    """
+
+    m, alpha_value, null, fallback_df, names, estimates, variances, supplied_df = prepare_rubin(
+        model_results, alpha=alpha, null_value=null_value,
+        complete_data_degrees_of_freedom=complete_data_degrees_of_freedom,
+    )
     pooled_coefficients: dict[str, dict[str, Any]] = {}
     for name in names:
         q_values = estimates[name]

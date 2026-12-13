@@ -707,10 +707,13 @@ def imported_names_are_not_rebound_where_called(root: Path) -> Iterator[Violatio
 
 def duplicate_operation_bodies(root: Path) -> Iterator[Violation]:
     """Compare multi-statement implementations, leaving thin API wrappers alone."""
-    for path in (root / "backend/workbench/data_operations").glob("*.py"):
+    base = root / "backend/workbench"
+    patterns = ("data_operations/*.py", "agent/p7_pack_adapters/*.py", "research_*.py",
+                "agent/plan_preflight.py", "agent/orchestration*.py", "agent/operation_records.py", "mcp_server.py")
+    for path in sorted(path for pattern in patterns for path in base.glob(pattern)):
         seen = {}
-        for fn in ast.parse(path.read_bytes()).body:
-            if not isinstance(fn, ast.FunctionDef) or fn.decorator_list:
+        for fn in ast.walk(ast.parse(path.read_bytes())):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or fn.decorator_list:
                 continue
             body = fn.body[1:] if ast.get_docstring(fn) is not None else fn.body
             if len(body) < 2 or not any(isinstance(s, (ast.Assign, ast.AnnAssign)) for s in body):
@@ -723,13 +726,12 @@ def duplicate_operation_bodies(root: Path) -> Iterator[Violation]:
 
 
 def adapter_imports_are_used(root: Path) -> Iterator[Violation]:
-    """Check implementation modules while leaving the package export facade intact."""
+    """Keep public exports and reject unused implementation and private facade imports."""
     base = root / "backend/workbench"
     patterns = ("agent/p7_pack_adapters/*.py", "research_*.py", "agent/completion*.py",
-                "agent/orchestration*.py", "agent/core_parts/finish.py", "data_operations/casts.py")
+                "agent/orchestration*.py", "agent/core_parts/finish.py", "data_operations/casts.py",
+                "agent/operation_records.py", "agent/plan_preflight.py", "mcp_server.py", "jsonl_store.py")
     for path in sorted(path for pattern in patterns for path in base.glob(pattern)):
-        if path.name == "__init__.py":
-            continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
         for export in tree.body:
@@ -740,6 +742,8 @@ def adapter_imports_are_used(root: Path) -> Iterator[Violation]:
                 continue
             for alias in node.names:
                 name = alias.asname or alias.name.split(".")[0]
+                if path.name == "__init__.py" and (not name.startswith("_") or name == "__all__"):
+                    continue
                 if name != "*" and name not in used:
                     yield Violation("unused-adapter-import", _relative(path, root), alias.lineno,
                                     f"remove the unused import {name} or export it from the package facade")

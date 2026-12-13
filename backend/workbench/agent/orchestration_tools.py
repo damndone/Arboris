@@ -688,8 +688,9 @@ class OrchestrationTools:
                 if contrast_digest and source_sha != contrast_digest:
                     raise ToolVisibleError("The selected contrast source changed.")
             elif intent and intent.get("design") == "compose":
-                checked = {c["step_id"] for c in preconditions["research"]["input_checks"]
-                           if c["status"] == "passed" or c["code"] == "UPSTREAM_SOURCE_PENDING"}
+                from .plan_preflight import preflighted_steps
+
+                checked = preflighted_steps(preconditions["research"]["input_checks"])
             if source_sha is not None:
                 preconditions["source_artifact_fingerprint"] = source_sha
             self._preflight_pack_steps(arguments, frame=frame, checked=checked)
