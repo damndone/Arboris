@@ -98,6 +98,30 @@ def make_orchestrator(
     return orchestrator
 
 
+def _confirm_current(orchestrator, proposal):
+    return orchestrator.confirm_proposal(
+        proposal.proposal_id,
+        revision=proposal.revision,
+        fingerprint=proposal.fingerprint,
+        actor_type="user",
+        current_context_fingerprint="ctx-1",
+        current_active_head_run_id="run-1",
+    )
+
+
+def _execute_current(orchestrator, record, executor):
+    return asyncio.run(
+        orchestrator.execute_confirmed_operation(
+            record.record_id,
+            project_root=orchestrator.repository.root.parent,
+            allow_recovery=True,
+            current_context_fingerprint="ctx-1",
+            current_active_head_run_id="run-1",
+            rerun_executor=executor,
+        )
+    )
+
+
 def test_dispatch_executes_proposal_tool_without_workbench_mutation(
     tmp_path: Path,
 ) -> None:
@@ -266,14 +290,7 @@ def test_proposal_and_confirmation_are_persisted_as_typed_session_messages(
 ) -> None:
     orchestrator = make_orchestrator(tmp_path)
     proposal = admit_proposal(orchestrator, **proposal_kwargs())
-    orchestrator.confirm_proposal(
-        proposal.proposal_id,
-        revision=proposal.revision,
-        fingerprint=proposal.fingerprint,
-        actor_type="user",
-        current_context_fingerprint="ctx-1",
-        current_active_head_run_id="run-1",
-    )
+    _confirm_current(orchestrator, proposal)
 
     entries = orchestrator.repository.get_branch("chain-session")
     assert [entry.entry_type for entry in entries] == ["custom_message", "custom_message"]
@@ -325,14 +342,7 @@ def test_operation_record_state_is_append_only_and_cannot_move_backwards(
 ) -> None:
     orchestrator = make_orchestrator(tmp_path)
     proposal = admit_proposal(orchestrator, **proposal_kwargs())
-    record = orchestrator.confirm_proposal(
-        proposal.proposal_id,
-        revision=proposal.revision,
-        fingerprint=proposal.fingerprint,
-        actor_type="user",
-        current_context_fingerprint="ctx-1",
-        current_active_head_run_id="run-1",
-    )
+    record = _confirm_current(orchestrator, proposal)
 
     path = tmp_path / "workbench" / "operation-records" / f"{record.record_id}.jsonl"
     original_lines = path.read_text().splitlines()
@@ -464,27 +474,11 @@ def test_confirmed_proposal_creates_child_branch_and_is_idempotent(
 ) -> None:
     orchestrator = make_orchestrator(tmp_path)
     proposal = admit_proposal(orchestrator, **proposal_kwargs())
-    record = orchestrator.confirm_proposal(
-        proposal.proposal_id,
-        revision=proposal.revision,
-        fingerprint=proposal.fingerprint,
-        actor_type="user",
-        current_context_fingerprint="ctx-1",
-        current_active_head_run_id="run-1",
-    )
+    record = _confirm_current(orchestrator, proposal)
     source_leaf_id = orchestrator.repository.get_metadata("chain-session")["leaf_entry_id"]
     executor = SuccessfulRerunExecutor()
 
-    completed = asyncio.run(
-        orchestrator.execute_confirmed_operation(
-            record.record_id,
-            project_root=orchestrator.repository.root.parent,
-            allow_recovery=True,
-            current_context_fingerprint="ctx-1",
-            current_active_head_run_id="run-1",
-            rerun_executor=executor,
-        )
-    )
+    completed = _execute_current(orchestrator, record, executor)
 
     assert completed.status == "completed"
     assert completed.outputs["target_run_id"] == "run-child"
@@ -501,16 +495,7 @@ def test_confirmed_proposal_creates_child_branch_and_is_idempotent(
     child_branch = orchestrator.repository.get_branch(child_session_id)
     assert child_branch[-1].parent_ref == EntryRef("chain-session", source_leaf_id)
 
-    duplicate = asyncio.run(
-        orchestrator.execute_confirmed_operation(
-            record.record_id,
-            project_root=orchestrator.repository.root.parent,
-            allow_recovery=True,
-            current_context_fingerprint="ctx-1",
-            current_active_head_run_id="run-1",
-            rerun_executor=executor,
-        )
-    )
+    duplicate = _execute_current(orchestrator, record, executor)
     assert duplicate == completed
     assert len(executor.requests) == 1
 
@@ -520,14 +505,7 @@ def test_confirmed_proposal_rechecks_preconditions_before_creating_branch(
 ) -> None:
     orchestrator = make_orchestrator(tmp_path)
     proposal = admit_proposal(orchestrator, **proposal_kwargs())
-    record = orchestrator.confirm_proposal(
-        proposal.proposal_id,
-        revision=proposal.revision,
-        fingerprint=proposal.fingerprint,
-        actor_type="user",
-        current_context_fingerprint="ctx-1",
-        current_active_head_run_id="run-1",
-    )
+    record = _confirm_current(orchestrator, proposal)
     executor = SuccessfulRerunExecutor()
 
     with pytest.raises(ProposalStaleError):
@@ -553,26 +531,10 @@ def test_confirmed_proposal_records_executor_failure_and_is_idempotent(
 ) -> None:
     orchestrator = make_orchestrator(tmp_path)
     proposal = admit_proposal(orchestrator, **proposal_kwargs())
-    record = orchestrator.confirm_proposal(
-        proposal.proposal_id,
-        revision=proposal.revision,
-        fingerprint=proposal.fingerprint,
-        actor_type="user",
-        current_context_fingerprint="ctx-1",
-        current_active_head_run_id="run-1",
-    )
+    record = _confirm_current(orchestrator, proposal)
     executor = FailingRerunExecutor()
 
-    failed = asyncio.run(
-        orchestrator.execute_confirmed_operation(
-            record.record_id,
-            project_root=orchestrator.repository.root.parent,
-            allow_recovery=True,
-            current_context_fingerprint="ctx-1",
-            current_active_head_run_id="run-1",
-            rerun_executor=executor,
-        )
-    )
+    failed = _execute_current(orchestrator, record, executor)
 
     assert failed.status == "failed"
     # The type is still recorded; the message rides along so a failure is
@@ -587,16 +549,7 @@ def test_confirmed_proposal_records_executor_failure_and_is_idempotent(
     assert child_entries[-1].payload["message_type"] == "operation_result"
     assert child_entries[-1].payload["operation_result"]["status"] == "failed"
 
-    duplicate = asyncio.run(
-        orchestrator.execute_confirmed_operation(
-            record.record_id,
-            project_root=orchestrator.repository.root.parent,
-            allow_recovery=True,
-            current_context_fingerprint="ctx-1",
-            current_active_head_run_id="run-1",
-            rerun_executor=executor,
-        )
-    )
+    duplicate = _execute_current(orchestrator, record, executor)
     assert duplicate == failed
     assert len(executor.requests) == 1
 
@@ -638,25 +591,9 @@ def test_submitted_child_is_reconciled_before_operation_completion(
         "canonical_patch_hash": "patch-hash",
     }
     proposal = admit_proposal(orchestrator, **kwargs)
-    record = orchestrator.confirm_proposal(
-        proposal.proposal_id,
-        revision=proposal.revision,
-        fingerprint=proposal.fingerprint,
-        actor_type="user",
-        current_context_fingerprint="ctx-1",
-        current_active_head_run_id="run-1",
-    )
+    record = _confirm_current(orchestrator, proposal)
 
-    submitted = asyncio.run(
-        orchestrator.execute_confirmed_operation(
-            record.record_id,
-            project_root=orchestrator.repository.root.parent,
-            allow_recovery=True,
-            current_context_fingerprint="ctx-1",
-            current_active_head_run_id="run-1",
-            rerun_executor=SubmittedRerunExecutor(),
-        )
-    )
+    submitted = _execute_current(orchestrator, record, SubmittedRerunExecutor())
     assert submitted.status == "running"
     assert submitted.outputs["target_run_id"] == "run-child"
 
@@ -712,24 +649,8 @@ def test_reconciled_child_failure_marks_operation_and_branch_failed(
     )
     orchestrator = make_orchestrator(tmp_path)
     proposal = admit_proposal(orchestrator, **proposal_kwargs())
-    record = orchestrator.confirm_proposal(
-        proposal.proposal_id,
-        revision=proposal.revision,
-        fingerprint=proposal.fingerprint,
-        actor_type="user",
-        current_context_fingerprint="ctx-1",
-        current_active_head_run_id="run-1",
-    )
-    submitted = asyncio.run(
-        orchestrator.execute_confirmed_operation(
-            record.record_id,
-            project_root=orchestrator.repository.root.parent,
-            allow_recovery=True,
-            current_context_fingerprint="ctx-1",
-            current_active_head_run_id="run-1",
-            rerun_executor=SubmittedRerunExecutor(),
-        )
-    )
+    record = _confirm_current(orchestrator, proposal)
+    submitted = _execute_current(orchestrator, record, SubmittedRerunExecutor())
     failed = asyncio.run(
         orchestrator.execute_confirmed_operation(
             submitted.record_id,
@@ -776,24 +697,8 @@ def test_recover_operations_reconciles_interrupted_child_without_resubmitting(
     )
     orchestrator = make_orchestrator(tmp_path)
     proposal = admit_proposal(orchestrator, **proposal_kwargs())
-    record = orchestrator.confirm_proposal(
-        proposal.proposal_id,
-        revision=proposal.revision,
-        fingerprint=proposal.fingerprint,
-        actor_type="user",
-        current_context_fingerprint="ctx-1",
-        current_active_head_run_id="run-1",
-    )
-    submitted = asyncio.run(
-        orchestrator.execute_confirmed_operation(
-            record.record_id,
-            project_root=orchestrator.repository.root.parent,
-            allow_recovery=True,
-            current_context_fingerprint="ctx-1",
-            current_active_head_run_id="run-1",
-            rerun_executor=SubmittedRerunExecutor(),
-        )
-    )
+    record = _confirm_current(orchestrator, proposal)
+    submitted = _execute_current(orchestrator, record, SubmittedRerunExecutor())
 
     recovered = asyncio.run(
         orchestrator.recover_operations(project_root=tmp_path / "project")
@@ -817,14 +722,7 @@ def test_recover_operations_fails_interrupted_submission_without_retry(
 ) -> None:
     orchestrator = make_orchestrator(tmp_path)
     proposal = admit_proposal(orchestrator, **proposal_kwargs())
-    record = orchestrator.confirm_proposal(
-        proposal.proposal_id,
-        revision=proposal.revision,
-        fingerprint=proposal.fingerprint,
-        actor_type="user",
-        current_context_fingerprint="ctx-1",
-        current_active_head_run_id="run-1",
-    )
+    record = _confirm_current(orchestrator, proposal)
     orchestrator.operation_store.append_status(
         record.record_id,
         "submitted",
@@ -864,24 +762,8 @@ def test_recover_operations_fails_when_recorded_child_is_missing(
 ) -> None:
     orchestrator = make_orchestrator(tmp_path)
     proposal = admit_proposal(orchestrator, **proposal_kwargs())
-    record = orchestrator.confirm_proposal(
-        proposal.proposal_id,
-        revision=proposal.revision,
-        fingerprint=proposal.fingerprint,
-        actor_type="user",
-        current_context_fingerprint="ctx-1",
-        current_active_head_run_id="run-1",
-    )
-    submitted = asyncio.run(
-        orchestrator.execute_confirmed_operation(
-            record.record_id,
-            project_root=orchestrator.repository.root.parent,
-            allow_recovery=True,
-            current_context_fingerprint="ctx-1",
-            current_active_head_run_id="run-1",
-            rerun_executor=SubmittedRerunExecutor(),
-        )
-    )
+    record = _confirm_current(orchestrator, proposal)
+    submitted = _execute_current(orchestrator, record, SubmittedRerunExecutor())
 
     recovered = asyncio.run(
         orchestrator.recover_operations(project_root=tmp_path / "project")
@@ -941,14 +823,7 @@ def test_graph_fork_recovery_after_durable_lifecycle_crash_binds_one_effect(
         expected_effect=["create child Chain"],
         risks=["no child run yet"],
     )
-    record = orchestrator.confirm_proposal(
-        proposal.proposal_id,
-        revision=proposal.revision,
-        fingerprint=proposal.fingerprint,
-        actor_type="user",
-        current_context_fingerprint="ctx-1",
-        current_active_head_run_id="run-1",
-    )
+    record = _confirm_current(orchestrator, proposal)
     orchestrator.failpoint = CrashOnce()
 
     from workbench.agent.execution import InjectedOperationCrash

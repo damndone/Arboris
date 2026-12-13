@@ -149,3 +149,37 @@ def test_proposal_address_after_one_plan_edit(tmp_path, monkeypatch, operation, 
         assert "proposal_fields" not in project(repo, [t for t in desc if t["tool_id"] != "run_operation"], tmp_path)
         repo.append("chain", "message", {"role": "user", "content": "Use a different target."})
         assert "proposal_fields" not in project(repo, desc, tmp_path)
+
+
+def test_compact_read_preserves_the_repeat_notice_on_the_provider_wire(tmp_path, monkeypatch):
+    repo, _, ask = setup(tmp_path, monkeypatch)
+    name = "inspect_operation_contract"
+    guidance = "This inspection was already answered. Use its existing evidence."
+    output = {"operation": {"operation_id": "model.rerun"}, "contract": {"notes": "a" * 3000}}
+    for call_id in ("first", "repeat"):
+        repo.append("chain", "message", {"role": "assistant", "content": "", "tool_calls": [
+            {"tool_id": name, "tool_call_id": call_id, "arguments": {"operation_id": "model.rerun"}}]})
+        receipt = {"ok": True, "error": None, "output": output}
+        if call_id == "repeat":
+            receipt.update(already_answered_this_turn=True, guidance=guidance)
+        repo.append("chain", "message", {"role": "tool", "tool_call_id": call_id, "name": name,
+                                         "content": json.dumps(receipt)})
+
+    messages = ask("Summarize the evidence already found.")["messages"]
+    sent = {m["tool_call_id"]: json.loads(m["content"]) for m in messages if m.get("role") == "tool"}
+    assert "already_answered_this_turn" not in sent["first"]
+    assert sent["repeat"]["already_answered_this_turn"] is True
+    assert sent["repeat"]["guidance"] == guidance
+    assert sent["repeat"]["result_ref"]
+    assert "notes" not in sent["repeat"]["output"].get("contract", {})
+
+
+def test_first_http_request_names_the_audience_and_possible_display_receipt(tmp_path, monkeypatch):
+    _, registry, ask = setup(tmp_path, monkeypatch)
+    brief = offered(ask("Estimate the requested effect."))["show_dataset_rows"]["description"]
+    first = brief.partition(". ")[0]
+    assert len(first) < 150
+    assert "User row table" in first and "receipt if private" in first
+    full = next(t["description"] for t in registry.descriptors() if t["tool_id"] == "show_dataset_rows")
+    assert "stage:raw, stage:cleaned" in full and "derived dataset" in full
+    assert "when the user asks to see records" in full and "only a summary" in full

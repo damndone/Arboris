@@ -27,9 +27,14 @@ from workbench.agent.tools import ToolDefinition, ToolRegistry
 from workbench.llm.config import LLMConfig
 
 
-def test_session_repository_keeps_append_only_cross_session_branch(tmp_path: Path) -> None:
+def _chain_repository(tmp_path):
     repository = JsonlSessionRepository(tmp_path / "workbench")
     repository.create_session("session-a", chain_id="chain-a", role="chain")
+    return repository
+
+
+def test_session_repository_keeps_append_only_cross_session_branch(tmp_path: Path) -> None:
+    repository = _chain_repository(tmp_path)
 
     user_entry = repository.append(
         "session-a",
@@ -67,8 +72,7 @@ def test_session_repository_keeps_append_only_cross_session_branch(tmp_path: Pat
 def test_session_repository_persists_status_metadata_without_touching_entries(
     tmp_path: Path,
 ) -> None:
-    repository = JsonlSessionRepository(tmp_path / "workbench")
-    repository.create_session("session-a", chain_id="chain-a", role="chain")
+    repository = _chain_repository(tmp_path)
     repository.append("session-a", "message", {"role": "user", "content": "inspect"})
 
     updated = repository.update_status("session-a", "failed")
@@ -207,8 +211,7 @@ class BudgetCapturingAgent:
 
 def test_agent_core_persists_messages_and_emits_stream_events(tmp_path: Path) -> None:
     async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
+        repository = _chain_repository(tmp_path)
         events = AgentEventStream(tmp_path / "workbench")
         adapter = RecordingStreamAdapter(["robust covariance is safer"])
         agent = AgentCore(repository, events, adapter, session_id="session-a")
@@ -246,8 +249,7 @@ def test_agent_core_persists_messages_and_emits_stream_events(tmp_path: Path) ->
 
 def test_agent_core_abort_persists_aborted_message_and_continue_reuses_context(tmp_path: Path) -> None:
     async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
+        repository = _chain_repository(tmp_path)
         events = AgentEventStream(tmp_path / "workbench")
         adapter = RecordingStreamAdapter(["first response", "continued response"])
         agent = AgentCore(repository, events, adapter, session_id="session-a")
@@ -277,8 +279,7 @@ def test_agent_core_rejects_continue_after_completed_assistant_message(
     tmp_path: Path,
 ) -> None:
     async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
+        repository = _chain_repository(tmp_path)
         events = AgentEventStream(tmp_path / "workbench")
         adapter = RecordingStreamAdapter(["completed response"])
         agent = AgentCore(repository, events, adapter, session_id="session-a")
@@ -298,8 +299,7 @@ def test_agent_core_persists_tool_runtime_unavailable_as_terminal_error(
     tmp_path: Path,
 ) -> None:
     async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
+        repository = _chain_repository(tmp_path)
         events = AgentEventStream(tmp_path / "workbench")
         adapter = MissingRuntimeToolAdapter()
         agent = AgentCore(
@@ -332,8 +332,7 @@ def test_agent_core_persists_tool_runtime_exception_as_terminal_error(
     tmp_path: Path,
 ) -> None:
     async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
+        repository = _chain_repository(tmp_path)
         events = AgentEventStream(tmp_path / "workbench")
         adapter = MissingRuntimeToolAdapter()
         agent = AgentCore(
@@ -369,8 +368,7 @@ def test_agent_core_abort_closes_active_tool_execution_as_aborted(
     tmp_path: Path,
 ) -> None:
     async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
+        repository = _chain_repository(tmp_path)
         events = AgentEventStream(tmp_path / "workbench")
         adapter = MissingRuntimeToolAdapter()
         runtime = BlockingToolRuntime()
@@ -407,8 +405,7 @@ def test_agent_core_timeout_closes_active_tool_execution_as_timed_out(
     monkeypatch,
 ) -> None:
     async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
+        repository = _chain_repository(tmp_path)
         events = AgentEventStream(tmp_path / "workbench")
         adapter = MissingRuntimeToolAdapter()
         runtime = BlockingToolRuntime()
@@ -452,8 +449,7 @@ def test_agent_core_orders_steer_before_follow_up_and_publishes_queue_updates(
     tmp_path: Path,
 ) -> None:
     async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
+        repository = _chain_repository(tmp_path)
         events = AgentEventStream(tmp_path / "workbench")
         adapter = RecordingStreamAdapter(["first", "steered", "followed"])
         agent = AgentCore(repository, events, adapter, session_id="session-a")
@@ -478,8 +474,7 @@ def test_agent_core_orders_steer_before_follow_up_and_publishes_queue_updates(
 def test_context_builder_projects_custom_message_and_compaction_without_mutating_history(
     tmp_path: Path,
 ) -> None:
-    repository = JsonlSessionRepository(tmp_path / "workbench")
-    repository.create_session("session-a", chain_id="chain-a", role="chain")
+    repository = _chain_repository(tmp_path)
     repository.append("session-a", "message", {"role": "user", "content": "earlier question"})
     kept = repository.append("session-a", "message", {"role": "user", "content": "inspect"})
     custom = CustomAgentMessage(content="diagnostic evidence", name="diagnostics")
@@ -509,8 +504,7 @@ def test_context_builder_projects_custom_message_and_compaction_without_mutating
 
 def test_agent_core_rejects_concurrent_prompt(tmp_path: Path) -> None:
     async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
+        repository = _chain_repository(tmp_path)
         events = AgentEventStream(tmp_path / "workbench")
         adapter = RecordingStreamAdapter(["response"])
         agent = AgentCore(repository, events, adapter, session_id="session-a")
@@ -529,8 +523,7 @@ def test_agent_core_enforces_max_steps_before_a_queued_follow_up_call(
     tmp_path: Path,
 ) -> None:
     async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
+        repository = _chain_repository(tmp_path)
         events = AgentEventStream(tmp_path / "workbench")
         adapter = RecordingStreamAdapter(["first response", "should not run"])
         agent = AgentCore(repository, events, adapter, session_id="session-a")
@@ -567,8 +560,7 @@ def test_agent_core_blocks_consecutive_identical_tool_calls_before_max_steps(
     tmp_path: Path,
 ) -> None:
     async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
+        repository = _chain_repository(tmp_path)
         events = AgentEventStream(tmp_path / "workbench")
         tools = ToolRegistry()
 
@@ -635,8 +627,7 @@ def test_agent_core_resets_identical_tool_call_counter_when_arguments_change(
     tmp_path: Path,
 ) -> None:
     async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
+        repository = _chain_repository(tmp_path)
         events = AgentEventStream(tmp_path / "workbench")
         tools = ToolRegistry()
 
@@ -692,8 +683,7 @@ def test_agent_core_timeout_persists_terminal_error_and_returns_idle(
     tmp_path: Path,
 ) -> None:
     async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
+        repository = _chain_repository(tmp_path)
         events = AgentEventStream(tmp_path / "workbench")
         adapter = BlockingStreamAdapter()
         agent = AgentCore(repository, events, adapter, session_id="session-a")
@@ -724,8 +714,7 @@ def test_agent_core_timeout_persists_terminal_error_and_returns_idle(
 
 def test_agent_core_rejects_non_positive_budget_values(tmp_path: Path) -> None:
     async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
+        repository = _chain_repository(tmp_path)
         events = AgentEventStream(tmp_path / "workbench")
         adapter = RecordingStreamAdapter(["unused"])
         agent = AgentCore(repository, events, adapter, session_id="session-a")
@@ -879,8 +868,7 @@ def test_step_budget_becomes_visible_before_it_is_exhausted(tmp_path: Path) -> N
     remaining steps lets a wandering turn still submit what it has.
     """
 
-    repository = JsonlSessionRepository(tmp_path / "workbench")
-    repository.create_session("session-a", chain_id="chain-a", role="chain")
+    repository = _chain_repository(tmp_path)
     events = AgentEventStream(tmp_path / "workbench")
     agent = AgentCore(
         repository, events, RecordingStreamAdapter(["x"]), session_id="session-a"
@@ -911,8 +899,7 @@ def test_step_budget_becomes_visible_before_it_is_exhausted(tmp_path: Path) -> N
 
 
 def test_step_budget_annotation_is_silent_without_a_budget(tmp_path: Path) -> None:
-    repository = JsonlSessionRepository(tmp_path / "workbench")
-    repository.create_session("session-a", chain_id="chain-a", role="chain")
+    repository = _chain_repository(tmp_path)
     events = AgentEventStream(tmp_path / "workbench")
     agent = AgentCore(
         repository, events, RecordingStreamAdapter(["x"]), session_id="session-a"
@@ -931,8 +918,7 @@ class RetryThenAnswerAdapter:
 
 
 def test_agent_core_records_a_provider_retry_and_keeps_the_answer(tmp_path: Path) -> None:
-    repository = JsonlSessionRepository(tmp_path / "workbench")
-    repository.create_session("session-a", chain_id="chain-a", role="chain")
+    repository = _chain_repository(tmp_path)
     events = AgentEventStream(tmp_path / "workbench")
     agent = AgentCore(repository, events, RetryThenAnswerAdapter(), session_id="session-a")
 
@@ -953,8 +939,7 @@ def test_a_reply_cut_off_by_the_provider_says_so_and_that_its_numbers_were_not_c
     answer left the partial text standing as if it were the reply, and the
     numeric check -- which runs only on a finished reply -- never saw it."""
 
-    repository = JsonlSessionRepository(tmp_path / "workbench")
-    repository.create_session("session-a", chain_id="chain-a", role="chain")
+    repository = _chain_repository(tmp_path)
     events = AgentEventStream(tmp_path / "workbench")
     agent = AgentCore(repository, events, CutMidAnswerAdapter(), session_id="session-a")
 
@@ -1024,8 +1009,7 @@ def test_a_steer_during_a_tool_reaches_the_model_at_the_tool_boundary(tmp_path: 
     """v1.9.1: the person's correction is the next thing the model reads, not after the whole turn."""
 
     async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
+        repository = _chain_repository(tmp_path)
         events = AgentEventStream(tmp_path / "workbench")
         adapter = _ToolThenTextAdapter()
         agent = AgentCore(repository, events, adapter, session_id="session-a")
@@ -1050,8 +1034,7 @@ def test_a_steer_during_a_tool_reaches_the_model_at_the_tool_boundary(tmp_path: 
     asyncio.run(scenario())
 def test_repeated_inspection_only_reports_unchanged_for_the_same_returned_evidence(tmp_path):
     async def scenario():
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
+        repository = _chain_repository(tmp_path)
         events = AgentEventStream(tmp_path / "workbench")
         tools = ToolRegistry()
         revisions = iter(["draft", "confirmed", "confirmed"])
