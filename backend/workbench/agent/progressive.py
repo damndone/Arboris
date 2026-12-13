@@ -13,7 +13,7 @@ from .protocol import (
 from .request_details import DETAIL_TOOL, STATE_NAME, ReviewResultReference
 
 
-PROFILE = "research-discovery/v4"
+PROFILE = "research-discovery/v5"
 _REQUIRED = frozenset({DETAIL_TOOL, "inspect_data_schema", "inspect_operation_contract", "run_operation"})
 _FOLLOW_UP = frozenset({"inspect_data_schema", "list_project_datasets", "show_dataset_rows", "calculate"})
 STARTER = _REQUIRED | _FOLLOW_UP | {
@@ -261,13 +261,16 @@ def _research_continuation(messages, end):
     return False
 
 
-def discovery_request(request, step, *, plan=None, verified_followup=False, completed_result=False, inline_results=False):
+def discovery_request(request, step, *, plan=None, verified_followup=False, recovery_followup=False,
+                      completed_result=False, inline_results=False):
     """Offer a stable base and only the forms needed for the current decision."""
     full = request, False
     if request.full_workflow_protocol:
         return full
     history = [m for m in request.messages if m.get("role") != "system"]
-    followup = verified_followup and step == 0 and history and history[-1].get("role") == "user"
+    fresh = step == 0 and history and history[-1].get("role") == "user"
+    recovery = bool(fresh and recovery_followup and not plan and _batch_mode(history[:-1]))
+    followup = recovery or fresh and verified_followup
     reviewing = completed_result and step == 1 and _answer_correction(request.messages)
     end = len(request.messages) - (2 if reviewing else 0)
     reference = request.messages[end - 2].get(REQUEST_RESULT_REF) if end >= 2 else None
@@ -336,7 +339,7 @@ def discovery_request(request, step, *, plan=None, verified_followup=False, comp
     guide = _ARTIFACT_READERS
     if standalone or not inline_results and (resume or step and any(m.get("name") == STATE_NAME for m in request.messages)):
         selected |= names & _READERS
-    elif inline_results and (resume or step) and _research_continuation(request.messages, end):
+    elif recovery or inline_results and (resume or step) and _research_continuation(request.messages, end):
         selected |= names & _RESULT_READERS
         if selected <= _RESULT_READERS:
             guide = ("Status alone is not evidence. If egress_withheld, explain the sharing limit and stop retries. "

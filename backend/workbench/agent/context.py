@@ -46,6 +46,7 @@ class ContextSnapshot:
     continuing_completed_result: bool = False
     inline_results: bool = False
     review_result_id: str | None = None
+    recovery_followup: bool = False
 
 
 def _reader_scope(facts):
@@ -101,6 +102,27 @@ def _reader_scope(facts):
 
 
 _CONTEXT_PAYLOAD_TYPES = frozenset({"message", "custom_message", "compaction"})
+
+
+def _recovery_followup(projected, session_id):
+    """Resume discovery after a stopped local step without reviving its forms or approvals."""
+    tail = (e for e in reversed(projected) if e.entry_type in _CONTEXT_PAYLOAD_TYPES)
+    recent = list(islice(tail, 4))
+    if len(recent) != 4 or any(e.session_id != session_id or e.entry_type != "message" for e in recent):
+        return False
+    question, stop, reply, call = (e.payload for e in recent)
+    command = stop.get("command_id")
+    if (not command or stop.get("error") != "analysis_recovery_limit" or stop.get("stop_reason") != "error"
+            or question.get("role") != "user" or not isinstance(question.get("content"), str) or not question["content"]
+            or reply.get("role") != "tool" or not call.get("discovery")
+            or call.get("command_id") != command or reply.get("command_id") != command):
+        return False
+    from ..canonical import sha256_canonical
+    from .recovery import same_analysis_request
+
+    prior = next((e.payload.get("content") for e in tail if e.session_id == session_id
+                  and e.entry_type == "message" and e.payload.get("role") == "user"), None)
+    return bool(prior and same_analysis_request(question["content"], (sha256_canonical(prior),)))
 
 
 def _review_result_id(projected, ids, result, command_id):
@@ -252,7 +274,9 @@ class ContextBuilder:
         return ContextSnapshot(messages=messages, fingerprint=fingerprint, source_entry_ids=source_entry_ids,
                                local_operation_results=frozenset(local_operation_results), confirmed_fits=confirmed_fits,
                                continuing_completed_result=completed or review is not None,
-                               inline_results=scope == "inline", review_result_id=review)
+                               inline_results=scope == "inline", review_result_id=review,
+                               recovery_followup=bool(messages and messages[-1].get("role") == "user"
+                                                      and _recovery_followup(projected, session_id)))
 
 
 def project_published_contracts(snapshot: ContextSnapshot, tools: list[dict[str, Any]]) -> ContextSnapshot:

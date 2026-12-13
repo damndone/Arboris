@@ -257,6 +257,7 @@ class TurnLoopMixin:
                     if restored:
                         ordinary = replace(ordinary, messages=restored)
                 scoped, discovery = discovery_request(ordinary, self._steps_used, plan=plan, verified_followup=bool(restored),
+                                                       recovery_followup=snapshot.recovery_followup,
                                                        completed_result=snapshot.continuing_completed_result,
                                                        inline_results=snapshot.inline_results)
                 return current, plan_forms(scoped, plan)

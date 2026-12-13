@@ -653,3 +653,26 @@ def test_discovery_submits_a_bound_research_design_without_expanding_or_skipping
     assert outputs[0]["ok"] and outputs[1]["ok"], outputs[-1].get("error")
     assert outputs[1]["output"]["requires_confirmation"]
     assert outputs[1]["output"]["proposal"]["preconditions"]["research"]["intent"]["design"] == DID["design"]
+
+
+def test_continue_after_failed_discovery_starts_scoped_without_restoring_a_workflow(tmp_path, monkeypatch):
+    repo, registry, _ = setup(tmp_path, monkeypatch)
+    call = {"tool_id": "run_operation", "tool_call_id": "retry", "arguments": {"operation_id": "operation.multi_step"}}
+    for message in (
+        {"role": "user", "content": "Review data"},
+        {"role": "assistant", "content": "", "tool_calls": [call], "discovery": "workflow"},
+        {"role": "tool", "name": "run_operation", "tool_call_id": "retry", "content": '{"ok":false}'},
+        {"role": "assistant", "stop_reason": "error", "error": "analysis_recovery_limit", "content": "Stopped"},
+    ):
+        repo.append("chain", "message", {**message, "command_id": "old"})
+    repo.append("chain", "message", {"role": "user", "content": "请继续分析", "command_id": "next"})
+    snapshot = ContextBuilder(repo).build("chain")
+    req = ModelRequest(messages=snapshot.messages,
+                       tools=[t for t in registry.descriptors() if t["tool_id"] != "inspect_operation_artifact"])
+    scoped, mode = discovery_request(req, 0, recovery_followup=snapshot.recovery_followup)
+    offered = {t["tool_id"] for t in scoped.tools}
+    assert mode is True and "inspect_completed_operations" in offered and len(offered) <= 13
+    assert "inspect_operation_artifact" not in offered and not offered_call(call, offered, discovery=mode)
+    assert not discovery_request(replace(req, full_workflow_protocol=True), 0, recovery_followup=True)[1]
+    assert not discovery_request(replace(req, messages=[*req.messages[:-2],
+        dict(req.messages[-2], tool_call_id="unpaired"), req.messages[-1]]), 0, recovery_followup=True)[1]
