@@ -111,6 +111,7 @@ def test_continuation_needs_a_local_successful_receipt_and_keeps_reader_contract
             if summary:
                 assert {"inspect_operation_artifact", "inspect_completed_operations"} <= names
                 assert len(names) <= 14 and "inspect_project_model_coefficients" not in names
+                assert "egress_withheld" in str(scoped.tools), "Do not request a restricted result through another tool"
             elif inline:
                 assert "inspect_request_details" in names and "inspect_operation_artifact" not in names
                 assert len(names) <= 12, "Keep the starter when an addressable result is already attached"

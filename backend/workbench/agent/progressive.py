@@ -339,7 +339,8 @@ def discovery_request(request, step, *, plan=None, verified_followup=False, comp
     elif inline_results and (resume or step) and _research_continuation(request.messages, end):
         selected |= names & _RESULT_READERS
         if selected <= _RESULT_READERS:
-            guide = "Status alone is not evidence. Use the summary if sufficient. For details read an emitted artifact_id."
+            guide = ("Status alone is not evidence. If egress_withheld, explain the sharing limit and stop retries. "
+                     "Otherwise use the summary or read an emitted artifact_id for missing details.")
     tools = [t for name, t in available.items() if name in STARTER and name != "run_operation"]
     tools.append(proposal)
     readers = sorted(selected & _READERS)
