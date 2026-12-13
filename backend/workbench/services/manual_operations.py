@@ -197,7 +197,7 @@ def _manual_record(root, store, proposal_id):
         return None
     records = OperationRecordStore(root / "workbench", create=False)
     try:
-        return records.get(records._record_id(confirmation, command_id=confirmation.command_id))
+        return records.for_confirmation(confirmation)
     except KeyError:
         return None
 

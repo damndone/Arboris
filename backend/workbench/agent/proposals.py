@@ -113,6 +113,28 @@ def _read_complete_records(path: Path) -> list[dict[str, Any]]:
     return [row]
 
 
+def _proposal_identity(value):
+    return dict(
+        proposal_id=str(value["proposal_id"]),
+        operation_id=str(value["operation_id"]),
+        operation_version=str(value["operation_version"]),
+        revision=int(value["revision"]),
+        fingerprint=str(value["fingerprint"]),
+        session_id=str(value["session_id"]),
+        chain_id=str(value["chain_id"]),
+        command_id=value.get("command_id"),
+        target=dict(value.get("target") or {}),
+        preconditions=dict(value.get("preconditions") or {}),
+    )
+
+
+def _source_changed(preconditions, context, head):
+    expected_context = preconditions.get("context_fingerprint")
+    expected_head = preconditions.get("active_head_run_id")
+    return ((expected_context is not None and context != expected_context)
+            or (expected_head is not None and head != expected_head))
+
+
 @dataclass(frozen=True)
 class ProposalRevision:
     proposal_id: str
@@ -146,27 +168,18 @@ class ProposalRevision:
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> "ProposalRevision":
         return cls(
-            proposal_id=str(value["proposal_id"]),
-            operation_id=str(value["operation_id"]),
-            operation_version=str(value["operation_version"]),
-            revision=int(value["revision"]),
-            session_id=str(value["session_id"]),
-            chain_id=str(value["chain_id"]),
-            command_id=value.get("command_id"),
-            target=dict(value.get("target") or {}),
-            preconditions=dict(value.get("preconditions") or {}),
+            **_proposal_identity(value),
             changes=dict(value.get("changes") or {}),
             evidence_refs=tuple(str(item) for item in value.get("evidence_refs", [])),
             expected_effect=tuple(str(item) for item in value.get("expected_effect", [])),
             risks=tuple(str(item) for item in value.get("risks", [])),
             created_at=str(value["created_at"]),
-            fingerprint=str(value["fingerprint"]),
             status=str(value.get("status", "pending")),
         )
 
 
 @dataclass(frozen=True)
-class ProposalConfirmation:
+class _ProposalReview:
     proposal_id: str
     operation_id: str
     operation_version: str
@@ -178,6 +191,10 @@ class ProposalConfirmation:
     target: dict[str, Any]
     preconditions: dict[str, Any]
     actor_type: str
+
+
+@dataclass(frozen=True)
+class ProposalConfirmation(_ProposalReview):
     confirmed_at: str
     status: str
     changes: dict[str, Any] = field(default_factory=dict)
@@ -188,16 +205,7 @@ class ProposalConfirmation:
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> "ProposalConfirmation":
         return cls(
-            proposal_id=str(value["proposal_id"]),
-            operation_id=str(value["operation_id"]),
-            operation_version=str(value["operation_version"]),
-            revision=int(value["revision"]),
-            fingerprint=str(value["fingerprint"]),
-            session_id=str(value["session_id"]),
-            chain_id=str(value["chain_id"]),
-            command_id=value.get("command_id"),
-            target=dict(value.get("target") or {}),
-            preconditions=dict(value.get("preconditions") or {}),
+            **_proposal_identity(value),
             actor_type=str(value["actor_type"]),
             confirmed_at=str(value["confirmed_at"]),
             status=str(value["status"]),
@@ -206,20 +214,9 @@ class ProposalConfirmation:
 
 
 @dataclass(frozen=True)
-class ProposalDecision:
+class ProposalDecision(_ProposalReview):
     """An append-only user disposition for a proposal before execution."""
 
-    proposal_id: str
-    operation_id: str
-    operation_version: str
-    revision: int
-    fingerprint: str
-    session_id: str
-    chain_id: str
-    command_id: str | None
-    target: dict[str, Any]
-    preconditions: dict[str, Any]
-    actor_type: str
     decided_at: str
     status: str
     reason: str | None = None
@@ -230,16 +227,7 @@ class ProposalDecision:
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> "ProposalDecision":
         return cls(
-            proposal_id=str(value["proposal_id"]),
-            operation_id=str(value["operation_id"]),
-            operation_version=str(value["operation_version"]),
-            revision=int(value["revision"]),
-            fingerprint=str(value["fingerprint"]),
-            session_id=str(value["session_id"]),
-            chain_id=str(value["chain_id"]),
-            command_id=value.get("command_id"),
-            target=dict(value.get("target") or {}),
-            preconditions=dict(value.get("preconditions") or {}),
+            **_proposal_identity(value),
             actor_type=str(value["actor_type"]),
             decided_at=str(value["decided_at"]),
             status=str(value["status"]),
@@ -531,56 +519,20 @@ class ProposalStore:
             if status != "pending":
                 raise ProposalConfirmationError(f"proposal is {status}")
 
-            expected_context = latest.preconditions.get("context_fingerprint")
-            expected_head = latest.preconditions.get("active_head_run_id")
+            stale = _source_changed(latest.preconditions, current_context_fingerprint, current_active_head_run_id)
             identity_inputs = {"previous": latest.to_dict(), "revision": revision, "fingerprint": fingerprint,
                                "actor_type": actor_type, "current_context_fingerprint": current_context_fingerprint,
                                "current_active_head_run_id": current_active_head_run_id}
-            if (
-                expected_context is not None
-                and current_context_fingerprint != expected_context
-            ) or (
-                expected_head is not None
-                and current_active_head_run_id != expected_head
-            ):
-                stale = ProposalConfirmation(
-                    proposal_id=latest.proposal_id,
-                    operation_id=latest.operation_id,
-                    operation_version=latest.operation_version,
-                    revision=latest.revision,
-                    fingerprint=latest.fingerprint,
-                    session_id=latest.session_id,
-                    chain_id=latest.chain_id,
-                    command_id=latest.command_id,
-                    target=latest.target,
-                    preconditions=latest.preconditions,
-                    actor_type=actor_type,
-                    confirmed_at=identity_value(owner="agent.proposal.confirm_stale", slot="confirmed_at",
-                                                inputs=identity_inputs, create=_now),
-                    status="stale",
-                    changes=latest.changes,
-                )
-                append_jsonl_atomic(self._path(proposal_id), stale.to_dict())
-                raise ProposalStaleError("proposal preconditions changed")
-
             confirmation = ProposalConfirmation(
-                proposal_id=latest.proposal_id,
-                operation_id=latest.operation_id,
-                operation_version=latest.operation_version,
-                revision=latest.revision,
-                fingerprint=latest.fingerprint,
-                session_id=latest.session_id,
-                chain_id=latest.chain_id,
-                command_id=latest.command_id,
-                target=latest.target,
-                preconditions=latest.preconditions,
-                actor_type=actor_type,
-                confirmed_at=identity_value(owner="agent.proposal.confirm", slot="confirmed_at",
-                                            inputs=identity_inputs, create=_now),
-                status="confirmed",
-                changes=latest.changes,
+                **_proposal_identity(vars(latest)), actor_type=actor_type,
+                confirmed_at=identity_value(
+                    owner="agent.proposal.confirm_stale" if stale else "agent.proposal.confirm",
+                    slot="confirmed_at", inputs=identity_inputs, create=_now),
+                status="stale" if stale else "confirmed", changes=latest.changes,
             )
             append_jsonl_atomic(self._path(proposal_id), confirmation.to_dict())
+            if stale:
+                raise ProposalStaleError("proposal preconditions changed")
             return confirmation
 
     def decline(
@@ -607,17 +559,7 @@ class ProposalStore:
             if status != "pending":
                 raise ProposalConfirmationError(f"proposal is {status}")
             decision = ProposalDecision(
-                proposal_id=latest.proposal_id,
-                operation_id=latest.operation_id,
-                operation_version=latest.operation_version,
-                revision=latest.revision,
-                fingerprint=latest.fingerprint,
-                session_id=latest.session_id,
-                chain_id=latest.chain_id,
-                command_id=latest.command_id,
-                target=latest.target,
-                preconditions=latest.preconditions,
-                actor_type=actor_type,
+                **_proposal_identity(vars(latest)), actor_type=actor_type,
                 decided_at=identity_value(owner="agent.proposal.decline", slot="decided_at",
                                           inputs={"previous": latest.to_dict(), "actor_type": actor_type,
                                                   "reason": reason}, create=_now),
@@ -687,15 +629,7 @@ class ProposalStore:
             confirmation = self.latest_confirmation(proposal_id)
             if confirmation is None or confirmation.status != "confirmed":
                 raise ProposalConfirmationError("proposal is not confirmed")
-            expected_context = confirmation.preconditions.get("context_fingerprint")
-            expected_head = confirmation.preconditions.get("active_head_run_id")
-            if (
-                expected_context is not None
-                and current_context_fingerprint != expected_context
-            ) or (
-                expected_head is not None
-                and current_active_head_run_id != expected_head
-            ):
+            if _source_changed(confirmation.preconditions, current_context_fingerprint, current_active_head_run_id):
                 raise ProposalStaleError("proposal preconditions changed")
             return confirmation
 
@@ -734,9 +668,9 @@ class ProposalStore:
             "operation_id": operation_id,
             "operation_version": operation_version,
             "revision": revision,
-            "target": target,
-            "preconditions": preconditions,
-            "changes": changes,
+            "target": dict(target),
+            "preconditions": dict(preconditions),
+            "changes": dict(changes),
             "evidence_refs": evidence,
             "expected_effect": effects,
             "risks": risk_items,
@@ -744,19 +678,7 @@ class ProposalStore:
         canonical = json.dumps(identity, ensure_ascii=False, sort_keys=True, default=list)
         fingerprint = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         return ProposalRevision(
-            proposal_id=proposal_id,
-            operation_id=operation_id,
-            operation_version=operation_version,
-            revision=revision,
-            session_id=session_id,
-            chain_id=chain_id,
-            command_id=command_id,
-            target=dict(target),
-            preconditions=dict(preconditions),
-            changes=dict(changes),
-            evidence_refs=evidence,
-            expected_effect=effects,
-            risks=risk_items,
+            **identity, session_id=session_id, chain_id=chain_id, command_id=command_id,
             created_at=identity_value(owner="agent.proposal.revision", slot="created_at",
                                       inputs={"revision": {**json.loads(canonical), "session_id": session_id,
                                                            "chain_id": chain_id, "command_id": command_id},
