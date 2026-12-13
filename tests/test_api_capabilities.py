@@ -24,3 +24,35 @@ def test_get_capabilities_returns_derived_manifest():
 
     assert response.status_code == 200
     assert response.json() == build_capabilities()
+
+
+def test_initial_models_omit_the_rerun_version_override():
+    models = build_capabilities()["model_types"]
+    for model in models:
+        assert all(param["key"] != "numerical_engine_version" for param in model.get("params", ()))
+
+
+def test_rerun_models_add_one_optional_version_control_without_changing_initial_forms():
+    initial = build_capabilities()["model_types"]
+    rerun = {model["key"]: model for model in build_capabilities(for_rerun=True)["model_types"]}
+    control = {
+        "key": "numerical_engine_version", "kind": "select", "label": "Numerical engine version",
+        "required": False, "options": ["v1", "v2"],
+    }
+    assert set(rerun) == {model["key"] for model in initial}
+    for model in initial:
+        expected = {**model, "params": [*model["params"], control]} if "params" in model else model
+        assert rerun[model["key"]] == expected
+    assert build_capabilities()["model_types"] == initial
+
+
+def test_did_model_nodes_offer_the_executable_rerun_override():
+    from workbench.lineage.op_contract import resolve_operation_contract, validate_overrides
+
+    for family in ("cs_did", "sa_did", "dcdh"):
+        contract = resolve_operation_contract(stage="model", manifest={"requested_model_type": family})
+        assert contract is not None
+        control, = [option for option in contract.editable_schema if option["key"] == "numerical_engine_version"]
+        assert control["options"] == ["v1", "v2"]
+        for version in control["options"]:
+            validate_overrides(contract, {"numerical_engine_version": version})
