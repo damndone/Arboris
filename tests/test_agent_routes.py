@@ -55,6 +55,38 @@ def _context_packet() -> dict[str, object]:
     }
 
 
+def _create_chain(client, project_root):
+    created = client.post(
+        "/agent/sessions",
+        params={"project_root": str(project_root)},
+        json={
+            "role": "chain",
+            "chain_id": "chain-a",
+            "run_id": "run-a",
+            "context_packet": _context_packet(),
+        },
+    )
+    return created
+
+
+def _project_with_run(tmp_path):
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    _write_inspectable_run(project_root)
+    return project_root
+
+
+def _empty_project(tmp_path):
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    return project_root
+
+
+def _configure_adapter(monkeypatch):
+    monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
+    monkeypatch.setattr(agent_route_runtime, "OpenAICompatibleModelAdapter", FakeAgentAdapter)
+
+
 def test_chain_protocol_uses_notebook_receipt_evidence_directly() -> None:
     """Receipt projections are final bounded evidence, not operation records."""
     from workbench.http.agent_routes import CHAIN_AGENT_PROTOCOL
@@ -71,22 +103,11 @@ def test_agent_session_turn_is_durable_and_replayable(
     from workbench.http import agent_routes
 
     FakeAgentAdapter.instances.clear()
-    monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    monkeypatch.setattr(agent_route_runtime, "OpenAICompatibleModelAdapter", FakeAgentAdapter)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
+    _configure_adapter(monkeypatch)
+    project_root = _empty_project(tmp_path)
 
     with TestClient(app) as client:
-        created = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project_root)},
-            json={
-                "role": "chain",
-                "chain_id": "chain-a",
-                "run_id": "run-a",
-                "context_packet": _context_packet(),
-            },
-        )
+        created = _create_chain(client, project_root)
         assert created.status_code == 200
         session = created.json()
         assert session["role"] == "chain"
@@ -142,9 +163,7 @@ def test_chain_session_canonicalizes_client_head_against_durable_chain(
 
     from workbench.agent.chains import ChainStore
 
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    _write_inspectable_run(project_root)
+    project_root = _project_with_run(tmp_path)
     copytree(project_root / "runs" / "run-a", project_root / "runs" / "run-b")
     ChainStore(project_root / "workbench").create_root(
         chain_id="chain-a",
@@ -227,9 +246,7 @@ def test_chain_session_rebuilds_minimal_forest_selection_context(
 
     from workbench.agent.chains import ChainStore
 
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    _write_inspectable_run(project_root)
+    project_root = _project_with_run(tmp_path)
     copytree(project_root / "runs" / "run-a", project_root / "runs" / "run-b")
     ChainStore(project_root / "workbench").create_root(
         chain_id="chain-a",
@@ -290,20 +307,10 @@ def test_agent_turn_abort_rejects_when_the_session_has_no_active_turn(
     from workbench.http import agent_routes
 
     monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
+    project_root = _empty_project(tmp_path)
 
     with TestClient(app) as client:
-        created = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project_root)},
-            json={
-                "role": "chain",
-                "chain_id": "chain-a",
-                "run_id": "run-a",
-                "context_packet": _context_packet(),
-            },
-        )
+        created = _create_chain(client, project_root)
         assert created.status_code == 200
 
         stopped = client.post(
@@ -330,21 +337,11 @@ def test_agent_turn_abort_targets_only_the_live_session_turn(
             self.aborted = True
 
     monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
+    project_root = _empty_project(tmp_path)
     live = ActiveAgent()
 
     with TestClient(app) as client:
-        created = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project_root)},
-            json={
-                "role": "chain",
-                "chain_id": "chain-a",
-                "run_id": "run-a",
-                "context_packet": _context_packet(),
-            },
-        )
+        created = _create_chain(client, project_root)
         assert created.status_code == 200
         session_id = created.json()["session_id"]
         monkeypatch.setitem(
@@ -370,22 +367,11 @@ def test_chain_turn_receives_structured_proposal_protocol(
     from workbench.http import agent_routes
 
     FakeAgentAdapter.instances.clear()
-    monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    monkeypatch.setattr(agent_route_runtime, "OpenAICompatibleModelAdapter", FakeAgentAdapter)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
+    _configure_adapter(monkeypatch)
+    project_root = _empty_project(tmp_path)
 
     with TestClient(app) as client:
-        created = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project_root)},
-            json={
-                "role": "chain",
-                "chain_id": "chain-a",
-                "run_id": "run-a",
-                "context_packet": _context_packet(),
-            },
-        )
+        created = _create_chain(client, project_root)
         assert created.status_code == 200
         session_id = created.json()["session_id"]
 
@@ -413,8 +399,7 @@ def test_chain_turn_receives_structured_proposal_protocol(
 
 
 def test_agent_session_rejects_oversized_context_and_unknown_session(tmp_path: Path) -> None:
-    project_root = tmp_path / "project"
-    project_root.mkdir()
+    project_root = _empty_project(tmp_path)
     with TestClient(app) as client:
         oversized = client.post(
             "/agent/sessions",
@@ -436,8 +421,7 @@ def test_agent_session_never_returns_provider_secret(tmp_path: Path, monkeypatch
     from workbench.http import agent_routes
 
     monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
+    project_root = _empty_project(tmp_path)
     with TestClient(app) as client:
         response = client.post(
             "/agent/sessions",
@@ -611,8 +595,7 @@ def test_graph_projection_returns_the_node_and_its_agent_links(tmp_path: Path) -
 
 
 def test_graph_projection_rejects_unknown_scope(tmp_path: Path) -> None:
-    project_root = tmp_path / "project"
-    project_root.mkdir()
+    project_root = _empty_project(tmp_path)
     with TestClient(app) as client:
         response = client.get(
             "/agent/navigation/graph",
@@ -697,9 +680,7 @@ def test_graph_fork_proposal_route_confirms_into_child_agent_without_child_run(
 
     monkeypatch.setattr("workbench.http.agent_route_runtime.OpenAICompatibleModelAdapter", no_provider)
     monkeypatch.setattr("workbench.http.agent_route_runtime.load_llm_config", no_provider)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    _write_inspectable_run(project_root)
+    project_root = _project_with_run(tmp_path)
 
     with TestClient(app) as client:
         created = client.post(
@@ -751,9 +732,7 @@ def test_graph_fork_proposal_route_confirms_into_child_agent_without_child_run(
 def test_graph_fork_proposal_rejects_a_request_head_outside_chain_scope(
     tmp_path: Path,
 ) -> None:
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    _write_inspectable_run(project_root)
+    project_root = _project_with_run(tmp_path)
     run_b = project_root / "runs" / "run-b"
     run_b.mkdir()
     (run_b / "run_manifest.json").write_text(
@@ -951,21 +930,10 @@ def test_chain_turn_persists_structured_proposal_from_tool_call(
     ProposalCallingAdapter.instances.clear()
     monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
     monkeypatch.setattr(agent_route_runtime, "OpenAICompatibleModelAdapter", ProposalCallingAdapter)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    _write_inspectable_run(project_root)
+    project_root = _project_with_run(tmp_path)
 
     with TestClient(app) as client:
-        created = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project_root)},
-            json={
-                "role": "chain",
-                "chain_id": "chain-a",
-                "run_id": "run-a",
-                "context_packet": _context_packet(),
-            },
-        )
+        created = _create_chain(client, project_root)
         assert created.status_code == 200
         session_id = created.json()["session_id"]
 
@@ -1042,21 +1010,10 @@ def test_proposal_is_listed_and_confirmation_is_pending_without_rerun_mutation(
     from workbench.http import agent_routes
 
     monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    _write_inspectable_run(project_root)
+    project_root = _project_with_run(tmp_path)
 
     with TestClient(app) as client:
-        created = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project_root)},
-            json={
-                "role": "chain",
-                "chain_id": "chain-a",
-                "run_id": "run-a",
-                "context_packet": _context_packet(),
-            },
-        )
+        created = _create_chain(client, project_root)
         assert created.status_code == 200
         session_id = created.json()["session_id"]
         proposal = _create_route_proposal(project_root, session_id=session_id)
@@ -1113,9 +1070,7 @@ def test_proposal_confirmation_is_scoped_and_stale_context_fails_closed(
     from workbench.http import agent_routes
 
     monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    _write_inspectable_run(project_root)
+    project_root = _project_with_run(tmp_path)
 
     with TestClient(app) as client:
         first = client.post(
@@ -1181,9 +1136,7 @@ def test_proposal_confirmation_uses_chain_store_active_head(
     from workbench.http import agent_routes
 
     monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    _write_inspectable_run(project_root)
+    project_root = _project_with_run(tmp_path)
     run_b = project_root / "runs" / "run-b"
     run_b.mkdir()
     (run_b / "run_manifest.json").write_text(
@@ -1228,9 +1181,7 @@ def test_proposal_decline_is_a_scoped_append_only_decision(
     from workbench.http import agent_routes
 
     monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    _write_inspectable_run(project_root)
+    project_root = _project_with_run(tmp_path)
 
     with TestClient(app) as client:
         session_id = client.post(
@@ -1289,9 +1240,7 @@ def test_proposal_revision_route_preserves_scope_and_rejects_stale_revision(
     from workbench.http import agent_routes
 
     monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    _write_inspectable_run(project_root)
+    project_root = _project_with_run(tmp_path)
 
     with TestClient(app) as client:
         session_id = client.post(
@@ -1354,9 +1303,7 @@ def test_chain_turn_wires_scoped_read_only_tools_without_mutation(
     ToolCallingAdapter.instances.clear()
     monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
     monkeypatch.setattr(agent_route_runtime, "OpenAICompatibleModelAdapter", ToolCallingAdapter)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    _write_inspectable_run(project_root)
+    project_root = _project_with_run(tmp_path)
     before = _snapshot(project_root)
 
     with TestClient(app) as client:
@@ -1440,10 +1387,8 @@ def test_main_role_turn_exposes_project_evidence_and_permissioned_operation_tool
     from workbench.http import agent_routes
 
     FakeAgentAdapter.instances.clear()
-    monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    monkeypatch.setattr(agent_route_runtime, "OpenAICompatibleModelAdapter", FakeAgentAdapter)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
+    _configure_adapter(monkeypatch)
+    project_root = _empty_project(tmp_path)
 
     with TestClient(app) as client:
         created = client.post(
@@ -1546,10 +1491,8 @@ def test_main_turn_refreshes_protocol_for_existing_session(
     from workbench.http import agent_routes
 
     FakeAgentAdapter.instances.clear()
-    monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    monkeypatch.setattr(agent_route_runtime, "OpenAICompatibleModelAdapter", FakeAgentAdapter)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
+    _configure_adapter(monkeypatch)
+    project_root = _empty_project(tmp_path)
 
     with TestClient(app) as client:
         created = client.post(
@@ -1616,9 +1559,7 @@ def test_natural_language_turn_can_propose_registry_enabled_graph_fork(
     ProposingAdapter.instances.clear()
     monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
     monkeypatch.setattr(agent_route_runtime, "OpenAICompatibleModelAdapter", ProposingAdapter)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    _write_inspectable_run(project_root)
+    project_root = _project_with_run(tmp_path)
     ProposingAdapter.proposal_arguments = {
         "operation_id": "graph.fork",
         "operation_version": "v1",
@@ -1641,16 +1582,7 @@ def test_natural_language_turn_can_propose_registry_enabled_graph_fork(
     }
 
     with TestClient(app) as client:
-        created = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project_root)},
-            json={
-                "role": "chain",
-                "chain_id": "chain-a",
-                "run_id": "run-a",
-                "context_packet": _context_packet(),
-            },
-        )
+        created = _create_chain(client, project_root)
         session_id = created.json()["session_id"]
         turn = client.post(
             f"/agent/sessions/{session_id}/turns",
@@ -1701,9 +1633,7 @@ def test_unsupported_natural_language_operation_creates_no_proposal_or_effect(
     ProposingAdapter.instances.clear()
     monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
     monkeypatch.setattr(agent_route_runtime, "OpenAICompatibleModelAdapter", ProposingAdapter)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    _write_inspectable_run(project_root)
+    project_root = _project_with_run(tmp_path)
     ProposingAdapter.proposal_arguments = {
         "operation_id": "data.cleaning",
         "operation_version": "v1",
@@ -1726,16 +1656,7 @@ def test_unsupported_natural_language_operation_creates_no_proposal_or_effect(
     }
 
     with TestClient(app) as client:
-        created = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project_root)},
-            json={
-                "role": "chain",
-                "chain_id": "chain-a",
-                "run_id": "run-a",
-                "context_packet": _context_packet(),
-            },
-        )
+        created = _create_chain(client, project_root)
         session_id = created.json()["session_id"]
         turn = client.post(
             f"/agent/sessions/{session_id}/turns",
@@ -2167,8 +2088,7 @@ def test_two_turns_sent_at_once_to_one_session_run_one_and_refuse_the_other(
 
     monkeypatch.setattr(agent_route_runtime, "load_llm_config", slow_config)
     monkeypatch.setattr(agent_route_runtime, "OpenAICompatibleModelAdapter", FakeAgentAdapter)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
+    project_root = _empty_project(tmp_path)
 
     # Without the context manager every request gets its own event loop and
     # thread, so the two turns really overlap.

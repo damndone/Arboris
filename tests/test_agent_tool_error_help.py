@@ -15,6 +15,12 @@ from workbench.agent.tools import ToolDefinition, ToolRegistry, validation_detai
 from workbench.contracts.common.errors import OperationValidationError
 
 
+def _call(registry, call_id, tool_id, arguments, *, session_id="s"):
+    return asyncio.run(registry.execute({
+        "tool_call_id": call_id, "tool_id": tool_id, "arguments": arguments,
+    }, session_id=session_id))
+
+
 def test_an_unexpected_field_names_the_allowed_ones_and_the_likely_one():
     details = validation_details(_UPDATE_PLAN_SCHEMA, {
         "question": "q", "criteria": ["c"],
@@ -42,8 +48,7 @@ def test_the_help_reaches_the_model_through_a_tool_call():
     registry = ToolRegistry()
     registry.register(ToolDefinition(tool_id="propose", version="v1", input_schema={"type": "object"},
                                      side_effect="none", scope_requirements=(), handler=refuse))
-    result = asyncio.run(registry.execute({"tool_call_id": "c1", "tool_id": "propose", "arguments": {}},
-                                          session_id="s"))
+    result = _call(registry, "c1", "propose", {})
     assert result.ok is False
     assert "Did you mean event_col -> event_column?" in result.error_details[0]["message"]
 
@@ -75,13 +80,11 @@ def test_wrong_version_is_not_executed_or_implicitly_upgraded():
         handler=lambda args, context: calls.append(args)))
     arguments = _workflow_request()
     arguments['operation_version'] = '1'
-    refused = asyncio.run(registry.execute({'tool_call_id': 'wrong', 'tool_id': 'run_operation',
-                                           'arguments': arguments}, session_id='session'))
+    refused = _call(registry, 'wrong', 'run_operation', arguments, session_id='session')
     assert not refused.ok and not calls
     assert any(d.get('path') == 'operation_version' for d in refused.error_details), refused
     arguments['operation_version'] = 'v1'
-    accepted = asyncio.run(registry.execute({'tool_call_id': 'fixed', 'tool_id': 'run_operation',
-                                            'arguments': arguments}, session_id='session'))
+    accepted = _call(registry, 'fixed', 'run_operation', arguments, session_id='session')
     assert accepted.ok and calls == [arguments]
 
 
@@ -104,8 +107,9 @@ def test_unknown_contract_version_is_visible_with_registered_versions_but_intern
         return operations.require(arguments['operation_id'], arguments['operation_version'])
     registry.register(ToolDefinition(tool_id='inspect_operation_contract', version='v1',
         input_schema={'type': 'object'}, side_effect='none', handler=lookup))
-    result = asyncio.run(registry.execute({'tool_call_id': 'version', 'tool_id': 'inspect_operation_contract',
-        'arguments': {'operation_id': 'operation.multi_step', 'operation_version': '1'}}, session_id='s'))
+    result = _call(
+        registry, 'version', 'inspect_operation_contract',
+        {'operation_id': 'operation.multi_step', 'operation_version': '1'})
     assert not result.ok and result.error == 'UnknownOperationError'
     assert result.error_details and 'registered versions: v1' in result.error_details[0]['message'], result
     assert 'operation.multi_step@1' in result.error_details[0]['message']
@@ -113,8 +117,7 @@ def test_unknown_contract_version_is_visible_with_registered_versions_but_intern
         raise RuntimeError('private internal detail')
     registry.register(ToolDefinition(tool_id='inspect_internal', version='v1',
         input_schema={'type': 'object'}, side_effect='none', handler=internal))
-    failure = asyncio.run(registry.execute({'tool_call_id': 'internal', 'tool_id': 'inspect_internal',
-                                           'arguments': {}}, session_id='s'))
+    failure = _call(registry, 'internal', 'inspect_internal', {})
     assert not failure.ok and failure.error_details is None
     assert 'private internal detail' not in str(failure.to_payload())
 
@@ -134,8 +137,7 @@ def test_workflow_step_as_root_keeps_refusal_and_points_to_its_workflow_contract
     arguments["operation_id"] = operation_id
     original = copy.deepcopy(arguments)
 
-    refused = asyncio.run(registry.execute({"tool_call_id": "wrong-root", "tool_id": "run_operation",
-                                           "arguments": arguments}, session_id="s"))
+    refused = _call(registry, "wrong-root", "run_operation", arguments)
 
     assert not refused.ok and refused.error == "invalid_tool_arguments"
     assert not calls and arguments == original
@@ -165,8 +167,7 @@ def test_a_workflow_step_named_as_the_operation_is_read_as_that_step(tmp_path):
     original = copy.deepcopy(arguments)
 
     # What the refusal's retry hint used to ask for is simply done, with a note.
-    read = asyncio.run(registry.execute({"tool_call_id": "wrong-inspect", "tool_id": "inspect_operation_contract",
-                                         "arguments": arguments}, session_id="s"))
+    read = _call(registry, "wrong-inspect", "inspect_operation_contract", arguments)
 
     assert read.ok and "workflow step" in read.output["workbench_notes"][0]
     assert list(read.output["contract"]["step_vocabulary"]["step_operations"]) == ["model.genesis"]
@@ -192,8 +193,7 @@ def test_panel_family_refusal_describes_the_live_contract_without_switching_fami
     registry.register(ToolDefinition(tool_id="validate_genesis", version="v1", side_effect="none",
         input_schema={"type": "object"}, handler=lambda arguments, context: validate_model_genesis_spec(arguments)))
 
-    refused = asyncio.run(registry.execute({"tool_call_id": "family", "tool_id": "validate_genesis",
-                                           "arguments": spec}, session_id="s"))
+    refused = _call(registry, "family", "validate_genesis", spec)
 
     assert not refused.ok and refused.error == "OperationValidationError" and spec == original
     message = refused.error_details[0]["message"]
@@ -245,8 +245,7 @@ def test_long_family_refusal_keeps_usable_help_within_the_existing_bound():
     registry.register(ToolDefinition(tool_id="validate_genesis", version="v1", side_effect="none",
         input_schema={"type": "object"}, handler=refuse))
 
-    refused = asyncio.run(registry.execute({"tool_call_id": "long-family", "tool_id": "validate_genesis",
-                                           "arguments": {}}, session_id="s"))
+    refused = _call(registry, "long-family", "validate_genesis", {})
 
     message = refused.error_details[0]["message"]
     assert len(message) <= MAX_VALIDATION_DETAIL_CHARS
@@ -262,8 +261,7 @@ def _workflow_dependency_refusal(arguments):
     registry.register(ToolDefinition(tool_id="run_operation", version="v1", side_effect="proposal",
         input_schema=OperationRegistry().proposal_tool_schema(),
         handler=lambda submitted, context: validate_workflow_steps(submitted["changes"]["steps"])))
-    return asyncio.run(registry.execute({"tool_call_id": "dependency", "tool_id": "run_operation",
-                                        "arguments": arguments}, session_id="s"))
+    return _call(registry, "dependency", "run_operation", arguments)
 
 
 def test_unknown_workflow_dependency_retains_refusal_and_names_its_local_scope():
@@ -339,8 +337,7 @@ def test_saved_plan_steps_are_refused_until_the_caller_explicitly_submits_writab
     arguments = {"steps": returned["steps"]}
     original = copy.deepcopy(arguments)
     before = store._path("s").read_bytes()
-    refused = asyncio.run(registry.execute({"tool_call_id": "copied-plan", "tool_id": "update_plan",
-                                           "arguments": arguments}, session_id="s"))
+    refused = _call(registry, "copied-plan", "update_plan", arguments)
 
     assert not refused.ok and refused.error == "invalid_tool_arguments"
     assert not calls and arguments == original and store._path("s").read_bytes() == before
@@ -357,8 +354,7 @@ def test_saved_plan_steps_are_refused_until_the_caller_explicitly_submits_writab
 
     writable = {"steps": [{key: value for key, value in step.items() if key in allowed}
                            for step in returned["steps"]]}
-    accepted = asyncio.run(registry.execute({"tool_call_id": "explicit-plan", "tool_id": "update_plan",
-                                            "arguments": writable}, session_id="s"))
+    accepted = _call(registry, "explicit-plan", "update_plan", writable)
     assert accepted.ok and accepted.output["saved"] is True and calls == [writable]
     assert len(store.history("s")) == 2
     assert store.current("s").steps[1].added_after_results is True
@@ -375,8 +371,7 @@ def test_plan_step_retry_hint_uses_the_registered_schema():
                                      input_schema=schema, handler=lambda args, context: calls.append(args)))
     arguments = {"steps": [{"step_id": "s", "title": "t", "operation_ids": [], "permission_class": "read"}]}
 
-    refused = asyncio.run(registry.execute({"tool_call_id": "registered-fields", "tool_id": "update_plan",
-                                           "arguments": arguments}, session_id="s"))
+    refused = _call(registry, "registered-fields", "update_plan", arguments)
 
     assert not refused.ok and not calls
     (detail,) = refused.error_details
@@ -397,8 +392,7 @@ def test_plan_step_retry_hint_does_not_apply_to_other_tools_paths_or_constraints
                                      input_schema=_UPDATE_PLAN_SCHEMA, handler=lambda args, context: calls.append(args)))
     original = copy.deepcopy(arguments)
 
-    refused = asyncio.run(registry.execute({"tool_call_id": "other-input", "tool_id": tool_id,
-                                           "arguments": arguments}, session_id="s"))
+    refused = _call(registry, "other-input", tool_id, arguments)
 
     assert not refused.ok and refused.error == "invalid_tool_arguments" and not calls
     assert all("retry_hint" not in detail for detail in refused.error_details)

@@ -515,6 +515,12 @@ def _context_call(registry, call_id, tool_id, arguments, *, session_id="chain-se
     }, session_id=session_id))
 
 
+def _chain_context(tmp_path, project_root):
+    provider = _load_provider_type()(project_root)
+    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    return provider, orchestrator
+
+
 def _load_provider_type():
     try:
         module = importlib.import_module("workbench.agent.context_tools")
@@ -545,8 +551,7 @@ def test_configured_chain_exposes_read_only_node_context_provider(
     tmp_path: Path,
 ) -> None:
     project_root = _project_run(tmp_path)
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    provider, orchestrator = _chain_context(tmp_path, project_root)
     registry = orchestrator.tool_registry("chain-a")
 
     tool_ids = {item["tool_id"] for item in registry.descriptors()}
@@ -736,8 +741,7 @@ def test_notebook_workflow_results_discover_only_committed_sibling_evidence(
 ) -> None:
     project_root = tmp_path / "project"
     _write_notebook_workflow_receipt(project_root)
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    provider, orchestrator = _chain_context(tmp_path, project_root)
     registry = orchestrator.tool_registry("chain-a")
 
     assert "inspect_notebook_workflow_results" in {
@@ -1137,8 +1141,7 @@ def test_completed_workflow_result_is_discoverable_as_bounded_evidence(
 ) -> None:
     project_root = _project_run(tmp_path)
     operation_record_id, artifact_id = _write_completed_workflow_result(project_root)
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    provider, orchestrator = _chain_context(tmp_path, project_root)
     registry = orchestrator.tool_registry("chain-a")
 
     tool_ids = {item["tool_id"] for item in registry.descriptors()}
@@ -1199,8 +1202,7 @@ def test_rerun_precheck_rejects_non_option_fields_before_confirmation(
     tmp_path: Path,
 ) -> None:
     project_root = _project_run(tmp_path)
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    provider, orchestrator = _chain_context(tmp_path, project_root)
 
     with pytest.raises(ToolVisibleError, match="OLS_MODEL_OPTIONS_UNKNOWN_FIELD"):
         orchestrator._precheck_model_options(
@@ -1218,8 +1220,7 @@ def test_rerun_precheck_uses_the_proposals_model_type_for_an_auto_run(
     project_root = _project_run(tmp_path)
     inputs = project_root / "runs" / "run-a" / "run_inputs.json"
     inputs.write_text(json.dumps({"rerun_of": None, "form": {"model_type": "auto"}}))
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    provider, orchestrator = _chain_context(tmp_path, project_root)
 
     with pytest.raises(ToolVisibleError, match="also set changes.model_type"):
         orchestrator._precheck_model_options(
@@ -1249,8 +1250,7 @@ def test_operation_artifact_rejects_a_record_from_another_chain(
         session_id="other-session",
         chain_id="chain-b",
     )
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    provider, orchestrator = _chain_context(tmp_path, project_root)
 
     result = _context_call(
         orchestrator.tool_registry("chain-a"), "call-foreign-operation-artifact", "inspect_operation_artifact", {
@@ -1277,8 +1277,7 @@ def test_operation_artifact_refuses_an_unregistered_figure_payload(
             "rendered_path": "artifacts/figures/plot.png",
         },
     )
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    provider, orchestrator = _chain_context(tmp_path, project_root)
 
     result = _context_call(
         orchestrator.tool_registry("chain-a"), "call-unregistered-figure", "inspect_operation_artifact", {
@@ -1316,8 +1315,7 @@ def test_operation_artifact_projects_declared_model_post_estimation_results(
             }
         },
     )
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    provider, orchestrator = _chain_context(tmp_path, project_root)
 
     result = _context_call(
         orchestrator.tool_registry("chain-a"), "call-declared-post-estimation", "inspect_operation_artifact", {
@@ -1353,8 +1351,7 @@ def test_operation_artifact_enforces_a_total_public_result_budget(
             }
         },
     )
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    provider, orchestrator = _chain_context(tmp_path, project_root)
 
     result = _context_call(
         orchestrator.tool_registry("chain-a"), "call-large-public-result", "inspect_operation_artifact", {
@@ -1382,8 +1379,7 @@ def test_operation_artifact_reserves_its_omission_marker(
             }
         },
     )
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    provider, orchestrator = _chain_context(tmp_path, project_root)
 
     result = _context_call(
         orchestrator.tool_registry("chain-a"), "call-reserved-omission-marker", "inspect_operation_artifact", {
@@ -1430,8 +1426,7 @@ def test_managed_chain_context_tool_rejects_a_forged_active_head(
     tmp_path: Path,
 ) -> None:
     project_root = _project_run(tmp_path)
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    provider, orchestrator = _chain_context(tmp_path, project_root)
     ChainStore(project_root / "workbench").create_root(
         chain_id="chain-a",
         run_family_id="legacy-family:run-b",
@@ -1455,8 +1450,7 @@ def test_invalid_node_probe_returns_one_visible_error_with_valid_targets(
     tmp_path: Path,
 ) -> None:
     project_root = _project_run(tmp_path)
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    provider, orchestrator = _chain_context(tmp_path, project_root)
 
     result = _context_call(orchestrator.tool_registry("chain-a"), "call-invalid-node", "inspect_node_context", {
         "owner_run_id": "run-a",
@@ -1495,8 +1489,7 @@ def test_result_summary_bounds_coefficient_rows_and_preserves_artifact_ref(
         ],
     }
     summary_path.write_text(json.dumps(summary), encoding="utf-8")
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    provider, orchestrator = _chain_context(tmp_path, project_root)
     result = _context_call(
         orchestrator.tool_registry("chain-a"), "call-result-summary-bounded", "inspect_result_summary", {
             **_ols_address(),
@@ -2102,8 +2095,7 @@ def test_time_series_summary_reads_only_bounded_public_artifacts(
             encoding="utf-8",
         )
 
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    provider, orchestrator = _chain_context(tmp_path, project_root)
     before = _project_bytes(project_root)
     result = _context_call(
         orchestrator.tool_registry("chain-a"), "call-time-series-summary", "inspect_time_series_summary", {
@@ -2168,8 +2160,7 @@ def test_time_series_summary_reads_blocked_manifest_and_frozen_run_input(
         encoding="utf-8",
     )
 
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    provider, orchestrator = _chain_context(tmp_path, project_root)
     result = _context_call(
         orchestrator.tool_registry("chain-a"), "call-blocked-time-series-summary", "inspect_time_series_summary", {
             **_ols_address(),
@@ -2249,8 +2240,7 @@ def test_time_series_summary_projects_a_registered_ets_result_without_raw_series
         encoding="utf-8",
     )
 
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    provider, orchestrator = _chain_context(tmp_path, project_root)
     result = _context_call(
         orchestrator.tool_registry("chain-a"), "call-ets-summary", "inspect_time_series_summary", {
             **_ols_address(),
@@ -2394,8 +2384,7 @@ def test_operation_contract_rejects_unregistered_operation_without_writes(
     tmp_path: Path,
 ) -> None:
     project_root = _project_run(tmp_path)
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    provider, orchestrator = _chain_context(tmp_path, project_root)
     registry = orchestrator.tool_registry("chain-a")
 
     before = _project_bytes(project_root)
@@ -2429,8 +2418,7 @@ def test_diagnostics_preserves_malformed_summary_as_read_only_preview_state(
         "not json",
         encoding="utf-8",
     )
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    provider, orchestrator = _chain_context(tmp_path, project_root)
     result = _context_call(
         orchestrator.tool_registry("chain-a"), "call-diagnostics-malformed", "inspect_diagnostics", {
             **_ols_address(),
@@ -2449,8 +2437,7 @@ def test_result_summary_preserves_malformed_summary_state_without_raw_results(
         "not json",
         encoding="utf-8",
     )
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    provider, orchestrator = _chain_context(tmp_path, project_root)
     result = _context_call(
         orchestrator.tool_registry("chain-a"), "call-result-summary-malformed", "inspect_result_summary", {
             **_ols_address(),
@@ -2472,8 +2459,7 @@ def test_artifact_preview_reports_running_lifecycle_without_writes(
         json.dumps({"status": "running"}),
         encoding="utf-8",
     )
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    provider, orchestrator = _chain_context(tmp_path, project_root)
     before = _project_bytes(project_root)
     result = _context_call(
         orchestrator.tool_registry("chain-a"), "call-artifact-preview-running", "inspect_artifact_preview", {
