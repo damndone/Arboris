@@ -244,6 +244,37 @@ class InvalidArgumentsThenSubmitAdapter:
         yield ModelStreamEvent.done(request.request_id, finish_reason="tool_calls")
 
 
+def _ets_agent(adapter):
+    return NotebookPlanningAgent(
+        adapter=adapter,
+        capability_catalog={"time_series.ets": {}},
+        inspection_executor=lambda requests, current: _evidence(),
+    )
+
+
+def _time_index_call():
+    return {
+        "tool_call_id": "inspect-valid",
+        "tool_id": "request_notebook_inspections",
+        "arguments": {"requests": [{"inspection_id": "time_index.v1", "target_ref": "run:active", "arguments": {}}]},
+    }
+
+
+def _plan_empty_run(agent, tmp_path):
+    return agent.plan(
+        context=_context(make_project(tmp_path)),
+        initial_evidence=DataEvidencePackV1("run:run_001", ()),
+    )
+
+
+def _node_preconditions(context):
+    return {
+        "context_version": "node-operation-context/v1",
+        "context_fingerprint": freshness_dependency_fingerprint(context),
+        "owner_resolution": "single_candidate",
+    }
+
+
 def test_provider_plan_runs_registered_inspection_then_submits_batch(tmp_path: Path) -> None:
     project = make_project(tmp_path)
     evidence = _evidence()
@@ -1513,10 +1544,7 @@ def test_provider_plan_runs_target_model_options_validator_before_accepting_batc
         proposal_validator=validate_target,
     )
 
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
+    result = _plan_empty_run(agent, tmp_path)
 
     assert len(result.option_drafts) == 1
     assert len(seen) == 2
@@ -1540,10 +1568,7 @@ def test_provider_plan_surfaces_a_bounded_timeout(tmp_path: Path) -> None:
     )
 
     with pytest.raises(NotebookPlanningTimeout, match="exceeded"):
-        agent.plan(
-            context=_context(make_project(tmp_path)),
-            initial_evidence=DataEvidencePackV1("run:run_001", ()),
-        )
+        _plan_empty_run(agent, tmp_path)
 
 
 def test_provider_plan_enforces_one_total_planning_budget(tmp_path: Path) -> None:
@@ -1568,10 +1593,7 @@ def test_provider_plan_enforces_one_total_planning_budget(tmp_path: Path) -> Non
     )
 
     with pytest.raises(NotebookPlanningTimeout, match="total budget"):
-        agent.plan(
-            context=_context(make_project(tmp_path)),
-            initial_evidence=DataEvidencePackV1("run:run_001", ()),
-        )
+        _plan_empty_run(agent, tmp_path)
 
 
 def test_provider_plan_without_total_deadline_allows_bounded_corrections(
@@ -1755,10 +1777,7 @@ def test_provider_plan_keeps_evidence_from_multiple_inspection_rounds(tmp_path: 
         inspection_executor=inspect,
     )
 
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
+    result = _plan_empty_run(agent, tmp_path)
 
     assert {record.evidence_id for record in result.evidence_pack.records} == {
         "evidence:time",
@@ -1785,19 +1804,7 @@ def test_provider_gets_bounded_correction_for_invalid_inspection_id(tmp_path: Pa
                     ]
                 },
             },
-            {
-                "tool_call_id": "inspect-valid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
+            _time_index_call(),
             {
                 "tool_call_id": "submit-valid",
                 "tool_id": "submit_notebook_option_batch",
@@ -1812,10 +1819,7 @@ def test_provider_gets_bounded_correction_for_invalid_inspection_id(tmp_path: Pa
         inspection_executor=lambda requests, current: (executor_calls.append(requests) or _evidence()),
     )
 
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
+    result = _plan_empty_run(agent, tmp_path)
 
     assert result.inspection_requests[0].inspection_id == "time_index.v1"
     assert len(executor_calls) == 1
@@ -1925,19 +1929,7 @@ def test_provider_gets_bounded_correction_for_invalid_submission(tmp_path: Path)
     invalid["options"][0]["evidence_refs"][0]["result_hash"] = "sha256:not-the-time-result"
     adapter = ScriptedAdapter(
         [
-            {
-                "tool_call_id": "inspect-valid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
+            _time_index_call(),
             {
                 "tool_call_id": "submit-invalid",
                 "tool_id": "submit_notebook_option_batch",
@@ -1950,16 +1942,9 @@ def test_provider_gets_bounded_correction_for_invalid_submission(tmp_path: Path)
             },
         ]
     )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
+    agent = _ets_agent(adapter)
 
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
+    result = _plan_empty_run(agent, tmp_path)
 
     assert len(result.option_drafts) == 1
     assert len(adapter.requests) == 3
@@ -1980,19 +1965,7 @@ def test_provider_rewrites_internal_protocol_vocabulary_before_user_visibility(
     ]
     adapter = ScriptedAdapter(
         [
-            {
-                "tool_call_id": "inspect-valid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
+            _time_index_call(),
             {
                 "tool_call_id": "submit-protocol-leak",
                 "tool_id": "submit_notebook_option_batch",
@@ -2005,16 +1978,9 @@ def test_provider_rewrites_internal_protocol_vocabulary_before_user_visibility(
             },
         ]
     )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
+    agent = _ets_agent(adapter)
 
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
+    result = _plan_empty_run(agent, tmp_path)
 
     assert len(result.option_drafts) == 1
     assert len(adapter.requests) == 3
@@ -2049,19 +2015,7 @@ def test_provider_corrects_a_server_recommendation_validation_error(tmp_path: Pa
 
     adapter = ScriptedAdapter(
         [
-            {
-                "tool_call_id": "inspect-valid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
+            _time_index_call(),
             {
                 "tool_call_id": "submit-rejected",
                 "tool_id": "submit_notebook_option_batch",
@@ -2081,10 +2035,7 @@ def test_provider_corrects_a_server_recommendation_validation_error(tmp_path: Pa
         recommendation_validator=RejectOnceRecommendationValidator(),
     )
 
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
+    result = _plan_empty_run(agent, tmp_path)
 
     assert len(result.option_drafts) == 1
     assert len(adapter.requests) == 3
@@ -2106,10 +2057,7 @@ def test_provider_accepts_comparative_claim_bound_by_structured_evidence_ref(
         inspection_executor=lambda requests, current: _evidence(),
     )
 
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
+    result = _plan_empty_run(agent, tmp_path)
 
     assert len(result.option_drafts) == 1
 
@@ -2645,11 +2593,7 @@ def test_provider_normalizes_server_owned_dataset_pin_without_correction_turn(tm
         make_project(tmp_path),
         projection_source={"kind": "dataset", "upload_sha256": upload_sha256},
     )
-    genesis_preconditions = {
-        "context_version": "node-operation-context/v1",
-        "context_fingerprint": freshness_dependency_fingerprint(context),
-        "owner_resolution": "single_candidate",
-    }
+    genesis_preconditions = _node_preconditions(context)
     invalid = _submit_call()
     invalid["options"][0]["proposal"] = {
         **invalid["options"][0]["proposal"],
@@ -2680,11 +2624,7 @@ def test_provider_normalizes_server_owned_dataset_pin_without_correction_turn(tm
             },
         ]
     )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
+    agent = _ets_agent(adapter)
 
     result = agent.plan(
         context=context,
@@ -2713,11 +2653,7 @@ def test_dataset_root_submission_is_canonicalized_to_server_owned_source_pin(
         make_project(tmp_path),
         projection_source={"kind": "dataset", "upload_sha256": upload_sha256},
     )
-    genesis_preconditions = {
-        "context_version": "node-operation-context/v1",
-        "context_fingerprint": freshness_dependency_fingerprint(context),
-        "owner_resolution": "single_candidate",
-    }
+    genesis_preconditions = _node_preconditions(context)
     submission = _submission(
         {
             "rank": 1,
@@ -2788,11 +2724,7 @@ def test_native_capability_artifacts_are_canonicalized_from_published_vocabulary
         **option["proposal"],
         "operation_id": "model.genesis",
         "target": {"dataset_source_id": upload_sha256},
-        "preconditions": {
-            "context_version": "node-operation-context/v1",
-            "context_fingerprint": freshness_dependency_fingerprint(context),
-            "owner_resolution": "single_candidate",
-        },
+        "preconditions": _node_preconditions(context),
         "changes": {
             "model_params": {
                 "model_type": "logit",
@@ -2847,11 +2779,7 @@ def test_genesis_stale_capability_label_is_bound_to_nested_model_family(
         **option["proposal"],
         "operation_id": "model.genesis",
         "target": {"dataset_source_id": upload_sha256},
-        "preconditions": {
-            "context_version": "node-operation-context/v1",
-            "context_fingerprint": freshness_dependency_fingerprint(context),
-            "owner_resolution": "single_candidate",
-        },
+        "preconditions": _node_preconditions(context),
         "changes": {
             "model_params": {
                 "model_type": "logit",
@@ -2929,21 +2857,13 @@ def test_provider_normalizes_incomplete_genesis_preconditions_without_correction
             },
         ]
     )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
+    agent = _ets_agent(adapter)
 
     result = agent.plan(context=context, initial_evidence=DataEvidencePackV1("dataset", ()))
 
     assert len(result.option_drafts) == 1
     assert len(adapter.requests) == 2
-    assert result.option_drafts[0].proposal.preconditions == {
-        "context_version": "node-operation-context/v1",
-        "context_fingerprint": freshness_dependency_fingerprint(context),
-        "owner_resolution": "single_candidate",
-    }
+    assert result.option_drafts[0].proposal.preconditions == _node_preconditions(context)
 
 
 def test_provider_normalizes_custom_dataset_pin_without_provider_guess(
@@ -2976,11 +2896,7 @@ def test_provider_normalizes_custom_dataset_pin_without_provider_guess(
     )
 
     assert normalized.proposal.target == {"dataset_source_id": upload_sha256}
-    assert normalized.proposal.preconditions == {
-        "context_version": "node-operation-context/v1",
-        "context_fingerprint": freshness_dependency_fingerprint(context),
-        "owner_resolution": "single_candidate",
-    }
+    assert normalized.proposal.preconditions == _node_preconditions(context)
 
 
 def test_notebook_agent_accepts_did_genesis_with_family_timing_and_no_covariates(
@@ -3027,11 +2943,7 @@ def test_notebook_agent_accepts_did_genesis_with_family_timing_and_no_covariates
                 "operation_id": "model.genesis",
                 "operation_version": "v1",
                 "target": {"dataset_source_id": upload_sha256},
-                "preconditions": {
-                    "context_version": "node-operation-context/v1",
-                    "context_fingerprint": freshness_dependency_fingerprint(context),
-                    "owner_resolution": "single_candidate",
-                },
+                "preconditions": _node_preconditions(context),
                 "changes": {
                     "model_params": {
                         "model_type": "cs_did",
@@ -3114,11 +3026,7 @@ def test_notebook_agent_rejects_an_incomplete_iv_genesis_spec(
                 "operation_id": "model.genesis",
                 "operation_version": "v1",
                 "target": {"dataset_source_id": upload_sha256},
-                "preconditions": {
-                    "context_version": "node-operation-context/v1",
-                    "context_fingerprint": freshness_dependency_fingerprint(context),
-                    "owner_resolution": "single_candidate",
-                },
+                "preconditions": _node_preconditions(context),
                 "changes": {
                     "model_params": {
                         "model_type": "iv_2sls",
@@ -3226,11 +3134,7 @@ def test_notebook_agent_admits_recipe_genesis_without_y_or_x_and_rejects_legacy_
                 "operation_id": "model.genesis",
                 "operation_version": "v1",
                 "target": {"dataset_source_id": upload_sha256},
-                "preconditions": {
-                    "context_version": "node-operation-context/v1",
-                    "context_fingerprint": freshness_dependency_fingerprint(context),
-                    "owner_resolution": "single_candidate",
-                },
+                "preconditions": _node_preconditions(context),
                 "changes": {"model_params": model_params},
             },
             "expected_artifacts": [
@@ -3353,11 +3257,7 @@ def test_notebook_agent_applies_recipe_memory_default_then_rechecks_current_colu
                 "operation_id": "model.genesis",
                 "operation_version": "v1",
                 "target": {"dataset_source_id": upload_sha256},
-                "preconditions": {
-                    "context_version": "node-operation-context/v1",
-                    "context_fingerprint": freshness_dependency_fingerprint(context),
-                    "owner_resolution": "single_candidate",
-                },
+                "preconditions": _node_preconditions(context),
                 "changes": {
                     "model_params": {
                         "model_type": "time_series.ets",
@@ -3519,11 +3419,7 @@ def test_notebook_agent_applies_a_current_memory_default_with_exact_provenance(
                 "operation_id": "model.genesis",
                 "operation_version": "v1",
                 "target": {"dataset_source_id": upload_sha256},
-                "preconditions": {
-                    "context_version": "node-operation-context/v1",
-                    "context_fingerprint": freshness_dependency_fingerprint(context),
-                    "owner_resolution": "single_candidate",
-                },
+                "preconditions": _node_preconditions(context),
                 "changes": {
                     "model_params": {
                         "model_type": "ols",
@@ -3582,11 +3478,7 @@ def test_provider_rejects_genesis_without_evidence_backed_target(tmp_path: Path)
         **invalid["options"][0]["proposal"],
         "operation_id": "model.genesis",
         "target": {"dataset_source_id": upload_sha256},
-        "preconditions": {
-            "context_version": "node-operation-context/v1",
-            "context_fingerprint": freshness_dependency_fingerprint(context),
-            "owner_resolution": "single_candidate",
-        },
+        "preconditions": _node_preconditions(context),
         "changes": {"model_params": {"model_type": "ols", "x": ["treatment"]}},
     }
     valid = json.loads(json.dumps(invalid))
@@ -3618,11 +3510,7 @@ def test_provider_rejects_genesis_without_evidence_backed_target(tmp_path: Path)
             },
         ]
     )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
+    agent = _ets_agent(adapter)
 
     result = agent.plan(
         context=context,
@@ -3639,11 +3527,7 @@ def test_provider_gets_exact_genesis_changes_envelope_after_invalid_fields(tmp_p
         make_project(tmp_path),
         projection_source={"kind": "dataset", "upload_sha256": upload_sha256},
     )
-    genesis_preconditions = {
-        "context_version": "node-operation-context/v1",
-        "context_fingerprint": freshness_dependency_fingerprint(context),
-        "owner_resolution": "single_candidate",
-    }
+    genesis_preconditions = _node_preconditions(context)
     invalid = _submit_call()
     invalid["options"][0]["proposal"] = {
         **invalid["options"][0]["proposal"],
@@ -3684,11 +3568,7 @@ def test_provider_gets_exact_genesis_changes_envelope_after_invalid_fields(tmp_p
             },
         ]
     )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
+    agent = _ets_agent(adapter)
 
     result = agent.plan(context=context, initial_evidence=DataEvidencePackV1("dataset", ()))
 
@@ -3712,19 +3592,7 @@ def test_provider_gets_correction_for_duplicate_executable_options(tmp_path: Pat
     valid = _submit_call()
     adapter = ScriptedAdapter(
         [
-            {
-                "tool_call_id": "inspect-valid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
+            _time_index_call(),
             {
                 "tool_call_id": "submit-invalid",
                 "tool_id": "submit_notebook_option_batch",
@@ -3737,16 +3605,9 @@ def test_provider_gets_correction_for_duplicate_executable_options(tmp_path: Pat
             },
         ]
     )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
+    agent = _ets_agent(adapter)
 
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
+    result = _plan_empty_run(agent, tmp_path)
 
     assert len(result.option_drafts) == 1
     correction = adapter.requests[2].messages[-1]["content"]
@@ -3767,19 +3628,7 @@ def test_provider_artifact_guess_is_ignored_for_published_capability(tmp_path: P
     ]
     adapter = ScriptedAdapter(
         [
-            {
-                "tool_call_id": "inspect-valid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
+            _time_index_call(),
             {
                 "tool_call_id": "submit-invalid",
                 "tool_id": "submit_notebook_option_batch",
@@ -3787,16 +3636,9 @@ def test_provider_artifact_guess_is_ignored_for_published_capability(tmp_path: P
             },
         ]
     )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
+    agent = _ets_agent(adapter)
 
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
+    result = _plan_empty_run(agent, tmp_path)
 
     assert len(result.option_drafts) == 1
     assert len(adapter.requests) == 2
@@ -3818,19 +3660,7 @@ def test_provider_missing_capability_artifact_is_filled_from_published_vocabular
     invalid["options"][0]["expected_artifacts"] = []
     adapter = ScriptedAdapter(
         [
-            {
-                "tool_call_id": "inspect-valid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
+            _time_index_call(),
             {
                 "tool_call_id": "submit-invalid",
                 "tool_id": "submit_notebook_option_batch",
@@ -3838,16 +3668,9 @@ def test_provider_missing_capability_artifact_is_filled_from_published_vocabular
             },
         ]
     )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
+    agent = _ets_agent(adapter)
 
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
+    result = _plan_empty_run(agent, tmp_path)
 
     assert len(result.option_drafts) == 1
     assert len(adapter.requests) == 2
@@ -3867,19 +3690,7 @@ def test_provider_gets_bounded_correction_for_malformed_typed_fields(tmp_path: P
     invalid["options"][0]["expected_artifacts"] = [{"artifact_id": "ts.parameters"}]
     adapter = ScriptedAdapter(
         [
-            {
-                "tool_call_id": "inspect-valid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
+            _time_index_call(),
             {
                 "tool_call_id": "submit-invalid",
                 "tool_id": "submit_notebook_option_batch",
@@ -3892,16 +3703,9 @@ def test_provider_gets_bounded_correction_for_malformed_typed_fields(tmp_path: P
             },
         ]
     )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
+    agent = _ets_agent(adapter)
 
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
+    result = _plan_empty_run(agent, tmp_path)
 
     assert len(result.option_drafts) == 1
     correction = adapter.requests[2].messages[-1]["content"]
@@ -3925,19 +3729,7 @@ def test_provider_scalar_shape_errors_enter_bounded_correction(
     invalid["options"][0][field] = value
     adapter = ScriptedAdapter(
         [
-            {
-                "tool_call_id": "inspect-valid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
+            _time_index_call(),
             {
                 "tool_call_id": "submit-invalid",
                 "tool_id": "submit_notebook_option_batch",
@@ -3950,16 +3742,9 @@ def test_provider_scalar_shape_errors_enter_bounded_correction(
             },
         ]
     )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
+    agent = _ets_agent(adapter)
 
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
+    result = _plan_empty_run(agent, tmp_path)
 
     assert len(result.option_drafts) == 1
     assert "not executed" in adapter.requests[2].messages[-1]["content"]
@@ -3981,19 +3766,7 @@ def test_provider_inspection_shape_errors_enter_bounded_correction(tmp_path: Pat
                     ]
                 },
             },
-            {
-                "tool_call_id": "inspect-valid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
+            _time_index_call(),
             {
                 "tool_call_id": "submit-valid",
                 "tool_id": "submit_notebook_option_batch",
@@ -4001,16 +3774,9 @@ def test_provider_inspection_shape_errors_enter_bounded_correction(tmp_path: Pat
             },
         ]
     )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
+    agent = _ets_agent(adapter)
 
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
+    result = _plan_empty_run(agent, tmp_path)
 
     assert len(result.option_drafts) == 1
     assert "inspection target_ref" in adapter.requests[1].messages[-1]["content"]
@@ -4021,19 +3787,7 @@ def test_provider_rejects_unknown_nested_proposal_fields_with_correction(tmp_pat
     invalid["options"][0]["proposal"]["unexpected"] = "do not ignore"
     adapter = ScriptedAdapter(
         [
-            {
-                "tool_call_id": "inspect-valid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
+            _time_index_call(),
             {
                 "tool_call_id": "submit-invalid",
                 "tool_id": "submit_notebook_option_batch",
@@ -4046,16 +3800,9 @@ def test_provider_rejects_unknown_nested_proposal_fields_with_correction(tmp_pat
             },
         ]
     )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
+    agent = _ets_agent(adapter)
 
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
+    result = _plan_empty_run(agent, tmp_path)
 
     assert len(result.option_drafts) == 1
     assert "typed proposal fields" in adapter.requests[2].messages[-1]["content"]
@@ -4067,19 +3814,7 @@ def test_provider_contract_error_names_missing_and_unknown_proposal_fields(tmp_p
     invalid["options"][0]["proposal"]["unexpected"] = "do not ignore"
     adapter = ScriptedAdapter(
         [
-            {
-                "tool_call_id": "inspect-valid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
+            _time_index_call(),
             {
                 "tool_call_id": "submit-invalid",
                 "tool_id": "submit_notebook_option_batch",
@@ -4092,16 +3827,9 @@ def test_provider_contract_error_names_missing_and_unknown_proposal_fields(tmp_p
             },
         ]
     )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
+    agent = _ets_agent(adapter)
 
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
+    result = _plan_empty_run(agent, tmp_path)
 
     assert len(result.option_drafts) == 1
     correction = adapter.requests[2].messages[-1]["content"]
@@ -4322,22 +4050,14 @@ def test_quoted_option_array_gets_a_type_specific_correction(tmp_path: Path, mal
 
 def test_unregistered_capability_is_rejected(tmp_path: Path) -> None:
     adapter = SequencedAdapter(_submit_call(capability_id="not_registered"))
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
+    agent = _ets_agent(adapter)
     with pytest.raises(NotebookPlanningUnavailable, match="not registered"):
-        agent.plan(context=_context(make_project(tmp_path)), initial_evidence=DataEvidencePackV1("run:run_001", ()))
+        _plan_empty_run(agent, tmp_path)
 
 
 def test_run_source_proposal_must_be_rerun_child_of_active_head(tmp_path: Path) -> None:
     adapter = SequencedAdapter(_submit_call(run_id="other_run"))
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
+    agent = _ets_agent(adapter)
     with pytest.raises(NotebookPlanningContractError, match="rerun-child"):
         agent.plan(context=_context(make_project(tmp_path), active_head_run_id="run_001"), initial_evidence=DataEvidencePackV1("run:run_001", ()))
 
