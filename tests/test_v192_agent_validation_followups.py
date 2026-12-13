@@ -69,6 +69,25 @@ def test_a_ran_proposal_is_named_as_such_and_the_newest_wins():
     assert "inspect_completed_operations" in note
 
 
+@pytest.mark.parametrize("step", [
+    dict(_reader(), spec=["bad"]), dict(_reader(), depends_on="rows"),
+    _reader(source={"from_step": ["x"], "output": "produced_dataset"}),
+    _reader(source={"from_step": "x", "output": []}),
+])
+def test_malformed_step_returns_a_correctable_refusal(fixture, step):
+    result = _execute_tool(fixture, "run_operation", _arguments(fixture, [step]))
+    assert not result.ok and result.error in {"invalid_tool_arguments", "OperationValidationError"}
+    assert result.error_details, "Return the field error through the tool before looking up previous tables"
+
+
+def test_source_retry_preserves_target_choice_and_never_suggests_a_summary_as_a_table(fixture):
+    bad = _execute_tool(fixture, "run_operation", _arguments(fixture, [_reader(source="target")]))
+    assert not bad.ok and "omit spec.source" in _text(bad)
+    proposal = SimpleNamespace(proposal_id="p", changes={"steps": [_reader()]})
+    note = earlier_step_note("source refers to unknown step: summary", [proposal], lambda _: "confirmed")
+    assert "does not produce a dataset" in note and "target that node" not in note
+
+
 def test_a_long_step_is_named_without_its_text():
     step = {"step_id": "a", "operation_id": "data.subset", "spec": {"columns": ["c" * 50] * 20}}
     note = earlier_step_note("workflow step b source refers to unknown step: a",
@@ -76,13 +95,16 @@ def test_a_long_step_is_named_without_its_text():
     assert "which has not run" in note and "as you sent it" not in note
 
 
-def test_the_changes_schema_says_steps_reference_only_their_own_request():
+def test_the_changes_schema_distinguishes_local_dependencies_from_prior_tables():
     from tests.test_v192_agent_argument_repair import _registry
 
     _, schemas, _ = _registry()
     branch = next(b for b in schemas["run_operation"]["oneOf"]
                   if b.get("properties", {}).get("operation_id", {}).get("const") == "operation.multi_step")
-    assert "name only steps of this same request" in branch["properties"]["changes"]["description"]
+    guidance = branch["properties"]["changes"]["description"]
+    assert "Keep dependent steps together" in guidance
+    assert "verified prior table" in guidance and "spec.source" in guidance
+    assert "depends_on alone never selects input" in guidance
 
 
 def _workflow(*steps):
@@ -205,11 +227,12 @@ def test_a_source_with_more_than_one_reading_is_left_for_validation(steps, table
 def test_the_orchestrator_reads_tables_only_from_this_conversations_completed_steps():
     from workbench.agent.orchestration_tools import OrchestrationTools
 
-    def record(session, node):
+    def record(session, node, **binding):
+        output = {"node_ref": node, **binding} if node else None
         return SimpleNamespace(status="completed", chain_id="chain", agent_session_id=session,
                                target={"run_id": "run-a", "node_ref": "stage:cleaned"},
                                outputs={"workflow_state": {"steps": {"subset": {
-                                   "status": "completed", "produced_dataset": {"node_ref": node}}}}})
+                                   "status": "completed", "produced_dataset": output}}}})
 
     def target(*records):
         owner = SimpleNamespace(operation_store=SimpleNamespace(list_records=lambda: list(records)))
@@ -220,6 +243,21 @@ def test_the_orchestrator_reads_tables_only_from_this_conversations_completed_st
     assert target(record("s", "data-subset:one")) == "data-subset:one"
     assert target(record("other", "data-subset:one")) == "stage:cleaned"
     assert target(record("s", "data-subset:one"), record("s", "data-subset:two")) == "stage:cleaned"
+    table, summary = record("s", "t"), record("s", None)
+    assert target(table, summary) == target(summary, table) == "stage:cleaned"
+    assert target(table, record("other", None)) == "t"
+    assert target(record("s", "t", run_id="other")) == "stage:cleaned"
+    summary.changes = {"steps": [{"step_id": "subset", "operation_id": "statistical.explore"}]}
+    summary.outputs = table.outputs
+    assert target(summary) == "stage:cleaned", "A summary cannot publish a table even if the record claims it did"
+
+
+@pytest.mark.parametrize("invalid", ["subset", None, False, [{}]])
+def test_retargeting_cannot_consume_an_invalid_dependency(invalid):
+    from workbench.agent.validation_followups import reading_completed_output
+
+    request = _reading(dict(_aggregate_then_ratio()[0], depends_on=invalid))
+    assert reading_completed_output(request, lambda: {"subset": {("run-a", "t")}}) is request
 
 
 def test_recipe_inputs_wait_for_materialization_without_losing_source_types(tmp_path, monkeypatch):

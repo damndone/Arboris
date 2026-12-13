@@ -173,11 +173,7 @@ def _data_output_columns(
 
 
 def _with_single_values(operation_id: str, spec: dict[str, Any]) -> dict[str, Any]:
-    """A required field that allows exactly one value carries no choice: an omitted one takes that value.
-
-    input_mode ("frame") was omitted 8 times in the 172d65cd and 3724e8b2 rounds although the index showed it.
-    A supplied value is still checked against the enum, so a wrong one is refused as before.
-    """
+    """Fill omitted single-choice fields. Supplied values still require validation."""
 
     contract = WORKFLOW_STEP_SPEC_CONTRACTS.get(operation_id)
     if contract is None:
@@ -191,11 +187,7 @@ _SHAPE_PROBLEMS = (" is not a field here", " is required", " must be one of", "u
 
 
 def _with_step_fields(operation_id: str, error: OperationValidationError) -> OperationValidationError:
-    """Append the step's published fields to a refusal about its shape, so one retry can be right.
-
-    In the 55ce11c1 round 21 of 24 field-name refusals came without the Agent having read the contract.
-    Semantic refusals (a degree out of range, a missing column) keep their text unchanged.
-    """
+    """Append published fields to shape errors only."""
 
     from .signature import published_step_signature
 
@@ -207,11 +199,7 @@ def _with_step_fields(operation_id: str, error: OperationValidationError) -> Ope
 
 
 def _source_hint(step_id: str, producers: list[str], ancestors: Mapping[str, set[str]]) -> str:
-    """The exact source to write, or how to chain producers that a single source cannot all read.
-
-    The 2026-11-02 rounds had 4-9 such refusals each; one (QRData 390) was followed by a second refusal
-    for declaring the last of two independent producers, which discards the other.
-    """
+    """Name the unique input or explain how to chain independent producers."""
 
     last = [step for step in producers if not any(step in ancestors[other] for other in producers if other != step)]
     if len(last) == 1:
@@ -222,11 +210,7 @@ def _source_hint(step_id: str, producers: list[str], ancestors: Mapping[str, set
 
 
 def _with_step_level_source(entry: Mapping[str, Any]) -> Mapping[str, Any]:
-    """Move a `source` written beside `spec` into it, where the composition seam reads it.
-
-    The 3f281a47 round wrote it beside `spec` in QRData 355 and 390. The place is the only thing
-    wrong and there is one reading of it; two different sources, one in each place, are still refused.
-    """
+    """Move a step's source into its spec, rejecting conflicting declarations."""
 
     if "source" not in entry or not isinstance(entry.get("spec"), Mapping):
         return entry
@@ -242,15 +226,7 @@ def _with_step_level_source(entry: Mapping[str, Any]) -> Mapping[str, Any]:
 
 
 def _infer_source_from_single_producer(step: dict[str, Any], by_id: Mapping[str, dict[str, Any]]) -> None:
-    """A sourceless step whose depends_on names exactly one dataset producer reads that producer.
-
-    The 3f281a47 round had 8 of 24 refusals of this one shape (QRData 104, 106, 355, 368, 380, 381):
-    the step named its producer in depends_on and left out source. Without a source it would read the
-    original table and drop the producer's dataset, which _reject_unreadable_data_sources refuses with
-    exactly this source as the fix. Legacy consumers can replay a declared recipe. Native research
-    results bind to persisted datasets so the saved request and graph identify the frame used.
-    A step depending on two producers still has to choose.
-    """
+    """Bind one producer when recipe replay is insufficient or native results need a persisted input."""
 
     if "source" in step["spec"] or step["operation_id"] not in registry.STEP_CONSUMES_INPUT_FRAME:
         return
@@ -266,8 +242,7 @@ def _infer_source_from_single_producer(step: dict[str, Any], by_id: Mapping[str,
 
 
 def _declared_ancestry(by_id: Mapping[str, dict[str, Any]]) -> dict[str, frozenset[str]]:
-    """Transitive depends_on per step before ordering: unknown ids are skipped and a cycle is cut, both
-    being refused later with their own messages."""
+    """Trace known dependencies before ordering. Leave unknown IDs and cycles for validation."""
 
     resolved: dict[str, frozenset[str]] = {}
 
@@ -289,14 +264,7 @@ def _declared_ancestry(by_id: Mapping[str, dict[str, Any]]) -> dict[str, frozens
 
 def _infer_source_from_one_lineage(step: dict[str, Any], by_id: Mapping[str, dict[str, Any]],
                                    ancestry: Mapping[str, frozenset[str]]) -> None:
-    """A sourceless step whose named producers form one chain reads the last producer of that chain.
-
-    Panels qr55 of 2026-12-09/10 (qrdata 354, 390): hourly_wage, then log_hourly_wage reading it, and a model
-    with depends_on [hourly_wage, log_hourly_wage] was refused for want of a source although only one table
-    holds both columns. Applies only where the step would otherwise be refused for reading the original table:
-    the producers named in depends_on must have exactly one that no other named producer descends from, and every
-    unreplayable producer upstream of the step must lie in that one's lineage. Independent producers still refuse.
-    """
+    """Bind a unique terminal producer only if its lineage covers every required transformation."""
 
     if "source" in step["spec"] or step["operation_id"] not in registry.STEP_CONSUMES_INPUT_FRAME:
         return
@@ -350,7 +318,7 @@ def validate_workflow_steps(
             raise OperationValidationError(f"duplicate workflow step_id: {step_id}")
         seen_ids.add(step_id)
         operation_id = entry.get("operation_id")
-        if operation_id not in workflow_step_operations():
+        if not isinstance(operation_id, str) or operation_id not in workflow_step_operations():
             raise OperationValidationError(
                 f"workflow step {step_id} operation_id is unsupported: {operation_id!r}"
             )
@@ -437,7 +405,8 @@ def validate_workflow_steps(
         producer = by_id.get(from_step)
         if producer is None:
             raise OperationValidationError(
-                f"workflow step {step['step_id']} source refers to unknown step: {from_step}"
+                f"workflow step {step['step_id']} source refers to unknown step: {from_step} "
+                "(use a dataset producer in this workflow or omit spec.source only to read the target table)."
             )
         if producer["operation_id"] not in registry.STEP_PRODUCES_DATASET:
             raise OperationValidationError(
@@ -591,11 +560,7 @@ READABLE_COLUMNS_SHOWN = 60
 
 
 def _readable_columns(missing: list[str], visible: set[str]) -> str:
-    """Every readable column, or when there are more than READABLE_COLUMNS_SHOWN, the ones closest to the missing names.
-
-    A cut list must say so: an Agent read a silently cut list as the whole table and reported that a column it
-    needed did not exist (QRData 171, r_heel_pain, 80 columns).
-    """
+    """Show the closest readable columns and indicate any truncation."""
     if len(visible) <= READABLE_COLUMNS_SHOWN:
         return ", ".join(sorted(visible)) + "."
 
@@ -608,7 +573,7 @@ def _readable_columns(missing: list[str], visible: set[str]) -> str:
 
 
 def _case_hint(missing: list[str], visible: set[str]) -> str:
-    """Name the column a missing one differs from only by case (QRData 381: fullAfter for fullafter)."""
+    """Report a unique case-insensitive match."""
 
     by_lower: dict[str, list[str]] = {}
     for column in visible:
@@ -618,12 +583,7 @@ def _case_hint(missing: list[str], visible: set[str]) -> str:
 
 
 def _near_hint(missing: list[str], visible: set[str]) -> str:
-    """Name the one readable column a missing name is close to, for the Agent to check, never to substitute.
-
-    Replay of 22ee4cf2 (qrdata 403): the data truncates names (acciaiuol, castellan) and the Agent wrote them
-    in full. A name is near one column when one is a prefix of the other (the shorter of at least five
-    characters, at most three apart) or when difflib finds exactly one match at 0.85.
-    """
+    """Suggest a unique close column for inspection without substituting it."""
     import difflib
 
     lowered = {column.lower() for column in visible}
@@ -644,11 +604,7 @@ def _near_hint(missing: list[str], visible: set[str]) -> str:
 
 
 def _tails_agree(name: str, column: str) -> bool:
-    """Two names that differ after a shared prefix are the same variable only if the differing parts are close.
-
-    Panel 80dc0464, qrdata 222: residual_hf was offered residual_rh and residual_cp residual_slp, different
-    variables that share only the prefix residual_. An extension (plcg2, plcg) is left to the overall match.
-    """
+    """Check suffixes too, so a long shared prefix cannot mask different variable names."""
     import difflib
     import os
 
@@ -658,12 +614,7 @@ def _tails_agree(name: str, column: str) -> bool:
 
 
 def _step_ancestors(steps: list[dict[str, Any]]) -> dict[str, frozenset[str]]:
-    """Transitive dependencies per step, from an already topologically ordered plan.
-
-    The ordering is a real precondition, so it is enforced structurally rather
-    than by a comment: every dependency is resolved before the step that names
-    it, and an unordered input raises KeyError on the spot instead of recursing.
-    """
+    """Compute transitive dependencies in topological order. Forward references raise KeyError."""
 
     ancestors: dict[str, frozenset[str]] = {}
     for step in steps:
@@ -676,30 +627,11 @@ def _step_ancestors(steps: list[dict[str, Any]]) -> dict[str, frozenset[str]]:
 
 
 def _reject_unreadable_data_sources(steps: list[dict[str, Any]]) -> None:
-    """Refuse plans whose declared transforms could not all reach the step reading them.
+    """Prevent execution on a frame that omits declared transforms.
 
-    Two shapes, one failure: a step estimating on data that is not what the plan
-    reads as its input, with nothing going red.
-
-    First, a step that commits to `source` reads exactly that dataset at
-    execution time, so any *other* dataset-producing ancestor it declares is
-    computed and then dropped without a word -- the author reads the plan as
-    "both transforms applied" and gets one of them. Ancestors of the declared
-    source are exempt: they are how that dataset was built, so they are already
-    inside the frame the step reads.
-
-    Second, a step that declares *no* source is served by the runtime's replay
-    path, which reconstructs its ancestors by re-applying their specs to the
-    workflow target. That path only knows how to replay
-    STEP_REPLAYABLE_BY_RECIPE. Any other dataset producer upstream of it would
-    simply be skipped, and the step would run against the original table while
-    the plan says otherwise. Today the two sets are equal so this cannot happen;
-    the rule exists so that the day P3 adds a transform without wiring it up,
-    the plan fails to compile rather than quietly reporting the wrong number.
-
-    Native research needs a persisted frame binding when an ancestor produced
-    a dataset, including recipe producers that legacy consumers can replay.
-    """
+    An explicit source must contain every upstream producer in its lineage.
+    Without one, legacy consumers can only replay recipe producers on the target.
+    Native research requires a persisted binding even for replayable transforms."""
 
     by_id = {step["step_id"]: step for step in steps}
     ancestors = _step_ancestors(steps)
@@ -754,7 +686,9 @@ def _validate_source_commitment(step_id: str, source: Any) -> None:
     """Validate one step's declared upstream input reference."""
 
     if not isinstance(source, Mapping):
-        raise OperationValidationError(f"workflow step {step_id} source must be an object")
+        raise OperationValidationError(
+            f"workflow step {step_id} source must be an object. For the target table omit spec.source. "
+            "For a derived table set from_step to its producer and output to produced_dataset.")
     unknown = set(source) - {"from_step", "output"}
     if unknown:
         raise OperationValidationError(
@@ -770,7 +704,7 @@ def _validate_source_commitment(step_id: str, source: Any) -> None:
             f"workflow step {step_id} source.from_step must name another step in this plan"
         )
     output = source.get("output")
-    if output not in SUPPORTED_STEP_OUTPUTS:
+    if not isinstance(output, str) or output not in SUPPORTED_STEP_OUTPUTS:
         raise OperationValidationError(
             f"workflow step {step_id} source.output must be one of: "
             + ", ".join(sorted(SUPPORTED_STEP_OUTPUTS))

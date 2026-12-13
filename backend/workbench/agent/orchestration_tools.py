@@ -1014,8 +1014,7 @@ class OrchestrationTools:
                 if not states:
                     continue
                 steps = (getattr(record, "changes", None) or {}).get("steps") or ()
-                producers = {step.get("step_id") for step in steps if isinstance(step, dict)
-                             and step.get("operation_id") in STEP_PRODUCES_DATASET}
+                declared = {step.get("step_id"): step.get("operation_id") for step in steps if isinstance(step, dict)}
                 run_id = (getattr(record, "target", None) or {}).get("run_id")
                 for step_id, state in states.items():
                     if not isinstance(state, dict) or state.get("status") != "completed":
@@ -1023,11 +1022,15 @@ class OrchestrationTools:
                     completed.add(step_id)
                     binding = state.get("produced_dataset")
                     node = binding.get("node_ref") if isinstance(binding, dict) else None
-                    if isinstance(node, str) and node and isinstance(run_id, str) and run_id:
+                    producer = declared.get(step_id) in STEP_PRODUCES_DATASET
+                    if ((producer or step_id not in declared) and isinstance(node, str) and node
+                            and isinstance(run_id, str) and run_id and binding.get("run_id", run_id) == run_id):
                         tables.setdefault(step_id, set()).add((run_id, node))
-                    elif step_id in producers or binding is not None:
+                    else:
                         unavailable.add(step_id)
-            for step_id in unavailable:
+                        if producer or binding is not None:
+                            tables.setdefault(step_id, set())
+            for step_id in unavailable.intersection(tables):
                 tables[step_id] = set()
             return completed, tables
 
