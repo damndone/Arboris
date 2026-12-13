@@ -72,5 +72,59 @@
       ]
     }
   ],
-  "progress": {}
+  "progress": {
+    "Q107": {
+      "status": "done",
+      "commits": [
+        "06fca3ec",
+        "34d30ecd",
+        "287275cd",
+        "1f68f69b"
+      ],
+      "test_changes": [
+        {
+          "path": "tests/test_v192_agent_prefetch_fit_continuation.py",
+          "reason": "Keep the same tests and decorators next to the shared inspection or address fixtures. Verified AST equality."
+        },
+        {
+          "path": "tests/test_v192_agent_prefetch_inspection.py",
+          "reason": "Keep the same tests and decorators next to the shared inspection or address fixtures. Verified AST equality."
+        },
+        {
+          "path": "tests/test_v192_agent_prefetch_model_read.py",
+          "reason": "Keep the same tests and decorators next to the shared inspection or address fixtures. Verified AST equality."
+        },
+        {
+          "path": "tests/test_v192_agent_prefetch_two_period_address.py",
+          "reason": "Keep the same tests and decorators next to the shared inspection or address fixtures. Verified AST equality."
+        }
+      ],
+      "results": "Removed unused diagnostic implementations and redundant reads. One cast writer. Focused passes 28, 67, 38, 26, 38 with overlap. Removed 16601 regenerable files only. See results.log."
+    },
+    "Q108": {
+      "status": "done",
+      "commits": [
+        "34d30ecd"
+      ],
+      "test_changes": [
+        {
+          "path": "tests/test_lint_rules.py",
+          "reason": "Exercise duplicate implementations and unused imports."
+        },
+        {
+          "path": "tests/test_storage_guard.py",
+          "reason": "Check registered replay layouts and separate source cache reporting."
+        }
+      ],
+      "results": "32 checks passed. Extra 659456 bytes detected by the new coverage. Historical metadata mismatch kept original inputs."
+    },
+    "Q109": {
+      "status": "done",
+      "commits": [
+        "34d30ecd",
+        "81a2b55a"
+      ],
+      "results": "169 checks passed. Catalog, roles, detailed bindings and named designs unchanged. All 7 tool outcomes match the previous offline replay. Four refusals remain. No new live score."
+    }
+  }
 }
