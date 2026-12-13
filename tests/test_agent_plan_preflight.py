@@ -28,6 +28,39 @@ def _approve(client, params, *, version=1):
     return client.post(PLAN + "/approve", params=params, json={"version": version})
 
 
+def test_plan_offers_only_ready_permitted_goal_bindings(fixture):
+    from workbench.agent.permissions import PermissionClass, Rule, Rules
+
+    registry = fixture.orchestrator.tool_registry("chain-a")
+    read = "inspect_operation_contract"
+    first = {"step_id": "a", "title": "Compare", "operation_ids": ["test.proportions"]}
+    later = dict(first, step_id="b", depends_on=["a"], operation_ids=["model.genesis"])
+
+    def save(**scope):
+        call = {"tool_id": "update_plan", "tool_call_id": "p",
+                "arguments": {"question": "Compare groups", "steps": [later, first]}}
+        metadata = {"discovery": True, "offered_tools": [read, "run_operation"], **scope}
+        result = asyncio.run(registry.execute(call, session_id=SESSION, metadata=metadata))
+        assert result.ok and result.output["saved"]
+        return result.output.get("compose")
+
+    hint = save()
+    assert hint, "Return the binding fields of the next unprepared step with the saved plan"
+    assert hint["intent_template"]["goals"] == [{"capability": "test.proportions", "bindings": {}}]
+    assert hint["goal_bindings"]["test.proportions"]["minimum_items"] == {"columns": 2}
+    assert not save(allowed_operations=[]) and not save(offered_tools=["run_operation"])
+    fixture.orchestrator.permission_rules = Rules(deny=(Rule(PermissionClass.READ, read),))
+    assert not save() and not fixture.orchestrator.operation_store.list_records()
+    fixture.orchestrator.permission_rules = Rules()
+    fixture.orchestrator.execution_policy = "proposal_only"
+    intent = hint["intent_template"]
+    intent["goals"][0]["bindings"] = {"columns": ["group", "event"], "options": _test_step(["a", "b"])["spec"]["options"]}
+    pending = _execute_tool(fixture, "run_operation", {
+        "source": {"run_id": fixture.run_id, "node_ref": "stage:source"}, "intent": intent})
+    assert pending.ok and pending.output["requires_confirmation"], pending
+    assert not fixture.orchestrator.operation_store.list_records()
+
+
 def _test_step(group_order):
     return {"step_id": "proportions", "operation_id": "test.proportions", "spec": {
         "input_mode": "frame", "column_bindings": {"columns": ["group", "event"]},

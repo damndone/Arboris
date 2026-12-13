@@ -69,10 +69,16 @@ def _inspected_form(call, reply):
         output = result["output"]
         contract = output["contract"]
         if not (result["ok"] is True and output["inspected_address"]
-                and contract["contract_owner"] == "operation_registry"
-                and contract["op_type"] == output["operation"]["operation_id"] == _WORKFLOW
                 and not output.get("truncated_sections") and not output.get("omitted_sections")
                 and (not args.get("include_data_schema") or output["data_schema"]["available"] is True)):
+            return False
+        operation = output["operation"]
+        if operation["operation_id"] != _WORKFLOW:
+            if (operation["operation_id"] == args["operation_id"] and contract["editable_schema"]
+                    and operation["operation_version"] == args.get("operation_version", "v1")):
+                return "standalone"
+            return False
+        if contract["contract_owner"] != "operation_registry" or contract["op_type"] != _WORKFLOW:
             return False
         if "research_capability" in args:
             info = output["research_capability"]
@@ -224,6 +230,8 @@ def _batch_mode(history):
                 return False
             if isinstance(result, dict) and result.get("ok") is False and result.get("error") == "OperationValidationError":
                 forms.add("steps")
+    if "standalone" in forms:
+        return "standalone" if len(forms) == 1 else False
     if forms:
         return "workflow" if "steps" in forms else True
     return previous.get("discovery", False)
@@ -290,7 +298,8 @@ def discovery_request(request, step, *, plan=None, verified_followup=False, comp
     names = available.keys()
     if not _REQUIRED <= names or not request.expanded_tool_schemas <= names:
         return full
-    if plan_review or "run_operation" in request.expanded_tool_schemas:
+    standalone = mode == "standalone"
+    if standalone or plan_review or "run_operation" in request.expanded_tool_schemas:
         mode = "expanded"
     elif mode == "expanded" or not mode:
         mode = True
@@ -313,7 +322,7 @@ def discovery_request(request, step, *, plan=None, verified_followup=False, comp
             break
     common = DISCOVERY_PROTOCOL.replace("{step_vocabulary}", intro) + text[len(workflow):]
     selected = (request.expanded_tool_schemas - STARTER) | active
-    if not inline_results and (resume or step and any(m.get("name") == STATE_NAME for m in request.messages)):
+    if standalone or not inline_results and (resume or step and any(m.get("name") == STATE_NAME for m in request.messages)):
         selected |= names & _READERS
     tools = [t for name, t in available.items() if name in STARTER and name != "run_operation"]
     tools.append(proposal)

@@ -910,11 +910,16 @@ class OrchestrationTools:
                     and not plan.completion and not any(step.proposal_ref for step in plan.steps)):
                 recovery = self._ask_plan_refit_recovery(chain_id, context.metadata)
             method_guidance = None
+            actions = {}
             if self.execution_mode == "ask" and plan.status in {"draft", "needs_approval"}:
                 from .completion_probability import draft_method_guidance
+                from ..research_actions import plan_actions
                 method_guidance = draft_method_guidance(plan, known_operations)
+                if context.metadata.get("discovery") and not preflight and not method_guidance:
+                    actions = plan_actions(plan, context, _agent.tool_runtime)
             return {
                 "saved": True,
+                **actions,
                 **({"method_guidance": method_guidance} if method_guidance else {}),
                 **({"recovery": recovery} if recovery else {}),
                 **({"preflight": preflight} if preflight is not None else {}),

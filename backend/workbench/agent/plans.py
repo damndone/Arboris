@@ -400,6 +400,14 @@ def _ready_step_index(plan: Plan, operation_ids: list[str], proposal_ref: PlanPr
     return None
 
 
+def next_unprepared_operations(plan):
+    for i, step in enumerate(plan.steps):
+        if (step.status == "pending" and not step.proposal_ref and not step.completed_operation_ids
+                and _ready_step_index(plan, step.operation_ids) == i):
+            return step.operation_ids
+    return ()
+
+
 def scope_for(plan: Plan | None, operation_ids: list[str], *, executed_steps: int = 0,
               proposal_ref: PlanProposalRef | None = None, bound_preflight_ready: bool = False) -> dict[str, Any]:
     """What the permission engine needs to know about a request and the approved plan."""

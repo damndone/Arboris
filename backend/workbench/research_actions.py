@@ -59,6 +59,30 @@ def _compose_hint(view, policies):
                            if unknown else "")}
 
 
+def plan_actions(plan, context, registry):
+    from .agent.plans import next_unprepared_operations
+    from .research_orchestration import compose_roles
+
+    scope = context.metadata
+    if (not scope.get("discovery") or plan.status != "draft"
+            or not {"inspect_operation_contract", "run_operation"} <= set(scope.get("offered_tools", ()))
+            or "allowed_operations" in scope and "operation.multi_step" not in (scope["allowed_operations"] or ())):
+        return {}
+    operations = next_unprepared_operations(plan)
+    if not 1 <= len(operations) <= 12:
+        return {}
+    policies = registry.recovery_policies(context.session_id, scope, operations[0])
+    if policies is None or not (roles := compose_roles(operations)):
+        return {}
+    if not workflow_allowed([role.get("step_operation_id", op) for op, role in roles.items()], policies):
+        return {}
+    return {"next_actions": ["run_operation", "inspect_operation_contract"], "compose": {
+        "intent_template": {"design": "compose", "goals": [{"capability": op, "bindings": {}} for op in operations]},
+        "goal_bindings": roles,
+        "use": "Fill bindings and dependencies. Submit only source (inspected_address.target) and intent (object). "
+               "Inspect research_capability for exact types."}}
+
+
 def inspection_actions(tool, view, metadata):
     """Offer only current reads and designs whose mandatory steps are in scope."""
     from .agent.permission_config import permitted_reads
