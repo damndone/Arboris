@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import uuid
 
 import pytest
 
@@ -16,6 +17,8 @@ from workbench.agent.context_tools_support.requests import InspectOperationArtif
 from workbench.agent.operations import OperationRecordStore
 from workbench.agent.operation_outcome import outcome_text
 from workbench.agent.tools import ToolVisibleError
+from workbench.agent.context_tools_support.workflow_results import reader_for_requested_id
+from workbench.agent.request_details import result_reference
 
 
 def _completed_branch(tmp_path):
@@ -200,55 +203,77 @@ def test_estimates_name_the_terms_they_leave_out(tmp_path):
     assert model["terms_not_shown"] == list(terms)[ESTIMATED_TERMS:]
 
 
-def test_a_report_file_refusal_names_the_declared_json_artifacts(tmp_path):
-    """collinear.open.1 (2026-12-07): five reads of .xlsx/.txt/.html reports, each refused without naming what to
-    read instead, so the Agent guessed other ids and lost them to NOT_IN_SCOPE and NOT_DECLARED."""
-
+def _refused_report(tmp_path, renderings):
     root, record, artifact_id = _completed_branch(tmp_path)
     child = root / "runs" / "run-child"
-    content = "Price and demand\n\ncoefficient -3.71"
-    (child / "report.txt").write_text(content)
     index = json.loads((child / "artifacts_index.json").read_text())
-    index["artifacts"].append({"artifact_id": "report", "artifact_type": "report", "path": "report.txt",
-                               "sha256": hashlib.sha256(content.encode()).hexdigest()})
-    (child / "artifacts_index.json").write_text(json.dumps(index))
     store = OperationRecordStore(root / "workbench")
     outputs = store.get(record.record_id).outputs
     step = outputs["workflow_state"]["steps"]["summary"]
-    step["artifact_ids"] = [*step["artifact_ids"], "run-child:report"]
-    step["model_branches"][0]["artifact_ids"] = [*step["model_branches"][0]["artifact_ids"], "report"]
+    for name, suffix, content in renderings:
+        filename = f"{name}.{suffix}"
+        (child / filename).write_text(content)
+        index["artifacts"].append({"artifact_id": name, "artifact_type": "report", "path": filename,
+                                   "sha256": hashlib.sha256(content.encode()).hexdigest()})
+        step["artifact_ids"].append(f"run-child:{name}")
+        step["model_branches"][0]["artifact_ids"].append(name)
+    (child / "artifacts_index.json").write_text(json.dumps(index))
     record = store.append_status(record.record_id, "completed", outputs=outputs)
     with pytest.raises(ToolVisibleError, match="OPERATION_ARTIFACT_UNAVAILABLE") as error:
         _inspect(root, _request(record, "run-child:report"))
     assert f"run-child:{artifact_id}" in str(error.value)
-    assert "not a JSON result" in str(error.value)
+    return str(error.value)
+
+
+def test_a_report_file_refusal_names_the_declared_json_artifacts(tmp_path):
+    message = _refused_report(tmp_path, [("report", "txt", "Price and demand\n\ncoefficient -3.71")])
+    assert "not a JSON result" in message
 
 
 def test_a_report_file_refusal_names_only_the_alternatives_a_read_can_open(tmp_path):
-    """qdata rounds (2026-12-07): the alternative list carried the _pdf and _xlsx renderings of the same
-    report, so following the advice led straight back into the same refusal."""
-
-    root, record, artifact_id = _completed_branch(tmp_path)
-    child = root / "runs" / "run-child"
-    index = json.loads((child / "artifacts_index.json").read_text())
-    for name, suffix in (("report", "txt"), ("report_pdf", "pdf"), ("report_xlsx", "xlsx")):
-        content = f"{name} rendered"
-        (child / f"{name}.{suffix}").write_text(content)
-        index["artifacts"].append({"artifact_id": name, "artifact_type": "report", "path": f"{name}.{suffix}",
-                                   "sha256": hashlib.sha256(content.encode()).hexdigest()})
-    (child / "artifacts_index.json").write_text(json.dumps(index))
-    store = OperationRecordStore(root / "workbench")
-    outputs = store.get(record.record_id).outputs
-    step = outputs["workflow_state"]["steps"]["summary"]
-    step["artifact_ids"] = [*step["artifact_ids"], "run-child:report", "run-child:report_pdf",
-                            "run-child:report_xlsx"]
-    step["model_branches"][0]["artifact_ids"] = [*step["model_branches"][0]["artifact_ids"], "report",
-                                                "report_pdf", "report_xlsx"]
-    record = store.append_status(record.record_id, "completed", outputs=outputs)
-
-    with pytest.raises(ToolVisibleError, match="OPERATION_ARTIFACT_UNAVAILABLE") as error:
-        _inspect(root, _request(record, "run-child:report"))
-
-    message = str(error.value)
-    assert f"run-child:{artifact_id}" in message
+    formats = [("report", "txt"), ("report_pdf", "pdf"), ("report_xlsx", "xlsx")]
+    message = _refused_report(tmp_path, [(name, suffix, f"{name} rendered") for name, suffix in formats])
     assert "report_pdf" not in message and "report_xlsx" not in message
+
+
+def _split(reference):
+    entry_id, _, digest = reference.partition(".")
+    return entry_id, digest
+
+
+def _read(record_id, artifact_id):
+    return InspectOperationArtifactRequest(
+        request_id="read", owner_run_id="run-a", op_node_id="model:ols_1",
+        active_head_run_id="run-a", operation_record_id=record_id, artifact_id=artifact_id,
+    )
+
+
+def test_the_refusal_names_the_whole_reference_the_halves_came_from(tmp_path):
+    root, _, _ = _completed_branch(tmp_path)
+    reference = result_reference(str(root), "chain-session", uuid.uuid4().hex, "inspect_data_schema", "{}")
+    with pytest.raises(ToolVisibleError, match="OPERATION_RESULT_NOT_IN_SCOPE") as error:
+        _inspect(root, _read(*_split(reference)))
+    assert f"inspect_request_details(references=[{json.dumps(reference)}])" in str(error.value)
+    assert "inspect_completed_operations" not in str(error.value)
+
+
+def test_an_entry_shaped_id_without_a_digest_keeps_the_record_reader():
+    """Only both halves together name one reference; half of one could be any other id."""
+    hint = reader_for_requested_id(uuid.uuid4().hex, "run-child:artifact")
+    assert "inspect_completed_operations" in hint and "inspect_request_details" not in hint
+
+
+@pytest.mark.parametrize("requested,reader", [
+    ("oprec_" + "a" * 24, "inspect_completed_operations"),
+    ("20261209_062116_315737_7953abda", "read_reports"),
+    ("stage:cleaned", "inspect_result_summary"),
+    ("A" * 32, "inspect_completed_operations"),
+])
+def test_other_id_shapes_keep_their_reader(requested, reader):
+    hint = reader_for_requested_id(requested, "f" * 64)
+    assert reader in hint and "inspect_request_details" not in hint
+
+
+def test_a_real_record_is_still_read(tmp_path):
+    root, record, artifact_id = _completed_branch(tmp_path)
+    assert _inspect(root, _read(record.record_id, f"run-child:{artifact_id}"))
