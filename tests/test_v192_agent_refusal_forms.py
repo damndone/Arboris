@@ -58,9 +58,17 @@ def test_scoped_repair_only_suggests_valid_new_proposals(tmp_path):
     clean = {"source": _request()["target"], "intent": DID}
     bad = dict(clean, plan_step_id="draft", operation_id="operation.multi_step", intent=json.dumps(DID)[:-1])
     assert _patched(bad, hint(bad, True)) == clean
-    direct = dict(_request(), plan_step_id="draft")
-    assert _patched(direct, hint(direct, "workflow")) == _request()
+    workflow = _request()
+    assert not hint(dict(workflow, plan_step_id="draft"), "workflow"), "Reject unsupported operations"
+    workflow["changes"]["steps"][0]["spec"]["operation"] = "summarize_detail"
+    direct = dict(workflow, plan_step_id="draft")
+    assert _patched(direct, hint(direct, "workflow")) == workflow
     assert not hint(direct, True) and not hint(bad, True, allowed_operations=[])
+    incomplete = {"design": "compose", "goals": [{"capability": "statistical.explore", "bindings": {}}]}
+    assert not hint(dict(bad, intent=incomplete), True), "Check capability bindings before offering a retry"
+    dangling = copy.deepcopy(direct)
+    dangling["changes"]["steps"][0]["depends_on"] = ["missing"]
+    assert not hint(dangling, "workflow"), "Check local dependencies before offering a retry"
     for extra in ({"prepare_only": True}, {"intent": '{"design":'}, {"operation_id": "model.rerun"}):
         assert not hint({**bad, **extra}, True)
     bound = replace(step, proposal_ref=PlanProposalRef("prepared", 1, "a" * 64))

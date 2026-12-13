@@ -688,9 +688,29 @@ def proposal_form_hint(schema, args, scope, *, workflow=False):
     detail = {"path": "<root>", "constraint": "oneOf", "unexpected_fields": sorted(extra),
               "message": "Nothing ran. For new work " + ("omit plan_step_id and " if "plan_step_id" in extra else "")
                          + ("send only source and intent" if field == "intent" else "send the workflow")
-                         + " with " + field + " as an object. For prepared work use its reference alone.",
-              "example_arguments_patch": patch,
-              "example_scope": "New proposal only. Recheck bindings before resubmitting. Normal preflight and approval apply."}
+                         + " with " + field + " as an object. For prepared work use its reference alone."}
+    from ..contracts.common.errors import OperationValidationError
+    value = candidate[field]
+    location = "changes.steps"
+    try:
+        if field == "changes" and "steps" in value:
+            from .workflow_contracts import validate_workflow_steps
+            validate_workflow_steps(value["steps"])
+        elif field == "intent" and value.get("design") == "compose":
+            from ..research_orchestration import capability_page, validate_bindings
+            for i, goal in enumerate(value["goals"]):
+                location = f"intent.goals.{i}.capability"
+                rows = capability_page(capability=goal["capability"])["items"]
+                if not rows or "schema" not in rows[0]:
+                    raise OperationValidationError("Check the registered capability and its proposal route.")
+                location = f"intent.goals.{i}.bindings"
+                validate_bindings(rows[0]["schema"], goal["bindings"])
+    except OperationValidationError as exc:
+        detail.update(path=location, message=detail["message"] + " Fix " + location + ": "
+                      + str(exc)[:MAX_VALIDATION_MESSAGE_CHARS])
+        return detail
+    detail.update(example_arguments_patch=patch,
+                  example_scope="New proposal only. Recheck dataset and bindings. Preflight and approval still apply.")
     return detail if _json_size(detail) < MAX_VALIDATION_DETAIL_CHARS else None
 
 
