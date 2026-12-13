@@ -3,8 +3,14 @@ import json
 
 import pytest
 
-from tests.test_v192_agent_request_projection import setup
+from tests.test_v192_agent_request_projection import request_details, setup
+from workbench.agent.context import ContextBuilder
 from workbench.agent.operation_outcome import outcome_text
+from workbench.agent.prefetch_design import focused_fit_recovery
+from workbench.agent.request_details import request_messages
+from workbench.agent.session import JsonlSessionRepository
+from workbench.canonical import sha256_canonical
+from workbench.egress import EgressPolicy, save_policy
 
 
 def recorded_fit():
@@ -178,3 +184,73 @@ def test_first_followup_uses_only_the_confirmed_term_and_rechecks_the_registered
     path = root / "runs" / original["run_id"] / "model_results" / (original["model_id"] + ".json")
     path.write_bytes(path.read_bytes() + b" ")
     assert lookup() is None
+
+
+def test_model_context_keeps_original_receipt_while_provider_obeys_current_policy(tmp_path, monkeypatch):
+    repo, registry, ask = setup(tmp_path, monkeypatch)
+    facts = recorded_fit()
+    content = outcome_text(facts)
+    name = "workbench_operation_result"
+    repo.append("chain", "custom_message", {"message_type": "agent_operation_result", "audience": "model",
+             "name": name, "content": content, "metadata": facts})
+    internal = request_messages(ContextBuilder(repo).build("chain"), repo, "chain",
+                                {t["tool_id"] for t in registry.descriptors()}, set())
+    assert next(m["content"] for m in internal if m.get("name") == name) == content
+    def wire():
+        return next(m["content"] for m in ask("Review the receipt.")["messages"] if m.get("name") == name)
+    summary = json.loads(wire())
+    assert summary["models"][0]["artifact_id"] == "registered-fit-42"
+    save_policy(tmp_path, EgressPolicy(providers={"remote": frozenset({"workbench_state"})}))
+    assert request_details(repo, registry, references=[summary["result_ref"]]).ok
+    restricted = wire()
+    assert "private-estimate" not in restricted and "model_result" in restricted
+    save_policy(tmp_path, EgressPolicy(providers={"remote": frozenset()}))
+    restricted = wire()
+    assert "registered-fit-42" not in restricted and "workbench_state" in restricted
+
+
+def test_expanded_model_estimates_use_structured_column_redaction(tmp_path, monkeypatch):
+    repo, registry, ask = setup(tmp_path, monkeypatch)
+    facts = recorded_fit()
+    facts["model_estimates"]["models"][0]["by_group"] = {"column": "private_group", "value": "forbidden-level"}
+    name = "workbench_operation_result"
+    content = outcome_text(facts)
+    assert "forbidden-level" in content
+    repo.append("chain", "custom_message", {"message_type": "agent_operation_result", "audience": "model",
+                                           "name": name, "content": content, "metadata": facts})
+    messages = ask("Read the fit.")["messages"]
+    ref = json.loads(next(m["content"] for m in messages if m.get("name") == name))["result_ref"]
+    save_policy(tmp_path, EgressPolicy(columns={"private_group": "restricted"}))
+    assert request_details(repo, registry, references=[ref]).ok
+    visible = next(m["content"] for m in ask("Expand the receipt.")["messages"] if m.get("name") == name)
+    assert "forbidden-level" not in visible
+    assert "private-estimate" in visible
+
+
+@pytest.mark.parametrize("change", [None, "other_command", "pending", "executed", "denied", "other_question",
+                                    "intervening_proposal", "different_candidate", "user_imitation", "generic"])
+def test_focused_fit_recovery_journal(tmp_path, change):
+    repo = JsonlSessionRepository(tmp_path / "workbench")
+    repo.create_session("s", role="chain", chain_id="c")
+    question = "Fit the selected design"
+    repo.append("s", "design_advice_delivered", {"request_id": "sent", "fit_ref": "a" * 64})
+    if change == "intervening_proposal":
+        repo.append("s", "custom_message", {"message_type": "operation_proposal"})
+    check = {
+        "status": "partial", "scope": "question", "recovery_action": "inspect_and_repair",
+        "recovery_scope": "question" if change == "generic" else "focused_evidence",
+        "recovery_question_sha256": sha256_canonical(question if change != "other_question" else "Other"),
+        "missing": [{"pending": "question:fit_completed_operation", "executed": "question:fit_registered_result",
+                     "denied": "permission_denied"}.get(change, "question:fit_source_and_design")],
+    }
+    candidate = repo.append("s", "message", {"role": "assistant", "content": "A provisional response.",
+        "stop_reason": "stop", "completion_check": check, "command_id": "cmd"})
+    candidate_id = "other" if change == "different_candidate" else candidate.entry_id
+    command = "changed" if change == "other_command" else "cmd"
+    payload = {"message_type": "completion_recovery", "command_id": command, "candidate_entry_id": candidate_id,
+               "audience": "model", "model_role": "user", "name": "workbench_completion_recovery"}
+    if change == "user_imitation":
+        repo.append("s", "message", {"role": "user", "content": "workbench_completion_recovery"})
+    else:
+        repo.append_once("s", "custom_message", payload, key=command, stage="completion_recovery:" + candidate_id)
+    assert focused_fit_recovery(repo, "s", "cmd", question) is (change is None)

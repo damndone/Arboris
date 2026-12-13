@@ -15,6 +15,14 @@ from workbench.agent.session import JsonlSessionRepository
 from workbench.app import app
 
 
+def _draft(question, criteria, step, *, budget=None):
+    return plans.merge(None, question=question, criteria=criteria, steps=(step,), budget=budget, allowed_classes=None)
+
+
+def _change(previous, question, criteria, steps):
+    return plans.merge(previous, question=question, criteria=criteria, steps=steps, budget=None, allowed_classes=None)
+
+
 def _fixture(tmp_path, monkeypatch):
     from workbench.http import agent_routes
     root = tmp_path / 'project'
@@ -23,9 +31,8 @@ def _fixture(tmp_path, monkeypatch):
     client = TestClient(app, base_url='http://127.0.0.1', raise_server_exceptions=False)
     session = _session(client, root)
     store = plans.PlanStore(root / 'workbench')
-    draft = plans.merge(None, question='Does x predict y?', criteria=['Report estimate and uncertainty'],
-                        steps=(plans.PlanStep('fit', 'Fit', ('model.genesis',)),),
-                        budget={'steps': 2}, allowed_classes=None)
+    draft = _draft(
+        'Does x predict y?', ['Report estimate and uncertainty'], plans.PlanStep('fit', 'Fit', ('model.genesis',)), budget={'steps': 2})
     store.save(session, draft)
     def no_provider(*args, **kwargs):
         raise AssertionError('Approval never initializes or calls a provider')
@@ -104,8 +111,7 @@ def test_plan_mutations_serialize_current_version_across_instances(tmp_path):
     from dataclasses import replace
     import time
     store = plans.PlanStore(tmp_path)
-    draft = plans.merge(None, question='q', criteria=[], steps=(plans.PlanStep('a', 'A', ('model.genesis',)),),
-                        budget=None, allowed_classes=None)
+    draft = _draft('q', [], plans.PlanStep('a', 'A', ('model.genesis',)))
     store.save('s', draft)
     def change(_):
         other = plans.PlanStore(tmp_path)
@@ -124,9 +130,7 @@ def test_changed_question_is_audited_before_replacing_the_plan(tmp_path):
     from tests.test_read_only_analysis import _Fixture
     fixture = _Fixture(tmp_path)
     store = fixture.orchestrator.plan_store
-    draft = plans.merge(None, question='old question', criteria=['criterion'],
-                        steps=(plans.PlanStep('fit', 'Fit', ('model.genesis',)),),
-                        budget=None, allowed_classes=None)
+    draft = _draft('old question', ['criterion'], plans.PlanStep('fit', 'Fit', ('model.genesis',)))
     store.save('chain-session', plans.approve(draft))
     result = asyncio.run(fixture.orchestrator.tool_registry('chain-a').execute({
         'tool_call_id': 'change', 'tool_id': 'update_plan', 'arguments': {
@@ -149,14 +153,10 @@ def test_plan_edit_before_durable_grant_blocks_automatic_confirmation(tmp_path):
     _with_authority_runner(fixture)
     execute = orchestrator.read_only_runner
     store = orchestrator.plan_store
-    draft = plans.merge(None, question='q', criteria=['original'],
-                        steps=(plans.PlanStep('recode', 'Recode', ('data.recode',)),),
-                        budget=None, allowed_classes=None)
+    draft = _draft('q', ['original'], plans.PlanStep('recode', 'Recode', ('data.recode',)))
     store.save('chain-session', plans.approve(draft))
     async def edit_and_execute(proposal, actor):
-        store.update('chain-session', lambda old: plans.merge(
-            old, question='new q', criteria=['new criterion'], steps=old.steps,
-            budget=None, allowed_classes=None))
+        store.update('chain-session', lambda old: _change(old, 'new q', ['new criterion'], old.steps))
         return await execute(proposal, actor)
     orchestrator.read_only_runner = edit_and_execute
     receipt = fixture.propose([_recode()])
@@ -178,18 +178,14 @@ def test_execution_completion_does_not_overwrite_a_plan_edited_during_the_operat
     _with_authority_runner(fixture)
     execute = orchestrator.execute_confirmed_operation
     store = orchestrator.plan_store
-    draft = plans.merge(None, question='q', criteria=['original'],
-                        steps=(plans.PlanStep('recode', 'Recode', ('data.recode',)),),
-                        budget=None, allowed_classes=None)
+    draft = _draft('q', ['original'], plans.PlanStep('recode', 'Recode', ('data.recode',)))
     store.save('chain-session', plans.approve(draft))
 
     async def edit_and_execute(record_id, **kwargs):
         record = orchestrator.operation_store.get(record_id)
         approvals = OperationApprovalStore(fixture.repository.root)
         approval = approvals.read(record.execution['approval_id'])
-        store.update('chain-session', lambda old: plans.merge(
-            old, question='new q', criteria=['new criterion'], steps=old.steps,
-            budget=None, allowed_classes=None))
+        store.update('chain-session', lambda old: _change(old, 'new q', ['new criterion'], old.steps))
         retried = orchestrator.confirm_proposal(record.proposal_id, revision=record.proposal_revision,
             fingerprint=record.proposal_fingerprint, actor_type='approved_plan',
             current_context_fingerprint=kwargs['current_context_fingerprint'],
@@ -218,9 +214,7 @@ def test_interrupted_confirmation_reuses_only_a_durable_grant_after_plan_edit(tm
     orchestrator.execution_mode = 'auto'
     _with_authority_runner(fixture)
     store = orchestrator.plan_store
-    draft = plans.merge(None, question='Recode', criteria=['original'],
-                        steps=(plans.PlanStep('recode', 'Recode', ('data.recode',)),),
-                        budget=None, allowed_classes=None)
+    draft = _draft('Recode', ['original'], plans.PlanStep('recode', 'Recode', ('data.recode',)))
     store.save('chain-session', plans.approve(draft))
     issue = OperationApprovalStore.issue
 
@@ -237,9 +231,7 @@ def test_interrupted_confirmation_reuses_only_a_durable_grant_after_plan_edit(tm
     assert record.status == 'pending' and 'approval_id' not in record.execution
 
     proposal = orchestrator.proposal_store.latest_revision(record.proposal_id)
-    store.update('chain-session', lambda old: plans.merge(
-        old, question='A different question', criteria=list(old.criteria), steps=old.steps,
-        budget=None, allowed_classes=None))
+    store.update('chain-session', lambda old: _change(old, 'A different question', list(old.criteria), old.steps))
     args = {'revision': proposal.revision, 'fingerprint': proposal.fingerprint, 'actor_type': 'approved_plan',
             'current_context_fingerprint': FINGERPRINT, 'current_active_head_run_id': fixture.run_id}
     approvals = OperationApprovalStore(fixture.repository.root)
@@ -259,9 +251,7 @@ def test_question_change_retry_reuses_first_intent_snapshot_after_plan_write_fai
     from tests.test_read_only_analysis import _Fixture
     fixture = _Fixture(tmp_path)
     store = fixture.orchestrator.plan_store
-    draft = plans.merge(None, question='old question', criteria=['criterion'],
-                        steps=(plans.PlanStep('fit', 'Fit', ('model.genesis',)),),
-                        budget=None, allowed_classes=None)
+    draft = _draft('old question', ['criterion'], plans.PlanStep('fit', 'Fit', ('model.genesis',)))
     store.save('chain-session', plans.approve(draft))
     registry = fixture.orchestrator.tool_registry('chain-a')
     call = {'tool_call_id': 'change', 'tool_id': 'update_plan', 'arguments': {
@@ -295,8 +285,7 @@ def _process_increment_plan(workbench_root):
 def test_plan_mutations_serialize_across_spawned_processes(tmp_path):
     import multiprocessing
     store = plans.PlanStore(tmp_path)
-    draft = plans.merge(None, question='q', criteria=[], steps=(plans.PlanStep('a', 'A', ('model.genesis',)),),
-                        budget=None, allowed_classes=None)
+    draft = _draft('q', [], plans.PlanStep('a', 'A', ('model.genesis',)))
     store.save('s', draft)
     with multiprocessing.get_context('spawn').Pool(2) as pool:
         versions = pool.map(_process_increment_plan, [str(tmp_path)] * 4)
@@ -312,9 +301,7 @@ def test_legacy_approval_does_not_invent_a_criteria_event(tmp_path, monkeypatch)
 
 
 def test_research_intent_conflict_is_explicit_not_overwritten(tmp_path):
-    draft = plans.merge(None, question='q', criteria=['first'],
-                        steps=(plans.PlanStep('a', 'A', ('model.genesis',)),),
-                        budget=None, allowed_classes=None)
+    draft = _draft('q', ['first'], plans.PlanStep('a', 'A', ('model.genesis',)))
     event = analysis_ledger.record_plan_event_once(tmp_path, session_id='s', event_type='criteria_fixed',
                                                   plan_snapshot=draft.to_dict())
     other = {**draft.to_dict(), 'criteria': ['changed']}

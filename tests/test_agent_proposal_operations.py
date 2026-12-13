@@ -98,6 +98,18 @@ def make_orchestrator(
     return orchestrator
 
 
+def _confirmed_request(tmp_path):
+    orchestrator, proposal = _pending_request(tmp_path)
+    record = _confirm_current(orchestrator, proposal)
+    return orchestrator, proposal, record
+
+
+def _pending_request(tmp_path):
+    orchestrator = make_orchestrator(tmp_path)
+    proposal = admit_proposal(orchestrator, **proposal_kwargs())
+    return orchestrator, proposal
+
+
 def _confirm_current(orchestrator, proposal):
     return orchestrator.confirm_proposal(
         proposal.proposal_id,
@@ -268,8 +280,7 @@ def test_proposal_revision_and_confirmation_create_pending_audit_record_without_
 def test_stale_context_blocks_confirmation_and_leaves_no_pending_operation(
     tmp_path: Path,
 ) -> None:
-    orchestrator = make_orchestrator(tmp_path)
-    proposal = admit_proposal(orchestrator, **proposal_kwargs())
+    orchestrator, proposal = _pending_request(tmp_path)
 
     with pytest.raises(ProposalStaleError):
         orchestrator.confirm_proposal(
@@ -288,8 +299,7 @@ def test_stale_context_blocks_confirmation_and_leaves_no_pending_operation(
 def test_proposal_and_confirmation_are_persisted_as_typed_session_messages(
     tmp_path: Path,
 ) -> None:
-    orchestrator = make_orchestrator(tmp_path)
-    proposal = admit_proposal(orchestrator, **proposal_kwargs())
+    orchestrator, proposal = _pending_request(tmp_path)
     _confirm_current(orchestrator, proposal)
 
     entries = orchestrator.repository.get_branch("chain-session")
@@ -307,8 +317,7 @@ def test_proposal_and_confirmation_are_persisted_as_typed_session_messages(
 
 
 def test_proposal_api_is_async_safe_when_confirmation_calls_are_repeated(tmp_path: Path) -> None:
-    orchestrator = make_orchestrator(tmp_path)
-    proposal = admit_proposal(orchestrator, **proposal_kwargs())
+    orchestrator, proposal = _pending_request(tmp_path)
 
     async def confirm_twice():
         return await asyncio.gather(
@@ -340,9 +349,7 @@ def test_proposal_api_is_async_safe_when_confirmation_calls_are_repeated(tmp_pat
 def test_operation_record_state_is_append_only_and_cannot_move_backwards(
     tmp_path: Path,
 ) -> None:
-    orchestrator = make_orchestrator(tmp_path)
-    proposal = admit_proposal(orchestrator, **proposal_kwargs())
-    record = _confirm_current(orchestrator, proposal)
+    orchestrator, proposal, record = _confirmed_request(tmp_path)
 
     path = tmp_path / "workbench" / "operation-records" / f"{record.record_id}.jsonl"
     original_lines = path.read_text().splitlines()
@@ -365,8 +372,7 @@ def test_operation_record_state_is_append_only_and_cannot_move_backwards(
 def test_operation_record_idempotency_does_not_depend_on_dispatch_command_id(
     tmp_path: Path,
 ) -> None:
-    orchestrator = make_orchestrator(tmp_path)
-    proposal = admit_proposal(orchestrator, **proposal_kwargs())
+    orchestrator, proposal = _pending_request(tmp_path)
     confirmation = orchestrator.proposal_store.confirm(
         proposal.proposal_id,
         revision=proposal.revision,
@@ -472,9 +478,7 @@ class FailingRerunExecutor:
 def test_confirmed_proposal_creates_child_branch_and_is_idempotent(
     tmp_path: Path,
 ) -> None:
-    orchestrator = make_orchestrator(tmp_path)
-    proposal = admit_proposal(orchestrator, **proposal_kwargs())
-    record = _confirm_current(orchestrator, proposal)
+    orchestrator, proposal, record = _confirmed_request(tmp_path)
     source_leaf_id = orchestrator.repository.get_metadata("chain-session")["leaf_entry_id"]
     executor = SuccessfulRerunExecutor()
 
@@ -503,9 +507,7 @@ def test_confirmed_proposal_creates_child_branch_and_is_idempotent(
 def test_confirmed_proposal_rechecks_preconditions_before_creating_branch(
     tmp_path: Path,
 ) -> None:
-    orchestrator = make_orchestrator(tmp_path)
-    proposal = admit_proposal(orchestrator, **proposal_kwargs())
-    record = _confirm_current(orchestrator, proposal)
+    orchestrator, proposal, record = _confirmed_request(tmp_path)
     executor = SuccessfulRerunExecutor()
 
     with pytest.raises(ProposalStaleError):
@@ -529,9 +531,7 @@ def test_confirmed_proposal_rechecks_preconditions_before_creating_branch(
 def test_confirmed_proposal_records_executor_failure_and_is_idempotent(
     tmp_path: Path,
 ) -> None:
-    orchestrator = make_orchestrator(tmp_path)
-    proposal = admit_proposal(orchestrator, **proposal_kwargs())
-    record = _confirm_current(orchestrator, proposal)
+    orchestrator, proposal, record = _confirmed_request(tmp_path)
     executor = FailingRerunExecutor()
 
     failed = _execute_current(orchestrator, record, executor)
@@ -647,9 +647,7 @@ def test_reconciled_child_failure_marks_operation_and_branch_failed(
     monkeypatch.setattr(
         "workbench.agent.orchestration_reruns.RerunService", FailedRerunService
     )
-    orchestrator = make_orchestrator(tmp_path)
-    proposal = admit_proposal(orchestrator, **proposal_kwargs())
-    record = _confirm_current(orchestrator, proposal)
+    orchestrator, proposal, record = _confirmed_request(tmp_path)
     submitted = _execute_current(orchestrator, record, SubmittedRerunExecutor())
     failed = asyncio.run(
         orchestrator.execute_confirmed_operation(
@@ -695,9 +693,7 @@ def test_recover_operations_reconciles_interrupted_child_without_resubmitting(
     monkeypatch.setattr(
         "workbench.agent.orchestration_reruns.RerunService", CompletedRerunService
     )
-    orchestrator = make_orchestrator(tmp_path)
-    proposal = admit_proposal(orchestrator, **proposal_kwargs())
-    record = _confirm_current(orchestrator, proposal)
+    orchestrator, proposal, record = _confirmed_request(tmp_path)
     submitted = _execute_current(orchestrator, record, SubmittedRerunExecutor())
 
     recovered = asyncio.run(
@@ -720,9 +716,7 @@ def test_recover_operations_reconciles_interrupted_child_without_resubmitting(
 def test_recover_operations_fails_interrupted_submission_without_retry(
     tmp_path: Path,
 ) -> None:
-    orchestrator = make_orchestrator(tmp_path)
-    proposal = admit_proposal(orchestrator, **proposal_kwargs())
-    record = _confirm_current(orchestrator, proposal)
+    orchestrator, proposal, record = _confirmed_request(tmp_path)
     orchestrator.operation_store.append_status(
         record.record_id,
         "submitted",
@@ -760,9 +754,7 @@ def test_recover_operations_fails_interrupted_submission_without_retry(
 def test_recover_operations_fails_when_recorded_child_is_missing(
     tmp_path: Path,
 ) -> None:
-    orchestrator = make_orchestrator(tmp_path)
-    proposal = admit_proposal(orchestrator, **proposal_kwargs())
-    record = _confirm_current(orchestrator, proposal)
+    orchestrator, proposal, record = _confirmed_request(tmp_path)
     submitted = _execute_current(orchestrator, record, SubmittedRerunExecutor())
 
     recovered = asyncio.run(

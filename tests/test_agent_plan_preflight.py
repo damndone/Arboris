@@ -20,6 +20,14 @@ SESSION = "chain-session"
 PLAN = f"/agent/sessions/{SESSION}/plan"
 
 
+def _preflight(client, params):
+    return client.get(PLAN + "/preflight", params=params)
+
+
+def _approve(client, params, *, version=1):
+    return client.post(PLAN + "/approve", params=params, json={"version": version})
+
+
 def _test_step(group_order):
     return {"step_id": "proportions", "operation_id": "test.proportions", "spec": {
         "input_mode": "frame", "column_bindings": {"columns": ["group", "event"]},
@@ -112,7 +120,7 @@ def test_plan_preflight_reads_exact_proposal_and_checks_group_values(fixture, mo
 
     params = {"project_root": str(fixture.project_root)}
     with TestClient(app) as client:
-        response = client.get(PLAN + "/preflight", params=params)
+        response = _preflight(client, params)
         assert response.status_code == 200, response.text
         preflight = response.json()
         assert preflight["plan_version"] == 1 and preflight["status"] == "ready"
@@ -125,7 +133,7 @@ def test_plan_preflight_reads_exact_proposal_and_checks_group_values(fixture, mo
                    for check in step["checks"])
         assert analysis_ledger.read(fixture.project_root) == []
         if mode == "auto":
-            assert client.post(PLAN + "/approve", params=params, json={"version": 1}).status_code == 200
+            assert _approve(client, params).status_code == 200
             [event] = analysis_ledger.read(fixture.project_root)
             assert event["plan_snapshot"]["steps"][0]["proposal_ref"] == prepared.output["proposal_ref"]
 
@@ -178,7 +186,7 @@ def test_plan_preflight_estimates_a_previously_completed_exact_workload(fixture,
     prepared = _prepare(fixture, _test_step(["a", "b"]))
     assert prepared.ok and _plan(fixture, prepared.output["proposal_ref"]).ok
     with TestClient(app) as client:
-        response = client.get(PLAN + "/preflight", params={"project_root": str(fixture.project_root)})
+        response = _preflight(client, {"project_root": str(fixture.project_root)})
     assert response.status_code == 200, response.text
     report = response.json()
     assert report["status"] == "ready" and report["can_approve"]
@@ -236,7 +244,7 @@ def test_plan_preflight_excludes_nonmatching_or_unverified_timings(fixture, chan
         record_path.write_text(json.dumps(record) + (" " * 512 if changed == "oversized_record" else ""))
 
     with TestClient(app) as client:
-        response = client.get(PLAN + "/preflight", params={"project_root": str(fixture.project_root)})
+        response = _preflight(client, {"project_root": str(fixture.project_root)})
     assert response.status_code == 200, response.text
     report = response.json()
     assert report["status"] == status, report
@@ -257,14 +265,14 @@ def test_plan_preflight_estimate_requires_the_observed_source_generation(fixture
 
     params = {"project_root": str(fixture.project_root)}
     with TestClient(app) as client:
-        response = client.get(PLAN + "/preflight", params=params)
+        response = _preflight(client, params)
         assert response.status_code == 200, response.text
         assert response.json()["status"] == "deferred" and response.json()["can_approve"]
         assert response.json()["steps"][0]["estimated_seconds"] > 0
 
         with (fixture.project_root / "runs" / fixture.run_id / "data.csv").open("a") as file:
             file.write("\n")
-        response = client.get(PLAN + "/preflight", params=params)
+        response = _preflight(client, params)
         assert response.status_code == 200, response.text
         assert response.json()["status"] == "deferred" and response.json()["can_approve"]
         assert response.json()["steps"][0]["estimated_seconds"] is None
@@ -284,7 +292,7 @@ def test_resumed_historical_workflow_does_not_invent_a_timing_observation(fixtur
     assert _plan(fixture, ref).ok
 
     with TestClient(app) as client:
-        response = client.get(PLAN + "/preflight", params={"project_root": str(root)})
+        response = _preflight(client, {"project_root": str(root)})
     assert response.status_code == 200, response.text
     assert response.json()["steps"][0]["estimated_seconds"] is None
     assert not (fixture.repository.root / "workflow-timings").exists()
@@ -307,7 +315,7 @@ def test_plan_preflight_needs_the_source_used_by_the_execution_runtime(fixture, 
     assert execute_workflow(fixture.project_root, _timed_workflow(fixture, ref)).status == "completed"
     assert _plan(fixture, ref).ok
     with TestClient(app) as client:
-        response = client.get(PLAN + "/preflight", params={"project_root": str(fixture.project_root)})
+        response = _preflight(client, {"project_root": str(fixture.project_root)})
     assert response.status_code == 200, response.text
     assert response.json()["steps"][0]["estimated_seconds"] is None
     assert not (fixture.repository.root / "workflow-timings").exists()
@@ -322,7 +330,7 @@ def test_bad_group_binding_blocks_before_criteria_and_can_be_replaced(fixture):
 
     params = {"project_root": str(fixture.project_root)}
     with TestClient(app) as client:
-        blocked = client.post(PLAN + "/approve", params=params, json={"version": 1})
+        blocked = _approve(client, params)
         assert blocked.status_code == 409, blocked.text
         assert "group_order" in blocked.text and "AGENT_PLAN_PREFLIGHT_BLOCKED" in blocked.text
         assert analysis_ledger.read(fixture.project_root) == []
@@ -335,7 +343,7 @@ def test_bad_group_binding_blocks_before_criteria_and_can_be_replaced(fixture):
         }]})
         assert edit.status_code == 200, edit.text
         assert edit.json()["plan"]["version"] == 2
-        approved = client.post(PLAN + "/approve", params=params, json={"version": 2})
+        approved = _approve(client, params, version=2)
         assert approved.status_code == 200, approved.text
 
 
@@ -351,8 +359,7 @@ def test_group_limit_rejects_raw_workflow_before_any_step_runs(fixture, monkeypa
         fixture.project_root, orchestrator, proposal, actor)
     assert _plan(fixture, operations=("statistical.explore",)).output["requires_confirmation"]
     with TestClient(app) as client:
-        approved = client.post(PLAN + "/approve", params={"project_root": str(fixture.project_root)},
-                               json={"version": 1})
+        approved = _approve(client, {"project_root": str(fixture.project_root)})
     assert approved.status_code == 200, approved.text
     before = analysis_ledger.read(fixture.project_root)
     steps = [_exploration_step("pooled"), _exploration_step("grouped", group_by=group_column)]
@@ -381,13 +388,13 @@ def test_group_limit_blocks_an_exact_plan_before_approval(fixture):
     assert draft.ok and draft.output["saved"] and not draft.output.get("requires_confirmation"), draft
     params = {"project_root": str(fixture.project_root)}
     with TestClient(app) as client:
-        response = client.get(PLAN + "/preflight", params=params)
+        response = _preflight(client, params)
         assert response.status_code == 200, response.text
         report = response.json()
         assert report["status"] == "blocked" and not report["can_approve"], report
         [reason] = [check for check in report["steps"][0]["checks"] if check["status"] == "blocked"]
         assert reason["workflow_step_id"] == "by_instrument" and "60 groups" in reason["message"]
-        assert client.post(PLAN + "/approve", params=params, json={"version": 1}).status_code == 409
+        assert _approve(client, params).status_code == 409
     receipt = _execute_tool(fixture, "run_operation", {"proposal_ref": ref})
     assert not receipt.ok and "60 groups" in receipt.error_details[0]["message"], receipt
     assert analysis_ledger.read(fixture.project_root) == []
@@ -419,11 +426,11 @@ def test_source_bytes_changed_between_review_and_approval(fixture):
     assert _plan(fixture, prepared.output["proposal_ref"]).ok
     params = {"project_root": str(fixture.project_root)}
     with TestClient(app) as client:
-        assert client.get(PLAN + "/preflight", params=params).json()["status"] == "ready"
+        assert _preflight(client, params).json()["status"] == "ready"
         path = fixture.project_root / "runs" / fixture.run_id / "data.csv"
         with path.open("a") as file:
             file.write("1,b,south\n")
-        response = client.post(PLAN + "/approve", params=params, json={"version": 1})
+        response = _approve(client, params)
         assert response.status_code == 409, response.text
         assert analysis_ledger.read(fixture.project_root) == []
 
@@ -435,7 +442,7 @@ def test_unpinned_dtype_sidecar_cannot_pass_exact_source_checks(fixture):
     sidecar = fixture.project_root / "runs" / fixture.run_id / "data.schema.json"
     sidecar.write_text('{"dtypes": {"event": "int64"}}', encoding="utf-8")
     with TestClient(app) as client:
-        response = client.get(PLAN + "/preflight", params={"project_root": str(fixture.project_root)})
+        response = _preflight(client, {"project_root": str(fixture.project_root)})
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "deferred", response.text
 
@@ -453,8 +460,8 @@ def test_future_workflow_input_is_deferred_not_checked_against_the_root(fixture)
     assert draft.ok and draft.output["saved"], draft
     params = {"project_root": str(fixture.project_root)}
     with TestClient(app) as client:
-        response = client.get(PLAN + "/preflight", params=params)
-        assert client.post(PLAN + "/approve", params=params, json={"version": 1}).status_code == 200
+        response = _preflight(client, params)
+        assert _approve(client, params).status_code == 200
     assert response.status_code == 200, response.text
     report = response.json()
     assert report["status"] == "deferred" and report["can_approve"]
@@ -470,12 +477,12 @@ def test_unbound_plan_remains_approvable_and_has_unknown_timing(fixture):
     assert _plan(fixture).ok
     params = {"project_root": str(fixture.project_root)}
     with TestClient(app) as client:
-        response = client.get(PLAN + "/preflight", params=params)
+        response = _preflight(client, params)
         assert response.status_code == 200, response.text
         report = response.json()
         assert report["status"] == "deferred" and report["can_approve"]
         assert report["steps"][0]["estimated_seconds"] is None
-        assert client.post(PLAN + "/approve", params=params, json={"version": 1}).status_code == 200
+        assert _approve(client, params).status_code == 200
 
 
 @pytest.mark.parametrize("field", ["entity_col", "time_col"])
@@ -516,7 +523,7 @@ def test_model_preflight_checks_real_iv_design_or_did_cohorts_without_fitting(fi
     draft = _plan(fixture, prepared.output["proposal_ref"], ("model.genesis",))
     assert draft.ok, draft
     with TestClient(app) as client:
-        response = client.get(PLAN + "/preflight", params={"project_root": str(fixture.project_root)})
+        response = _preflight(client, {"project_root": str(fixture.project_root)})
     assert response.status_code == 200, response.text
     assert response.json()["status"] == expected, response.text
     assert fixture.orchestrator.operation_store.list_records() == []
@@ -543,7 +550,7 @@ def test_approved_step_runs_only_the_checked_revision_through_ordinary_operation
 
     params = {"project_root": str(fixture.project_root)}
     with TestClient(app) as client:
-        assert client.post(PLAN + "/approve", params=params, json={"version": 1}).status_code == 200
+        assert _approve(client, params).status_code == 200
     different = _execute_tool(fixture, "run_operation", _arguments(fixture, [_test_step(["b", "a"])]))
     assert different.ok and different.output["requires_confirmation"], different
     assert orchestrator.operation_store.list_records() == []
@@ -607,7 +614,7 @@ def test_exact_reference_edits_reopen_approval_but_titles_preserve_binding(fixtu
     params = {"project_root": str(fixture.project_root)}
     step = {"step_id": "compare", "title": "Compare arms", "operation_ids": ["test.proportions"]}
     with TestClient(app) as client:
-        assert client.post(PLAN + "/approve", params=params, json={"version": 1}).status_code == 200
+        assert _approve(client, params).status_code == 200
         renamed = client.patch(PLAN, params=params, json={"version": 1, "steps": [step]})
         assert renamed.status_code == 200, renamed.text
         assert renamed.json()["plan"]["status"] == "approved"
@@ -633,7 +640,7 @@ def test_normal_proposal_revision_stales_the_bound_plan_before_approval(fixture)
     assert revised.fingerprint != ref["fingerprint"]
     params = {"project_root": str(fixture.project_root)}
     with TestClient(app) as client:
-        approval = client.post(PLAN + "/approve", params=params, json={"version": 1})
+        approval = _approve(client, params)
     assert approval.status_code == 409 and "proposal revision or fingerprint has changed" in approval.text
     assert analysis_ledger.read(fixture.project_root) == []
 
@@ -657,14 +664,14 @@ def test_plan_approval_rechecks_current_project_denial(fixture, binding, operati
     rules.write_text(json.dumps({"deny": [denied_rule]}))
     params = {"project_root": str(fixture.project_root)}
     with TestClient(app) as client:
-        inspected = client.get(PLAN + "/preflight", params=params)
+        inspected = _preflight(client, params)
         assert inspected.status_code == 200, inspected.text
         report = inspected.json()
         assert not report["can_approve"] and report["status"] == "blocked", report
         [reason] = [check for step in report["steps"] for check in step["checks"]
                     if check["status"] == "blocked"]
         assert reason["operation_id"] == operation_id
-        refused = client.post(PLAN + "/approve", params=params, json={"version": 1})
+        refused = _approve(client, params)
         assert refused.status_code == 409, refused.text
         assert refused.json()["error"]["code"] == "AGENT_PLAN_PREFLIGHT_BLOCKED"
         assert analysis_ledger.read(fixture.project_root) == []
@@ -676,7 +683,7 @@ def test_plan_approval_rechecks_current_project_denial(fixture, binding, operati
         }]})
         assert draft.status_code == 200, draft.text
         revised_version = draft.json()["plan"]["version"]
-        approved = client.post(PLAN + "/approve", params=params, json={"version": revised_version})
+        approved = _approve(client, params, version=revised_version)
         assert approved.status_code == 200, approved.text
     [criteria] = analysis_ledger.read(fixture.project_root)
     assert criteria["event_type"] == "criteria_fixed" and criteria["plan_version"] == revised_version
@@ -689,7 +696,7 @@ def test_bare_workflow_draft_stays_editable_but_cannot_be_approved(fixture, oper
     assert result.ok and result.output["saved"], result
     params = {"project_root": str(fixture.project_root)}
     with TestClient(app) as client:
-        inspected = client.get(PLAN + "/preflight", params=params)
+        inspected = _preflight(client, params)
         assert inspected.status_code == 200, inspected.text
         assert not inspected.json()["can_approve"], inspected.text
         [reason] = [check for step in inspected.json()["steps"] for check in step["checks"]
@@ -697,7 +704,7 @@ def test_bare_workflow_draft_stays_editable_but_cannot_be_approved(fixture, oper
         assert reason["code"] == "WORKFLOW_STEP_OPERATIONS_REQUIRED"
         assert "Ask the Agent to revise this plan" in reason["message"]
 
-        refused = client.post(PLAN + "/approve", params=params, json={"version": 1})
+        refused = _approve(client, params)
         assert refused.status_code == 409, refused.text
         assert refused.json()["error"]["code"] == "AGENT_PLAN_PREFLIGHT_BLOCKED"
         assert analysis_ledger.read(fixture.project_root) == []
@@ -708,7 +715,7 @@ def test_bare_workflow_draft_stays_editable_but_cannot_be_approved(fixture, oper
         }]})
         assert draft.status_code == 200, draft.text
         revised_version = draft.json()["plan"]["version"]
-        approved = client.post(PLAN + "/approve", params=params, json={"version": revised_version})
+        approved = _approve(client, params, version=revised_version)
         assert approved.status_code == 200, approved.text
     [criteria] = analysis_ledger.read(fixture.project_root)
     assert criteria["event_type"] == "criteria_fixed" and criteria["plan_version"] == revised_version
@@ -725,7 +732,7 @@ def test_closed_legacy_workflow_step_does_not_block_new_operations(fixture):
     })
     assert draft.ok and draft.output["saved"], draft
     with TestClient(app) as client:
-        approved = client.post(PLAN + "/approve", params={"project_root": str(fixture.project_root)}, json={"version": 1})
+        approved = _approve(client, {"project_root": str(fixture.project_root)})
     assert approved.status_code == 200, approved.text
     assert approved.json()["plan"]["steps"][0]["status"] == "failed"
 
