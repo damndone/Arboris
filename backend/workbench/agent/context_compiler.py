@@ -522,7 +522,7 @@ def read_arima_completion_product(run_root: Path, artifact: VerifiedCompletionAr
     return read_arima_completion(run_root, artifact)
 
 
-def read_completion_artifact(run_root: Path, artifact_id: str) -> VerifiedCompletionArtifact | None:
+def read_completion_artifact(run_root: Path, artifact_id: str, *, json_limit=None) -> VerifiedCompletionArtifact | None:
     """Read one unambiguous registered product and verify the exact bytes read.
 
     Binary sources are hashed without loading a data frame. JSON evidence is
@@ -555,6 +555,8 @@ def read_completion_artifact(run_root: Path, artifact_id: str) -> VerifiedComple
         path = (run_root / relative).resolve()
         path.relative_to(run_root.resolve())
         if not path.is_file():
+            return None
+        if json_limit is not None and (path.suffix.lower() != ".json" or path.stat().st_size > json_limit):
             return None
         if native_operation is not None:
             raw = read_native_result_bytes(run_root, entry, path, native_operation)

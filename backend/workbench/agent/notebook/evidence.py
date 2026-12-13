@@ -18,6 +18,7 @@ import pandas as pd
 
 from ...artifacts import read_json, sha256_file
 from ...canonical import sha256_canonical
+from ...data_v2 import duplicate_count, missing_count
 from ...ingestion import read_frame_bounded
 from ...lineage.upload_store import verify_upload
 
@@ -357,8 +358,8 @@ def _profile(request: InspectionRequest, source: _ResolvedSource) -> EvidenceRec
 
 def _quality(request: InspectionRequest, source: _ResolvedSource) -> EvidenceRecord:
     frame, omissions = _read_source(source, request.inspection_id, request.arguments)
-    missing = {str(name): int(value) for name, value in frame.isna().sum().items() if int(value)}
-    observations = {"row_count": int(len(frame)), "duplicate_row_count": int(frame.duplicated().sum()), "missing_counts": missing}
+    missing = {str(name): value for name, series in frame.items() if (value := missing_count(series))}
+    observations = {"row_count": len(frame), "duplicate_row_count": duplicate_count(frame), "missing_counts": missing}
     return _record(request, source, source_refs=(f"quality:{source.source_id}",), protocol="quality/v1", status="partial" if omissions else "completed", observations=observations, omissions=omissions)
 
 

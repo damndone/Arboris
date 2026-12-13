@@ -143,6 +143,18 @@ def test_design_findings_past_the_twelve_shown_are_counted(tmp_path):
     assert len(payload["design_findings"]) == 12 and payload["design_findings_omitted"] == 3
     (folder / "design_precheck.json").write_text(json.dumps({"findings": [{"kind": "k"}]}))
     assert "design_findings_omitted" not in provider.inspect_design_advisories(request)
+    from workbench.artifacts import register_artifact
+
+    assert "cleaning" not in payload
+    (folder.parent / "artifacts_index.json").write_text('{"artifacts":[]}')
+    path = folder.parent / "cleaning_actions.json"
+    path.write_text(json.dumps({"actions": [{"action": "duplicate_rows_found", "rows": 4,
+                                            "kept": True, "message": "private"}]}))
+    register_artifact(folder.parent, "cleaning_actions", path, "metadata", "cleaning", [])
+    notice = provider.inspect_design_advisories(request)["cleaning"]
+    assert notice["exact_repeats_kept"] == 4 and "private" not in str(notice)
+    path.write_text(path.read_text().replace("4", "5"))
+    assert "cleaning" not in provider.inspect_design_advisories(request), "Only cite verified cleaning decisions"
 
 
 def test_an_executed_step_counts_model_branches_past_the_sixteen_it_names(tmp_path):

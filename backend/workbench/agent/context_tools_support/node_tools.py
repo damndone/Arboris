@@ -60,6 +60,21 @@ _RUN_NAMING_KEYS = frozenset({"run_id", "child_run_id", "target_run_id"})
 _PUBLISHED_FIELDS = {"owner_run_id": "run_id", "op_node_id": "node_id"}
 
 
+def _cleaning_evidence(root):
+    artifact = read_completion_artifact(root, "cleaning_actions", json_limit=256 * 1024)
+    if not artifact or artifact.artifact_type != "metadata" or not artifact.payload:
+        return {}
+    actions = artifact.payload.get("actions")
+    if isinstance(actions, list):
+        for action in actions:
+            if isinstance(action, dict) and action.get("action") == "duplicate_rows_found":
+                rows = action.get("rows")
+                if action.get("kept") is True and type(rows) is int and rows > 0:
+                    return {"cleaning": {"exact_repeats_kept": rows, "source": artifact.artifact_id,
+                            "scope": "At cleaning, before later filters. Verify observational units before deduplication."}}
+    return {}
+
+
 def _runs_named_by(record: Any) -> set[str]:
     """Run ids named under a run key in an operation record's target, execution or outputs.
 
@@ -590,6 +605,7 @@ class NodeToolsMixin:
             "node": _bounded_node(node),
             "measurement_advisories": proposable,
             "measurement_uncertain": uncertain,
+            **_cleaning_evidence(run_root),
             **({"measurement_entries_omitted": advisories_omitted} if advisories_omitted else {}),
             "design_findings": findings,
             **({"design_findings_omitted": findings_omitted} if findings_omitted else {}),

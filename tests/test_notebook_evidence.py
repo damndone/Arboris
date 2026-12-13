@@ -159,6 +159,21 @@ def test_service_persists_pack_before_context_can_reference_it(tmp_path: Path) -
     ]
 
 
+def test_numeric_quality_counts_only_the_visible_rows(tmp_path, monkeypatch):
+    import pandas as pd
+    import pytest
+    from workbench.data_v2 import bitmaps
+
+    project = make_project(tmp_path)
+    sha = store_upload_bytes(project, b"x,y\n1,\n1,\n2,5\n2,5\n", filename="q.csv")
+    if bitmaps.library() is not None:
+        monkeypatch.setattr(pd.DataFrame, "duplicated", lambda *_: pytest.fail("Use native duplicate_count"))
+    record = compile_evidence_pack(project, source=DatasetSource(sha, "q.csv"),
+        requests=(InspectionRequest("quality.v1", "dataset:active", {"max_rows": 3}),)).records[0]
+    assert record.status == "partial"
+    assert record.observations == {"row_count": 3, "duplicate_row_count": 1, "missing_counts": {"y": 2}}
+
+
 def test_dataset_source_uses_verified_upload_identity(tmp_path: Path) -> None:
     project = make_project(tmp_path)
     sha = store_upload_bytes(
