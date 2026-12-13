@@ -86,6 +86,15 @@ def _prepared_digest(value: Any) -> str:
     return hashlib.sha256(_canonical_prepared(value).encode("utf-8")).hexdigest()
 
 
+def _unique_prepared_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    value: dict[str, Any] = {}
+    for key, item in pairs:
+        if key in value:
+            raise ProposalAdmissionConflict("duplicate prepared proposal field")
+        value[key] = item
+    return value
+
+
 def _admission(path: Path):
     try:
         first, state = journal_latest(path, "admission")
@@ -94,6 +103,14 @@ def _admission(path: Path):
     if first is None:
         raise ProposalAdmissionConflict("incomplete prepared proposal record")
     return first, state
+
+
+def _read_complete_records(path: Path) -> list[dict[str, Any]]:
+    """The live host and recorded provider both require one complete prepared admission."""
+    row, review = _admission(path)
+    if review:
+        raise ProposalAdmissionConflict("prepared proposal must contain one record")
+    return [row]
 
 
 @dataclass(frozen=True)
@@ -368,9 +385,7 @@ class ProposalStore:
         prepared_path = self.proposals_dir / "prepared" / f"{key}.jsonl"
         with self._creation_lock():
             if prepared_path.exists():
-                row, review = _admission(prepared_path)
-                if review:
-                    raise ProposalAdmissionConflict("prepared proposal must contain one record")
+                [row] = _read_complete_records(prepared_path)
                 if ("fit_scope" in request and "fit_scope" not in (row.get("request") or {})
                         and not str((row.get("revision") or {}).get("proposal_id", "")).startswith("proposal_fit_")
                         and is_single_fit(operation_id, changes, preconditions)):

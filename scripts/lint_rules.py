@@ -14,6 +14,7 @@ import json
 import math
 import re
 import subprocess
+import symtable
 import sys
 from collections import Counter
 from collections.abc import Callable, Iterator
@@ -725,6 +726,28 @@ def duplicate_operation_bodies(root: Path) -> Iterator[Violation]:
             seen[key] = fn.name
 
 
+def evaluation_imports_resolve(root: Path) -> Iterator[Violation]:
+    """Check explicit module imports in offline drivers without loading the product or opening tapes."""
+    symbols = {}
+    for path in sorted((root / "scripts/agent_eval").glob("*.py")):
+        for node in ast.parse(path.read_text(encoding="utf-8")).body:
+            if not isinstance(node, ast.ImportFrom) or not (node.module or "").startswith("workbench."):
+                continue
+            owner = root.joinpath("backend", *node.module.split("."))
+            if (owner / "__init__.py").is_file():
+                continue
+            module = owner.with_suffix(".py")
+            if module not in symbols:
+                symbols[module] = set()
+                if module.is_file():
+                    table = symtable.symtable(module.read_text(encoding="utf-8"), str(module), "exec")
+                    symbols[module] = {s.get_name() for s in table.get_symbols() if s.is_local() or s.is_imported()}
+            for alias in node.names:
+                if alias.name != "*" and alias.name not in symbols[module]:
+                    yield Violation("evaluation-imports", _relative(path, root), alias.lineno,
+                                    f"restore {node.module}.{alias.name} for the evaluation driver before retiring it")
+
+
 def adapter_imports_are_used(root: Path) -> Iterator[Violation]:
     """Keep public exports and reject unused implementation and private facade imports."""
     base = root / "backend/workbench"
@@ -1069,6 +1092,8 @@ RULES: tuple[Rule, ...] = (
          bounded_discovery_tools),
     Rule("duplicate-operation-body", "Single and batch data casts independently computed the same execution identity",
          duplicate_operation_bodies),
+    Rule("evaluation-imports", "A native journal migration removed the proposal readers still used by offline replay",
+         evaluation_imports_resolve),
     Rule("unused-adapter-import",
          "2026-12-12: splitting pack adapters copied the same result contracts into unrelated execution modules",
          adapter_imports_are_used),

@@ -541,6 +541,17 @@ def test_verified_uploads_and_replay_seeds_are_passed_as_files(tmp_path):
     assert not list(lint_rules.sample_buffer_retention(tmp_path))
 
 
+def test_evaluation_imports_keep_renamed_consumers_and_detect_retired_symbols(tmp_path):
+    driver = tmp_path / "scripts/agent_eval"
+    owner = tmp_path / "backend/workbench"
+    driver.mkdir(parents=True)
+    owner.mkdir(parents=True)
+    (owner / "store.py").write_text("from reader import existing\n")
+    (driver / "offline.py").write_text("from workbench.store import existing as read, _retired\n")
+    issue, = lint_rules.evaluation_imports_resolve(tmp_path)
+    assert issue.rule == "evaluation-imports" and "restore workbench.store._retired" in issue.message
+
+
 def test_adapter_imports_follow_real_uses_and_keep_public_exports(tmp_path):
     adapters = tmp_path / "backend/workbench/agent/p7_pack_adapters"
     adapters.mkdir(parents=True)
