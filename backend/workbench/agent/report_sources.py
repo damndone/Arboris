@@ -85,6 +85,36 @@ def _selected_probability_change(products, ref, artifact, source, models, active
             "source_run_id": ref["run_id"], "source_artifact_id": ref["artifact_id"]}
 
 
+def check_report_references(root, steps):
+    """Check explicit identities only. Execution verifies contents, roles and ancestry."""
+    from pathlib import Path
+    from ..contracts.common.errors import OperationValidationError
+    from .context_compiler import bounded_context_index_ready, registered_artifact_records
+    from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
+
+    by_run = {}
+    for step in steps:
+        refs = step["spec"].get("result_refs")
+        contract = WORKFLOW_STEP_SPEC_CONTRACTS[step["operation_id"]]
+        if not refs or contract.reference_resolver_key != "workflow.step_artifacts":
+            continue
+        for index, ref in enumerate(refs):
+            by_run.setdefault(ref["run_id"], {})[ref["artifact_id"]] = f"{step['step_id']}.spec.result_refs[{index}]"
+    for owner, selected in by_run.items():
+        run = root / "runs" / owner
+        counts = Counter()
+        if (Path(owner).name == owner and not owner.startswith(".") and not run.parent.is_symlink()
+                and not run.is_symlink() and run.is_dir()):
+            if not bounded_context_index_ready(run, max_bytes=256 * 1024):
+                continue
+            counts.update(key for entry in registered_artifact_records(run)
+                          if isinstance(key := entry.get("artifact_id"), str) and key in selected)
+        for key, field in selected.items():
+            if counts[key] != 1:
+                raise OperationValidationError(
+                    f"{field}: select a uniquely registered run_id and artifact_id from completed results.")
+
+
 def collect_report_sources(root, target, refs, *, active_dependencies=None, structured_explorations=False):
     active_dependencies = active_dependencies or {}
     products = _Products(root)

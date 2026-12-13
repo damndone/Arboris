@@ -11,19 +11,20 @@ from typing import Any
 DATA_SCHEMA_BUDGET = 8192
 
 
-def _node_reader(tool_id: str, *, max_output_budget: int = 8192, description: str | None = None):
-    schema = {
-        "type": "object",
-        "required": ["run_id", "node_id"],
-        "properties": {key: {"type": "string"} for key in
-                       ("request_id", "run_id", "node_id", "active_head_run_id")},
-        "additionalProperties": False,
-    }
+def _reader(tool_id, schema, *, scope=("project", "chain"), max_output_budget=8192, description=None):
     spec = dict(tool_id=tool_id, version="v1", input_schema=schema, side_effect="none",
-                scope_requirements=("project", "chain"), max_output_budget=max_output_budget)
+                scope_requirements=scope, max_output_budget=max_output_budget)
     if description is not None:
         spec["description"] = description
     return spec
+
+
+def _address():
+    return {key: {"type": "string"} for key in ("request_id", "run_id", "node_id", "active_head_run_id")}
+
+
+def _node_reader(tool_id, **options):
+    return _reader(tool_id, _fields(_address(), ["run_id", "node_id"]), **options)
 
 
 def _names(limit: int, width: int):
@@ -37,13 +38,13 @@ def _coefficient_reader(scope: tuple[str, ...], *, terms_limit: int):
         description="Read named terms for one or multiple saved runs together, with source IDs, sample sizes, "
                     "coefficients, intervals and model-bound IV diagnostics.",
         version="v1",
-        input_schema=_required_fields({"run_ids": _names(4, 200), "terms": _names(terms_limit, 300)}),
+        input_schema=_fields({"run_ids": _names(4, 200), "terms": _names(terms_limit, 300)}),
         side_effect="none", scope_requirements=scope, max_output_budget=8192,
     )
 
 
-def _required_fields(properties):
-    return {"type": "object", "required": list(properties), "properties": properties,
+def _fields(properties, required=None):
+    return {"type": "object", "required": list(properties) if required is None else required, "properties": properties,
             "additionalProperties": False}
 
 
@@ -52,16 +53,11 @@ def _text(limit: int):
 
 
 def _project_requests(**fields):
-    return {"type": "array", "minItems": 1, "maxItems": 4, "items": _required_fields({"run_id": _text(200), **fields})}
+    return {"type": "array", "minItems": 1, "maxItems": 4, "items": _fields({"run_id": _text(200), **fields})}
 
 
 def _project_reader(tool_id: str, properties, *, description: str | None = None):
-    schema = _required_fields(properties)
-    spec = dict(tool_id=tool_id, version="v1", input_schema=schema, side_effect="none",
-                scope_requirements=("project",), max_output_budget=8192)
-    if description is not None:
-        spec["description"] = description
-    return spec
+    return _reader(tool_id, _fields(properties), scope=("project",), description=description)
 
 
 def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[str, Any]]:
@@ -74,7 +70,7 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
             scope_requirements=("project", "chain"),
             max_output_budget=16384,
             input_schema={"type": "object", "required": ["run_id", "target", "language"],
-                "properties": {"run_id": {"type": "string", "minLength": 1, "maxLength": 200},
+                "properties": {"run_id": _text(200),
                     "target": {"type": "string", "minLength": 1, "maxLength": 300,
                         "description": "Completed model node model:<artifact_id> or recorded post-estimation artifact:<artifact_id>."},
                     "language": {"type": "string", "enum": ["stata", "r", "python"]},
@@ -91,8 +87,8 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                 "type": "object",
                 "required": ["run_id", "node_id", "format"],
                 "properties": {
-                    "run_id": {"type": "string", "minLength": 1, "maxLength": 200},
-                    "node_id": {"type": "string", "minLength": 1, "maxLength": 300},
+                    "run_id": _text(200),
+                    "node_id": _text(300),
                     "format": {"type": "string", "enum": ["sav", "zsav", "dta", "csv", "xlsx"]},
                     "columns": {
                         "type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1,
@@ -114,7 +110,7 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                         "type": "string", "enum": ["as_missing", "keep_codes"],
                         "description": "as_missing: declared missing codes become missing; keep_codes: keep them as values.",
                     },
-                    "filename": {"type": "string", "minLength": 1, "maxLength": 120},
+                    "filename": _text(120),
                 },
                 "additionalProperties": False,
             },
@@ -126,30 +122,10 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
                 "version, label and missing-code handling, and filename as requested. Report the download and every "
                 "item in notes from the completed export, including labels or missing codes the format could not hold.",
         ),
-        "list_project_datasets": dict(
-            tool_id="list_project_datasets",
-            version="v1",
-            input_schema={
-                "type": "object",
-                "properties": {
-                    "detail_for": {
-                        "type": "array",
-                        "maxItems": 8,
-                        "items": {
-                            "type": "object",
-                            "required": ["run_id", "node_id"],
-                            "properties": {
-                                "run_id": {"type": "string", "minLength": 1, "maxLength": 200},
-                                "node_id": {"type": "string", "minLength": 1, "maxLength": 300},
-                            },
-                            "additionalProperties": False,
-                        },
-                    },
-                },
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            scope_requirements=("project", "chain"),
+        "list_project_datasets": _reader(
+            "list_project_datasets",
+            {"type": "object", "properties": {"detail_for": {"type": "array", "maxItems": 8,
+                "items": _fields({"run_id": _text(200), "node_id": _text(300)})}}, "additionalProperties": False},
             max_output_budget=16384,
             description="List real graph-backed dataset run/node/artifact identities. "
                 "Use detail_for for at most eight datasets when dtype, unique-count, "
@@ -161,130 +137,73 @@ def chain_tool_specs(*, top_level_operation_ids: list[str]) -> dict[str, dict[st
         ),
         "inspect_completed_operations": _node_reader("inspect_completed_operations"),
         "inspect_notebook_workflow_results": _node_reader("inspect_notebook_workflow_results"),
-        "inspect_operation_artifact": dict(
-            tool_id="inspect_operation_artifact",
-            version="v1",
-            input_schema={
-                "type": "object",
-                "required": ["artifact_id"],
-                "properties": {
-                    "request_id": {"type": "string"},
-                    "run_id": {"type": "string", "description": "Optional: taken from the operation record."},
-                    "node_id": {"type": "string", "description": "Optional: taken from the operation record."},
-                    "active_head_run_id": {"type": "string"},
-                    "operation_record_id": {
-                        "type": "string",
-                        "description": "Needed only when more than one operation of this conversation declares "
-                                       "artifact_id."},
-                    "artifact_id": {"type": "string", "minLength": 1},
-                    "select": {
-                        "type": "object",
-                        "description": "Read only the list items whose field equals one of values, such as "
-                                       "{field: node, values: [GUADAGNI]}; use it when items were omitted for room.",
-                        "required": ["field", "values"],
-                        "properties": {
-                            "field": {"type": "string", "minLength": 1},
-                            "values": {"type": "array", "minItems": 1, "maxItems": 16,
-                                       "items": {"type": ["string", "number"]}},
-                        },
-                        "additionalProperties": False,
+        "inspect_operation_artifact": _reader(
+            "inspect_operation_artifact", _fields({
+                "request_id": {"type": "string"},
+                "run_id": {"type": "string", "description": "Optional: taken from the operation record."},
+                "node_id": {"type": "string", "description": "Optional: taken from the operation record."},
+                "active_head_run_id": {"type": "string"},
+                "operation_record_id": {
+                    "type": "string",
+                    "description": "Needed only when more than one operation of this conversation declares "
+                                   "artifact_id."},
+                "artifact_id": {"type": "string", "minLength": 1},
+                "select": {
+                    "type": "object",
+                    "description": "Read only the list items whose field equals one of values, such as "
+                                   "{field: node, values: [GUADAGNI]}; use it when items were omitted for room.",
+                    "required": ["field", "values"],
+                    "properties": {
+                        "field": {"type": "string", "minLength": 1},
+                        "values": {"type": "array", "minItems": 1, "maxItems": 16,
+                                   "items": {"type": ["string", "number"]}},
                     },
+                    "additionalProperties": False,
                 },
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            scope_requirements=("project", "chain"),
-            max_output_budget=8192,
+            }, ["artifact_id"]),
         ),
-        "inspect_analysis_loop_context": dict(
-            tool_id="inspect_analysis_loop_context",
-            version="v1",
-            input_schema={
-                "type": "object",
-                "required": ["scope", "source_context"],
-                "properties": {
-                    "scope": {
-                        "type": "string",
-                        "enum": ["inspect", "plan", "validation", "compare"],
-                    },
-                    "source_context": {
-                        "type": "object",
-                        "additionalProperties": True,
-                    },
-                    "plan_diff": {"type": "object"},
-                    "validation_packet": {"type": "object"},
-                    "compare_packet": {"type": "object"},
-                },
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            scope_requirements=("project", "chain"),
-            max_output_budget=8192,
+        "inspect_analysis_loop_context": _reader(
+            "inspect_analysis_loop_context", _fields({
+                "scope": {"type": "string", "enum": ["inspect", "plan", "validation", "compare"]},
+                "source_context": {"type": "object", "additionalProperties": True},
+                "plan_diff": {"type": "object"},
+                "validation_packet": {"type": "object"},
+                "compare_packet": {"type": "object"},
+            }, ["scope", "source_context"]),
         ),
-        "submit_analysis_loop_intent": dict(
-            tool_id="submit_analysis_loop_intent",
-            version="v1",
-            input_schema={
-                "type": "object",
-                "required": ["intent"],
-                "properties": {
-                    "intent": {
-                        "type": "object",
-                        "additionalProperties": True,
-                    },
-                },
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            scope_requirements=("project", "chain"),
-            max_output_budget=8192,
+        "submit_analysis_loop_intent": _reader(
+            "submit_analysis_loop_intent", _fields({"intent": {"type": "object", "additionalProperties": True}}),
         ),
         "inspect_node_context": _node_reader("inspect_node_context"),
-        "inspect_operation_contract": dict(
-            tool_id="inspect_operation_contract",
-            version="v1",
-            input_schema={
-                "type": "object",
-                "required": [
-                    "run_id",
-                    "node_id",
-                    "operation_id",
-                ],
-                "properties": {
-                    "request_id": {"type": "string"},
-                    "run_id": {"type": "string"},
-                    "node_id": {"type": "string"},
-                    "active_head_run_id": {"type": "string"},
-                    # Enumerate the registered operation identities so the
-                    # model cannot guess ("rerun"/"run"/"ols" — observed in
-                    # the live DeepSeek smoke) and fail closed repeatedly.
-                    "operation_id": {
-                        "type": "string",
-                        "enum": top_level_operation_ids,
-                    },
-                    "operation_version": {"type": "string"},
-                    "include_data_schema": {
-                        "type": "boolean",
-                        "description": "Also read inspect_data_schema for this target if column facts are missing.",
-                    },
-                    "research_capability": {
-                        "type": "string", "minLength": 1,
-                        "description": "operation.multi_step only. One intent design, step ID or model.<family>. Omit step_operation_ids.",
-                    },
-                    "step_operation_ids": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "maxItems": 12,
-                        "description": (
-                            "operation.multi_step only: the step operations you will use. Their full "
-                            "specifications are returned; without this you get a one-line index of every step."
-                        ),
-                    },
+        "inspect_operation_contract": _reader(
+            "inspect_operation_contract", _fields({
+                **_address(),
+                # Enumerate the registered operation identities so the
+                # model cannot guess ("rerun"/"run"/"ols" — observed in
+                # the live DeepSeek smoke) and fail closed repeatedly.
+                "operation_id": {
+                    "type": "string",
+                    "enum": top_level_operation_ids,
                 },
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            scope_requirements=("project", "chain"),
+                "operation_version": {"type": "string"},
+                "include_data_schema": {
+                    "type": "boolean",
+                    "description": "Also read inspect_data_schema for this target if column facts are missing.",
+                },
+                "research_capability": {
+                    "type": "string", "minLength": 1,
+                    "description": "operation.multi_step only. One intent design, step ID or model.<family>. Omit step_operation_ids.",
+                },
+                "step_operation_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "maxItems": 12,
+                    "description": (
+                        "operation.multi_step only: the step operations you will use. Their full "
+                        "specifications are returned; without this you get a one-line index of every step."
+                    ),
+                },
+            }, ["run_id", "node_id", "operation_id"]),
             # Schema, not data. This tool returns the live workflow-step
             # vocabulary, including every registered P7 operation. A bounded
             # 12K projection kept only the first step entries and

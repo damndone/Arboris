@@ -112,6 +112,16 @@ def test_sensitivity_then_report_use_real_mode_approval_execution_and_completion
     [report] = [item for item in after_fit["operation_requests"] if item["kind"] == "report"]
     registered = refs().read(case.repository, session_id="chain-session", request_ref=report["request_ref"])
     assert registered["arguments"]["changes"]["steps"][0]["spec"] == after_fit["compose_report"]["spec"]
+    if mode == "ask":
+        from copy import deepcopy
+        invalid = deepcopy(registered["arguments"])
+        invalid["changes"]["steps"][0]["spec"]["result_refs"][0]["artifact_id"] = "stale"
+        seq = case.orchestrator.events.replay("chain-session")[-1].seq
+        refused = asyncio.run(case.orchestrator.tool_registry("chain-a").execute({
+            "tool_call_id": "stale", "tool_id": "run_operation", "arguments": invalid}, session_id="chain-session"))
+        assert not refused.ok and "result_refs[0]" in str(refused.error_details), "Verify sources before confirmation"
+        assert not any(e.event_type in {"proposal_ready", "needs_confirmation"}
+                       for e in case.orchestrator.events.replay("chain-session", after_seq=seq))
     rendered = run_ref(case, report["request_ref"], call_id="report-ref")
     assert rendered.ok, rendered
     if rendered.output.get("requires_confirmation"):

@@ -675,6 +675,11 @@ class OrchestrationTools:
                 self._preflight_pack_steps(arguments, frame=frame, checked=checked)
                 self._preflight_claimed_exclusions(arguments, self._latest_user_text(session_id), frame=frame)
                 del frame
+                if source_sha is not None and self.execution_mode == "ask":
+                    steps = arguments["changes"]["steps"]
+                    if any(s["spec"].get("result_refs") for s in steps) and (root := self.data_operation_project_root):
+                        from .report_sources import check_report_references
+                        check_report_references(root, steps)
             request = OperationRequest.from_arguments(
                 {**arguments, "operation_id": operation_id, "preconditions": preconditions})
             if current_plan is not None:
