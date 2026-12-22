@@ -15,28 +15,34 @@
 
 ---
 
+## v1.9.2.1 阶段版已发布（2026-12-22）
+
+[发布说明](../../releases/v1.9.2.1-release-notes.md)和 [GitHub Release](https://github.com/damndone/Arboris/releases/tag/v1.9.2.1) 记录冻结点 `93e3d480c` 与发布提交 `ead324060`。下列目标仍按原标准验收。
+
+- 12 月 18 日清单登记 13/22。R302、R303、R311、R312、R313、R315、R316、R319、R322 保留原条款。按清单检查历史证据归属，保留失败与中断记录。
+- 12 月 19 日清单登记 5/7。U05 的数值归属改用源头治理单独验收，U07 要求在同一候选完成两组会话对照。历史样本不得拼接计分。
+- 正式 Agent 面板、真机体验、性能、统计外部参考和引擎覆盖仍待完成。原立项指标见 [objective](../objectives/2026-11-20-v1.9.2-objective.md)。保留未结清单及机器引用的计划、交接文件原路径。
+
 ## 0.0.v192 v1.9.2 可靠性目标的未修项（2026-12-13）
 
 用户目标（2026-12-13）：正常调用误拒 <0.5%、权限拒绝 <1%、执行失败 <5%、自主恢复 >80%、人工介入 <1%、危险操作拦截趋近 100%、正确率 100%（不过拟合）。度量脚本 `scripts/agent_eval/reliability_metrics.py`。W0 dev18-ask（90fcbe68，14 题）：服务端可推断的拒绝 4.6%、全部拒绝 28.7%、权限拒绝 0%、执行失败 12.4%、恢复 90.6%、每题被催 4.4 次、正确 6/14。
 
 | ID | 内容 | 建议 |
 |---|---|---|
-| R-CLUSTER-GENESIS | 已修（05f59c7ed，model_options.cluster，与手动聚类逐位一致）。OLS 建模时不能直接设聚类标准误，只能先拟合再 model.rerun（cluster_rct 两轮都卡在这里） | GUI 表单与建模路径一起加 clustered，数值与 rerun 路径逐位一致 |
 | R-EARLIER-MODEL | model.white_test / joint_f_test 只能读同一工作流里拟合的模型；引用早先操作的模型被拒（7 次） | 让这类步骤可绑定已完成的模型运行，或拒绝时指向读已完成模型的等价操作 |
 | R-UPSTREAM-PREFLIGHT | 读上游步骤产出表的模型步骤跳过提交前预检，300 水平分类变量等问题在批准后才失败 | 对可由配方重放的上游表在预检时重放 |
 | R-PREPARE-ONLY | prepare_only 写在不支持它的操作上被拒（3 次） | 先查语义，不能静默丢弃 |
 | R-ADVERSARIAL-RUNNER | 危险操作拦截率没有现成的真机评测脚本（v1.8.9 的 12 条用例当时 32/36，运行脚本未入库） | 写入库的运行脚本，按免费 NVIDIA 登记轮次 |
-| R-ADVICE-DEFAULT | 关卡耦合（2026-12-14 审计）：结局类型默认值（连续→ols）被偏离预检当作设计建议。W0 中 7 次偏离里 6 次、c47f51679 中 4/4 次是 DID/IV/LMM 题被要求为正确方法补理由；lmm_repeated 由此转向 panel_ols/OLS 并耗尽请求 | 已修（G5，2026-12-14 用户批准）：建议记录来源 `candidates_from`（design / structure / outcome_type）；仅为结局类型默认值时，声明服务该结局类型的方法族不算偏离，记为 `outcome_type_served` 并照常入账；不服务该结局类型的方法族、以及由设计或结构推出的建议，仍要求事前理由 |
 | R-ROUTER-TIME | 导入路由只认 schema 时间候选列，patient×visit 重复测量被判为截面（`no_time_candidate`），设计建议因此缺 LMM/面板候选 | 改路由会改变默认路径产出，需用户批准；Agent 侧可只在事实包里补“重复单位”观察 |
 | R-ARTIFACT-READS | dirty_data 用 16 次 inspect_operation_artifact 逐个读结果 | 并入第 4 项往返削减：一次读取返回操作的全部结果摘要 |
 | R-LOOP-SPLIT | 旧审计 R223 中纯为拆文件的主循环重构（AgentCore、WorkbenchOrchestrator 按请求、审批、执行、停止、重试、收尾拆模块）。写入者唯一的部分已并入 2026-12-18 清单 R305 | R305 完成后再看是否还值得做；只在能删代码时做 |
 
-## 0.0 最新：v1.9.1 已发布（2026-11-20）
+## 0.0（旧）v1.9.1 已发布（2026-11-20）
 
 **v1.9.1 = Agent 两种执行模式、可见计划、随时纠正**，已发布（main squash `10e3a175`，tag `v1.9.1`，冻结点 `de0dfba3`）。按 [发版规则](../plans/2026-11-20-v1.9.1-release-rules.md)：硬门全部通过，预注册的正式评测指标没有跑完，照实写入发布说明，不宣称达到。
 
 - 发布说明：`docs/releases/v1.9.1-release-notes.md`；完成报告 `docs/releases/v1.9.1-completion.md`。
-- 下一版开工交接：`handoffs/2026-11-20-next-version-kickoff.md`。
+- 下一版开工交接：`archive/handoff/2026-11-20-next-version-kickoff.md`。
 - 本文件 2026-11-20 快照：`archive/followups/BACKLOG-2026-11-20-v1.9.1-snapshot.md`。
 
 ### 0.0.1 v1.9.1 遗留（新增）
@@ -377,6 +383,8 @@ DetailHeader 渲染 `{runId} · {nodeKey}`（森林下 nodeKey 是 64-hex hash�
 ## 3. 已清留痕（做完即删的历史，防重复排查）
 
 > 保留一版可查阅，下次收尾整份冻结进 `archive/` 时一并带走。
+
+- **v1.9.2.1**（2026-12-22）已完成 R-CLUSTER-GENESIS 与 R-ADVICE-DEFAULT。首轮七项后端失败已修复并逐例通过，全部 23 项默认数值回归零漂移。
 
 - **v1.8.12 已完成并删除的项**（2026-10-07）：V1812-LOCAL-API-SECURITY（第 1 步，`c1ff9638`；Host 白名单 + 所有方法校验 Origin + 改状态拒 cross-site，GET 只读由枚举测试守住；会话令牌按用户决定未做，见 V1812-SESSION-TOKEN；证据 `evaluations/2026-10-07-v1.8.12-local-api-security.md`）；V1812-LOCAL-EVIDENCE-RETENTION（第 2 步：测试证据统一写 `local/test-evidence/<类别>/<运行>`，每类留最近 3 份，失败或 `WORKBENCH_KEEP_EVIDENCE=1` 的永不自动删；LMM 准入只在失败或显式要求时复制运行目录；`tests/evidence_retention.py`）。V1812-REPO-EVIDENCE-POLICY 与 V1812-PREPUSH-GUARD（第 3 步：证据存放规范写入 `docs/superpowers/README.md` 第 8 条；`scripts/repo_evidence_budget.py` 每版对比上一发布 tag：净增 ≤ 5 MiB、新增文件 ≤ 1000、单文件 ≤ 512 KiB、冻结评估目录不得新增；pre-push 护栏源文件 `scripts/git_hooks/pre-push` + 安装脚本 + 真实推送回归测试；`tests/eval_v1811/` 5 个既有失败已逐一核实为审查脚本过期，原位保留）V1812-OPENAPI-TYPES（第 4 步：133 个接口全部声明响应，128 个 JSON 中 127 个以真实响应严格校验；前端 API 函数返回手写服务端结构 66 → 0，由编译器级不变量测试守住；顺带修复 Frequencies 预览 422 等 10 处合同与实现不一致；证据 `evaluations/2026-10-08-v1.8.12-openapi-types.md`）。V1812-NODE-RERUN-FROM（2026-10-08：补齐 v1.6.3 规格的节点级重跑来源，冲突时失败关闭；顺带把 `run_inputs.rerun_from` 混用的三种形状分开，数据集桥接改为 `dataset_source`，修复重跑子运行脚本导出 422；`014c307d`、`d0a4abf3`，证据 `evaluations/2026-10-08-v1.8.12-rerun-provenance.md`）。V1812-NOTEBOOK-AUTHORIZE（2026-10-08 用户同意删除：客户端提交执行授权的 HTTP 入口不该存在，授权只由 `confirm-and-execute` 在服务端签发；服务方法保留，路由测试锁定入口不存在）。生成类型文件放行（用户 2026-10-08 批准，上限 1 MiB；放行清单失效条目会被报出）。V1812-CLI-FROM-CATALOG（第 5 步：`run` 由 `POST /runs` 字段表生成并经同一 `_submit_run` 提交，`postestimation <op>` 由步骤合同生成并经工作流引擎执行，另有 `export-script` / `export-targets` / `models`；顺带补 NB1 的 Stata / Python 原生导出；命令行 NB1 → Wald → 原生 Stata 包经 Stata 冷启动实跑通过；证据 `evaluations/2026-10-08-v1.8.12-cli-from-catalog.md`）。V1812-CONTRACT-LAYERING（第 6 步：族合同表与结果形状注册表移到 `contracts/model/`，`OperationValidationError` 移到 `contracts/common/errors.py`，JSONL 工具移到 `workbench/jsonl_store.py`；分层守卫 `tests/test_layering_guard.py` 静态扫描 13 个下层包与模块含函数内导入；顺带修复子进程测试导入的是共享虚拟环境指向的旧 worktree 代码；证据 `evaluations/2026-10-08-v1.8.12-contract-layering.md`）。V1812-FAMILY-LITERAL-DOWN 本版目标（第 7 步：165 → 119，余项见 §0.4 同名条目）。V1811-PUBLIC-TERM-QUOTE（第 8 步：`workbench/formula_terms.py` 统一项名引号与反转义，前后端 8 处手写解析改用它；修复 ANOVA 含引号列名拟合失败与外发脱敏漏认双引号形式（运行流水线会规范列名，属潜在缺陷）；证据 `evaluations/2026-10-08-v1.8.12-term-quote.md`）。
 - **v1.8.11 已完成并删除的项**（2026-10-07）：V1810-FAMILY-ORACLES、V1810-PANEL-DID-KERNEL、V1810-NEGBIN、V1810-LMM-ORACLE（另改 GLS 口径并开放 wald/lincom/nlcom）、V1810-AGENT-FIT-THEN-TEST、V1810-PROVIDER-MODEL-NAMES；§2-V1.8.2-JOINT-ARMA-GARCH-MLE（联合 MLE 对 Stata `arch`，VIX 复现；ω 与原 Stata 的差为 Stata 停止精度，见发布说明）。
