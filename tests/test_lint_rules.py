@@ -216,6 +216,58 @@ def test_agents_md_pin_flags_a_policy_edit(tmp_path):
     assert "user approval" in violation.message
 
 
+def test_handoff_uses_the_project_worktree_and_portable_inputs(tmp_path):
+    root = tmp_path / "project"
+    folder = root / "docs/superpowers/handoffs"
+    folder.mkdir(parents=True)
+    ledger = folder / "learning-tasks.json"
+    check = root / "scripts/check_learning.py"
+    check.parent.mkdir()
+    check.touch()
+    plan = folder / "learning.md"
+    plan.touch()
+    data = {"worktree": ".worktrees/arboris-learning", "readme": plan.relative_to(root).as_posix(),
+            "handoff_resources": {"check": "scripts/check_learning.py"}}
+    ledger.write_text(json.dumps(data))
+    assert not list(lint_rules.project_handoff_paths(root))
+    for path in ("/home/user/.codex/worktrees/learning", ".claude/worktrees/learning",
+                 ".worktrees/../learning", ".worktrees", "C:\\Users\\user\\learning"):
+        ledger.write_text(json.dumps(dict(data, worktree=path)))
+        [failure] = lint_rules.project_handoff_paths(root)
+        assert ".worktrees/" in failure.message
+
+
+def test_an_archived_handoff_stays_valid_through_a_link_inside_the_project(tmp_path):
+    root = tmp_path / "研究 项目"
+    folder = root / "docs/superpowers/handoffs"
+    archive = root / "docs/superpowers/archive/handoff"
+    folder.mkdir(parents=True)
+    archive.mkdir(parents=True)
+    (archive / "plan.md").touch()
+    (folder / "plan.md").symlink_to("../archive/handoff/plan.md")
+    (folder / "old-tasks.json").write_text(json.dumps({"worktree": ".worktrees/retired", "tasks": [],
+                                                       "readme": "docs/superpowers/handoffs/plan.md"}))
+    assert not list(lint_rules.project_handoff_paths(root))
+    (folder / "copy-tasks.json").symlink_to("old-tasks.json")
+    [failure] = lint_rules.project_handoff_paths(root)
+    assert "task ledger itself" in failure.message
+
+
+def test_handoff_rejects_private_missing_and_escaping_resources(tmp_path):
+    root = tmp_path / "project"
+    folder = root / "docs/superpowers/handoffs"
+    folder.mkdir(parents=True)
+    outside = tmp_path / "private.py"
+    outside.touch()
+    (root / "alias.py").symlink_to(outside)
+    ledger = folder / "learning-tasks.json"
+    for path in ("~/private.py", str(outside), "../private.py", "alias.py", "scripts/missing.py"):
+        ledger.write_text(json.dumps({"handoff_resources": {"check": path}}))
+        [failure] = lint_rules.project_handoff_paths(root)
+        assert "handoff_resources.check" in failure.message
+        assert "repository-relative" in failure.message
+
+
 def test_new_performance_project_roots_must_use_the_retention_owner(tmp_path):
     scripts = tmp_path / "scripts"
     scripts.mkdir()
