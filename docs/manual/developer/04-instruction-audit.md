@@ -44,7 +44,7 @@ Codex 在用户级和项目目录层加载 `AGENTS.md`，同目录的
 已说明的正数 GB 预估，`COMMAND` 是原来要执行的命令。
 
 ```sh
-python3 /Users/jiayuanren/项目规划/scripts/storage_guard.py \
+python3 "$(git rev-parse --path-format=absolute --git-common-dir)/../scripts/storage_guard.py" \
   --checkout "$PWD" --estimate-gb N --run COMMAND ARGUMENTS
 ```
 
@@ -59,3 +59,23 @@ worktree 根目录运行，退出后再核对保存的结果。旧 worktree 直�
 旧分支接入最新版 gate 和运行器后，可从本 checkout 使用同样的硬检查。
 其他历史脚本仍使用上面的启动器。发现超预算时，先无损压缩、克隆和
 校验归档，保留证据。
+
+## 主仓库文件夹改名或搬动以后
+
+脚本和命令都向 Git 询问主仓库在哪，依赖链接是相对路径，所以不用改代码。
+Git 的 worktree 登记和共享环境里仍有绝对路径，在新位置的主仓库根目录
+依次运行：
+
+```sh
+git worktree repair .worktrees/*
+git worktree list --porcelain
+.venv/bin/python scripts/install_dev_env.py
+.venv/bin/python scripts/build_native.py --check
+```
+
+第一条修好登记，第二条里不应出现 `prunable`。第三条只重装 Workbench 自己并
+运行 [check_dev_env.py](../../../scripts/check_dev_env.py)。第四条报告需要重建的
+原生组件。不在 `.worktrees/` 下的 worktree，把它的路径也交给第一条。单独
+移动某个 worktree 用 `git worktree move`，然后重新运行
+[link-shared-deps.sh](../../../scripts/link-shared-deps.sh)。
+归档、冻结证据和旧交接里的路径是当时的记录，不改。

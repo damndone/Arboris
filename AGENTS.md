@@ -254,7 +254,7 @@ failure blocks the gate and any run until it is fixed.
 - Before any round, measurement or benchmark, run
   `python3 scripts/storage_guard.py --estimate-gb <N>`. In an older checkout,
   run main's copy:
-  `python3 /Users/jiayuanren/项目规划/scripts/storage_guard.py --checkout "$PWD" --estimate-gb <N> --run COMMAND [ARG ...]`.
+  `python3 "$(git rev-parse --path-format=absolute --git-common-dir)/../scripts/storage_guard.py" --checkout "$PWD" --estimate-gb <N> --run COMMAND [ARG ...]`.
   On FAIL, do not start. A direct command without the guard has no protection.
 - `local/` of a checkout stays within 10 GB physical. Only the user raises it,
   by writing `local/STORAGE_BUDGET.json`. Free space minus the estimate stays

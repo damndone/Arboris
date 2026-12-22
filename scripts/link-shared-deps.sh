@@ -20,7 +20,7 @@ REPO_ROOT="$(dirname "$COMMON_DIR")"
 WT="${1:?用法: link-shared-deps.sh <worktree路径>}"
 
 # 规范成绝对路径
-WT="$(cd "$WT" && pwd)"
+WT="$(cd "$WT" && pwd -P)"
 
 if [ ! -d "$REPO_ROOT/.venv" ]; then
   echo "错误: 主仓库缺少 .venv ($REPO_ROOT/.venv)。先在主仓库装一次依赖。" >&2
